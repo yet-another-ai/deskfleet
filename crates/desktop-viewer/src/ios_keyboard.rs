@@ -92,10 +92,10 @@ impl HardwareKeyboard {
         NSSet::from_retained_slice(&other)
     }
 
-    pub(crate) fn release(&self) {
+    pub(crate) fn release(&self, session_id: &str) {
         let mut held = self.held.borrow_mut();
         if held.reset() {
-            send_view_input(vec![InputEvent::ReleaseAll]);
+            send_view_input(session_id, vec![InputEvent::ReleaseAll]);
         }
     }
 }

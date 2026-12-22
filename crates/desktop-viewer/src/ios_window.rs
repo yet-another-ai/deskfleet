@@ -4,6 +4,8 @@
 #![allow(unsafe_code)]
 
 use std::cell::Cell;
+use std::ffi::c_char;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use objc2::rc::Retained;
 use objc2::runtime::AnyClass;
@@ -15,13 +17,18 @@ use objc2_ui_kit::{UIColor, UIPress, UIPressesEvent, UIView, UIViewAutoresizing}
 
 use deskfleet_input::InputEvent;
 
-use crate::android;
+use crate::android::{self, RenderCommand};
 use crate::clipboard::ClipboardIntent;
 use crate::clipboard_ios::ViewClipboard;
 use crate::ios_keyboard::HardwareKeyboard;
 use crate::ios_pasteboard::{ClipboardObservers, SystemPasteboard};
+use crate::renderer::NativeWindow;
+
+static NEXT_SURFACE_ID: AtomicU64 = AtomicU64::new(1);
 
 pub(crate) struct VideoState {
+    session_id: String,
+    surface_id: Cell<u64>,
     drawable_size: Cell<Option<(u32, u32)>>,
     stopped: Cell<bool>,
     keyboard: HardwareKeyboard,
@@ -52,7 +59,17 @@ define_class!(
         fn moved_to_window(&self) {
             // SAFETY: Calls UIView's lifecycle override on its original receiver.
             let _: () = unsafe { msg_send![super(self), didMoveToWindow] };
-            self.setNeedsLayout();
+            if self.window().is_none() {
+                self.ivars().keyboard.release(&self.ivars().session_id);
+                if self.ivars().drawable_size.take().is_some() {
+                    android::send_render(
+                        &self.ivars().session_id,
+                        RenderCommand::SurfaceDestroyed(Some(self.ivars().surface_id.get())),
+                    );
+                }
+            } else {
+                self.setNeedsLayout();
+            }
         }
 
         #[unsafe(method(canBecomeFirstResponder))]
@@ -87,20 +104,23 @@ define_class!(
         fn resign(&self) -> bool {
             // SAFETY: UIResponder's implementation returns whether it resigned.
             let resigned: bool = unsafe { msg_send![super(self), resignFirstResponder] };
-            if resigned { self.ivars().keyboard.release(); }
+            if resigned { self.ivars().keyboard.release(&self.ivars().session_id); }
             resigned
         }
     }
 );
 
 impl VideoView {
-    fn new(frame: NSRect, mtm: MainThreadMarker) -> Retained<Self> {
+    fn new(frame: NSRect, session_id: String, mtm: MainThreadMarker) -> Retained<Self> {
+        let clipboard_target = android::clipboard_target_for(&session_id);
         let this = Self::alloc(mtm).set_ivars(VideoState {
+            session_id,
+            surface_id: Cell::new(0),
             drawable_size: Cell::default(),
             stopped: Cell::default(),
             keyboard: HardwareKeyboard::default(),
             clipboard: ViewClipboard::new(SystemPasteboard::new(mtm)),
-            clipboard_target: android::clipboard_target(),
+            clipboard_target,
             observers: Cell::default(),
         });
         // SAFETY: UIView's designated initializer, with our ivars installed.
@@ -120,6 +140,10 @@ impl VideoView {
         view
     }
 
+    pub(crate) fn session_id(&self) -> &str {
+        &self.ivars().session_id
+    }
+
     pub(crate) fn stopped(&self) -> bool {
         self.ivars().stopped.get()
     }
@@ -127,13 +151,13 @@ impl VideoView {
     pub(crate) fn send_keys(&self, mut events: Vec<InputEvent>) {
         self.ivars().clipboard.before_keys(&mut events);
         if !self.stopped() {
-            android::send_view_input(events);
+            android::send_view_input(&self.ivars().session_id, events);
         }
     }
 
     pub(crate) fn sync_clipboard(&self, intent: ClipboardIntent) {
         if let Some(clip) = self.ivars().clipboard.local(intent) {
-            android::send_view_input(vec![clip]);
+            android::send_view_input(&self.ivars().session_id, vec![clip]);
         }
     }
 
@@ -166,9 +190,22 @@ impl VideoView {
         }
         layer.setDrawableSize(NSSize::new(f64::from(width), f64::from(height)));
         if last.is_some() {
-            android::resize_video_layer(width, height);
+            android::send_render(
+                &self.ivars().session_id,
+                RenderCommand::SurfaceResized { width, height },
+            );
         } else {
-            android::attach_video_layer(layer, width, height);
+            let surface_id = NEXT_SURFACE_ID.fetch_add(1, Ordering::Relaxed);
+            self.ivars().surface_id.set(surface_id);
+            android::send_render(
+                &self.ivars().session_id,
+                RenderCommand::SurfaceAttached {
+                    window: NativeWindow::from_layer(layer),
+                    width,
+                    height,
+                    surface_id,
+                },
+            );
         }
     }
 }
@@ -176,15 +213,20 @@ impl VideoView {
 /// Installs the viewer's layers and returns the video view retained by `root`.
 ///
 /// # Safety
-/// Swift passes three live UIViews on the main thread, and retains the root
-/// for as long as the returned video view or its input hooks are in use.
+/// Swift passes three live UIViews and a valid NUL-terminated `session_id` on the main thread,
+/// and retains `root` for as long as the returned video view or its input hooks are in use.
 #[unsafe(no_mangle)]
 unsafe extern "C" fn deskfleet_ios_mount_window(
     root: &UIView,
     keyboard: &UIView,
     controls: &UIView,
+    session_id: *const c_char,
 ) -> *const VideoView {
-    let video = VideoView::new(root.bounds(), root.mtm());
+    // SAFETY: Caller passes a valid NUL-terminated UTF-8 string for this call.
+    let id = unsafe { android::cstr_arg(session_id) }
+        .unwrap_or_default()
+        .to_owned();
+    let video = VideoView::new(root.bounds(), id, root.mtm());
     video.setAutoresizingMask(
         UIViewAutoresizing::FlexibleWidth | UIViewAutoresizing::FlexibleHeight,
     );
@@ -226,7 +268,10 @@ unsafe extern "C" fn deskfleet_ios_video_stop(view: &VideoView) {
     }
     view.ivars().observers.take();
     if view.ivars().drawable_size.take().is_some() {
-        android::detach_video_layer();
+        android::send_render(
+            &view.ivars().session_id,
+            RenderCommand::SurfaceDestroyed(Some(view.ivars().surface_id.get())),
+        );
     }
 }
 
@@ -234,7 +279,7 @@ unsafe extern "C" fn deskfleet_ios_video_stop(view: &VideoView) {
 /// Swift passes its mounted video view on the main thread.
 #[unsafe(no_mangle)]
 unsafe extern "C" fn deskfleet_ios_video_reset_keys(view: &VideoView) {
-    view.ivars().keyboard.release();
+    view.ivars().keyboard.release(&view.ivars().session_id);
 }
 
 /// # Safety
@@ -297,13 +342,14 @@ unsafe extern "C" fn deskfleet_ios_touch(
     dx: f64,
     dy: f64,
 ) {
-    if let Some(view) = view {
-        if matches!(kind, 4 | 10) {
-            view.sync_clipboard(ClipboardIntent::Paste);
-        }
-        if view.stopped() {
-            return;
-        }
+    let Some(view) = view else { return };
+    if matches!(kind, 4 | 10) {
+        view.sync_clipboard(ClipboardIntent::Paste);
     }
-    android::send_touch(kind, x, y, dx, dy);
+    if !view.stopped() {
+        android::send_render(
+            view.session_id(),
+            RenderCommand::Touch { kind, x, y, dx, dy },
+        );
+    }
 }

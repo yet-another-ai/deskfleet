@@ -51,8 +51,16 @@ pub(crate) async fn run(
     frames: Frames,
     proxy: WindowNotifier,
     shutdown: watch::Receiver<bool>,
+    sink: protocol::Sink,
 ) -> Result<(), Error> {
-    crate::session_manager::run(commands, input, frames, proxy, shutdown).await
+    crate::session_manager::run(commands, input, frames, proxy, shutdown, sink).await
+}
+
+pub(crate) struct PeerHost {
+    pub(crate) frames: Frames,
+    pub(crate) proxy: WindowNotifier,
+    pub(crate) shutdown: watch::Receiver<bool>,
+    pub(crate) sink: protocol::Sink,
 }
 
 pub(crate) async fn run_peer(
@@ -60,10 +68,14 @@ pub(crate) async fn run_peer(
     codecs: &[VideoCodec],
     commands: &mut mpsc::Receiver<Command>,
     input: &mut input_queue::Receiver,
-    frames: Frames,
-    proxy: WindowNotifier,
-    mut shutdown: watch::Receiver<bool>,
+    host: PeerHost,
 ) -> PeerOutcome {
+    let PeerHost {
+        frames,
+        proxy,
+        mut shutdown,
+        sink,
+    } = host;
     let mut exit = None;
     let mut failure_reason = None;
     let result: Result<(), Error> = async {
@@ -101,14 +113,14 @@ pub(crate) async fn run_peer(
             // interrupting the video. Authorization still gates every input event.
             peer.create_desktop_input_channels().await?;
             let offer = peer.create_offer().await?;
-            protocol::emit(json!({"type":"offer", "sdp":offer}))?;
+            sink.emit(json!({"type":"offer", "sdp":offer}))?;
             let receiver = peer.take_video_receiver()?;
             let decode_proxy = proxy.clone();
             let (decode_stop, mut decode_shutdown) = watch::channel(false);
-            let mute = Arc::new(std::sync::atomic::AtomicBool::new(audio_muted));
+            frames.set_user_audio_muted(audio_muted);
+            let mute = frames.audio_mute();
             let playback = if audio {
                 let receiver = peer.take_audio_receiver()?;
-                let mute = Arc::clone(&mute);
                 let shutdown = decode_stop.subscribe();
                 Some(tokio::spawn(async move {
                     if let Err(error) = crate::audio::receive(receiver, mute, shutdown).await {
@@ -117,18 +129,21 @@ pub(crate) async fn run_peer(
                 }))
             } else { None };
             let receive_peer = Arc::clone(&peer);
+            let decode_frames = Arc::clone(&frames);
+            let decode_sink = sink.clone();
             let decode = tokio::spawn(async move {
                 let result = receive(
                     receiver,
                     receive_peer,
-                    frames,
+                    decode_frames,
                     decode_proxy.clone(),
                     &mut decode_shutdown,
                     (width, height),
+                    decode_sink.clone(),
                 )
                 .await;
                 if let Err(error) = &result {
-                    let _ = protocol::emit(json!({"type":"error", "reason":"decoder", "error":error.to_string()}));
+                    let _ = decode_sink.emit(json!({"type":"error", "reason":"decoder", "error":error.to_string()}));
                 }
                 result
             });
@@ -160,7 +175,7 @@ pub(crate) async fn run_peer(
                                     control = false;
                                     input.clear()?;
                                 }
-                                protocol::emit(json!({"type":"answerApplied"}))?;
+                                sink.emit(json!({"type":"answerApplied"}))?;
                             },
                             Some(Command::Candidate { candidate }) => peer.add_ice_candidate(candidate.into()).await?,
                             Some(Command::Close) | None => { exit = Some(PeerExit::Close); break; },
@@ -171,28 +186,28 @@ pub(crate) async fn run_peer(
                                     // Release before disabling. A viewer enabling control for
                                     // the first time cannot send any event before authorization.
                                     if let Some(input_wire) = input_channel.ready_sender(control) {
-                                        input_wire.send(&peer, &InputEvent::ReleaseAll).await?;
+                                        input_wire.send(&sink, &peer, &InputEvent::ReleaseAll).await?;
                                     }
                                     control = false;
                                 }
                                 deferred_configuration = Some((enabled, configuration.request(enabled, audio && next_audio)?));
                             },
                             Some(Command::Ui { state }) => {
-                                mute.store(state.audio_muted, std::sync::atomic::Ordering::Relaxed);
+                                frames.set_user_audio_muted(state.audio_muted);
                                 crate::session_manager::ui(&proxy, state);
                             },
                             Some(Command::Clipboard { text }) => {
                                 if !input_paused && !text.is_empty() && text.len() <= deskfleet_input::MAX_CLIPBOARD_BYTES
                                     && let Some(input_wire) = input_channel.ready_sender(control)
                                 {
-                                    input_wire.send(&peer, &InputEvent::Clipboard { text }).await?;
+                                    input_wire.send(&sink, &peer, &InputEvent::Clipboard { text }).await?;
                                 }
                             },
                             Some(Command::Input { event }) => {
                                 if (!input_paused || matches!(event, InputEvent::ReleaseAll))
                                     && let Some(input_wire) = input_channel.ready_sender(control)
                                 {
-                                    input_wire.send(&peer, &event).await?;
+                                    input_wire.send(&sink, &peer, &event).await?;
                                 }
                             },
                             Some(Command::Text { text, paste_code, paste_shift }) => {
@@ -202,10 +217,10 @@ pub(crate) async fn run_peer(
                                 {
                                     input.clear()?;
                                     for event in events {
-                                        if !input_wire.send(&peer, &event).await? {
+                                        if !input_wire.send(&sink, &peer, &event).await? {
                                             // A rejected KeyV may follow synthetic modifier presses.
                                             // Release those without replaying the rejected paste.
-                                            input_wire.send(&peer, &InputEvent::ReleaseAll).await?;
+                                            input_wire.send(&sink, &peer, &InputEvent::ReleaseAll).await?;
                                             break;
                                         }
                                     }
@@ -214,7 +229,7 @@ pub(crate) async fn run_peer(
                             Some(Command::PauseInput { paused }) => {
                                 input.clear()?;
                                 if let Some(input_wire) = input_channel.ready_sender(control) {
-                                    input_wire.send(&peer, &InputEvent::ReleaseAll).await?;
+                                    input_wire.send(&sink, &peer, &InputEvent::ReleaseAll).await?;
                                 }
                                 input_paused = paused;
                             },
@@ -230,27 +245,27 @@ pub(crate) async fn run_peer(
                                 if (!input_paused || matches!(event, InputEvent::ReleaseAll))
                                     && let Some(input_wire) = input_channel.ready_sender(control)
                                 {
-                                    input_wire.send(&peer, &event).await?;
+                                    input_wire.send(&sink, &peer, &event).await?;
                                 }
                             } else { break; }
                         },
                         _ = tokio::time::sleep_until(configuration.deadline()), if configuration.pending() => {
-                            configuration.fail(control, audio_enabled, "Desktop settings update timed out")?;
+                            configuration.fail(&sink, control, audio_enabled, "Desktop settings update timed out")?;
                             deferred_configuration = None;
                         },
                         event = peer.next_event() => match event? {
                             Some(PeerEvent::IceCandidate(Some(candidate))) => {
-                                protocol::emit(json!({"type":"candidate", "candidate":Candidate::from(candidate)}))?;
+                                sink.emit(json!({"type":"candidate", "candidate":Candidate::from(candidate)}))?;
                             }
                             Some(PeerEvent::StateChanged(PeerState::Connected)) if !connected => {
                                 connected = true;
-                                protocol::emit(json!({"type":"connected"}))?;
+                                sink.emit(json!({"type":"connected"}))?;
                                 #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
                                 let _ = proxy.send_event(WindowEvent::Connected(true));
                             }
                             Some(PeerEvent::StateChanged(PeerState::Disconnected)) => {
                                 connected = false;
-                                protocol::emit(json!({"type":"disconnected"}))?;
+                                sink.emit(json!({"type":"disconnected"}))?;
                                 #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
                                 let _ = proxy.send_event(WindowEvent::Connected(false));
                             }
@@ -265,7 +280,7 @@ pub(crate) async fn run_peer(
                                     return Err("desktop input channel closed".into());
                                 }
                                 deferred_configuration = None;
-                                configuration.fail(false, audio_enabled, "Desktop input channel closed")?;
+                                configuration.fail(&sink, false, audio_enabled, "Desktop input channel closed")?;
                             },
                             Some(PeerEvent::Data { label, data, is_string }) if input_channel.accepts_reply(&label) => {
                                 use crate::input_reply::Reply;
@@ -274,7 +289,7 @@ pub(crate) async fn run_peer(
                                     Reply::Ready if input_channel.view_only() => {}
                                     Reply::Ready => {
                                         input_channel.mark_ready();
-                                        protocol::emit(json!({"type":"inputReady"}))?;
+                                        sink.emit(json!({"type":"inputReady"}))?;
                                         #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
                                         let _ = proxy.send_event(WindowEvent::InputReady);
                                     }
@@ -285,14 +300,14 @@ pub(crate) async fn run_peer(
                                     Reply::ResetInput => {
                                         if let Some(input_wire) = input_channel.ready_sender(control) {
                                             input.clear()?;
-                                            input_wire.send(&peer, &InputEvent::ReleaseAll).await?;
+                                            input_wire.send(&sink, &peer, &InputEvent::ReleaseAll).await?;
                                         }
                                     }
                                     Reply::InputError { error } => {
-                                        protocol::emit(json!({"type":"inputError", "error":error}))?;
+                                        sink.emit(json!({"type":"inputError", "error":error}))?;
                                     }
                                     Reply::Configured { request_id, control: enabled, audio: next_audio } => {
-                                        if configuration.reply(request_id, enabled, next_audio, None)? {
+                                        if configuration.reply(&sink, request_id, enabled, next_audio, None)? {
                                             if enabled != control {
                                                 input.clear()?;
                                             }
@@ -302,7 +317,7 @@ pub(crate) async fn run_peer(
                                         }
                                     }
                                     Reply::ConfigurationError { request_id, control: enabled, audio: next_audio, error } => {
-                                        if configuration.reply(request_id, enabled, next_audio, Some(error))? {
+                                        if configuration.reply(&sink, request_id, enabled, next_audio, Some(error))? {
                                             if enabled != control {
                                                 input.clear()?;
                                             }
@@ -318,7 +333,7 @@ pub(crate) async fn run_peer(
                                                 clipboard.receive(&text);
                                             }
                                             #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
-                                            protocol::emit(json!({"type":"clipboard", "text":text}))?;
+                                            sink.emit(json!({"type":"clipboard", "text":text}))?;
                                             #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
                                             let _ = proxy.send_event(WindowEvent::RemoteClipboard(text));
                                         }
@@ -330,7 +345,7 @@ pub(crate) async fn run_peer(
                                     } => {
                                         #[cfg(any(target_os = "android", target_os = "ios"))]
                                         if control {
-                                            protocol::emit(json!({"type":"textInputFocus", "focused":focused, "secure":secure, "activated":activated}))?;
+                                            sink.emit(json!({"type":"textInputFocus", "focused":focused, "secure":secure, "activated":activated}))?;
                                         }
                                         #[cfg(not(any(target_os = "android", target_os = "ios")))]
                                         let _ = (focused, secure, activated);
@@ -344,7 +359,7 @@ pub(crate) async fn run_peer(
                     }
                     if input_channel.is_open() && let Some((enabled, message)) = deferred_configuration.take() {
                         if enabled && input_channel.view_only() {
-                            configuration.fail(false, audio_enabled, "Desktop input is unavailable")?;
+                            configuration.fail(&sink, false, audio_enabled, "Desktop input is unavailable")?;
                         } else {
                             peer.send_text("deskfleet-input", &message).await?;
                         }
@@ -367,7 +382,7 @@ pub(crate) async fn run_peer(
             #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
             let _ = proxy.send_event(WindowEvent::InputEnabled(false));
             if let Some(input_wire) = input_channel.ready_sender(control) {
-                let _ = input_wire.send(&peer, &InputEvent::ReleaseAll).await;
+                let _ = input_wire.send(&sink, &peer, &InputEvent::ReleaseAll).await;
             }
             decode_stop.send_replace(true);
             let closed = peer.close().await;

@@ -1806,7 +1806,14 @@
     "packetsLost": "損失パケット",
     "monitorHint": "直近 30 秒",
     "hidePanel": "パネルを閉じる",
-    "rotation": "画面の回転"
+    "rotation": "画面の回転",
+    "enterDrawer": "ドロワーに収納",
+    "exitDrawer": "全画面に戻す",
+    "activeSessions": "接続中のリモートデスクトップ",
+    "statusConnecting": "接続中…",
+    "statusConnected": "接続済み",
+    "statusDisconnected": "切断済み",
+    "disconnectTarget": "{target} を切断"
   },
   "panel": {
     "chat": "チャット",

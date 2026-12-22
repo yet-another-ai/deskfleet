@@ -207,29 +207,33 @@ impl From<IceCandidate> for Candidate {
     }
 }
 
-use parking_lot::Mutex;
-use std::sync::OnceLock;
+use std::sync::Arc;
 
 pub(crate) type Emitter = Box<dyn Fn(String) -> io::Result<()> + Send + Sync>;
 
-static EMITTER: OnceLock<Mutex<Option<Emitter>>> = OnceLock::new();
+#[derive(Clone, Default)]
+pub(crate) struct Sink(Option<Arc<Emitter>>);
 
-#[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
-pub(crate) fn set_emitter(emitter: Option<Emitter>) {
-    *EMITTER.get_or_init(|| Mutex::new(None)).lock() = emitter;
-}
+impl Sink {
+    #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
+    pub(crate) fn callback(emitter: Emitter) -> Self {
+        Self(Some(Arc::new(emitter)))
+    }
 
-pub(crate) fn emit(event: impl Serialize) -> io::Result<()> {
-    if let Some(mutex) = EMITTER.get() {
-        let guard = mutex.lock();
-        if let Some(emitter) = guard.as_ref() {
+    pub(crate) fn emit(&self, event: impl Serialize) -> io::Result<()> {
+        if let Some(emitter) = &self.0 {
             let payload = serde_json::to_string(&event)
                 .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
             return emitter(payload);
         }
+        let mut out = io::stdout().lock();
+        serde_json::to_writer(&mut out, &event)?;
+        out.write_all(b"\n")?;
+        out.flush()
     }
-    let mut out = io::stdout().lock();
-    serde_json::to_writer(&mut out, &event)?;
-    out.write_all(b"\n")?;
-    out.flush()
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
+pub(crate) fn emit(event: impl Serialize) -> io::Result<()> {
+    Sink::default().emit(event)
 }

@@ -2,7 +2,12 @@ import { registerPlugin, type PluginListenerHandle } from "@capacitor/core"
 import type { CentralApi } from "@deskfleet/client/central"
 import type { NativeTelemetrySink } from "@deskfleet/client/google-tag"
 import type { HttpCentralClient } from "@deskfleet/client/http-central"
-import type { NativeDesktopApi, NativeDesktopRequest } from "@deskfleet/client/native-desktop"
+import type {
+  ActiveNativeDesktop,
+  NativeDesktopApi,
+  NativeDesktopPresentation,
+  NativeDesktopRequest,
+} from "@deskfleet/client/native-desktop"
 import {
   openNativeDesktopSession,
   type ViewerCommand,
@@ -64,9 +69,10 @@ export interface DeskFleetBridgeCapacitorPlugin extends SpeechBridgePlugin, File
   /** Android's metered status for the active network. */
   getNetworkCost(): Promise<{ metered: boolean }>
   openExternal(options: { url: string }): Promise<void>
-  open(): Promise<void>
-  send(options: { command: string }): Promise<void>
-  close(): Promise<void>
+  open(options?: { sessionId?: string }): Promise<void>
+  present?(options: { sessionId: string }): Promise<void>
+  send(options: { sessionId?: string; command: string }): Promise<void>
+  close(options?: { sessionId?: string }): Promise<void>
   testNat(options: { server: string }): Promise<NatTestResult>
   startOutlineAudio(): Promise<{ started: boolean }>
   stopOutlineAudio(): Promise<void>
@@ -78,7 +84,7 @@ export interface DeskFleetBridgeCapacitorPlugin extends SpeechBridgePlugin, File
   ): Promise<PluginListenerHandle>
   addListener(
     eventName: "viewerEvent",
-    listenerFunc: (data: { payload: string }) => void,
+    listenerFunc: (data: { sessionId?: string; payload: string }) => void,
   ): Promise<PluginListenerHandle>
   addListener(
     eventName: "outlineAudioBands",
@@ -101,7 +107,9 @@ export interface DeskFleetBridgeCapacitorPlugin extends SpeechBridgePlugin, File
 export type ViewerBridgePlugin = Pick<
   DeskFleetBridgeCapacitorPlugin,
   "open" | "send" | "close" | "addListener"
->
+> & {
+  present?: DeskFleetBridgeCapacitorPlugin["present"]
+}
 
 export type OutlineAudioBridgePlugin = Pick<
   DeskFleetBridgeCapacitorPlugin,
@@ -156,16 +164,18 @@ const toErrorEvent = (error: unknown): ViewerEvent => ({
 export function spawnCapacitorDesktopViewer(
   onEvent: (event: ViewerEvent) => void,
   plugin: ViewerBridgePlugin = DeskFleetBridge,
+  sessionId?: string,
 ): ViewerProcess {
   let closed = false
   let ready = false
   const pending: ViewerEvent[] = []
+  const scope = sessionId !== undefined ? { sessionId } : undefined
   const emitError = (error: unknown) => {
     if (!closed) onEvent(toErrorEvent(error))
   }
 
-  const listenerPromise = plugin.addListener("viewerEvent", ({ payload }) => {
-    if (closed) return
+  const listenerPromise = plugin.addListener("viewerEvent", ({ sessionId: eventSessionId, payload }) => {
+    if (closed || (sessionId !== undefined && eventSessionId !== undefined && eventSessionId !== sessionId)) return
     try {
       const event = JSON.parse(payload) as ViewerEvent
       if (ready) onEvent(event)
@@ -180,7 +190,7 @@ export function spawnCapacitorDesktopViewer(
     for (const queued of pending.splice(0)) {
       if (!closed) onEvent(queued)
     }
-    if (!closed) await plugin.open()
+    if (!closed) await plugin.open(scope)
   })
   openPromise.catch(emitError)
 
@@ -192,7 +202,7 @@ export function spawnCapacitorDesktopViewer(
       const payload = JSON.stringify(command)
       sendChain = sendChain
         .then(async () => {
-          if (!closed) await plugin.send({ command: payload })
+          if (!closed) await plugin.send({ ...scope, command: payload })
         })
         .catch(emitError)
     },
@@ -200,30 +210,137 @@ export function spawnCapacitorDesktopViewer(
       if (closed) return
       closed = true
       await listenerPromise.then(h => h.remove()).catch(() => {})
-      await plugin.close().catch(() => {})
+      await plugin.close(scope).catch(() => {})
     },
   }
+}
+
+export interface CapacitorNativeDesktopOptions {
+  multiSession?: boolean
+}
+
+interface ManagedDesktopSession extends ActiveNativeDesktop {
+  handle: ReturnType<typeof openNativeDesktopSession>
 }
 
 export function createCapacitorNativeDesktopApi(
   central: CentralApi,
   plugin: ViewerBridgePlugin = DeskFleetBridge,
+  options: CapacitorNativeDesktopOptions = {},
 ): NativeDesktopApi {
-  let active: ReturnType<typeof openNativeDesktopSession> | undefined
+  if (!options.multiSession) {
+    let active: ReturnType<typeof openNativeDesktopSession> | undefined
+    return {
+      async open(request: NativeDesktopRequest): Promise<void> {
+        await active?.close()
+        const session = openNativeDesktopSession(
+          central,
+          request,
+          receive => spawnCapacitorDesktopViewer(receive, plugin),
+          error => console.error("Capacitor native desktop session failed", error),
+          () => { if (active === session) active = undefined },
+        )
+        active = session
+        await session.ready
+      },
+    }
+  }
+
+  const sessions = new Map<string, ManagedDesktopSession>()
+  const listeners = new Set<(active: ActiveNativeDesktop[]) => void>()
+  let nextId = 0
+
+  const snapshot = (): ActiveNativeDesktop[] =>
+    Array.from(sessions.values(), ({ handle: _handle, target, ...item }) => ({ ...item, target: { ...target } }))
+
+  const notify = (): void => {
+    const current = snapshot()
+    for (const listener of listeners) listener(current)
+  }
+
+  function setPresentation(sessionId: string, presentation: NativeDesktopPresentation): boolean {
+    let changed = false
+    for (const item of sessions.values()) {
+      const next = item.sessionId === sessionId
+        ? presentation
+        : (presentation !== "hidden" && item.presentation !== "hidden" ? "hidden" : item.presentation)
+      if (item.presentation !== next) {
+        item.presentation = next
+        changed = true
+      }
+    }
+    return changed
+  }
+
+  async function present(sessionId: string): Promise<void> {
+    const entry = sessions.get(sessionId)
+    if (!entry) return
+    await plugin.present?.({ sessionId })
+    if (entry.status === "disconnected" || entry.status === "error") entry.handle.reconnect()
+    if (setPresentation(sessionId, "fullscreen")) notify()
+  }
+
   return {
+    getActive: snapshot,
+    onActiveChanged(listener) {
+      listeners.add(listener)
+      return () => { listeners.delete(listener) }
+    },
+    present,
+    async disconnect(sessionId: string): Promise<void> {
+      await sessions.get(sessionId)?.handle.close()
+    },
     async open(request: NativeDesktopRequest): Promise<void> {
-      await active?.close()
-      const session = openNativeDesktopSession(
+      const existing = Array.from(sessions.values()).find(item =>
+        item.target.teamId === request.target.teamId
+        && item.target.machineId === request.target.machineId
+        && item.displayId === request.displayId,
+      )
+      if (existing) {
+        await present(existing.sessionId)
+        return
+      }
+
+      const sessionId = `desktop-${++nextId}`
+      setPresentation(sessionId, "fullscreen")
+      const entry: ManagedDesktopSession = {
+        sessionId,
+        target: { ...request.target },
+        displayId: request.displayId,
+        title: "",
+        status: "connecting",
+        presentation: "fullscreen",
+        handle: undefined!,
+      }
+      entry.handle = openNativeDesktopSession(
         central,
         request,
-        receive => spawnCapacitorDesktopViewer(receive, plugin),
+        receive => spawnCapacitorDesktopViewer(receive, plugin, sessionId),
         error => console.error("Capacitor native desktop session failed", error),
         () => {
-          if (active === session) active = undefined
+          if (sessions.get(sessionId) === entry) {
+            sessions.delete(sessionId)
+            notify()
+          }
+        },
+        {
+          onState(state) {
+            const idx = state.displays.length > 1 ? state.displays.findIndex(d => d.id === state.displayId) : -1
+            entry.displayId = state.displayId
+            entry.title = state.title
+            entry.display = idx >= 0 ? (state.displays[idx]!.name || (state.displays[idx]!.displayNumber ?? idx + 1)) : undefined
+            entry.status = state.status
+            entry.error = state.error
+            if (sessions.get(sessionId) === entry) notify()
+          },
+          onPresentation(presentation) {
+            if (sessions.get(sessionId) === entry && setPresentation(sessionId, presentation)) notify()
+          },
         },
       )
-      active = session
-      await session.ready
+      sessions.set(sessionId, entry)
+      notify()
+      await entry.handle.ready
     },
   }
 }

@@ -26,16 +26,21 @@ struct Controls {
 }
 
 /// # Safety
-/// Swift passes the live overlay wrapper on the main thread. The returned
-/// owner must be destroyed there, before the wrapper is discarded.
+/// Swift passes the live overlay wrapper and a valid NUL-terminated `session_id` on the main thread.
+/// The returned owner must be destroyed there, before the wrapper is discarded.
 #[unsafe(no_mangle)]
 unsafe extern "C" fn deskfleet_ios_controls_create(
     wrapper: &UIView,
+    session_id: *const c_char,
     identity: u64,
     callback: Option<ActionCallback>,
 ) -> *mut Controls {
     ensure_ui_sets();
-    let slot = ControlsSlot::new(ToolbarState::default(), move |action| {
+    // SAFETY: Caller keeps `session_id` valid for this call when non-null.
+    let session_id = unsafe { crate::android::cstr_arg(session_id) }
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned);
+    let slot = ControlsSlot::for_session(session_id, ToolbarState::default(), move |action| {
         if let Some(callback) = callback
             && let Ok(json) = serde_json::to_string(&action)
             && let Ok(json) = CString::new(json)

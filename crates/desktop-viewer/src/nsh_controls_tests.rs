@@ -499,3 +499,30 @@ fn mobile_input_bar_renders_placeholder_and_composing_text_with_nonzero_bounds()
     harness.update(|s| s.composing_text = "nihao".into());
     assert!(harness.has_text("nihao"));
 }
+
+#[test]
+fn drawer_button_requires_mobile_capability_and_toggles_between_drawer_and_fullscreen() {
+    let (desktop, _) = mount(connected(false));
+    assert!(desktop.find("Collapse to drawer").is_none());
+
+    let (mobile_no_drawer, _) = mount(connected(true));
+    assert!(mobile_no_drawer.find("Collapse to drawer").is_none());
+
+    let mut state = connected(true);
+    state.can_drawer = true;
+    let (harness, actions) = mount(state);
+    assert!(harness.find("Collapse to drawer").is_some());
+    harness.press("Collapse to drawer");
+    assert_eq!(*actions.lock().unwrap(), [ToolbarAction::ToggleDrawer]);
+
+    harness.update(|s| s.drawer = true);
+    assert!(harness.find("Collapse to drawer").is_none());
+    assert!(harness.find("Expand to full screen").is_some());
+    harness.press("Config");
+    assert!(harness.has_text("Expand to full screen"));
+    harness.press("Expand to full screen");
+    assert_eq!(
+        *actions.lock().unwrap(),
+        [ToolbarAction::ToggleDrawer, ToolbarAction::ToggleDrawer]
+    );
+}

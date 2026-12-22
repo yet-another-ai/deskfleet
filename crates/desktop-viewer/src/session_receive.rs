@@ -174,6 +174,7 @@ pub(super) async fn receive(
     proxy: WindowNotifier,
     shutdown: &mut watch::Receiver<bool>,
     (width, height): (u32, u32),
+    sink: protocol::Sink,
 ) -> Result<(), Error> {
     let codec = receiver.codec();
     let (mut packets, incoming) = decode_input::channel(codec);
@@ -200,6 +201,7 @@ pub(super) async fn receive(
     };
     let mut meter = Meter::new(started);
     let decoded_frames = Arc::clone(&frames);
+    let worker_sink = sink.clone();
     let mut worker = tokio::task::spawn_blocking(move || -> Result<(), Error> {
         let Ok(first_batch) = incoming.recv_blocking() else {
             return Ok(());
@@ -243,7 +245,7 @@ pub(super) async fn receive(
             };
             if let Some(frame) = decoder.next_frame(timeout, &decoded_frames, &decoded_count)? {
                 if !announced {
-                    protocol::emit(json!({"type":"videoReady"}))?;
+                    worker_sink.emit(json!({"type":"videoReady"}))?;
                     announced = true;
                 }
                 tracing::debug!(
@@ -285,7 +287,9 @@ pub(super) async fn receive(
     let mut health = Health::default();
     let mut keyframe_recoveries = 0_u64;
     let mut recovery_total_ms = 0_u64;
-    stream_stats::publish(Default::default());
+    if frames.is_surface_attached() {
+        stream_stats::publish(Default::default());
+    }
     let mut completed = None;
     let result: Result<(), Error> = async {
         loop {
@@ -363,13 +367,17 @@ pub(super) async fn receive(
                         media_idle_ms = health.media_idle(now).map(|value| value.as_millis() as u64),
                         "viewer receive health"
                     );
-                    stream_stats::publish(stats);
+                    if frames.is_surface_attached() {
+                        stream_stats::publish(stats);
+                    }
                 },
             }
         }
         Ok(())
     }.await;
-    stream_stats::publish(Default::default());
+    if frames.is_surface_attached() {
+        stream_stats::publish(Default::default());
+    }
     stopped.store(true, Ordering::Release);
     drop(packets);
     match completed {
@@ -393,6 +401,7 @@ pub(super) async fn receive(
     _proxy: WindowNotifier,
     _shutdown: &mut watch::Receiver<bool>,
     _size: (u32, u32),
+    _sink: protocol::Sink,
 ) -> Result<(), Error> {
     Err("native desktop decoding is supported on Linux, Windows, macOS, Android, and iOS".into())
 }

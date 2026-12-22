@@ -12,6 +12,8 @@ interface Args {
   width: number
   height: number
   mobile: boolean
+  canDrawer: boolean
+  drawer: boolean
   status: Status
   platform: "darwin" | "win32" | "linux"
   control: boolean
@@ -37,7 +39,7 @@ const meta = {
     quality: { control: "select", options: ["good", "fair", "poor", "waiting"] },
   },
   args: {
-    width: 960, height: 580, mobile: false, status: "connected", platform: "darwin",
+    width: 960, height: 580, mobile: false, canDrawer: false, drawer: false, status: "connected", platform: "darwin",
     control: true, paused: false, inputError: "", error: "", rotation: "0",
     keyboardOpen: false, inputSecure: false, composingText: "", zoom: 1,
     fps: 60, bitrateMbps: 8.4, quality: "good",
@@ -50,7 +52,7 @@ const meta = {
         const locale = typeof globals.locale === "string" ? globals.locale : null
         return createSnapshot(
           {
-            mobile: args.mobile, paused: args.paused, rotation: args.rotation,
+            mobile: args.mobile, canDrawer: args.canDrawer, drawer: args.drawer, paused: args.paused, rotation: args.rotation,
             keyboardOpen: args.keyboardOpen, inputSecure: args.inputSecure, composingText: args.composingText,
             dark: theme === "dark", insets: args.mobile ? [0, 12, 0, 16] : [0, 0, 0, 0],
             ui: {
@@ -81,9 +83,9 @@ export const DesktopPausedAndWarning: Story = {
   args: { paused: true, inputError: "Accessibility permission required", fps: 28, bitrateMbps: 2.1, quality: "poor" },
 }
 export const DesktopViewOnly: Story = { args: { control: false } }
-export const MobilePhone: Story = { args: { width: 390, height: 700, mobile: true, platform: "linux", zoom: 1.35 } }
+export const MobilePhone: Story = { args: { width: 390, height: 700, mobile: true, canDrawer: true, platform: "linux", zoom: 1.35 } }
 export const MobileInputBar: Story = {
-  args: { width: 390, height: 700, mobile: true, keyboardOpen: true, composingText: "git status --short" },
+  args: { width: 390, height: 700, mobile: true, canDrawer: true, keyboardOpen: true, composingText: "git status --short" },
 }
 export const Connecting: Story = { args: { status: "connecting", quality: "waiting" } }
 export const ConnectionError: Story = {

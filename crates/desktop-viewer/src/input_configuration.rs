@@ -37,6 +37,7 @@ impl Configuration {
 
     pub(crate) fn reply(
         &mut self,
+        sink: &protocol::Sink,
         id: u64,
         control: bool,
         audio: bool,
@@ -45,7 +46,7 @@ impl Configuration {
         if !self.accept(id) {
             return Ok(false);
         }
-        acknowledge(control, audio, error)?;
+        acknowledge(sink, control, audio, error)?;
         Ok(true)
     }
 
@@ -58,20 +59,31 @@ impl Configuration {
         }
     }
 
-    pub(crate) fn fail(&mut self, control: bool, audio: bool, reason: &str) -> Result<(), Error> {
+    pub(crate) fn fail(
+        &mut self,
+        sink: &protocol::Sink,
+        control: bool,
+        audio: bool,
+        reason: &str,
+    ) -> Result<(), Error> {
         if self.pending.take().is_some() {
-            acknowledge(control, audio, Some(reason.into()))?;
+            acknowledge(sink, control, audio, Some(reason.into()))?;
         }
         Ok(())
     }
 }
 
-fn acknowledge(control: bool, audio: bool, error: Option<String>) -> Result<(), Error> {
+fn acknowledge(
+    sink: &protocol::Sink,
+    control: bool,
+    audio: bool,
+    error: Option<String>,
+) -> Result<(), Error> {
     let mut event = json!({"type":"configured", "control":control, "audio":audio});
     if let Some(error) = error {
         event["error"] = error.into();
     }
-    protocol::emit(event)?;
+    sink.emit(event)?;
     Ok(())
 }
 
@@ -82,9 +94,10 @@ mod tests {
     #[test]
     fn channel_close_settles_the_request_before_its_late_reply() {
         let mut state = Configuration::default();
+        let sink = protocol::Sink::default();
         state.request(true, false).unwrap();
         state
-            .fail(false, false, "Desktop input channel closed")
+            .fail(&sink, false, false, "Desktop input channel closed")
             .unwrap();
         assert!(!state.pending());
         state.request(true, false).unwrap();

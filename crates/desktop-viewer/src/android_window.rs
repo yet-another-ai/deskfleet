@@ -92,5 +92,5 @@ pub extern "system" fn Java_io_github_yet_1another_1ai_deskfleet_nativedesktop_D
         3 => PointerPhase::End,
         _ => return,
     };
-    crate::android::send_pointer(phase, (x, y));
+    crate::android::send_pointer(crate::android::DEFAULT_SESSION_ID, phase, (x, y));
 }

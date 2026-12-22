@@ -17,7 +17,7 @@ use objc2_ui_kit::{
     UIPanGestureRecognizer, UIScrollTypeMask, UITouch, UITouchType, UIView,
 };
 
-use crate::android::{send_pointer, send_touch};
+use crate::android::{RenderCommand, send_pointer, send_render};
 use crate::clipboard::ClipboardIntent;
 use crate::input::PointerPhase;
 use crate::ios_window::VideoView;
@@ -65,15 +65,22 @@ define_class!(
             if !self.isEnabled() || !matches!(state(recognizer), State::Began | State::Changed) {
                 return;
             }
-            if let Some(view) = self.view() {
+            if let Some(view) = self.view().and_then(|v| v.downcast::<VideoView>().ok())
+                && !view.stopped()
+            {
                 let point = recognizer.locationInView(Some(&view));
-                send_pointer(PointerPhase::Hover, pixels(point, &view));
+                send_pointer(view.session_id(), PointerPhase::Hover, pixels(point, &view));
             }
         }
 
         #[unsafe(method(pointerScroll:))]
         fn scroll(&self, recognizer: &UIPanGestureRecognizer) {
-            let Some(view) = self.view() else { return };
+            let Some(view) = self.view().and_then(|v| v.downcast::<VideoView>().ok()) else {
+                return;
+            };
+            if view.stopped() {
+                return;
+            }
             let delta = recognizer.translationInView(Some(&view));
             recognizer.setTranslation_inView(CGPoint::ZERO, Some(&view));
             if !self.isEnabled() || !matches!(state(recognizer), State::Began | State::Changed | State::Ended)
@@ -84,7 +91,16 @@ define_class!(
             let direction = if self.ivars().reverse_scroll.get() { 1. } else { -1. };
             // UIKit reports scroll distances in logical points, as do the
             // desktop viewer and browser's pixel-mode wheel events.
-            send_touch(5, x, y, direction * delta.x, direction * delta.y);
+            send_render(
+                view.session_id(),
+                RenderCommand::Touch {
+                    kind: 5,
+                    x,
+                    y,
+                    dx: direction * delta.x,
+                    dy: direction * delta.y,
+                },
+            );
         }
     }
 );
@@ -100,7 +116,11 @@ impl PointerRecognizer {
             {
                 view.sync_clipboard(ClipboardIntent::Paste);
             }
-            send_pointer(phase, pixels(touch.locationInView(Some(&view)), &view));
+            send_pointer(
+                view.session_id(),
+                phase,
+                pixels(touch.locationInView(Some(&view)), &view),
+            );
         }
     }
 }
