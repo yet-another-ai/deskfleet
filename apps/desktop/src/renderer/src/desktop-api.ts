@@ -201,12 +201,12 @@ export function createDesktopRendererClient(
     muxChannels: messageChannelsClient(mainCtx, muxChannelEvents),
     settings: { ...settingsRaw, onChanged: l => onEvent(mainCtx, settingsChangedEvent, l) },
   }
-  const incomingShareBase = bridge.platform === "darwin" ? invokeApi(mainCtx, incomingShareEvents) : undefined
-  const incomingShare: IncomingShareApi | undefined = incomingShareBase ? {
+  const incomingShareBase = invokeApi(mainCtx, incomingShareEvents)
+  const incomingShare: IncomingShareApi = {
     takePending: async () => (await incomingShareBase.takePending()) ?? undefined,
     discard: shareId => incomingShareBase.discard(shareId),
     onPending: listener => onEvent(mainCtx, incomingShareEvent, () => listener()),
-  } : undefined
+  }
   const sendTag = defineInvoke(mainCtx, googleTagEvents.send)
   const getContext = defineInvoke(mainCtx, centralContextEvent)
   return {

@@ -305,8 +305,20 @@ non-symlink files directly from that batch directory without a second copy,
 removes the batch directory on discard, and exposes them through the same
 `incomingShareApiKey` SDK plugin.
 
-On all platforms, machine folder transfers and session attachment uploads stream
-through `FilesApi` in bounded chunks without buffering entire files in JS
+On Windows, the NSIS installer registers a per-user `SendTo` shortcut
+(`%APPDATA%\Microsoft\Windows\SendTo\DeskFleet.lnk`) invoking
+`deskfleet.exe --share`. Cold starts (`process.argv`) and warm starts
+(`second-instance`) validate regular non-symlink paths directly in place with
+zero copies and never delete user source files on discard.
+
+On Linux, the DEB, RPM, AUR, and Nix packages install a hidden
+`io.github.yet_another_ai.deskfleet.share.desktop` (`Exec=deskfleet --share %F`)
+entry for file managers' **Open With** menus plus a KDE Dolphin Service Menu
+(`/usr/share/kio/servicemenus/io.github.yet_another_ai.deskfleet.share.desktop`),
+feeding into the same zero-copy `--share` CLI handoff.
+
+On both platforms, machine folder transfers and session attachment uploads
+stream through `FilesApi` in bounded chunks without buffering entire files in JS
 memory. Discarding a share removes its staging directory, and startup sweeps
 remove stale directories older than 24 hours.
 

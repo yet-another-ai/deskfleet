@@ -29,6 +29,10 @@ chmod 4755 %{buildroot}/usr/lib/deskfleet/chrome-sandbox
 install -Dm755 %{_sourcedir}/deskfleet %{buildroot}/usr/bin/deskfleet
 install -Dm644 %{_sourcedir}/io.github.yet_another_ai.deskfleet.desktop \
   %{buildroot}/usr/share/applications/io.github.yet_another_ai.deskfleet.desktop
+install -Dm644 %{_sourcedir}/io.github.yet_another_ai.deskfleet.share.desktop \
+  %{buildroot}/usr/share/applications/io.github.yet_another_ai.deskfleet.share.desktop
+install -Dm644 %{_sourcedir}/io.github.yet_another_ai.deskfleet.share-servicemenu.desktop \
+  %{buildroot}/usr/share/kio/servicemenus/io.github.yet_another_ai.deskfleet.share.desktop
 install -Dm644 %{_sourcedir}/icon.png \
   %{buildroot}/usr/share/icons/hicolor/256x256/apps/io.github.yet_another_ai.deskfleet.png
 install -Dm644 %{_sourcedir}/LICENSE %{buildroot}/usr/share/licenses/deskfleet/LICENSE
@@ -40,6 +44,8 @@ ln -s /usr/lib/deskfleet/LICENSES.chromium.html %{buildroot}/usr/share/licenses/
 /usr/lib/deskfleet
 /usr/bin/deskfleet
 /usr/share/applications/io.github.yet_another_ai.deskfleet.desktop
+/usr/share/applications/io.github.yet_another_ai.deskfleet.share.desktop
+/usr/share/kio/servicemenus/io.github.yet_another_ai.deskfleet.share.desktop
 /usr/share/icons/hicolor/256x256/apps/io.github.yet_another_ai.deskfleet.png
 /usr/share/licenses/deskfleet/LICENSE
 /usr/share/licenses/deskfleet/LICENSE.packaging

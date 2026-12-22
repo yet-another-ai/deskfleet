@@ -29,7 +29,15 @@ provides=("deskfleet=$pkgver")
 conflicts=('deskfleet')
 # Preserve the bundled Electron executable and its native addon unchanged.
 options=('!strip' '!debug')
-source=('deskfleet' 'io.github.yet_another_ai.deskfleet.desktop' 'icon.png' 'LICENSE' 'LICENSE.packaging')
+source=(
+  'deskfleet'
+  'io.github.yet_another_ai.deskfleet.desktop'
+  'io.github.yet_another_ai.deskfleet.share.desktop'
+  'io.github.yet_another_ai.deskfleet.share-servicemenu.desktop'
+  'icon.png'
+  'LICENSE'
+  'LICENSE.packaging'
+)
 sha256sums=(@HELPER_HASHES@)
 @ARCHIVE_SOURCES@
 
@@ -47,6 +55,10 @@ package() {
   install -Dm755 "$srcdir/deskfleet" "$pkgdir/usr/bin/deskfleet"
   install -Dm644 "$srcdir/io.github.yet_another_ai.deskfleet.desktop" \
     "$pkgdir/usr/share/applications/io.github.yet_another_ai.deskfleet.desktop"
+  install -Dm644 "$srcdir/io.github.yet_another_ai.deskfleet.share.desktop" \
+    "$pkgdir/usr/share/applications/io.github.yet_another_ai.deskfleet.share.desktop"
+  install -Dm644 "$srcdir/io.github.yet_another_ai.deskfleet.share-servicemenu.desktop" \
+    "$pkgdir/usr/share/kio/servicemenus/io.github.yet_another_ai.deskfleet.share.desktop"
   install -Dm644 "$srcdir/icon.png" \
     "$pkgdir/usr/share/icons/hicolor/256x256/apps/io.github.yet_another_ai.deskfleet.png"
   install -Dm644 "$srcdir/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"

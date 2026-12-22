@@ -32,7 +32,15 @@ function fixture(context: TestContext, version = "1.2.3"): string {
   writeFileSync(join(directory, "Cargo.toml"), `[workspace.package]\nversion = "${version}"\n`)
   writeFileSync(join(directory, "LICENSE"), "Product license\n")
   copyFileSync(join(repository, "docs/content/public/logo.png"), join(directory, "docs/content/public/logo.png"))
-  for (const filename of ["deb-control.in", "deskfleet", "deskfleet.spec.in", "io.github.yet_another_ai.deskfleet.desktop", "LICENSE.packaging"]) {
+  for (const filename of [
+    "deb-control.in",
+    "deskfleet",
+    "deskfleet.spec.in",
+    "io.github.yet_another_ai.deskfleet.desktop",
+    "io.github.yet_another_ai.deskfleet.share.desktop",
+    "io.github.yet_another_ai.deskfleet.share-servicemenu.desktop",
+    "LICENSE.packaging",
+  ]) {
     copyFileSync(join(repository, "packaging/linux", filename), join(directory, "packaging/linux", filename))
   }
   return directory
@@ -193,6 +201,8 @@ test("builds installable deb and rpm packages from desktop archives", { skip: !b
     "./usr/lib/deskfleet/resources/app.asar",
     "./usr/lib/deskfleet/resources/app.asar.unpacked/out/main/deskfleet.node",
     "./usr/share/applications/io.github.yet_another_ai.deskfleet.desktop",
+    "./usr/share/applications/io.github.yet_another_ai.deskfleet.share.desktop",
+    "./usr/share/kio/servicemenus/io.github.yet_another_ai.deskfleet.share.desktop",
     "./usr/share/icons/hicolor/256x256/apps/io.github.yet_another_ai.deskfleet.png",
     "./usr/share/doc/deskfleet/copyright",
     "./usr/share/doc/deskfleet/LICENSE.electron.txt",
@@ -207,6 +217,8 @@ test("builds installable deb and rpm packages from desktop archives", { skip: !b
     "/usr/lib/deskfleet/deskfleet",
     "/usr/lib/deskfleet/chrome-sandbox",
     "/usr/share/applications/io.github.yet_another_ai.deskfleet.desktop",
+    "/usr/share/applications/io.github.yet_another_ai.deskfleet.share.desktop",
+    "/usr/share/kio/servicemenus/io.github.yet_another_ai.deskfleet.share.desktop",
     "/usr/share/licenses/deskfleet/LICENSE",
   ]) assert.ok(files.includes(member), member)
 })

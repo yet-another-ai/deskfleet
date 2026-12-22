@@ -239,6 +239,16 @@ function buildDeb(
     join(root, "usr/share/applications/io.github.yet_another_ai.deskfleet.desktop"),
     0o644,
   )
+  install(
+    join(payload, "io.github.yet_another_ai.deskfleet.share.desktop"),
+    join(root, "usr/share/applications/io.github.yet_another_ai.deskfleet.share.desktop"),
+    0o644,
+  )
+  install(
+    join(payload, "io.github.yet_another_ai.deskfleet.share-servicemenu.desktop"),
+    join(root, "usr/share/kio/servicemenus/io.github.yet_another_ai.deskfleet.share.desktop"),
+    0o644,
+  )
   writeDebianIcon(root, payload)
   writeLicenses(root, payload, "usr/share/doc")
   copyFileSync(join(payload, "LICENSE"), join(root, "usr/share/doc/deskfleet/copyright"))
@@ -303,6 +313,8 @@ function stagePayload(
     [join(template, "deskfleet"), join(payload, "deskfleet"), 0o755],
     [join(template, "deskfleet.spec.in"), join(payload, "deskfleet.spec.in"), 0o644],
     [join(template, "io.github.yet_another_ai.deskfleet.desktop"), join(payload, "io.github.yet_another_ai.deskfleet.desktop"), 0o644],
+    [join(template, "io.github.yet_another_ai.deskfleet.share.desktop"), join(payload, "io.github.yet_another_ai.deskfleet.share.desktop"), 0o644],
+    [join(template, "io.github.yet_another_ai.deskfleet.share-servicemenu.desktop"), join(payload, "io.github.yet_another_ai.deskfleet.share-servicemenu.desktop"), 0o644],
     [join(template, "LICENSE.packaging"), join(payload, "LICENSE.packaging"), 0o644],
     [join(directory, "LICENSE"), join(payload, "LICENSE"), 0o644],
     [join(directory, "docs/content/public/logo.png"), join(payload, "icon.png"), 0o644],
