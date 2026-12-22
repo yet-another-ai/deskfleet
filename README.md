@@ -206,7 +206,8 @@ flowchart LR
 | `deskfleet-protocol` | [`crates/protocol`](crates/protocol) | Central Rust wire contracts and protocol version; generates `@deskfleet/protocol/generated/central-control` |
 | `deskfleet-native` | [`crates/native`](crates/native) | Platform capabilities (WebRTC peers, PTY terminals, desktop capture/media) independent of Node.js |
 | `deskfleet-node` | [`crates/node`](crates/node) | Thin `napi-rs` bindings exposing `deskfleet-native` and local catalog persistence as `@deskfleet/native` |
-| `deskfleet-desktop-viewer` | [`crates/desktop-viewer`](crates/desktop-viewer) | Independent native remote desktop viewer window (`winit` / `wgpu`) |
+| `deskfleet-desktop-viewer` | [`crates/desktop-viewer`](crates/desktop-viewer) | Reusable native remote desktop viewer library (GPUI / NSH, Android, iOS, HarmonyOS) |
+| `deskfleet-native-ui` | [`crates/native-ui`](crates/native-ui) | Unified desktop native GPUI/NSH window host (`viewer` and `exit-prompt`) |
 | `deskfleet-capture` / `encoder` / `input` | [`crates/capture`](crates/capture), [`crates/encoder`](crates/encoder), [`crates/input`](crates/input) | Cross-platform screen capture, video encoding (`nvenc`, platform codecs), and input injection |
 | `deskfleet-linux-desktop` / `gstreamer-media` / `wayland` / `x11` | [`crates/linux-desktop`](crates/linux-desktop) | Linux Wayland Portal/PipeWire and X11 desktop capture, media, and input backends |
 | `deskfleet-windows-desktop` | [`crates/windows-desktop`](crates/windows-desktop) | Windows desktop capture and input backend |

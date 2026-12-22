@@ -7,7 +7,6 @@ import { useEventListener, useStorage, useTitle } from "@vueuse/core"
 import { useI18n } from "vue-i18n"
 import { RouterView } from "vue-router"
 import { Monitor, Orbit } from "@lucide/vue"
-import type { ApplicationExitPrompt } from "@deskfleet/client/application"
 import type { HostApi } from "@deskfleet/client/desktop-api"
 import type { IncomingShare } from "@deskfleet/client/incoming-share"
 import type { OnboardingState } from "@deskfleet/client/onboarding"
@@ -21,7 +20,6 @@ import BrandLogo from "./components/common/BrandLogo.vue"
 import SeasonalAppIconPrompt from "./components/common/SeasonalAppIconPrompt.vue"
 import TeamAccessDialog from "./components/account/TeamAccessDialog.vue"
 import TeamOnboarding from "./components/account/TeamOnboarding.vue"
-import ExitRunningSessionsDialog from "./components/session/ExitRunningSessionsDialog.vue"
 import ShareTargetDialog from "./components/share/ShareTargetDialog.vue"
 import AccountFooter from "./components/sidebar/AccountFooter.vue"
 import AccountNotices from "./components/sidebar/AccountNotices.vue"
@@ -164,13 +162,6 @@ if (props.host.onOpenNotificationSession) {
   onBeforeUnmount(stopNotificationNavigation)
   watch([ready, account, teams, notificationsEnabled], () => { void navigateToNotificationSession() }, { immediate: true })
 }
-const exitPrompt = ref<ApplicationExitPrompt | null>(null)
-if (props.host.application?.exit) {
-  const exitApi = props.host.application.exit
-  const stopExitPrompt = exitApi.onPromptChanged(prompt => { exitPrompt.value = prompt })
-  onBeforeUnmount(stopExitPrompt)
-  void exitApi.getPrompt().then(prompt => { if (prompt && !exitPrompt.value) exitPrompt.value = prompt }).catch(() => {})
-}
 const machineScopeKey = computed(() => JSON.stringify([account.value.serverUrl, account.value.user?.id, session.teamId.value, machine.value?.id]))
 const route = router.currentRoute
 const returnParams = new URLSearchParams(location.search)
@@ -294,14 +285,7 @@ function closeIncomingShare(): void {
     <TeamAccessDialog v-if="dialog === 'create-team' || dialog === 'join-team'" :mode="dialog === 'create-team' ? 'create' : 'join'" @close="dialog = undefined" />
     <AddMachineDialog v-if="dialog === 'add-machine' && team" @close="dialog = undefined" />
     <ShareTargetDialog v-if="activeIncomingShare && incomingShare" :share="activeIncomingShare" @close="closeIncomingShare" />
-      <ExitRunningSessionsDialog
-        v-if="exitPrompt && host.application?.exit"
-        :prompt="exitPrompt"
-        :confirm="autoContinue => host.application!.exit!.respond({ confirmed: true, autoContinue })"
-        :cancel="() => { exitPrompt = null; return host.application!.exit!.respond({ confirmed: false }) }"
-        @open-session="openTargetSession"
-      />
-      <SeasonalAppIconPrompt />
+    <SeasonalAppIconPrompt />
     </div>
   </AppContextMenu>
 </template>

@@ -283,7 +283,7 @@ developer directory points at CommandLineTools, select Xcode for the command:
 
 ```sh
 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodebuild -downloadComponent MetalToolchain
-DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer mise run viewer:build
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer mise run native-ui:build
 ```
 
 mise loads

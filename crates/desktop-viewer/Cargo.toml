@@ -11,10 +11,6 @@ publish.workspace = true
 [lib]
 crate-type = ["rlib", "cdylib", "staticlib"]
 
-[[bin]]
-name = "deskfleet-viewer"
-path = "src/main.rs"
-
 [dependencies]
 async-channel = "2"
 deskfleet-viewer-controls.workspace = true

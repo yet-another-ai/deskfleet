@@ -8,8 +8,9 @@ use std::rc::Rc;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateIconFromResourceEx, DestroyIcon, HICON, ICON_BIG, ICON_SMALL, IsWindow, LR_DEFAULTCOLOR,
-    SendMessageW, WM_SETICON,
+    CreateIconFromResourceEx, DestroyIcon, HICON, HWND_NOTOPMOST, HWND_TOPMOST, ICON_BIG,
+    ICON_SMALL, IsWindow, LR_DEFAULTCOLOR, SW_RESTORE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
+    SendMessageW, SetForegroundWindow, SetWindowPos, ShowWindow, WM_SETICON,
 };
 
 // CreateIconFromResourceEx requires DWORD-aligned resource bytes.
@@ -22,7 +23,7 @@ static ICON_RESOURCE: IconResource = {
     IconResource(bytes)
 };
 
-pub(crate) struct WindowIcon {
+pub struct WindowIcon {
     hwnd: HWND,
     icon: HICON,
     previous_big: LPARAM,
@@ -32,7 +33,7 @@ pub(crate) struct WindowIcon {
 }
 
 impl WindowIcon {
-    pub(crate) fn new(window: &gpui::Window) -> Result<Self, crate::Error> {
+    pub fn new(window: &gpui::Window) -> Result<Self, crate::Error> {
         let RawWindowHandle::Win32(handle) = HasWindowHandle::window_handle(window)?.as_raw()
         else {
             return Err("window icon requires a Win32 window".into());
@@ -66,6 +67,24 @@ impl WindowIcon {
             previous_small: LPARAM(previous_small.0),
             _thread: PhantomData,
         })
+    }
+
+    /// Raise this window above sibling app windows even when Windows'
+    /// foreground lock prevents `SetForegroundWindow` from stealing focus
+    /// across the Electron -> `deskfleet-native-ui` process boundary.
+    pub fn raise(&self) {
+        // SAFETY: This owner stays on the window's UI thread and checks
+        // `IsWindow` before touching the HWND.
+        unsafe {
+            if !IsWindow(Some(self.hwnd)).as_bool() {
+                return;
+            }
+            let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW;
+            let _ = ShowWindow(self.hwnd, SW_RESTORE);
+            let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, flags);
+            let _ = SetWindowPos(self.hwnd, Some(HWND_NOTOPMOST), 0, 0, 0, 0, flags);
+            let _ = SetForegroundWindow(self.hwnd);
+        }
     }
 }
 

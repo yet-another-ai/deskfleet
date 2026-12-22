@@ -3196,6 +3196,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "deskfleet-native-ui"
+version = "0.35.0"
+dependencies = [
+ "async-channel",
+ "deskfleet-desktop-viewer",
+ "gpui-fast",
+ "gpui-fast-platform",
+ "nsh-base",
+ "nsh-bundler",
+ "nsh-engine",
+ "nsh-platform-gpui",
+ "serde",
+ "serde_json",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "deskfleet-node"
 version = "0.35.0"
 dependencies = [

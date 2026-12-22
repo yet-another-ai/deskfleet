@@ -97,10 +97,6 @@ export function startDesktopHost(): void {
       configureRendererSecurity: true,
       application: {
         requestRestart: async () => { if (await (exitPrompt?.confirmOrPrompt("restart") ?? true)) await lifecycle.restart() },
-        exit: {
-          getPrompt: () => exitPrompt?.getPrompt() ?? null,
-          respond: decision => exitPrompt?.respond(decision) ?? Promise.resolve(),
-        },
       },
       onAppearanceReady: () => {
         createTray({
@@ -155,7 +151,7 @@ export function startDesktopHost(): void {
       workspaceDirectory,
       closeServices,
       linuxKeyring: { path: linuxKeyringPath, appliedUseSystemKeyring, overriddenExternally },
-      exitPrompt: { showWindow: () => windows.showMainWindow() },
+      exitPrompt: { onOpenSession: target => void windows.openNotificationSession(target) },
       onNotificationSession: event => void windows.openNotificationSession(event),
       onIncomingShare: () => {
         if (!initialized) return

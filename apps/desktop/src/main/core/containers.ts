@@ -1,21 +1,22 @@
+import type { ApplicationExitPrompt } from "@deskfleet/client/application"
 import { desktopAccountOwner, desktopCoreOwner, requirePluginOwner } from "@deskfleet/client/core/owner"
 import { mountPlugin, startPluginContainers, type PluginBoundary, type PluginDefinition } from "@deskfleet/client/core/plugin-host"
 import { TaskNotificationMonitor } from "@deskfleet/client/task-notification-monitor"
 import type { UpdateState } from "@deskfleet/client/updates"
-import { app, powerSaveBlocker, type BrowserWindow, type PowerSaveBlocker } from "electron"
+import { app, nativeTheme, powerSaveBlocker, type BrowserWindow, type PowerSaveBlocker } from "electron"
 import {
   createContainer, createNoopLogger, dispose, peek, provide, resolve, start, stop,
   type KeyReference, type Logger, type ProvidedKey,
 } from "injeca"
 import { join } from "node:path"
-import { applicationExitPromptChangedEvent, type NotificationSessionTarget } from "../../shared/ipc-events.ts"
+import type { NotificationSessionTarget } from "../../shared/ipc-events.ts"
 import { builtinDesktopAccountPlugins, builtinDesktopCorePlugins } from "../plugins/index.ts"
 import { centralApiSdkKey } from "../sdk/account.ts"
 import { createScopedPluginMainEventa, pluginMainEventaKey } from "../sdk/eventa.ts"
 import { desktopThemeSdkKey } from "../sdk/themes.ts"
 import { DESKTOP_MAIN_SYSTEM_SDK_KEYS, desktopLifecycleSystemKey, httpCentralSystemKey, mainIpcSystemKey, windowIpcSystemKey } from "../sdk/system/index.ts"
 import { provideAppearance } from "./appearance.ts"
-import { provideApplication, type ApplicationExitHost } from "./application.ts"
+import { provideApplication } from "./application.ts"
 import { provideLocalApplications } from "./applications.ts"
 import { AuvPermissionsController } from "./auv-permissions-controller.ts"
 import { prepareAuv } from "./auv.ts"
@@ -39,6 +40,11 @@ import { createLocalAgentRuntime } from "./local-agent-runtime.ts"
 import { provideLocalChannels } from "./local-channels.ts"
 import { provideMuxChannels } from "./mux-channels.ts"
 import { provideNativeDesktop } from "./native-desktop.ts"
+import {
+  showFallbackExitMessageBox, spawnNativeExitPrompt,
+  type ExitPromptDialogHandle, type ExitPromptOutcome,
+} from "./native-exit-prompt.ts"
+import { resolveNativeUiExecutable } from "./native-ui-executable.ts"
 import { provideNetworkDiagnostics } from "./network-diagnostics.ts"
 import { NotificationSettingsController } from "./notification-settings.ts"
 import { DesktopNotifications } from "./notifications.ts"
@@ -75,7 +81,7 @@ export interface DesktopCoreContainerOptions {
   readonly daemonDirectory?: string
   readonly workspaceDirectory?: string
   readonly platform?: NodeJS.Platform
-  readonly application?: { requestRestart?: () => void | Promise<void>; exit?: ApplicationExitHost }
+  readonly application?: { requestRestart?: () => void | Promise<void> }
   readonly onAppearanceReady?: () => void
   readonly configureRendererSecurity?: boolean
   readonly powerSaveBlocker?: Pick<PowerSaveBlocker, "start" | "stop">
@@ -215,7 +221,12 @@ export interface DesktopAccountContainerOptions {
   readonly onNotificationSession?: (target: NotificationSessionTarget) => void
   readonly onIncomingShare?: () => void
   readonly linuxKeyring?: { path: string; appliedUseSystemKeyring: boolean; overriddenExternally: boolean }
-  readonly exitPrompt?: { showWindow: () => Promise<void>; continuePrompt?: () => string }
+  readonly exitPrompt?: {
+    onOpenSession?: (target: NotificationSessionTarget) => void
+    continuePrompt?: () => string
+    openDialog?: (prompt: ApplicationExitPrompt) => ExitPromptDialogHandle
+    fallbackDialog?: (prompt: ApplicationExitPrompt) => Promise<ExitPromptOutcome>
+  }
   readonly plugins?: readonly PluginDefinition[]
   readonly logger?: Logger
 }
@@ -252,14 +263,15 @@ export function createDesktopAccountContainer(options: DesktopAccountContainerOp
   })
 
   const exitPrompt = provide(container, exitPromptCoreKey, {
-    dependsOn: { central: httpCentralSystemKey, localAgent: localAgentCoreKey, mainIpc: mainIpcCoreKey },
+    dependsOn: { central: httpCentralSystemKey, localAgent: localAgentCoreKey },
     build({ dependsOn, on }) {
       const prompt = createExitPrompt({
         registrations: () => dependsOn.localAgent.registrations,
         central: () => dependsOn.central,
-        showWindow: () => options.exitPrompt?.showWindow() ?? Promise.resolve(),
         continuePrompt: () => options.exitPrompt?.continuePrompt ? options.exitPrompt.continuePrompt() : t("exitPrompt.continuePrompt"),
-        publish: value => { void dependsOn.mainIpc.emit(applicationExitPromptChangedEvent, value) },
+        openDialog: options.exitPrompt?.openDialog ?? (value => spawnNativeExitPrompt(resolveNativeUiExecutable(), value, nativeTheme.shouldUseDarkColors ? "dark" : "light")),
+        fallbackDialog: options.exitPrompt?.fallbackDialog ?? showFallbackExitMessageBox,
+        onOpenSession: options.exitPrompt?.onOpenSession,
       })
       on("stop", () => prompt.abort())
       return prompt

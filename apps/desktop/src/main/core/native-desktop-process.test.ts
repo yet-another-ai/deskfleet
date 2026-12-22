@@ -22,14 +22,14 @@ function fixture(platform: NodeJS.Platform) {
   children.push(child)
   vi.mocked(spawn).mockReturnValue(child as unknown as ReturnType<typeof spawn>)
   const receive = vi.fn()
-  const viewer = spawnDesktopViewer("/bundled/deskfleet-viewer", receive)
+  const viewer = spawnDesktopViewer("/bundled/deskfleet-native-ui", receive)
   const options = vi.mocked(spawn).mock.calls[0]![2]!
   return { child, env, receive, viewer, options }
 }
 
 test("Windows launches a visible viewer with accessibility replay disabled only in its environment", () => {
   const { options, env } = fixture("win32")
-  expect(spawn).toHaveBeenCalledExactlyOnceWith("/bundled/deskfleet-viewer", [], expect.any(Object))
+  expect(spawn).toHaveBeenCalledExactlyOnceWith("/bundled/deskfleet-native-ui", ["viewer"], expect.any(Object))
   expect(options.windowsHide).not.toBe(true)
   expect(options.env).toEqual({ ...env, GPUI_VIEW_RETENTION: "0" })
   expect(options.env).not.toBe(env)
