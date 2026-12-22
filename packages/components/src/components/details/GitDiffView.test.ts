@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "vitest"
 import { flushPromises, mount } from "@vue/test-utils"
 import { createPinia, setActivePinia } from "pinia"
+import { nextTick } from "vue"
 import type { GitFileDiff } from "@deskfleet/protocol/git"
 import { i18n } from "../../i18n"
 import { buildPromptContent } from "../../services/composer-attachments.ts"
@@ -8,7 +9,7 @@ import { useAgentSessionsStore } from "../../stores/agent-sessions"
 import { agentInput } from "../../test/agent.ts"
 import AgentUserMessage from "../session/AgentUserMessage.vue"
 import GitDiffView from "./GitDiffView.vue"
-import { createDiffAttachment, formatDiffSelectionLabel, isCommentableDiffLine, normalizeDiffSelection, parseGitDiffLines } from "./git-diff-lines"
+import { createDiffAttachment, formatDiffSelectionLabel, indexDiffLines, isCommentableDiffLine, normalizeDiffSelection, parseGitDiffLines, prepareGitDiff } from "./git-diff-lines"
 
 const PATCH = [
   "diff --git a/src/app.ts b/src/app.ts", "index 1111111..2222222 100644", "--- a/src/app.ts", "+++ b/src/app.ts",
@@ -32,7 +33,7 @@ afterEach(() => {
   host = null
 })
 
-function mountDiff() {
+async function mountDiff(overrides: Partial<InstanceType<typeof GitDiffView>["$props"]> = {}) {
   const pinia = createPinia()
   setActivePinia(pinia)
   const store = useAgentSessionsStore()
@@ -43,15 +44,26 @@ function mountDiff() {
   host.appendChild(diffHost)
   wrapper = mount(GitDiffView, {
     attachTo: diffHost,
-    props: { diff: makeDiff(), loading: false, error: null, connected: true },
+    props: { diff: makeDiff(), loading: false, error: null, connected: true, ...overrides },
     global: { plugins: [pinia, i18n], stubs: { teleport: { inheritAttrs: false, template: "<slot />" } } },
   })
+  await flushPromises()
+  await nextTick()
   return { wrapper, store, textarea: host.querySelector<HTMLTextAreaElement>("[data-composer-input]")! }
 }
 
 test("selection helpers filter non-commentable lines, build prompt blocks, and render cleanly in AgentUserMessage", async () => {
   const lines = parseGitDiffLines(PATCH)
   expect([isCommentableDiffLine(lines[0]), isCommentableDiffLine(lines[4]), isCommentableDiffLine(lines[7])]).toEqual([false, false, true])
+  const indexes = indexDiffLines(lines)
+  expect(indexes.old.get(3)).toBe(9)
+  expect(indexes.new.get(3)).toBe(8)
+  expect(indexes.new.get(12)).toBe(12)
+  const prepared = prepareGitDiff(PATCH)
+  expect(prepared.metadata).toEqual([])
+  expect(prepared.patch).toMatch(/^--- a\/file\n\+\+\+ b\/file\n@@ -1,4 \+1,5 @@/u)
+  expect(prepared.patch).not.toContain("diff --git")
+  expect(prepared.patch).not.toContain("index 1111111")
   expect(normalizeDiffSelection(lines, 3, 7)).toBeNull()
   expect(normalizeDiffSelection(lines, 7, 3)).toEqual({ startIndex: 5, endIndex: 7 })
   expect(formatDiffSelectionLabel(lines, { startIndex: 7, endIndex: 7 })).toBe("L2")
@@ -81,7 +93,7 @@ const labels = (store: ReturnType<typeof useAgentSessionsStore>) =>
   (store.draftAttachments["sess-1"] ?? []).map(a => ("label" in a ? a.label : a.kind))
 
 test("clicking, toggling, splitting, Shift-clicking, cross-hunk dragging, and composer removal sync draftAttachments", async () => {
-  const { wrapper, store, textarea } = mountDiff()
+  const { wrapper, store, textarea } = await mountDiff()
   const buttons = wrapper.findAll("[data-diff-line-select]")
   const selectedCount = () => wrapper.findAll('[data-line-selected="true"]').length
 
@@ -137,4 +149,44 @@ test("clicking, toggling, splitting, Shift-clicking, cross-hunk dragging, and co
   await flushPromises()
   expect(labels(store)).toEqual([])
   expect(selectedCount()).toBe(0)
+})
+
+test("uses the Shiki diff renderer, strips patch headers, preserves metadata and intra-line highlights", async () => {
+  const patch = [
+    "diff --git a/src/app.ts b/src/app.ts",
+    "old mode 100644",
+    "new mode 100755",
+    "index 1111111..2222222",
+    "--- a/src/app.ts",
+    "+++ b/src/app.ts",
+    "@@ -1,2 +1,2 @@",
+    "-const answer = 41",
+    "+const answer = 42",
+    "\\ No newline at end of file",
+  ].join("\n")
+  const { wrapper, store } = await mountDiff({ diff: makeDiff({ patch }) })
+  expect(wrapper.get(".diff-tailwindcss-wrapper").attributes("data-highlighter")).toBe("shiki")
+  expect(wrapper.find(".unified-diff-view").exists()).toBe(true)
+  expect(wrapper.get("[data-git-diff-metadata]").text()).toContain("old mode 100644")
+  expect(wrapper.get("[data-git-diff-metadata]").text()).toContain("new mode 100755")
+  expect(wrapper.find("[data-git-diff-metadata]").text()).not.toContain("diff --git")
+  expect(wrapper.find("[data-git-diff-metadata]").text()).not.toContain("index 1111111")
+  expect(wrapper.find("[data-git-diff-metadata]").text()).not.toContain("--- a/src/app.ts")
+  expect(wrapper.find("[data-git-diff-metadata]").text()).not.toContain("+++ b/src/app.ts")
+  expect(wrapper.findAll("[data-diff-highlight]").length).toBeGreaterThan(0)
+  expect(wrapper.get("[data-git-diff-metadata]").text()).toContain("\\ No newline at end of file")
+  expect(wrapper.findAll(".diff-line-content-operator").every(marker => marker.classes().includes("select-none"))).toBe(true)
+  expect(wrapper.findAll(".diff-line-syntax-raw").map(node => node.text())).toContain("const answer = 42")
+
+  await wrapper.setProps({ wrap: true })
+  await flushPromises()
+  expect(wrapper.find(".unified-diff-view-wrap").exists()).toBe(true)
+  await wrapper.setProps({ viewMode: "split" })
+  await flushPromises()
+  expect(wrapper.find(".split-diff-view").exists()).toBe(true)
+  expect(wrapper.find(".unified-diff-view").exists()).toBe(false)
+  const added = wrapper.get('tr[data-line-index="8"][data-line-kind="added"]')
+  await added.get('[data-diff-line-select][data-line-index="8"]').trigger("click")
+  await flushPromises()
+  expect(labels(store)).toEqual(["src/app.ts · L1"])
 })

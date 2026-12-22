@@ -1,4 +1,5 @@
 @import "katex/dist/katex.min.css";
+@import "@git-diff-view/vue/styles/diff-view-pure.css";
 @import "./theme-tokens.css";
 
 /* Base reset: borders and controls start unstyled. */
@@ -724,6 +725,31 @@ span[style*="--shiki-light"] {
   outline: 2px solid var(--ui-color-focus);
   outline-offset: -2px;
   border-radius: 0.5rem;
+}
+
+/* Git diff line comments: the gutter cell selects lines; content stays selectable for copy-paste. */
+.diff-tailwindcss-wrapper td[data-diff-line-select] {
+  cursor: pointer;
+}
+.diff-tailwindcss-wrapper td[data-line-selected="true"],
+.diff-tailwindcss-wrapper td[data-line-selected="true"] + td {
+  background-color: color-mix(in srgb, var(--ui-color-accent) 15%, transparent) !important;
+}
+.diff-tailwindcss-wrapper td[data-line-selected="true"] {
+  box-shadow: inset 2px 0 0 var(--ui-color-accent);
+}
+.diff-tailwindcss-wrapper td[data-comment-active="true"],
+.diff-tailwindcss-wrapper td[data-comment-active="true"] + td {
+  background-color: color-mix(in srgb, var(--ui-color-accent) 28%, transparent) !important;
+}
+.diff-tailwindcss-wrapper td[data-comment-active="true"] {
+  box-shadow: inset 3px 0 0 var(--ui-color-accent);
+}
+.diff-tailwindcss-wrapper .git-diff-view {
+  font-family: var(--ui-font-mono);
+}
+.diff-tailwindcss-wrapper .diff-line-content-operator {
+  color: var(--ui-color-text-faint);
 }
 
 /* Mobile navigation owns gestures; the browser may scroll but must not zoom the page. */

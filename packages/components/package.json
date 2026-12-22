@@ -18,6 +18,8 @@
   "dependencies": {
     "@deskfleet/client": "workspace:*",
     "@deskfleet/protocol": "workspace:*",
+    "@git-diff-view/lowlight": "0.1.8",
+    "@git-diff-view/vue": "0.1.8",
     "@internationalized/date": "3.12.4",
     "@lobehub/icons-static-svg": "1.107.0",
     "@lucide/vue": "1.94.0",

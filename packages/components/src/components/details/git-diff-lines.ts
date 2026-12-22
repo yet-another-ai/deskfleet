@@ -31,6 +31,36 @@ export function formatDiffSelectionLabel(lines: readonly GitDiffLine[], selectio
 
 export const diffCommentTargetKey = (diff: Pick<GitFileDiff, "path" | "kind">) => `git-diff:${diff.kind}:${diff.path}`
 
+const METADATA_LINE = /^(?:old mode |new mode |new file mode |deleted file mode |similarity index |dissimilarity index |rename from |rename to |copy from |copy to |Binary files )/u
+
+/**
+ * Prepare a Git patch for the diff renderer: drop raw `diff --git`, index, and
+ * file header lines while keeping hunks and user-relevant metadata.
+ */
+export function prepareGitDiff(patch: string | undefined): { patch: string; metadata: string[] } {
+  if (!patch) return { patch: "", metadata: [] }
+  const source = patch.split("\n")
+  const firstHunk = source.findIndex(line => line.startsWith("@@ "))
+  const header = firstHunk < 0 ? source : source.slice(0, firstHunk)
+  const metadata = header.filter(line => METADATA_LINE.test(line))
+  if (source.includes("\\ No newline at end of file")) metadata.push("\\ No newline at end of file")
+  if (firstHunk < 0) return { patch: "", metadata }
+  return { patch: `--- a/file\n+++ b/file\n${source.slice(firstHunk).join("\n")}`, metadata }
+}
+
+/** Map old/new line numbers from a patch to their selectable unified line index. */
+export function indexDiffLines(lines: readonly GitDiffLine[]): { old: Map<number, number>; new: Map<number, number> } {
+  const old = new Map<number, number>()
+  const next = new Map<number, number>()
+  for (let index = 0; index < lines.length; index++) {
+    const line = lines[index]!
+    if (!isCommentableDiffLine(line)) continue
+    if (line.before !== undefined) old.set(line.before, index)
+    if (line.after !== undefined) next.set(line.after, index)
+  }
+  return { old, new: next }
+}
+
 /** Build a composer attachment for selected diff lines. */
 export function createDiffAttachment(
   diff: Pick<GitFileDiff, "path" | "kind"> & Partial<Pick<GitFileDiff, "repositoryId">>,
