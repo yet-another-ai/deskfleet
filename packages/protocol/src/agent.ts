@@ -280,6 +280,8 @@ export interface AgentMethods {
   "_deskfleet/session/fork": { params: AgentMutation & { context: AgentSessionContext; title?: string }; result: AgentSnapshot }
   /** Request compact snapshots only when the daemon advertises historyRanges. */
   "_deskfleet/session/subscribe": { params: { sessionId: string; responseEncoding?: "gzip"; compact?: boolean }; result: AgentSnapshot }
+  /** Release this channel's Session subscription, or stop transcript streaming while keeping control updates. */
+  "_deskfleet/session/unsubscribe": { params: { sessionId: string; mode?: "all" | "transcript" }; result: null }
   "_deskfleet/session/history": { params: { sessionId: string; afterSeq: string; limit?: number; pageBytes?: number; responseEncoding?: "gzip" }; result: AgentEvent[] }
   "_deskfleet/session/verify-history": { params: { sessionId: string; throughSeq: string; digest: string }; result: boolean }
   "_deskfleet/session/read": { params: AgentMutation & { throughSeq: string }; result: AgentSnapshot }

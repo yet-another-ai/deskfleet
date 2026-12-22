@@ -23,6 +23,14 @@ export function inactiveSnapshot(snapshot: AgentSnapshot): AgentSnapshot {
   }
 }
 
+export function hasActiveSessionState(snapshot: AgentSnapshot | null | undefined): boolean {
+  if (!snapshot) return false
+  return snapshot.turns.some(turn => ["starting", "running", "cancelling"].includes(turn.state))
+    || snapshot.inputs.some(input => input.state !== "delivered" && input.state !== "withdrawn")
+    || snapshot.permissions.some(permission => permission.state === "pending")
+    || snapshot.elicitations.some(question => question.state === "pending")
+}
+
 /** Keep recently visited readers warm within one shared budget. Other views
  * keep their actionable state, not a hidden transcript or a gap-repair cursor. */
 export function useHistoryRetention({ views, journal, cold, evicted }: Options) {

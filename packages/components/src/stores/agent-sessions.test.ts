@@ -2386,3 +2386,52 @@ test("yolo mode delegates to daemon on create and setYolo and projects snapshot 
   expect(store.draftYolo).toBe(false)
   expect(store.sessions["31"]?.yolo).toBe(true)
 })
+
+test("unsubscribes idle cold Sessions, downgrades active cold Sessions to control-only, and detaches when work settles", async () => {
+  accelerated = true
+  pagedSession()
+  const store = useAgentSessionsStore()
+  mock.state("connected")
+  const unsubscribes = () => mock.call.mock.calls.filter(([method]) => method === "_deskfleet/session/unsubscribe")
+
+  // Idle Session 30 detaches completely once evicted by 31, 32, 33.
+  await store.open("30")
+  for (const id of ["31", "32", "33"]) await store.open(id)
+  expect(unsubscribes()).toEqual([["_deskfleet/session/unsubscribe", { sessionId: "30" }]])
+
+  // Reopening 30 re-subscribes; evicting while a permission is pending keeps control-only until resolved.
+  mock.call.mockClear()
+  await store.open("30")
+  receive(agentEvent(97, "permission", agentPermission()))
+  for (const id of ["34", "35", "36"]) await store.open(id)
+  expect(unsubscribes()).toEqual([
+    ["_deskfleet/session/unsubscribe", { sessionId: "31" }],
+    ["_deskfleet/session/unsubscribe", { sessionId: "32" }],
+    ["_deskfleet/session/unsubscribe", { sessionId: "33" }],
+    ["_deskfleet/session/unsubscribe", { sessionId: "30", mode: "transcript" }],
+  ])
+
+  // Once the pending permission settles, cold Session 30 upgrades to a full unsubscribe.
+  mock.call.mockClear()
+  receive(agentEvent(98, "permission", agentPermission({ state: "cancelled" })))
+  expect(store.views["30"]!.snapshot?.permissions).toHaveLength(0)
+  expect(unsubscribes()).toEqual([["_deskfleet/session/unsubscribe", { sessionId: "30" }]])
+})
+
+test("unsubscribes deleted Sessions and clears tracked subscriptions across reconnects", async () => {
+  const store = useAgentSessionsStore()
+  mock.state("connected")
+  await store.open("30")
+  await store.remove("30")
+  expect(mock.call.mock.calls.filter(([method]) => method === "_deskfleet/session/unsubscribe")).toEqual([
+    ["_deskfleet/session/unsubscribe", { sessionId: "30" }],
+  ])
+
+  mock.call.mockClear()
+  await store.open("31")
+  mock.state("error", "Agent connection closed")
+  mock.state("connected")
+  for (const id of ["32", "33", "34"]) await store.open(id)
+  // Session 31 was never subscribed on the replacement connection.
+  expect(mock.call.mock.calls.filter(([method]) => method === "_deskfleet/session/unsubscribe")).toEqual([])
+})
