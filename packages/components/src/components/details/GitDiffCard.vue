@@ -18,11 +18,13 @@ const props = withDefaults(defineProps<{
   viewed?: boolean
   viewMode?: "unified" | "split"
   wrap?: boolean
+  canViewFile?: boolean
   prompt?: GitDiffCollapseReason
 }>(), {
   viewed: false,
   viewMode: "unified",
   wrap: false,
+  canViewFile: true,
 })
 const emit = defineEmits<{ toggle: []; "update:viewed": [value: boolean]; view: [] }>()
 const { t } = useI18n()
@@ -46,6 +48,8 @@ defineExpose({ element })
       :repository-id="repositoryId"
       :expanded="expanded"
       :viewed="viewed"
+      :can-view="canViewFile"
+      :prompt="prompt"
       @toggle="emit('toggle')"
       @update:viewed="emit('update:viewed', $event)"
       @view="emit('view')"

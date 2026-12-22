@@ -1814,6 +1814,7 @@
     "noWorktree": "Git 变更会显示在会话中。",
     "notGit": "不是 Git 检出",
     "clean": "没有变更",
+    "allViewedHidden": "所有变更均已查看并隐藏",
     "gitUnavailable": "可查看在线本机上会话的 Git 变更。",
     "gitPaused": "实时更新已暂停",
     "gitStale": "正在显示上次加载的变更。",

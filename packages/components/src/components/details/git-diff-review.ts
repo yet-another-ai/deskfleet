@@ -59,7 +59,11 @@ export function gitFileResourceRequest(params: {
 }): FileResourceRequest {
   const windows = /^(?:[a-z]:[\\/]|\\\\)/iu.test(params.repositoryRoot)
   const separator = windows ? "\\" : "/"
-  const root = params.repositoryRoot.replace(/[\\/]+$/u, "")
+  const rootSource = windows ? params.repositoryRoot.replaceAll("/", "\\") : params.repositoryRoot
+  const root = rootSource.replace(/[\\/]+$/u, "")
+  const drive = windows ? (/^[a-z]:/iu.exec(root)?.[0] ?? "") : ""
+  const encodeSegments = (value: string) => value.split(separator).map(encodeURIComponent).join(separator)
+  const encodedRoot = `${drive}${encodeSegments(root.slice(drive.length))}`
   const relative = params.change.path.split("/").join(separator)
-  return { target: params.target, sessionId: params.sessionId, uri: `${root}${separator}${relative}` }
+  return { target: params.target, sessionId: params.sessionId, uri: `${encodedRoot}${separator}${encodeSegments(relative)}` }
 }

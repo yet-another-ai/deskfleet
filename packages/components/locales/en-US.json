@@ -1814,6 +1814,7 @@
     "noWorktree": "Git changes are available within a session.",
     "notGit": "Not a Git checkout",
     "clean": "No changes",
+    "allViewedHidden": "All changes viewed and hidden",
     "gitUnavailable": "Git inspection is available for sessions on an online local machine.",
     "gitPaused": "Live updates paused",
     "gitStale": "Showing the last loaded changes.",

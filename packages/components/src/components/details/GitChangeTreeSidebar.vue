@@ -40,6 +40,7 @@ const props = defineProps<{
   /** Card key of the file currently in view. */
   activeKey?: string | null
   viewedKeys?: Readonly<Record<string, true>>
+  allViewedRepositories?: Readonly<Record<string, true>>
   commentCounts?: Readonly<Record<string, number>>
   disabled: boolean
 }>()
@@ -187,7 +188,7 @@ function selectFile(repositoryId: string, change: GitFileChange): void {
       <section v-for="section in sections" :key="section.repository.id" class="min-w-0">
         <h3 v-if="repositories.length > 1" class="m-0 mb-1 truncate text-[13px] font-medium" :title="section.repository.root">{{ section.repository.root }}</h3>
         <p v-if="section.repository.error" class="m-0 break-words text-[13px] text-ui-danger" role="alert">{{ section.repository.error }}</p>
-        <p v-else-if="!section.groups.length" class="m-0 text-[13px] text-ui-text-faint">{{ t('panel.clean') }}</p>
+        <p v-else-if="!section.groups.length" class="m-0 text-[13px] text-ui-text-faint">{{ t(allViewedRepositories?.[section.repository.id] ? 'panel.allViewedHidden' : 'panel.clean') }}</p>
         <div v-for="group in section.groups" :key="group.kind" class="mt-3" :data-kind="group.kind">
           <h4 class="m-0 mb-1 flex items-center justify-between text-xs font-medium text-ui-text-muted"><span>{{ t(`panel.changeKind.${group.kind}`) }}</span><span data-git-group-count>{{ group.count }}</span></h4>
           <ul>

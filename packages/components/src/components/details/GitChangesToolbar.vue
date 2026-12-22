@@ -61,8 +61,8 @@ const progress = computed(() => props.summary.files > 0
         <template #trigger><SlidersHorizontal :size="15" :stroke-width="1.75" aria-hidden="true" /></template>
         <UiMenuLabel>{{ t("panel.diffSettings") }}</UiMenuLabel>
         <UiMenuRadioGroup :model-value="viewMode" @update:model-value="value => emit('update:viewMode', value === 'split' ? 'split' : 'unified')">
-          <UiMenuRadioItem value="unified" :icon="FileDiff" data-git-view-mode="unified" @select="emit('update:viewMode', 'unified')">{{ t("panel.diffViewMode.unified") }}</UiMenuRadioItem>
-          <UiMenuRadioItem value="split" :icon="Columns2" data-git-view-mode="split" @select="emit('update:viewMode', 'split')">{{ t("panel.diffViewMode.split") }}</UiMenuRadioItem>
+          <UiMenuRadioItem value="unified" :icon="FileDiff" data-git-view-mode="unified">{{ t("panel.diffViewMode.unified") }}</UiMenuRadioItem>
+          <UiMenuRadioItem value="split" :icon="Columns2" data-git-view-mode="split">{{ t("panel.diffViewMode.split") }}</UiMenuRadioItem>
         </UiMenuRadioGroup>
         <UiMenuSeparator />
         <UiMenuCheckboxItem :checked="wrap" data-git-toggle-wrap @update:checked="emit('update:wrap', $event)">{{ t("panel.softWrap") }}</UiMenuCheckboxItem>

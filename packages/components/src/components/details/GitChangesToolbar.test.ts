@@ -48,7 +48,7 @@ test("changes diff view settings from the settings menu", async () => {
   const page = new DOMWrapper(document.body)
   await page.get('[data-git-view-mode="split"]').trigger("click")
   await flushPromises()
-  expect(view.emitted("update:viewMode")?.at(-1)).toEqual(["split"])
+  expect(view.emitted("update:viewMode")).toEqual([["split"]])
 
   await view.get('button[aria-label="Diff settings"]').trigger("click")
   await flushPromises()

@@ -70,6 +70,16 @@ const visibleRepositories = computed(() => {
     }
   })
 })
+const allViewedRepositories = computed<Record<string, true>>(() => {
+  if (!hideViewed.value) return {}
+  const result: Record<string, true> = {}
+  for (const repository of repositories.value) {
+    if (repository.changes.length > 0 && repository.changes.every(change => viewed[cardKey(repository.id, change)])) {
+      result[repository.id] = true
+    }
+  }
+  return result
+})
 const activePinia = getActivePinia()
 const agents = activePinia ? useAgentSessionsStore(activePinia) : undefined
 const commentCounts = computed<Record<string, number>>(() => {
@@ -138,23 +148,14 @@ useIntersectionObserver(observedCards, (entries) => {
   for (const entry of entries) {
     const key = cardKeyByElement.get(entry.target)
     if (!key) continue
-    if (entry.isIntersecting && cardElements.get(key) === entry.target) visibleCards.set(key, entry)
-    else visibleCards.delete(key)
+    if (entry.isIntersecting && cardElements.get(key) === entry.target) {
+      visibleCards.set(key, entry)
+      autoExpandCard(key)
+    } else {
+      visibleCards.delete(key)
+    }
   }
   pickActiveCard()
-}, {
-  root: () => cardsArea.value?.viewportElement ?? null,
-  rootMargin: "0px 0px -60% 0px",
-  threshold: 0,
-})
-
-// Expand small/medium files only as their cards enter the viewport, avoiding a request for every file at once.
-useIntersectionObserver(observedCards, (entries) => {
-  for (const entry of entries) {
-    if (!entry.isIntersecting) continue
-    const key = cardKeyByElement.get(entry.target)
-    if (key) autoExpandCard(key)
-  }
 }, {
   root: () => cardsArea.value?.viewportElement ?? null,
   rootMargin: "0px",
@@ -177,7 +178,7 @@ function rememberCard(key: string, instance: { element: HTMLElement | null } | n
   pickActiveCard()
 }
 function autoExpandCard(key: string): void {
-  if (expanded[key] || autoExpandAttempted.has(key)) return
+  if (!connected.value || viewed[key] || expanded[key] || autoExpandAttempted.has(key)) return
   const target = cardLookup.value.get(key)
   if (!target || diffCollapseReason(target.change)) return
   openCard(target.repositoryId, target.change)
@@ -207,6 +208,7 @@ function collapseAll(): void {
 function setViewed(repositoryId: string, change: GitFileChange, next: boolean): void {
   const key = cardKey(repositoryId, change)
   if (next) {
+    autoExpandAttempted.add(key)
     viewed[key] = true
     if (expanded[key]) collapseCard(repositoryId, change)
   } else delete viewed[key]
@@ -216,14 +218,23 @@ function toggleViewed(repositoryId: string, change: GitFileChange): void {
 }
 function reveal(repositoryId: string, change: GitFileChange): void {
   const key = cardKey(repositoryId, change)
+  const unhide = hideViewed.value && Boolean(viewed[key])
+  if (unhide) hideViewed.value = false
   openCard(repositoryId, change)
   activeCardKey.value = key
+  if (unhide) {
+    void nextTick(() => { cardElements.get(key)?.scrollIntoView({ block: "start" }) })
+    return
+  }
   cardElements.get(key)?.scrollIntoView({ block: "start" })
+}
+function canViewFile(change: GitFileChange): boolean {
+  return change.status !== "deleted" && Boolean(fileTarget.value)
 }
 function viewFile(repositoryId: string, change: GitFileChange): void {
   const repository = repositories.value.find(item => item.id === repositoryId)
   const target = fileTarget.value
-  if (!repository || !target) return
+  if (!repository || !target || change.status === "deleted") return
   openResourceFromAction({
     request: gitFileResourceRequest({ repositoryRoot: repository.root, change, sessionId: props.sessionId, target }),
     title: change.path.split("/").at(-1),
@@ -255,7 +266,6 @@ watch(repositories, (next) => {
   changeFingerprints.clear()
   for (const [key, fingerprint] of nextFingerprints) changeFingerprints.set(key, fingerprint)
 }, { immediate: true })
-watch(visibleRepositories, () => { void nextTick(() => { observedCards.value = [...cardElements.values()] }) })
 </script>
 
 <template>
@@ -307,6 +317,7 @@ watch(visibleRepositories, () => { void nextTick(() => { observedCards.value = [
                 :plain-directories="plainDirectories"
                 :active-key="activeCardKey"
                 :viewed-keys="viewed"
+                :all-viewed-repositories="allViewedRepositories"
                 :comment-counts="commentCounts"
                 :disabled="!connected"
                 @select="reveal"
@@ -326,7 +337,7 @@ watch(visibleRepositories, () => { void nextTick(() => { observedCards.value = [
               <section v-for="repository in visibleRepositories" :key="repository.id" :data-repository="repository.id" class="min-w-0">
                 <GitCheckout :root="repository.root" :branch="repository.branch" :head="repository.head" :base-branch="repository.baseBranch" />
                 <p v-if="repository.error" class="m-0 break-words text-[13px] text-ui-danger" role="alert">{{ repository.error }}</p>
-                <p v-else-if="!repository.changes.length" class="m-0 text-[13px] text-ui-text-faint">{{ t('panel.clean') }}</p>
+                <p v-else-if="!repository.changes.length" class="m-0 text-[13px] text-ui-text-faint">{{ t(allViewedRepositories[repository.id] ? 'panel.allViewedHidden' : 'panel.clean') }}</p>
                 <div v-for="group in repository.groups" :key="group.kind" class="mt-3" :data-kind="group.kind">
                   <h4 class="m-0 mb-1 flex items-center justify-between text-xs font-medium text-ui-text-muted"><span>{{ t(`panel.changeKind.${group.kind}`) }}</span><span>{{ group.changes.length }}</span></h4>
                   <GitDiffCard
@@ -342,6 +353,7 @@ watch(visibleRepositories, () => { void nextTick(() => { observedCards.value = [
                     :viewed="!!viewed[cardKey(repository.id, change)]"
                     :view-mode="viewMode"
                     :wrap="wrap"
+                    :can-view-file="canViewFile(change)"
                     :prompt="diffCollapseReason(change)"
                     @toggle="toggleCard(repository.id, change)"
                     @update:viewed="setViewed(repository.id, change, $event)"

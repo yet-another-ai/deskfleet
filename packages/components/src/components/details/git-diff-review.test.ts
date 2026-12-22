@@ -38,13 +38,33 @@ test("change fingerprints reset reviewed state only when the summary changes", (
   expect(gitChangeFingerprint(change({ previousPath: "old.ts" }))).not.toBe(gitChangeFingerprint(change()))
 })
 
-test("view-file requests keep POSIX and Windows checkout paths valid", () => {
+test("view-file requests encode path segments while preserving separators and drive prefixes", () => {
   expect(gitFileResourceRequest({
     repositoryRoot: "/code/repo/",
     change: { path: "src/app.ts" },
     sessionId: "11",
     target: { kind: "local" },
   })).toEqual({ target: { kind: "local" }, sessionId: "11", uri: "/code/repo/src/app.ts" })
+  expect(gitFileResourceRequest({
+    repositoryRoot: "/code/#repo/%20/",
+    change: { path: "src/issue#1/%file:123.ts" },
+    sessionId: "11",
+    target: { kind: "local" },
+  })).toEqual({
+    target: { kind: "local" },
+    sessionId: "11",
+    uri: "/code/%23repo/%2520/src/issue%231/%25file%3A123.ts",
+  })
+  expect(gitFileResourceRequest({
+    repositoryRoot: "C:\\#code\\repo%20\\",
+    change: { path: "src/lib/app#1%2.ts" },
+    sessionId: "11",
+    target: { kind: "machine", machineId: "m1", teamId: "t1" },
+  })).toEqual({
+    target: { kind: "machine", machineId: "m1", teamId: "t1" },
+    sessionId: "11",
+    uri: "C:\\%23code\\repo%2520\\src\\lib\\app%231%252.ts",
+  })
   expect(gitFileResourceRequest({
     repositoryRoot: "C:\\code\\repo\\",
     change: { path: "src/lib/app.ts" },
