@@ -37,7 +37,7 @@ internal class NativeFilesBridge(private val context: Context) {
             check(!disposed) { "Local file access is closed" }
             val id = id(call)
             require(!sessions.containsKey(id)) { "File endpoint already exists" }
-            sessions[id] = Session(NativeFilesEndpoint(File(context.filesDir, "Documents"), context.cacheDir))
+            sessions[id] = Session(NativeFilesEndpoint(File(context.filesDir, "Documents"), context.cacheDir, ShareInbox.inboxRoot(context)))
             call.resolve()
         } catch (error: Exception) { reject(call, error) }
     }

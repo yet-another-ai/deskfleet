@@ -12,7 +12,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** One serial worker owns I/O; cancellation flags can be set while a commit is copying. */
-internal class NativeFilesEndpoint(documents: File, cache: File) {
+internal class NativeFilesEndpoint(documents: File, cache: File, sharedRoot: File? = null) {
     private data class Root(val name: String, val node: NativeFileNode)
     private data class Read(val path: String, val node: NativeFileNode, val info: NativeFileInfo, var input: InputStream, var offset: Long = 0)
     private data class Write(val stream: OutputStream, var offset: Long = 0)
@@ -23,6 +23,10 @@ internal class NativeFilesEndpoint(documents: File, cache: File) {
     }
 
     private val roots = linkedMapOf<String, Root>()
+    private val sharedNode: NativeFileNode? = sharedRoot?.let {
+        Files.createDirectories(it.toPath())
+        LocalFileNode(it)
+    }
     private val reads = mutableMapOf<String, Read>()
     private val uploads = ConcurrentHashMap<String, Upload>()
     private val closed = AtomicBoolean()
@@ -56,7 +60,16 @@ internal class NativeFilesEndpoint(documents: File, cache: File) {
         }
     }
 
-    private fun node(path: String): NativeFileNode {
+    private fun node(path: String, allowShared: Boolean = false): NativeFileNode {
+        if (allowShared && sharedNode != null && path.startsWith("${ShareInbox.SHARED_VIRTUAL_ROOT}/")) {
+            val parts = NativeFilePaths.segments(path.removePrefix("${ShareInbox.SHARED_VIRTUAL_ROOT}/"))
+            require(parts.isNotEmpty()) { "Invalid transfer path" }
+            var current: NativeFileNode = sharedNode
+            for (part in parts) {
+                current = current.child(part) ?: throw NativeFileException("File no longer exists")
+            }
+            return current
+        }
         val root = roots.keys.filter { path == it || path.startsWith("$it/") }.maxByOrNull { it.length }
             ?: throw NativeFileException("Choose a local folder first")
         var current = roots.getValue(root).node
@@ -102,7 +115,7 @@ internal class NativeFilesEndpoint(documents: File, cache: File) {
 
     private fun openRead(params: JSONObject): Read {
         val path = params.getString("path")
-        val source = node(path)
+        val source = node(path, allowShared = true)
         val info = source.info()
         require(!info.directory) { "A file is required" }
         if (params.has("modifiedAt") && number(params, "modifiedAt") != info.modifiedAt) throw NativeFileException("File changed during transfer")
@@ -110,7 +123,7 @@ internal class NativeFilesEndpoint(documents: File, cache: File) {
     }
 
     private fun validate(read: Read) {
-        val info = node(read.path).info()
+        val info = node(read.path, allowShared = true).info()
         if (info.directory || info.identity != read.info.identity || info.size != read.info.size || info.modifiedAt != read.info.modifiedAt) {
             throw NativeFileException("File changed during transfer")
         }
@@ -253,7 +266,7 @@ internal class NativeFilesEndpoint(documents: File, cache: File) {
         checkOpen()
         return when (method) {
             "list" -> reply(listing(params.optString("path").takeIf { it.isNotEmpty() } ?: selected, params.optBoolean("strict")))
-            "stat" -> params.getString("path").let { reply(entry(it, node(it).info())) }
+            "stat" -> params.getString("path").let { reply(entry(it, node(it, allowShared = true).info())) }
             "resolve" -> throw NativeFileException("Agent resources belong to the executing machine")
             "openRead" -> {
                 require(reads.size < 32) { "Too many open file reads" }

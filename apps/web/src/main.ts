@@ -74,7 +74,7 @@ const clientPlugins: PluginDefinition[] = []
 if (nativePlatform === "ios" || nativePlatform === "android") {
   clientPlugins.push(provideClientStaticApi("app-icon", appIconApiKey, createCapacitorAppIconApi()))
 }
-if (Capacitor.getPlatform() === "ios") {
+if (nativePlatform === "ios" || nativePlatform === "android") {
   clientPlugins.push(
     createStaticIncomingShareClientPlugin(createCapacitorIncomingShareApi(CapacitorShareTarget, DeskFleetBridge)),
   )
