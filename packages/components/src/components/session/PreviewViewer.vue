@@ -98,8 +98,8 @@ const pinia = getActivePinia()
 const layout = pinia ? useLayoutStore(pinia) : undefined
 const machine = pinia && useOptionalMachineClient()
 const { openPreviewFromAction } = usePreviewActions()
-const video = useTemplateRef<HTMLVideoElement>("video")
 const root = useTemplateRef<HTMLElement>("root")
+const surface = useTemplateRef<HTMLElement>("surface")
 const markdownPane = useTemplateRef<PreviewPaneHandle>("markdownPane")
 const sourcePane = useTemplateRef<PreviewPaneHandle>("sourcePane")
 const injectedEntryId = inject(conversationEntryIdKey, computed(() => undefined))
@@ -131,7 +131,7 @@ const loadedCanOpen = ref<boolean>()
 const loadError = ref<string>()
 const actionError = ref<string>()
 const registeredActions = shallowRef<PreviewToolbarAction[]>([])
-const pickingVideoColor = ref(false)
+const pickingColor = ref(false)
 const commentMode = ref(false)
 let htmlPreviewSent = false
 let loadGeneration = 0
@@ -194,16 +194,10 @@ watch(activeView, view => {
   htmlPreviewSent = false
   if ((URL_VIEWS.has(view) || resolvePreviewContribution(view, uiShell)?.format.payload === "url") && !isLocalResource.value) ensureBlobUrl()
 }, { immediate: true })
-watch(() => activeView.value === "video", (isVideo, wasVideo) => {
-  if (!isVideo && wasVideo) { pickingVideoColor.value = false; registeredActions.value = [] }
-})
-watch([() => activeView.value === "video", pickingVideoColor], ([isVideo, picking]) => {
-  if (!isVideo) return
-  registeredActions.value = [{ id: "color-picker", icon: Pipette, label: t("mermaid.pickColor"), pressed: picking, onClick: () => { pickingVideoColor.value = !pickingVideoColor.value } }]
-}, { immediate: true, flush: "post" })
 
 const url = computed(() => isLocalResource.value ? loadedUrl.value : (props.content || generatedBlobUrl.value))
 const ready = computed(() => Boolean(url.value) || sourceText.value !== undefined || activeBytes.value !== undefined)
+const canPickColor = computed(() => Boolean(ready.value && (client.application?.capturePage || client.application?.pickScreenColor) && activeView.value !== "audio"))
 const request = computed<FileResourceRequest | undefined>(() => {
   if (props.resourceRequest) return { ...props.resourceRequest, target: { ...props.resourceRequest.target } }
   return isLocalResource.value && resourceContext.value && props.content
@@ -277,13 +271,28 @@ const commentKind = computed(() => (commentsAvailable.value ? resolvePreviewComm
 const canToggleRegionComment = computed(() => Boolean(ready.value && activeCommentTarget.value && commentKind.value === "region"))
 const toolbarActions = computed<PreviewToolbarAction[]>(() => [
   ...registeredActions.value,
+  ...(canPickColor.value
+    ? [{
+        id: "color-picker",
+        icon: Pipette,
+        label: t("mermaid.pickColor"),
+        pressed: pickingColor.value,
+        onClick: () => {
+          pickingColor.value = !pickingColor.value
+          if (pickingColor.value) commentMode.value = false
+        },
+      }]
+    : []),
   ...(canToggleRegionComment.value
     ? [{
         id: "comment-mode",
         icon: MessageSquarePlus,
         label: t("mermaid.commentRegion"),
         pressed: commentMode.value,
-        onClick: () => { commentMode.value = !commentMode.value },
+        onClick: () => {
+          commentMode.value = !commentMode.value
+          if (commentMode.value) pickingColor.value = false
+        },
       }]
     : []),
   ...(canShowCommentRail.value
@@ -301,9 +310,9 @@ watch([canToggleRegionComment, viewerTargetPrefix], ([canToggle], [, prevPrefix]
     commentMode.value = false
   }
 })
-watch(registeredActions, actions => {
-  if (commentMode.value && actions.some(action => action.id === "color-picker" && action.pressed)) {
-    commentMode.value = false
+watch([canPickColor, viewerTargetPrefix], ([canPick], [, prevPrefix]) => {
+  if (!canPick || (prevPrefix !== undefined && viewerTargetPrefix.value !== prevPrefix)) {
+    pickingColor.value = false
   }
 })
 onKeyStroke("Escape", event => {
@@ -523,7 +532,7 @@ onBeforeUnmount(() => {
       :touch-long-press="false"
       :before-open="preparePreviewMenu"
     >
-      <div class="relative flex min-h-0 flex-1 flex-col">
+      <div ref="surface" data-preview-surface class="relative flex min-h-0 flex-1 flex-col">
         <p v-if="actionError" role="alert" class="m-0 shrink-0 px-3 py-2 text-sm text-ui-danger">{{ actionError }}</p>
         <div class="flex min-h-0 flex-1 flex-row">
           <div class="flex min-h-0 min-w-0 flex-1" :class="[isSplit ? 'flex-row' : 'flex-col', isSplit && mode === 'inline' && 'max-h-[60vh]']">
@@ -574,12 +583,11 @@ onBeforeUnmount(() => {
             <ModelPreview v-else-if="activeView === 'model' && (url || activeBytes)" :src="url ?? ''" :data="activeBytes" :mime-type="resolvedMime" :filename="filename" :mode="mode" />
             <OfficePreview v-else-if="isOfficeView(activeView) && (url || activeBytes)" :kind="activeView" :src="url ?? ''" :data="activeBytes" :mode="mode" />
             <CsvPreview v-else-if="activeView === 'csv' && (url || activeBytes)" :src="url ?? ''" :data="activeBytes" :mode="mode" :title="title" :local-actions="canOpenResource || canRevealResource" />
-            <div v-else-if="(activeView === 'audio' || activeView === 'video') && url" data-preview-canvas class="relative flex flex-1 items-center justify-center overflow-hidden p-4" :class="[mode === 'inline' && activeView === 'audio' ? 'min-h-20' : 'min-h-44', activeView === 'video' && pickingVideoColor && 'cursor-crosshair select-none']">
+            <div v-else-if="(activeView === 'audio' || activeView === 'video') && url" data-preview-canvas class="relative flex flex-1 items-center justify-center overflow-hidden p-4" :class="mode === 'inline' && activeView === 'audio' ? 'min-h-20' : 'min-h-44'">
               <div data-preview-stage class="flex h-full w-full items-center justify-center">
                 <audio v-if="activeView === 'audio'" :src="url" controls preload="metadata" class="w-full max-w-md" />
-                <video v-else ref="video" :src="url" controls preload="metadata" playsinline class="max-h-full max-w-full rounded object-contain" :class="[mode === 'inline' && 'max-h-96', pickingVideoColor && 'pointer-events-none']" />
+                <video v-else :src="url" controls preload="metadata" playsinline class="max-h-full max-w-full rounded object-contain" :class="mode === 'inline' && 'max-h-96'" />
               </div>
-              <ColorPickerLoupe v-if="activeView === 'video'" v-model:open="pickingVideoColor" :media="video" />
             </div>
           </template>
           </div>
@@ -590,6 +598,7 @@ onBeforeUnmount(() => {
             :class="compact ? 'max-h-[60vh]' : ''"
           />
         </div>
+        <ColorPickerLoupe v-if="canPickColor" v-model:open="pickingColor" :target="surface" />
       </div>
       <template #menu>
         <UiMenuItem v-if="previewContext.selectedText" :icon="Copy" data-preview-menu-action="copy-selection" @select="copyClipboardText(previewContext.selectedText)">{{ t("agent.contextMenu.copy") }}</UiMenuItem>

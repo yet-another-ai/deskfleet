@@ -21,6 +21,8 @@ const meta = {
     loading: false,
     error: null,
     connected: true,
+    viewMode: "unified",
+    wrap: false,
   },
 } satisfies Meta<typeof GitDiffView>
 
@@ -28,6 +30,40 @@ export default meta
 type Story = StoryObj<typeof meta>
 
 export const UnifiedPatch: Story = {}
+
+export const SplitPatch: Story = {
+  args: {
+    viewMode: "split",
+  },
+}
+
+export const WrappedPatch: Story = {
+  args: {
+    wrap: true,
+  },
+}
+
+export const MetadataAndNoNewline: Story = {
+  args: {
+    diff: {
+      ...baseDiff,
+      path: "scripts/release.sh",
+      patch: [
+        "diff --git a/scripts/release.sh b/scripts/release.sh",
+        "old mode 100644",
+        "new mode 100755",
+        "index 1111111..2222222",
+        "--- a/scripts/release.sh",
+        "+++ b/scripts/release.sh",
+        "@@ -1,2 +1,2 @@",
+        "-#!/bin/sh",
+        "+#!/usr/bin/env bash",
+        " echo release",
+        "\\ No newline at end of file",
+      ].join("\n"),
+    },
+  },
+}
 
 export const BinaryFileDiff: Story = {
   args: {

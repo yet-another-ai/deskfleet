@@ -161,6 +161,18 @@ function ToolbarBar() {
             />
           </If>
 
+          <If when={store.mobile && store.host.canDrawer}>
+            <If when={store.connected}>
+              <ToolbarSeparator class="w-px h-4 mx-0.5 bg-border" />
+            </If>
+            <Btn
+              variant="icon"
+              title={t(store.host.drawer ? "exitDrawer" : "enterDrawer")}
+              icon={store.host.drawer ? "maximize" : "drawer"}
+              onPress={() => store.emit({ type: "toggleDrawer" })}
+            />
+          </If>
+
           <If when={store.mobile && !store.connected}>
             <Btn variant="icon" title={t("close")} icon="close" onPress={() => store.emit({ type: "close" })} />
           </If>

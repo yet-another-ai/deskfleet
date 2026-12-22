@@ -38,7 +38,9 @@ pub extern "system" fn Java_io_github_yet_1another_1ai_deskfleet_nativedesktop_D
 ) {
     env.with_env(|env| -> Result<(), jni::errors::Error> {
         match serde_json::from_str::<Vec<InputEvent>>(&sequence.to_string()) {
-            Ok(events) => crate::android::send_view_input(events),
+            Ok(events) => {
+                crate::android::send_view_input(crate::android::DEFAULT_SESSION_ID, events)
+            }
             Err(error) => env.throw_new(
                 jni_str!("java/lang/IllegalArgumentException"),
                 JNIString::from(error.to_string()),

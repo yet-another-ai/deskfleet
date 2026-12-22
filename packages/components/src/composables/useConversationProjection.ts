@@ -6,8 +6,8 @@ import { createConversationProjector } from "../services/conversation-projector.
 export function useConversationProjection(
   events: MaybeRefOrGetter<readonly AgentEvent[]>,
   snapshot: MaybeRefOrGetter<AgentSnapshot | null | undefined>,
+  project = createConversationProjector(),
 ) {
-  const project = createConversationProjector()
   return computed(() => {
     const current = toValue(snapshot)
     return current ? project(toValue(events), current) : []

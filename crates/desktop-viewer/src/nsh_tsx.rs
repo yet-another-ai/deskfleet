@@ -31,6 +31,8 @@ struct RegisteredSlot {
     on_region: Option<Arc<dyn Fn(bool) + Send + Sync>>,
     #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
     rotation: Mutex<VideoRotation>,
+    #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
+    session_id: Option<String>,
 }
 
 struct Receivers {
@@ -56,15 +58,21 @@ pub(crate) struct ControlsSlot {
 }
 
 impl ControlsSlot {
-    #[cfg_attr(
-        not(any(target_os = "android", target_os = "ios", target_env = "ohos", test)),
-        allow(dead_code)
-    )]
+    #[cfg(any(target_os = "android", target_env = "ohos", test))]
     pub(crate) fn new(
         initial: ToolbarState,
         on_action: impl Fn(ToolbarAction) + Send + Sync + 'static,
     ) -> Self {
-        Self::create(initial, on_action, None)
+        Self::create(initial, on_action, None, None)
+    }
+
+    #[cfg(target_os = "ios")]
+    pub(crate) fn for_session(
+        session_id: Option<String>,
+        initial: ToolbarState,
+        on_action: impl Fn(ToolbarAction) + Send + Sync + 'static,
+    ) -> Self {
+        Self::create(initial, on_action, None, session_id)
     }
 
     #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
@@ -73,14 +81,17 @@ impl ControlsSlot {
         on_action: impl Fn(ToolbarAction) + Send + Sync + 'static,
         on_region: impl Fn(bool) + Send + Sync + 'static,
     ) -> Self {
-        Self::create(initial, on_action, Some(Arc::new(on_region)))
+        Self::create(initial, on_action, Some(Arc::new(on_region)), None)
     }
 
     fn create(
         initial: ToolbarState,
         on_action: impl Fn(ToolbarAction) + Send + Sync + 'static,
         on_region: Option<Arc<dyn Fn(bool) + Send + Sync>>,
+        session_id: Option<String>,
     ) -> Self {
+        #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
+        let _ = &session_id;
         let id = format!("slot-{}", NEXT_SLOT.fetch_add(1, Ordering::Relaxed));
         let capturing = initial.ui.status != crate::protocol::Status::Connected;
         #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
@@ -94,6 +105,8 @@ impl ControlsSlot {
             on_region,
             #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
             rotation: Mutex::new(rotation),
+            #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
+            session_id,
         });
         if let Ok(mut map) = slots().lock() {
             map.insert(id.clone(), Arc::clone(&slot));
@@ -345,7 +358,12 @@ impl ViewerBridge {
                     if let Ok(mut guard) = state.slot.rotation.lock() {
                         *guard = rotation;
                     }
-                    crate::android::set_rotation(rotation);
+                    let target = state
+                        .slot
+                        .session_id
+                        .as_deref()
+                        .unwrap_or(crate::android::DEFAULT_SESSION_ID);
+                    crate::android::set_rotation(target, rotation);
                     state.slot.toolbar_tx.send_modify(|s| s.rotation = rotation);
                 }
                 (state.slot.on_toolbar)(mapped);

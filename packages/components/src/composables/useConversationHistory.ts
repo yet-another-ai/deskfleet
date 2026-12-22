@@ -3,6 +3,7 @@ import { computed, nextTick, onScopeDispose, provide, ref, shallowRef, watch, ty
 import { groupTranscript, projectConversation } from "../services/agent-conversation.ts"
 import { transcriptRowSequences, type SessionSearchHistory, type SessionSearchMatch } from "../services/session-search.ts"
 import type { useAgentSessionsStore } from "../stores/agent-sessions.ts"
+import type { PreparePage } from "../stores/agent-history-window.ts"
 import type { AgentSessionView } from "../stores/agent-sessions-shared.ts"
 import type { ConversationReading } from "../stores/conversation-reading.ts"
 import { printingConversationKey, transcriptNavigationKey, type TranscriptNavigation } from "./useConversationViewport.ts"
@@ -10,6 +11,7 @@ import { findTranscriptTarget } from "./useTranscriptLocate.ts"
 
 export interface ConversationHistory {
   view: AgentSessionView
+  prepare?: PreparePage
   store: Pick<ReturnType<typeof useAgentSessionsStore>, "pageHistory" | "setHistoryAnchor" | "scanHistory" | "finishPrint">
 }
 
@@ -65,7 +67,7 @@ export function useConversationHistory(
     const id = source?.view.snapshot?.session.id
     if (!source || !id) return false
     const current = generation
-    const success = await source.store.pageHistory(id, target)
+    const success = source.prepare ? await source.store.pageHistory(id, target, source.prepare) : await source.store.pageHistory(id, target)
     if (current !== generation || source.view !== history()?.view) return false
     if (source.view.pageError) retry = () => page(target)
     await nextTick()

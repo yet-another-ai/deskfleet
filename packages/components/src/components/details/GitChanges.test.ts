@@ -4,16 +4,33 @@ import { computed, nextTick, ref, shallowRef, toValue, type MaybeRefOrGetter } f
 import { afterEach, beforeEach, expect, test, vi } from "vitest"
 import type { GitChangesMode, GitFileChange, GitFileDiff, GitStatusSnapshot } from "@deskfleet/protocol/git"
 import type { ComposerAttachment } from "../../services/composer-attachments.ts"
+import { pendingCommentLocate } from "../../composables/useInlineComments.ts"
 import { gitDiffCardKey, type GitDiffCard } from "./git-diff-card.ts"
 import { i18n } from "../../i18n/index.ts"
 import { useAgentSessionsStore } from "../../stores/agent-sessions.ts"
 import GitChanges from "./GitChanges.vue"
+import GitChangesToolbar from "./GitChangesToolbar.vue"
+
+const { openResourceFromAction } = vi.hoisted(() => ({ openResourceFromAction: vi.fn(() => true) }))
+vi.mock("../../stores/previews.ts", () => ({ usePreviewActions: () => ({ openResourceFromAction }) }))
 
 const connected = ref(true)
 let activeMode: MaybeRefOrGetter<GitChangesMode> | undefined
 const state = {
   snapshot: shallowRef<GitStatusSnapshot | null>(null), loading: ref(false), error: ref<string | null>(null), connected: computed(() => connected.value),
   cards: shallowRef(new Map<string, GitDiffCard>()),
+  changes: computed(() => {
+    let additions = 0, deletions = 0, files = 0
+    for (const repository of state.snapshot.value?.repositories ?? []) {
+      if (repository.error) continue
+      for (const change of repository.changes) {
+        additions += change.additions ?? 0
+        deletions += change.deletions ?? 0
+        files++
+      }
+    }
+    return { additions, deletions, files }
+  }),
   refresh: vi.fn(async () => {}), expand: vi.fn(), collapse: vi.fn(),
 }
 vi.mock("../../composables/useSessionGit.ts", () => ({
@@ -58,8 +75,12 @@ beforeEach(() => {
   state.snapshot.value = null; state.loading.value = false; state.error.value = null
   state.cards.value = new Map()
   state.refresh.mockClear(); state.expand.mockClear(); state.collapse.mockClear()
+  openResourceFromAction.mockClear()
 })
-afterEach(() => { for (const wrapper of wrappers.splice(0)) wrapper.unmount() })
+afterEach(() => {
+  for (const wrapper of wrappers.splice(0)) wrapper.unmount()
+  pendingCommentLocate.value = null
+})
 
 test("lists each checkout once, separates staged and unstaged versions, and expands each diff card", async () => {
   const staged = change({ kind: "staged", additions: 1, deletions: 0 })
@@ -126,14 +147,16 @@ test("renders the selected diff inline, without a dialog, and closes it from the
   const preview = view.get("[data-git-diff]")
   expect(preview.attributes("data-git-path")).toBe("src/app.ts")
   expect(preview.text()).toContain("<script>alert('content')</script>")
-  const removed = preview.findAll('[data-line-kind="deleted"]')
+  const rows = preview.findAll("tr[data-line]")
+  const removed = rows.filter(row => row.find('[data-operator="-"]').exists())
   expect(removed).toHaveLength(2)
-  expect(removed[0]!.findAll(".git-diff-number").map(cell => cell.text())).toEqual(["3", ""])
-  expect(removed[1]!.findAll(".git-diff-number").map(cell => cell.text())).toEqual(["10", ""])
-  expect(removed[1]!.get(".git-diff-text").text()).toBe("--- old")
-  const added = preview.findAll('[data-line-kind="added"]')
-  expect(added[0]!.findAll(".git-diff-number").map(cell => cell.text())).toEqual(["", "3"])
-  expect(added[2]!.findAll(".git-diff-number").map(cell => cell.text())).toEqual(["", "11"])
+  expect(removed[0]!.get("[data-line-old-num]").text()).toBe("3")
+  expect(removed[1]!.get("[data-line-old-num]").text()).toBe("10")
+  expect(removed[1]!.get(".diff-line-syntax-raw").text()).toBe("-- old")
+  const added = rows.filter(row => row.find('[data-operator="+"]').exists())
+  expect(added).toHaveLength(3)
+  expect(added[0]!.get("[data-line-new-num]").text()).toBe("3")
+  expect(added[2]!.get("[data-line-new-num]").text()).toBe("11")
   storeCard(fileDiff({ patch: patch.replace("previous", "updated previous") }))
   await view.vm.$nextTick()
   expect(view.text()).toContain("updated previous")
@@ -298,10 +321,12 @@ test("shows comment counts from draft attachments in the file tree", async () =>
 })
 
 test("scroll spy highlights only the file currently in view instead of every expanded card", async () => {
-  let callback: IntersectionObserverCallback | undefined
+  const observers: { callback: IntersectionObserverCallback; rootMargin?: string }[] = []
   const original = globalThis.IntersectionObserver
   vi.stubGlobal("IntersectionObserver", class {
-    constructor(observerCallback: IntersectionObserverCallback) { callback = observerCallback }
+    constructor(observerCallback: IntersectionObserverCallback, options?: IntersectionObserverInit) {
+      observers.push({ callback: observerCallback, rootMargin: options?.rootMargin })
+    }
     observe(): void {}
     unobserve(): void {}
     disconnect(): void {}
@@ -329,6 +354,8 @@ test("scroll spy highlights only the file currently in view instead of every exp
     await nextTick()
     const tree = view.get('[aria-label="Changed files"]')
     expect(tree.findAll('[aria-current="true"]')).toHaveLength(0)
+    expect(observers).toHaveLength(1)
+    const callback = observers.findLast(observer => observer.rootMargin === "0px")?.callback
     expect(callback).toBeTypeOf("function")
     const first = cards.get('article[data-git-path="src/a.ts"]').element
     const second = cards.get('article[data-git-path="src/b.ts"]').element
@@ -359,4 +386,258 @@ test("defaults to base branch mode without live-updating copy and toggles to unc
   expect(toValue(activeMode)).toBe("uncommitted")
   expect(view.get('[data-git-mode="uncommitted"]').attributes("aria-pressed")).toBe("true")
   expect(view.get('[data-kind="branch"] button').attributes("aria-expanded")).toBe("false")
+})
+
+test("auto-expands small files in view while keeping large, generated, and deleted files behind Load diff", async () => {
+  const observers: { callback: IntersectionObserverCallback; rootMargin?: string }[] = []
+  const original = globalThis.IntersectionObserver
+  vi.stubGlobal("IntersectionObserver", class {
+    constructor(observerCallback: IntersectionObserverCallback, options?: IntersectionObserverInit) {
+      observers.push({ callback: observerCallback, rootMargin: options?.rootMargin })
+    }
+    observe(): void {}
+    unobserve(): void {}
+    disconnect(): void {}
+    takeRecords(): IntersectionObserverEntry[] { return [] }
+  })
+  const entry = (target: Element) => ({ target, isIntersecting: true, boundingClientRect: { top: 0 } }) as unknown as IntersectionObserverEntry
+  try {
+    state.snapshot.value = {
+      sessionId: "11",
+      repositories: [{
+        id: "repo",
+        root: "/code/repo",
+        branch: "main",
+        head: "abcdef123456",
+        changes: [
+          change({ path: "src/small.ts", additions: 4, deletions: 2 }),
+          change({ path: "src/large.ts", additions: 401, deletions: 0 }),
+          change({ path: "pnpm-lock.yaml", additions: 3, deletions: 0 }),
+          change({ path: "src/removed.ts", status: "deleted", additions: 0, deletions: 10 }),
+        ],
+      }],
+      directories: [],
+    }
+    const view = panel()
+    await flushPromises()
+    await nextTick()
+    const auto = observers.findLast(observer => observer.rootMargin === "0px")?.callback
+    expect(auto).toBeTypeOf("function")
+    const cards = view.get("[data-git-cards]")
+    const small = cards.get('article[data-git-path="src/small.ts"]')
+    const large = cards.get('article[data-git-path="src/large.ts"]')
+    const lock = cards.get('article[data-git-path="pnpm-lock.yaml"]')
+    const deleted = cards.get('article[data-git-path="src/removed.ts"]')
+    auto!([small, large, lock, deleted].map(article => entry(article.element)), {} as IntersectionObserver)
+    await flushPromises()
+    expect(state.expand).toHaveBeenCalledTimes(1)
+    expect(state.expand).toHaveBeenCalledWith("repo", expect.objectContaining({ path: "src/small.ts" }))
+    expect(small.attributes("data-git-diff")).toBe("unstaged")
+    expect(large.attributes("data-git-diff")).toBeUndefined()
+    expect(large.get("[data-git-diff-prompt]").text()).toContain("Large diff hidden")
+    expect(lock.get("[data-git-diff-prompt]").text()).toContain("lockfile diff hidden")
+    expect(deleted.get("[data-git-diff-prompt]").text()).toContain("Deleted file diff hidden")
+    await large.get("[data-git-load-diff]").trigger("click")
+    await flushPromises()
+    expect(state.expand).toHaveBeenLastCalledWith("repo", expect.objectContaining({ path: "src/large.ts" }))
+    expect(large.attributes("data-git-diff")).toBe("unstaged")
+  } finally {
+    vi.stubGlobal("IntersectionObserver", original)
+  }
+})
+
+test("card header opens Preview, auto-collapses when viewed, and resets Viewed after the file changes", async () => {
+  state.snapshot.value = {
+    sessionId: "11",
+    repositories: [{ id: "repo", root: "/code/repo", branch: "main", head: "abcdef123456", changes: [change({ additions: 2, deletions: 1 })] }],
+    directories: [],
+  }
+  const view = panel()
+  const cards = view.get("[data-git-cards]")
+  const article = cards.get('article[data-git-path="src/app.ts"]')
+  await article.get('button[data-git-path="src/app.ts"]').trigger("click")
+  await flushPromises()
+  expect(state.expand).toHaveBeenCalledWith("repo", expect.objectContaining({ path: "src/app.ts" }))
+  expect(article.attributes("data-git-diff")).toBe("unstaged")
+  await article.get('[data-git-action="view-file"]').trigger("click")
+  expect(openResourceFromAction).toHaveBeenCalledWith({
+    request: { target: { kind: "local" }, sessionId: "11", uri: "/code/repo/src/app.ts" },
+    title: "app.ts",
+    source: { sessionId: "11" },
+  })
+  await article.get("[data-git-viewed-checkbox]").trigger("click")
+  await flushPromises()
+  expect(state.collapse).toHaveBeenCalledWith("repo", "src/app.ts", "unstaged")
+  expect(article.attributes("data-git-diff")).toBeUndefined()
+  expect(article.get("[data-git-viewed-checkbox]").attributes("aria-checked")).toBe("true")
+  expect(view.get("[data-git-viewed-progress]").text()).toContain("1 / 1 viewed")
+
+  state.snapshot.value = {
+    sessionId: "11",
+    repositories: [{ id: "repo", root: "/code/repo", branch: "main", head: "abcdef123456", changes: [change({ additions: 5, deletions: 1 })] }],
+    directories: [],
+  }
+  await nextTick()
+  await flushPromises()
+  expect(article.get("[data-git-viewed-checkbox]").attributes("aria-checked")).toBe("false")
+  expect(view.get("[data-git-viewed-progress]").text()).toContain("0 / 1 viewed")
+})
+
+test("toolbar expands and collapses all visible cards and hides viewed files", async () => {
+  state.snapshot.value = {
+    sessionId: "11",
+    repositories: [{
+      id: "repo",
+      root: "/code/repo",
+      branch: "main",
+      head: "abcdef123456",
+      changes: [change({ path: "src/app.ts" }), change({ path: "src/other.ts", additions: 1, deletions: 1 })],
+    }],
+    directories: [],
+  }
+  const view = panel()
+  const toolbar = view.findComponent(GitChangesToolbar)
+  expect(view.get("[data-git-files-count]").text()).toBe("2 changed files")
+  await view.get("[data-git-expand-all]").trigger("click")
+  await flushPromises()
+  expect(state.expand).toHaveBeenCalledTimes(2)
+  expect(view.findAll("[data-git-cards] article[data-git-diff]")).toHaveLength(2)
+  await view.get("[data-git-collapse-all]").trigger("click")
+  await flushPromises()
+  expect(state.collapse).toHaveBeenCalledTimes(2)
+  expect(view.findAll("[data-git-cards] article[data-git-diff]")).toHaveLength(0)
+
+  const appCard = view.get('[data-git-cards] article[data-git-path="src/app.ts"]')
+  await appCard.get("[data-git-viewed-checkbox]").trigger("click")
+  await flushPromises()
+  toolbar.vm.$emit("update:hideViewed", true)
+  await flushPromises()
+  expect(view.findAll("[data-git-cards] article")).toHaveLength(1)
+  expect(view.find('[data-git-cards] article[data-git-path="src/app.ts"]').exists()).toBe(false)
+  expect(view.find('[data-git-cards] article[data-git-path="src/other.ts"]').exists()).toBe(true)
+})
+
+
+test("does not auto-expand viewed files or cards while disconnected", async () => {
+  const observers: { callback: IntersectionObserverCallback; rootMargin?: string }[] = []
+  const original = globalThis.IntersectionObserver
+  vi.stubGlobal("IntersectionObserver", class {
+    constructor(observerCallback: IntersectionObserverCallback, options?: IntersectionObserverInit) {
+      observers.push({ callback: observerCallback, rootMargin: options?.rootMargin })
+    }
+    observe(): void {}
+    unobserve(): void {}
+    disconnect(): void {}
+    takeRecords(): IntersectionObserverEntry[] { return [] }
+  })
+  const entry = (target: Element) => ({ target, isIntersecting: true, boundingClientRect: { top: 0 } }) as unknown as IntersectionObserverEntry
+  try {
+    state.snapshot.value = {
+      sessionId: "11",
+      repositories: [{
+        id: "repo", root: "/code/repo", branch: "main", head: "abcdef123456",
+        changes: [change({ path: "src/viewed.ts" }), change({ path: "src/visible.ts" })],
+      }],
+      directories: [],
+    }
+    const view = panel()
+    await flushPromises()
+    await nextTick()
+    const auto = observers.findLast(observer => observer.rootMargin === "0px")?.callback
+    expect(auto).toBeTypeOf("function")
+    const cards = view.get("[data-git-cards]")
+    const viewedCard = cards.get('article[data-git-path="src/viewed.ts"]')
+    const visibleCard = cards.get('article[data-git-path="src/visible.ts"]')
+    await viewedCard.get("[data-git-viewed-checkbox]").trigger("click")
+    await flushPromises()
+    auto!([viewedCard, visibleCard].map(article => entry(article.element)), {} as IntersectionObserver)
+    await flushPromises()
+    expect(state.expand).toHaveBeenCalledTimes(1)
+    expect(state.expand).toHaveBeenCalledWith("repo", expect.objectContaining({ path: "src/visible.ts" }))
+
+    state.expand.mockClear()
+    connected.value = false
+    state.snapshot.value = {
+      sessionId: "11",
+      repositories: [{ id: "repo", root: "/code/repo", branch: "main", head: "abcdef123456", changes: [change({ path: "src/offline.ts" })] }],
+      directories: [],
+    }
+    const offline = panel()
+    await flushPromises()
+    await nextTick()
+    const offlineAuto = observers.at(-1)?.callback
+    const offlineCard = offline.get('[data-git-cards] article[data-git-path="src/offline.ts"]')
+    offlineAuto!([entry(offlineCard.element)], {} as IntersectionObserver)
+    await flushPromises()
+    expect(state.expand).not.toHaveBeenCalled()
+  } finally {
+    vi.stubGlobal("IntersectionObserver", original)
+  }
+})
+
+test("unhides and scrolls to a viewed file when locating its comment", async () => {
+  state.snapshot.value = {
+    sessionId: "11",
+    repositories: [{ id: "repo", root: "/code/repo", branch: "main", head: "abcdef123456", changes: [change({ path: "src/app.ts" })] }],
+    directories: [],
+  }
+  const view = panel()
+  const toolbar = view.findComponent(GitChangesToolbar)
+  await view.get('[data-git-cards] article[data-git-path="src/app.ts"] [data-git-viewed-checkbox]').trigger("click")
+  await flushPromises()
+  toolbar.vm.$emit("update:hideViewed", true)
+  await flushPromises()
+  expect(view.find("[data-git-cards] article").exists()).toBe(false)
+  const scroll = vi.spyOn(HTMLElement.prototype, "scrollIntoView").mockImplementation(() => {})
+  pendingCommentLocate.value = {
+    seq: 1,
+    id: "att-1",
+    sessionId: "11",
+    comment: {
+      kind: "lines",
+      targetKey: "git-diff:unstaged:src/app.ts",
+      origin: { kind: "git-diff", repositoryId: "repo", path: "src/app.ts", changeKind: "unstaged" },
+      startIndex: 0,
+      endIndex: 0,
+    },
+  }
+  await flushPromises()
+  await nextTick()
+  expect(toolbar.props("hideViewed")).toBe(false)
+  expect(view.find('[data-git-cards] article[data-git-path="src/app.ts"]').exists()).toBe(true)
+  expect(state.expand).toHaveBeenCalledWith("repo", expect.objectContaining({ path: "src/app.ts" }))
+  expect(scroll).toHaveBeenCalledWith({ block: "start" })
+  scroll.mockRestore()
+})
+
+test("distinguishes an all-viewed hidden repository from a clean repository", async () => {
+  state.snapshot.value = {
+    sessionId: "11",
+    repositories: [{ id: "repo", root: "/code/repo", branch: "main", head: "abcdef123456", changes: [change()] }],
+    directories: [],
+  }
+  const view = panel()
+  await view.get('[data-git-cards] article[data-git-path="src/app.ts"] [data-git-viewed-checkbox]').trigger("click")
+  const toolbar = view.findComponent(GitChangesToolbar)
+  toolbar.vm.$emit("update:hideViewed", true)
+  await flushPromises()
+  expect(view.get("[data-git-cards]").text()).toContain("All changes viewed and hidden")
+  expect(view.get("[data-git-cards]").text()).not.toContain("No changes")
+  await view.get('button[aria-label="Show file tree"]').trigger("click")
+  await flushPromises()
+  expect(view.get('[aria-label="Changed files"]').text()).toContain("All changes viewed and hidden")
+  expect(view.get('[aria-label="Changed files"]').text()).not.toContain("No changes")
+})
+
+test("disables View file for deleted files", async () => {
+  state.snapshot.value = {
+    sessionId: "11",
+    repositories: [{ id: "repo", root: "/code/repo", branch: "main", head: "abcdef123456", changes: [change({ path: "src/removed.ts", status: "deleted", additions: 0, deletions: 4 })] }],
+    directories: [],
+  }
+  const view = panel()
+  const button = view.get('[data-git-cards] article [data-git-action="view-file"]')
+  expect(button.attributes("aria-disabled")).toBe("true")
+  await button.trigger("click")
+  expect(openResourceFromAction).not.toHaveBeenCalled()
 })

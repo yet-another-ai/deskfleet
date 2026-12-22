@@ -1,6 +1,6 @@
 import { defineEventa, defineInvokeEventa, type InvokeEventa } from "@moeru/eventa"
 import type { AppearanceApi, AppearanceSettings } from "@deskfleet/client/appearance"
-import type { ApplicationEditAction, ApplicationExitDecision, ApplicationExitPrompt } from "@deskfleet/client/application"
+import type { ApplicationCaptureRect, ApplicationEditAction, ApplicationExitDecision, ApplicationExitPrompt } from "@deskfleet/client/application"
 import type { LocalApplicationsApi } from "@deskfleet/client/applications"
 import type { CentralApi, CentralEvent } from "@deskfleet/client/central"
 import { CENTRAL_METHODS } from "@deskfleet/client/central-bridge"
@@ -59,6 +59,7 @@ export const appearanceChangedEvent = defineEventa<AppearanceSettings>("deskflee
 export const applicationEvents = {
   restart: defineInvokeEventa<void, []>("deskfleet:application:restart"),
   edit: defineInvokeEventa<void, [ApplicationEditAction]>("deskfleet:application:edit"),
+  capturePage: defineInvokeEventa<Uint8Array | null, [ApplicationCaptureRect?]>("deskfleet:application:capturePage"),
   devtoolsIsOpen: defineInvokeEventa<boolean, []>("deskfleet:application:devtools:isOpen"),
   devtoolsToggle: defineInvokeEventa<boolean, [{ x: number; y: number }?]>("deskfleet:application:devtools:toggle"),
   devtoolsInspect: defineInvokeEventa<void, [{ x: number; y: number }]>("deskfleet:application:devtools:inspect"),

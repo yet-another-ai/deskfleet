@@ -95,17 +95,27 @@ deskfleet-daemon settings reset worktrees.cleanup --global
 
 Attempting to `set` or `reset` a host-only key without `--global` fails with a reminder to pass `--global`.
 
-### Remote registration settings (`agentProviders`, `mcpServers`)
+### Sign in and sign out (`login`, `logout`)
 
-> [!NOTE]
-> Interactive CLI login is planned for a follow-up release. Today, remote registration commands are intended for scripts and automation that already hold a backend bearer token.
-
-Managing Team+Machine registration collections requires **both** `--team-id` and `--machine-id`. Set `DESKFLEET_SERVER_URL` and `DESKFLEET_API_TOKEN` in the environment, and pipe complete JSON objects to stdin for `create` and `set`:
+Authenticate the CLI with a browser PKCE loopback flow before managing remote Team+Machine resources:
 
 ```sh
-export DESKFLEET_SERVER_URL="https://backend.example"
-export DESKFLEET_API_TOKEN="your-api-token"
+deskfleet-daemon login --server-url https://backend.example
+```
 
+`login` listens on `127.0.0.1`, opens your browser, exchanges the one-time login code, and saves credentials with `0600` permissions to `<daemon directory>/cli-auth.json` (honoring `DESKFLEET_DAEMON_DIRECTORY` and kept separate from `config.json`). On headless or remote machines where a browser cannot open automatically, `login` prints the authorization URL and lets you paste the final callback URL (or `loginCode`) in the terminal.
+
+To sign out, revoke the session on the server (when reachable) and delete the local credential file:
+
+```sh
+deskfleet-daemon logout
+```
+
+### Remote registration settings (`agentProviders`, `mcpServers`)
+
+Managing Team+Machine registration collections requires **both** `--team-id` and `--machine-id`. Commands automatically use the session saved by `deskfleet-daemon login`. For CI or automation scripts, you can optionally override the saved session by setting `DESKFLEET_SERVER_URL` and `DESKFLEET_API_TOKEN` in the environment. Pipe complete JSON objects to stdin for `create` and `set`:
+
+```sh
 deskfleet-daemon settings get agentProviders --team-id "$TEAM" --machine-id "$MACHINE"
 deskfleet-daemon settings create agentProviders --team-id "$TEAM" --machine-id "$MACHINE" < provider.json
 deskfleet-daemon settings set agentProviders "$ID" --team-id "$TEAM" --machine-id "$MACHINE" < changes.json
@@ -117,6 +127,8 @@ Outputs include only `{ "id", "name" }` summaries so environment variables, head
 ## Other `deskfleet-daemon` commands
 
 ```sh
+deskfleet-daemon login --server-url https://backend.example
+deskfleet-daemon logout
 deskfleet-daemon status
 deskfleet-daemon prepare-enrollment --server-url https://backend.example --team-id "$TEAM"
 deskfleet-daemon enroll --server-url https://backend.example < machine-credentials.json

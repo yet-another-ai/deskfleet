@@ -17,7 +17,7 @@ DeskFleet は、明確でシンプルな階層で作業を整理します。
 
 ### 使い慣れたエージェントをそのまま活用（ACP）
 
-各マシンにインストール・認証済みの [Agent Client Protocol (ACP)](https://agentclientprotocol.com/) 対応エージェント（**Codex CLI**、**Claude Code**、**Cursor CLI**、**Grok CLI**、**Oh My Pi**、**DeepSeek Harness**、または任意のカスタム ACP 実行ファイル）を接続できます。エージェントは選択したマシン上で直接動作し、そのマシンのコンパイラー、コンテナ、ファイル、認証情報を使用します。
+各マシンにインストール・認証済みの [Agent Client Protocol (ACP)](https://agentclientprotocol.com/) 対応エージェント（**Codex CLI**、**Claude Code**、**Cursor CLI**、**Grok CLI**、**Grok (Unified)**、**Pi Coding Agent**、**Oh My Pi**、**CodeBuddy Code**、**DeepSeek Harness**、**Antigravity**、または任意のカスタム ACP 実行ファイル）を接続できます。エージェントは選択したマシン上で直接動作し、そのマシンのコンパイラー、コンテナ、ファイル、認証情報を使用します。
 
 ### リアルタイムのチーム共同作業
 

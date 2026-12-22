@@ -1,5 +1,6 @@
 package ai.yetanother.deskfleet
 
+import android.content.Intent
 import android.os.Bundle
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
@@ -11,6 +12,12 @@ import com.getcapacitor.BridgeWebViewClient
 
 open class MainActivity : BridgeActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
+        // Reopening from Recents replays the launch intent; drop stale share actions.
+        if ((intent?.flags ?: 0) and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0 &&
+            (intent?.action == Intent.ACTION_SEND || intent?.action == Intent.ACTION_SEND_MULTIPLE)
+        ) {
+            setIntent(Intent(Intent.ACTION_MAIN))
+        }
         installSplashScreen()
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()

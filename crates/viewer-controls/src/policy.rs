@@ -48,6 +48,8 @@ pub struct ControlState {
     pub text_focus: TextFocusState,
     pub modifiers: [bool; 4],
     pub fullscreen: bool,
+    pub can_drawer: bool,
+    pub drawer: bool,
 }
 
 impl Default for ControlState {
@@ -63,6 +65,8 @@ impl Default for ControlState {
             text_focus: TextFocusState::default(),
             modifiers: [false; 4],
             fullscreen: false,
+            can_drawer: false,
+            drawer: false,
         }
     }
 }
@@ -95,6 +99,7 @@ pub enum Effect {
     /// A single ordered input batch, beginning with release-all.
     Chord(Vec<String>),
     Fullscreen(bool),
+    Drawer(bool),
     Keyboard(bool),
     KeyboardSecure(bool),
     TextFocus(TextFocusState),
@@ -249,6 +254,14 @@ impl ControlState {
             }
             Action::SyncClipboard if enabled => vec![E::SyncClipboard],
             Action::ToggleFullscreen => vec![E::Fullscreen(!self.fullscreen)],
+            Action::ToggleDrawer if self.mobile && self.can_drawer => {
+                let mut effects = vec![E::Release(false)];
+                if self.keyboard_open {
+                    effects.push(E::Keyboard(false));
+                }
+                effects.push(E::Drawer(!self.drawer));
+                effects
+            }
             Action::SetReverseScroll(on) if enabled => vec![E::ReverseScroll(*on)],
             Action::SetAutoKeyboard(on) if self.mobile => vec![E::AutoKeyboard(*on)],
             Action::SetPasteShift(on) if self.mobile && enabled => vec![E::PasteShift(*on)],

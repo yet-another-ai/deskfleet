@@ -145,9 +145,9 @@ export const store = {
     bridge?.dispatch({ type: "releaseInput" });
   },
   emit(action: ToolbarAction) {
-    if (action.type === "reconnect" || action.type === "disconnect" || action.type === "selectDisplay" || action.type === "selectCodec") {
+    if (action.type === "reconnect" || action.type === "disconnect" || action.type === "selectDisplay" || action.type === "selectCodec" || action.type === "toggleDrawer") {
       this.closePanel();
-      if (action.type === "reconnect" || action.type === "disconnect") state.hackerOpen = false;
+      if (action.type === "reconnect" || action.type === "disconnect" || action.type === "toggleDrawer") state.hackerOpen = false;
     }
     bridge?.dispatch(action);
   },

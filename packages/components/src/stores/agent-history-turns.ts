@@ -1,4 +1,5 @@
 import type { AgentEvent, AgentSnapshot } from "@deskfleet/protocol/agent"
+import { mainThreadBudgetMs, yieldToMain } from "../services/yield-to-main.ts"
 import { sequenceCompare } from "./agent-sessions-shared.ts"
 
 export const pageTurns = 6
@@ -43,25 +44,47 @@ export function eventBytes(event: AgentEvent): number {
 export function fitHistory(snapshot: AgentSnapshot, events: AgentEvent[], fromStart: boolean, anchor?: string): AgentEvent[] {
   const end = events.at(-1)?.seq
   if (!end) return events
-  const boundaries = new Set(turnEdges(snapshot, end))
-  let bytes = 0, turns = 0
+  // Live journal trimming is atomic. Its events already have cached sizes.
+  return historyFit(new Set(turnEdges(snapshot, end)), events, fromStart, anchor)()!
+}
+
+/** Cold events can contain megabytes of tool output. Allow the browser to
+ * handle input between batches without ever publishing an incomplete turn. */
+export async function fitHistoryPage(boundaries: ReadonlySet<string>, events: AgentEvent[], fromStart: boolean, active: () => boolean, anchor?: string): Promise<AgentEvent[]> {
+  if (!events.length) return events
+  const resume = historyFit(boundaries, events, fromStart, anchor)
+  while (active()) {
+    const result = resume(performance.now() + mainThreadBudgetMs)
+    if (result) return result
+    await yieldToMain()
+  }
+  return []
+}
+
+function historyFit(boundaries: ReadonlySet<string>, events: AgentEvent[], fromStart: boolean, anchor?: string) {
+  let bytes = 0, turns = 0, position = 0
   let cut = fromStart ? 0 : events.length
   const first = events[0]!.seq
+  const end = events.at(-1)!.seq
   const protectedSeq = anchor && sequenceCompare(first, anchor) <= 0 && sequenceCompare(anchor, end) <= 0 ? anchor : undefined
-  for (let i = 0; i < events.length; i++) {
-    const index = fromStart ? i : events.length - i - 1
-    const event = events[index]!
-    bytes += eventBytes(event)
-    if ((bytes > residentBytes || turns >= residentTurns) && cut > 0 && cut < events.length) {
-      const keepsAnchor = !protectedSeq || (fromStart
-        ? sequenceCompare(events[cut - 1]!.seq, protectedSeq) >= 0
-        : sequenceCompare(events[cut]!.seq, protectedSeq) <= 0)
-      if (keepsAnchor) return fromStart ? events.slice(0, cut) : events.slice(cut)
+  return function resume(deadline?: number): AgentEvent[] | undefined {
+    while (position < events.length) {
+      const index = fromStart ? position : events.length - position - 1
+      const event = events[index]!
+      bytes += eventBytes(event)
+      if ((bytes > residentBytes || turns >= residentTurns) && cut > 0 && cut < events.length) {
+        const keepsAnchor = !protectedSeq || (fromStart
+          ? sequenceCompare(events[cut - 1]!.seq, protectedSeq) >= 0
+          : sequenceCompare(events[cut]!.seq, protectedSeq) <= 0)
+        if (keepsAnchor) return fromStart ? events.slice(0, cut) : events.slice(cut)
+      }
+      if (fromStart ? boundaries.has(event.seq) : boundaries.has(beforeEvent(event))) {
+        turns++
+        cut = fromStart ? index + 1 : index
+      }
+      position++
+      if (deadline !== undefined && position < events.length && performance.now() >= deadline) return
     }
-    if (fromStart ? boundaries.has(event.seq) : boundaries.has(beforeEvent(event))) {
-      turns++
-      cut = fromStart ? index + 1 : index
-    }
+    return events
   }
-  return events
 }
