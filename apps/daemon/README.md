@@ -115,18 +115,26 @@ deskfleet-daemon settings set worktrees.branchNaming session
 deskfleet-daemon settings reset worktrees.branchNaming
 ```
 
-For `agentProviders` and `mcpServers`, set `DESKFLEET_SERVER_URL` to the backend
-origin and supply a user bearer token via `DESKFLEET_API_TOKEN` in the invoking
-process environment. Both `--team-id` and `--machine-id` are required. The server
-checks management access for the specified team and machine. Neither a daemon
-discovery token nor an enrollment token grants this access.
+For `agentProviders` and `mcpServers`, sign in first with `deskfleet-daemon login --server-url <https://backend>`:
 
 ```sh
+deskfleet-daemon login --server-url https://backend.example
 deskfleet-daemon settings get agentProviders --team-id "$TEAM" --machine-id "$MACHINE"
 deskfleet-daemon settings create agentProviders --team-id "$TEAM" --machine-id "$MACHINE" < provider.json
 deskfleet-daemon settings set agentProviders "$ID" --team-id "$TEAM" --machine-id "$MACHINE" < changes.json
 deskfleet-daemon settings remove mcpServers "$ID" --team-id "$TEAM" --machine-id "$MACHINE"
+deskfleet-daemon logout
 ```
+
+`login` opens your browser for the PKCE flow through a loopback callback (`127.0.0.1`)
+and saves the CLI session atomically to `<daemon directory>/cli-auth.json` (mode `0600`,
+respecting `DESKFLEET_DAEMON_DIRECTORY`, separate from `config.json`). In headless or
+remote terminals, `login` prints the authorization URL and accepts the pasted callback URL
+or `loginCode`. `logout` revokes the session on the backend when reachable and removes
+`cli-auth.json`. For CI or scripts, `DESKFLEET_SERVER_URL` and `DESKFLEET_API_TOKEN`
+remain supported as optional environment overrides. Both `--team-id` and `--machine-id`
+are required. The server checks management access for the specified team and machine.
+Neither a daemon discovery token nor an enrollment token grants this access.
 
 `get` lists ID/name summaries. Writes accept a complete JSON object on stdin
 (up to 1 MiB). For example, create with `{"name":"Coding","template":"codex","env":{}}`.
