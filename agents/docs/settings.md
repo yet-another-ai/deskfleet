@@ -88,7 +88,11 @@ The daemon resolves effective worktree preferences per Session directory:
   host-only keys.
 - `<get|create|set|remove> <agentProviders|mcpServers> [id] --team-id ID --machine-id ID`
   calls the authenticated central management RPC
-  (`/api/teams/<team>/machines/<machine>/rpc`) using `DESKFLEET_SERVER_URL` and
-  `DESKFLEET_API_TOKEN`, requires both `--team-id` and `--machine-id`, rejects
-  `--global`, reads JSON objects from stdin (up to 1 MiB), and prints only
-  `{ id, name }` summaries so secrets are never echoed.
+  (`/api/teams/<team>/machines/<machine>/rpc`) using CLI credentials saved by
+  `deskfleet-daemon login` in `<daemon directory>/cli-auth.json` (mode `0600`,
+  never merged into `config.json`), with `DESKFLEET_SERVER_URL` and
+  `DESKFLEET_API_TOKEN` supported as optional environment overrides for CI and
+  scripts. It requires both `--team-id` and `--machine-id`, rejects `--global`,
+  reads JSON objects from stdin (up to 1 MiB), and prints only `{ id, name }`
+  summaries so secrets are never echoed. `deskfleet-daemon logout` revokes the
+  remote session when reachable and removes `cli-auth.json` idempotently.

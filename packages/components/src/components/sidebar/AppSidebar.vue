@@ -25,6 +25,7 @@ import WindowToolbar from "../chrome/WindowToolbar.vue"
 import UiButton from "../common/UiButton.vue"
 import UiScrollArea from "../common/UiScrollArea.vue"
 import AccountNotices from "./AccountNotices.vue"
+import ActiveRemoteDesktops from "./ActiveRemoteDesktops.vue"
 import AppUpdateNotice from "./AppUpdateNotice.vue"
 import MachineSection from "./MachineSection.vue"
 import MachineSidebarSurface from "./MachineSidebarSurface.vue"
@@ -377,6 +378,7 @@ function refresh(): void {
     <ProviderUpdateNotice />
     <WindowsDesktopServiceNotice />
     <AppUpdateNotice />
+    <ActiveRemoteDesktops />
     <SidebarFooter />
 
     <div

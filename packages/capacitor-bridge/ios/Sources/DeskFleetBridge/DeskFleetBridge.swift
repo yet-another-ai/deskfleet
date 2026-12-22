@@ -6,13 +6,13 @@ import UIKit
 import WebKit
 
 @_silgen_name("deskfleet_ios_start")
-internal func deskfleetIosStart(_ onEvent: (@convention(c) (UnsafePointer<CChar>?) -> Void)?)
+internal func deskfleetIosStart(_ sessionId: UnsafePointer<CChar>?, _ onEvent: (@convention(c) (UnsafePointer<CChar>?, UnsafePointer<CChar>?) -> Void)?)
 
 @_silgen_name("deskfleet_ios_send_command")
-internal func deskfleetIosSendCommand(_ commandJson: UnsafePointer<CChar>?)
+internal func deskfleetIosSendCommand(_ sessionId: UnsafePointer<CChar>?, _ commandJson: UnsafePointer<CChar>?)
 
 @_silgen_name("deskfleet_ios_stop")
-internal func deskfleetIosStop()
+internal func deskfleetIosStop(_ sessionId: UnsafePointer<CChar>?)
 
 @_silgen_name("deskfleet_ios_touch")
 internal func deskfleetIosTouch(_ video: UnsafeMutableRawPointer?, _ kind: Int32,
@@ -33,15 +33,33 @@ internal func deskfleetIosPortsCloseAll()
 @_silgen_name("deskfleet_ios_string_free")
 internal func deskfleetIosStringFree(_ ptr: UnsafeMutablePointer<CChar>?)
 
-private let viewerEventCallback: @convention(c) (UnsafePointer<CChar>?) -> Void = { payloadPtr in
-    guard let payloadPtr else { return }
-    let payload = String(cString: payloadPtr)
-    if payload.contains("\"type\":\"textInputFocus\"") {
-        DispatchQueue.main.async {
-            DeskFleetBridge.activeController?.applyRemoteTextInputFocus(payload)
-        }
+internal final class IosViewerSession {
+    let sessionId: String
+    let ownerBridgeId: UUID
+    weak var plugin: DeskFleetBridge?
+    let controller: RemoteDesktopViewController
+    var presentation: String = "hidden"
+
+    init(sessionId: String, ownerBridgeId: UUID, plugin: DeskFleetBridge, controller: RemoteDesktopViewController) {
+        self.sessionId = sessionId
+        self.ownerBridgeId = ownerBridgeId
+        self.plugin = plugin
+        self.controller = controller
     }
-    DeskFleetBridge.activePlugin?.notifyListeners("viewerEvent", data: ["payload": payload])
+}
+
+private let viewerEventCallback: @convention(c) (UnsafePointer<CChar>?, UnsafePointer<CChar>?) -> Void = { sessionIdPtr, payloadPtr in
+    guard let sessionIdPtr, let payloadPtr else { return }
+    let sessionId = String(cString: sessionIdPtr)
+    let payload = String(cString: payloadPtr)
+    DispatchQueue.main.async {
+        if payload.contains("\"type\":\"textInputFocus\""),
+           let entry = DeskFleetBridge.sessions[sessionId],
+           entry.presentation != "hidden" {
+            entry.controller.applyRemoteTextInputFocus(payload)
+        }
+        DeskFleetBridge.notifyViewerEvent(sessionId: sessionId, payload: payload)
+    }
 }
 
 private let portsEventCallback: @convention(c) (UnsafePointer<CChar>?) -> Void = { payloadPtr in
@@ -59,6 +77,7 @@ public class DeskFleetBridge: CAPPlugin, CAPBridgedPlugin, ASWebAuthenticationPr
     public let pluginMethods: [CAPPluginMethod] = [
         CAPPluginMethod(name: "authenticate", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "open", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "present", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "send", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "close", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "testNat", returnType: CAPPluginReturnPromise),
@@ -90,11 +109,10 @@ public class DeskFleetBridge: CAPPlugin, CAPBridgedPlugin, ASWebAuthenticationPr
     ]
 
     public static let openSessionActivityType = "ai.yetanother.deskfleet.open-session"
-    nonisolated(unsafe) internal static weak var activePlugin: DeskFleetBridge?
-    nonisolated(unsafe) internal static weak var activeController: RemoteDesktopViewController?
+    nonisolated(unsafe) internal static var sessions: [String: IosViewerSession] = [:]
     nonisolated(unsafe) fileprivate static let liveBridges = NSHashTable<DeskFleetBridge>.weakObjects()
-    nonisolated(unsafe) private static var activeViewerId: UUID?
     private static let portsQueue = DispatchQueue(label: "ai.yetanother.deskfleet.ports")
+    private static let teardownQueue = DispatchQueue(label: "ai.yetanother.deskfleet.viewer-teardown")
     private static var portsInitialized = false
     private let bridgeId = UUID()
     private var ownedPortPeers = Set<String>()
@@ -363,34 +381,141 @@ public class DeskFleetBridge: CAPPlugin, CAPBridgedPlugin, ASWebAuthenticationPr
     private var startDeadlineMs: UInt64 = 0
     private var lastAudioTs: UInt64 = 0
 
+    internal static func notifyViewerEvent(sessionId: String, payload: String) {
+        let work: () -> Void = {
+            sessions[sessionId]?.plugin?.notifyListeners("viewerEvent", data: [
+                "sessionId": sessionId,
+                "payload": payload,
+            ])
+        }
+        if Thread.isMainThread { work() }
+        else { DispatchQueue.main.async(execute: work) }
+    }
+
+    private static func notifyPresentationChanged(_ entry: IosViewerSession, _ presentation: String) {
+        guard entry.presentation != presentation else { return }
+        entry.presentation = presentation
+        notifyViewerEvent(sessionId: entry.sessionId,
+                          payload: "{\"type\":\"presentationChanged\",\"presentation\":\"\(presentation)\"}")
+    }
+
+    private static func configurePresentation(_ controller: RemoteDesktopViewController, inDrawer: Bool) {
+        controller.setDrawerMode(inDrawer)
+        controller.modalPresentationStyle = inDrawer ? .pageSheet : .fullScreen
+        if inDrawer, let sheet = controller.sheetPresentationController {
+            sheet.detents = [.medium(), .large()]
+            sheet.selectedDetentIdentifier = .medium
+            sheet.largestUndimmedDetentIdentifier = .medium
+            sheet.prefersGrabberVisible = true
+            sheet.prefersScrollingExpandsWhenScrolledToEdge = false
+            sheet.prefersEdgeAttachedInCompactHeight = true
+            sheet.widthFollowsPreferredContentSizeWhenEdgeAttached = true
+            sheet.delegate = controller
+        }
+    }
+
+    private static func topPresenter(from root: UIViewController, excluding target: UIViewController) -> UIViewController {
+        var presenter = root
+        while let next = presenter.presentedViewController, !next.isBeingDismissed, next !== target {
+            presenter = next
+        }
+        return presenter
+    }
+
+    private static func presentSession(_ entry: IosViewerSession, inDrawer: Bool, animated: Bool,
+                                       completion: (() -> Void)? = nil) {
+        precondition(Thread.isMainThread)
+        guard sessions[entry.sessionId] === entry,
+              let root = entry.plugin?.bridge?.viewController else {
+            completion?()
+            return
+        }
+        let target = entry.controller
+        let presentedOther = sessions.values.first {
+            $0.sessionId != entry.sessionId && $0.controller.presentingViewController != nil
+        }
+
+        let finishPresent = {
+            guard sessions[entry.sessionId] === entry else {
+                target.endPresentationReconfiguration()
+                completion?()
+                return
+            }
+            configurePresentation(target, inDrawer: inDrawer)
+            let presenter = topPresenter(from: root, excluding: target)
+            presenter.present(target, animated: animated) {
+                target.endPresentationReconfiguration()
+                notifyPresentationChanged(entry, inDrawer ? "drawer" : "fullscreen")
+                completion?()
+            }
+        }
+
+        if let other = presentedOther {
+            other.controller.beginPresentationReconfiguration()
+            other.controller.enterBackgroundHidden()
+            notifyPresentationChanged(other, "hidden")
+            other.controller.dismiss(animated: false) {
+                other.controller.endPresentationReconfiguration()
+                finishPresent()
+            }
+            return
+        }
+
+        if target.presentingViewController != nil {
+            if target.inDrawer == inDrawer {
+                notifyPresentationChanged(entry, inDrawer ? "drawer" : "fullscreen")
+                completion?()
+                return
+            }
+            target.beginPresentationReconfiguration()
+            target.dismiss(animated: false) {
+                finishPresent()
+            }
+            return
+        }
+
+        finishPresent()
+    }
+
+    private static func callSessionId(_ call: CAPPluginCall) -> String {
+        call.getString("sessionId") ?? "default"
+    }
+
     @objc func open(_ call: CAPPluginCall) {
+        let sessionId = Self.callSessionId(call)
         DispatchQueue.main.async { [weak self] in
-            guard let self, let root = self.bridge?.viewController else {
+            guard let self, self.bridge?.viewController != nil else {
                 call.reject("Activity unavailable")
                 return
             }
-            if Self.activePlugin !== self {
-                Self.activePlugin?.notifyListeners("viewerEvent", data: ["payload": "{\"type\":\"closed\"}"])
+            if let existing = Self.sessions.removeValue(forKey: sessionId) {
+                Self.retireSession(existing)
             }
-            Self.activePlugin = self
-            Self.activeViewerId = self.bridgeId
-            // Retire the previous view while its input and Metal surface still
-            // address its own Rust session.
-            if let previous = Self.activeController {
-                previous.prepareForExternalStop()
-                previous.dismiss(animated: false)
-            }
-            deskfleetIosStart(viewerEventCallback)
 
-            let controller = RemoteDesktopViewController()
-            controller.modalPresentationStyle = .fullScreen
-            Self.activeController = controller
-
-            var presenter: UIViewController = root
-            while let next = presenter.presentedViewController, !next.isBeingDismissed {
-                presenter = next
+            let controller = RemoteDesktopViewController(sessionId: sessionId)
+            let entry = IosViewerSession(sessionId: sessionId, ownerBridgeId: self.bridgeId,
+                                         plugin: self, controller: controller)
+            controller.onToggleDrawer = { [weak entry] wantDrawer in
+                guard let entry else { return }
+                Self.presentSession(entry, inDrawer: wantDrawer, animated: true)
             }
-            presenter.present(controller, animated: false) { call.resolve() }
+            controller.onSheetDismissedToBackground = { [weak entry] in
+                if let entry { Self.notifyPresentationChanged(entry, "hidden") }
+            }
+            Self.sessions[sessionId] = entry
+            sessionId.withCString { deskfleetIosStart($0, viewerEventCallback) }
+            Self.presentSession(entry, inDrawer: false, animated: false) { call.resolve() }
+        }
+    }
+
+    @objc func present(_ call: CAPPluginCall) {
+        let sessionId = Self.callSessionId(call)
+        DispatchQueue.main.async {
+            guard let entry = Self.sessions[sessionId] else {
+                call.reject("Viewer session not found")
+                return
+            }
+            Self.presentSession(entry, inDrawer: false, animated: true) { call.resolve() }
         }
     }
 
@@ -399,25 +524,37 @@ public class DeskFleetBridge: CAPPlugin, CAPBridgedPlugin, ASWebAuthenticationPr
             call.reject("Missing command payload")
             return
         }
+        let sessionId = Self.callSessionId(call)
         let ownerId = bridgeId
         DispatchQueue.main.async {
-            guard Self.activeViewerId == ownerId else {
+            guard let entry = Self.sessions[sessionId], entry.ownerBridgeId == ownerId else {
                 call.reject("Viewer session is no longer active in this window")
                 return
             }
             if let data = command.data(using: .utf8),
                let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
-                Self.activeController?.applyViewerCommand(object)
+                entry.controller.applyViewerCommand(object)
             }
-            command.withCString { deskfleetIosSendCommand($0) }
+            sessionId.withCString { idPtr in
+                command.withCString { cmdPtr in
+                    deskfleetIosSendCommand(idPtr, cmdPtr)
+                }
+            }
             call.resolve()
         }
     }
 
     @objc func close(_ call: CAPPluginCall) {
-        guard Self.activeViewerId == bridgeId else { return call.resolve() }
-        Self.activeViewerId = nil
-        Self.stopSession { call.resolve() }
+        let sessionId = Self.callSessionId(call)
+        let ownerId = bridgeId
+        DispatchQueue.main.async {
+            guard let entry = Self.sessions[sessionId], entry.ownerBridgeId == ownerId else {
+                call.resolve()
+                return
+            }
+            Self.sessions.removeValue(forKey: sessionId)
+            Self.retireSession(entry) { call.resolve() }
+        }
     }
 
     @objc func openExternal(_ call: CAPPluginCall) {
@@ -635,9 +772,13 @@ public class DeskFleetBridge: CAPPlugin, CAPBridgedPlugin, ASWebAuthenticationPr
         } else {
             DispatchQueue.main.async { session?.cancel() }
         }
-        if Self.activeViewerId == bridgeId {
-            Self.activeViewerId = nil
-            Self.stopSession()
+        let ownerId = bridgeId
+        DispatchQueue.main.async {
+            let owned = Self.sessions.values.filter { $0.ownerBridgeId == ownerId }
+            for entry in owned {
+                Self.sessions.removeValue(forKey: entry.sessionId)
+                Self.retireSession(entry)
+            }
         }
         let peers = ownedPortPeers
         Self.portsQueue.async {
@@ -655,15 +796,18 @@ public class DeskFleetBridge: CAPPlugin, CAPBridgedPlugin, ASWebAuthenticationPr
         }
     }
 
-    internal static func stopSession(completion: (() -> Void)? = nil) {
-        DispatchQueue.main.async {
-            if let controller = activeController {
-                activeController = nil
-                controller.prepareForExternalStop()
-                if !controller.isBeingDismissed { controller.dismiss(animated: false) }
+    private static func retireSession(_ entry: IosViewerSession, completion: (() -> Void)? = nil) {
+        precondition(Thread.isMainThread)
+        entry.controller.prepareForExternalStop()
+        if entry.controller.presentingViewController != nil && !entry.controller.isBeingDismissed {
+            entry.controller.dismiss(animated: false)
+        }
+        let id = entry.sessionId
+        teardownQueue.async {
+            id.withCString { deskfleetIosStop($0) }
+            if let completion {
+                DispatchQueue.main.async(execute: completion)
             }
-            deskfleetIosStop()
-            completion?()
         }
     }
 

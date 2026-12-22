@@ -5,6 +5,7 @@ import type { HostApi } from "@deskfleet/client/desktop-api"
 import type { DesktopErrorReportingContext } from "@deskfleet/client/error-reporting-context"
 import type { FileReadResourceProgress, FilesApi } from "@deskfleet/client/files"
 import type { GoogleTagMessage } from "@deskfleet/client/google-tag"
+import type { IncomingShareApi } from "@deskfleet/client/incoming-share"
 import type { LocalChannelEvent, LocalChannelsApi } from "@deskfleet/client/local-channels"
 import { RelayConnectionError, type RelayDeniedReason } from "@deskfleet/client/relay"
 import { reportingCentral } from "@deskfleet/client/reporting-central"
@@ -13,7 +14,7 @@ import {
   appearanceChangedEvent, appearanceEvents, applicationDevtoolsChangedEvent, applicationEvents, applicationExitPromptChangedEvent, applicationsEvents,
   centralContextEvent, centralEvent, centralEvents,
   filesChangedEvent, filesEvents, filesReadResourceEvent,
-  filesUploadAttachmentEvent, googleTagEvents, localChannelEvents,
+  filesUploadAttachmentEvent, googleTagEvents, incomingShareEvent, incomingShareEvents, localChannelEvents,
   MAIN_IPC_CHANNEL, MAIN_IPC_ERROR_CHANNEL, muxChannelEvents, nativeDesktopEvents,
   networkDiagnosticsEvents, onboardingEvents, openNotificationSessionEvent,
   settingsChangedEvent, settingsEvents, speechEvent,
@@ -116,6 +117,7 @@ function messageChannelsClient(ctx: EventContext<any, any>, events: MessageChann
 
 export interface DesktopRendererClient {
   api: HostApi
+  incomingShare?: IncomingShareApi
   mainEventaContext: EventContext<any, any>
   windowEventaContext: EventContext<any, any>
   sendGoogleTag(message: GoogleTagMessage): Promise<void>
@@ -199,10 +201,17 @@ export function createDesktopRendererClient(
     muxChannels: messageChannelsClient(mainCtx, muxChannelEvents),
     settings: { ...settingsRaw, onChanged: l => onEvent(mainCtx, settingsChangedEvent, l) },
   }
+  const incomingShareBase = bridge.platform === "darwin" ? invokeApi(mainCtx, incomingShareEvents) : undefined
+  const incomingShare: IncomingShareApi | undefined = incomingShareBase ? {
+    takePending: async () => (await incomingShareBase.takePending()) ?? undefined,
+    discard: shareId => incomingShareBase.discard(shareId),
+    onPending: listener => onEvent(mainCtx, incomingShareEvent, () => listener()),
+  } : undefined
   const sendTag = defineInvoke(mainCtx, googleTagEvents.send)
   const getContext = defineInvoke(mainCtx, centralContextEvent)
   return {
     api,
+    ...(incomingShare ? { incomingShare } : {}),
     mainEventaContext: mainCtx,
     windowEventaContext: windowCtx,
     sendGoogleTag: message => sendTag([message]),

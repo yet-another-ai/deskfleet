@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto"
 import { readFile, readdir, writeFile } from "node:fs/promises"
 import { join, relative } from "node:path"
+import { signMacShareExtension } from "./stage-mac-share-extension.ts"
 
 interface MacBuildContext {
   electronPlatformName: string
@@ -76,4 +77,5 @@ export default async function macBuildUuid(context: MacBuildContext): Promise<vo
       await writeFile(path, rewriteMachOUuids(await readFile(path), identity))
     }
   }
+  signMacShareExtension(app)
 }

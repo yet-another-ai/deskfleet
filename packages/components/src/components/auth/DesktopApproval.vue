@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Link2Off, MonitorSmartphone } from "@lucide/vue"
+import { Link2Off, MonitorSmartphone, Terminal } from "@lucide/vue"
 import { computed, ref } from "vue"
 import { useI18n } from "vue-i18n"
 import type { AccountAuthentication } from "@deskfleet/client/account-security"
@@ -12,9 +12,10 @@ import UserAvatar from "../common/UserAvatar.vue"
 import AuthLayout from "./AuthLayout.vue"
 import ReauthDialog from "./ReauthDialog.vue"
 
-/** The system browser approves the desktop app's one-use login attempt for the signed-in account. */
-const props = defineProps<{ account: AccountAuthentication; user: AccountUser; attempt?: string; signOut(): Promise<void> }>()
+/** The system browser approves the desktop app or CLI one-use login attempt for the signed-in account. */
+const props = defineProps<{ account: AccountAuthentication; user: AccountUser; attempt?: string; client?: "desktop" | "cli"; signOut(): Promise<void> }>()
 const { t } = useI18n()
+const isCli = computed(() => props.client === "cli")
 const recent = useRecentAuthentication()
 const pending = ref(false)
 const error = ref<string>()
@@ -50,8 +51,8 @@ function approve(): void {
 </script>
 
 <template>
-  <AuthLayout v-if="!attempt" :icon="Link2Off" :title="t('auth.linkInvalid')" :description="t('auth.desktopAttemptMissing')" />
-  <AuthLayout v-else :icon="MonitorSmartphone" :title="t('auth.desktopTitle')" :description="t('auth.desktopDescription')">
+  <AuthLayout v-if="!attempt" :icon="Link2Off" :title="t('auth.linkInvalid')" :description="t(isCli ? 'auth.cliAttemptMissing' : 'auth.desktopAttemptMissing')" />
+  <AuthLayout v-else :icon="isCli ? Terminal : MonitorSmartphone" :title="t(isCli ? 'auth.cliTitle' : 'auth.desktopTitle')" :description="t(isCli ? 'auth.cliDescription' : 'auth.desktopDescription')">
     <form class="flex flex-col gap-4" @submit.prevent="approve">
       <div class="flex items-center gap-3 rounded-lg border border-ui-border bg-ui-sidebar px-3 py-2.5">
         <UserAvatar :name="user.name" :email="user.email" :size="32" class="text-[13px]" />
@@ -63,7 +64,7 @@ function approve(): void {
       <p v-if="error" role="alert" class="m-0 text-sm text-ui-danger">{{ error }}</p>
       <a v-if="customScheme" :href="completedReturnTo" class="ui-button-primary h-9 w-full text-sm no-underline">{{ t("auth.openDesktop") }}</a>
       <p v-if="customScheme" class="m-0 text-center text-[13px] text-ui-text-muted">{{ t("auth.openDesktopHint") }}</p>
-      <UiButton v-else type="submit" variant="primary" class="h-9 text-sm" :loading="pending">{{ t("auth.continueDesktop") }}</UiButton>
+      <UiButton v-else type="submit" variant="primary" class="h-9 text-sm" :loading="pending">{{ t(isCli ? "auth.continueCli" : "auth.continueDesktop") }}</UiButton>
       <UiButton variant="ghost" class="h-9 text-sm" :disabled="pending" @click="run(signOut)">{{ t("auth.differentAccount") }}</UiButton>
     </form>
   </AuthLayout>

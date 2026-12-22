@@ -78,10 +78,11 @@ pub(crate) fn label(locale: Option<&str>, key: &str) -> String {
 mod tests {
     use super::*;
 
-    const CONTROL_ICONS: [&str; 25] = [
+    const CONTROL_ICONS: [&str; 26] = [
         "grip",
         "maximize",
         "minimize",
+        "drawer",
         "settings",
         "unplug",
         "chevron",
@@ -198,6 +199,8 @@ mod tests {
                 "monitorHint",
                 "hidePanel",
                 "rotation",
+                "enterDrawer",
+                "exitDrawer",
             ] {
                 assert!(!label(Some(locale), key).is_empty());
             }

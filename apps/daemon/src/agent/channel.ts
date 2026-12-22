@@ -40,7 +40,7 @@ export interface AgentChannelSessions {
 
 type RpcId = string | number | null
 type JsonObject = Record<string, unknown>
-interface Subscription { ready: boolean; compact: boolean; events: { event: AgentEvent; bytes: number }[] }
+interface Subscription { ready: boolean; compact: boolean; transcript: boolean; events: { event: AgentEvent; bytes: number }[] }
 interface PermissionCall { sessionId: string; permissionId: string; resolved: boolean }
 interface GitSubscription { stop?: () => void }
 
@@ -49,7 +49,7 @@ const METHODS = new Set<AgentMethod>([
   "_deskfleet/agent/configuration", "_deskfleet/agent/usage",
   "_deskfleet/session-defaults/get", "_deskfleet/session-defaults/set", "_deskfleet/session-defaults/coordinator-options",
   "_deskfleet/session/configuration", "_deskfleet/session/configure", "_deskfleet/session/switch-agent",
-  "_deskfleet/session/list", "_deskfleet/session/create", "_deskfleet/session/fork", "_deskfleet/session/subscribe", "_deskfleet/session/history",
+  "_deskfleet/session/list", "_deskfleet/session/create", "_deskfleet/session/fork", "_deskfleet/session/subscribe", "_deskfleet/session/unsubscribe", "_deskfleet/session/history",
   "_deskfleet/session/verify-history", "_deskfleet/session/read", "_deskfleet/session/unread",
   "_deskfleet/input/submit", "_deskfleet/input/steer", "_deskfleet/input/withdraw", "_deskfleet/input/retry",
   "_deskfleet/turn/cancel", "_deskfleet/permission/respond", "_deskfleet/session/resume", "_deskfleet/session/stop",
@@ -116,10 +116,12 @@ export class AgentChannel {
     this.#chunkBytes = chunkBytes
     this.#unsubscribe = sessions.onEvent(event => this.#event(event))
     this.#unsubscribePreview = sessions.onPreview?.(preview => {
-      if (this.#subscriptions.get(preview.sessionId)?.ready) this.#preview(preview)
+      const subscription = this.#subscriptions.get(preview.sessionId)
+      if (subscription?.ready && subscription.transcript) this.#preview(preview)
     })
     this.#unsubscribeLive = sessions.onLive?.(update => {
-      if (this.#subscriptions.get(update.sessionId)?.ready) this.#queue({ jsonrpc: "2.0", method: "_deskfleet/session/live", params: update })
+      const subscription = this.#subscriptions.get(update.sessionId)
+      if (subscription?.ready && subscription.transcript) this.#queue({ jsonrpc: "2.0", method: "_deskfleet/session/live", params: update })
     })
     this.#unsubscribePresence = sessions.onPresence?.(update => {
       if (this.#closed || !this.#initialized) return
@@ -288,10 +290,15 @@ export class AgentChannel {
         this.#queue({ jsonrpc: "2.0", id, result: null })
         return
       }
+      if (method === "_deskfleet/session/unsubscribe") {
+        this.#unsubscribeSession(params)
+        this.#queue({ jsonrpc: "2.0", id, result: null })
+        return
+      }
       if (method === "_deskfleet/session/subscribe" && object(params) && typeof params.sessionId === "string") {
         const existing = this.#subscriptions.get(params.sessionId)
         if (existing && !existing.ready) throw new Error("Session subscription is already pending")
-        const subscription: Subscription = { ready: false, compact: params.compact === true, events: [] }
+        const subscription: Subscription = { ready: false, compact: params.compact === true, transcript: true, events: [] }
         this.#subscriptions.set(params.sessionId, subscription)
         subscribing = { sessionId: params.sessionId, subscription }
         // This channel can now carry a pending question to a client, which is
@@ -325,7 +332,7 @@ export class AgentChannel {
         this.#queueBytes(Buffer.from(`{"jsonrpc":"2.0","id":${JSON.stringify(id)},"result":${encoded}}\n`))
       } else this.#queue({ jsonrpc: "2.0", id, result })
       if (this.#closed) return
-      if (subscribing) {
+      if (subscribing && this.#subscriptions.get(subscribing.sessionId) === subscribing.subscription) {
         const { subscription } = subscribing
         const permissionChanges = new Map<string, AgentPermission["state"]>()
         for (const { event } of subscription.events) {
@@ -338,28 +345,32 @@ export class AgentChannel {
         // events captured while its consistent snapshot was being read.
         for (const { event, bytes } of subscription.events) {
           this.#queuedBytes -= bytes
-          this.#forward(event)
+          if (subscription.transcript || event.kind !== "acp") this.#forward(event)
           if (this.#closed) return
         }
         subscription.events = []
         const snapshot = result as AgentSnapshot
-        // Every authorized attachment gets an authoritative identity snapshot,
-        // including absence after stop/sign-out. Queue it before enabling live
-        // forwarding so a later auth update cannot be overwritten by this clear.
-        const live: AgentLiveUpdate = this.#sessions.live?.(subscribing.sessionId) ?? {
-          sessionId: subscribing.sessionId, kind: "auth", auth: null,
-          runGeneration: Math.max(0, ...snapshot.runs.map(run => run.generation)),
+        if (subscription.transcript) {
+          // Every authorized attachment gets an authoritative identity snapshot,
+          // including absence after stop/sign-out. Queue it before enabling live
+          // forwarding so a later auth update cannot be overwritten by this clear.
+          const live: AgentLiveUpdate = this.#sessions.live?.(subscribing.sessionId) ?? {
+            sessionId: subscribing.sessionId, kind: "auth", auth: null,
+            runGeneration: Math.max(0, ...snapshot.runs.map(run => run.generation)),
+          }
+          this.#queue({ jsonrpc: "2.0", method: "_deskfleet/session/live", params: live })
         }
-        this.#queue({ jsonrpc: "2.0", method: "_deskfleet/session/live", params: live })
         subscription.ready = true
-        const preview = this.#sessions.preview?.(subscribing.sessionId)
-        if (preview) this.#preview(preview)
+        if (subscription.transcript) {
+          const preview = this.#sessions.preview?.(subscribing.sessionId)
+          if (preview) this.#preview(preview)
+        }
         for (const permission of snapshot.permissions) {
           if ((permissionChanges.get(permission.id) ?? permission.state) === "pending") this.#permission(permission)
         }
       }
     } catch (error) {
-      if (subscribing) {
+      if (subscribing && this.#subscriptions.get(subscribing.sessionId) === subscribing.subscription) {
         this.#subscriptions.delete(subscribing.sessionId)
         // A subscription that never came up cannot deliver a question.
         this.#sessions.unsubscribed?.(subscribing.sessionId, this.#connectionId)
@@ -367,6 +378,36 @@ export class AgentChannel {
       }
       this.#error(id, -32000, errorMessage(error))
     }
+  }
+
+  #unsubscribeSession(params: unknown): void {
+    if (!object(params) || typeof params.sessionId !== "string" || !params.sessionId) throw new Error("Missing Session ID")
+    const mode = params.mode
+    if (mode !== undefined && mode !== "all" && mode !== "transcript") throw new Error("Invalid unsubscribe mode")
+    const sessionId = params.sessionId
+    const subscription = this.#subscriptions.get(sessionId)
+    if (!subscription) return
+    if (mode === "transcript") {
+      subscription.transcript = false
+      if (subscription.events.length) {
+        const kept: Subscription["events"] = []
+        for (const item of subscription.events) {
+          if (item.event.kind === "acp") this.#queuedBytes = Math.max(0, this.#queuedBytes - item.bytes)
+          else kept.push(item)
+        }
+        subscription.events = kept
+      }
+      return
+    }
+    this.#subscriptions.delete(sessionId)
+    for (const item of subscription.events) this.#queuedBytes = Math.max(0, this.#queuedBytes - item.bytes)
+    subscription.events = []
+    for (const [callId, call] of this.#permissionCalls) {
+      if (call.sessionId !== sessionId) continue
+      this.#permissionCalls.delete(callId)
+      if (!call.resolved) this.#queue({ jsonrpc: "2.0", method: "$/cancel_request", params: { requestId: callId } })
+    }
+    this.#sessions.unsubscribed?.(sessionId, this.#connectionId)
   }
 
   async #attendance(method: string, params: unknown): Promise<void> {
@@ -415,6 +456,7 @@ export class AgentChannel {
     if (this.#closed) return
     const subscription = this.#subscriptions.get(event.sessionId)
     if (!subscription) return
+    if (!subscription.transcript && event.kind === "acp") return
     if (subscription.ready) { this.#forward(event); return }
     const bytes = Buffer.byteLength(JSON.stringify(event))
     if (this.#queuedBytes + bytes > MAX_QUEUED_BYTES) { this.#fail(new Error("ACP viewer cannot keep up")); return }

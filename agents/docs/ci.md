@@ -386,7 +386,7 @@ architecture. nix-darwin installations use the matching arm64 or x64 ZIP and
 follow the instructions in the guide. DEB, RPM, Linux Nix, and Linux desktop
 archives appear only when the published release contains their assets. The Nix command
 uses that release's versioned flake URL. Homebrew uses the official tap for the
-desktop cask and, once the companion tap packaging lands, the daemon formula.
+desktop cask and the daemon formula.
 AUR links to the `deskfleet-bin` package page and remains available independently of
 GitHub release assets. Neither Homebrew nor AUR displays GitHub's release
 version as its own. Headless downloads remain separate server/daemon archives
@@ -570,12 +570,6 @@ exposes `brew services`. Install with:
 brew install --cask yet-another-ai/tap/deskfleet
 brew install yet-another-ai/tap/deskfleet-daemon
 ```
-
-Intel desktop cask support and the daemon formula require the companion tap
-packaging in
-[`yet-another-ai/homebrew-tap#8`](https://github.com/yet-another-ai/homebrew-tap/pull/8).
-Merge that tap PR before relying on those install paths. The published tap
-already serves the Apple Silicon desktop cask.
 
 Packaging synchronization lives only in the tap. It runs on a schedule and by
 manual dispatch there; DeskFleet does not notify the tap and does not need a

@@ -3,6 +3,7 @@
 #![allow(unsafe_code)]
 
 use parking_lot::Mutex;
+use std::collections::HashMap;
 use std::io;
 use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
@@ -46,39 +47,55 @@ impl AndroidNotifier {
     }
 }
 
-pub(crate) fn send_pointer(phase: crate::input::PointerPhase, position: (f64, f64)) {
-    send_render(RenderCommand::Pointer { phase, position });
+pub(crate) const DEFAULT_SESSION_ID: &str = "default";
+
+pub(crate) fn send_pointer(
+    session_id: &str,
+    phase: crate::input::PointerPhase,
+    position: (f64, f64),
+) {
+    send_render(session_id, RenderCommand::Pointer { phase, position });
 }
 
 #[cfg(target_env = "ohos")]
 pub(crate) fn attach_surface(window: NativeWindow, width: u32, height: u32) {
-    send_render(RenderCommand::SurfaceAttached {
-        window,
-        width,
-        height,
-    });
+    send_render(
+        DEFAULT_SESSION_ID,
+        RenderCommand::SurfaceAttached {
+            window,
+            width,
+            height,
+            surface_id: 0,
+        },
+    );
 }
 
 #[cfg(target_env = "ohos")]
 pub(crate) fn resize_surface(width: u32, height: u32) {
-    send_render(RenderCommand::SurfaceResized { width, height });
+    send_render(
+        DEFAULT_SESSION_ID,
+        RenderCommand::SurfaceResized { width, height },
+    );
 }
 
 #[cfg(target_env = "ohos")]
 pub(crate) fn destroy_surface() {
-    send_render(RenderCommand::SurfaceDestroyed);
+    send_render(DEFAULT_SESSION_ID, RenderCommand::SurfaceDestroyed(None));
 }
 
 #[cfg(target_env = "ohos")]
 pub(crate) fn send_touch(kind: i32, x: f64, y: f64, dx: f64, dy: f64) {
-    send_render(RenderCommand::Touch { kind, x, y, dx, dy });
+    send_render(
+        DEFAULT_SESSION_ID,
+        RenderCommand::Touch { kind, x, y, dx, dy },
+    );
 }
 
-pub(crate) fn set_rotation(rotation: VideoRotation) {
-    send_render(RenderCommand::SetRotation(rotation));
+pub(crate) fn set_rotation(session_id: &str, rotation: VideoRotation) {
+    send_render(session_id, RenderCommand::SetRotation(rotation));
 }
 
-enum RenderCommand {
+pub(crate) enum RenderCommand {
     Pointer {
         phase: crate::input::PointerPhase,
         position: (f64, f64),
@@ -88,12 +105,13 @@ enum RenderCommand {
         window: NativeWindow,
         width: u32,
         height: u32,
+        surface_id: u64,
     },
     SurfaceResized {
         width: u32,
         height: u32,
     },
-    SurfaceDestroyed,
+    SurfaceDestroyed(Option<u64>),
     ViewInput(Vec<InputEvent>),
     Touch {
         kind: i32,
@@ -110,16 +128,17 @@ struct ActiveSession {
     commands_tx: mpsc::Sender<Command>,
     render_tx: mpsc::UnboundedSender<RenderCommand>,
     shutdown: watch::Sender<bool>,
+    sink: protocol::Sink,
     render_thread: Option<JoinHandle<()>>,
     runtime_thread: Option<JoinHandle<()>>,
     #[cfg(target_os = "ios")]
     clipboard: crate::ios_clipboard_delivery::Target,
 }
 
-static ACTIVE: OnceLock<Mutex<Option<ActiveSession>>> = OnceLock::new();
+static SESSIONS: OnceLock<Mutex<HashMap<String, ActiveSession>>> = OnceLock::new();
 
-fn active_slot() -> &'static Mutex<Option<ActiveSession>> {
-    ACTIVE.get_or_init(|| Mutex::new(None))
+fn sessions() -> &'static Mutex<HashMap<String, ActiveSession>> {
+    SESSIONS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 impl ActiveSession {
@@ -135,7 +154,6 @@ impl ActiveSession {
         if let Some(handle) = self.runtime_thread.take() {
             let _ = handle.join();
         }
-        protocol::set_emitter(None);
     }
 }
 
@@ -143,7 +161,9 @@ struct AndroidViewer {
     frames: Frames,
     input: input_queue::Sender,
     shutdown: watch::Sender<bool>,
+    sink: protocol::Sink,
     renderer: Option<Renderer>,
+    active_surface_id: u64,
     control: bool,
     touch: TouchInput,
     zoom: Zoom,
@@ -158,12 +178,19 @@ struct AndroidViewer {
 }
 
 impl AndroidViewer {
-    fn new(frames: Frames, input: input_queue::Sender, shutdown: watch::Sender<bool>) -> Self {
+    fn new(
+        frames: Frames,
+        input: input_queue::Sender,
+        shutdown: watch::Sender<bool>,
+        sink: protocol::Sink,
+    ) -> Self {
         Self {
             frames,
             input,
             shutdown,
+            sink,
             renderer: None,
+            active_surface_id: 0,
             control: false,
             touch: TouchInput::default(),
             zoom: Zoom::default(),
@@ -197,7 +224,9 @@ impl AndroidViewer {
                 Ok(true) => break,
                 Ok(false) => {}
                 Err(error) => {
-                    let _ = protocol::emit(json!({"type":"error", "error":error.to_string()}));
+                    let _ = self
+                        .sink
+                        .emit(json!({"type":"error", "error":error.to_string()}));
                     self.shutdown.send_replace(true);
                     break;
                 }
@@ -206,7 +235,8 @@ impl AndroidViewer {
     }
 
     fn needs_render(&self) -> bool {
-        self.renderer.is_some() && (self.redraw || !self.frames.lock().is_empty())
+        self.renderer.as_ref().is_some_and(Renderer::has_surface)
+            && (self.redraw || !self.frames.lock().is_empty())
     }
 
     fn handle(&mut self, cmd: RenderCommand) -> Result<bool, Error> {
@@ -233,11 +263,19 @@ impl AndroidViewer {
                 window,
                 width,
                 height,
+                surface_id,
             } => {
                 let size = PhysicalSize::new(width.max(1), height.max(1));
-                let renderer = pollster::block_on(Renderer::new(window, size))?;
-                self.frames.set_gpu_target(Some(renderer.gpu_target()));
-                self.renderer = Some(renderer);
+                if let Some(renderer) = &mut self.renderer {
+                    renderer.attach_surface(window, size)?;
+                } else {
+                    let renderer = pollster::block_on(Renderer::new(window, size))?;
+                    self.frames.set_gpu_target(Some(renderer.gpu_target()));
+                    self.renderer = Some(renderer);
+                }
+                self.active_surface_id = surface_id;
+                self.frames.set_surface_attached(true);
+                zoom::publish(self.zoom.scale());
                 self.redraw = true;
             }
             RenderCommand::SurfaceResized { width, height } => {
@@ -256,11 +294,15 @@ impl AndroidViewer {
                     }
                 }
             }
-            RenderCommand::SurfaceDestroyed => {
-                self.touch.clear_pointer_buttons();
-                let _ = self.input.send(InputEvent::ReleaseAll);
-                self.frames.set_gpu_target(None);
-                self.renderer = None;
+            RenderCommand::SurfaceDestroyed(expected_id) => {
+                if expected_id.is_none_or(|id| id == self.active_surface_id) {
+                    self.touch.clear_pointer_buttons();
+                    let _ = self.input.send(InputEvent::ReleaseAll);
+                    self.frames.set_surface_attached(false);
+                    if let Some(renderer) = &mut self.renderer {
+                        renderer.detach_surface();
+                    }
+                }
             }
             RenderCommand::ViewInput(events) => {
                 let release = events.first() == Some(&InputEvent::ReleaseAll);
@@ -272,7 +314,7 @@ impl AndroidViewer {
                 }
             }
             RenderCommand::Touch { kind: 7, .. } => {
-                let _ = protocol::emit(json!({"type":"closeRequested"}));
+                let _ = self.sink.emit(json!({"type":"closeRequested"}));
                 let _ = self.input.send(InputEvent::ReleaseAll);
                 self.shutdown.send_replace(true);
                 return Ok(true);
@@ -401,7 +443,7 @@ impl AndroidViewer {
         if self.last_stats.elapsed() >= Duration::from_secs(1) {
             let frames = self.frames.lock();
             let (width, height) = renderer.video_size;
-            protocol::emit(json!({
+            self.sink.emit(json!({
                 "type":"stats",
                 "decodedFrames":frames.received + frames.coalesced,
                 "coalescedFrames":frames.coalesced,
@@ -420,22 +462,38 @@ impl AndroidViewer {
     }
 }
 
-fn send_render(cmd: RenderCommand) {
-    if let Some(active) = active_slot().lock().as_ref()
+pub(crate) fn send_render(session_id: &str, cmd: RenderCommand) {
+    let map = sessions().lock();
+    if let Some(active) = map.get(session_id)
         && active.render_tx.send(cmd).is_err()
     {
         tracing::warn!("failed to deliver render command: render worker closed");
     }
 }
 
-pub(crate) fn start_session(emitter: Box<dyn Fn(String) -> io::Result<()> + Send + Sync>) {
-    let previous = active_slot().lock().take();
+#[cfg(target_os = "android")]
+fn emit_default_error(message: &str) {
+    let sink = sessions()
+        .lock()
+        .get(DEFAULT_SESSION_ID)
+        .map(|s| s.sink.clone());
+    if let Some(sink) = sink {
+        let _ = sink.emit(json!({ "type": "error", "error": message }));
+    }
+}
+
+pub(crate) fn start_session(
+    session_id: String,
+    emitter: Box<dyn Fn(String) -> io::Result<()> + Send + Sync>,
+) {
+    let previous = sessions().lock().remove(&session_id);
     if let Some(mut previous) = previous {
         previous.stop();
     }
-    protocol::set_emitter(Some(emitter));
+    let sink = protocol::Sink::callback(emitter);
 
     let frames = Frames::default();
+    frames.set_surface_attached(false);
     let (commands_tx, commands) = mpsc::channel(32);
     let (input, inputs) = input_queue::channel();
     let (shutdown, shutdown_rx) = watch::channel(false);
@@ -448,25 +506,27 @@ pub(crate) fn start_session(emitter: Box<dyn Fn(String) -> io::Result<()> + Send
 
     let render_frames = Arc::clone(&frames);
     let render_shutdown = shutdown.clone();
+    let render_sink = sink.clone();
     let render_thread = match std::thread::Builder::new()
         .name("android viewer render".into())
-        .spawn(move || AndroidViewer::new(render_frames, input, render_shutdown).run(render_rx))
-    {
+        .spawn(move || {
+            AndroidViewer::new(render_frames, input, render_shutdown, render_sink).run(render_rx)
+        }) {
         Ok(thread) => thread,
         Err(error) => {
             #[cfg(target_os = "ios")]
             clipboard.close();
-            let _ = protocol::emit(json!({
+            let _ = sink.emit(json!({
                 "type": "error",
                 "error": format!("failed to spawn render thread: {error}"),
             }));
-            protocol::set_emitter(None);
             return;
         }
     };
 
     let runtime_shutdown = shutdown.clone();
     let runtime_render_tx = render_tx.clone();
+    let runtime_sink = sink.clone();
     #[cfg(target_os = "ios")]
     let runtime_clipboard = clipboard.clone();
     let runtime_thread = match std::thread::Builder::new()
@@ -478,9 +538,8 @@ pub(crate) fn start_session(emitter: Box<dyn Fn(String) -> io::Result<()> + Send
             else {
                 #[cfg(target_os = "ios")]
                 runtime_clipboard.close();
-                let _ = protocol::emit(
-                    json!({"type":"error", "error":"failed to create Tokio runtime"}),
-                );
+                let _ = runtime_sink
+                    .emit(json!({"type":"error", "error":"failed to create Tokio runtime"}));
                 return;
             };
             if let Err(error) = runtime.block_on(session::run(
@@ -489,15 +548,16 @@ pub(crate) fn start_session(emitter: Box<dyn Fn(String) -> io::Result<()> + Send
                 frames,
                 notifier,
                 shutdown_rx,
+                runtime_sink.clone(),
             )) {
-                let _ = protocol::emit(json!({"type":"error", "error":error.to_string()}));
+                let _ = runtime_sink.emit(json!({"type":"error", "error":error.to_string()}));
             }
             #[cfg(target_os = "ios")]
             runtime_clipboard.close();
             runtime_shutdown.send_replace(true);
             let _ = runtime_render_tx.send(RenderCommand::Stop);
             runtime.shutdown_timeout(Duration::from_secs(2));
-            let _ = protocol::emit(json!({"type":"closed"}));
+            let _ = runtime_sink.emit(json!({"type":"closed"}));
         }) {
         Ok(thread) => thread,
         Err(error) => {
@@ -506,51 +566,57 @@ pub(crate) fn start_session(emitter: Box<dyn Fn(String) -> io::Result<()> + Send
             shutdown.send_replace(true);
             let _ = render_tx.send(RenderCommand::Stop);
             let _ = render_thread.join();
-            let _ = protocol::emit(json!({
+            let _ = sink.emit(json!({
                 "type": "error",
                 "error": format!("failed to spawn session thread: {error}"),
             }));
-            protocol::set_emitter(None);
             return;
         }
     };
 
-    *active_slot().lock() = Some(ActiveSession {
-        commands_tx,
-        render_tx,
-        shutdown,
-        render_thread: Some(render_thread),
-        runtime_thread: Some(runtime_thread),
-        #[cfg(target_os = "ios")]
-        clipboard,
-    });
+    sessions().lock().insert(
+        session_id,
+        ActiveSession {
+            commands_tx,
+            render_tx,
+            shutdown,
+            sink,
+            render_thread: Some(render_thread),
+            runtime_thread: Some(runtime_thread),
+            #[cfg(target_os = "ios")]
+            clipboard,
+        },
+    );
 }
 
-pub(crate) fn send_view_input(events: Vec<InputEvent>) {
+pub(crate) fn send_view_input(session_id: &str, events: Vec<InputEvent>) {
     // Use the same ordered queue as the pointer, including modifier + click.
-    send_render(RenderCommand::ViewInput(events));
+    send_render(session_id, RenderCommand::ViewInput(events));
 }
 
-pub(crate) fn send_command(raw: &str) {
+pub(crate) fn send_command(session_id: &str, raw: &str) {
     match serde_json::from_str::<Command>(raw) {
         #[cfg(any(target_os = "android", target_env = "ohos"))]
         Ok(Command::Input {
             event: InputEvent::ReleaseAll,
         }) => {
-            send_render(RenderCommand::Touch {
-                kind: 6,
-                x: 0.,
-                y: 0.,
-                dx: 0.,
-                dy: 0.,
-            });
+            send_render(
+                session_id,
+                RenderCommand::Touch {
+                    kind: 6,
+                    x: 0.,
+                    y: 0.,
+                    dx: 0.,
+                    dy: 0.,
+                },
+            );
         }
-        Ok(Command::Input { event }) => send_view_input(vec![event]),
+        Ok(Command::Input { event }) => send_view_input(session_id, vec![event]),
         // The mobile host submits its pasteboard read just before the key or
         // button. Both must reach the same render FIFO in that order.
         Ok(Command::Clipboard { text }) => {
             if let Some(text) = crate::clipboard::sanitize(&text) {
-                send_view_input(vec![InputEvent::Clipboard { text }]);
+                send_view_input(session_id, vec![InputEvent::Clipboard { text }]);
             }
         }
         Ok(Command::Text {
@@ -558,34 +624,36 @@ pub(crate) fn send_command(raw: &str) {
             paste_code,
             paste_shift,
         }) => {
-            send_view_input(crate::input_text::mobile_commit_events(
-                text,
-                paste_code,
-                paste_shift,
-            ));
+            send_view_input(
+                session_id,
+                crate::input_text::mobile_commit_events(text, paste_code, paste_shift),
+            );
         }
         Ok(command) => {
             #[cfg(target_os = "ios")]
             let mut command = command;
-            let target = active_slot().lock().as_ref().map(|s| {
-                #[cfg(target_os = "ios")]
-                match &mut command {
-                    Command::Start { clipboard, .. } => {
-                        *clipboard = Some(s.clipboard.start_peer());
+            let target = {
+                let map = sessions().lock();
+                map.get(session_id).map(|s| {
+                    #[cfg(target_os = "ios")]
+                    match &mut command {
+                        Command::Start { clipboard, .. } => {
+                            *clipboard = Some(s.clipboard.start_peer());
+                        }
+                        Command::Stop => s.clipboard.stop_peer(),
+                        Command::Close => s.clipboard.close(),
+                        _ => {}
                     }
-                    Command::Stop => s.clipboard.stop_peer(),
-                    Command::Close => s.clipboard.close(),
-                    _ => {}
-                }
-                (s.commands_tx.clone(), *s.shutdown.borrow())
-            });
-            if let Some((tx, shutting_down)) = target {
+                    (s.commands_tx.clone(), *s.shutdown.borrow(), s.sink.clone())
+                })
+            };
+            if let Some((tx, shutting_down, sink)) = target {
                 let is_teardown =
                     shutting_down || matches!(command, Command::Stop | Command::Close);
                 if tx.blocking_send(command).is_err() {
                     tracing::warn!("failed to deliver viewer command: session worker closed");
                     if !is_teardown {
-                        let _ = protocol::emit(json!({
+                        let _ = sink.emit(json!({
                             "type": "error",
                             "error": "viewer session worker closed",
                         }));
@@ -594,13 +662,16 @@ pub(crate) fn send_command(raw: &str) {
             }
         }
         Err(error) => {
-            let _ = protocol::emit(json!({"type":"error", "error":error.to_string()}));
+            let sink = sessions().lock().get(session_id).map(|s| s.sink.clone());
+            if let Some(sink) = sink {
+                let _ = sink.emit(json!({"type":"error", "error":error.to_string()}));
+            }
         }
     }
 }
 
-pub(crate) fn stop_session() {
-    let session = active_slot().lock().take();
+pub(crate) fn stop_session(session_id: &str) {
+    let session = sessions().lock().remove(session_id);
     if let Some(mut session) = session {
         session.stop();
     }
@@ -619,19 +690,22 @@ pub extern "system" fn Java_io_github_yet_1another_1ai_deskfleet_nativedesktop_D
         .with_env(|env| -> Result<(), jni::errors::Error> {
             let vm = env.get_java_vm()?;
             let callback_ref = env.new_global_ref(callback)?;
-            start_session(Box::new(move |payload: String| {
-                vm.attach_current_thread(|env| -> Result<(), jni::errors::Error> {
-                    let jstr = JString::from_str(env, &payload)?;
-                    env.call_method(
-                        &callback_ref,
-                        jni_str!("onViewerEvent"),
-                        jni_sig!("(Ljava/lang/String;)V"),
-                        &[JValue::Object(jstr.as_ref())],
-                    )?;
-                    Ok(())
-                })
-                .map_err(|error| io::Error::other(error.to_string()))
-            }));
+            start_session(
+                DEFAULT_SESSION_ID.to_owned(),
+                Box::new(move |payload: String| {
+                    vm.attach_current_thread(|env| -> Result<(), jni::errors::Error> {
+                        let jstr = JString::from_str(env, &payload)?;
+                        env.call_method(
+                            &callback_ref,
+                            jni_str!("onViewerEvent"),
+                            jni_sig!("(Ljava/lang/String;)V"),
+                            &[JValue::Object(jstr.as_ref())],
+                        )?;
+                        Ok(())
+                    })
+                    .map_err(|error| io::Error::other(error.to_string()))
+                }),
+            );
             Ok(())
         })
         .resolve::<jni::errors::ThrowRuntimeExAndDefault>();
@@ -648,7 +722,7 @@ pub extern "system" fn Java_io_github_yet_1another_1ai_deskfleet_nativedesktop_D
 ) {
     unowned_env
         .with_env(|_env| -> Result<(), jni::errors::Error> {
-            send_command(&command_json.to_string());
+            send_command(DEFAULT_SESSION_ID, &command_json.to_string());
             Ok(())
         })
         .resolve::<jni::errors::ThrowRuntimeExAndDefault>();
@@ -662,7 +736,7 @@ pub extern "system" fn Java_io_github_yet_1another_1ai_deskfleet_nativedesktop_D
     _unowned_env: EnvUnowned<'local>,
     _class: JClass<'local>,
 ) {
-    stop_session();
+    stop_session(DEFAULT_SESSION_ID);
 }
 
 #[cfg(target_os = "android")]
@@ -684,17 +758,18 @@ pub extern "system" fn Java_io_github_yet_1another_1ai_deskfleet_nativedesktop_D
                     NativeWindow::from_surface(env.get_raw().cast(), surface.as_raw().cast())
                 };
                 if let Some(window) = window {
-                    send_render(RenderCommand::SurfaceAttached {
-                        window,
-                        width: u32::try_from(width.max(1)).unwrap_or(1),
-                        height: u32::try_from(height.max(1)).unwrap_or(1),
-                    });
+                    send_render(
+                        DEFAULT_SESSION_ID,
+                        RenderCommand::SurfaceAttached {
+                            window,
+                            width: u32::try_from(width.max(1)).unwrap_or(1),
+                            height: u32::try_from(height.max(1)).unwrap_or(1),
+                            surface_id: 0,
+                        },
+                    );
                 } else {
                     tracing::warn!("NativeWindow::from_surface returned null for Android surface");
-                    let _ = protocol::emit(json!({
-                        "type": "error",
-                        "error": "failed to acquire Android native window from surface",
-                    }));
+                    emit_default_error("failed to acquire Android native window from surface");
                 }
             }
             Ok(())
@@ -712,10 +787,13 @@ pub extern "system" fn Java_io_github_yet_1another_1ai_deskfleet_nativedesktop_D
     width: jint,
     height: jint,
 ) {
-    send_render(RenderCommand::SurfaceResized {
-        width: u32::try_from(width.max(0)).unwrap_or(0),
-        height: u32::try_from(height.max(0)).unwrap_or(0),
-    });
+    send_render(
+        DEFAULT_SESSION_ID,
+        RenderCommand::SurfaceResized {
+            width: u32::try_from(width.max(0)).unwrap_or(0),
+            height: u32::try_from(height.max(0)).unwrap_or(0),
+        },
+    );
 }
 
 #[cfg(target_os = "android")]
@@ -726,7 +804,7 @@ pub extern "system" fn Java_io_github_yet_1another_1ai_deskfleet_nativedesktop_D
     _unowned_env: EnvUnowned<'local>,
     _class: JClass<'local>,
 ) {
-    send_render(RenderCommand::SurfaceDestroyed);
+    send_render(DEFAULT_SESSION_ID, RenderCommand::SurfaceDestroyed(None));
 }
 
 #[cfg(target_os = "android")]
@@ -742,7 +820,10 @@ pub extern "system" fn Java_io_github_yet_1another_1ai_deskfleet_nativedesktop_D
     dx: jdouble,
     dy: jdouble,
 ) {
-    send_render(RenderCommand::Touch { kind, x, y, dx, dy });
+    send_render(
+        DEFAULT_SESSION_ID,
+        RenderCommand::Touch { kind, x, y, dx, dy },
+    );
 }
 
 fn format_nat_response(result: Result<deskfleet_native::nat::NatTestResult, String>) -> String {
@@ -865,71 +946,68 @@ pub extern "system" fn Java_io_github_yet_1another_1ai_deskfleet_nativedesktop_D
 }
 
 #[cfg(target_os = "ios")]
-#[unsafe(no_mangle)]
-pub extern "C" fn deskfleet_ios_start(
-    on_event: Option<unsafe extern "C" fn(*const std::ffi::c_char)>,
-) {
-    let Some(on_event) = on_event else { return };
-    start_session(Box::new(move |payload| {
-        if let Ok(cstr) = std::ffi::CString::new(payload) {
-            // SAFETY: `cstr` is a valid NUL-terminated string for the duration of this call.
-            unsafe { on_event(cstr.as_ptr()) };
-        }
-        Ok(())
-    }));
+pub(crate) unsafe fn cstr_arg<'a>(ptr: *const std::ffi::c_char) -> Option<&'a str> {
+    if ptr.is_null() {
+        return None;
+    }
+    // SAFETY: Caller guarantees `ptr` is a valid NUL-terminated string for the duration of the call.
+    unsafe { std::ffi::CStr::from_ptr(ptr) }.to_str().ok()
 }
 
 #[cfg(target_os = "ios")]
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn deskfleet_ios_send_command(command_json: *const std::ffi::c_char) {
-    if !command_json.is_null() {
-        // SAFETY: Caller guarantees `command_json` is a valid NUL-terminated UTF-8 string.
-        if let Ok(cmd) = unsafe { std::ffi::CStr::from_ptr(command_json) }.to_str() {
-            send_command(cmd);
-        }
+pub unsafe extern "C" fn deskfleet_ios_start(
+    session_id: *const std::ffi::c_char,
+    on_event: Option<unsafe extern "C" fn(*const std::ffi::c_char, *const std::ffi::c_char)>,
+) {
+    // SAFETY: Caller keeps `session_id` valid for this call.
+    let (Some(id), Some(on_event)) = (unsafe { cstr_arg(session_id) }, on_event) else {
+        return;
+    };
+    let Ok(id_cstr) = std::ffi::CString::new(id) else {
+        return;
+    };
+    start_session(
+        id.to_owned(),
+        Box::new(move |payload| {
+            if let Ok(cstr) = std::ffi::CString::new(payload) {
+                // SAFETY: Both CStrings remain valid NUL-terminated buffers for the synchronous callback.
+                unsafe { on_event(id_cstr.as_ptr(), cstr.as_ptr()) };
+            }
+            Ok(())
+        }),
+    );
+}
+
+#[cfg(target_os = "ios")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn deskfleet_ios_send_command(
+    session_id: *const std::ffi::c_char,
+    command_json: *const std::ffi::c_char,
+) {
+    // SAFETY: Caller keeps both C string arguments valid for this call.
+    if let (Some(id), Some(cmd)) = unsafe { (cstr_arg(session_id), cstr_arg(command_json)) } {
+        send_command(id, cmd);
     }
 }
 
 #[cfg(target_os = "ios")]
 #[unsafe(no_mangle)]
-pub extern "C" fn deskfleet_ios_stop() {
-    stop_session();
-}
-
-#[cfg(target_os = "ios")]
-pub(crate) fn attach_video_layer(
-    layer: objc2::rc::Retained<objc2_quartz_core::CAMetalLayer>,
-    width: u32,
-    height: u32,
-) {
-    send_render(RenderCommand::SurfaceAttached {
-        window: NativeWindow::from_layer(layer),
-        width,
-        height,
-    });
-}
-
-#[cfg(target_os = "ios")]
-pub(crate) fn resize_video_layer(width: u32, height: u32) {
-    send_render(RenderCommand::SurfaceResized { width, height });
-}
-
-#[cfg(target_os = "ios")]
-pub(crate) fn detach_video_layer() {
-    send_render(RenderCommand::SurfaceDestroyed);
-}
-
-#[cfg(target_os = "ios")]
-pub(crate) fn send_touch(kind: i32, x: f64, y: f64, dx: f64, dy: f64) {
-    send_render(RenderCommand::Touch { kind, x, y, dx, dy });
+pub unsafe extern "C" fn deskfleet_ios_stop(session_id: *const std::ffi::c_char) {
+    // SAFETY: Caller keeps `session_id` valid for this call.
+    if let Some(id) = unsafe { cstr_arg(session_id) } {
+        stop_session(id);
+    }
 }
 
 /// Capture once when creating a VideoView; old views retain their original scope.
 #[cfg(target_os = "ios")]
-pub(crate) fn clipboard_target() -> Option<crate::ios_clipboard_delivery::Target> {
-    active_slot()
+pub(crate) fn clipboard_target_for(
+    session_id: &str,
+) -> Option<crate::ios_clipboard_delivery::Target> {
+    sessions()
         .lock()
-        .as_ref()
+        .get(session_id)
         .map(|session| session.clipboard.clone())
 }
 

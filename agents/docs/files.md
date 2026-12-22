@@ -286,11 +286,29 @@ by `@capgo/capacitor-share-target`. `LocalFilesEndpoint` mounts that inbox
 directory directly as a read-only `/@shared` virtual root (keeping internal
 staging out of `Documents` and the iOS Files app without a second copy). When
 the host app opens or returns to the foreground, the Capacitor adapter validates
-each shared entry in place and surfaces it as `/@shared/<shareId>/<name>`. Both
-machine folder transfers and session attachment uploads stream through `FilesApi`
-in bounded chunks without buffering entire files in JS memory. Discarding a
-share removes its directory, and startup sweeps remove stale directories older
-than 24 hours.
+each shared entry in place and surfaces it as `/@shared/<shareId>/<name>`.
+
+On Android, `MainActivity` registers `ACTION_SEND` and `ACTION_SEND_MULTIPLE`
+intent filters handled by `@capgo/capacitor-share-target`, which stages shared
+`content://` streams into `cacheDir/shared_files`. `ShareInbox` atomically moves
+validated cache files into `cacheDir/deskfleet_share_inbox/<shareId>/` without a
+second copy, and `NativeFilesEndpoint` mounts that inbox as the same private
+read-only `/@shared` virtual root.
+
+On macOS, the sandboxed Finder Share Extension (`DeskFleetShare.appex`, staged
+into `Contents/PlugIns` and signed before the main app seal) copies attachments
+into a per-share batch directory (`DeskFleetShare-<uuid>/`) under its sandbox
+temp container and hands the batch ID to DeskFleet via
+`ai.yetanother.deskfleet://share?batch=DeskFleetShare-<uuid>`. The Electron main
+process (`IncomingShareController`) validates the batch ID, serves regular
+non-symlink files directly from that batch directory without a second copy,
+removes the batch directory on discard, and exposes them through the same
+`incomingShareApiKey` SDK plugin.
+
+On all platforms, machine folder transfers and session attachment uploads stream
+through `FilesApi` in bounded chunks without buffering entire files in JS
+memory. Discarding a share removes its staging directory, and startup sweeps
+remove stale directories older than 24 hours.
 
 The share picker is account-scoped and wired through the `incomingShareApiKey`
 `injeca` SDK capability so it works before a machine surface is selected. It

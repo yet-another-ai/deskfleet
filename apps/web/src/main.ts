@@ -79,14 +79,17 @@ const clientPlugins: PluginDefinition[] = []
 if (nativePlatform === "ios" || nativePlatform === "android") {
   clientPlugins.push(provideClientStaticApi("app-icon", appIconApiKey, createCapacitorAppIconApi()))
 }
-if (Capacitor.getPlatform() === "ios") {
+if (nativePlatform === "ios" || nativePlatform === "android") {
   clientPlugins.push(
     createStaticIncomingShareClientPlugin(createCapacitorIncomingShareApi(CapacitorShareTarget, DeskFleetBridge)),
   )
 }
 if (Capacitor.isNativePlatform() && adapter.central) {
+  const platform = Capacitor.getPlatform()
   clientPlugins.push(createStaticPortsClientPlugin(createCapacitorPortsApi(adapter.central)))
-  adapter.nativeDesktop = createCapacitorNativeDesktopApi(adapter.central)
+  adapter.nativeDesktop = createCapacitorNativeDesktopApi(adapter.central, DeskFleetBridge, {
+    multiSession: platform === "ios",
+  })
   adapter.networkDiagnostics = createCapacitorNetworkDiagnosticsApi(
     adapter.central as HttpCentralClient,
     undefined,
@@ -95,7 +98,6 @@ if (Capacitor.isNativePlatform() && adapter.central) {
       return i18n.global.t("developerSettings.noStunServer")
     },
   )
-  const platform = Capacitor.getPlatform()
   if (platform === "ios" || platform === "android") {
     const pushNotificationsEnabled = useFeatureGate("mobile_push_notifications")
     const pushNotifications = createCapacitorPushNotifications({

@@ -17,7 +17,7 @@ DeskFleet structures work around a simple, explicit hierarchy:
 
 ### Bring your own agents (ACP)
 
-Connect installed and authenticated [Agent Client Protocol (ACP)](https://agentclientprotocol.com/) agents on each machine—including **Codex CLI**, **Claude Code**, **Cursor CLI**, **Grok CLI**, **Oh My Pi**, **DeepSeek Harness**, or custom ACP executables. Your agent runs directly on the selected machine using its local compilers, containers, files, and credentials.
+Connect installed and authenticated [Agent Client Protocol (ACP)](https://agentclientprotocol.com/) agents on each machine—including **Codex CLI**, **Claude Code**, **Cursor CLI**, **Grok CLI**, **Grok (Unified)**, **Pi Coding Agent**, **Oh My Pi**, **CodeBuddy Code**, **DeepSeek Harness**, **Antigravity**, or custom ACP executables. Your agent runs directly on the selected machine using its local compilers, containers, files, and credentials.
 
 ### Work together in real time
 

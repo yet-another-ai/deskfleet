@@ -10,6 +10,7 @@ import type {
   FileResourceRequest, FilesApi, FileTransfer, TransferMiniApi,
 } from "@deskfleet/client/files"
 import type { GoogleTagMessage } from "@deskfleet/client/google-tag"
+import type { IncomingShare } from "@deskfleet/client/incoming-share"
 import type { LocalAgentState } from "@deskfleet/client/local-agent"
 import type { LocalChannelEvent, LocalChannelOpen } from "@deskfleet/client/local-channels"
 import type { NativeDesktopRequest } from "@deskfleet/client/native-desktop"
@@ -127,3 +128,8 @@ export const centralEvents = defineApiEvents<CentralApi, typeof CENTRAL_METHODS>
 export const centralContextEvent = defineInvokeEventa<DesktopErrorReportingContext, []>("deskfleet:central:context")
 export const centralEvent = defineEventa<CentralEvent>("deskfleet:central:event")
 export const openNotificationSessionEvent = defineEventa<NotificationSessionTarget>("deskfleet:open-notification-session")
+export const incomingShareEvents = {
+  takePending: defineInvokeEventa<IncomingShare | null, []>("deskfleet:incoming-share:take"),
+  discard: defineInvokeEventa<void, [string]>("deskfleet:incoming-share:discard"),
+}
+export const incomingShareEvent = defineEventa<null>("deskfleet:incoming-share:changed")

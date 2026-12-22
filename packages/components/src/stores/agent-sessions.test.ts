@@ -13,7 +13,8 @@ import { useProvidersStore } from "./providers.ts"
 import { client as platformClient } from "@deskfleet/client/platform"
 import { captureAnalyticsContext, trackEvent } from "../services/analytics.ts"
 import { RelayConnectionError, type RelayDeniedReason } from "@deskfleet/client/relay"
-import { projectConversation } from "../services/agent-conversation.ts"
+import { projectConversation, promotedPendingInputs } from "../services/agent-conversation.ts"
+import { createAgentUsageSelector } from "../services/agent-usage.ts"
 vi.mock("../services/analytics.ts", () => { const trackEvent = vi.fn(); return { trackEvent, captureAnalyticsContext: vi.fn(() => trackEvent) } })
 const mock = vi.hoisted(() => ({ call: vi.fn(), connect: vi.fn(async () => {}), close: vi.fn(), notification: (_value: { method: string; params: unknown }) => {}, request: (_value: { id: string; method: string; params: unknown }): Promise<unknown> => Promise.resolve(), state: (_state: string, _error?: string, _reason?: RelayDeniedReason) => {} }))
 vi.mock("../services/agent-client.ts", () => ({ AgentClient: class {
@@ -1983,6 +1984,36 @@ function pagedSession(turns = 48) {
   return { reads, events, load, snapshot }
 }
 
+test.each(["attached", "detached"])("live selectors stay incremental while the history reader is %s", async mode => {
+  vi.useFakeTimers()
+  accelerated = true
+  const { events } = pagedSession()
+  const store = useAgentSessionsStore()
+  await store.open("30")
+  await store.pageHistory("30", mode === "attached" ? "earlier" : { seq: "5" })
+  const current = store.views["30"]!
+  const live = computed(() => store.liveEvents("30"))
+  const selectUsage = createAgentUsageSelector()
+  const usage = computed(() => selectUsage(live.value))
+  const pending = computed(() => promotedPendingInputs(current.snapshot, live.value))
+  const tail = live.value
+  expect(tail).toEqual(events.slice(90))
+  expect(usage.value).toBeUndefined()
+  expect(pending.value).toEqual([])
+
+  receivePreview(preview("stream", "96", 0, ["draft"]))
+  await vi.advanceTimersByTimeAsync(33)
+  expect(tail.at(-1)?.seq).toBe(mode === "attached" ? "97" : "96")
+  receive(textChunk(97, "draft"))
+  receive(agentEvent(98, "acp", { sessionId: "provider-session", update: { sessionUpdate: "usage_update", used: 100, size: 1000 } }))
+  expect(usage.value?.used).toBe(100)
+  const input = agentInput({ id: "new", acceptedSeq: "99" })
+  receive(agentEvent(99, "input", input))
+  expect(pending.value).toEqual([input])
+  expect(live.value).toBe(tail)
+  expect(tail.map(event => event.seq)).toEqual(["91", "92", "93", "94", "95", "96", "97", "98", "99"])
+})
+
 test.each([true, false])("pages whole turns in either direction and repairs only live gaps (history restore %s)", async capable => {
   accelerated = capable
   const { events, reads } = pagedSession()
@@ -1996,6 +2027,8 @@ test.each([true, false])("pages whole turns in either direction and repairs only
   expect(current.events[0]!.seq).toBe("43")
   expect(current.hasLater).toBe(true)
   const detached = current.events
+  const live = computed(() => store.liveEvents("30"))
+  expect(live.value).toEqual(events.slice(90))
   const permission = agentEvent(98, "permission", agentPermission())
   events.push(textChunk(97, "missed"), permission)
   receive(permission)
@@ -2003,7 +2036,7 @@ test.each([true, false])("pages whole turns in either direction and repairs only
   expect(reads.at(-1)).toBe("96")
   expect(current).toMatchObject({ historySeq: "98", snapshotSeq: "98", hasLater: true })
   expect(current.snapshot?.permissions).toHaveLength(1)
-  expect(store.liveEvents("30").at(-1)).toEqual(permission)
+  expect(live.value).toEqual(events.slice(90))
   expect(current.events).toBe(detached)
   expect(await store.pageHistory("30", "later")).toBe(true)
   expect(current.hasLater).toBe(false)
@@ -2101,8 +2134,11 @@ test.each([false, true])("printing across a live trim keeps a contiguous reader 
   expect(current.events).toEqual(events.slice(78, 96))
   if (anchored) store.setHistoryAnchor("30", "81")
   expect(await store.pageHistory("30", "all")).toBe(true)
+  const live = computed(() => store.liveEvents("30"))
+  expect(live.value).toEqual(events.slice(90, 96))
   advance()
   expect(current.historyAfter).toBe("98")
+  expect(live.value).toEqual(events.slice(98))
   store.finishPrint("30")
   expect(current.hasLater).toBe(anchored)
   expect(current.events).toEqual(anchored ? events.slice(78, 96) : events.slice(98))
@@ -2385,4 +2421,53 @@ test("yolo mode delegates to daemon on create and setYolo and projects snapshot 
   expect(mock.call).toHaveBeenLastCalledWith("_deskfleet/session/create", expect.objectContaining({ yolo: true }))
   expect(store.draftYolo).toBe(false)
   expect(store.sessions["31"]?.yolo).toBe(true)
+})
+
+test("unsubscribes idle cold Sessions, downgrades active cold Sessions to control-only, and detaches when work settles", async () => {
+  accelerated = true
+  pagedSession()
+  const store = useAgentSessionsStore()
+  mock.state("connected")
+  const unsubscribes = () => mock.call.mock.calls.filter(([method]) => method === "_deskfleet/session/unsubscribe")
+
+  // Idle Session 30 detaches completely once evicted by 31, 32, 33.
+  await store.open("30")
+  for (const id of ["31", "32", "33"]) await store.open(id)
+  expect(unsubscribes()).toEqual([["_deskfleet/session/unsubscribe", { sessionId: "30" }]])
+
+  // Reopening 30 re-subscribes; evicting while a permission is pending keeps control-only until resolved.
+  mock.call.mockClear()
+  await store.open("30")
+  receive(agentEvent(97, "permission", agentPermission()))
+  for (const id of ["34", "35", "36"]) await store.open(id)
+  expect(unsubscribes()).toEqual([
+    ["_deskfleet/session/unsubscribe", { sessionId: "31" }],
+    ["_deskfleet/session/unsubscribe", { sessionId: "32" }],
+    ["_deskfleet/session/unsubscribe", { sessionId: "33" }],
+    ["_deskfleet/session/unsubscribe", { sessionId: "30", mode: "transcript" }],
+  ])
+
+  // Once the pending permission settles, cold Session 30 upgrades to a full unsubscribe.
+  mock.call.mockClear()
+  receive(agentEvent(98, "permission", agentPermission({ state: "cancelled" })))
+  expect(store.views["30"]!.snapshot?.permissions).toHaveLength(0)
+  expect(unsubscribes()).toEqual([["_deskfleet/session/unsubscribe", { sessionId: "30" }]])
+})
+
+test("unsubscribes deleted Sessions and clears tracked subscriptions across reconnects", async () => {
+  const store = useAgentSessionsStore()
+  mock.state("connected")
+  await store.open("30")
+  await store.remove("30")
+  expect(mock.call.mock.calls.filter(([method]) => method === "_deskfleet/session/unsubscribe")).toEqual([
+    ["_deskfleet/session/unsubscribe", { sessionId: "30" }],
+  ])
+
+  mock.call.mockClear()
+  await store.open("31")
+  mock.state("error", "Agent connection closed")
+  mock.state("connected")
+  for (const id of ["32", "33", "34"]) await store.open(id)
+  // Session 31 was never subscribed on the replacement connection.
+  expect(mock.call.mock.calls.filter(([method]) => method === "_deskfleet/session/unsubscribe")).toEqual([])
 })

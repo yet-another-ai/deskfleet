@@ -4,7 +4,7 @@ DeskFleet 让团队能够在已注册的机器上运行现有的 CLI 编程 Agen
 
 ## 配置你熟悉的 Agent
 
-DeskFleet 支持 **Codex CLI**、**Claude Code**、**Cursor CLI**、**Grok CLI**、**Oh My Pi**、**DeepSeek Harness** 以及其他兼容 [Agent Client Protocol (ACP)](https://agentclientprotocol.com/) 的可执行程序。请在执行任务的机器上打开 **设置 → Agent（Settings → Agents）** 进行配置。
+DeskFleet 支持 **Codex CLI**、**Claude Code**、**Cursor CLI**、**Grok CLI**、**Grok (Unified)**、**Pi Coding Agent**、**Oh My Pi**、**CodeBuddy Code**、**DeepSeek Harness**、**Antigravity** 以及其他兼容 [Agent Client Protocol (ACP)](https://agentclientprotocol.com/) 的可执行程序。请在执行任务的机器上打开 **设置 → Agent（Settings → Agents）** 进行配置。
 
 ### 安装与状态检查
 
@@ -19,7 +19,7 @@ DeskFleet 支持 **Codex CLI**、**Claude Code**、**Cursor CLI**、**Grok CLI**
 
 ### 登录认证与连接测试
 
-- **登录（Log in）**：在目标机器上打开交互式登录终端，按照提示或授权链接完成认证。对于 **Oh My Pi**，请在打开的终端界面中输入 `/login`，完成认证后再输入 `/quit` 返回配置界面。
+- **登录（Log in）**：在目标机器上打开交互式登录终端，按照提示或授权链接完成认证。对于 **Pi Coding Agent** 与 **Oh My Pi**，请在打开的终端界面中输入 `/login`，完成认证后再输入 `/quit` 返回配置界面。
 - **测试连接（Test connection）**：在不发起新登录流程的情况下验证当前配置与凭证是否可用。如果测试失败，可点击 **详情（Details）** 查看 CLI 的完整输出。
 
 每个新会话选择一个已配置的 Agent 提供方。可选的模型设置、推理强度、执行中即时引导（Steering）以及会话恢复能力由所选提供方的 ACP 能力决定。

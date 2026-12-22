@@ -19,7 +19,8 @@ export interface ToolbarState {
   keyboardOpen: boolean; autoKeyboard: boolean; inputSecure: boolean; composingText: string
   pasteShift: boolean; modifiers: [boolean, boolean, boolean, boolean]
   paused: boolean; reverseScroll: boolean; clipboardSharing: boolean
-  pinchZoom: boolean; rotation: VideoRotation; fullscreen: boolean; dark: boolean
+  pinchZoom: boolean; rotation: VideoRotation; fullscreen: boolean
+  canDrawer: boolean; drawer: boolean; dark: boolean
   insets: [number, number, number, number]
 }
 export interface StreamStats {
@@ -28,7 +29,7 @@ export interface StreamStats {
   history: number[]; quality: Quality
 }
 export type ToolbarAction =
-  | { type: "releaseInput" | "toggleControl" | "toggleMouseMode" | "toggleDrag" | "syncClipboard" | "close" | "toggleKeyboard" | "toggleFullscreen" | "resetZoom" | "secureAttention" | "reconnect" | "disconnect" }
+  | { type: "releaseInput" | "toggleControl" | "toggleMouseMode" | "toggleDrag" | "syncClipboard" | "close" | "toggleKeyboard" | "toggleFullscreen" | "toggleDrawer" | "resetZoom" | "secureAttention" | "reconnect" | "disconnect" }
   | { type: "setAutoKeyboard" | "setPasteShift" | "setControl" | "setAudioMuted" | "setReverseScroll" | "setClipboardSharing" | "setPinchZoom"; value: boolean }
   | { type: "toggleModifier" | "key"; value: string }
   | { type: "shortcut"; value: readonly string[] }
@@ -72,7 +73,7 @@ export function createSnapshot(
       mobile: false, relativeMouse: true, dragging: false, keyboardOpen: false, autoKeyboard: true,
       inputSecure: false, composingText: "", pasteShift: false, modifiers: [false, false, false, false],
       paused: false, reverseScroll: false, clipboardSharing: true, pinchZoom: true, rotation: "0",
-      fullscreen: false, dark: false, insets: [0, 0, 0, 0], ...rest,
+      fullscreen: false, canDrawer: Boolean(rest.mobile), drawer: false, dark: false, insets: [0, 0, 0, 0], ...rest,
       ui: {
         status: "connected", title: "Mac Studio — Main Display", codec: "h264", codecPreference: "auto",
         availableCodecs: ["h264", "h265", "av1", "pyrowave"],
@@ -104,6 +105,7 @@ export function applyStorybookAction(snap: BridgeSnapshot, action: ToolbarAction
     case "toggleDrag": toolbar.dragging = !toolbar.dragging; break
     case "toggleKeyboard": toolbar.keyboardOpen = !toolbar.keyboardOpen; break
     case "toggleFullscreen": toolbar.fullscreen = !toolbar.fullscreen; break
+    case "toggleDrawer": if (toolbar.canDrawer) toolbar.drawer = !toolbar.drawer; break
     case "resetZoom": zoom = 1; break
     case "reconnect": toolbar.ui.status = "connected"; toolbar.ui.error = null; toolbar.ui.inputReady = true; break
     case "disconnect": toolbar.ui.status = "disconnected"; break

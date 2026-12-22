@@ -146,6 +146,13 @@ vi.stubGlobal("Image", class {
 })
 // Keep accidental renderer fetches local; avatars no longer use fetch for Gravatar.
 vi.stubGlobal("fetch", vi.fn(async () => new Response("404 Not Found", { status: 404, headers: { "content-type": "text/html" } })))
+// Happy DOM has no 2D canvas; @git-diff-view measures monospace text with it.
+const canvasGetContext = HTMLCanvasElement.prototype.getContext
+HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement, contextId: string, ...args: unknown[]) {
+  return canvasGetContext.call(this, contextId as "2d", ...args as []) ?? (contextId === "2d" ? {
+    font: "", measureText: (text: string) => ({ width: String(text).length * 7 }),
+  } : null)
+} as typeof canvasGetContext
 // Icon chunks are hundreds of SVG modules. Finish that import before a worker exits.
 await loadProviderIcons()
 
