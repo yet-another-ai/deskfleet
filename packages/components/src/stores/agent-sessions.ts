@@ -26,7 +26,7 @@ import { useProvidersStore } from "./providers.ts"
 import { AgentClient, type AgentConnectionState, type AgentNotification } from "../services/agent-client.ts"
 import { captureAnalyticsContext } from "../services/analytics.ts"
 import type { SessionCapacityDetails } from "../services/entitlement-events.ts"
-import { contiguousThrough, messageOf, readerPrefixLength, replace, sequenceCompare, type AgentSessionView, type SubmittedAgentDraft } from "./agent-sessions-shared.ts"
+import { contiguousThrough, messageOf, replace, sequenceCompare, type AgentSessionView, type SubmittedAgentDraft } from "./agent-sessions-shared.ts"
 import { useAgentSessionArchive } from "./agent-sessions-archive.ts"
 import { useAgentSessionConfiguration } from "./agent-sessions-configuration.ts"
 import { useAgentDraftConfiguration } from "./agent-sessions-draft-configuration.ts"
@@ -144,7 +144,7 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
     // The awaiting open owns gap repair until its snapshot becomes authoritative.
     readHistory: id => subscribing.has(view(id)) || inactive(id) ? Promise.resolve() : readHistory(id), isDisposed,
   })
-  const { journal, journalTail, advance, remember, flushDisplay, clearPreviews, eventReceived, previewReceived, discardPendingDisplay, forgetJournal } = historyJournal
+  const { journal, journalTail, liveEvents, advance, remember, flushDisplay, clearPreviews, eventReceived, previewReceived, discardPendingDisplay, forgetJournal } = historyJournal
   const { retain, activate, forget, enforceBudget, inactive } = useHistoryRetention({
     views, cold, journal: historyJournal,
     evicted(id) {
@@ -603,17 +603,6 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
     if (activeSessionId === id) activeSessionId = undefined
     cancelPages(id)
     retain(id, loads.has(id) || reads.has(id))
-  }
-  function liveEvents(id: string): AgentEvent[] {
-    const current = views.value[id]
-    if (!current) return []
-    if (!current.hasLater && !current.printing) {
-      const older = readerPrefixLength(current)
-      return older ? current.events.slice(older) : current.events
-    }
-    // A detached reader keeps its event array while live metadata follows the
-    // new tail. Track the reactive watermark for usage and pending-input views.
-    return current.historySeq === "0" ? [] : historyJournal.ordered(id)
   }
   async function attend(sessionId: string): Promise<boolean> {
     if (state.value !== "connected") return false

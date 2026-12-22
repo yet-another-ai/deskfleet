@@ -17,7 +17,7 @@ DeskFleet 围绕清晰、明确的核心层级来组织资源：
 
 ### 接入你熟悉的 Agent（ACP）
 
-在每台机器上连接已安装并完成认证的 [Agent Client Protocol (ACP)](https://agentclientprotocol.com/) Agent——包括 **Codex CLI**、**Claude Code**、**Cursor CLI**、**Grok CLI**、**Oh My Pi**、**DeepSeek Harness** 或自定义 ACP 可执行程序。Agent 直接在所选机器上运行，使用该机器本地的编译器、容器、文件与凭证。
+在每台机器上连接已安装并完成认证的 [Agent Client Protocol (ACP)](https://agentclientprotocol.com/) Agent——包括 **Codex CLI**、**Claude Code**、**Cursor CLI**、**Grok CLI**、**Grok (Unified)**、**Pi Coding Agent**、**Oh My Pi**、**CodeBuddy Code**、**DeepSeek Harness**、**Antigravity** 或自定义 ACP 可执行程序。Agent 直接在所选机器上运行，使用该机器本地的编译器、容器、文件与凭证。
 
 ### 多人实时协同
 

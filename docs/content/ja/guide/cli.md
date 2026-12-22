@@ -95,17 +95,29 @@ deskfleet-daemon settings reset worktrees.cleanup --global
 
 ホスト専用キーを `--global` なしで `set` / `reset` しようとするとエラーとなり、`--global` の使用を案内します。
 
-### リモート登録設定（`agentProviders`、`mcpServers`）
+### ログインとログアウト（`login`、`logout`）
 
-> [!NOTE]
-> 対話型の CLI ログイン（`login`）は今後のリリースで追加予定です。現在、リモート登録設定コマンドはバックエンドの Bearer トークンを保持するスクリプト・自動化向けです。
-
-チーム＋マシン単位の登録設定を管理するには、`--team-id` と `--machine-id` の**両方**を指定し、環境変数 `DESKFLEET_SERVER_URL` と `DESKFLEET_API_TOKEN` を設定します。`create` と `set` は標準入力から JSON オブジェクトを受け取ります：
+リモートのチーム＋マシン設定を管理する前に、ブラウザのループバック PKCE フローで CLI にログインできます：
 
 ```sh
-export DESKFLEET_SERVER_URL="https://backend.example"
-export DESKFLEET_API_TOKEN="your-api-token"
+deskfleet-daemon login --server-url https://backend.example
+```
 
+`login` は `127.0.0.1` のループバックコールバックで待機し、ブラウザを開いてワンタイムコードを PKCE 交換し、認証情報を権限 `0600` で `<daemon directory>/cli-auth.json` にアトミック保存します（`DESKFLEET_DAEMON_DIRECTORY` を反映し、`config.json` とは分離されます）。ヘッドレス環境やリモート端末でブラウザを自動で開けない場合は、認証 URL が表示され、コールバック URL または `loginCode` を端末に貼り付けて完了できます。
+
+ログアウトするには次を実行します：
+
+```sh
+deskfleet-daemon logout
+```
+
+サーバーへ到達可能な場合はセッションを失効させ、ローカルの `cli-auth.json` をべき等に削除します。
+
+### リモート登録設定（`agentProviders`、`mcpServers`）
+
+チーム＋マシン単位の登録設定を管理するには、`--team-id` と `--machine-id` の**両方**を指定します。コマンドは `deskfleet-daemon login` で保存された認証情報を自動的に読み込みます。CI や自動化スクリプトでは、必要に応じて環境変数 `DESKFLEET_SERVER_URL` と `DESKFLEET_API_TOKEN` で上書きできます。`create` と `set` は標準入力から JSON オブジェクトを受け取ります：
+
+```sh
 deskfleet-daemon settings get agentProviders --team-id "$TEAM" --machine-id "$MACHINE"
 deskfleet-daemon settings create agentProviders --team-id "$TEAM" --machine-id "$MACHINE" < provider.json
 deskfleet-daemon settings set agentProviders "$ID" --team-id "$TEAM" --machine-id "$MACHINE" < changes.json
@@ -117,6 +129,8 @@ deskfleet-daemon settings remove mcpServers "$ID" --team-id "$TEAM" --machine-id
 ## その他の `deskfleet-daemon` コマンド
 
 ```sh
+deskfleet-daemon login --server-url https://backend.example
+deskfleet-daemon logout
 deskfleet-daemon status
 deskfleet-daemon prepare-enrollment --server-url https://backend.example --team-id "$TEAM"
 deskfleet-daemon enroll --server-url https://backend.example < machine-credentials.json

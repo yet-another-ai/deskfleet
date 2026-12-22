@@ -36,7 +36,7 @@ const unavailable = computed(() => {
       <UiButton v-if="compact" variant="ghost" size="icon" :label="t('toolbar.hidePanel')" @click="layout.toggleDetails()"><X :size="16" :stroke-width="1.75" aria-hidden="true" /></UiButton>
     </div>
     <div class="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-      <GitChanges v-if="worktree && !unavailable" :key="worktree.session.id" class="min-h-0 min-w-0 flex-1" :session-id="worktree.session.id" :enabled="worktree.machine.online" />
+      <GitChanges v-if="worktree && !unavailable" :key="worktree.session.id" class="min-h-0 min-w-0 flex-1" :session-id="worktree.session.id" :enabled="worktree.machine.online" :machine-id="worktree.machine.id" />
       <p v-else class="m-0 px-4 pt-1 text-[13px] text-ui-text-muted">{{ unavailable ?? t('panel.noWorktree') }}</p>
     </div>
   </aside>

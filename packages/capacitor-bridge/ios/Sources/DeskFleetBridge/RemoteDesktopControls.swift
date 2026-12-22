@@ -1,7 +1,7 @@
 import UIKit
 
 @_silgen_name("deskfleet_ios_controls_create")
-private func createControls(_ wrapper: UnsafeMutableRawPointer, _ identity: UInt64, _ callback: @convention(c) (UInt64, UnsafePointer<CChar>?) -> Void) -> UnsafeMutableRawPointer?
+private func createControls(_ wrapper: UnsafeMutableRawPointer, _ sessionId: UnsafePointer<CChar>, _ identity: UInt64, _ callback: @convention(c) (UInt64, UnsafePointer<CChar>?) -> Void) -> UnsafeMutableRawPointer?
 @_silgen_name("deskfleet_ios_controls_owns_focus")
 private func controlsOwnFocus(_ handle: UnsafeMutableRawPointer) -> Bool
 @_silgen_name("deskfleet_ios_controls_update")
@@ -38,12 +38,14 @@ final class RemoteDesktopControls: UIView {
     var ownsKeyboardFocus: Bool { handle.map(controlsOwnFocus) ?? false }
     private var snapshot: [String: Any] = [:]
 
-    init() {
+    init(sessionId: String) {
         super.init(frame: .zero)
         backgroundColor = .clear
         isOpaque = false
         Self.instances[identity] = WeakControls(self)
-        handle = createControls(Unmanaged.passUnretained(self).toOpaque(), identity, controlsCallback)
+        handle = sessionId.withCString { idPtr in
+            createControls(Unmanaged.passUnretained(self).toOpaque(), idPtr, identity, controlsCallback)
+        }
     }
 
     @available(*, unavailable)

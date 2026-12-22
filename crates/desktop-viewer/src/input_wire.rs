@@ -9,8 +9,8 @@ use deskfleet_input::InputEvent;
 use deskfleet_native::rtc::Peer;
 use serde_json::json;
 
+use crate::Error;
 use crate::protocol::InputProtocol;
-use crate::{Error, protocol};
 
 mod encoding;
 #[path = "generated/deskfleet.desktop.v1.rs"]
@@ -163,11 +163,16 @@ impl Sender {
     }
 
     /// False rejects one oversized operation or excess paste; transport failures remain fatal.
-    pub(crate) async fn send(&mut self, peer: &Peer, event: &InputEvent) -> Result<bool, Error> {
+    pub(crate) async fn send(
+        &mut self,
+        sink: &crate::protocol::Sink,
+        peer: &Peer,
+        event: &InputEvent,
+    ) -> Result<bool, Error> {
         let message = match self.encode(event) {
             Ok(message) => message,
             Err(error) => {
-                protocol::emit(json!({"type":"inputError", "error":error.to_string()}))?;
+                sink.emit(json!({"type":"inputError", "error":error.to_string()}))?;
                 return Ok(false);
             }
         };

@@ -1,4 +1,5 @@
 import { HttpCentralClient, serverAddress, type SavedAccount } from "./http-central.ts"
+import type { ApplicationApi } from "./application.ts"
 import type { HostApi } from "./desktop-api.ts"
 import { resolveAppLocale } from "./i18n.ts"
 import { createBrowserFiles } from "./browser-files.ts"
@@ -19,6 +20,24 @@ export interface BrowserClientOptions {
   createFiles?: (central: CentralApi) => FilesApi
 }
 
+type BrowserEyeDropperCtor = new () => { open(options?: { signal?: AbortSignal }): Promise<{ sRGBHex?: string }> }
+
+function createBrowserApplicationApi(): ApplicationApi | undefined {
+  const EyeDropperCtor = (globalThis as { EyeDropper?: BrowserEyeDropperCtor }).EyeDropper
+  if (typeof EyeDropperCtor !== "function") return undefined
+  return {
+    restart: async () => { location.reload() },
+    pickScreenColor: async signal => {
+      try {
+        const result = await new EyeDropperCtor().open(signal ? { signal } : undefined)
+        return typeof result?.sRGBHex === "string" && result.sRGBHex ? result.sRGBHex.toUpperCase() : null
+      } catch {
+        return null
+      }
+    },
+  }
+}
+
 /** The browser owns no bearer token; its login session stays in an HttpOnly cookie unless native bearer auth is configured. */
 export async function browserClient(
   configuredServerUrl: string,
@@ -37,9 +56,11 @@ export async function browserClient(
   }), report)
   const unavailable = async (): Promise<never> => { throw new Error("Select a machine to continue") }
   const subscribe = () => () => {}
+  const application = options.mobile ? undefined : createBrowserApplicationApi()
   return {
     platform: "web", ...(options.mobile ? { mobile: true } : {}),
     locale: resolveAppLocale(navigator.languages), central,
+    ...(application ? { application } : {}),
     siteAdministration: options.mobile ? undefined : central,
     files: (options.createFiles ?? createBrowserFiles)(central),
     speech: options.mobile ? undefined : createBrowserSpeechApi(),

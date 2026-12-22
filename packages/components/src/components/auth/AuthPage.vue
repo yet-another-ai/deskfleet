@@ -25,6 +25,7 @@ const account = accountAuthentication(props.api)
 const backgroundAccount = accountAuthentication(withCentralRequestTrigger(props.api, "background"))
 const route = location.pathname.replace(/\/$/, "")
 const attempt = new URLSearchParams(location.search).get("attempt") ?? undefined
+const authClient = new URLSearchParams(location.search).get("client") === "cli" ? "cli" : "desktop"
 // Mailed tokens travel in the fragment so they never reach server logs; drop them from history.
 const fragmentToken = new URLSearchParams(location.hash.slice(1)).get("token") ?? undefined
 const token = fragmentToken ?? (route === "/auth/email/verify" ? sessionStorage.getItem("deskfleet-email-verify-token") ?? undefined : undefined)
@@ -74,7 +75,9 @@ useErrorReportingUser(() => state.value?.user)
 useEventListener(window, "focus", () => { if (["/auth/desktop", "/auth/github-app"].includes(route) && !state.value?.user) void reload() })
 
 const signedInPages: Record<string, { title: string; description?: string; newTab?: boolean }> = {
-  "/auth/desktop": { title: "auth.desktopSignInTitle", description: "auth.desktopSignInDescription", newTab: true },
+  "/auth/desktop": authClient === "cli"
+    ? { title: "auth.cliSignInTitle", description: "auth.cliSignInDescription", newTab: true }
+    : { title: "auth.desktopSignInTitle", description: "auth.desktopSignInDescription", newTab: true },
   "/auth/github-app": { title: "auth.signInTitle", description: "githubSettings.signInDescription", newTab: true },
   "/auth/account": { title: "auth.signInTitle", description: "auth.accountSignInDescription" },
   "/auth/email/verify": { title: "auth.signInTitle", description: "auth.emailSignInDescription" },
@@ -114,7 +117,7 @@ async function signOut(): Promise<void> { await props.api.logout(); state.value 
     :new-tab="signIn.newTab"
     :on-signed-in="signedIn"
   />
-  <DesktopApproval v-else-if="route === '/auth/desktop'" :account="account" :user="state.user" :attempt="attempt" :sign-out="signOut" />
+  <DesktopApproval v-else-if="route === '/auth/desktop'" :account="account" :user="state.user" :attempt="attempt" :client="authClient" :sign-out="signOut" />
   <GithubAppAuthorization v-else-if="route === '/auth/github-app'" :api="api" :user="state.user" :sign-out="signOut" />
   <EmailChangeConfirm v-else-if="route === '/auth/email/verify'" :account="account" :user="state.user" :token="token" />
   <AccountSecurity v-else :account="account" :user="state.user" />

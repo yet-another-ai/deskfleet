@@ -1,4 +1,4 @@
-import type { ApplicationEditAction, ApplicationExitDecision, ApplicationExitPrompt } from "@deskfleet/client/application"
+import type { ApplicationCaptureRect, ApplicationEditAction, ApplicationExitDecision, ApplicationExitPrompt } from "@deskfleet/client/application"
 import { provide, type Container } from "injeca"
 import { applicationEvents } from "../../shared/ipc-events.ts"
 import { desktopLifecycleSystemKey } from "../sdk/system/index.ts"
@@ -6,6 +6,27 @@ import { handleApi, senderOf } from "./ipc.ts"
 import { mainIpcCoreKey } from "./keys.ts"
 
 const EDIT_ACTIONS = new Set<ApplicationEditAction>(["undo", "redo", "cut", "copy", "paste", "selectAll"])
+const MAX_CAPTURE_DIMENSION = 16384
+
+function normalizeCaptureRect(rect: unknown): ApplicationCaptureRect | undefined {
+  if (rect === undefined || rect === null) return undefined
+  if (typeof rect !== "object" || Array.isArray(rect)) throw new Error("Invalid capture rectangle")
+  const { x, y, width, height } = rect as Record<string, unknown>
+  if (
+    typeof x !== "number" || typeof y !== "number" || typeof width !== "number" || typeof height !== "number"
+    || !Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(width) || !Number.isFinite(height)
+  ) {
+    throw new Error("Invalid capture rectangle")
+  }
+  const normalized = {
+    x: Math.max(0, Math.floor(x)),
+    y: Math.max(0, Math.floor(y)),
+    width: Math.min(MAX_CAPTURE_DIMENSION, Math.ceil(width)),
+    height: Math.min(MAX_CAPTURE_DIMENSION, Math.ceil(height)),
+  }
+  if (normalized.width <= 0 || normalized.height <= 0) throw new Error("Invalid capture rectangle")
+  return normalized
+}
 
 export interface ApplicationExitHost {
   getPrompt(): ApplicationExitPrompt | null
@@ -34,6 +55,11 @@ export function provideApplication(
             throw new Error("Unknown edit operation")
           }
           senderOf()[action as ApplicationEditAction]()
+        },
+        capturePage: async rect => {
+          const image = await senderOf().capturePage(normalizeCaptureRect(rect))
+          if (image.isEmpty()) return null
+          return new Uint8Array(image.toPNG())
         },
         devtoolsIsOpen: () => senderOf().isDevToolsOpened(),
         devtoolsToggle: point => {

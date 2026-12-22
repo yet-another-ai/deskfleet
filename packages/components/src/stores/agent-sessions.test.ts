@@ -13,7 +13,8 @@ import { useProvidersStore } from "./providers.ts"
 import { client as platformClient } from "@deskfleet/client/platform"
 import { captureAnalyticsContext, trackEvent } from "../services/analytics.ts"
 import { RelayConnectionError, type RelayDeniedReason } from "@deskfleet/client/relay"
-import { projectConversation } from "../services/agent-conversation.ts"
+import { projectConversation, promotedPendingInputs } from "../services/agent-conversation.ts"
+import { createAgentUsageSelector } from "../services/agent-usage.ts"
 vi.mock("../services/analytics.ts", () => { const trackEvent = vi.fn(); return { trackEvent, captureAnalyticsContext: vi.fn(() => trackEvent) } })
 const mock = vi.hoisted(() => ({ call: vi.fn(), connect: vi.fn(async () => {}), close: vi.fn(), notification: (_value: { method: string; params: unknown }) => {}, request: (_value: { id: string; method: string; params: unknown }): Promise<unknown> => Promise.resolve(), state: (_state: string, _error?: string, _reason?: RelayDeniedReason) => {} }))
 vi.mock("../services/agent-client.ts", () => ({ AgentClient: class {
@@ -1983,6 +1984,36 @@ function pagedSession(turns = 48) {
   return { reads, events, load, snapshot }
 }
 
+test.each(["attached", "detached"])("live selectors stay incremental while the history reader is %s", async mode => {
+  vi.useFakeTimers()
+  accelerated = true
+  const { events } = pagedSession()
+  const store = useAgentSessionsStore()
+  await store.open("30")
+  await store.pageHistory("30", mode === "attached" ? "earlier" : { seq: "5" })
+  const current = store.views["30"]!
+  const live = computed(() => store.liveEvents("30"))
+  const selectUsage = createAgentUsageSelector()
+  const usage = computed(() => selectUsage(live.value))
+  const pending = computed(() => promotedPendingInputs(current.snapshot, live.value))
+  const tail = live.value
+  expect(tail).toEqual(events.slice(90))
+  expect(usage.value).toBeUndefined()
+  expect(pending.value).toEqual([])
+
+  receivePreview(preview("stream", "96", 0, ["draft"]))
+  await vi.advanceTimersByTimeAsync(33)
+  expect(tail.at(-1)?.seq).toBe(mode === "attached" ? "97" : "96")
+  receive(textChunk(97, "draft"))
+  receive(agentEvent(98, "acp", { sessionId: "provider-session", update: { sessionUpdate: "usage_update", used: 100, size: 1000 } }))
+  expect(usage.value?.used).toBe(100)
+  const input = agentInput({ id: "new", acceptedSeq: "99" })
+  receive(agentEvent(99, "input", input))
+  expect(pending.value).toEqual([input])
+  expect(live.value).toBe(tail)
+  expect(tail.map(event => event.seq)).toEqual(["91", "92", "93", "94", "95", "96", "97", "98", "99"])
+})
+
 test.each([true, false])("pages whole turns in either direction and repairs only live gaps (history restore %s)", async capable => {
   accelerated = capable
   const { events, reads } = pagedSession()
@@ -1996,6 +2027,8 @@ test.each([true, false])("pages whole turns in either direction and repairs only
   expect(current.events[0]!.seq).toBe("43")
   expect(current.hasLater).toBe(true)
   const detached = current.events
+  const live = computed(() => store.liveEvents("30"))
+  expect(live.value).toEqual(events.slice(90))
   const permission = agentEvent(98, "permission", agentPermission())
   events.push(textChunk(97, "missed"), permission)
   receive(permission)
@@ -2003,7 +2036,7 @@ test.each([true, false])("pages whole turns in either direction and repairs only
   expect(reads.at(-1)).toBe("96")
   expect(current).toMatchObject({ historySeq: "98", snapshotSeq: "98", hasLater: true })
   expect(current.snapshot?.permissions).toHaveLength(1)
-  expect(store.liveEvents("30").at(-1)).toEqual(permission)
+  expect(live.value).toEqual(events.slice(90))
   expect(current.events).toBe(detached)
   expect(await store.pageHistory("30", "later")).toBe(true)
   expect(current.hasLater).toBe(false)
@@ -2101,8 +2134,11 @@ test.each([false, true])("printing across a live trim keeps a contiguous reader 
   expect(current.events).toEqual(events.slice(78, 96))
   if (anchored) store.setHistoryAnchor("30", "81")
   expect(await store.pageHistory("30", "all")).toBe(true)
+  const live = computed(() => store.liveEvents("30"))
+  expect(live.value).toEqual(events.slice(90, 96))
   advance()
   expect(current.historyAfter).toBe("98")
+  expect(live.value).toEqual(events.slice(98))
   store.finishPrint("30")
   expect(current.hasLater).toBe(anchored)
   expect(current.events).toEqual(anchored ? events.slice(78, 96) : events.slice(98))

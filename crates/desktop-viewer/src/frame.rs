@@ -1,6 +1,7 @@
 //! The window owns the destination GPU. Queued textures belong to that device
 //! and remain alive until the renderer has submitted its last use of them.
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use parking_lot::{Mutex, MutexGuard};
@@ -65,11 +66,26 @@ impl GpuTarget {
     }
 }
 
-#[derive(Default)]
 pub(crate) struct FrameStore {
     queue: Mutex<FrameQueue<Frame>>,
     target: Mutex<Option<Arc<GpuTarget>>>,
     pub(crate) submissions: Mutex<Submissions>,
+    surface_attached: AtomicBool,
+    user_audio_muted: AtomicBool,
+    effective_audio_mute: Arc<AtomicBool>,
+}
+
+impl Default for FrameStore {
+    fn default() -> Self {
+        Self {
+            queue: Mutex::new(FrameQueue::default()),
+            target: Mutex::new(None),
+            submissions: Mutex::new(Submissions::default()),
+            surface_attached: AtomicBool::new(true),
+            user_audio_muted: AtomicBool::new(false),
+            effective_audio_mute: Arc::new(AtomicBool::new(false)),
+        }
+    }
 }
 
 impl FrameStore {
@@ -87,6 +103,31 @@ impl FrameStore {
 
     pub(crate) fn gpu_target(&self) -> Option<Arc<GpuTarget>> {
         self.target.lock().clone()
+    }
+
+    fn sync_audio_mute(&self) {
+        let muted = self.user_audio_muted.load(Ordering::Relaxed)
+            || !self.surface_attached.load(Ordering::Relaxed);
+        self.effective_audio_mute.store(muted, Ordering::Relaxed);
+    }
+
+    #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
+    pub(crate) fn set_surface_attached(&self, attached: bool) {
+        self.surface_attached.store(attached, Ordering::Relaxed);
+        self.sync_audio_mute();
+    }
+
+    pub(crate) fn is_surface_attached(&self) -> bool {
+        self.surface_attached.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn set_user_audio_muted(&self, muted: bool) {
+        self.user_audio_muted.store(muted, Ordering::Relaxed);
+        self.sync_audio_mute();
+    }
+
+    pub(crate) fn audio_mute(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.effective_audio_mute)
     }
 }
 

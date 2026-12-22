@@ -50,6 +50,7 @@ import { useSessionFaces } from "../composables/useSessionFaces.ts"
 import UserAvatarStack from "../components/common/UserAvatarStack.vue"
 import { liveTurnStates, promotedPendingInputs } from "../services/agent-conversation.ts"
 import { useConversationProjection } from "../composables/useConversationProjection.ts"
+import { createConversationProjector } from "../services/conversation-projector.ts"
 import { createAgentUsageSelector } from "../services/agent-usage.ts"
 import { hasPendingSentMessageOrigin } from "../services/message-sent-transition.ts"
 import { useWorkspaceAgentMode, isPrivateAgentWorkspace, workspaceAgentRoute, workspaceSessionRoute } from "../services/workspace-agent-navigation.ts"
@@ -122,7 +123,8 @@ function dismissFirstTaskHandoff(): void {
   const current = router.currentRoute.value
   if (showFirstTaskHandoff.value) void router.replace({ query: { ...current.query, firstTask: undefined } })
 }
-const projection = useConversationProjection(() => view.value?.events ?? [], snapshot)
+const project = createConversationProjector()
+const projection = useConversationProjection(() => view.value?.events ?? [], snapshot, project)
 const selectUsage = createAgentUsageSelector()
 const liveEvents = computed(() => props.sessionId ? agents.liveEvents(props.sessionId) : [])
 const usage = computed(() => selectUsage(liveEvents.value))
@@ -185,7 +187,7 @@ const confirmingAction = ref<"stop" | "archive" | "restore" | null>(null)
 const actionError = shallowRef<unknown>(null)
 const draftError = computed(() => actionError.value ?? openWithMenu.value?.launchError ?? (props.sessionId ? agents.draftErrors[props.sessionId] : undefined))
 const draftErrorMessage = computed(() => draftError.value instanceof Error ? draftError.value.message : draftError.value ? String(draftError.value) : undefined)
-const history = computed(() => view.value ? { view: view.value, store: agents } : undefined)
+const history = computed(() => view.value ? { view: view.value, store: agents, prepare: project.prepare } : undefined)
 const scrollRevision = computed(() => [view.value?.events[0]?.seq, view.value?.events.length, view.value?.syncing])
 const faces = useSessionFaces(() => props.sessionId)
 const composerDisabled = computed(() => props.sessionId

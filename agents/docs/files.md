@@ -288,6 +288,13 @@ staging out of `Documents` and the iOS Files app without a second copy). When
 the host app opens or returns to the foreground, the Capacitor adapter validates
 each shared entry in place and surfaces it as `/@shared/<shareId>/<name>`.
 
+On Android, `MainActivity` registers `ACTION_SEND` and `ACTION_SEND_MULTIPLE`
+intent filters handled by `@capgo/capacitor-share-target`, which stages shared
+`content://` streams into `cacheDir/shared_files`. `ShareInbox` atomically moves
+validated cache files into `cacheDir/deskfleet_share_inbox/<shareId>/` without a
+second copy, and `NativeFilesEndpoint` mounts that inbox as the same private
+read-only `/@shared` virtual root.
+
 On macOS, the sandboxed Finder Share Extension (`DeskFleetShare.appex`, staged
 into `Contents/PlugIns` and signed before the main app seal) copies attachments
 into a per-share batch directory (`DeskFleetShare-<uuid>/`) under its sandbox

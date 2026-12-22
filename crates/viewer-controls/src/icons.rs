@@ -23,6 +23,9 @@ pub fn icon(name: &str, color: u32, extent: f32) -> impl IntoElement + use<> {
         "minimize" => {
             r#"<path d="M8 3v3a2 2 0 0 1-2 2H3m13-5v3a2 2 0 0 0 2 2h3M3 16h3a2 2 0 0 1 2 2v3m13-5h-3a2 2 0 0 0-2 2v3"/>"#
         }
+        "drawer" => {
+            r#"<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 14h18m-11-6 2 2 2-2"/>"#
+        }
         "settings" => {
             r#"<path d="M21 4h-7m-4 0H3m18 8h-9m-4 0H3m18 8h-5m-4 0H3M14 2v4M8 10v4m8 4v4"/>"#
         }

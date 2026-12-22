@@ -3,7 +3,7 @@ import type { CentralApi } from "./central.ts"
 import type { DesktopErrorReason, IceCandidate, VideoCodec } from "./desktop-media.ts"
 import type { DesktopInputMessage } from "./desktop-input.ts"
 import { openNativeDesktopAttempt } from "./native-desktop-attempt.ts"
-import type { NativeDesktopRequest } from "./native-desktop.ts"
+import type { NativeDesktopPresentation, NativeDesktopRequest } from "./native-desktop.ts"
 import { PEER_SETUP_TIMEOUT_MS } from "./peer-lifecycle.ts"
 
 export type CodecPreference = "auto" | VideoCodec
@@ -56,6 +56,19 @@ export type ViewerEvent =
   | { type: "textInputFocus"; focused: boolean; secure?: boolean; activated?: boolean }
   | { type: "error"; error: string; reason?: "decoder" | DesktopErrorReason }
   | { type: "stats"; decodedFrames: number; submittedFrames: number; droppedFrames: number; width: number; height: number }
+  | { type: "presentationChanged"; presentation: NativeDesktopPresentation }
+
+export interface NativeDesktopSessionObservers {
+  onState?(state: ViewerUiState): void
+  onPresentation?(presentation: NativeDesktopPresentation): void
+}
+
+export interface NativeDesktopSessionHandle {
+  opened: Promise<void>
+  ready: Promise<void>
+  close(): Promise<void>
+  reconnect(): void
+}
 
 export interface ViewerProcess {
   send(command: ViewerCommand): void
@@ -67,7 +80,8 @@ export type ViewerFactory = (event: (event: ViewerEvent) => void) => ViewerProce
 export function openNativeDesktopSession(
   central: CentralApi, request: NativeDesktopRequest, spawn: ViewerFactory,
   failed: (error: Error) => void, ended: () => void,
-): { opened: Promise<void>; ready: Promise<void>; close(): Promise<void> } {
+  observers?: NativeDesktopSessionObservers,
+): NativeDesktopSessionHandle {
   let viewer: ViewerProcess | undefined
   let current: ReturnType<typeof openNativeDesktopAttempt> | undefined
   let viewerCodecs: VideoCodec[] | undefined
@@ -103,6 +117,7 @@ export function openNativeDesktopSession(
     if (closed) return
     if ("settingsError" in patch) controlError = patch.settingsError
     state = { ...state, ...patch, settingsError: selectionError ?? controlError }
+    observers?.onState?.(state)
     try { viewer?.send({ type: "ui", state }) }
     catch (error) { fatal(error) }
   }
@@ -251,6 +266,7 @@ export function openNativeDesktopSession(
           break
         case "reconnect": reconnect(); break
         case "disconnect": transition(false); break
+        case "presentationChanged": observers?.onPresentation?.(event.presentation); break
         case "error":
           if (!viewerCodecs) fatal(new Error(event.error))
           else current?.receive(event)
@@ -266,5 +282,12 @@ export function openNativeDesktopSession(
     viewer = spawn(receive)
     update({})
   }).catch(fatal)
-  return { opened, ready, close }
+  return {
+    opened,
+    ready,
+    close,
+    reconnect(): void {
+      if (!closed && viewerCodecs) reconnect()
+    },
+  }
 }

@@ -3,11 +3,13 @@ import type { PluginListenerHandle } from "@capacitor/core"
 import type { CentralApi } from "@deskfleet/client/central"
 import type { NatTestResult } from "@deskfleet/client/network-diagnostics"
 import {
+  createCapacitorCapturePageApi,
   createCapacitorNativeDesktopApi,
   createCapacitorNetworkDiagnosticsApi,
   createCapacitorOutlineAudioApi,
   createCapacitorTelemetrySink,
   spawnCapacitorDesktopViewer,
+  type CapturePageBridgePlugin,
   type OutlineAudioBridgePlugin,
   type TelemetryBridgePlugin,
   type ViewerBridgePlugin,
@@ -63,41 +65,23 @@ test("spawnCapacitorDesktopViewer registers viewerEvent listener before opening 
   expect(order.slice(3)).toEqual(["remove", "close"])
 })
 
-test("createCapacitorNativeDesktopApi completes signaling handshake with the Capacitor plugin", async () => {
-  let listener: ((data: { payload: string }) => void) | undefined
-  const sent: { type: string }[] = []
-  const plugin: ViewerBridgePlugin = {
-    async addListener(_name, fn) {
-      listener = fn
-      return { remove: async () => {} }
-    },
-    async open() {
-      listener?.({ payload: JSON.stringify({ type: "capabilities", codecs: ["h264"] }) })
-    },
-    async send({ command }) {
-      const parsed = JSON.parse(command) as { type: string }
-      sent.push(parsed)
-      if (parsed.type === "start") {
-        listener?.({ payload: JSON.stringify({ type: "offer", sdp: "v=0-offer" }) })
-        listener?.({ payload: JSON.stringify({ type: "connected" }) })
-      } else if (parsed.type === "answer") {
-        listener?.({ payload: JSON.stringify({ type: "answerApplied" }) })
-        listener?.({ payload: JSON.stringify({ type: "inputReady" }) })
-        listener?.({ payload: JSON.stringify({ type: "videoReady" }) })
-      }
-    },
-    async close() {},
-  }
-
-  const central = {
+function fakeDesktopCentral(
+  machines: { id: string; name: string; displays: { id: number; name?: string; displayNumber?: number }[] }[],
+) {
+  let peerCount = 0
+  return {
     onEvent: vi.fn(() => () => {}),
-    machines: vi.fn(async () => [{ id: "machine", name: "Workstation" }]),
-    rpc: vi.fn(async (_teamId: string, _machineId: string, method: string) => method === "systemStatus" ? { daemonVersion: "0.33.0" } : ({
-      displays: [{ id: 1, width: 1920, height: 1080, codecs: ["h264"] }],
-      audio: false,
-    })),
+    machines: vi.fn(async () => machines.map(({ id, name }) => ({ id, name }))),
+    rpc: vi.fn(async (_teamId: string, machineId: string, method: string) => {
+      if (method === "systemStatus") return { daemonVersion: "0.33.0" }
+      const host = machines.find(item => item.id === machineId)
+      return {
+        displays: (host?.displays ?? [{ id: 1 }]).map(d => ({ ...d, width: 1920, height: 1080, codecs: ["h264"] })),
+        audio: false,
+      }
+    }),
     createPeer: vi.fn(async () => ({
-      peerId: "peer-1",
+      peerId: `peer-${++peerCount}`,
       authorization: { expiresAt: new Date(Date.now() + 60_000).toISOString() },
       iceServers: [],
     })),
@@ -106,24 +90,118 @@ test("createCapacitorNativeDesktopApi completes signaling handshake with the Cap
     startPeer: vi.fn(async () => {}),
     closePeer: vi.fn(async () => {}),
   } as unknown as CentralApi
+}
+
+function fakeSignalingPlugin(hooks: {
+  onOpen?: (sessionId?: string) => void
+  onPresent?: (sessionId: string) => void
+  onSend?: (sessionId: string | undefined, command: { type: string }) => void
+  onClose?: (sessionId?: string) => void
+} = {}) {
+  const listeners = new Set<(data: { sessionId?: string; payload: string }) => void>()
+  const emit = (sessionId: string | undefined, event: unknown) => {
+    const payload = JSON.stringify(event)
+    for (const fn of listeners) fn(sessionId !== undefined ? { sessionId, payload } : { payload })
+  }
+  const plugin: ViewerBridgePlugin = {
+    async addListener(_name, fn) {
+      listeners.add(fn)
+      return { remove: async () => { listeners.delete(fn) } }
+    },
+    async open(options) {
+      hooks.onOpen?.(options?.sessionId)
+      emit(options?.sessionId, { type: "capabilities", codecs: ["h264"] })
+    },
+    async present({ sessionId }) {
+      hooks.onPresent?.(sessionId)
+      emit(sessionId, { type: "presentationChanged", presentation: "fullscreen" })
+    },
+    async send({ sessionId, command }) {
+      const parsed = JSON.parse(command) as { type: string }
+      hooks.onSend?.(sessionId, parsed)
+      if (parsed.type === "start") {
+        emit(sessionId, { type: "offer", sdp: "v=0-offer" })
+        emit(sessionId, { type: "connected" })
+      } else if (parsed.type === "answer") {
+        emit(sessionId, { type: "answerApplied" })
+        emit(sessionId, { type: "inputReady" })
+        emit(sessionId, { type: "videoReady" })
+      }
+    },
+    async close(options) {
+      hooks.onClose?.(options?.sessionId)
+    },
+  }
+  return { plugin, emit }
+}
+
+test("createCapacitorNativeDesktopApi completes signaling handshake in single-session mode without exposing sidebar sessions", async () => {
+  const sent: { type: string }[] = []
+  const { plugin } = fakeSignalingPlugin({ onSend: (_id, cmd) => { sent.push(cmd) } })
+  const central = fakeDesktopCentral([{ id: "machine", name: "Workstation", displays: [{ id: 1 }] }])
 
   const api = createCapacitorNativeDesktopApi(central, plugin)
-  await api.open({
-    target: { teamId: "team-1", machineId: "machine" },
-    displayId: 1,
-    control: true,
-  })
+  expect(api.getActive).toBeUndefined()
+  await api.open({ target: { teamId: "team-1", machineId: "machine" }, displayId: 1, control: true })
 
-  expect(central.offerPeer).toHaveBeenCalledWith("peer-1", "v=0-offer", {
-    codec: "h264",
-    audio: false,
-  })
-  expect(central.startPeer).toHaveBeenCalledWith("peer-1", {
-    displayId: 1,
-    control: true,
-  })
+  expect(central.offerPeer).toHaveBeenCalledWith("peer-1", "v=0-offer", { codec: "h264", audio: false })
+  expect(central.startPeer).toHaveBeenCalledWith("peer-1", { displayId: 1, control: true })
   expect(sent.filter(item => item.type !== "ui").map(item => item.type)).toEqual(["start", "answer"])
   expect(sent).toContainEqual({ type: "answer", sdp: "v=0-answer", inputProtocol: "json-single" })
+})
+
+test("createCapacitorNativeDesktopApi coexists multiple sessions, reuses matching targets via present, and tracks drawer/hidden state", async () => {
+  const opened: string[] = []
+  const presented: string[] = []
+  const closed: string[] = []
+  const { plugin, emit } = fakeSignalingPlugin({
+    onOpen: id => { opened.push(id ?? "default") },
+    onPresent: id => { presented.push(id) },
+    onClose: id => { closed.push(id ?? "default") },
+  })
+  const central = fakeDesktopCentral([
+    { id: "m1", name: "Mac Studio", displays: [{ id: 1, name: "Studio Display" }, { id: 2, name: "Sidecar" }] },
+    { id: "m2", name: "Linux Box", displays: [{ id: 1 }] },
+  ])
+
+  const api = createCapacitorNativeDesktopApi(central, plugin, { multiSession: true })
+  await api.open({ target: { teamId: "team-1", machineId: "m1" }, displayId: 1, control: true })
+  expect(api.getActive!()).toEqual([
+    {
+      sessionId: "desktop-1",
+      target: { teamId: "team-1", machineId: "m1" },
+      displayId: 1,
+      title: "Mac Studio",
+      display: "Studio Display",
+      status: "connected",
+      presentation: "fullscreen",
+    },
+  ])
+
+  emit("desktop-1", { type: "presentationChanged", presentation: "drawer" })
+  expect(api.getActive!()[0]?.presentation).toBe("drawer")
+  emit("desktop-1", { type: "presentationChanged", presentation: "hidden" })
+  expect(api.getActive!()[0]?.presentation).toBe("hidden")
+
+  await api.open({ target: { teamId: "team-1", machineId: "m2" }, displayId: 1, control: true })
+  expect(api.getActive!().map(s => ({ id: s.sessionId, presentation: s.presentation, display: s.display }))).toEqual([
+    { id: "desktop-1", presentation: "hidden", display: "Studio Display" },
+    { id: "desktop-2", presentation: "fullscreen", display: undefined },
+  ])
+
+  // Re-opening the same (teamId, machineId, displayId) presents desktop-1 instead of creating a duplicate peer.
+  await api.open({ target: { teamId: "team-1", machineId: "m1" }, displayId: 1, control: true })
+  expect(opened).toEqual(["desktop-1", "desktop-2"])
+  expect(presented).toEqual(["desktop-1"])
+  expect(central.createPeer).toHaveBeenCalledTimes(2)
+
+  // Opening display 2 on m1 creates a distinct session while keeping display 1 alive.
+  await api.open({ target: { teamId: "team-1", machineId: "m1" }, displayId: 2, control: true })
+  expect(api.getActive!()).toHaveLength(3)
+
+  await api.disconnect!("desktop-2")
+  expect(closed).toEqual(["desktop-2"])
+  expect(api.getActive!().map(s => s.sessionId)).toEqual(["desktop-1", "desktop-3"])
 })
 
 test("createCapacitorNetworkDiagnosticsApi selects the first compatible STUN server and forwards to the plugin", async () => {
@@ -221,4 +299,17 @@ test("createCapacitorTelemetrySink forwards consent, user ID, and events to Desk
     name: "machine_enrolled",
     params: { kind: "local" },
   })
+})
+
+test("createCapacitorCapturePageApi forwards rect and decodes base64 PNG bytes", async () => {
+  const capturePage = vi.fn<CapturePageBridgePlugin["capturePage"]>()
+  const api = createCapacitorCapturePageApi({ capturePage })
+
+  capturePage.mockResolvedValueOnce({ pngBase64: btoa(String.fromCharCode(137, 80, 78, 71)) })
+  const bytes = await api({ x: 10, y: 20, width: 100, height: 50 })
+  expect(capturePage).toHaveBeenCalledWith({ x: 10, y: 20, width: 100, height: 50 })
+  expect(Array.from(bytes ?? [])).toEqual([137, 80, 78, 71])
+
+  capturePage.mockResolvedValueOnce({ pngBase64: null })
+  await expect(api()).resolves.toBeNull()
 })
