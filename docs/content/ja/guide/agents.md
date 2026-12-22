@@ -4,7 +4,7 @@ DeskFleet を使うと、登録マシン上で既存の CLI コーディング�
 
 ## 使い慣れたエージェントを設定する
 
-DeskFleet は、**Codex CLI**、**Claude Code**、**Cursor CLI**、**Grok CLI**、**Oh My Pi**、**DeepSeek Harness**、およびその他の [Agent Client Protocol (ACP)](https://agentclientprotocol.com/) 対応実行ファイルに接続します。作業を実行するマシンの **設定 → エージェント（Settings → Agents）** で構成してください。
+DeskFleet は、**Codex CLI**、**Claude Code**、**Cursor CLI**、**Grok CLI**、**Grok (Unified)**、**Pi Coding Agent**、**Oh My Pi**、**CodeBuddy Code**、**DeepSeek Harness**、**Antigravity**、およびその他の [Agent Client Protocol (ACP)](https://agentclientprotocol.com/) 対応実行ファイルに接続します。作業を実行するマシンの **設定 → エージェント（Settings → Agents）** で構成してください。
 
 ### インストールと状態確認
 
@@ -19,7 +19,7 @@ DeskFleet は、**Codex CLI**、**Claude Code**、**Cursor CLI**、**Grok CLI**�
 
 ### 認証と接続テスト
 
-- **ログイン（Log in）**：対象マシン上でログイン用ターミナルを開き、認証リンクやプロンプトに従ってサインインします。**Oh My Pi** の場合は、ターミナル画面で `/login` を入力して認証を完了したあと、`/quit` を入力して設定画面に戻ります。
+- **ログイン（Log in）**：対象マシン上でログイン用ターミナルを開き、認証リンクやプロンプトに従ってサインインします。**Pi Coding Agent** や **Oh My Pi** の場合は、ターミナル画面で `/login` を入力して認証を完了したあと、`/quit` を入力して設定画面に戻ります。
 - **接続をテスト（Test connection）**：ログイン処理を開始せずに、現在の実行ファイルと認証情報を確認します。失敗した場合は **詳細（Details）** からエージェントの出力全体を確認できます。
 
 新しいセッションごとに 1 つのプロバイダーを選択します。利用できるモデル設定、推論オプション、実行中の指示追加（Steer）、会話の再開は、そのプロバイダーの対応状況によって決まります。

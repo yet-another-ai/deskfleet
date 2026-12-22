@@ -5,6 +5,7 @@ import { CapacitorShareTarget } from "@capgo/capacitor-share-target"
 import {
   DeskFleetBridge,
   createCapacitorAppIconApi,
+  createCapacitorCapturePageApi,
   createCapacitorFilesApi,
   createCapacitorIncomingShareApi,
   createCapacitorNativeDesktopApi,
@@ -52,6 +53,10 @@ if (Capacitor.isNativePlatform()) {
   adapter.speech = createCapacitorSpeechApi()
   adapter.haptic = kind => { void DeskFleetBridge.haptic({ kind }) }
   adapter.openExternal = url => DeskFleetBridge.openExternal({ url })
+  adapter.application = {
+    restart: async () => { location.reload() },
+    capturePage: createCapacitorCapturePageApi(),
+  }
   const windowBootstrap = await DeskFleetBridge.windowBootstrap().catch(
     (): WindowBootstrapResult => ({ supportsMultipleWindows: false }),
   )
@@ -74,7 +79,7 @@ const clientPlugins: PluginDefinition[] = []
 if (nativePlatform === "ios" || nativePlatform === "android") {
   clientPlugins.push(provideClientStaticApi("app-icon", appIconApiKey, createCapacitorAppIconApi()))
 }
-if (Capacitor.getPlatform() === "ios") {
+if (nativePlatform === "ios" || nativePlatform === "android") {
   clientPlugins.push(
     createStaticIncomingShareClientPlugin(createCapacitorIncomingShareApi(CapacitorShareTarget, DeskFleetBridge)),
   )

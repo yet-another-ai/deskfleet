@@ -29,8 +29,18 @@ export interface ApplicationDevToolsApi {
   onChanged(listener: (open: boolean) => void): () => void
 }
 
+export interface ApplicationCaptureRect {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
 export interface ApplicationApi {
   restart(): Promise<void>
   edit?: (action: ApplicationEditAction) => Promise<void>
+  capturePage?: (rect?: ApplicationCaptureRect) => Promise<Uint8Array | null>
+  /** Native browser/OS eyedropper returning `#RRGGBB`, or `null` when dismissed. */
+  pickScreenColor?: (signal?: AbortSignal) => Promise<string | null>
   devtools?: ApplicationDevToolsApi
 }

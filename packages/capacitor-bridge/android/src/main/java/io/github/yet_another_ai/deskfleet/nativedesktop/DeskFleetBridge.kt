@@ -6,6 +6,8 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Rect
 import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
 import android.net.ConnectivityManager
@@ -13,10 +15,13 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.util.Base64
 import android.view.HapticFeedbackConstants
+import android.view.PixelCopy
 import android.view.Surface
 import android.view.SurfaceView
 import android.view.View
+import android.webkit.MimeTypeMap
 import androidx.activity.result.ActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
@@ -29,6 +34,7 @@ import com.getcapacitor.annotation.ActivityCallback
 import com.getcapacitor.annotation.CapacitorPlugin
 import com.getcapacitor.annotation.Permission
 import com.getcapacitor.annotation.PermissionCallback
+import java.io.ByteArrayOutputStream
 import java.lang.ref.WeakReference
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -48,11 +54,13 @@ class DeskFleetBridge : Plugin() {
     private var nativeFiles: NativeFilesBridge? = null
     private var firebaseTelemetry: FirebaseTelemetryBridge? = null
     private val portsExecutor = Executors.newCachedThreadPool()
+    private val shareExecutor = Executors.newSingleThreadExecutor()
 
     override fun load() {
         super.load()
         appContext = context.applicationContext
         liveBridges.add(this)
+        shareExecutor.execute { runCatching { ShareInbox.sweepStale(ShareInbox.inboxRoot(context)) } }
         Handler(Looper.getMainLooper()).post {
             relayAuthCallback(activity?.intent)
             (bridge?.webView as? DeskFleetWebView)?.onSelectionMenuAction = { action, selectedText ->
@@ -237,6 +245,82 @@ class DeskFleetBridge : Plugin() {
     }
 
     @PluginMethod
+    fun capturePage(call: PluginCall) {
+        val cssX = call.getDouble("x")
+        val cssY = call.getDouble("y")
+        val cssWidth = call.getDouble("width")
+        val cssHeight = call.getDouble("height")
+        Handler(Looper.getMainLooper()).post {
+            val window = activity?.window
+            val webView = bridge?.webView
+            val decor = window?.decorView
+            if (window == null || webView == null || decor == null) {
+                call.resolve(JSObject().put("pngBase64", JSONObject.NULL))
+                return@post
+            }
+            val location = IntArray(2)
+            webView.getLocationInWindow(location)
+            val crop = clampPageCaptureRectPx(
+                cssX = cssX,
+                cssY = cssY,
+                cssWidth = cssWidth,
+                cssHeight = cssHeight,
+                density = webView.resources.displayMetrics.density,
+                webViewLeft = location[0],
+                webViewTop = location[1],
+                webViewWidth = webView.width,
+                webViewHeight = webView.height,
+                windowWidth = decor.width,
+                windowHeight = decor.height,
+            )
+            if (crop == null) {
+                call.resolve(JSObject().put("pngBase64", JSONObject.NULL))
+                return@post
+            }
+            val bitmap = Bitmap.createBitmap(crop.width, crop.height, Bitmap.Config.ARGB_8888)
+            val sourceRect = Rect(crop.left, crop.top, crop.right, crop.bottom)
+            try {
+                PixelCopy.request(
+                    window,
+                    sourceRect,
+                    bitmap,
+                    { result ->
+                        if (result != PixelCopy.SUCCESS) {
+                            bitmap.recycle()
+                            call.resolve(JSObject().put("pngBase64", JSONObject.NULL))
+                            return@request
+                        }
+                        try {
+                            portsExecutor.execute {
+                                try {
+                                    val output = ByteArrayOutputStream()
+                                    if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) {
+                                        call.resolve(JSObject().put("pngBase64", JSONObject.NULL))
+                                        return@execute
+                                    }
+                                    val encoded = Base64.encodeToString(output.toByteArray(), Base64.NO_WRAP)
+                                    call.resolve(JSObject().put("pngBase64", encoded))
+                                } catch (_: Exception) {
+                                    call.resolve(JSObject().put("pngBase64", JSONObject.NULL))
+                                } finally {
+                                    bitmap.recycle()
+                                }
+                            }
+                        } catch (_: Exception) {
+                            bitmap.recycle()
+                            call.resolve(JSObject().put("pngBase64", JSONObject.NULL))
+                        }
+                    },
+                    Handler(Looper.getMainLooper()),
+                )
+            } catch (_: Exception) {
+                bitmap.recycle()
+                call.resolve(JSObject().put("pngBase64", JSONObject.NULL))
+            }
+        }
+    }
+
+    @PluginMethod
     fun filesOpen(call: PluginCall) = files().open(call)
 
     @PluginMethod
@@ -244,6 +328,43 @@ class DeskFleetBridge : Plugin() {
 
     @PluginMethod
     fun filesClose(call: PluginCall) = files().close(call)
+
+    @PluginMethod
+    fun shareImport(call: PluginCall) {
+        val rawFiles = call.getArray("files") ?: return call.reject("Missing shared files")
+        val inputs = buildList {
+            for (index in 0 until rawFiles.length()) {
+                val entry = rawFiles.optJSONObject(index) ?: continue
+                val uri = entry.optString("uri").trim()
+                if (uri.isEmpty()) continue
+                add(SharedFileInput(uri = uri, name = entry.optString("name"), mimeType = entry.optString("mimeType").takeIf { it.isNotEmpty() }))
+            }
+        }
+        shareExecutor.execute {
+            runCatching {
+                ShareInbox.importFiles(
+                    inputs = inputs,
+                    sourceCacheRoot = ShareInbox.sourceCacheRoot(context),
+                    inboxRoot = ShareInbox.inboxRoot(context),
+                    extensionForMime = { MimeTypeMap.getSingleton().getExtensionFromMimeType(it) },
+                )
+            }.fold(
+                { share -> call.resolve(JSObject().put("share", JSObject.fromJSONObject(share))) },
+                { call.reject(it.message ?: "Could not import shared files") },
+            )
+        }
+    }
+
+    @PluginMethod
+    fun shareDiscard(call: PluginCall) {
+        val shareId = call.getString("shareId")?.trim() ?: return call.reject("Missing share identifier")
+        shareExecutor.execute {
+            runCatching { ShareInbox.discard(shareId, ShareInbox.inboxRoot(context)) }.fold(
+                { call.resolve() },
+                { call.reject(it.message ?: "Could not discard shared files") },
+            )
+        }
+    }
 
     @PluginMethod
     fun filesChooseDirectory(call: PluginCall) {
@@ -565,6 +686,7 @@ class DeskFleetBridge : Plugin() {
             }
         }
         portsExecutor.shutdown()
+        shareExecutor.shutdown()
         super.handleOnDestroy()
     }
 

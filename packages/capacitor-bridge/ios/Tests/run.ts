@@ -17,6 +17,7 @@ try {
   copyFileSync(new URL("../Sources/DeskFleetBridge/SelectionMenuState.swift", import.meta.url), join(workspace, "Sources", "DeskFleetLocalFiles", "SelectionMenuState.swift"))
   copyFileSync(new URL("../Sources/DeskFleetBridge/ShareInbox.swift", import.meta.url), join(workspace, "Sources", "DeskFleetLocalFiles", "ShareInbox.swift"))
   copyFileSync(new URL("../Sources/DeskFleetBridge/OutlineAudioShared.swift", import.meta.url), join(workspace, "Sources", "DeskFleetLocalFiles", "OutlineAudioShared.swift"))
+  copyFileSync(new URL("../Sources/DeskFleetBridge/PageCaptureBounds.swift", import.meta.url), join(workspace, "Sources", "DeskFleetLocalFiles", "PageCaptureBounds.swift"))
   copyFileSync(new URL("../../../../apps/web/ios/App/BroadcastUpload/SampleHandler.swift", import.meta.url), join(workspace, "Sources", "DeskFleetLocalFiles", "SampleHandler.swift"))
   copyFileSync(new URL("./LocalFilesEndpointTests.swift", import.meta.url), join(workspace, "Tests", "DeskFleetLocalFilesTests", "LocalFilesEndpointTests.swift"))
   copyFileSync(new URL("./ShareInboxTests.swift", import.meta.url), join(workspace, "Tests", "DeskFleetLocalFilesTests", "ShareInboxTests.swift"))
@@ -26,6 +27,7 @@ try {
   copyFileSync(new URL("./RemoteDesktopDisplaySyncTests.swift", import.meta.url), join(workspace, "Tests", "DeskFleetLocalFilesTests", "RemoteDesktopDisplaySyncTests.swift"))
   copyFileSync(new URL("./SelectionMenuStateTests.swift", import.meta.url), join(workspace, "Tests", "DeskFleetLocalFilesTests", "SelectionMenuStateTests.swift"))
   copyFileSync(new URL("./OutlineAudioAnalyzerTests.swift", import.meta.url), join(workspace, "Tests", "DeskFleetLocalFilesTests", "OutlineAudioAnalyzerTests.swift"))
+  copyFileSync(new URL("./PageCaptureBoundsTests.swift", import.meta.url), join(workspace, "Tests", "DeskFleetLocalFilesTests", "PageCaptureBoundsTests.swift"))
   writeFileSync(join(workspace, "Package.swift"), `// swift-tools-version: 5.9
 import PackageDescription
 let package = Package(name: "DeskFleetLocalFiles", platforms: [.macOS(.v13)], targets: [

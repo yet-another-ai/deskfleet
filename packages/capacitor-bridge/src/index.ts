@@ -1,4 +1,5 @@
 import { registerPlugin, type PluginListenerHandle } from "@capacitor/core"
+import type { ApplicationCaptureRect } from "@deskfleet/client/application"
 import type { CentralApi } from "@deskfleet/client/central"
 import type { NativeTelemetrySink } from "@deskfleet/client/google-tag"
 import type { HttpCentralClient } from "@deskfleet/client/http-central"
@@ -78,6 +79,7 @@ export interface DeskFleetBridgeCapacitorPlugin extends SpeechBridgePlugin, File
   stopOutlineAudio(): Promise<void>
   outlineAudioStatus(): Promise<OutlineAudioStatus>
   haptic(options: { kind: "activate" | "tick" }): Promise<void>
+  capturePage(options?: ApplicationCaptureRect): Promise<{ pngBase64: string | null }>
   addListener(
     eventName: "speechEvent",
     listenerFunc: Parameters<SpeechBridgePlugin["addListener"]>[1],
@@ -117,6 +119,18 @@ export type OutlineAudioBridgePlugin = Pick<
 >
 
 export const DeskFleetBridge = registerPlugin<DeskFleetBridgeCapacitorPlugin>("DeskFleetBridge")
+
+export type CapturePageBridgePlugin = Pick<DeskFleetBridgeCapacitorPlugin, "capturePage">
+
+export function createCapacitorCapturePageApi(
+  plugin: CapturePageBridgePlugin = DeskFleetBridge,
+): (rect?: ApplicationCaptureRect) => Promise<Uint8Array | null> {
+  return async rect => {
+    const { pngBase64 } = await plugin.capturePage(rect)
+    if (!pngBase64) return null
+    return Uint8Array.from(atob(pngBase64), ch => ch.charCodeAt(0))
+  }
+}
 
 export function createCapacitorAppIconApi(plugin: AppIconBridgePlugin = DeskFleetBridge) {
   return appIconApi(plugin)

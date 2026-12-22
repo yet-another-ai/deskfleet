@@ -7,6 +7,8 @@ use serde::Deserialize;
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Start {
     return_to: String,
+    #[serde(default)]
+    client: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -48,6 +50,11 @@ pub(super) async fn start(
     if !allowed_return_to(&state.auth.config.return_to, &body.return_to) {
         return Err(ApiError::bad("login return URL is not allowed"));
     }
+    let client = match body.client.as_deref() {
+        None | Some("desktop") => None,
+        Some("cli") => Some("cli"),
+        Some(_) => return Err(ApiError::bad("unsupported login client")),
+    };
     let attempt = secret();
     let verifier = secret();
     state
@@ -59,7 +66,13 @@ pub(super) async fn start(
         .await?;
     let mut url = url::Url::parse(&format!("{}/auth/desktop", state.auth.config.web_url))
         .map_err(|_| ApiError::internal())?;
-    url.query_pairs_mut().append_pair("attempt", &attempt);
+    {
+        let mut query = url.query_pairs_mut();
+        query.append_pair("attempt", &attempt);
+        if let Some(client) = client {
+            query.append_pair("client", client);
+        }
+    }
     Ok(web::Json(
         json!({"authorizationUrl":url.to_string(),"loginVerifier":verifier}),
     ))

@@ -44,6 +44,16 @@ async function main(runtime: DaemonCliRuntime, args: string[]) {
     await runMachineCli(process.argv[2], process.argv.slice(3))
     return
   }
+  if (process.argv[2] === "login") {
+    const { runLoginCli } = await import("./machine/auth-cli.ts")
+    await runLoginCli(process.argv.slice(3))
+    return
+  }
+  if (process.argv[2] === "logout") {
+    const { runLogoutCli } = await import("./machine/auth-cli.ts")
+    await runLogoutCli(process.argv.slice(3))
+    return
+  }
   if (process.argv[2] === "settings") {
     const { runSettingsCli } = await import("./machine/settings-cli.ts")
     await runSettingsCli(process.argv.slice(3))
@@ -62,6 +72,8 @@ async function main(runtime: DaemonCliRuntime, args: string[]) {
     console.log("       deskfleet-daemon status")
     console.log("       deskfleet-daemon prepare-enrollment --server-url URL --team-id ID")
     console.log("       deskfleet-daemon enroll --server-url <https://backend> < machine-credentials.json")
+    console.log("       deskfleet-daemon login [--server-url <https://backend>]")
+    console.log("       deskfleet-daemon logout")
     console.log("       deskfleet-daemon settings [list | get | set | reset | create | remove] --help")
     return
   }

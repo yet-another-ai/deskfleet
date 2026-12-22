@@ -7,6 +7,7 @@ import {
   serializeSessionChangedAction,
 } from "../ohos/src/main/ets/RemoteDesktopInput.ts"
 import {
+  clampPageCaptureCropRegion,
   extractRemoteClipboardText,
   isViewerClosedEvent,
   mapAsciiCharToDomCode,
@@ -169,4 +170,27 @@ test("OhosRemoteDesktopInput dispatches one-shot Hacker modifier chords, paste s
   expect(commands.map(c => JSON.parse(c))).toEqual([
     { type: "text", text: "你好", pasteCode: "MetaLeft", pasteShift: false },
   ])
+})
+
+test("clampPageCaptureCropRegion scales CSS rects by density, applies drawable origin, and clamps to snapshot bounds", () => {
+  expect(clampPageCaptureCropRegion(10, 20, 100, 50, 3, 0, 72, 1200, 2600)).toEqual({
+    x: 30,
+    y: 132,
+    width: 300,
+    height: 150,
+  })
+  expect(clampPageCaptureCropRegion(-10, -5, 500, 1000, 2, 10, 20, 400, 300)).toEqual({
+    x: 10,
+    y: 20,
+    width: 390,
+    height: 280,
+  })
+  expect(clampPageCaptureCropRegion(null, null, null, null, 2, 0, 40, 800, 600)).toEqual({
+    x: 0,
+    y: 40,
+    width: 800,
+    height: 560,
+  })
+  expect(clampPageCaptureCropRegion(500, 500, 20, 20, 2, 0, 0, 400, 400)).toBeNull()
+  expect(clampPageCaptureCropRegion(0, 0, 0, 50, 2, 0, 0, 400, 400)).toBeNull()
 })

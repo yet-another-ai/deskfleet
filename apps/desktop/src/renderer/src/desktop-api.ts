@@ -170,6 +170,7 @@ export function createDesktopRendererClient(
     application: {
       restart: appRaw.restart,
       edit: appRaw.edit,
+      capturePage: rect => appRaw.capturePage(rect ? { x: rect.x, y: rect.y, width: rect.width, height: rect.height } : undefined),
       devtools: {
         isOpen: appRaw.devtoolsIsOpen,
         toggle: point => appRaw.devtoolsToggle(point ? { x: point.x, y: point.y } : undefined),

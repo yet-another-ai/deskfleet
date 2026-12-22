@@ -1,3 +1,4 @@
+import { configureClient, getClient } from "@deskfleet/client/platform"
 import { flushPromises, mount, type VueWrapper } from "@vue/test-utils"
 import { createPinia, disposePinia, setActivePinia } from "pinia"
 import { defineComponent, h } from "vue"
@@ -131,12 +132,16 @@ test("ImagePreview registers toolbar actions and handles zoom/reset gestures, wh
   await flushPromises()
   expect(wrapper.find("[data-tres-canvas]").exists()).toBe(true)
   expect(wrapper.find('[data-preview-action="zoom-in"]').exists()).toBe(true)
-  expect(wrapper.find('[data-preview-action="color-picker"]').exists()).toBe(false)
+  expect(wrapper.find('[data-preview-action="color-picker"]').exists()).toBe(true)
   expect(wrapper.attributes("data-preview-kind")).toBe("model")
 })
 
-test("picks colors from image and video previews, pins loupe on click, copies HEX, and closes on outside click", async () => {
+test("picks colors via platform capturePage across previews, pins loupe on click, copies HEX, and hides when unavailable", async () => {
+  const host = getClient()
   const writeText = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue()
+  const capturePage = vi.fn(async () => new Uint8Array([137, 80, 78, 71]))
+  const closeBitmap = vi.fn()
+  vi.stubGlobal("createImageBitmap", vi.fn(async () => ({ width: 100, height: 50, close: closeBitmap })))
   const drawImage = vi.fn()
   const getImageData = vi.fn((x: number, y: number, w: number, h: number) => {
     const data = new Uint8ClampedArray(w * h * 4)
@@ -149,58 +154,104 @@ test("picks colors from image and video previews, pins loupe on click, copies HE
         data[i + 3] = 255
       }
     }
-    return { data } as ImageData
+    return { data, width: w, height: h } as ImageData
   })
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation((() => ({
     clearRect: vi.fn(),
     drawImage,
     getImageData,
   })) as unknown as typeof HTMLCanvasElement.prototype.getContext)
+  configureClient({ ...host, application: { restart: async () => {}, capturePage } })
 
-  const pinia = createPinia()
-  stores.push(pinia)
-  await router.push("/sessions/30")
-  wrapper = mount(PreviewViewer, {
-    attachTo: document.body,
-    props: { kind: "image", content: "data:image/png;base64,AA==", mode: "inline" },
-    global: { plugins: [pinia, i18n, router], stubs: { Teleport: { inheritAttrs: false, template: "<slot />" } } },
-  })
-  await flushPromises()
+  try {
+    const pinia = createPinia()
+    stores.push(pinia)
+    await router.push("/sessions/30")
+    wrapper = mount(PreviewViewer, {
+      attachTo: document.body,
+      props: { kind: "image", content: "data:image/png;base64,AA==", mode: "inline" },
+      global: { plugins: [pinia, i18n, router], stubs: { Teleport: { inheritAttrs: false, template: "<slot />" } } },
+    })
+    await flushPromises()
 
-  const img = wrapper.get("img").element as HTMLImageElement
-  Object.defineProperties(img, { naturalWidth: { value: 100, configurable: true }, naturalHeight: { value: 50, configurable: true } })
-  vi.spyOn(img, "getBoundingClientRect").mockReturnValue(new DOMRect(10, 20, 200, 100))
+    const surface = wrapper.get("[data-preview-surface]").element
+    vi.spyOn(surface, "getBoundingClientRect").mockReturnValue(new DOMRect(10, 20, 200, 100))
 
-  await wrapper.get('[data-preview-action="color-picker"]').trigger("click")
-  await wrapper.get("[data-preview-canvas]").trigger("pointermove", { clientX: 50, clientY: 40 })
-  expect(wrapper.get("[data-color-picker-loupe]").attributes("data-color-picker-hex")).toBe("#C8C8F6")
-  expect(wrapper.findAll("[data-color-picker-grid] > span")).toHaveLength(49)
+    await wrapper.get('[data-preview-action="color-picker"]').trigger("click")
+    await flushPromises()
+    expect(capturePage).toHaveBeenCalledWith({ x: 10, y: 20, width: 200, height: 100 })
+    expect(closeBitmap).toHaveBeenCalledTimes(1)
 
-  await wrapper.get("img").trigger("click", { clientX: 70, clientY: 60 })
-  expect(wrapper.get("[data-color-picker-loupe]").attributes("data-pinned")).toBe("true")
-  expect(wrapper.get("[data-color-picker-loupe]").attributes("data-color-picker-hex")).toBe("#2C90F6")
-  await wrapper.get("[data-preview-canvas]").trigger("pointermove", { clientX: 50, clientY: 40 })
-  expect(wrapper.get("[data-color-picker-loupe]").attributes("data-color-picker-hex")).toBe("#2C90F6")
+    await wrapper.get("[data-color-picker-overlay]").trigger("pointermove", { clientX: 50, clientY: 40 })
+    expect(wrapper.get("[data-color-picker-loupe]").attributes("data-color-picker-hex")).toBe("#C8C8F6")
+    expect(wrapper.findAll("[data-color-picker-grid] > span")).toHaveLength(49)
+    const leftAt50 = Number.parseFloat((wrapper.get("[data-color-picker-loupe]").element as HTMLElement).style.left)
+    await wrapper.get("[data-color-picker-overlay]").trigger("pointermove", { clientX: 190, clientY: 40 })
+    const leftAt190 = Number.parseFloat((wrapper.get("[data-color-picker-loupe]").element as HTMLElement).style.left)
+    expect(leftAt190).toBeGreaterThan(leftAt50)
 
-  await wrapper.get("[data-color-picker-copy]").trigger("click")
-  await flushPromises()
-  expect(writeText).toHaveBeenCalledWith("#2C90F6")
-  expect(wrapper.get("[data-color-picker-copy]").attributes("data-copied")).toBe("true")
+    await wrapper.get("[data-color-picker-overlay]").trigger("click", { clientX: 70, clientY: 60 })
+    expect(wrapper.get("[data-color-picker-loupe]").attributes("data-pinned")).toBe("true")
+    expect(wrapper.get("[data-color-picker-loupe]").attributes("data-color-picker-hex")).toBe("#2C90F6")
+    await wrapper.get("[data-color-picker-overlay]").trigger("pointermove", { clientX: 50, clientY: 40 })
+    expect(wrapper.get("[data-color-picker-loupe]").attributes("data-color-picker-hex")).toBe("#2C90F6")
 
-  await wrapper.get("[data-preview-canvas]").trigger("click", { clientX: 90, clientY: 70 })
-  expect(wrapper.find("[data-color-picker-loupe]").exists()).toBe(false)
-  expect(router.currentRoute.value.query.preview).toBeUndefined()
+    await wrapper.get("[data-color-picker-copy]").trigger("click")
+    await flushPromises()
+    expect(writeText).toHaveBeenCalledWith("#2C90F6")
+    expect(wrapper.get("[data-color-picker-copy]").attributes("data-copied")).toBe("true")
 
-  await wrapper.setProps({ kind: "video", content: "blob:http://localhost/clip.mp4" })
-  await flushPromises()
-  const video = wrapper.get("video").element as HTMLVideoElement
-  Object.defineProperties(video, { videoWidth: { value: 80, configurable: true }, videoHeight: { value: 40, configurable: true } })
-  vi.spyOn(video, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 160, 80))
+    await wrapper.get("[data-color-picker-overlay]").trigger("click", { clientX: 90, clientY: 70 })
+    expect(wrapper.find("[data-color-picker-loupe]").exists()).toBe(false)
+    expect(router.currentRoute.value.query.preview).toBeUndefined()
 
-  await wrapper.get('[data-preview-action="color-picker"]').trigger("click")
-  await wrapper.get("[data-preview-canvas]").trigger("click", { clientX: 20, clientY: 10 })
-  expect(drawImage).toHaveBeenLastCalledWith(video, 0, 0, 80, 40)
-  expect(wrapper.get("[data-color-picker-loupe]").attributes("data-color-picker-hex")).toBe("#6464F6")
+    await wrapper.setProps({ kind: "video", content: "blob:http://localhost/clip.mp4" })
+    await flushPromises()
+    vi.spyOn(wrapper.get("[data-preview-surface]").element, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 160, 80))
+
+    await wrapper.get('[data-preview-action="color-picker"]').trigger("click")
+    await flushPromises()
+    await wrapper.get("[data-color-picker-overlay]").trigger("pointerdown", { pointerType: "touch", clientX: 20, clientY: 10 })
+    expect(wrapper.get("[data-color-picker-loupe]").attributes("data-color-picker-hex")).toBe("#7878F6")
+    await wrapper.get("[data-color-picker-overlay]").trigger("pointerup", { pointerType: "touch", clientX: 20, clientY: 10 })
+    expect(wrapper.get("[data-color-picker-loupe]").attributes("data-pinned")).toBe("true")
+    await wrapper.get("[data-color-picker-overlay]").trigger("click", { clientX: 20, clientY: 10 })
+    expect(wrapper.get("[data-color-picker-loupe]").attributes("data-pinned")).toBe("true")
+    // A subsequent touch tap after pinning (even if no synthetic click followed a drag) closes on the first tap.
+    await wrapper.get("[data-color-picker-overlay]").trigger("pointerdown", { pointerType: "touch", clientX: 40, clientY: 10 })
+    await wrapper.get("[data-color-picker-overlay]").trigger("click", { clientX: 40, clientY: 10 })
+    expect(wrapper.find("[data-color-picker-loupe]").exists()).toBe(false)
+    expect(capturePage).toHaveBeenLastCalledWith({ x: 0, y: 0, width: 160, height: 80 })
+
+    wrapper.unmount()
+    const pickScreenColor = vi.fn(async () => "#10b981")
+    configureClient({ ...host, application: { restart: async () => {}, pickScreenColor } })
+    wrapper = mount(PreviewViewer, {
+      attachTo: document.body,
+      props: { kind: "image", content: "data:image/png;base64,AA==", mode: "inline" },
+      global: { plugins: [pinia, i18n, router], stubs: { Teleport: { inheritAttrs: false, template: "<slot />" } } },
+    })
+    await flushPromises()
+    await wrapper.get('[data-preview-action="color-picker"]').trigger("click")
+    await flushPromises()
+    expect(pickScreenColor).toHaveBeenCalledTimes(1)
+    expect(wrapper.get("[data-color-picker-loupe]").attributes("data-color-picker-hex")).toBe("#10B981")
+    expect(wrapper.get("[data-color-picker-loupe]").attributes("data-pinned")).toBe("true")
+    expect(wrapper.find("[data-color-picker-grid]").exists()).toBe(false)
+
+    wrapper.unmount()
+    configureClient({ ...host, application: undefined })
+    wrapper = mount(PreviewViewer, {
+      attachTo: document.body,
+      props: { kind: "image", content: "data:image/png;base64,AA==", mode: "inline" },
+      global: { plugins: [pinia, i18n, router], stubs: { Teleport: { inheritAttrs: false, template: "<slot />" } } },
+    })
+    await flushPromises()
+    expect(wrapper.find('[data-preview-action="color-picker"]').exists()).toBe(false)
+  } finally {
+    configureClient(host)
+    vi.unstubAllGlobals()
+  }
 })
 
 test("inline PreviewViewer inherits entryId from ConversationEntry and uses explicit itemId without DOM scraping", async () => {

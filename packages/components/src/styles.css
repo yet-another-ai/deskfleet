@@ -1,4 +1,5 @@
 @import "katex/dist/katex.min.css";
+@import "@git-diff-view/vue/styles/diff-view-pure.css";
 @import "./theme-tokens.css";
 
 /* Base reset: borders and controls start unstyled. */
@@ -724,6 +725,19 @@ span[style*="--shiki-light"] {
   outline: 2px solid var(--ui-color-focus);
   outline-offset: -2px;
   border-radius: 0.5rem;
+}
+
+/* Git diff line comments: the gutter cell selects lines; content stays selectable for copy-paste. */
+.diff-tailwindcss-wrapper td.diff-line-num,
+.diff-tailwindcss-wrapper td.diff-line-old-num,
+.diff-tailwindcss-wrapper td.diff-line-new-num {
+  cursor: pointer;
+}
+.diff-tailwindcss-wrapper .git-diff-view {
+  font-family: var(--ui-font-mono);
+}
+.diff-tailwindcss-wrapper .diff-line-content-operator {
+  color: var(--ui-color-text-faint);
 }
 
 /* Mobile navigation owns gestures; the browser may scroll but must not zoom the page. */
