@@ -17,6 +17,7 @@ import android.view.HapticFeedbackConstants
 import android.view.Surface
 import android.view.SurfaceView
 import android.view.View
+import android.webkit.MimeTypeMap
 import androidx.activity.result.ActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
@@ -48,11 +49,13 @@ class DeskFleetBridge : Plugin() {
     private var nativeFiles: NativeFilesBridge? = null
     private var firebaseTelemetry: FirebaseTelemetryBridge? = null
     private val portsExecutor = Executors.newCachedThreadPool()
+    private val shareExecutor = Executors.newSingleThreadExecutor()
 
     override fun load() {
         super.load()
         appContext = context.applicationContext
         liveBridges.add(this)
+        shareExecutor.execute { runCatching { ShareInbox.sweepStale(ShareInbox.inboxRoot(context)) } }
         Handler(Looper.getMainLooper()).post {
             relayAuthCallback(activity?.intent)
             (bridge?.webView as? DeskFleetWebView)?.onSelectionMenuAction = { action, selectedText ->
@@ -244,6 +247,43 @@ class DeskFleetBridge : Plugin() {
 
     @PluginMethod
     fun filesClose(call: PluginCall) = files().close(call)
+
+    @PluginMethod
+    fun shareImport(call: PluginCall) {
+        val rawFiles = call.getArray("files") ?: return call.reject("Missing shared files")
+        val inputs = buildList {
+            for (index in 0 until rawFiles.length()) {
+                val entry = rawFiles.optJSONObject(index) ?: continue
+                val uri = entry.optString("uri").trim()
+                if (uri.isEmpty()) continue
+                add(SharedFileInput(uri = uri, name = entry.optString("name"), mimeType = entry.optString("mimeType").takeIf { it.isNotEmpty() }))
+            }
+        }
+        shareExecutor.execute {
+            runCatching {
+                ShareInbox.importFiles(
+                    inputs = inputs,
+                    sourceCacheRoot = ShareInbox.sourceCacheRoot(context),
+                    inboxRoot = ShareInbox.inboxRoot(context),
+                    extensionForMime = { MimeTypeMap.getSingleton().getExtensionFromMimeType(it) },
+                )
+            }.fold(
+                { share -> call.resolve(JSObject().put("share", JSObject.fromJSONObject(share))) },
+                { call.reject(it.message ?: "Could not import shared files") },
+            )
+        }
+    }
+
+    @PluginMethod
+    fun shareDiscard(call: PluginCall) {
+        val shareId = call.getString("shareId")?.trim() ?: return call.reject("Missing share identifier")
+        shareExecutor.execute {
+            runCatching { ShareInbox.discard(shareId, ShareInbox.inboxRoot(context)) }.fold(
+                { call.resolve() },
+                { call.reject(it.message ?: "Could not discard shared files") },
+            )
+        }
+    }
 
     @PluginMethod
     fun filesChooseDirectory(call: PluginCall) {
@@ -565,6 +605,7 @@ class DeskFleetBridge : Plugin() {
             }
         }
         portsExecutor.shutdown()
+        shareExecutor.shutdown()
         super.handleOnDestroy()
     }
 
