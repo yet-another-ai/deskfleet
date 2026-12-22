@@ -114,3 +114,13 @@ test("collapses directories, selects files, and toggles viewed from the context 
   await flushPromises()
   expect(view.emitted("toggleViewed")?.at(-1)).toEqual(["repo", expect.objectContaining({ path: "apps/daemon/src/util.ts" })])
 })
+
+
+test("distinguishes all-viewed empty repositories from genuinely clean ones", () => {
+  const empty = [{ ...repositories[0]!, groups: [] }]
+  const hidden = render({ repositories: empty, allViewedRepositories: { repo: true } })
+  expect(hidden.text()).toContain("All changes viewed and hidden")
+  expect(hidden.text()).not.toContain("No changes")
+  const clean = render({ repositories: empty })
+  expect(clean.text()).toContain("No changes")
+})
