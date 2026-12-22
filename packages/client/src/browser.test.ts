@@ -105,3 +105,32 @@ test("a native files factory replaces browser file creation without adding brows
   expect(createFiles).toHaveBeenCalledExactlyOnceWith(api.central)
   expect(addListener).not.toHaveBeenCalledWith("pagehide", expect.any(Function))
 })
+
+test("browserClient exposes pickScreenColor only when EyeDropper is available on non-mobile web", async () => {
+  await setup()
+  const withoutApi = await browserClient(serverUrl)
+  clients.push(withoutApi.central as HttpCentralClient)
+  expect(withoutApi.application).toBeUndefined()
+
+  const open = vi.fn<(_?: { signal?: AbortSignal }) => Promise<{ sRGBHex?: string }>>()
+  class MockEyeDropper {
+    open(options?: { signal?: AbortSignal }) {
+      return open(options)
+    }
+  }
+  vi.stubGlobal("EyeDropper", MockEyeDropper)
+
+  const desktopWeb = await browserClient(serverUrl)
+  clients.push(desktopWeb.central as HttpCentralClient)
+  open.mockResolvedValueOnce({ sRGBHex: "#3b82f6" })
+  const controller = new AbortController()
+  await expect(desktopWeb.application?.pickScreenColor?.(controller.signal)).resolves.toBe("#3B82F6")
+  expect(open).toHaveBeenCalledWith({ signal: controller.signal })
+
+  open.mockRejectedValueOnce(new DOMException("Aborted", "AbortError"))
+  await expect(desktopWeb.application?.pickScreenColor?.()).resolves.toBeNull()
+
+  const mobileWeb = await browserClient(serverUrl, () => {}, { mobile: true })
+  clients.push(mobileWeb.central as HttpCentralClient)
+  expect(mobileWeb.application).toBeUndefined()
+})

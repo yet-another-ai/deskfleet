@@ -6,6 +6,8 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Rect
 import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
 import android.net.ConnectivityManager
@@ -13,7 +15,9 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.util.Base64
 import android.view.HapticFeedbackConstants
+import android.view.PixelCopy
 import android.view.Surface
 import android.view.SurfaceView
 import android.view.View
@@ -29,6 +33,7 @@ import com.getcapacitor.annotation.ActivityCallback
 import com.getcapacitor.annotation.CapacitorPlugin
 import com.getcapacitor.annotation.Permission
 import com.getcapacitor.annotation.PermissionCallback
+import java.io.ByteArrayOutputStream
 import java.lang.ref.WeakReference
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -233,6 +238,82 @@ class DeskFleetBridge : Plugin() {
                 view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK, flags)
             }
             call.resolve()
+        }
+    }
+
+    @PluginMethod
+    fun capturePage(call: PluginCall) {
+        val cssX = call.getDouble("x")
+        val cssY = call.getDouble("y")
+        val cssWidth = call.getDouble("width")
+        val cssHeight = call.getDouble("height")
+        Handler(Looper.getMainLooper()).post {
+            val window = activity?.window
+            val webView = bridge?.webView
+            val decor = window?.decorView
+            if (window == null || webView == null || decor == null) {
+                call.resolve(JSObject().put("pngBase64", JSONObject.NULL))
+                return@post
+            }
+            val location = IntArray(2)
+            webView.getLocationInWindow(location)
+            val crop = clampPageCaptureRectPx(
+                cssX = cssX,
+                cssY = cssY,
+                cssWidth = cssWidth,
+                cssHeight = cssHeight,
+                density = webView.resources.displayMetrics.density,
+                webViewLeft = location[0],
+                webViewTop = location[1],
+                webViewWidth = webView.width,
+                webViewHeight = webView.height,
+                windowWidth = decor.width,
+                windowHeight = decor.height,
+            )
+            if (crop == null) {
+                call.resolve(JSObject().put("pngBase64", JSONObject.NULL))
+                return@post
+            }
+            val bitmap = Bitmap.createBitmap(crop.width, crop.height, Bitmap.Config.ARGB_8888)
+            val sourceRect = Rect(crop.left, crop.top, crop.right, crop.bottom)
+            try {
+                PixelCopy.request(
+                    window,
+                    sourceRect,
+                    bitmap,
+                    { result ->
+                        if (result != PixelCopy.SUCCESS) {
+                            bitmap.recycle()
+                            call.resolve(JSObject().put("pngBase64", JSONObject.NULL))
+                            return@request
+                        }
+                        try {
+                            portsExecutor.execute {
+                                try {
+                                    val output = ByteArrayOutputStream()
+                                    if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) {
+                                        call.resolve(JSObject().put("pngBase64", JSONObject.NULL))
+                                        return@execute
+                                    }
+                                    val encoded = Base64.encodeToString(output.toByteArray(), Base64.NO_WRAP)
+                                    call.resolve(JSObject().put("pngBase64", encoded))
+                                } catch (_: Exception) {
+                                    call.resolve(JSObject().put("pngBase64", JSONObject.NULL))
+                                } finally {
+                                    bitmap.recycle()
+                                }
+                            }
+                        } catch (_: Exception) {
+                            bitmap.recycle()
+                            call.resolve(JSObject().put("pngBase64", JSONObject.NULL))
+                        }
+                    },
+                    Handler(Looper.getMainLooper()),
+                )
+            } catch (_: Exception) {
+                bitmap.recycle()
+                call.resolve(JSObject().put("pngBase64", JSONObject.NULL))
+            }
         }
     }
 

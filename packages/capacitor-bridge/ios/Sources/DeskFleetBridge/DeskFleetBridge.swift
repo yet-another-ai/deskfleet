@@ -3,6 +3,7 @@ import Capacitor
 import Foundation
 import ReplayKit
 import UIKit
+import WebKit
 
 @_silgen_name("deskfleet_ios_start")
 internal func deskfleetIosStart(_ onEvent: (@convention(c) (UnsafePointer<CChar>?) -> Void)?)
@@ -80,6 +81,7 @@ public class DeskFleetBridge: CAPPlugin, CAPBridgedPlugin, ASWebAuthenticationPr
         CAPPluginMethod(name: "setTelemetryUserId", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "logTelemetryEvent", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "haptic", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "capturePage", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setSelectionMenu", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "windowBootstrap", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "openSessionWindow", returnType: CAPPluginReturnPromise),
@@ -208,6 +210,40 @@ public class DeskFleetBridge: CAPPlugin, CAPBridgedPlugin, ASWebAuthenticationPr
             }
             self?.selectionFeedback.prepare()
             call.resolve()
+        }
+    }
+
+    @objc func capturePage(_ call: CAPPluginCall) {
+        let request: PageCaptureRequest?
+        if let x = call.getDouble("x"),
+           let y = call.getDouble("y"),
+           let width = call.getDouble("width"),
+           let height = call.getDouble("height") {
+            request = PageCaptureRequest(x: x, y: y, width: width, height: height)
+        } else {
+            request = nil
+        }
+        DispatchQueue.main.async { [weak self] in
+            guard let webView = self?.bridge?.webView,
+                  let rect = clampPageCaptureRect(request, bounds: webView.bounds) else {
+                call.resolve(["pngBase64": NSNull()])
+                return
+            }
+            let config = WKSnapshotConfiguration()
+            config.rect = rect
+            webView.takeSnapshot(with: config) { image, error in
+                guard error == nil, let image else {
+                    call.resolve(["pngBase64": NSNull()])
+                    return
+                }
+                DispatchQueue.global(qos: .userInitiated).async {
+                    guard let data = image.pngData(), !data.isEmpty else {
+                        call.resolve(["pngBase64": NSNull()])
+                        return
+                    }
+                    call.resolve(["pngBase64": data.base64EncodedString()])
+                }
+            }
         }
     }
 

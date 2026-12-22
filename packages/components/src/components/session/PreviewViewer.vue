@@ -195,7 +195,7 @@ watch(activeView, view => {
 
 const url = computed(() => isLocalResource.value ? loadedUrl.value : (props.content || generatedBlobUrl.value))
 const ready = computed(() => Boolean(url.value) || sourceText.value !== undefined || activeBytes.value !== undefined)
-const canPickColor = computed(() => Boolean(ready.value && client.application?.capturePage && activeView.value !== "audio"))
+const canPickColor = computed(() => Boolean(ready.value && (client.application?.capturePage || client.application?.pickScreenColor) && activeView.value !== "audio"))
 const request = computed<FileResourceRequest | undefined>(() => {
   if (props.resourceRequest) return { ...props.resourceRequest, target: { ...props.resourceRequest.target } }
   return isLocalResource.value && resourceContext.value && props.content

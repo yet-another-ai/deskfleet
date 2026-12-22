@@ -51,6 +51,8 @@ export interface ApplicationApi {
   restart(): Promise<void>
   edit?: (action: ApplicationEditAction) => Promise<void>
   capturePage?: (rect?: ApplicationCaptureRect) => Promise<Uint8Array | null>
+  /** Native browser/OS eyedropper returning `#RRGGBB`, or `null` when dismissed. */
+  pickScreenColor?: (signal?: AbortSignal) => Promise<string | null>
   devtools?: ApplicationDevToolsApi
   exit?: ApplicationExitApi
 }

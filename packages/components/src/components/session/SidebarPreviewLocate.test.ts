@@ -207,9 +207,29 @@ test("picks colors via platform capturePage across previews, pins loupe on click
 
     await wrapper.get('[data-preview-action="color-picker"]').trigger("click")
     await flushPromises()
-    await wrapper.get("[data-color-picker-overlay]").trigger("click", { clientX: 20, clientY: 10 })
-    expect(capturePage).toHaveBeenLastCalledWith({ x: 0, y: 0, width: 160, height: 80 })
+    await wrapper.get("[data-color-picker-overlay]").trigger("pointerdown", { pointerType: "touch", clientX: 20, clientY: 10 })
     expect(wrapper.get("[data-color-picker-loupe]").attributes("data-color-picker-hex")).toBe("#7878F6")
+    await wrapper.get("[data-color-picker-overlay]").trigger("pointerup", { pointerType: "touch", clientX: 20, clientY: 10 })
+    expect(wrapper.get("[data-color-picker-loupe]").attributes("data-pinned")).toBe("true")
+    await wrapper.get("[data-color-picker-overlay]").trigger("click", { clientX: 20, clientY: 10 })
+    expect(wrapper.get("[data-color-picker-loupe]").attributes("data-pinned")).toBe("true")
+    expect(capturePage).toHaveBeenLastCalledWith({ x: 0, y: 0, width: 160, height: 80 })
+
+    wrapper.unmount()
+    const pickScreenColor = vi.fn(async () => "#10b981")
+    configureClient({ ...host, application: { restart: async () => {}, pickScreenColor } })
+    wrapper = mount(PreviewViewer, {
+      attachTo: document.body,
+      props: { kind: "image", content: "data:image/png;base64,AA==", mode: "inline" },
+      global: { plugins: [pinia, i18n, router], stubs: { Teleport: { inheritAttrs: false, template: "<slot />" } } },
+    })
+    await flushPromises()
+    await wrapper.get('[data-preview-action="color-picker"]').trigger("click")
+    await flushPromises()
+    expect(pickScreenColor).toHaveBeenCalledTimes(1)
+    expect(wrapper.get("[data-color-picker-loupe]").attributes("data-color-picker-hex")).toBe("#10B981")
+    expect(wrapper.get("[data-color-picker-loupe]").attributes("data-pinned")).toBe("true")
+    expect(wrapper.find("[data-color-picker-grid]").exists()).toBe(false)
 
     wrapper.unmount()
     configureClient({ ...host, application: undefined })

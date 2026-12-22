@@ -2,7 +2,7 @@
 import type { ApplicationCaptureRect } from "@deskfleet/client/application"
 import { Check, Copy } from "@lucide/vue"
 import { onClickOutside, onKeyStroke, useEventListener, useTimeoutFn } from "@vueuse/core"
-import { ref, shallowRef, useTemplateRef, watch } from "vue"
+import { computed, onBeforeUnmount, ref, shallowRef, useTemplateRef, watch } from "vue"
 import { useI18n } from "vue-i18n"
 import { usePlatformClient } from "../../composables/usePlatformClient.ts"
 
@@ -18,11 +18,15 @@ const overlay = useTemplateRef<HTMLElement>("overlay")
 const pinned = ref(false)
 const copied = ref(false)
 const sample = shallowRef<ColorSample>()
+const hasCapturePage = computed(() => Boolean(client.application?.capturePage))
 const { start: resetCopied, stop: stopCopied } = useTimeoutFn(() => { copied.value = false }, 1500, { immediate: false })
 let scratch: HTMLCanvasElement | undefined
 let frame: CapturedFrame | undefined
 let lastPointer: { x: number; y: number } | undefined
 let captureGeneration = 0
+let touchPicking = false
+let suppressClick = false
+let eyeDropperAbort: AbortController | undefined
 
 const toHex = (r: number, g: number, b: number) =>
   `#${[r, g, b].map(v => Math.min(255, Math.max(0, Math.round(v))).toString(16).padStart(2, "0")).join("").toUpperCase()}`
@@ -126,6 +130,10 @@ async function copyColor(): Promise<void> {
 
 function close(): void {
   ++captureGeneration
+  eyeDropperAbort?.abort()
+  eyeDropperAbort = undefined
+  touchPicking = false
+  suppressClick = false
   open.value = false
   pinned.value = false
   copied.value = false
@@ -135,10 +143,36 @@ function close(): void {
   lastPointer = undefined
 }
 
+function onPointerDown(event: PointerEvent): void {
+  if (!open.value || pinned.value) return
+  suppressClick = false
+  if (event.pointerType === "mouse") return
+  touchPicking = true
+  lastPointer = { x: event.clientX, y: event.clientY }
+  sample.value = sampleAt(event.clientX, event.clientY)
+}
+
 function onPointerMove(event: PointerEvent): void {
   if (!open.value || pinned.value) return
   lastPointer = { x: event.clientX, y: event.clientY }
   sample.value = sampleAt(event.clientX, event.clientY)
+}
+
+function onPointerUp(event: PointerEvent): void {
+  if (!open.value || !touchPicking) return
+  touchPicking = false
+  suppressClick = true
+  const next = sampleAt(event.clientX, event.clientY) ?? sample.value
+  if (!next) {
+    close()
+    return
+  }
+  sample.value = next
+  pinned.value = true
+}
+
+function onPointerCancel(): void {
+  touchPicking = false
 }
 
 function onPointerLeave(): void {
@@ -147,6 +181,10 @@ function onPointerLeave(): void {
 
 function onOverlayClick(event: MouseEvent): void {
   if (!open.value) return
+  if (suppressClick) {
+    suppressClick = false
+    return
+  }
   if (pinned.value) {
     close()
     return
@@ -160,13 +198,35 @@ function onOverlayClick(event: MouseEvent): void {
   pinned.value = true
 }
 
+async function pickViaEyeDropper(): Promise<void> {
+  const version = ++captureGeneration
+  const pick = client.application?.pickScreenColor
+  if (!pick) { close(); return }
+  eyeDropperAbort?.abort()
+  const controller = new AbortController()
+  eyeDropperAbort = controller
+  try {
+    const hex = await pick(controller.signal)
+    if (!open.value || version !== captureGeneration) return
+    if (!hex) { close(); return }
+    sample.value = { hex: hex.toUpperCase(), grid: [], x: 12, y: 12 }
+    pinned.value = true
+  } catch {
+    if (version === captureGeneration) close()
+  } finally {
+    if (eyeDropperAbort === controller) eyeDropperAbort = undefined
+  }
+}
+
 watch(open, value => {
-  if (value) void captureTarget()
+  if (!value) { close(); return }
+  if (client.application?.capturePage) void captureTarget()
+  else if (client.application?.pickScreenColor) void pickViaEyeDropper()
   else close()
 }, { immediate: true })
 
 watch(() => props.target, () => {
-  if (open.value) void captureTarget()
+  if (open.value && client.application?.capturePage) void captureTarget()
 })
 
 useEventListener(window, "resize", () => { if (open.value && !pinned.value) close() })
@@ -180,16 +240,21 @@ onKeyStroke("Escape", event => {
   event.preventDefault()
   close()
 })
+
+onBeforeUnmount(close)
 </script>
 
 <template>
   <div
-    v-if="open"
+    v-if="open && (hasCapturePage || sample)"
     ref="overlay"
     data-color-picker-overlay
-    class="app-no-drag absolute inset-0 z-20 cursor-crosshair select-none"
-    @pointerdown.stop
+    class="app-no-drag absolute inset-0 z-20 select-none"
+    :class="hasCapturePage && (pinned ? 'cursor-crosshair' : 'cursor-crosshair touch-none')"
+    @pointerdown.stop="onPointerDown"
     @pointermove="onPointerMove"
+    @pointerup="onPointerUp"
+    @pointercancel="onPointerCancel"
     @pointerleave="onPointerLeave"
     @click.prevent.stop="onOverlayClick"
   >
@@ -205,7 +270,7 @@ onKeyStroke("Escape", event => {
       @pointermove.stop
       @click.stop
     >
-      <div data-color-picker-grid class="grid h-16 w-16 grid-cols-7 grid-rows-7 overflow-hidden rounded-full border-2 border-ui-border-strong bg-ui-canvas shadow-ui-popover">
+      <div v-if="sample.grid.length" data-color-picker-grid class="grid h-16 w-16 grid-cols-7 grid-rows-7 overflow-hidden rounded-full border-2 border-ui-border-strong bg-ui-canvas shadow-ui-popover">
         <span
           v-for="(cellColor, index) in sample.grid"
           :key="index"

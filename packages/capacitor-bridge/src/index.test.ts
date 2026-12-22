@@ -3,11 +3,13 @@ import type { PluginListenerHandle } from "@capacitor/core"
 import type { CentralApi } from "@deskfleet/client/central"
 import type { NatTestResult } from "@deskfleet/client/network-diagnostics"
 import {
+  createCapacitorCapturePageApi,
   createCapacitorNativeDesktopApi,
   createCapacitorNetworkDiagnosticsApi,
   createCapacitorOutlineAudioApi,
   createCapacitorTelemetrySink,
   spawnCapacitorDesktopViewer,
+  type CapturePageBridgePlugin,
   type OutlineAudioBridgePlugin,
   type TelemetryBridgePlugin,
   type ViewerBridgePlugin,
@@ -221,4 +223,17 @@ test("createCapacitorTelemetrySink forwards consent, user ID, and events to Desk
     name: "machine_enrolled",
     params: { kind: "local" },
   })
+})
+
+test("createCapacitorCapturePageApi forwards rect and decodes base64 PNG bytes", async () => {
+  const capturePage = vi.fn<CapturePageBridgePlugin["capturePage"]>()
+  const api = createCapacitorCapturePageApi({ capturePage })
+
+  capturePage.mockResolvedValueOnce({ pngBase64: btoa(String.fromCharCode(137, 80, 78, 71)) })
+  const bytes = await api({ x: 10, y: 20, width: 100, height: 50 })
+  expect(capturePage).toHaveBeenCalledWith({ x: 10, y: 20, width: 100, height: 50 })
+  expect(Array.from(bytes ?? [])).toEqual([137, 80, 78, 71])
+
+  capturePage.mockResolvedValueOnce({ pngBase64: null })
+  await expect(api()).resolves.toBeNull()
 })
