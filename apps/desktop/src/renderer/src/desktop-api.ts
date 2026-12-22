@@ -200,7 +200,9 @@ export function createDesktopRendererClient(
     muxChannels: messageChannelsClient(mainCtx, muxChannelEvents),
     settings: { ...settingsRaw, onChanged: l => onEvent(mainCtx, settingsChangedEvent, l) },
   }
-  const incomingShareBase = bridge.platform === "darwin" ? invokeApi(mainCtx, incomingShareEvents) : undefined
+  const incomingShareBase = (bridge.platform === "darwin" || bridge.platform === "win32")
+    ? invokeApi(mainCtx, incomingShareEvents)
+    : undefined
   const incomingShare: IncomingShareApi | undefined = incomingShareBase ? {
     takePending: async () => (await incomingShareBase.takePending()) ?? undefined,
     discard: shareId => incomingShareBase.discard(shareId),

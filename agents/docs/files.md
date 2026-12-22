@@ -298,6 +298,12 @@ non-symlink files directly from that batch directory without a second copy,
 removes the batch directory on discard, and exposes them through the same
 `incomingShareApiKey` SDK plugin.
 
+On Windows, the NSIS installer registers a per-user `SendTo` shortcut
+(`%APPDATA%\Microsoft\Windows\SendTo\DeskFleet.lnk`) invoking
+`deskfleet.exe --share`. Cold starts (`process.argv`) and warm starts
+(`second-instance`) validate regular non-symlink paths directly in place with
+zero copies and never delete user source files on discard.
+
 On both platforms, machine folder transfers and session attachment uploads
 stream through `FilesApi` in bounded chunks without buffering entire files in JS
 memory. Discarding a share removes its staging directory, and startup sweeps
