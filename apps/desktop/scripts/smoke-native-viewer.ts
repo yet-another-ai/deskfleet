@@ -57,7 +57,7 @@ interface Stats {
 }
 
 try {
-  const viewer = launch("viewer", process.env.DESKFLEET_SMOKE_VIEWER ?? join(root, "target/debug", `deskfleet-viewer${suffix}`))
+  const viewer = launch("viewer", process.env.DESKFLEET_SMOKE_VIEWER ?? join(root, "target/debug", `deskfleet-native-ui${suffix}`))
   const source = launch("source", process.env.DESKFLEET_SMOKE_SOURCE ?? join(root, "target/debug/examples", `media_smoke${suffix}`))
   const viewerLines = createInterface({ input: viewer.stdout }), sourceLines = createInterface({ input: source.stdout })
   result = await new Promise<Stats>((resolveResult, rejectResult) => {

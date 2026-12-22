@@ -21,13 +21,13 @@ const status = (sessionId = "30", changes = [change]): GitStatusSnapshot => ({
   repositories: [{ id: "repo", root: "/repo", branch: "main", head: "abc123", changes }],
 })
 const scopes: ReturnType<typeof effectScope>[] = []
-function setup(initialMode: GitChangesMode = "base") {
+function setup(initialMode: GitChangesMode = "base", options?: Parameters<typeof useSessionGit>[3]) {
   const scope = effectScope()
   scopes.push(scope)
   const sessionId = ref("30")
   const enabled = ref(true)
   const mode = ref<GitChangesMode>(initialMode)
-  const git = scope.run(() => useSessionGit(sessionId, enabled, mode))!
+  const git = scope.run(() => useSessionGit(sessionId, enabled, mode, options))!
   return { scope, sessionId, enabled, mode, git }
 }
 beforeEach(() => {
@@ -308,4 +308,33 @@ test("switching comparison mode reuses the watcher, clears open cards, and ignor
   await flushPromises()
   expect(git.snapshot.value).toEqual(fresh)
   expect(service.watchGit).toHaveBeenCalledOnce()
+})
+
+
+test("requests context and reloads open diffs when whitespace hiding changes", async () => {
+  const ignoreWhitespace = ref(false)
+  const { git } = setup("base", { ignoreWhitespace, includeContext: true })
+  await flushPromises()
+  git.expand("repo", change)
+  await flushPromises()
+  expect(service.gitDiff).toHaveBeenCalledWith(expect.objectContaining({
+    sessionId: "30", repositoryId: "repo", path: "file.txt", kind: "unstaged", mode: "base", includeContext: true,
+  }))
+  expect(service.gitDiff.mock.calls[0]![0]).not.toHaveProperty("ignoreWhitespace")
+  expect(service.gitStatus).toHaveBeenCalledTimes(1)
+
+  service.gitDiff.mockReset().mockImplementation(async request => ({
+    ...request, patch: request.ignoreWhitespace ? "+ignored whitespace" : "+first", binary: false, truncated: false,
+  }))
+  ignoreWhitespace.value = true
+  await nextTick()
+  await flushPromises()
+  expect(service.gitStatus).toHaveBeenCalledTimes(1)
+  expect(service.gitDiff).toHaveBeenCalledTimes(1)
+  expect(service.gitDiff).toHaveBeenCalledWith(expect.objectContaining({
+    path: "file.txt", kind: "unstaged", ignoreWhitespace: true, includeContext: true,
+  }))
+  const card = git.cards.value.get(gitDiffCardKey("repo", "file.txt", "unstaged"))
+  expect(card?.request).toMatchObject({ ignoreWhitespace: true, includeContext: true })
+  expect(card?.diff?.patch).toBe("+ignored whitespace")
 })

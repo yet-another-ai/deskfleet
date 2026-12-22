@@ -1863,6 +1863,7 @@
       "split": "并排视图"
     },
     "softWrap": "自动换行",
+    "hideWhitespace": "隐藏空白变更",
     "hideViewed": "隐藏已查看",
     "loadDiff": "加载差异",
     "viewFile": "查看文件",
@@ -1878,6 +1879,7 @@
     "binaryDiff": "二进制文件已变更，无法显示文本差异。",
     "emptyDiff": "此差异中已无变更。",
     "truncatedDiff": "差异内容较大，仅显示开头部分。",
+    "contextTruncated": "文件过大，无法展开上下文行。",
     "addLineComment": "评论第 {line} 行",
     "changeKind": {
       "branch": "分支变更",
@@ -2692,6 +2694,8 @@
     "title": "Mermaid 图表",
     "zoomIn": "放大",
     "zoomOut": "缩小",
+    "rotateLeft": "向左旋转",
+    "rotateRight": "向右旋转",
     "resetView": "重置缩放与位置",
     "pickColor": "取色器",
     "commentRegion": "框选区域评论",
@@ -2699,6 +2703,8 @@
     "removeRegionComment": "移除选区 #{index}",
     "locateMessage": "定位到原始消息",
     "focus": "聚焦",
+    "fullscreen": "全屏",
+    "exitFullscreen": "退出全屏",
     "more": "更多",
     "showInRightTab": "在右侧新标签页显示",
     "showInNewWindow": "在新窗口显示",

@@ -902,7 +902,7 @@ it does not navigate through the embedded desktop page. Preview cards display
 native startup progress and retryable launch errors independently of preview
 stream errors. Browser and PWA clients keep the embedded viewer. Team
 authorization applies to both paths.
-Electron opens `deskfleet-viewer`, a Rust executable whose thin entry
+Electron opens `deskfleet-native-ui viewer`, a Rust executable whose thin entry
 point calls the reusable `deskfleet-desktop-viewer` library. The desktop UI uses
 a GPUI Fast window with shared NSH floating controls authored declaratively in
 `crates/desktop-viewer/ui/*.tsx` and compiled at build time by `nsh-bundler`.
@@ -1235,10 +1235,10 @@ latency by themselves.
 
 ### Build and validation
 
-`mise run desktop:dev` builds the native viewer alongside the native addon.
-Linux, Windows, and macOS packaging stage the release viewer executable outside ASAR
-(`native/deskfleet-viewer.exe` on Windows). On macOS it lives at
-`Contents/Resources/native/deskfleet-viewer` and is included in application
+`mise run desktop:dev` builds the native UI host alongside the native addon.
+Linux, Windows, and macOS packaging stage the release `deskfleet-native-ui` executable outside ASAR
+(`native/deskfleet-native-ui.exe` on Windows). On macOS it lives at
+`Contents/Resources/native/deskfleet-native-ui` and is included in application
 signing. The Linux client also
 needs the GStreamer app, RTP, matching codec parser, video conversion, and hardware decoder
 plugins on the receiving machine.
@@ -1263,7 +1263,7 @@ an attached UI Automation client. The smoke test uses the same launch function
 as Electron so these process options are covered by runtime checks.
 
 ```sh
-mise run viewer:build
+mise run native-ui:build
 mise run desktop:smoke-native-viewer
 DESKFLEET_SMOKE_CODEC=h265 mise run desktop:smoke-native-viewer
 DESKFLEET_SMOKE_CODEC=av1 mise run desktop:smoke-native-viewer
@@ -1377,7 +1377,7 @@ mise run desktop:smoke-native-viewer
 ```
 
 `DESKFLEET_SMOKE_VIEWER` can select the executable inside a packaged app instead
-of `target/debug/deskfleet-viewer`, allowing the same WebRTC/decode/window/cleanup
+of `target/debug/deskfleet-native-ui`, allowing the same WebRTC/decode/window/cleanup
 smoke to validate the packaged binary.
 
 On the macOS ARM64 implementation host, all 14 viewer tests passed, including

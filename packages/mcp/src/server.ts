@@ -12,7 +12,7 @@ const DESKFLEET_MCP_INSTRUCTIONS =
 export function createMcpServer(invoke: ToolInvoker, options: { enableSaReport?: boolean } = {}): Server {
   const available = options.enableSaReport ? [...DESKFLEET_TOOLS, ...DESKFLEET_SA_WORKER_TOOLS] : DESKFLEET_TOOLS
   const server = new Server(
-    { name: "deskfleet", title: "DeskFleet", version: "0.35.0" },
+    { name: "deskfleet", title: "DeskFleet", version: "0.36.0" },
     { capabilities: { tools: {} }, instructions: DESKFLEET_MCP_INSTRUCTIONS },
   )
   server.setRequestHandler(ListToolsRequestSchema, async () => ({

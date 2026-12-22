@@ -7,7 +7,15 @@ import { parseArgs } from "node:util"
 import { validateReleaseTag } from "./release-version.ts"
 
 const architectures = { x64: "x86_64", arm64: "aarch64" } as const
-const helpers = ["deskfleet", "io.github.yet_another_ai.deskfleet.desktop", "icon.png", "LICENSE", "LICENSE.packaging"] as const
+const helpers = [
+  "deskfleet",
+  "io.github.yet_another_ai.deskfleet.desktop",
+  "io.github.yet_another_ai.deskfleet.share.desktop",
+  "io.github.yet_another_ai.deskfleet.share-servicemenu.desktop",
+  "icon.png",
+  "LICENSE",
+  "LICENSE.packaging",
+] as const
 
 export async function packageAurRelease(
   directory: string,

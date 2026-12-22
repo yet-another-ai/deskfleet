@@ -5,7 +5,7 @@ import type { ViewerCommand, ViewerEvent, ViewerProcess } from "./native-desktop
 
 /** Shared by Electron and the native viewer smoke test. */
 export function spawnDesktopViewerChild(executable: string) {
-  return spawn(executable, [], {
+  return spawn(executable, ["viewer"], {
     stdio: ["pipe", "pipe", "pipe"],
     // windowsHide also hides GPUI's GUI window. The viewer uses the Windows
     // GUI subsystem to avoid opening a console while retaining these pipes.

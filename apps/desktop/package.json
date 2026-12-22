@@ -2,7 +2,7 @@
   "name": "@deskfleet/desktop",
   "productName": "deskfleet",
   "desktopName": "io.github.yet_another_ai.deskfleet.desktop",
-  "version": "0.35.0",
+  "version": "0.36.0",
   "description": "Manage a team's AI agents and working environments across machines.",
   "private": true,
   "type": "module",
@@ -14,8 +14,8 @@
     "typecheck": "vue-tsc --noEmit",
     "test": "vitest run",
     "icons": "node scripts/generate-icons.ts",
-    "package": "node scripts/stage-auv.ts && node scripts/stage-windows-service.ts && node scripts/stage-native-viewer.ts && node scripts/stage-mac-share-extension.ts && electron-builder --publish never",
-    "package:dir": "node scripts/stage-auv.ts && node scripts/stage-windows-service.ts && node scripts/stage-native-viewer.ts && node scripts/stage-mac-share-extension.ts && electron-builder --dir --publish never"
+    "package": "node scripts/stage-auv.ts && node scripts/stage-windows-service.ts && node scripts/stage-native-ui.ts && node scripts/stage-mac-share-extension.ts && electron-builder --publish never",
+    "package:dir": "node scripts/stage-auv.ts && node scripts/stage-windows-service.ts && node scripts/stage-native-ui.ts && node scripts/stage-mac-share-extension.ts && electron-builder --dir --publish never"
   },
   "devDependencies": {
     "@auv-js/cli": "0.0.44",

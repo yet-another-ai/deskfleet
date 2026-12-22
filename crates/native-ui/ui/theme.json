@@ -1,0 +1,40 @@
+{
+  "cssVars": {
+    "light": {
+      "surface": "#ffffff",
+      "control": "#ffffff",
+      "control-hover": "#f3f4f8",
+      "row-hover": "#f1f2f4",
+      "border": "#e3e6ed",
+      "border-strong": "#d3d7e0",
+      "foreground": "#1b1f2b",
+      "muted-foreground": "#596173",
+      "action": "#4a5bd4",
+      "action-text": "#ffffff",
+      "warning": "#975a00",
+      "danger": "#c4372f",
+      "danger-bg": "#faefee",
+      "danger-bg-hover": "#f7e3e2",
+      "danger-border": "#edc3c1",
+      "danger-border-hover": "#e4a5a1"
+    },
+    "dark": {
+      "surface": "#1f222a",
+      "control": "#23262f",
+      "control-hover": "#2a2e38",
+      "row-hover": "#2a2d36",
+      "border": "#2c303a",
+      "border-strong": "#3a3f4b",
+      "foreground": "#e7e9ef",
+      "muted-foreground": "#a3a9b7",
+      "action": "#8e9bff",
+      "action-text": "#12141a",
+      "warning": "#e3a64c",
+      "danger": "#f47c71",
+      "danger-bg": "#302930",
+      "danger-bg-hover": "#3d2f34",
+      "danger-border": "#5f3d40",
+      "danger-border-hover": "#7f4a4a"
+    }
+  }
+}

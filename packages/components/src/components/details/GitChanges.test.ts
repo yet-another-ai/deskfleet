@@ -16,6 +16,7 @@ vi.mock("../../stores/previews.ts", () => ({ usePreviewActions: () => ({ openRes
 
 const connected = ref(true)
 let activeMode: MaybeRefOrGetter<GitChangesMode> | undefined
+let activeOptions: { ignoreWhitespace?: MaybeRefOrGetter<boolean>; includeContext?: MaybeRefOrGetter<boolean> } | undefined
 const state = {
   snapshot: shallowRef<GitStatusSnapshot | null>(null), loading: ref(false), error: ref<string | null>(null), connected: computed(() => connected.value),
   cards: shallowRef(new Map<string, GitDiffCard>()),
@@ -34,8 +35,9 @@ const state = {
   refresh: vi.fn(async () => {}), expand: vi.fn(), collapse: vi.fn(),
 }
 vi.mock("../../composables/useSessionGit.ts", () => ({
-  useSessionGit: (_sessionId: MaybeRefOrGetter<string>, _enabled: MaybeRefOrGetter<boolean>, mode?: MaybeRefOrGetter<GitChangesMode>) => {
+  useSessionGit: (_sessionId: MaybeRefOrGetter<string>, _enabled: MaybeRefOrGetter<boolean>, mode?: MaybeRefOrGetter<GitChangesMode>, options?: { ignoreWhitespace?: MaybeRefOrGetter<boolean>; includeContext?: MaybeRefOrGetter<boolean> }) => {
     activeMode = mode
+    activeOptions = options
     return state
   },
 }))
@@ -72,6 +74,7 @@ async function inlineDiff(options: { diff?: GitFileDiff | null; loading?: boolea
 beforeEach(() => {
   connected.value = true
   activeMode = undefined
+  activeOptions = undefined
   state.snapshot.value = null; state.loading.value = false; state.error.value = null
   state.cards.value = new Map()
   state.refresh.mockClear(); state.expand.mockClear(); state.collapse.mockClear()
@@ -640,4 +643,21 @@ test("disables View file for deleted files", async () => {
   expect(button.attributes("aria-disabled")).toBe("true")
   await button.trigger("click")
   expect(openResourceFromAction).not.toHaveBeenCalled()
+})
+
+test("requests diff context and updates whitespace hiding from the settings menu", async () => {
+  state.snapshot.value = {
+    sessionId: "11",
+    repositories: [{ id: "repo", root: "/code/repo", branch: "main", head: "abcdef123456", changes: [change()] }],
+    directories: [],
+  }
+  const view = panel()
+  await flushPromises()
+  expect(toValue(activeOptions?.includeContext)).toBe(true)
+  expect(toValue(activeOptions?.ignoreWhitespace)).toBe(false)
+  const toolbar = view.findComponent(GitChangesToolbar)
+  toolbar.vm.$emit("update:ignoreWhitespace", true)
+  await nextTick()
+  expect(toolbar.props("ignoreWhitespace")).toBe(true)
+  expect(toValue(activeOptions?.ignoreWhitespace)).toBe(true)
 })

@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { AppWindow, Copy, Download, ExternalLink, Eye, FileCode, FolderOpen, LocateFixed, Maximize2, MessageSquare, MessageSquarePlus, PanelRight, Pipette, SquareCode } from "@lucide/vue"
-import { onKeyStroke, useResizeObserver, watchImmediate } from "@vueuse/core"
+import { AppWindow, Copy, Download, ExternalLink, Eye, FileCode, FolderOpen, LocateFixed, Maximize2, MessageSquare, MessageSquarePlus, PanelRight, Pipette, RotateCcwSquare, RotateCwSquare, SquareCode } from "@lucide/vue"
+import { onKeyStroke, useEventListener, useResizeObserver, watchImmediate } from "@vueuse/core"
 import { getActivePinia } from "pinia"
 import { computed, defineAsyncComponent, inject, nextTick, onBeforeUnmount, provide, ref, shallowRef, useTemplateRef, watch } from "vue"
 import { useI18n } from "vue-i18n"
@@ -100,6 +100,7 @@ const machine = pinia && useOptionalMachineClient()
 const { openPreviewFromAction } = usePreviewActions()
 const root = useTemplateRef<HTMLElement>("root")
 const surface = useTemplateRef<HTMLElement>("surface")
+const mediaCanvas = useTemplateRef<HTMLElement>("mediaCanvas")
 const markdownPane = useTemplateRef<PreviewPaneHandle>("markdownPane")
 const sourcePane = useTemplateRef<PreviewPaneHandle>("sourcePane")
 const injectedEntryId = inject(conversationEntryIdKey, computed(() => undefined))
@@ -133,6 +134,11 @@ const actionError = ref<string>()
 const registeredActions = shallowRef<PreviewToolbarAction[]>([])
 const pickingColor = ref(false)
 const commentMode = ref(false)
+const videoRotation = ref<0 | 90 | 180 | 270>(0)
+const mediaCanvasSize = ref({ width: 0, height: 0 })
+const nativeFullscreen = ref(false)
+const fallbackFullscreen = ref(false)
+const isFullscreen = computed(() => nativeFullscreen.value || fallbackFullscreen.value)
 let htmlPreviewSent = false
 let loadGeneration = 0
 let disposed = false
@@ -171,6 +177,10 @@ const sourceBlockRanges = computed(() =>
 const pinnedLine = ref<number | undefined>(props.requestedLines?.start)
 const blockCommentRanges = ref<{ start: number; end: number }[]>([])
 useResizeObserver(root, entries => { measuredWidth.value = entries[0]?.contentRect.width ?? 0 })
+useResizeObserver(mediaCanvas, entries => {
+  const rect = entries[0]?.contentRect
+  mediaCanvasSize.value = { width: rect?.width ?? 0, height: rect?.height ?? 0 }
+})
 
 function ensureBlobUrl(): string | undefined {
   if (props.content) return props.content
@@ -198,6 +208,42 @@ watch(activeView, view => {
 const url = computed(() => isLocalResource.value ? loadedUrl.value : (props.content || generatedBlobUrl.value))
 const ready = computed(() => Boolean(url.value) || sourceText.value !== undefined || activeBytes.value !== undefined)
 const canPickColor = computed(() => Boolean(ready.value && (client.application?.capturePage || client.application?.pickScreenColor) && activeView.value !== "audio"))
+const canFullscreen = computed(() => Boolean((ready.value && (activeView.value === "image" || activeView.value === "video")) || isFullscreen.value))
+const videoRotatedBounds = computed(() => {
+  if (videoRotation.value % 180 === 0 || mediaCanvasSize.value.width <= 0) return null
+  const height = props.mode === "inline" && !isFullscreen.value ? 384 : mediaCanvasSize.value.height
+  return height > 0 ? { width: height, height: mediaCanvasSize.value.width } : null
+})
+const videoStyle = computed(() => ({
+  ...(videoRotatedBounds.value ? { width: `${videoRotatedBounds.value.width}px`, height: `${videoRotatedBounds.value.height}px` } : {}),
+  ...(videoRotation.value ? { transform: `rotate(${videoRotation.value}deg)` } : {}),
+}))
+const rotateVideo = (delta: 90 | -90) => { videoRotation.value = (((videoRotation.value + delta) % 360) + 360) % 360 as 0 | 90 | 180 | 270 }
+watch([url, () => activeView.value === "video"], () => { videoRotation.value = 0 })
+
+useEventListener(document, "fullscreenchange", () => {
+  nativeFullscreen.value = Boolean(root.value && document.fullscreenElement === root.value)
+})
+
+async function exitFullscreen(): Promise<void> {
+  fallbackFullscreen.value = false
+  if (!root.value || document.fullscreenElement !== root.value) { nativeFullscreen.value = false; return }
+  try { await document.exitFullscreen() } catch { /* Sync state below. */ }
+  nativeFullscreen.value = document.fullscreenElement === root.value
+}
+
+async function toggleFullscreen(): Promise<void> {
+  if (isFullscreen.value) return exitFullscreen()
+  const element = root.value
+  if (element && typeof element.requestFullscreen === "function" && document.fullscreenEnabled !== false) {
+    try {
+      await element.requestFullscreen()
+      nativeFullscreen.value = document.fullscreenElement === element
+      return
+    } catch { /* Fall back to fixed viewport overlay below. */ }
+  }
+  fallbackFullscreen.value = true
+}
 const request = computed<FileResourceRequest | undefined>(() => {
   if (props.resourceRequest) return { ...props.resourceRequest, target: { ...props.resourceRequest.target } }
   return isLocalResource.value && resourceContext.value && props.content
@@ -271,6 +317,12 @@ const commentKind = computed(() => (commentsAvailable.value ? resolvePreviewComm
 const canToggleRegionComment = computed(() => Boolean(ready.value && activeCommentTarget.value && commentKind.value === "region"))
 const toolbarActions = computed<PreviewToolbarAction[]>(() => [
   ...registeredActions.value,
+  ...(activeView.value === "video"
+    ? [
+        { id: "rotate-left", icon: RotateCcwSquare, label: t("mermaid.rotateLeft"), onClick: () => rotateVideo(-90) },
+        { id: "rotate-right", icon: RotateCwSquare, label: t("mermaid.rotateRight"), onClick: () => rotateVideo(90) },
+      ]
+    : []),
   ...(canPickColor.value
     ? [{
         id: "color-picker",
@@ -316,9 +368,14 @@ watch([canPickColor, viewerTargetPrefix], ([canPick], [, prevPrefix]) => {
   }
 })
 onKeyStroke("Escape", event => {
-  if (!commentMode.value || event.defaultPrevented) return
-  event.preventDefault()
-  commentMode.value = false
+  if (event.defaultPrevented) return
+  if (commentMode.value) {
+    event.preventDefault()
+    commentMode.value = false
+  } else if (fallbackFullscreen.value) {
+    event.preventDefault()
+    fallbackFullscreen.value = false
+  }
 })
 watch([pendingCommentLocate, ready, availableViews], ([req, isReady, views]) => {
   if (!req || !isReady || props.mode !== "tab" || (req.sessionId && req.sessionId !== sessionId.value)) return
@@ -481,6 +538,7 @@ function sendHtmlPreview(event: Event): void {
 onBeforeUnmount(() => {
   disposed = true
   ++loadGeneration
+  void exitFullscreen()
   clearLoadedUrl()
   if (generatedBlobUrl.value) URL.revokeObjectURL(generatedBlobUrl.value)
 })
@@ -494,8 +552,13 @@ onBeforeUnmount(() => {
     :data-preview-mode="mode"
     :data-preview-content="content || text || undefined"
     :data-preview-kind="kind ?? 'source'"
+    :data-preview-fullscreen="isFullscreen ? 'true' : undefined"
     class="ui-preview relative flex flex-col overflow-hidden bg-ui-surface text-ui-text"
-    :class="mode === 'window' ? 'h-full bg-ui-canvas' : mode === 'dialog' ? 'max-h-[60vh]' : mode === 'inline' ? 'rounded-xl border border-ui-border' : 'min-h-0 flex-1 rounded-xl border border-ui-border'"
+    :class="nativeFullscreen
+      ? 'h-full w-full max-h-none rounded-none border-0 bg-ui-canvas'
+      : fallbackFullscreen
+        ? 'fixed inset-0 z-50 h-dvh w-dvw max-h-none rounded-none border-0 bg-ui-canvas'
+        : mode === 'window' ? 'h-full bg-ui-canvas' : mode === 'dialog' ? 'max-h-[60vh]' : mode === 'inline' ? 'rounded-xl border border-ui-border' : 'min-h-0 flex-1 rounded-xl border border-ui-border'"
   >
     <PreviewToolbar
       :mode="mode"
@@ -507,6 +570,9 @@ onBeforeUnmount(() => {
       :layout="viewLayout"
       :can-split="ready && canSplit"
       :can-focus="ready"
+      :can-fullscreen="canFullscreen"
+      :fullscreen="isFullscreen"
+      :portal-to="isFullscreen ? (root ?? undefined) : undefined"
       :can-download="canDownload"
       :can-open="Boolean(ready && canOpenResource)"
       :can-reveal="Boolean(ready && canRevealResource)"
@@ -517,6 +583,7 @@ onBeforeUnmount(() => {
       @select-view="selectView"
       @select-layout="selectLayout"
       @focus="showFocused"
+      @toggle-fullscreen="toggleFullscreen"
       @download="download"
       @open="runResourceAction('openResource')"
       @reveal="runResourceAction('revealResource')"
@@ -579,14 +646,24 @@ onBeforeUnmount(() => {
               :comment-target="activeCommentTarget"
               :comment-mode="commentMode"
             />
-            <ImagePreview v-else-if="activeView === 'image' && url" :src="url" :alt="alt || title" :mode="mode" :svg-source="format?.id === 'svg' ? sourceText : undefined" :comment-target="activeCommentTarget" :comment-mode="commentMode" @focus="showFocused" />
+            <ImagePreview v-else-if="activeView === 'image' && url" :src="url" :alt="alt || title" :mode="mode" :fullscreen="isFullscreen" :svg-source="format?.id === 'svg' ? sourceText : undefined" :comment-target="activeCommentTarget" :comment-mode="commentMode" @focus="showFocused" />
             <ModelPreview v-else-if="activeView === 'model' && (url || activeBytes)" :src="url ?? ''" :data="activeBytes" :mime-type="resolvedMime" :filename="filename" :mode="mode" />
             <OfficePreview v-else-if="isOfficeView(activeView) && (url || activeBytes)" :kind="activeView" :src="url ?? ''" :data="activeBytes" :mode="mode" />
             <CsvPreview v-else-if="activeView === 'csv' && (url || activeBytes)" :src="url ?? ''" :data="activeBytes" :mode="mode" :title="title" :local-actions="canOpenResource || canRevealResource" />
-            <div v-else-if="(activeView === 'audio' || activeView === 'video') && url" data-preview-canvas class="relative flex flex-1 items-center justify-center overflow-hidden p-4" :class="mode === 'inline' && activeView === 'audio' ? 'min-h-20' : 'min-h-44'">
-              <div data-preview-stage class="flex h-full w-full items-center justify-center">
+            <div v-else-if="(activeView === 'audio' || activeView === 'video') && url" ref="mediaCanvas" data-preview-canvas class="relative flex flex-1 items-center justify-center overflow-hidden p-4" :class="isFullscreen || mode !== 'inline' ? 'min-h-0' : activeView === 'audio' ? 'min-h-20' : 'min-h-44'">
+              <div data-preview-stage class="flex h-full min-h-0 w-full items-center justify-center" :style="videoRotatedBounds && mode === 'inline' && !isFullscreen ? { height: `${videoRotatedBounds.width}px` } : undefined">
                 <audio v-if="activeView === 'audio'" :src="url" controls preload="metadata" class="w-full max-w-md" />
-                <video v-else :src="url" controls preload="metadata" playsinline class="max-h-full max-w-full rounded object-contain" :class="mode === 'inline' && 'max-h-96'" />
+                <video
+                  v-else
+                  :src="url"
+                  controls
+                  preload="metadata"
+                  playsinline
+                  :data-media-rotation="videoRotation"
+                  class="block rounded object-contain"
+                  :class="videoRotatedBounds ? 'max-h-none max-w-none shrink-0' : ['w-full', mode === 'inline' && !isFullscreen ? 'max-h-96' : 'h-full max-h-full']"
+                  :style="videoStyle"
+                />
               </div>
             </div>
           </template>

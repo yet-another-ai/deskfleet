@@ -193,3 +193,33 @@ test("uses the Shiki diff renderer, strips patch headers, preserves metadata and
   await flushPromises()
   expect(labels(store)).toEqual(["src/app.ts · L1"])
 })
+
+test("renders built-in hunk context expansion controls when file content is available and notes truncated context", async () => {
+  const before = Array.from({ length: 12 }, (_, index) => `line ${index + 1}`)
+  const after = before.map((line, index) => index === 5 ? "line six changed" : line)
+  const patch = [
+    "diff --git a/src/app.ts b/src/app.ts",
+    "--- a/src/app.ts",
+    "+++ b/src/app.ts",
+    "@@ -5,3 +5,3 @@",
+    " line 5",
+    "-line 6",
+    "+line six changed",
+    " line 7",
+  ].join("\n")
+  const { wrapper } = await mountDiff({
+    diff: makeDiff({ patch, oldContent: `${before.join("\n")}\n`, newContent: `${after.join("\n")}\n` }),
+  })
+  expect(wrapper.text()).not.toContain("line 1\n")
+  const expandUp = wrapper.find('button[data-title="Expand Up"]')
+  const expandDown = wrapper.find('button[data-title="Expand Down"]')
+  expect(expandUp.exists() || expandDown.exists()).toBe(true)
+  if (expandUp.exists()) await expandUp.trigger("click")
+  else await expandDown.trigger("click")
+  await flushPromises()
+  expect(wrapper.text()).toMatch(/line (1|12)/u)
+
+  await wrapper.setProps({ diff: makeDiff({ contextTruncated: true }) })
+  await flushPromises()
+  expect(wrapper.get("[data-git-context-truncated]").text()).toContain("too large to expand surrounding context lines")
+})

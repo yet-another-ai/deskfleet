@@ -1863,6 +1863,7 @@
       "split": "分割表示"
     },
     "softWrap": "折り返し",
+    "hideWhitespace": "空白の変更を非表示",
     "hideViewed": "確認済みを非表示",
     "loadDiff": "差分を読み込む",
     "viewFile": "ファイルを表示",
@@ -1878,6 +1879,7 @@
     "binaryDiff": "バイナリファイルが変更されました。テキストの差分は表示できません。",
     "emptyDiff": "この差分に残っている変更はありません。",
     "truncatedDiff": "差分が大きいため、先頭部分のみ表示しています。",
+    "contextTruncated": "ファイルが大きすぎるため、前後の行を展開できません。",
     "addLineComment": "{line} 行目にコメント",
     "changeKind": {
       "branch": "ブランチ変更",
@@ -2690,6 +2692,8 @@
     "title": "Mermaid 図",
     "zoomIn": "拡大",
     "zoomOut": "縮小",
+    "rotateLeft": "左に回転",
+    "rotateRight": "右に回転",
     "resetView": "ズームと位置をリセット",
     "pickColor": "スポイト",
     "commentRegion": "範囲を選択してコメント",
@@ -2697,6 +2701,8 @@
     "removeRegionComment": "選択範囲 #{index} を削除",
     "locateMessage": "元のメッセージへ移動",
     "focus": "フォーカス",
+    "fullscreen": "全画面表示",
+    "exitFullscreen": "全画面表示を終了",
     "more": "その他",
     "showInRightTab": "右側の新しいタブに表示",
     "showInNewWindow": "新しいウィンドウに表示",

@@ -122,6 +122,23 @@ stdenv.mkDerivation (finalAttrs: {
       categories = [ "Development" ];
       startupWMClass = "io.github.yet_another_ai.deskfleet";
     })
+    (makeDesktopItem {
+      name = "io.github.yet_another_ai.deskfleet.share";
+      desktopName = "Send via DeskFleet";
+      comment = "Send files to a DeskFleet machine or agent session";
+      exec = "deskfleet --share %F";
+      icon = "deskfleet";
+      noDisplay = true;
+      startupWMClass = "io.github.yet_another_ai.deskfleet";
+      mimeTypes = [
+        "application/octet-stream"
+        "image/*"
+        "video/*"
+        "audio/*"
+        "application/pdf"
+        "text/*"
+      ];
+    })
   ];
 
   installPhase = ''
@@ -132,6 +149,8 @@ stdenv.mkDerivation (finalAttrs: {
     # the musl fallback; keep the glibc binary under autoPatchelf validation.
     rm -rf "$out/lib/deskfleet/resources/dsh/node_modules/@koromix"/koffi-linux-*/musl_*
     install -Dm644 ${./icon.png} "$out/share/icons/hicolor/1024x1024/apps/deskfleet.png"
+    install -Dm644 ${../packaging/linux/io.github.yet_another_ai.deskfleet.share-servicemenu.desktop} \
+      "$out/share/kio/servicemenus/io.github.yet_another_ai.deskfleet.share.desktop"
     # Use the loader configured to discover NixOS Vulkan drivers.
     rm "$out/lib/deskfleet/libvulkan.so.1"
     ln -s ${lib.getLib vulkan-loader}/lib/libvulkan.so.1 "$out/lib/deskfleet/libvulkan.so.1"

@@ -16,14 +16,16 @@ const props = withDefaults(defineProps<{
   viewMode: "unified" | "split"
   wrap: boolean
   hideViewed: boolean
+  ignoreWhitespace?: boolean
   disabled?: boolean
-}>(), { disabled: false })
+}>(), { ignoreWhitespace: false, disabled: false })
 const emit = defineEmits<{
   expandAll: []
   collapseAll: []
   "update:viewMode": [value: "unified" | "split"]
   "update:wrap": [value: boolean]
   "update:hideViewed": [value: boolean]
+  "update:ignoreWhitespace": [value: boolean]
 }>()
 const { t } = useI18n()
 
@@ -66,6 +68,7 @@ const progress = computed(() => props.summary.files > 0
         </UiMenuRadioGroup>
         <UiMenuSeparator />
         <UiMenuCheckboxItem :checked="wrap" data-git-toggle-wrap @update:checked="emit('update:wrap', $event)">{{ t("panel.softWrap") }}</UiMenuCheckboxItem>
+        <UiMenuCheckboxItem :checked="ignoreWhitespace" data-git-toggle-ignore-whitespace @update:checked="emit('update:ignoreWhitespace', $event)">{{ t("panel.hideWhitespace") }}</UiMenuCheckboxItem>
         <UiMenuCheckboxItem :checked="hideViewed" data-git-toggle-hide-viewed @update:checked="emit('update:hideViewed', $event)">{{ t("panel.hideViewed") }}</UiMenuCheckboxItem>
       </UiDropdownMenu>
     </div>

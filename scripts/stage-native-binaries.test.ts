@@ -8,8 +8,8 @@ import { pathToFileURL } from "node:url"
 
 const stages = [
   ...["linux", "darwin", "win32"].map(platform => ({
-    script: "stage-native-viewer.ts", platform, output: "native",
-    binaries: [platform === "win32" ? "deskfleet-viewer.exe" : "deskfleet-viewer"],
+    script: "stage-native-ui.ts", platform, output: "native",
+    binaries: [platform === "win32" ? "deskfleet-native-ui.exe" : "deskfleet-native-ui"],
   })),
   {
     script: "stage-windows-service.ts", platform: "win32", output: "windows",

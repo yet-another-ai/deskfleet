@@ -52,8 +52,8 @@ test.each([true, false])("macOS exposes the native viewer and launches its execu
   expect(f.api.nativeDesktop).toBeDefined()
   await f.api.nativeDesktop!.open(request)
   expect(spawnViewer).toHaveBeenCalledExactlyOnceWith(packaged
-    ? join(process.resourcesPath, "native", "deskfleet-viewer")
-    : resolvePath(app.getAppPath(), "../../target/debug/deskfleet-viewer"), expect.any(Function))
+    ? join(process.resourcesPath, "native", "deskfleet-native-ui")
+    : resolvePath(app.getAppPath(), "../../target/debug/deskfleet-native-ui"), expect.any(Function))
   await vi.waitFor(() => expect(f.central.startPeer).toHaveBeenCalledExactlyOnceWith("peer", { displayId: 7, control: true }))
   expect(f.viewer.close).not.toHaveBeenCalled()
   await f.close()

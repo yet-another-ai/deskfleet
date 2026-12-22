@@ -1,6 +1,7 @@
+import { randomUUID } from "node:crypto"
 import { lstat, readdir, rm } from "node:fs/promises"
 import { homedir, tmpdir } from "node:os"
-import { join } from "node:path"
+import { basename, isAbsolute, join } from "node:path"
 import type { IncomingShare } from "@deskfleet/client/incoming-share"
 
 export const MAC_SHARE_EXTENSION_BUNDLE_ID = "io.github.yet-another-ai.deskfleet.ShareExtension"
@@ -8,6 +9,7 @@ export const MAC_SHARE_EXTENSION_BUNDLE_ID = "io.github.yet-another-ai.deskfleet
 const MAX_SHARED_FILES = 50
 const STALE_SHARE_MAX_AGE_MS = 24 * 60 * 60 * 1000
 const BATCH_ID_PATTERN = /^DeskFleetShare-[0-9a-f-]{1,64}$/iu
+const CLI_SHARE_ID_PATTERN = /^cli-[0-9a-f-]{1,64}$/iu
 
 export interface IncomingShareControllerOptions {
   readonly onChange?: () => void
@@ -17,6 +19,10 @@ export interface IncomingShareControllerOptions {
 
 export function isIncomingShareBatchId(value: unknown): value is string {
   return typeof value === "string" && BATCH_ID_PATTERN.test(value)
+}
+
+function isValidShareId(value: unknown): value is string {
+  return typeof value === "string" && (BATCH_ID_PATTERN.test(value) || CLI_SHARE_ID_PATTERN.test(value))
 }
 
 export function defaultAllowedBatchRoots(): string[] {
@@ -79,12 +85,40 @@ export class IncomingShareController {
     this.#onChange?.()
   }
 
+  /**
+   * Queues local file paths handed to the desktop app via OS CLI integration
+   * (Windows SendTo, Linux `.desktop` actions). Files are referenced in place
+   * with zero copies and never deleted on discard.
+   */
+  async importPaths(paths: readonly string[]): Promise<void> {
+    if (this.#closed) throw new Error("Incoming shares are closed")
+    if (paths.length === 0) throw new Error("No shared files were provided")
+    if (paths.length > MAX_SHARED_FILES) throw new Error("Too many shared files")
+
+    const files: IncomingShare["files"] = []
+    const seen = new Set<string>()
+    for (const raw of paths) {
+      const fullPath = raw.trim()
+      if (!fullPath || fullPath.includes("\0") || !isAbsolute(fullPath) || seen.has(fullPath)) continue
+      seen.add(fullPath)
+      const stat = await lstat(fullPath).catch(() => undefined)
+      if (!stat?.isFile()) throw new Error("Shared file is unavailable")
+      const name = basename(fullPath)
+      files.push({ id: `${files.length}-${name}`, name, size: stat.size, path: fullPath })
+    }
+    if (files.length === 0) throw new Error("Incoming share has no supported files")
+
+    const id = `cli-${randomUUID()}`
+    this.#pending.push({ id, createdAt: new Date(this.#now()).toISOString(), files })
+    this.#onChange?.()
+  }
+
   takePending(): IncomingShare | undefined {
     return this.#pending.shift()
   }
 
   async discard(shareId: string): Promise<void> {
-    if (!isIncomingShareBatchId(shareId)) throw new Error("Invalid incoming share identifier")
+    if (!isValidShareId(shareId)) throw new Error("Invalid incoming share identifier")
     for (let i = this.#pending.length - 1; i >= 0; i--) {
       if (this.#pending[i]!.id === shareId) this.#pending.splice(i, 1)
     }

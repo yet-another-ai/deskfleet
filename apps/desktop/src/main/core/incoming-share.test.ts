@@ -4,12 +4,20 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, expect, test, vi } from "vitest"
 import { IncomingShareController } from "./incoming-share-controller.ts"
-import { receiveIncomingShareUrl, setIncomingShareBatchHandler } from "./incoming-share.ts"
+import {
+  parseIncomingShareArgs,
+  receiveIncomingShareArgs,
+  receiveIncomingShareUrl,
+  setIncomingShareBatchHandler,
+  setIncomingSharePathsHandler,
+  stripIncomingShareArgs,
+} from "./incoming-share.ts"
 
 const BATCH_ID = "DeskFleetShare-11111111-2222-3333-4444-555555555555"
 const roots: string[] = []
 afterEach(async () => {
   setIncomingShareBatchHandler(undefined)
+  setIncomingSharePathsHandler(undefined)
   await Promise.all(roots.splice(0).map(path => rm(path, { recursive: true, force: true })))
 })
 
@@ -91,4 +99,43 @@ test("macOS share URLs queue valid batch IDs before startup and ignore non-share
   dispose()
   expect(receiveIncomingShareUrl(`ai.yetanother.deskfleet://share?batch=${BATCH_ID}`)).toBe(true)
   expect(received).toHaveLength(2)
+})
+
+test("CLI --share serves regular files in place without copying or deleting source files on discard", async () => {
+  const { root } = await fixture()
+  const source = join(root, "quarterly-report.pdf")
+  await writeFile(source, "pdf-bytes")
+  const onChange = vi.fn()
+  const controller = new IncomingShareController({ onChange, batchRoots: [] })
+
+  await controller.importPaths([source, source])
+  expect(onChange).toHaveBeenCalledTimes(1)
+  const share = controller.takePending()!
+  expect(share.id).toMatch(/^cli-/u)
+  expect(share.files).toMatchObject([{ name: "quarterly-report.pdf", size: 9, path: source }])
+
+  await controller.discard(share.id)
+  expect(existsSync(source)).toBe(true)
+
+  const link = join(root, "link.pdf")
+  await symlink(source, link)
+  await expect(controller.importPaths([link])).rejects.toThrow("unavailable")
+  await controller.close()
+  expect(existsSync(source)).toBe(true)
+})
+
+test("CLI --share args parse absolute paths, ignore flags, strip on relaunch, and queue before startup", async () => {
+  const { root } = await fixture()
+  const first = join(root, "a.pdf")
+  const second = join(root, "b.png")
+  expect(parseIncomingShareArgs(["--use-mock-keychain", "--share", first, "--flag", second, "relative.txt"])).toEqual([first, second])
+  expect(stripIncomingShareArgs(["--use-mock-keychain", "--share", first])).toEqual(["--use-mock-keychain"])
+
+  const batches: (readonly string[])[] = []
+  expect(receiveIncomingShareArgs(["--share", first])).toBe(true)
+  const dispose = setIncomingSharePathsHandler(paths => { batches.push(paths) })
+  expect(receiveIncomingShareArgs(["--share", second])).toBe(true)
+  expect(receiveIncomingShareArgs(["--unrelated"])).toBe(false)
+  expect(batches).toEqual([[first], [second]])
+  dispose()
 })

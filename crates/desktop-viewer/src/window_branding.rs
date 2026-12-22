@@ -5,7 +5,7 @@ use std::sync::Arc;
 use crate::nsh_ui::label;
 
 // Match the installed desktop entry so Wayland shells find DeskFleet's icon.
-pub(crate) const APP_ID: &str = "io.github.yet_another_ai.deskfleet";
+pub const APP_ID: &str = "io.github.yet_another_ai.deskfleet";
 #[cfg(not(target_os = "macos"))]
 const ICON: &[u8] = include_bytes!("../../../apps/desktop/build/viewer-icon.png");
 // macOS Dock and app-switcher tiles follow Apple's 824-on-1024 optical grid;
@@ -27,32 +27,34 @@ pub(crate) fn title(machine: &str, locale: Option<&str>) -> String {
 }
 
 #[cfg(not(target_os = "macos"))]
-pub(crate) fn icon() -> Result<Option<Arc<image::RgbaImage>>, crate::Error> {
+pub fn icon() -> Result<Option<Arc<image::RgbaImage>>, crate::Error> {
     Ok(Some(Arc::new(
         image::load_from_memory_with_format(ICON, image::ImageFormat::Png)?.into_rgba8(),
     )))
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) fn icon() -> Result<Option<Arc<image::RgbaImage>>, crate::Error> {
+pub fn icon() -> Result<Option<Arc<image::RgbaImage>>, crate::Error> {
     Ok(None)
 }
 
 #[cfg(target_os = "windows")]
 mod windows;
 #[cfg(target_os = "windows")]
-pub(crate) use windows::WindowIcon;
+pub use windows::WindowIcon;
 
 #[cfg(not(target_os = "windows"))]
-pub(crate) struct WindowIcon;
+pub struct WindowIcon;
 
 #[cfg(not(target_os = "windows"))]
 impl WindowIcon {
-    pub(crate) fn new(_window: &gpui::Window) -> Result<Self, crate::Error> {
+    pub fn new(_window: &gpui::Window) -> Result<Self, crate::Error> {
         #[cfg(target_os = "macos")]
         set_application_icon()?;
         Ok(Self)
     }
+
+    pub fn raise(&self) {}
 }
 
 #[cfg(target_os = "macos")]
