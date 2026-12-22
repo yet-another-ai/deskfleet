@@ -1177,6 +1177,7 @@ requires a fresh channel for the next handshake.
 | `_deskfleet/session/configure` | Audit and apply model/reasoning/mode changes to a Session without changing its provider |
 | `_deskfleet/session/switch-agent` | Audit and replace a ready, idle Session's Agent, clear its provider conversation, and start the replacement; clients confirm the cache/context loss first |
 | `_deskfleet/session/subscribe` | Attach and return a snapshot with the `session.lastEventSeq` watermark. The `historyRestore` capability allows gzip responses. The `historyRanges` capability allows viewers to request `compact: true`. |
+| `_deskfleet/session/unsubscribe` | Release this channel's subscription for `sessionId` (cancelling its mirrored permission callbacks and detaching subscriber presence), or with `mode: "transcript"` stop `acp`, preview, and live forwarding while retaining control updates and attachment until pending work finishes. |
 | `_deskfleet/session/history` | Page events after a sequence. Defaults to 100 events and accepts up to 1,000. Continue from the final sequence, even on a short page. Optional `pageBytes` targets the UTF-8 NDJSON size before compression. The first event can exceed this target within the hard message limit. With `responseEncoding: "gzip"`, either read may return `{ encoding: "gzip", data }` with base64-encoded gzip JSON when smaller. |
 | `_deskfleet/session/verify-history` | Older viewers can check a prefix digest through `throughSeq` in the authorized Session. Requires `agent:read` and returns a boolean. Current viewers do not call this method. |
 | `_deskfleet/session/read` | A person acknowledges shared history through an observed `throughSeq`, with an operation ID; requires `agent:read` on peers and returns the updated snapshot |
@@ -1498,9 +1499,18 @@ requires the displayed live suffix to cover the completion. Paging uses groups
 of six turns, with up to two parallel reads targeting 512 KiB each. A window
 aims for 24 turns or 8 MiB of serialized events. A single turn, overlapping
 backlog turns and a reader's current anchor can exceed these soft budgets.
+The reader assembles pages, measures cold events and prepares the conversation
+in batches with a 4 ms target. Ordinary scheduled tasks allow animation callbacks
+and display timers to run between batches. The reader rechecks the request,
+connection and scroll anchor before publishing the complete page. Commits and
+previews that arrive during preparation remain visible on an attached reader.
 Two inactive Sessions can share another 8 MiB of events. Eviction retains
-pending actions and invalidates in-flight reads. Reopening an evicted Session
-requires a new subscription.
+pending actions, invalidates in-flight reads, and calls
+`_deskfleet/session/unsubscribe`: idle evicted Sessions detach completely, while
+Sessions with active turns, inputs, approvals, or questions switch to
+`mode: "transcript"` (dropping `acp`, preview, and live traffic) until that work
+settles and they detach completely. Reopening an evicted Session requires a new
+subscription.
 
 Search scans pages up to a fixed watermark and retains match locations. Selecting
 a match or outline item loads its turn before scrolling. Ctrl/Cmd+P captures
@@ -1537,8 +1547,13 @@ The renderer publishes text and preview arrivals together on a 33 ms display
 timer; control events flush preceding arrivals immediately. Immutable journal
 payloads stay outside deep Vue reactivity. The conversation projection retains
 its event cursor and updates only affected entries, preserving completed entry
-and response identities. History replacement and snapshot overrides rebuild the
-projection. Committed previews are promoted in place, so a persistence batch
+and response identities. Prepending an independent page can reuse the projected
+suffix when its event identities and snapshot overrides still match. Cross-page
+updates to the same provider entities, changes in pending input promotion and
+large index merges take the ordered, time-sliced replay path. A changed snapshot
+or a repair invalidates stale prepared work. The journal keeps a stable reactive
+tail for usage and pending inputs as events arrive, even when the display also
+contains older pages. Committed previews are promoted in place, so a persistence batch
 split across several transport frames does not repeatedly replay history.
 
 The renderer groups the output after each user message into a response. When no

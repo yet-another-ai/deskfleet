@@ -195,8 +195,8 @@ export class HttpCentralClient implements CentralApi, SiteAdministrationApi {
     return { serverUrl: this.#account.serverUrl, user: this.#account.user, siteAdmin: this.#siteAdmin }
   }
   async login(): Promise<void> { await this.#options.authorize(this) }
-  async authorizationUrl(returnTo: string): Promise<{ authorizationUrl: string; loginVerifier: string }> {
-    const result = await this.request<{ authorizationUrl: string; loginVerifier: string }>("POST", "/api/auth/start", { returnTo })
+  async authorizationUrl(returnTo: string, client?: "desktop" | "cli"): Promise<{ authorizationUrl: string; loginVerifier: string }> {
+    const result = await this.request<{ authorizationUrl: string; loginVerifier: string }>("POST", "/api/auth/start", { returnTo, ...(client ? { client } : {}) })
     return result
   }
   async exchange(code: string, loginVerifier: string): Promise<void> {

@@ -128,6 +128,9 @@ export function ConfigPanel() {
         <View class="flex-row flex-wrap gap-2">
           <Btn title={t("reconnect")} onPress={() => store.emit({ type: "reconnect" })} />
           <Btn variant="danger" title={t("disconnect")} onPress={() => store.emit({ type: "disconnect" })} />
+          <If when={store.mobile && store.host.canDrawer}>
+            <Btn title={t(store.host.drawer ? "exitDrawer" : "enterDrawer")} onPress={() => store.emit({ type: "toggleDrawer" })} />
+          </If>
           <If when={store.mobile}>
             <Btn title={t("close")} onPress={() => store.emit({ type: "close" })} />
           </If>

@@ -1,12 +1,13 @@
-import { centralUrl } from "@deskfleet/protocol/central"
 import type { ManagementMethods } from "@deskfleet/protocol/management"
 import { providerInput, providerSettings, validateProviderId } from "@deskfleet/protocol/provider"
 import { REGISTRATION_SETTINGS } from "@deskfleet/protocol/settings-catalog"
 import { validateMcpServerId } from "../mcp/server-input.ts"
+import { resolveCliAuthCredentials } from "./auth-cli.ts"
 
 type Definition = (typeof REGISTRATION_SETTINGS)[number]
 type Method = Extract<keyof ManagementMethods, `${"provider" | "mcpServer"}${"List" | "Create" | "Update" | "Remove"}`>
 export interface SettingsTransport {
+  directory?: string
   input?: AsyncIterable<string | Uint8Array>
   env?: NodeJS.ProcessEnv
   fetch?: typeof fetch
@@ -46,9 +47,11 @@ export async function registrationSettings(
     if (provider) validateProviderId(id)
     else validateMcpServerId(id)
   }
-  const { DESKFLEET_SERVER_URL: server, DESKFLEET_API_TOKEN: token } = transport.env ?? process.env
-  if (!server || !token?.trim()) throw new Error("Set DESKFLEET_SERVER_URL and DESKFLEET_API_TOKEN for authenticated management")
-  const endpoint = `${centralUrl(server)}/api/teams/${team}/machines/${machine}/rpc`
+  const { serverUrl, token } = await resolveCliAuthCredentials({
+    directory: transport.directory,
+    env: transport.env,
+  })
+  const endpoint = `${serverUrl}/api/teams/${team}/machines/${machine}/rpc`
   async function call<M extends Method>(method: M, params: ManagementMethods[M]["params"]): Promise<ManagementMethods[M]["result"]> {
     const response = await (transport.fetch ?? fetch)(endpoint, {
       method: "POST", redirect: "error", signal: AbortSignal.timeout(30000),

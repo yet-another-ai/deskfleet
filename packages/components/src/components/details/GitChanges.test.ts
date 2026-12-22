@@ -645,7 +645,6 @@ test("disables View file for deleted files", async () => {
   expect(openResourceFromAction).not.toHaveBeenCalled()
 })
 
-
 test("requests diff context and updates whitespace hiding from the settings menu", async () => {
   state.snapshot.value = {
     sessionId: "11",

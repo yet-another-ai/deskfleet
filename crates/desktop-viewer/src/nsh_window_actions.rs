@@ -91,6 +91,7 @@ impl Viewer {
                     return;
                 }
                 Effect::Keyboard(_)
+                | Effect::Drawer(_)
                 | Effect::KeyboardSecure(_)
                 | Effect::TextFocus(_)
                 | Effect::AutoKeyboard(_)

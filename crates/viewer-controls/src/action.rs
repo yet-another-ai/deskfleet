@@ -89,6 +89,7 @@ pub enum Action<Key, Chord> {
     /// One complete chord. Earlier codes are held while the last is pressed.
     Shortcut(Chord),
     ToggleFullscreen,
+    ToggleDrawer,
     SelectDisplay(u32),
     SelectCodec(CodecPreference),
     SetRotation(VideoRotation),
@@ -142,6 +143,7 @@ impl<Key, Chord> Action<Key, Chord> {
             Self::Key(k) => Action::Key(map_key(k)),
             Self::Shortcut(c) => Action::Shortcut(map_chord(c)),
             Self::ToggleFullscreen => Action::ToggleFullscreen,
+            Self::ToggleDrawer => Action::ToggleDrawer,
             Self::SelectDisplay(id) => Action::SelectDisplay(id),
             Self::SelectCodec(c) => Action::SelectCodec(c),
             Self::SetRotation(r) => Action::SetRotation(r),

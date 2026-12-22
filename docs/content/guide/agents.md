@@ -4,7 +4,7 @@ DeskFleet lets your team run existing CLI coding agents on enrolled machines, co
 
 ## Configure your preferred agents
 
-DeskFleet connects to **Codex CLI**, **Claude Code**, **Cursor CLI**, **Grok CLI**, **Grok Build CLI (Unified)**, **Oh My Pi**, **CodeBuddy Code**, **DeepSeek Harness**, and any other [Agent Client Protocol (ACP)](https://agentclientprotocol.com/) executable. Configure them on each machine that will execute tasks under **Settings → Agents**.
+DeskFleet connects to **Codex CLI**, **Claude Code**, **Cursor CLI**, **Grok CLI**, **Grok (Unified)**, **Pi Coding Agent**, **Oh My Pi**, **CodeBuddy Code**, **DeepSeek Harness**, **Antigravity**, and any other [Agent Client Protocol (ACP)](https://agentclientprotocol.com/) executable. Configure them on each machine that will execute tasks under **Settings → Agents**.
 
 ### Installation and status checks
 
@@ -19,7 +19,7 @@ If a built-in CLI is missing, click **Install** to run its official installer on
 
 ### Authentication and connection testing
 
-- **Log in**: Opens an interactive login terminal on the target machine so you can follow the provider's OAuth link or prompts. For **Oh My Pi**, enter `/login` in its terminal interface, complete authentication, and enter `/quit` to return to setup.
+- **Log in**: Opens an interactive login terminal on the target machine so you can follow the provider's OAuth link or prompts. For **Pi Coding Agent** and **Oh My Pi**, enter `/login` in the terminal interface, complete authentication, and enter `/quit` to return to setup.
 - **Test connection**: Verifies the current executable and credentials without starting a new login flow. If a check fails, click **Details** to inspect the full CLI output.
 
 Each new session selects one configured provider. Available models, reasoning controls, in-flight steering, and session resumption depend on that provider's ACP capabilities.
@@ -48,6 +48,11 @@ absolute path in **Advanced**. Set `DEEPSEEK_API_KEY` there for API-key
 authentication and use **Test connection** to check session creation.
 Automatically detected installations use a Harness home for the current Team
 registration. Manage an external account through the CLI's ACP profile.
+
+For **Antigravity**, choose its built-in template and use **Install** for the
+official CLI (`agy`). Use **Log in** to run `agy acp --login` for interactive
+sign-in (or run `agy login` on the target machine), then use **Test connection**
+to verify session creation.
 
 ### Import existing project directories
 

@@ -95,17 +95,29 @@ deskfleet-daemon settings reset worktrees.cleanup --global
 
 如果不带 `--global` 修改或重置仅限宿主机全局的键，CLI 会拒绝并提示加上 `--global`。
 
-### 远程注册配置（`agentProviders`、`mcpServers`）
+### 登录与登出（`login`、`logout`）
 
-> [!NOTE]
-> 交互式 CLI 登录（`login`）计划在后续版本提供。当前远程注册管理命令主要面向已持有后端 Bearer Token 的脚本与自动化场景。
-
-管理 Team+Machine 作用域的 Agent 提供商与 MCP 服务器配置时，必须**同时**传入 `--team-id` 和 `--machine-id`，在环境变量中提供 `DESKFLEET_SERVER_URL` 与 `DESKFLEET_API_TOKEN`，并通过标准输入向 `create` / `set` 传入完整 JSON 对象：
+在管理远程 Team+Machine 资源前，可通过浏览器回环 PKCE 流程登录 CLI：
 
 ```sh
-export DESKFLEET_SERVER_URL="https://backend.example"
-export DESKFLEET_API_TOKEN="your-api-token"
+deskfleet-daemon login --server-url https://backend.example
+```
 
+`login` 会监听本机 `127.0.0.1` 回环回调，打开浏览器完成授权并通过 PKCE 换取会话凭证，随后以 `0600` 权限原子保存到 `<daemon directory>/cli-auth.json`（遵守 `DESKFLEET_DAEMON_DIRECTORY`，与 `config.json` 分离）。在无浏览器或远程终端环境中，`login` 会打印授权 URL，支持在终端直接粘贴最终回调 URL 或 `loginCode` 完成登录。
+
+退出登录时执行：
+
+```sh
+deskfleet-daemon logout
+```
+
+该命令会在服务端可达时吊销当前会话，并幂等清理本地 `cli-auth.json`。
+
+### 远程注册配置（`agentProviders`、`mcpServers`）
+
+管理 Team+Machine 作用域的 Agent 提供商与 MCP 服务器配置时，必须**同时**传入 `--team-id` 和 `--machine-id`。命令会自动读取 `deskfleet-daemon login` 保存的登录凭证；在 CI 或自动化脚本中，也可以通过环境变量 `DESKFLEET_SERVER_URL` 与 `DESKFLEET_API_TOKEN` 进行覆盖。`create` / `set` 从标准输入读取完整 JSON 对象：
+
+```sh
 deskfleet-daemon settings get agentProviders --team-id "$TEAM" --machine-id "$MACHINE"
 deskfleet-daemon settings create agentProviders --team-id "$TEAM" --machine-id "$MACHINE" < provider.json
 deskfleet-daemon settings set agentProviders "$ID" --team-id "$TEAM" --machine-id "$MACHINE" < changes.json
@@ -117,6 +129,8 @@ deskfleet-daemon settings remove mcpServers "$ID" --team-id "$TEAM" --machine-id
 ## 其他常用 `deskfleet-daemon` 命令
 
 ```sh
+deskfleet-daemon login --server-url https://backend.example
+deskfleet-daemon logout
 deskfleet-daemon status
 deskfleet-daemon prepare-enrollment --server-url https://backend.example --team-id "$TEAM"
 deskfleet-daemon enroll --server-url https://backend.example < machine-credentials.json

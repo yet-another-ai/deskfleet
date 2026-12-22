@@ -301,3 +301,37 @@ fn remote_text_input_focus_auto_opens_respects_dismissal_and_auto_closes() {
         ])
     );
 }
+
+#[test]
+fn drawer_toggle_requires_mobile_capability_and_releases_input_and_keyboard() {
+    assert_eq!(
+        effects(&window(false), ToolbarAction::ToggleDrawer),
+        json!([])
+    );
+    assert_eq!(
+        effects(&window(true), ToolbarAction::ToggleDrawer),
+        json!([])
+    );
+
+    let mut state = window(true);
+    state["canDrawer"] = json!(true);
+    state["keyboardOpen"] = json!(true);
+    assert_eq!(
+        effects(&state, ToolbarAction::ToggleDrawer),
+        json!([
+            {"type":"release","value":false},
+            {"type":"keyboard","value":false},
+            {"type":"drawer","value":true}
+        ])
+    );
+
+    state["drawer"] = json!(true);
+    state["keyboardOpen"] = json!(false);
+    assert_eq!(
+        effects(&state, ToolbarAction::ToggleDrawer),
+        json!([
+            {"type":"release","value":false},
+            {"type":"drawer","value":false}
+        ])
+    );
+}
