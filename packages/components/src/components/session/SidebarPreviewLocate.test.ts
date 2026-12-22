@@ -283,3 +283,78 @@ test("inline PreviewViewer inherits entryId from ConversationEntry and uses expl
     },
   })
 })
+
+test("image and video previews fill container width with inline max height, rotate in 90-degree steps, and toggle fullscreen", async () => {
+  const pinia = createPinia()
+  stores.push(pinia)
+  wrapper = mount(PreviewViewer, {
+    attachTo: document.body,
+    props: { kind: "image", content: "data:image/png;base64,AA==", mode: "inline" },
+    global: { plugins: [pinia, i18n, router], stubs: { Teleport: { inheritAttrs: false, template: "<slot />" } } },
+  })
+  await flushPromises()
+
+  const img = wrapper.get("img")
+  expect(img.classes()).toEqual(expect.arrayContaining(["block", "w-full", "max-h-96"]))
+  await wrapper.get('[data-preview-action="rotate-right"]').trigger("click")
+  expect(img.attributes("data-media-rotation")).toBe("90")
+  expect(img.attributes("style")).toContain("rotate(90deg)")
+  await wrapper.get('[data-preview-action="rotate-left"]').trigger("click")
+  await wrapper.get('[data-preview-action="rotate-left"]').trigger("click")
+  expect(img.attributes("data-media-rotation")).toBe("270")
+  await wrapper.get('[data-preview-action="reset"]').trigger("click")
+  expect(img.attributes("data-media-rotation")).toBe("0")
+
+  // Native fullscreen and fallback overlay
+  let fullscreenEl: Element | null = null
+  const origFsEl = Object.getOwnPropertyDescriptor(document, "fullscreenElement")
+  const origFsEnabled = Object.getOwnPropertyDescriptor(document, "fullscreenEnabled")
+  const origExit = Object.getOwnPropertyDescriptor(document, "exitFullscreen")
+  const request = vi.fn(async () => { fullscreenEl = wrapper!.element; document.dispatchEvent(new Event("fullscreenchange")) })
+  const exit = vi.fn(async () => { fullscreenEl = null; document.dispatchEvent(new Event("fullscreenchange")) })
+  Object.defineProperty(wrapper.element, "requestFullscreen", { configurable: true, value: request })
+  Object.defineProperty(document, "fullscreenElement", { configurable: true, get: () => fullscreenEl })
+  Object.defineProperty(document, "fullscreenEnabled", { configurable: true, get: () => true })
+  Object.defineProperty(document, "exitFullscreen", { configurable: true, value: exit })
+  try {
+    await wrapper.get('[data-preview-action="fullscreen"]').trigger("click")
+    await flushPromises()
+    expect(request).toHaveBeenCalledOnce()
+    expect(wrapper.attributes("data-preview-fullscreen")).toBe("true")
+    expect(wrapper.find('[data-preview-action="focus"]').exists()).toBe(false)
+    expect(img.classes()).not.toContain("max-h-96")
+
+    await wrapper.get('[data-preview-action="fullscreen"]').trigger("click")
+    await flushPromises()
+    expect(exit).toHaveBeenCalledOnce()
+    expect(wrapper.attributes("data-preview-fullscreen")).toBeUndefined()
+
+    request.mockRejectedValueOnce(new Error("Denied"))
+    await wrapper.get('[data-preview-action="fullscreen"]').trigger("click")
+    await flushPromises()
+    expect(wrapper.classes()).toEqual(expect.arrayContaining(["fixed", "inset-0"]))
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }))
+    await flushPromises()
+    expect(wrapper.attributes("data-preview-fullscreen")).toBeUndefined()
+
+    await wrapper.setProps({ kind: "video", content: "blob:http://localhost/clip.mp4" })
+    await flushPromises()
+    const video = wrapper.get("video")
+    expect(video.classes()).toEqual(expect.arrayContaining(["block", "w-full", "max-h-96"]))
+    await wrapper.get('[data-preview-action="rotate-right"]').trigger("click")
+    expect(video.attributes("data-media-rotation")).toBe("90")
+    expect(video.attributes("style")).toContain("rotate(90deg)")
+    expect(wrapper.find('[data-preview-action="fullscreen"]').exists()).toBe(true)
+
+    await wrapper.setProps({ kind: "audio", content: "data:audio/wav;base64,AA==" })
+    await flushPromises()
+    expect(wrapper.find('[data-preview-action="fullscreen"]').exists()).toBe(false)
+  } finally {
+    if (origFsEl) Object.defineProperty(document, "fullscreenElement", origFsEl)
+    else Reflect.deleteProperty(document, "fullscreenElement")
+    if (origFsEnabled) Object.defineProperty(document, "fullscreenEnabled", origFsEnabled)
+    else Reflect.deleteProperty(document, "fullscreenEnabled")
+    if (origExit) Object.defineProperty(document, "exitFullscreen", origExit)
+    else Reflect.deleteProperty(document, "exitFullscreen")
+  }
+})
