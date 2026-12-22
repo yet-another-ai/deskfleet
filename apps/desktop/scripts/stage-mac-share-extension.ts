@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process"
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { randomBytes } from "node:crypto"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 
@@ -86,39 +87,79 @@ function cscLinkToFile(link: string, directory: string): string {
   return file
 }
 
+export type MacShareCommandRunner = (
+  file: string,
+  args: readonly string[],
+  options?: { encoding?: BufferEncoding; stdio?: "pipe" | "ignore" },
+) => string | Buffer
+
+export function parseKeychainList(output: string): string[] {
+  return output
+    .split(/\r?\n/u)
+    .map(line => line.trim())
+    .filter(Boolean)
+    .map(line => (line.startsWith("\"") && line.endsWith("\"") ? line.slice(1, -1) : line))
+}
+
+const defaultCommandRunner: MacShareCommandRunner = (file, args, options) => {
+  if (options?.encoding) return execFileSync(file, args, { encoding: options.encoding })
+  return execFileSync(file, args, { stdio: options?.stdio ?? "pipe" })
+}
+
 /**
  * Electron Builder's signer ignores Contents/PlugIns (`MacTargetHelper.js`), so
  * sign our sandboxed Share Extension explicitly before the main app is sealed.
  */
-export function signMacShareExtension(appPath: string, env: NodeJS.ProcessEnv = process.env): void {
+export function signMacShareExtension(
+  appPath: string,
+  env: NodeJS.ProcessEnv = process.env,
+  runCommand: MacShareCommandRunner = defaultCommandRunner,
+): void {
   const appex = join(appPath, "Contents/PlugIns/DeskFleetShare.appex")
   if (!existsSync(appex)) return
   const entitlements = join(import.meta.dirname, "../native/macos-share/ShareExtension.entitlements")
   const link = env.CSC_LINK?.trim()
   if (!link) {
-    execFileSync("codesign", ["--force", "--sign", "-", "--options", "runtime", "--entitlements", entitlements, appex], { stdio: "pipe" })
+    runCommand("codesign", ["--force", "--sign", "-", "--options", "runtime", "--entitlements", entitlements, appex], { stdio: "pipe" })
     return
   }
-  const temporary = mkdtempSync(join(tmpdir(), "deskfleet-mac-share-sign-"))
+  const temporary = realpathSync(mkdtempSync(join(tmpdir(), "deskfleet-mac-share-sign-")))
   const keychain = join(temporary, "signing.keychain-db")
-  const password = "deskfleet-mac-share"
+  const password = randomBytes(32).toString("base64")
   try {
     const certificate = cscLinkToFile(link, temporary)
-    execFileSync("security", ["create-keychain", "-p", password, keychain], { stdio: "pipe" })
+    const previousKeychains = parseKeychainList(
+      String(runCommand("security", ["list-keychains", "-d", "user"], { encoding: "utf8" })),
+    )
+    runCommand("security", ["create-keychain", "-p", password, keychain], { stdio: "pipe" })
+    let searchListUpdated = false
     try {
-      execFileSync("security", ["set-keychain-settings", "-lut", "21600", keychain], { stdio: "pipe" })
-      execFileSync("security", ["unlock-keychain", "-p", password, keychain], { stdio: "pipe" })
-      execFileSync("security", ["import", certificate, "-P", env.CSC_KEY_PASSWORD ?? "", "-A", "-t", "cert", "-f", "pkcs12", "-k", keychain], { stdio: "pipe" })
-      execFileSync("security", ["set-key-partition-list", "-S", "apple-tool:,apple:", "-k", password, keychain], { stdio: "pipe" })
-      const identities = execFileSync("security", ["find-identity", "-v", "-p", "codesigning", keychain], { encoding: "utf8" })
+      runCommand("security", ["set-keychain-settings", "-lut", "21600", keychain], { stdio: "pipe" })
+      runCommand("security", ["unlock-keychain", "-p", password, keychain], { stdio: "pipe" })
+      // `codesign --keychain` on macOS 26 fails with `no identity found` unless the temporary
+      // keychain is also on the user's keychain search list (matching electron-builder's macCodeSign).
+      const searchList = previousKeychains.includes(keychain) ? previousKeychains : [keychain, ...previousKeychains]
+      runCommand("security", ["list-keychains", "-d", "user", "-s", ...searchList], { stdio: "pipe" })
+      searchListUpdated = true
+      runCommand("security", [
+        "import", certificate, "-P", env.CSC_KEY_PASSWORD ?? "", "-f", "pkcs12",
+        "-k", keychain, "-T", "/usr/bin/codesign", "-T", "/usr/bin/security",
+      ], { stdio: "pipe" })
+      runCommand("security", [
+        "set-key-partition-list", "-S", "apple-tool:,apple:,codesign:", "-s", "-k", password, keychain,
+      ], { stdio: "pipe" })
+      const identities = String(runCommand("security", ["find-identity", "-v", "-p", "codesigning", keychain], { encoding: "utf8" }))
       const identity = identities.match(/\b([0-9A-F]{40})\s+"/u)?.[1]
       if (!identity) throw new Error("Could not find an imported codesigning identity for the macOS Share Extension")
-      execFileSync("codesign", [
+      runCommand("codesign", [
         "--force", "--timestamp", "--options", "runtime", "--entitlements", entitlements,
         "--keychain", keychain, "--sign", identity, appex,
       ], { stdio: "pipe" })
     } finally {
-      try { execFileSync("security", ["delete-keychain", keychain], { stdio: "ignore" }) } catch { /* Best-effort cleanup */ }
+      if (searchListUpdated && previousKeychains.length > 0) {
+        try { runCommand("security", ["list-keychains", "-d", "user", "-s", ...previousKeychains], { stdio: "ignore" }) } catch { /* Best-effort cleanup */ }
+      }
+      try { runCommand("security", ["delete-keychain", keychain], { stdio: "ignore" }) } catch { /* Best-effort cleanup */ }
     }
   } finally {
     rmSync(temporary, { recursive: true, force: true })
