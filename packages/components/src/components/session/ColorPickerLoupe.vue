@@ -110,15 +110,14 @@ function sampleAt(clientX: number, clientY: number): ColorSample | undefined {
     return toHex(pixels.data[i] ?? 0, pixels.data[i + 1] ?? 0, pixels.data[i + 2] ?? 0)
   }
   const grid = Array.from({ length: 49 }, (_, idx) => cellAt(px + (idx % 7) - 3, py + Math.floor(idx / 7) - 3))
-  const box = props.target?.getBoundingClientRect()
-  const rx = box && box.width > 0 ? clientX - box.left : clientX
-  const ry = box && box.height > 0 ? clientY - box.top : clientY
-  return {
-    hex: grid[24]!,
-    grid,
-    x: box && rx + 116 > box.width ? Math.max(8, rx - 108) : rx + 14,
-    y: box && ry + 108 > box.height ? Math.max(8, ry - 100) : ry + 14,
-  }
+  const vw = window.innerWidth > 0 ? window.innerWidth : rect.x + rect.width
+  const vh = window.innerHeight > 0 ? window.innerHeight : rect.y + rect.height
+  const loupeWidth = 100
+  const loupeHeight = 96
+  const x = Math.round(Math.min(Math.max(8, vw - loupeWidth - 8), Math.max(8, clientX - loupeWidth / 2)))
+  const above = clientY - loupeHeight - 16
+  const y = Math.round(above >= 8 ? above : Math.min(Math.max(8, vh - loupeHeight - 8), clientY + 18))
+  return { hex: grid[24]!, grid, x, y }
 }
 
 async function copyColor(): Promise<void> {
@@ -209,7 +208,10 @@ async function pickViaEyeDropper(): Promise<void> {
     const hex = await pick(controller.signal)
     if (!open.value || version !== captureGeneration) return
     if (!hex) { close(); return }
-    sample.value = { hex: hex.toUpperCase(), grid: [], x: 12, y: 12 }
+    const box = props.target?.getBoundingClientRect()
+    const x = Math.max(8, Math.round((box?.left ?? 0) + 12))
+    const y = Math.max(8, Math.round((box?.top ?? 0) + 12))
+    sample.value = { hex: hex.toUpperCase(), grid: [], x, y }
     pinned.value = true
   } catch {
     if (version === captureGeneration) close()
@@ -230,9 +232,11 @@ watch(() => props.target, () => {
 })
 
 useEventListener(window, "resize", () => { if (open.value && !pinned.value) close() })
+useEventListener(window, "scroll", () => { if (open.value) close() }, { capture: true })
 
 onClickOutside(overlay, event => {
-  if (open.value && !(event.target as Element | null)?.closest?.('[data-preview-action="color-picker"]')) close()
+  const el = event.target as Element | null
+  if (open.value && !el?.closest?.('[data-preview-action="color-picker"], [data-color-picker-loupe]')) close()
 })
 
 onKeyStroke("Escape", event => {
@@ -258,44 +262,46 @@ onBeforeUnmount(close)
     @pointerleave="onPointerLeave"
     @click.prevent.stop="onOverlayClick"
   >
-    <div
-      v-if="sample"
-      data-color-picker-loupe
-      :data-color-picker-hex="sample.hex"
-      :data-pinned="pinned ? 'true' : undefined"
-      class="app-no-drag absolute z-30 flex flex-col items-center gap-1 select-none"
-      :class="pinned ? 'pointer-events-auto cursor-default' : 'pointer-events-none'"
-      :style="{ left: `${sample.x}px`, top: `${sample.y}px` }"
-      @pointerdown.stop
-      @pointermove.stop
-      @click.stop
-    >
-      <div v-if="sample.grid.length" data-color-picker-grid class="grid h-16 w-16 grid-cols-7 grid-rows-7 overflow-hidden rounded-full border-2 border-ui-border-strong bg-ui-canvas shadow-ui-popover">
-        <span
-          v-for="(cellColor, index) in sample.grid"
-          :key="index"
-          :data-color-picker-center="index === 24 ? 'true' : undefined"
-          :class="index === 24 && 'z-10 ring-1 ring-white outline-1 outline-black/60'"
-          :style="{ backgroundColor: cellColor }"
-        />
+    <Teleport to="body">
+      <div
+        v-if="sample"
+        data-color-picker-loupe
+        :data-color-picker-hex="sample.hex"
+        :data-pinned="pinned ? 'true' : undefined"
+        class="app-no-drag fixed z-50 flex flex-col items-center gap-1 select-none"
+        :class="pinned ? 'pointer-events-auto cursor-default' : 'pointer-events-none'"
+        :style="{ left: `${sample.x}px`, top: `${sample.y}px` }"
+        @pointerdown.stop
+        @pointermove.stop
+        @click.stop
+      >
+        <div v-if="sample.grid.length" data-color-picker-grid class="grid h-16 w-16 grid-cols-7 grid-rows-7 overflow-hidden rounded-full border-2 border-ui-border-strong bg-ui-canvas shadow-ui-popover">
+          <span
+            v-for="(cellColor, index) in sample.grid"
+            :key="index"
+            :data-color-picker-center="index === 24 ? 'true' : undefined"
+            :class="index === 24 && 'z-10 ring-1 ring-white outline-1 outline-black/60'"
+            :style="{ backgroundColor: cellColor }"
+          />
+        </div>
+        <div class="flex items-center gap-1.5 rounded-md border border-ui-border bg-ui-canvas/95 py-0.5 pr-1 pl-2 font-mono text-[11px] font-medium text-ui-text shadow-ui-card backdrop-blur-xs">
+          <span data-color-picker-loupe-swatch class="h-2.5 w-2.5 shrink-0 rounded-full border border-ui-border-strong" :style="{ backgroundColor: sample.hex }" />
+          <span>{{ sample.hex }}</span>
+          <button
+            type="button"
+            data-color-picker-copy
+            :data-preview-color="sample.hex"
+            :data-copied="copied ? 'true' : undefined"
+            :aria-label="t(copied ? 'common.copied' : 'common.copyLabel', { label: sample.hex })"
+            :title="t(copied ? 'common.copied' : 'common.copyLabel', { label: sample.hex })"
+            class="inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded text-ui-text-muted ui-motion hover:bg-ui-hover hover:text-ui-text active:scale-[0.95]"
+            @click.stop="copyColor"
+          >
+            <Check v-if="copied" :size="12" aria-hidden="true" />
+            <Copy v-else :size="12" aria-hidden="true" />
+          </button>
+        </div>
       </div>
-      <div class="flex items-center gap-1.5 rounded-md border border-ui-border bg-ui-canvas/95 py-0.5 pr-1 pl-2 font-mono text-[11px] font-medium text-ui-text shadow-ui-card backdrop-blur-xs">
-        <span data-color-picker-loupe-swatch class="h-2.5 w-2.5 shrink-0 rounded-full border border-ui-border-strong" :style="{ backgroundColor: sample.hex }" />
-        <span>{{ sample.hex }}</span>
-        <button
-          type="button"
-          data-color-picker-copy
-          :data-preview-color="sample.hex"
-          :data-copied="copied ? 'true' : undefined"
-          :aria-label="t(copied ? 'common.copied' : 'common.copyLabel', { label: sample.hex })"
-          :title="t(copied ? 'common.copied' : 'common.copyLabel', { label: sample.hex })"
-          class="inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded text-ui-text-muted ui-motion hover:bg-ui-hover hover:text-ui-text active:scale-[0.95]"
-          @click.stop="copyColor"
-        >
-          <Check v-if="copied" :size="12" aria-hidden="true" />
-          <Copy v-else :size="12" aria-hidden="true" />
-        </button>
-      </div>
-    </div>
+    </Teleport>
   </div>
 </template>

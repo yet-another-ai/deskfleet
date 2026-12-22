@@ -185,6 +185,10 @@ test("picks colors via platform capturePage across previews, pins loupe on click
     await wrapper.get("[data-color-picker-overlay]").trigger("pointermove", { clientX: 50, clientY: 40 })
     expect(wrapper.get("[data-color-picker-loupe]").attributes("data-color-picker-hex")).toBe("#C8C8F6")
     expect(wrapper.findAll("[data-color-picker-grid] > span")).toHaveLength(49)
+    const leftAt50 = Number.parseFloat((wrapper.get("[data-color-picker-loupe]").element as HTMLElement).style.left)
+    await wrapper.get("[data-color-picker-overlay]").trigger("pointermove", { clientX: 190, clientY: 40 })
+    const leftAt190 = Number.parseFloat((wrapper.get("[data-color-picker-loupe]").element as HTMLElement).style.left)
+    expect(leftAt190).toBeGreaterThan(leftAt50)
 
     await wrapper.get("[data-color-picker-overlay]").trigger("click", { clientX: 70, clientY: 60 })
     expect(wrapper.get("[data-color-picker-loupe]").attributes("data-pinned")).toBe("true")
