@@ -2,13 +2,14 @@
 import { LoaderCircle } from "@lucide/vue"
 import { useMutationObserver } from "@vueuse/core"
 import { getActivePinia } from "pinia"
-import { DiffModeEnum, DiffView } from "@git-diff-view/vue"
+import { DiffModeEnum, DiffView, type DiffFile } from "@git-diff-view/vue"
 import { computed, nextTick, onMounted, ref, useTemplateRef, watchPostEffect } from "vue"
 import { useI18n } from "vue-i18n"
 import type { GitFileDiff } from "@deskfleet/protocol/git"
 import { focusComposerInput, useLineCommentSelection } from "../../composables/useInlineComments.ts"
 import { fileCodeLanguage } from "../../services/code-highlight.ts"
 import { useAgentSessionsStore } from "../../stores/agent-sessions.ts"
+import { createGitDiffLineDom } from "./git-diff-line-dom.ts"
 import { diffCommentTargetKey, indexDiffLines, isCommentableDiffLine, parseGitDiffLines, prepareGitDiff, selectedDiffLineIndices, syncDiffAttachments } from "./git-diff-lines.ts"
 import { gitDiffHighlighter } from "./git-diff-highlighter.ts"
 
@@ -27,6 +28,14 @@ const lines = computed(() => parseGitDiffLines(props.diff?.patch))
 const lineIndexes = computed(() => indexDiffLines(lines.value))
 const prepared = computed(() => prepareGitDiff(props.diff?.patch))
 const root = useTemplateRef<HTMLElement>("root")
+const diffView = useTemplateRef<{ getDiffFileInstance: () => DiffFile | null }>("diffView")
+const lineDom = createGitDiffLineDom({
+  root: () => root.value,
+  diffFile: () => diffView.value?.getDiffFileInstance(),
+  lines: () => lines.value,
+  lineIndexes: () => lineIndexes.value,
+  commentLabel: lineNumber => t("panel.addLineComment", { line: lineNumber }),
+})
 
 const diffTheme = ref<"light" | "dark">("light")
 function syncTheme(): void {
@@ -66,96 +75,30 @@ const { isLineSelected, isLineActive, onLinePointerDown, onLinePointerEnter, onL
   attachments: () => (props.diff && agents ? agents.draftAttachments[props.diff.sessionId] ?? [] : []),
   targetKey: () => (props.diff ? diffCommentTargetKey(props.diff) : undefined),
   root,
-  findLine: (el, i) => el.querySelector<HTMLElement>(`[data-line-index="${i}"]`),
+  findLine: (_el, index) => lineDom.lineElement(index),
 })
 
-function lineIndexAt(target: EventTarget | null): number | undefined {
-  if (!(target instanceof Element)) return undefined
-  const control = target.closest<HTMLElement>("[data-diff-line-select]")
-  const raw = control?.getAttribute("data-line-index")
-  return raw === null || raw === undefined ? undefined : Number(raw)
-}
 function onDiffClick(event: MouseEvent): void {
-  if (event.target instanceof Element && event.target.closest("button, a, input, textarea")) return
-  const index = lineIndexAt(event.target)
+  const index = lineDom.lineIndexAt(event.target)
   if (index !== undefined) onLineClick(index, event)
 }
 function onDiffPointerDown(event: PointerEvent): void {
-  if (event.target instanceof Element && event.target.closest("button, a, input, textarea")) return
-  const index = lineIndexAt(event.target)
+  const index = lineDom.lineIndexAt(event.target)
   if (index !== undefined) onLinePointerDown(index, event)
 }
 function onDiffPointerOver(event: PointerEvent): void {
-  const index = lineIndexAt(event.target)
+  const index = lineDom.lineIndexAt(event.target)
   if (index !== undefined) onLinePointerEnter(index)
 }
 
 function decorateRows(): void {
-  const oldMap = lineIndexes.value.old
-  const newMap = lineIndexes.value.new
-  const selected = lines.value.map((_, index) => isLineSelected(index))
-  const active = lines.value.map((_, index) => isLineActive(index))
-  const el = root.value
-  if (!el) return
-  const seenCells = new Set<HTMLElement>()
-  const seenRows = new Set<HTMLElement>()
-  for (const cell of el.querySelectorAll<HTMLElement>("td.diff-line-num, td.diff-line-old-num, td.diff-line-new-num")) {
-    const row = cell.closest<HTMLElement>("tr[data-line]")
-    if (!row) continue
-    const side = cell.dataset.side ?? row.dataset.side
-    let index: number | undefined
-    if (side === "old" || side === "new") {
-      const raw = cell.querySelector<HTMLElement>("[data-line-num]")?.dataset.lineNum
-      const lineNumber = raw === undefined ? undefined : Number(raw)
-      if (lineNumber !== undefined && Number.isFinite(lineNumber)) index = side === "old" ? oldMap.get(lineNumber) : newMap.get(lineNumber)
-    } else if (cell.matches("td.diff-line-old-num")) {
-      const raw = cell.querySelector<HTMLElement>("[data-line-num]")?.dataset.lineNum
-      const lineNumber = raw === undefined ? undefined : Number(raw)
-      if (lineNumber !== undefined && Number.isFinite(lineNumber)) index = oldMap.get(lineNumber)
-    } else if (cell.matches("td.diff-line-new-num")) {
-      const raw = cell.querySelector<HTMLElement>("[data-line-num]")?.dataset.lineNum
-      const lineNumber = raw === undefined ? undefined : Number(raw)
-      if (lineNumber !== undefined && Number.isFinite(lineNumber)) index = newMap.get(lineNumber)
-    } else {
-      const oldRaw = cell.querySelector<HTMLElement>("[data-line-old-num]")?.dataset.lineOldNum
-      const newRaw = cell.querySelector<HTMLElement>("[data-line-new-num]")?.dataset.lineNewNum
-      const oldNumber = oldRaw === undefined ? undefined : Number(oldRaw)
-      const newNumber = newRaw === undefined ? undefined : Number(newRaw)
-      if (newNumber !== undefined && Number.isFinite(newNumber)) index = newMap.get(newNumber)
-      if (index === undefined && oldNumber !== undefined && Number.isFinite(oldNumber)) index = oldMap.get(oldNumber)
-    }
-    if (index === undefined) continue
-    const line = lines.value[index]!
-    const lineNumber = line.after ?? line.before ?? ""
-    cell.dataset.diffLineSelect = ""
-    cell.dataset.lineIndex = String(index)
-    if (selected[index]) cell.dataset.lineSelected = "true"
-    else delete cell.dataset.lineSelected
-    if (active[index]) cell.dataset.commentActive = "true"
-    else delete cell.dataset.commentActive
-    cell.setAttribute("aria-label", t("panel.addLineComment", { line: lineNumber }))
-    cell.setAttribute("aria-pressed", selected[index] ? "true" : "false")
-    cell.setAttribute("role", "button")
-    row.dataset.lineIndex = String(index)
-    row.dataset.lineKind = line.kind
-    seenCells.add(cell)
-    seenRows.add(row)
+  const selected = new Set<number>()
+  const active = new Set<number>()
+  for (let index = 0; index < lines.value.length; index++) {
+    if (isLineSelected(index)) selected.add(index)
+    if (isLineActive(index)) active.add(index)
   }
-  for (const cell of el.querySelectorAll<HTMLElement>("[data-diff-line-select]")) {
-    if (seenCells.has(cell)) continue
-    delete cell.dataset.diffLineSelect
-    delete cell.dataset.lineIndex
-    delete cell.dataset.lineSelected
-    delete cell.dataset.commentActive
-    cell.removeAttribute("aria-label")
-    cell.removeAttribute("aria-pressed")
-    cell.removeAttribute("role")
-  }
-  for (const row of el.querySelectorAll<HTMLElement>("tr[data-line-index]")) {
-    if (seenRows.has(row)) continue
-    delete row.dataset.lineIndex
-    delete row.dataset.lineKind
-  }
+  lineDom.decorate(selected, active)
 }
 
 watchPostEffect(decorateRows)
@@ -179,6 +122,7 @@ useMutationObserver(root, decorateRows, { childList: true, subtree: true })
       </ul>
       <DiffView
         v-if="diffData"
+        ref="diffView"
         :data="diffData"
         :diff-view-mode="diffMode"
         :diff-view-wrap="wrap"
