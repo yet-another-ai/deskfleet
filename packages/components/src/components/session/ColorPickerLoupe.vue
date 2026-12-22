@@ -25,7 +25,7 @@ let frame: CapturedFrame | undefined
 let lastPointer: { x: number; y: number } | undefined
 let captureGeneration = 0
 let touchPicking = false
-let suppressClick = false
+let suppressClickUntil = 0
 let eyeDropperAbort: AbortController | undefined
 
 const toHex = (r: number, g: number, b: number) =>
@@ -133,7 +133,7 @@ function close(): void {
   eyeDropperAbort?.abort()
   eyeDropperAbort = undefined
   touchPicking = false
-  suppressClick = false
+  suppressClickUntil = 0
   open.value = false
   pinned.value = false
   copied.value = false
@@ -144,9 +144,9 @@ function close(): void {
 }
 
 function onPointerDown(event: PointerEvent): void {
-  if (!open.value || pinned.value) return
-  suppressClick = false
-  if (event.pointerType === "mouse") return
+  if (!open.value) return
+  suppressClickUntil = 0
+  if (pinned.value || event.pointerType === "mouse") return
   touchPicking = true
   lastPointer = { x: event.clientX, y: event.clientY }
   sample.value = sampleAt(event.clientX, event.clientY)
@@ -161,7 +161,7 @@ function onPointerMove(event: PointerEvent): void {
 function onPointerUp(event: PointerEvent): void {
   if (!open.value || !touchPicking) return
   touchPicking = false
-  suppressClick = true
+  suppressClickUntil = performance.now() + 400
   const next = sampleAt(event.clientX, event.clientY) ?? sample.value
   if (!next) {
     close()
@@ -181,8 +181,8 @@ function onPointerLeave(): void {
 
 function onOverlayClick(event: MouseEvent): void {
   if (!open.value) return
-  if (suppressClick) {
-    suppressClick = false
+  if (performance.now() < suppressClickUntil) {
+    suppressClickUntil = 0
     return
   }
   if (pinned.value) {

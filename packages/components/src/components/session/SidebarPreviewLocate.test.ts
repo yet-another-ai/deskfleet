@@ -213,6 +213,10 @@ test("picks colors via platform capturePage across previews, pins loupe on click
     expect(wrapper.get("[data-color-picker-loupe]").attributes("data-pinned")).toBe("true")
     await wrapper.get("[data-color-picker-overlay]").trigger("click", { clientX: 20, clientY: 10 })
     expect(wrapper.get("[data-color-picker-loupe]").attributes("data-pinned")).toBe("true")
+    // A subsequent touch tap after pinning (even if no synthetic click followed a drag) closes on the first tap.
+    await wrapper.get("[data-color-picker-overlay]").trigger("pointerdown", { pointerType: "touch", clientX: 40, clientY: 10 })
+    await wrapper.get("[data-color-picker-overlay]").trigger("click", { clientX: 40, clientY: 10 })
+    expect(wrapper.find("[data-color-picker-loupe]").exists()).toBe(false)
     expect(capturePage).toHaveBeenLastCalledWith({ x: 0, y: 0, width: 160, height: 80 })
 
     wrapper.unmount()
