@@ -51,3 +51,12 @@ export const Collapsed: Story = {
     expanded: false,
   },
 }
+
+export const LargeDiffPrompt: Story = {
+  args: {
+    expanded: false,
+    viewed: false,
+    change: { ...sampleChange, additions: 420, deletions: 80 },
+    prompt: "large",
+  },
+}

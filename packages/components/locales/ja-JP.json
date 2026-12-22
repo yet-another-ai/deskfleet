@@ -1843,6 +1843,26 @@
     "markViewed": "確認済みにする",
     "markUnviewed": "未確認にする",
     "comments": "コメント ({count})",
+    "diffstat": "{additions} 行追加、{deletions} 行削除",
+    "viewedCount": "確認済み {viewed} / {total}",
+    "viewedProgress": "確認済みの進捗",
+    "filesChanged": "変更ファイル {count} 件",
+    "expandAll": "すべて展開",
+    "collapseAll": "すべて折りたたむ",
+    "diffSettings": "差分の設定",
+    "diffViewMode": {
+      "unified": "統合表示",
+      "split": "分割表示"
+    },
+    "softWrap": "折り返し",
+    "hideViewed": "確認済みを非表示",
+    "loadDiff": "差分を読み込む",
+    "viewFile": "ファイルを表示",
+    "collapseReason": {
+      "large": "大きな差分を非表示にしています。確認するときに読み込んでください。",
+      "generated": "生成ファイルまたはロックファイルの差分を非表示にしています。",
+      "deleted": "削除されたファイルの差分を非表示にしています。"
+    },
     "diffEmptySelection": "変更されたファイルを選択すると差分が表示されます。",
     "closeDiff": "差分を閉じる",
     "diffLoading": "差分を読み込み中…",
