@@ -1863,6 +1863,7 @@
       "split": "并排视图"
     },
     "softWrap": "自动换行",
+    "hideWhitespace": "隐藏空白变更",
     "hideViewed": "隐藏已查看",
     "loadDiff": "加载差异",
     "viewFile": "查看文件",
@@ -1878,6 +1879,7 @@
     "binaryDiff": "二进制文件已变更，无法显示文本差异。",
     "emptyDiff": "此差异中已无变更。",
     "truncatedDiff": "差异内容较大，仅显示开头部分。",
+    "contextTruncated": "文件过大，无法展开上下文行。",
     "addLineComment": "评论第 {line} 行",
     "changeKind": {
       "branch": "分支变更",
