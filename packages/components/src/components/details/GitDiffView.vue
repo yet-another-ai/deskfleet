@@ -1,15 +1,15 @@
 <script setup lang="ts">
 import { LoaderCircle } from "@lucide/vue"
-import { useMutationObserver } from "@vueuse/core"
 import { getActivePinia } from "pinia"
 import { DiffModeEnum, DiffView, type DiffFile } from "@git-diff-view/vue"
-import { computed, nextTick, onMounted, ref, useTemplateRef, watchPostEffect } from "vue"
+import { computed, nextTick, ref, useId, useTemplateRef, watch } from "vue"
 import { useI18n } from "vue-i18n"
 import type { GitFileDiff } from "@deskfleet/protocol/git"
 import { focusComposerInput, useLineCommentSelection } from "../../composables/useInlineComments.ts"
 import { fileCodeLanguage } from "../../services/code-highlight.ts"
 import { useAgentSessionsStore } from "../../stores/agent-sessions.ts"
-import { createGitDiffLineDom } from "./git-diff-line-dom.ts"
+import { useAppearanceStore } from "../../stores/appearance.ts"
+import { gitDiffLineElement, gitDiffLineHighlightStyle, gitDiffLineIndexAt } from "./git-diff-line-view.ts"
 import { diffCommentTargetKey, indexDiffLines, isCommentableDiffLine, parseGitDiffLines, prepareGitDiff, selectedDiffLineIndices, syncDiffAttachments } from "./git-diff-lines.ts"
 import { gitDiffHighlighter } from "./git-diff-highlighter.ts"
 
@@ -24,25 +24,16 @@ const props = withDefaults(defineProps<{
 const { t } = useI18n()
 const activePinia = getActivePinia()
 const agents = activePinia ? useAgentSessionsStore(activePinia) : undefined
+const appearance = activePinia ? useAppearanceStore(activePinia) : undefined
 const lines = computed(() => parseGitDiffLines(props.diff?.patch))
 const lineIndexes = computed(() => indexDiffLines(lines.value))
 const prepared = computed(() => prepareGitDiff(props.diff?.patch))
 const root = useTemplateRef<HTMLElement>("root")
+const scope = useId()
 const diffView = useTemplateRef<{ getDiffFileInstance: () => DiffFile | null }>("diffView")
-const lineDom = createGitDiffLineDom({
-  root: () => root.value,
-  diffFile: () => diffView.value?.getDiffFileInstance(),
-  lines: () => lines.value,
-  lineIndexes: () => lineIndexes.value,
-  commentLabel: lineNumber => t("panel.addLineComment", { line: lineNumber }),
-})
+const lineViewVersion = ref(0)
 
-const diffTheme = ref<"light" | "dark">("light")
-function syncTheme(): void {
-  diffTheme.value = document.documentElement.dataset.theme === "dark" ? "dark" : "light"
-}
-syncTheme()
-useMutationObserver(document.documentElement, syncTheme, { attributes: true, attributeFilter: ["data-theme"] })
+const diffTheme = computed<"light" | "dark">(() => appearance?.isDark ? "dark" : "light")
 
 const diffData = computed(() => {
   const diff = props.diff
@@ -55,6 +46,13 @@ const diffData = computed(() => {
   }
 })
 const diffMode = computed(() => props.viewMode === "split" ? DiffModeEnum.Split : DiffModeEnum.Unified)
+watch(diffData, () => {
+  void nextTick().then(() => { lineViewVersion.value++ })
+}, { flush: "post" })
+
+function lineViewOptions() {
+  return { file: diffView.value?.getDiffFileInstance(), mode: props.viewMode, lines: lines.value, indexes: lineIndexes.value }
+}
 
 const canComment = computed(() => Boolean(props.diff && !props.diff.binary && props.connected && agents))
 const committedIndices = computed(() => (props.diff && agents ? selectedDiffLineIndices(agents.draftAttachments[props.diff.sessionId] ?? [], props.diff, lines.value) : new Set<number>()))
@@ -75,39 +73,49 @@ const { isLineSelected, isLineActive, onLinePointerDown, onLinePointerEnter, onL
   attachments: () => (props.diff && agents ? agents.draftAttachments[props.diff.sessionId] ?? [] : []),
   targetKey: () => (props.diff ? diffCommentTargetKey(props.diff) : undefined),
   root,
-  findLine: (_el, index) => lineDom.lineElement(index),
+  findLine: (el, index) => gitDiffLineElement(el, index, lineViewOptions()),
 })
 
+function lineIndexAt(target: EventTarget | null): number | undefined {
+  return gitDiffLineIndexAt(target, lineViewOptions())
+}
 function onDiffClick(event: MouseEvent): void {
-  const index = lineDom.lineIndexAt(event.target)
+  const index = lineIndexAt(event.target)
   if (index !== undefined) onLineClick(index, event)
 }
 function onDiffPointerDown(event: PointerEvent): void {
-  const index = lineDom.lineIndexAt(event.target)
+  const index = lineIndexAt(event.target)
   if (index !== undefined) onLinePointerDown(index, event)
 }
 function onDiffPointerOver(event: PointerEvent): void {
-  const index = lineDom.lineIndexAt(event.target)
+  const index = lineIndexAt(event.target)
   if (index !== undefined) onLinePointerEnter(index)
 }
 
-function decorateRows(): void {
+const selectedLineIndexes = computed(() => {
   const selected = new Set<number>()
+  for (let index = 0; index < lines.value.length; index++) if (isLineSelected(index)) selected.add(index)
+  return selected
+})
+const activeLineIndexes = computed(() => {
   const active = new Set<number>()
-  for (let index = 0; index < lines.value.length; index++) {
-    if (isLineSelected(index)) selected.add(index)
-    if (isLineActive(index)) active.add(index)
-  }
-  lineDom.decorate(selected, active)
-}
-
-watchPostEffect(decorateRows)
-onMounted(() => { void nextTick().then(decorateRows) })
-useMutationObserver(root, decorateRows, { childList: true, subtree: true })
+  for (let index = 0; index < lines.value.length; index++) if (isLineActive(index)) active.add(index)
+  return active
+})
+const highlightStyle = computed(() => {
+  void lineViewVersion.value
+  return gitDiffLineHighlightStyle({
+    ...lineViewOptions(),
+    scope,
+    selected: selectedLineIndexes.value,
+    active: activeLineIndexes.value,
+  })
+})
 </script>
 
 <template>
-  <div ref="root" @click="onDiffClick" @pointerdown="onDiffPointerDown" @pointerover="onDiffPointerOver" @pointerenter.capture="onDiffPointerOver">
+  <div ref="root" :data-git-diff-scope="scope" @click="onDiffClick" @pointerdown="onDiffPointerDown" @pointerover="onDiffPointerOver" @pointerenter.capture="onDiffPointerOver">
+    <component :is="'style'" data-git-diff-highlight v-text="highlightStyle" />
     <div v-if="error || !connected" class="border-b border-ui-border px-3 py-2 text-[13px]">
       <p v-if="error" class="m-0 break-words text-ui-danger" role="alert">{{ error }}</p>
       <p v-if="!connected" class="m-0 text-ui-warning" role="status">{{ t('panel.gitPaused') }}</p>

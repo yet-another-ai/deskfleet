@@ -94,8 +94,10 @@ const labels = (store: ReturnType<typeof useAgentSessionsStore>) =>
 
 test("clicking, toggling, splitting, Shift-clicking, cross-hunk dragging, and composer removal sync draftAttachments", async () => {
   const { wrapper, store, textarea } = await mountDiff()
-  const buttons = wrapper.findAll("[data-diff-line-select]")
-  const selectedCount = () => wrapper.findAll('[data-line-selected="true"]').length
+  const buttons = wrapper.findAll("td.diff-line-num, td.diff-line-old-num, td.diff-line-new-num")
+  const selectedCount = () => new Set(
+    [...(wrapper.get("[data-git-diff-highlight]").element.textContent ?? "").matchAll(/tr\[data-line="(\d+)"\]/g)].map(match => match[1]),
+  ).size
 
   await buttons[2]!.trigger("click")
   await flushPromises()
@@ -185,8 +187,9 @@ test("uses the Shiki diff renderer, strips patch headers, preserves metadata and
   await flushPromises()
   expect(wrapper.find(".split-diff-view").exists()).toBe(true)
   expect(wrapper.find(".unified-diff-view").exists()).toBe(false)
-  const added = wrapper.get('tr[data-line-index="8"][data-line-kind="added"]')
-  await added.get('[data-diff-line-select][data-line-index="8"]').trigger("click")
+  const added = wrapper.findAll("tr[data-line]").find(row => row.find('.diff-line-content-operator[data-operator="+"]').exists())
+  expect(added).toBeDefined()
+  await added!.find("td.diff-line-new-num, td.diff-line-num").trigger("click")
   await flushPromises()
   expect(labels(store)).toEqual(["src/app.ts · L1"])
 })

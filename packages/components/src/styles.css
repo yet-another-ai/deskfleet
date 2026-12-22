@@ -728,22 +728,10 @@ span[style*="--shiki-light"] {
 }
 
 /* Git diff line comments: the gutter cell selects lines; content stays selectable for copy-paste. */
-.diff-tailwindcss-wrapper td[data-diff-line-select] {
+.diff-tailwindcss-wrapper td.diff-line-num,
+.diff-tailwindcss-wrapper td.diff-line-old-num,
+.diff-tailwindcss-wrapper td.diff-line-new-num {
   cursor: pointer;
-}
-.diff-tailwindcss-wrapper td[data-line-selected="true"],
-.diff-tailwindcss-wrapper td[data-line-selected="true"] + td {
-  background-color: color-mix(in srgb, var(--ui-color-accent) 15%, transparent) !important;
-}
-.diff-tailwindcss-wrapper td[data-line-selected="true"] {
-  box-shadow: inset 2px 0 0 var(--ui-color-accent);
-}
-.diff-tailwindcss-wrapper td[data-comment-active="true"],
-.diff-tailwindcss-wrapper td[data-comment-active="true"] + td {
-  background-color: color-mix(in srgb, var(--ui-color-accent) 28%, transparent) !important;
-}
-.diff-tailwindcss-wrapper td[data-comment-active="true"] {
-  box-shadow: inset 3px 0 0 var(--ui-color-accent);
 }
 .diff-tailwindcss-wrapper .git-diff-view {
   font-family: var(--ui-font-mono);
