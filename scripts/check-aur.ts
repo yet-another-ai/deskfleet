@@ -57,6 +57,8 @@ try {
       test ! -e /usr/bin/deskfleet
       test ! -e /opt/deskfleet
       test ! -e /usr/share/applications/io.github.yet_another_ai.deskfleet.desktop
+      test ! -e /usr/share/applications/io.github.yet_another_ai.deskfleet.share.desktop
+      test ! -e /usr/share/kio/servicemenus/io.github.yet_another_ai.deskfleet.share.desktop
     `,
   ], { stdio: "inherit" })
 } finally {

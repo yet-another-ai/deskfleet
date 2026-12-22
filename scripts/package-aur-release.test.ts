@@ -8,7 +8,16 @@ import test, { type TestContext } from "node:test"
 import { packageAurRelease } from "./package-aur-release.ts"
 
 const repository = join(import.meta.dirname, "..")
-const packageFiles = ["PKGBUILD", "deskfleet", "io.github.yet_another_ai.deskfleet.desktop", "icon.png", "LICENSE", "LICENSE.packaging"]
+const packageFiles = [
+  "PKGBUILD",
+  "deskfleet",
+  "io.github.yet_another_ai.deskfleet.desktop",
+  "io.github.yet_another_ai.deskfleet.share.desktop",
+  "io.github.yet_another_ai.deskfleet.share-servicemenu.desktop",
+  "icon.png",
+  "LICENSE",
+  "LICENSE.packaging",
+]
 
 function fixture(context: TestContext, version = "1.2.3"): string {
   const directory = mkdtempSync(join(tmpdir(), "deskfleet-package-aur-test-"))
@@ -18,7 +27,14 @@ function fixture(context: TestContext, version = "1.2.3"): string {
   writeFileSync(join(directory, "package.json"), JSON.stringify({ version }))
   writeFileSync(join(directory, "LICENSE"), "Product license\n")
   copyFileSync(join(repository, "docs/content/public/logo.png"), join(directory, "docs/content/public/logo.png"))
-  for (const filename of ["PKGBUILD.in", "deskfleet", "io.github.yet_another_ai.deskfleet.desktop", "LICENSE.packaging"]) {
+  for (const filename of [
+    "PKGBUILD.in",
+    "deskfleet",
+    "io.github.yet_another_ai.deskfleet.desktop",
+    "io.github.yet_another_ai.deskfleet.share.desktop",
+    "io.github.yet_another_ai.deskfleet.share-servicemenu.desktop",
+    "LICENSE.packaging",
+  ]) {
     copyFileSync(join(repository, "packaging/aur", filename), join(directory, "packaging/aur", filename))
   }
   return directory
@@ -138,6 +154,8 @@ test("package() installs the full Electron tree, desktop integration and license
   assert.equal(statSync(join(destination, "usr/bin/deskfleet")).mode & 0o7777, 0o755)
   assert.equal(statSync(join(destination, "opt/deskfleet/chrome-sandbox")).mode & 0o7777, 0o4755)
   assert.ok(existsSync(join(destination, "usr/share/applications/io.github.yet_another_ai.deskfleet.desktop")))
+  assert.ok(existsSync(join(destination, "usr/share/applications/io.github.yet_another_ai.deskfleet.share.desktop")))
+  assert.ok(existsSync(join(destination, "usr/share/kio/servicemenus/io.github.yet_another_ai.deskfleet.share.desktop")))
   assert.ok(existsSync(join(destination, "usr/share/icons/hicolor/256x256/apps/io.github.yet_another_ai.deskfleet.png")))
   assert.equal(readFileSync(join(destination, "usr/share/licenses/deskfleet-bin/LICENSE"), "utf8"), "Product license\n")
   assert.equal(readlinkSync(join(destination, "usr/share/licenses/deskfleet-bin/LICENSE.electron.txt")), "/opt/deskfleet/LICENSE.electron.txt")
