@@ -1177,6 +1177,7 @@ requires a fresh channel for the next handshake.
 | `_deskfleet/session/configure` | Audit and apply model/reasoning/mode changes to a Session without changing its provider |
 | `_deskfleet/session/switch-agent` | Audit and replace a ready, idle Session's Agent, clear its provider conversation, and start the replacement; clients confirm the cache/context loss first |
 | `_deskfleet/session/subscribe` | Attach and return a snapshot with the `session.lastEventSeq` watermark. The `historyRestore` capability allows gzip responses. The `historyRanges` capability allows viewers to request `compact: true`. |
+| `_deskfleet/session/unsubscribe` | Release this channel's subscription for `sessionId` (cancelling its mirrored permission callbacks and detaching subscriber presence), or with `mode: "transcript"` stop `acp`, preview, and live forwarding while retaining control updates and attachment until pending work finishes. |
 | `_deskfleet/session/history` | Page events after a sequence. Defaults to 100 events and accepts up to 1,000. Continue from the final sequence, even on a short page. Optional `pageBytes` targets the UTF-8 NDJSON size before compression. The first event can exceed this target within the hard message limit. With `responseEncoding: "gzip"`, either read may return `{ encoding: "gzip", data }` with base64-encoded gzip JSON when smaller. |
 | `_deskfleet/session/verify-history` | Older viewers can check a prefix digest through `throughSeq` in the authorized Session. Requires `agent:read` and returns a boolean. Current viewers do not call this method. |
 | `_deskfleet/session/read` | A person acknowledges shared history through an observed `throughSeq`, with an operation ID; requires `agent:read` on peers and returns the updated snapshot |
@@ -1499,8 +1500,12 @@ of six turns, with up to two parallel reads targeting 512 KiB each. A window
 aims for 24 turns or 8 MiB of serialized events. A single turn, overlapping
 backlog turns and a reader's current anchor can exceed these soft budgets.
 Two inactive Sessions can share another 8 MiB of events. Eviction retains
-pending actions and invalidates in-flight reads. Reopening an evicted Session
-requires a new subscription.
+pending actions, invalidates in-flight reads, and calls
+`_deskfleet/session/unsubscribe`: idle evicted Sessions detach completely, while
+Sessions with active turns, inputs, approvals, or questions switch to
+`mode: "transcript"` (dropping `acp`, preview, and live traffic) until that work
+settles and they detach completely. Reopening an evicted Session requires a new
+subscription.
 
 Search scans pages up to a fixed watermark and retains match locations. Selecting
 a match or outline item loads its turn before scrolling. Ctrl/Cmd+P captures
