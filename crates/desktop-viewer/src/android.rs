@@ -844,7 +844,7 @@ fn format_nat_response(result: Result<deskfleet_native::nat::NatTestResult, Stri
     }
 }
 
-fn test_nat_json(server: &str) -> String {
+pub(crate) fn test_nat_json(server: &str) -> String {
     let result = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
