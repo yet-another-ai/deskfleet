@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { AppWindow, Columns2, Download, ExternalLink, Eye, FileCode, FolderOpen, LocateFixed, Maximize2, PanelRight } from "@lucide/vue"
+import { AppWindow, Columns2, Download, ExternalLink, Eye, FileCode, FolderOpen, LocateFixed, Maximize, Maximize2, Minimize, PanelRight } from "@lucide/vue"
 import { computed } from "vue"
 import { useI18n } from "vue-i18n"
 import { usePlatformClient } from "../../composables/usePlatformClient.ts"
@@ -17,6 +17,9 @@ const props = withDefaults(defineProps<{
   layout?: PreviewViewLayout
   canSplit?: boolean
   canFocus?: boolean
+  canFullscreen?: boolean
+  fullscreen?: boolean
+  portalTo?: string | HTMLElement
   canDownload?: boolean
   canOpen?: boolean
   canReveal?: boolean
@@ -34,6 +37,7 @@ const emit = defineEmits<{
   selectView: [view: PreviewView]
   selectLayout: [layout: PreviewViewLayout]
   focus: []
+  toggleFullscreen: []
   download: []
   open: []
   reveal: []
@@ -53,7 +57,8 @@ const segments = computed<ToolbarSegment[]>(() => {
   return [ordered[0]!, "split", ordered[1]!]
 })
 const showViewSwitch = computed(() => segments.value.length > 1)
-const showFocus = computed(() => Boolean(props.canFocus && props.mode === "inline"))
+const showFocus = computed(() => Boolean(props.canFocus && props.mode === "inline" && !props.fullscreen))
+const showFullscreen = computed(() => Boolean(props.canFullscreen || props.fullscreen))
 const showLocate = computed(() => Boolean(props.canLocateMessage && props.mode !== "inline" && props.mode !== "dialog"))
 const showRightTab = computed(() => Boolean(props.canShowInRightTab && props.mode !== "tab" && props.mode !== "dialog"))
 const showNewWindow = computed(() => Boolean(props.canShowInNewWindow && props.mode !== "window" && props.mode !== "dialog"))
@@ -61,7 +66,7 @@ const showDownload = computed(() => Boolean(!props.canOpen && !props.canReveal &
 const showReveal = computed(() => Boolean(props.canReveal && props.mode !== "dialog"))
 const showOpen = computed(() => Boolean(props.canOpen && props.mode !== "dialog"))
 const hasChromeActions = computed(() =>
-  showFocus.value || showLocate.value || showRightTab.value || showNewWindow.value || showReveal.value || showOpen.value || showDownload.value,
+  showFocus.value || showFullscreen.value || showLocate.value || showRightTab.value || showNewWindow.value || showReveal.value || showOpen.value || showDownload.value,
 )
 const revealLabel = computed(() => revealResourceLabel(client.platform, t))
 const viewLabel = (view: PreviewView) => t(view === "source" ? "files.viewSource" : "files.preview")
@@ -71,17 +76,17 @@ const viewActionId = (view: PreviewView) => view === "source" ? "source" : `prev
 
 <template>
   <header
-    v-if="mode !== 'dialog' || actions.length || showViewSwitch"
+    v-if="mode !== 'dialog' || actions.length || showViewSwitch || showFullscreen"
     data-preview-toolbar
     class="flex shrink-0 items-center justify-between gap-2"
-    :class="mode === 'window'
+    :class="mode === 'window' && !fullscreen
       ? ['app-drag titlebar-overlay-inset h-12 border-b border-ui-border pr-3', client.platform === 'darwin' ? 'pl-20' : 'pl-4']
-      : mode === 'dialog'
+      : mode === 'dialog' && !fullscreen
         ? 'mb-2 justify-end'
         : 'min-h-9 border-b border-ui-border px-3 py-1'"
   >
-    <h1 v-if="mode === 'window'" class="m-0 min-w-0 flex-1 truncate text-sm font-medium text-ui-text" :title="titleTooltip ?? title">{{ title }}</h1>
-    <span v-else-if="mode !== 'dialog'" class="min-w-0 flex-1 truncate text-xs font-medium text-ui-text-muted" :title="titleTooltip ?? title">{{ title }}</span>
+    <h1 v-if="mode === 'window' && !fullscreen" class="m-0 min-w-0 flex-1 truncate text-sm font-medium text-ui-text" :title="titleTooltip ?? title">{{ title }}</h1>
+    <span v-else-if="mode !== 'dialog' || fullscreen" class="min-w-0 flex-1 truncate text-xs font-medium text-ui-text-muted" :title="titleTooltip ?? title">{{ title }}</span>
 
     <div role="toolbar" :aria-label="title || t('files.preview')" class="app-no-drag flex shrink-0 items-center gap-0.5">
       <UiButton
@@ -89,6 +94,7 @@ const viewActionId = (view: PreviewView) => view === "source" ? "source" : `prev
         :key="action.id"
         variant="ghost"
         size="icon"
+        :portal-to="portalTo"
         :label="action.label"
         :aria-pressed="action.pressed !== undefined ? String(action.pressed) : undefined"
         :data-preview-action="action.id"
@@ -116,13 +122,14 @@ const viewActionId = (view: PreviewView) => view === "source" ? "source" : `prev
 
       <span v-if="showViewSwitch && hasChromeActions" role="separator" aria-orientation="vertical" class="mx-1 h-3.5 border-l border-ui-border" />
 
-      <UiButton v-if="showFocus" variant="ghost" size="icon" :label="t('mermaid.focus')" data-preview-action="focus" @click="emit('focus')"><Maximize2 :size="16" :stroke-width="1.75" aria-hidden="true" /></UiButton>
-      <UiButton v-if="showLocate" variant="ghost" size="icon" :label="t('mermaid.locateMessage')" data-preview-action="locate-message" @click="emit('locateMessage')"><LocateFixed :size="16" :stroke-width="1.75" aria-hidden="true" /></UiButton>
-      <UiButton v-if="showRightTab" variant="ghost" size="icon" :label="rightTabLabel || t('mermaid.showInRightTab')" data-preview-action="show-in-right-tab" @click="emit('showInRightTab')"><PanelRight :size="16" :stroke-width="1.75" aria-hidden="true" /></UiButton>
-      <UiButton v-if="showNewWindow" variant="ghost" size="icon" :label="t('mermaid.showInNewWindow')" data-preview-action="show-in-new-window" @click="emit('showInNewWindow')"><AppWindow :size="16" :stroke-width="1.75" aria-hidden="true" /></UiButton>
-      <UiButton v-if="showReveal" variant="ghost" size="icon" :label="revealLabel" data-preview-action="reveal" @click="emit('reveal')"><FolderOpen :size="16" :stroke-width="1.75" aria-hidden="true" /></UiButton>
-      <UiButton v-if="showOpen" variant="ghost" size="icon" :label="t('files.openResource')" data-preview-action="open" @click="emit('open')"><ExternalLink :size="16" :stroke-width="1.75" aria-hidden="true" /></UiButton>
-      <UiButton v-if="showDownload" variant="ghost" size="icon" :label="t('files.downloadResource')" data-preview-action="download" @click="emit('download')"><Download :size="16" :stroke-width="1.75" aria-hidden="true" /></UiButton>
+      <UiButton v-if="showFocus" variant="ghost" size="icon" :portal-to="portalTo" :label="t('mermaid.focus')" data-preview-action="focus" @click="emit('focus')"><Maximize2 :size="16" :stroke-width="1.75" aria-hidden="true" /></UiButton>
+      <UiButton v-if="showFullscreen" variant="ghost" size="icon" :portal-to="portalTo" :label="t(fullscreen ? 'mermaid.exitFullscreen' : 'mermaid.fullscreen')" :aria-pressed="fullscreen ? 'true' : 'false'" data-preview-action="fullscreen" @click="emit('toggleFullscreen')"><component :is="fullscreen ? Minimize : Maximize" :size="16" :stroke-width="1.75" aria-hidden="true" /></UiButton>
+      <UiButton v-if="showLocate" variant="ghost" size="icon" :portal-to="portalTo" :label="t('mermaid.locateMessage')" data-preview-action="locate-message" @click="emit('locateMessage')"><LocateFixed :size="16" :stroke-width="1.75" aria-hidden="true" /></UiButton>
+      <UiButton v-if="showRightTab" variant="ghost" size="icon" :portal-to="portalTo" :label="rightTabLabel || t('mermaid.showInRightTab')" data-preview-action="show-in-right-tab" @click="emit('showInRightTab')"><PanelRight :size="16" :stroke-width="1.75" aria-hidden="true" /></UiButton>
+      <UiButton v-if="showNewWindow" variant="ghost" size="icon" :portal-to="portalTo" :label="t('mermaid.showInNewWindow')" data-preview-action="show-in-new-window" @click="emit('showInNewWindow')"><AppWindow :size="16" :stroke-width="1.75" aria-hidden="true" /></UiButton>
+      <UiButton v-if="showReveal" variant="ghost" size="icon" :portal-to="portalTo" :label="revealLabel" data-preview-action="reveal" @click="emit('reveal')"><FolderOpen :size="16" :stroke-width="1.75" aria-hidden="true" /></UiButton>
+      <UiButton v-if="showOpen" variant="ghost" size="icon" :portal-to="portalTo" :label="t('files.openResource')" data-preview-action="open" @click="emit('open')"><ExternalLink :size="16" :stroke-width="1.75" aria-hidden="true" /></UiButton>
+      <UiButton v-if="showDownload" variant="ghost" size="icon" :portal-to="portalTo" :label="t('files.downloadResource')" data-preview-action="download" @click="emit('download')"><Download :size="16" :stroke-width="1.75" aria-hidden="true" /></UiButton>
     </div>
   </header>
 </template>
