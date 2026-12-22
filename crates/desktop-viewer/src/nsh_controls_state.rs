@@ -31,6 +31,8 @@ pub(crate) struct ToolbarState {
     pub(crate) pinch_zoom: bool,
     pub(crate) rotation: VideoRotation,
     pub(crate) fullscreen: bool,
+    pub(crate) can_drawer: bool,
+    pub(crate) drawer: bool,
     pub(crate) dark: bool,
     /// Host window avoid-area / IME insets `[left, top, right, bottom]` in points.
     pub(crate) insets: [f32; 4],
@@ -55,6 +57,8 @@ impl Default for ToolbarState {
             pinch_zoom: true,
             rotation: VideoRotation::Deg0,
             fullscreen: false,
+            can_drawer: false,
+            drawer: false,
             dark: false,
             insets: [0.; 4],
         }
@@ -107,6 +111,8 @@ impl From<&ToolbarState> for deskfleet_viewer_controls::ControlState {
             text_focus: deskfleet_viewer_controls::TextFocusState::default(),
             modifiers: state.modifiers,
             fullscreen: state.fullscreen,
+            can_drawer: state.can_drawer,
+            drawer: state.drawer,
         }
     }
 }

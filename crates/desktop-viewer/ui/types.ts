@@ -23,7 +23,7 @@ export interface ToolbarState {
   keyboardOpen: boolean; autoKeyboard: boolean; inputSecure: boolean; composingText: string;
   pasteShift: boolean; modifiers: [boolean, boolean, boolean, boolean];
   paused: boolean; reverseScroll: boolean; clipboardSharing: boolean;
-  pinchZoom: boolean; rotation: VideoRotation; fullscreen: boolean; dark: boolean;
+  pinchZoom: boolean; rotation: VideoRotation; fullscreen: boolean; canDrawer: boolean; drawer: boolean; dark: boolean;
   insets: [number, number, number, number];
 }
 
@@ -34,7 +34,7 @@ export interface StreamStats {
 }
 
 export type ToolbarAction =
-  | { type: "releaseInput" | "toggleControl" | "toggleMouseMode" | "toggleDrag" | "syncClipboard" | "close" | "toggleKeyboard" | "toggleFullscreen" | "resetZoom" | "secureAttention" | "reconnect" | "disconnect" }
+  | { type: "releaseInput" | "toggleControl" | "toggleMouseMode" | "toggleDrag" | "syncClipboard" | "close" | "toggleKeyboard" | "toggleFullscreen" | "toggleDrawer" | "resetZoom" | "secureAttention" | "reconnect" | "disconnect" }
   | { type: "setAutoKeyboard" | "setPasteShift" | "setControl" | "setAudioMuted" | "setReverseScroll" | "setClipboardSharing" | "setPinchZoom"; value: boolean }
   | { type: "toggleModifier" | "key"; value: string }
   | { type: "shortcut"; value: readonly string[] }

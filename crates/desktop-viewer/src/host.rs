@@ -50,8 +50,15 @@ impl Host {
             .build()?;
         let session_frames = Arc::clone(&frames);
         let session = runtime.spawn(async move {
-            let result =
-                session::run(commands, inputs, session_frames, proxy.clone(), shutdown_rx).await;
+            let result = session::run(
+                commands,
+                inputs,
+                session_frames,
+                proxy.clone(),
+                shutdown_rx,
+                protocol::Sink::default(),
+            )
+            .await;
             let event = match &result {
                 Ok(()) => WindowEvent::Close,
                 Err(error) => WindowEvent::Error(error.to_string()),

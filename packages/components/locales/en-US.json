@@ -1806,7 +1806,14 @@
     "packetsLost": "Lost packets",
     "monitorHint": "Last 30 seconds",
     "hidePanel": "Close panel",
-    "rotation": "Rotation"
+    "rotation": "Rotation",
+    "enterDrawer": "Collapse to drawer",
+    "exitDrawer": "Expand to full screen",
+    "activeSessions": "Active remote desktops",
+    "statusConnecting": "Connecting…",
+    "statusConnected": "Connected",
+    "statusDisconnected": "Disconnected",
+    "disconnectTarget": "Disconnect {target}"
   },
   "panel": {
     "chat": "Chat",

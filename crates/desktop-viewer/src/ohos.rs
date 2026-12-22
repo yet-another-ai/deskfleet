@@ -67,17 +67,20 @@ pub fn viewer_start(
                 .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
         )
         .try_init();
-    crate::android::start_session(Box::new(move |payload| {
-        let rc = on_event.call(payload, ThreadsafeFunctionCallMode::NonBlocking);
-        if rc == Status::Ok {
-            Ok(())
-        } else {
-            Err(io::Error::new(
-                io::ErrorKind::BrokenPipe,
-                "OHOS viewer event callback closed",
-            ))
-        }
-    }));
+    crate::android::start_session(
+        crate::android::DEFAULT_SESSION_ID.to_owned(),
+        Box::new(move |payload| {
+            let rc = on_event.call(payload, ThreadsafeFunctionCallMode::NonBlocking);
+            if rc == Status::Ok {
+                Ok(())
+            } else {
+                Err(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "OHOS viewer event callback closed",
+                ))
+            }
+        }),
+    );
     if let Some(attached) = surface_slot().lock().clone() {
         crate::android::attach_surface(attached.window, attached.width, attached.height);
     }
@@ -85,7 +88,7 @@ pub fn viewer_start(
 
 #[napi]
 pub fn viewer_send_command(command_json: String) {
-    crate::android::send_command(&command_json);
+    crate::android::send_command(crate::android::DEFAULT_SESSION_ID, &command_json);
 }
 
 #[napi]
@@ -93,7 +96,7 @@ pub fn viewer_send_sequence(events_json: String) -> Result<()> {
     let events: Vec<InputEvent> = serde_json::from_str(&events_json)
         .map_err(|error| Error::from_reason(error.to_string()))?;
     if !events.is_empty() {
-        crate::android::send_view_input(events);
+        crate::android::send_view_input(crate::android::DEFAULT_SESSION_ID, events);
     }
     Ok(())
 }
@@ -101,13 +104,13 @@ pub fn viewer_send_sequence(events_json: String) -> Result<()> {
 #[napi]
 pub fn viewer_send_chord(codes: Vec<String>) {
     if !codes.is_empty() {
-        crate::android::send_view_input(chord_events(&codes));
+        crate::android::send_view_input(crate::android::DEFAULT_SESSION_ID, chord_events(&codes));
     }
 }
 
 #[napi]
 pub fn viewer_stop() {
-    crate::android::stop_session();
+    crate::android::stop_session(crate::android::DEFAULT_SESSION_ID);
 }
 
 #[napi]
@@ -182,7 +185,7 @@ pub fn viewer_send_pointer(phase_code: i32, mask: i32, x: f64, y: f64) {
         2 => PointerPhase::Drag(buttons),
         _ => PointerPhase::End,
     };
-    crate::android::send_pointer(phase, (x, y));
+    crate::android::send_pointer(crate::android::DEFAULT_SESSION_ID, phase, (x, y));
 }
 
 #[napi]

@@ -12,9 +12,10 @@ pub(crate) async fn run(
     frames: session::Frames,
     proxy: WindowNotifier,
     mut shutdown: watch::Receiver<bool>,
+    sink: protocol::Sink,
 ) -> Result<(), Error> {
     let codecs = tokio::task::spawn_blocking(session::supported_codecs).await??;
-    protocol::emit(json!({
+    sink.emit(json!({
         "type": "capabilities",
         "codecs": codecs.iter().copied().map(protocol::Codec::from).collect::<Vec<_>>()
     }))?;
@@ -31,15 +32,18 @@ pub(crate) async fn run(
                     &codecs,
                     &mut commands,
                     &mut input,
-                    frames.clone(),
-                    proxy.clone(),
-                    shutdown.clone(),
+                    session::PeerHost {
+                        frames: frames.clone(),
+                        proxy: proxy.clone(),
+                        shutdown: shutdown.clone(),
+                        sink: sink.clone(),
+                    },
                 )
                 .await;
                 // The decoder has stopped; discard its final queued frames before the UI
                 // clears the old image or a subsequent peer starts.
                 *frames.lock() = queue::FrameQueue::default();
-                if finish_peer(result, &proxy, protocol::emit)? {
+                if finish_peer(result, &proxy, |event| sink.emit(event))? {
                     return Ok(());
                 }
             }
@@ -51,7 +55,7 @@ pub(crate) async fn run(
                 | Command::Text { .. }
                 | Command::PauseInput { .. },
             ) => {}
-            Some(Command::Stop) => stopped(&proxy)?,
+            Some(Command::Stop) => stopped(&proxy, &sink)?,
             Some(Command::Close) | None => return Ok(()),
             Some(Command::Answer { .. } | Command::Candidate { .. }) => {
                 return Err("viewer signaling received without an active peer".into());
@@ -92,9 +96,9 @@ pub(crate) fn ui(proxy: &WindowNotifier, state: protocol::UiState) {
     let _ = (proxy, state);
 }
 
-fn stopped(proxy: &WindowNotifier) -> Result<(), Error> {
+fn stopped(proxy: &WindowNotifier, sink: &protocol::Sink) -> Result<(), Error> {
     session_ended(proxy);
-    protocol::emit(json!({"type":"stopped"}))?;
+    sink.emit(json!({"type":"stopped"}))?;
     Ok(())
 }
 
