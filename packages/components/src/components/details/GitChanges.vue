@@ -26,7 +26,13 @@ const root = useTemplateRef<HTMLElement>("root")
 const { width: panelWidth } = useElementSize(root)
 const modes: GitChangesMode[] = ["base", "uncommitted"]
 const mode = ref<GitChangesMode>("base")
-const { snapshot, changes, loading, error, connected, cards, expand, collapse, refresh } = useSessionGit(() => props.sessionId, () => props.enabled, mode)
+const ignoreWhitespace = ref(false)
+const { snapshot, changes, loading, error, connected, cards, expand, collapse, refresh } = useSessionGit(
+  () => props.sessionId,
+  () => props.enabled,
+  mode,
+  { ignoreWhitespace, includeContext: true },
+)
 const groups: GitChangeKind[] = ["branch", "staged", "unstaged", "untracked"]
 const treeOpen = ref(false)
 const treeChosen = ref(false)
@@ -296,12 +302,14 @@ watch(repositories, (next) => {
         :view-mode="viewMode"
         :wrap="wrap"
         :hide-viewed="hideViewed"
+        :ignore-whitespace="ignoreWhitespace"
         :disabled="!connected"
         @expand-all="expandAll"
         @collapse-all="collapseAll"
         @update:view-mode="viewMode = $event"
         @update:wrap="wrap = $event"
         @update:hide-viewed="hideViewed = $event"
+        @update:ignore-whitespace="ignoreWhitespace = $event"
       />
       <div
         id="git-file-tree"

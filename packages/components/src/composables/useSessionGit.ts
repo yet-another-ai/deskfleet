@@ -8,9 +8,21 @@ const message = (reason: unknown) => reason instanceof Error ? reason.message : 
 
 export { gitDiffCardKey, type GitDiffCard }
 
+interface SessionGitOptions {
+  ignoreWhitespace?: MaybeRefOrGetter<boolean>
+  includeContext?: MaybeRefOrGetter<boolean>
+}
+
 /** Inspect only the visible Session context; filesystem changes need no agent events. */
-export function useSessionGit(sessionId: MaybeRefOrGetter<string>, enabled: MaybeRefOrGetter<boolean>, mode: MaybeRefOrGetter<GitChangesMode> = "base") {
+export function useSessionGit(
+  sessionId: MaybeRefOrGetter<string>,
+  enabled: MaybeRefOrGetter<boolean>,
+  mode: MaybeRefOrGetter<GitChangesMode> = "base",
+  options: SessionGitOptions = {},
+) {
   const agents = useAgentSessionsStore()
+  const ignoreWhitespace = computed(() => toValue(options.ignoreWhitespace) === true)
+  const includeContext = computed(() => toValue(options.includeContext) === true)
   const snapshot = shallowRef<GitStatusSnapshot | null>(null)
   const loading = ref(false)
   const error = ref<string | null>(null)
@@ -89,10 +101,22 @@ export function useSessionGit(sessionId: MaybeRefOrGetter<string>, enabled: Mayb
     return promise
   }
 
+  function diffRequest(repositoryId: string, path: string, kind: GitChangeKind): GitDiffRequest {
+    return {
+      sessionId: toValue(sessionId),
+      repositoryId,
+      path,
+      kind,
+      mode: toValue(mode),
+      ...(ignoreWhitespace.value ? { ignoreWhitespace: true } : {}),
+      ...(includeContext.value ? { includeContext: true } : {}),
+    }
+  }
+
   function expand(repositoryId: string, change: GitFileChange): void {
     const key = gitDiffCardKey(repositoryId, change.path, change.kind)
     if (cards.value.has(key)) return
-    const request: GitDiffRequest = { sessionId: toValue(sessionId), repositoryId, path: change.path, kind: change.kind, mode: toValue(mode) }
+    const request = diffRequest(repositoryId, change.path, change.kind)
     putCard(key, { request, diff: null, loading: true, error: null })
     void readCard(key)
   }
@@ -213,6 +237,15 @@ export function useSessionGit(sessionId: MaybeRefOrGetter<string>, enabled: Mayb
     error.value = watchError
     if (!attaching) void readStatus()
   })
+  function refreshCardRequests(): void {
+    for (const [key, card] of cards.value) {
+      const request = diffRequest(card.request.repositoryId, card.request.path, card.request.kind)
+      if (request.ignoreWhitespace === card.request.ignoreWhitespace && request.includeContext === card.request.includeContext) continue
+      putCard(key, { ...card, request, loading: true, error: null })
+      void readCard(key)
+    }
+  }
+  watch([ignoreWhitespace, includeContext], refreshCardRequests)
   watch(connected, value => {
     if (!value) detach()
     else if (!attaching) void attach()

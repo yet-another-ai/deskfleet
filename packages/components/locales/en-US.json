@@ -1856,6 +1856,7 @@
       "split": "Split"
     },
     "softWrap": "Soft wrap",
+    "hideWhitespace": "Hide whitespace",
     "hideViewed": "Hide viewed",
     "loadDiff": "Load diff",
     "viewFile": "View file",
@@ -1871,6 +1872,7 @@
     "binaryDiff": "Binary file changed. A text diff is not available.",
     "emptyDiff": "No changes remain in this diff.",
     "truncatedDiff": "This diff is large. Only the first part is shown.",
+    "contextTruncated": "This file is too large to expand surrounding context lines.",
     "addLineComment": "Comment on line {line}",
     "changeKind": {
       "branch": "Branch",

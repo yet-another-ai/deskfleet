@@ -144,5 +144,6 @@ const highlightStyle = computed(() => {
       />
     </div>
     <p v-if="diff?.truncated" class="m-0 border-t border-ui-border px-3 py-2 text-[13px] text-ui-warning" role="status">{{ t('panel.truncatedDiff') }}</p>
+    <p v-if="diff?.contextTruncated" class="m-0 border-t border-ui-border px-3 py-2 text-[13px] text-ui-text-muted" role="status" data-git-context-truncated>{{ t('panel.contextTruncated') }}</p>
   </div>
 </template>

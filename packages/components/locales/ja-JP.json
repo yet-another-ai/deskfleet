@@ -1856,6 +1856,7 @@
       "split": "分割表示"
     },
     "softWrap": "折り返し",
+    "hideWhitespace": "空白の変更を非表示",
     "hideViewed": "確認済みを非表示",
     "loadDiff": "差分を読み込む",
     "viewFile": "ファイルを表示",
@@ -1871,6 +1872,7 @@
     "binaryDiff": "バイナリファイルが変更されました。テキストの差分は表示できません。",
     "emptyDiff": "この差分に残っている変更はありません。",
     "truncatedDiff": "差分が大きいため、先頭部分のみ表示しています。",
+    "contextTruncated": "ファイルが大きすぎるため、前後の行を展開できません。",
     "addLineComment": "{line} 行目にコメント",
     "changeKind": {
       "branch": "ブランチ変更",

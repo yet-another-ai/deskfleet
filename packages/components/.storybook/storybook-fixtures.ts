@@ -282,6 +282,31 @@ export const storybookCatalog: CatalogSnapshot = {
   sessions: [],
 }
 
+const storybookBeforeLines = Array.from({ length: 27 }, (_, index) => `// context line ${index + 1}`)
+storybookBeforeLines[9] = '    variant: { type: String as PropType<"default" | "primary" | "danger" | "ghost">, default: "default" },'
+storybookBeforeLines[10] = '    size: { type: String as PropType<"default" | "sm" | "icon">, default: "default" },'
+storybookBeforeLines[11] = "    disabled: Boolean,"
+storybookBeforeLines[12] = "  },"
+storybookBeforeLines[13] = "})"
+storybookBeforeLines[14] = "</script>"
+storybookBeforeLines[19] = '  const note = "hello"'
+
+const storybookAfterLines = [
+  ...storybookBeforeLines.slice(0, 12),
+  "    loading: Boolean,",
+  ...storybookBeforeLines.slice(12, 19),
+  '    const note = "hello"',
+  ...storybookBeforeLines.slice(20),
+]
+
+const storybookWhitespaceHunk = [
+  "@@ -19,3 +20,3 @@",
+  " // context line 19",
+  '-  const note = "hello"',
+  '+    const note = "hello"',
+  " // context line 21",
+].join("\n")
+
 export const storybookPatch = `diff --git a/packages/components/src/components/common/UiButton.vue b/packages/components/src/components/common/UiButton.vue
 index 12a4b8c..89e1f20 100644
 --- a/packages/components/src/components/common/UiButton.vue
@@ -1317,9 +1342,12 @@ export function createSeededStorybookState() {
   })
   agents.gitDiff = async (request) => ({
     ...request,
-    patch: storybookPatch,
+    patch: request.ignoreWhitespace ? storybookPatch : `${storybookPatch}\n${storybookWhitespaceHunk}`,
     binary: false,
     truncated: false,
+    ...(request.includeContext
+      ? { oldContent: `${storybookBeforeLines.join("\n")}\n`, newContent: `${storybookAfterLines.join("\n")}\n` }
+      : {}),
   })
   agents.watchGit = async () => () => {}
   agents.composerReferences = async () => ({
