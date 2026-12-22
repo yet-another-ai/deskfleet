@@ -27,6 +27,10 @@ export const gitDiffHighlighter: Omit<DiffHighlighter, "getHighlighterEngine"> =
   setMaxLineToIgnoreSyntax(value: number) { maxLineToIgnoreSyntax = value },
   setIgnoreSyntaxHighlightList(value: (string | RegExp)[]) { ignoreSyntaxHighlightList.splice(0, ignoreSyntaxHighlightList.length, ...value) },
   getAST(raw, fileName, lang) {
+    if (raw.split("\n").length > maxLineToIgnoreSyntax) return undefined as unknown as DiffAST
+    if (fileName && ignoreSyntaxHighlightList.some(item => item instanceof RegExp ? item.test(fileName) : item === fileName)) {
+      return undefined as unknown as DiffAST
+    }
     const language = resolveLanguage(lang, fileName)
     if (!language) return undefined as unknown as DiffAST
     try {

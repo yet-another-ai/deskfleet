@@ -33,7 +33,9 @@ const scope = useId()
 const diffView = useTemplateRef<{ getDiffFileInstance: () => DiffFile | null }>("diffView")
 const lineViewVersion = ref(0)
 
-const diffTheme = computed<"light" | "dark">(() => appearance?.isDark ? "dark" : "light")
+const diffTheme = computed<"light" | "dark">(() => appearance
+  ? (appearance.isDark ? "dark" : "light")
+  : (document.documentElement.dataset.theme === "dark" ? "dark" : "light"))
 
 const diffData = computed(() => {
   const diff = props.diff
