@@ -1,0 +1,123 @@
+import type { AgentInput } from "@deskfleet/protocol/agent"
+import { getActiveCommentsSdk } from "../core/container.ts"
+import type { CommentAnchor, CommentPreviewImage, LineCommentSelection } from "./composer-attachments.ts"
+import { resolvePreviewContribution, type PreviewCommentTarget } from "./preview.ts"
+
+export type CommentAuthor = "user" | "agent"
+export type CommentThreadStatus = "draft" | "submitted" | "resolved"
+
+export interface CommentMessage {
+  id: string
+  author: CommentAuthor
+  authorName?: string
+  authorEmail?: string
+  providerIcon?: string
+  providerTemplate?: string
+  body: string
+  createdAt: string
+  sentAt?: string
+  updatedAt?: string
+}
+
+/** Protocol-ready inline comment thread shared across Changes, Previews, and future Agent comments. */
+export interface CommentThread {
+  id: string
+  sessionId: string
+  anchor: CommentAnchor
+  label: string
+  uri: string
+  quote: string
+  previewImage?: CommentPreviewImage
+  status: CommentThreadStatus
+  messages: CommentMessage[]
+  createdAt: string
+  updatedAt: string
+}
+
+export interface CreateCommentThreadInput {
+  id?: string
+  sessionId: string
+  anchor: CommentAnchor
+  label: string
+  uri: string
+  quote: string
+  previewImage?: CommentPreviewImage
+  body?: string
+  author?: CommentAuthor
+  status?: CommentThreadStatus
+}
+
+export const hasCommentBody = (thread: Pick<CommentThread, "messages">) =>
+  thread.messages.some(message => message.body.trim().length > 0)
+
+export const isPendingCommentThread = (thread: Pick<CommentThread, "status" | "messages">) =>
+  thread.status === "draft" && hasCommentBody(thread)
+
+export const threadSummaryBody = (thread: Pick<CommentThread, "messages">) =>
+  thread.messages.findLast(message => message.body.trim().length > 0)?.body.trim() ?? ""
+
+/** Combine the anchored quote and non-empty thread messages for ACP submission or inspection. */
+export function formatCommentThreadText(thread: Pick<CommentThread, "quote" | "messages">): string {
+  const entries = thread.messages
+    .map(message => ({ author: message.author, body: message.body.trim() }))
+    .filter(message => message.body.length > 0)
+  if (!entries.length) return thread.quote
+  if (entries.length === 1 && entries[0]!.author === "user") {
+    return `${thread.quote}\n\nComment:\n${entries[0]!.body}`
+  }
+  const lines = entries.map(message => `- ${message.author === "agent" ? "Agent" : "User"}: ${message.body}`).join("\n")
+  return `${thread.quote}\n\nComments:\n${lines}`
+}
+
+/** Convert a comment thread into ACP content blocks, delegating to plugin or preview normalizers when registered. */
+export function commentThreadToBlocks(thread: CommentThread): AgentInput["content"] {
+  const text = formatCommentThreadText(thread)
+  const ctx = { uri: thread.uri, text, label: thread.label, comment: thread.anchor, previewImage: thread.previewImage }
+  if (thread.anchor.origin?.kind === "plugin") {
+    const origin = getActiveCommentsSdk()?.resolveOrigin(thread.anchor.origin.originId)
+    if (origin?.normalizeToLlmContent) return origin.normalizeToLlmContent(ctx)
+  }
+  const colon = thread.anchor.targetKey.lastIndexOf(":")
+  const previewId = thread.anchor.previewId ?? (colon >= 0 ? thread.anchor.targetKey.slice(colon + 1) : undefined)
+  const contribution = resolvePreviewContribution(previewId)
+  if (contribution?.comments) return contribution.comments.normalizeToLlmContent(ctx)
+  const resource: AgentInput["content"][number] = { type: "resource", resource: { uri: thread.uri, mimeType: "text/plain", text } }
+  return thread.previewImage
+    ? [resource, { type: "image", mimeType: thread.previewImage.mimeType, data: thread.previewImage.data }]
+    : [resource]
+}
+
+export const commentThreadsToBlocks = (threads: readonly CommentThread[]): AgentInput["content"] =>
+  threads.flatMap(commentThreadToBlocks)
+
+/** Build the anchor, label, URI, and quoted source slice for a Markdown block comment thread. */
+export function buildMarkdownBlockThreadInput(params: {
+  target: PreviewCommentTarget
+  source: string
+  blocks: readonly { startLine: number; endLine: number }[]
+  selection: LineCommentSelection
+  body?: string
+}): CreateCommentThreadInput {
+  const { target, selection } = params
+  const startLine = params.blocks[selection.startIndex]?.startLine ?? 1
+  const endLine = params.blocks[selection.endIndex]?.endLine ?? startLine
+  const range = startLine === endLine ? `L${startLine}` : `L${startLine}-L${endLine}`
+  const label = `${target.displayTitle} · ${range}`
+  const excerpt = params.source.split(/\r\n|\r|\n/u).slice(startLine - 1, endLine).join("\n")
+  return {
+    sessionId: target.sessionId,
+    label,
+    uri: `deskfleet://comment/blocks/${encodeURIComponent(label)}`,
+    quote: [`@@ ${target.filePath ?? target.displayTitle} (${range}) @@`, excerpt].join("\n"),
+    body: params.body,
+    anchor: {
+      kind: "blocks",
+      targetKey: target.targetKey,
+      startIndex: selection.startIndex,
+      endIndex: selection.endIndex,
+      startLine,
+      endLine,
+      ...(target.window ? { origin: { kind: "preview", window: target.window } } : {}),
+    },
+  }
+}

@@ -9,10 +9,12 @@ import { mermaidUiPlugin } from "../../plugins/mermaid/plugin.ts"
 import { previewUiPlugin } from "../../plugins/preview/plugin.ts"
 import { router } from "../../router/index.ts"
 import { buildPromptContent, workspacePromptAttachments, type ComposerAttachment } from "../../services/composer-attachments.ts"
+import { commentThreadsToBlocks } from "../../services/inline-comments.ts"
 import { instantiateMermaidSvg } from "../../plugins/mermaid/mermaid-svg.ts"
 import * as mermaidService from "../../plugins/mermaid/mermaid.ts"
 import { resolvePreviewCommentKind, resolvePreviewFormat } from "../../services/preview.ts"
 import { useAgentSessionsStore } from "../../stores/agent-sessions.ts"
+import { useInlineCommentsStore } from "../../stores/inline-comments.ts"
 import { createTestUiShell, type TestUiShellContext } from "../../test/ui-shell.ts"
 import SessionComposer from "../composer/SessionComposer.vue"
 import PreviewViewer from "./PreviewViewer.vue"
@@ -98,8 +100,9 @@ test("format registry enables matching comment kinds per surface and 0.5s hold r
   await canvas.trigger("pointerup", { pointerId: 2 })
 })
 
-test("Markdown preview offers block comments that quote the source block", async () => {
-  const { pinia, store, target } = setup()
+test("Markdown preview creates independent inline comment threads, syncs with Composer, and submits without losing comments", async () => {
+  const { pinia, store, textarea, target } = setup()
+  const inlineComments = useInlineCommentsStore(pinia)
   await router.push("/sessions/s2")
   const markdown = "# Title\n\nShip the thing.\n\nSecond paragraph.\n"
   wrapper = mount(PreviewViewer, {
@@ -117,20 +120,77 @@ test("Markdown preview offers block comments that quote the source block", async
   await flushPromises()
   await vi.waitFor(() => expect(wrapper!.findAll("[data-markdown-block-comment]").length).toBe(3))
 
-  await wrapper.findAll("[data-markdown-block-comment]")[1]!.trigger("click")
+  // Click block 2 ("Second paragraph.") -> opens inline composer in place without focusing bottom composer
+  await wrapper.findAll("[data-markdown-block-comment]")[2]!.trigger("click")
+  await flushPromises()
+  const lowerInput = wrapper.get<HTMLTextAreaElement>("[data-inline-comment-input]")
+  expect(document.activeElement).toBe(lowerInput.element)
+  expect(document.activeElement).not.toBe(textarea)
+  await lowerInput.setValue("Expand rollout details")
+  await wrapper.get("[data-inline-comment-save]").trigger("click")
   await flushPromises()
 
-  const attachment = store.draftAttachments["s2"]![0] as Extract<ComposerAttachment, { kind: "pasted_text" }>
-  expect(attachment.label).toBe("plan.md · L3")
-  expect(attachment.text).toBe("@@ /workspace/plan.md (L3) @@\nShip the thing.")
-  expect(attachment.comment).toMatchObject({ kind: "blocks", startIndex: 1, endIndex: 1, startLine: 3, endLine: 3 })
-  expect(workspacePromptAttachments([attachment])).toEqual([
-    { type: "resource", resource: { uri: "deskfleet://comment/blocks/plan.md%20%C2%B7%20L3", mimeType: "text/plain", text: attachment.text } },
+  // Add a second comment on block 1 above it -> both threads stay visible with their own bodies intact
+  await wrapper.findAll("[data-markdown-block-comment]")[1]!.trigger("click")
+  await flushPromises()
+  const upperInput = wrapper.get<HTMLTextAreaElement>("[data-inline-comment-input]")
+  await upperInput.setValue("Rename this heading")
+  await wrapper.get("[data-inline-comment-save]").trigger("click")
+  await flushPromises()
+
+  expect(wrapper.findAll("[data-inline-comment-thread]")).toHaveLength(2)
+  const railToggle = wrapper.get('[data-preview-action="comments-rail"]')
+  expect(railToggle.attributes("aria-pressed")).toBe("true")
+  await railToggle.trigger("click")
+  expect(wrapper.find("[data-inline-comment-rail]").exists()).toBe(false)
+  await railToggle.trigger("click")
+  expect(wrapper.find("[data-inline-comment-rail]").exists()).toBe(true)
+  const pending = inlineComments.pendingThreads("s2")
+  expect(pending).toHaveLength(2)
+  expect(pending.map(item => [item.label, item.messages[0]?.body])).toEqual([
+    ["plan.md · L5", "Expand rollout details"],
+    ["plan.md · L3", "Rename this heading"],
   ])
+  expect(commentThreadsToBlocks(pending)).toEqual([
+    {
+      type: "resource",
+      resource: {
+        uri: "deskfleet://comment/blocks/plan.md%20%C2%B7%20L5",
+        mimeType: "text/plain",
+        text: "@@ /workspace/plan.md (L5) @@\nSecond paragraph.\n\nComment:\nExpand rollout details",
+      },
+    },
+    {
+      type: "resource",
+      resource: {
+        uri: "deskfleet://comment/blocks/plan.md%20%C2%B7%20L3",
+        mimeType: "text/plain",
+        text: "@@ /workspace/plan.md (L3) @@\nShip the thing.\n\nComment:\nRename this heading",
+      },
+    },
+  ])
+
+  // Composer renders pending comment chips, expands payload, locates back to the preview, and enables sending
+  composer = mount(SessionComposer, {
+    attachTo: target,
+    props: { location: null, hosted: { sessionId: "s2" }, attachments: store.draftAttachments["s2"] ?? [] },
+    global: { plugins: [pinia, i18n, router] },
+  })
+  await flushPromises()
+  expect(composer.findAll("[data-inline-comment-chip]")).toHaveLength(2)
+  await composer.findAll("[data-inline-comment-chip-expand]")[0]!.trigger("click")
+  expect(composer.get("[data-inline-comment-chip-payload]").text()).toContain("Expand rollout details")
+  await composer.findAll("[data-inline-comment-locate]")[1]!.trigger("click")
+  await flushPromises()
+  expect(wrapper.get(`[data-thread-id="${pending[1]!.id}"]`).attributes("data-thread-active")).toBe("true")
+  const backdrops = wrapper.findAll("[data-markdown-block-backdrop]")
+  expect(backdrops[1]!.attributes("data-block-highlighted")).toBe("active")
+  expect(backdrops[2]!.attributes("data-block-highlighted")).toBe("selected")
 })
 
-test("inline Markdown documents accept block comments without opening a tab", async () => {
-  const { pinia, store, target } = setup()
+test("inline Markdown documents open block comment threads without opening a tab and discard empty drafts on Escape", async () => {
+  const { pinia, target } = setup()
+  const inlineComments = useInlineCommentsStore(pinia)
   await router.push("/sessions/s2")
   const markdown = "# Plan\n\nShip it.\n\nSecond paragraph.\n"
   wrapper = mount(PreviewViewer, {
@@ -150,11 +210,22 @@ test("inline Markdown documents accept block comments without opening a tab", as
 
   await wrapper.findAll("[data-markdown-block-comment]")[1]!.trigger("click")
   await flushPromises()
+  const input = wrapper.get<HTMLTextAreaElement>("[data-inline-comment-input]")
+  await input.trigger("keydown", { key: "Escape" })
+  await flushPromises()
+  expect(inlineComments.threadsForSession("s2")).toHaveLength(0)
 
-  const attachment = store.draftAttachments["s2"]![0] as Extract<ComposerAttachment, { kind: "pasted_text" }>
-  expect(attachment.label).toBe("plan.md · L3")
-  expect(attachment.text).toBe("@@ /workspace/plan.md (L3) @@\nShip it.")
-  expect(attachment.comment).toMatchObject({ kind: "blocks", startIndex: 1, endIndex: 1, startLine: 3, endLine: 3 })
+  await wrapper.findAll("[data-markdown-block-comment]")[1]!.trigger("click")
+  await flushPromises()
+  await wrapper.get<HTMLTextAreaElement>("[data-inline-comment-input]").setValue("Looks solid")
+  await wrapper.get("[data-inline-comment-save]").trigger("click")
+  await flushPromises()
+
+  const thread = inlineComments.pendingThreads("s2")[0]!
+  expect(thread.label).toBe("plan.md · L3")
+  expect(thread.quote).toBe("@@ /workspace/plan.md (L3) @@\nShip it.")
+  expect(thread.messages[0]?.body).toBe("Looks solid")
+  expect(thread.anchor).toMatchObject({ kind: "blocks", startIndex: 1, endIndex: 1, startLine: 3, endLine: 3 })
 })
 
 test("inline Markdown source selects whole blocks for comments", async () => {

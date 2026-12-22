@@ -1,10 +1,12 @@
 <script setup lang="ts">
-import { useMutationObserver, useResizeObserver } from "@vueuse/core"
+import { useEventListener, useMutationObserver, useResizeObserver } from "@vueuse/core"
 import type { FilesApi } from "@deskfleet/client/files"
+import { getActivePinia } from "pinia"
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, ref, shallowRef, useTemplateRef, watch } from "vue"
-import { focusComposerInput, hoveredCommentId, markdownBlockCommentAttachment, pendingCommentLocate, pulseComment, pulsedCommentId, selectedCommentBlockIndices, syncBlockCommentAttachments, useBlockCommentSelection, useCommentSessionStore } from "../../composables/useInlineComments.ts"
+import { buildMarkdownBlockThreadInput, type CommentThread } from "../../services/inline-comments.ts"
 import { markdownBlockMatches, markdownBlockRanges, MAX_MARKDOWN_COMMENT_BLOCKS } from "../../services/markdown-blocks.ts"
 import type { PreviewCommentTarget } from "../../services/preview.ts"
+import { useInlineCommentsStore } from "../../stores/inline-comments.ts"
 import UiScrollArea from "../common/UiScrollArea.vue"
 import MarkdownBlockCommentRail, { type MarkdownBlockCommentRow } from "./MarkdownBlockCommentRail.vue"
 
@@ -18,79 +20,109 @@ const props = defineProps<{
   commentTarget?: PreviewCommentTarget
 }>()
 
-const emit = defineEmits<{
-  scroll: [line: number]
-  ranges: [ranges: { start: number; end: number }[]]
-  ready: []
-}>()
-
+const emit = defineEmits<{ scroll: [line: number]; ranges: [ranges: { start: number; end: number }[]]; ready: [] }>()
 const scrollRef = useTemplateRef<InstanceType<typeof UiScrollArea>>("scroll")
 const surface = useTemplateRef<HTMLElement>("surface")
 const blocks = computed(() => markdownBlockRanges(props.text))
 const rows = shallowRef<MarkdownBlockCommentRow[]>([])
 const hoveredBlock = ref<number | null>(null)
+const drag = ref<{ anchor: number; focus: number } | null>(null)
+const lastAnchor = ref<number | null>(null)
 let tagGeneration = 0
 
-const agents = useCommentSessionStore()
-const canComment = computed(() => Boolean(props.commentTarget && agents))
-const selectedBlocks = computed(() => {
+const inlineComments = getActivePinia() ? useInlineCommentsStore() : undefined
+const canComment = computed(() => Boolean(props.commentTarget && inlineComments))
+const threads = computed<CommentThread[]>(() => {
   const target = props.commentTarget
-  return target && agents
-    ? selectedCommentBlockIndices(agents.draftAttachments[target.sessionId] ?? [], target.targetKey, blocks.value.length)
-    : new Set<number>()
-})
-const commentRanges = computed(() => {
-  const target = props.commentTarget
-  const current = target && agents ? agents.draftAttachments[target.sessionId] ?? [] : []
-  return current.flatMap(item =>
-    item.kind === "pasted_text" && item.comment?.kind === "blocks" && item.comment.targetKey === target?.targetKey
-      ? [{ start: item.comment.startLine, end: item.comment.endLine }]
-      : [])
+  if (!target || !inlineComments) return []
+  return [...inlineComments.threadsForTarget(target.sessionId, target.targetKey)].sort((a, b) => {
+    const aStart = a.anchor.kind === "blocks" ? a.anchor.startIndex : 0
+    const bStart = b.anchor.kind === "blocks" ? b.anchor.startIndex : 0
+    return aStart !== bStart ? aStart - bStart : a.createdAt.localeCompare(b.createdAt)
+  })
 })
 
-function commitIndices(next: Set<number>): void {
+const selectedBlocks = computed(() => {
+  const indices = new Set<number>()
+  for (const thread of threads.value) {
+    if (thread.anchor.kind !== "blocks" || thread.status === "resolved") continue
+    for (let i = Math.max(0, thread.anchor.startIndex); i <= Math.min(blocks.value.length - 1, thread.anchor.endIndex); i++) indices.add(i)
+  }
+  if (drag.value && blocks.value.length) {
+    for (let i = Math.min(drag.value.anchor, drag.value.focus); i <= Math.max(drag.value.anchor, drag.value.focus); i++) indices.add(i)
+  }
+  return indices
+})
+const threadCounts = computed(() => {
+  const counts = new Map<number, number>()
+  for (const thread of threads.value) {
+    if (thread.anchor.kind === "blocks" && thread.status !== "resolved") counts.set(thread.anchor.startIndex, (counts.get(thread.anchor.startIndex) ?? 0) + 1)
+  }
+  return counts
+})
+const commentRanges = computed(() =>
+  threads.value.flatMap(thread => thread.anchor.kind === "blocks" && thread.status !== "resolved" ? [{ start: thread.anchor.startLine, end: thread.anchor.endLine }] : []),
+)
+const activeBlock = computed(() => {
+  const active = inlineComments ? threads.value.find(thread => thread.anchor.kind === "blocks" && inlineComments.isThreadActive(thread.id)) : undefined
+  return active?.anchor.kind === "blocks" ? active.anchor.startIndex : null
+})
+
+const clampBlock = (index: number) => Math.max(0, Math.min(blocks.value.length - 1, index))
+
+function openThreadForSelection(startIndex: number, endIndex: number): void {
   const target = props.commentTarget
-  if (!target || !agents) return
-  agents.draftAttachments[target.sessionId] = syncBlockCommentAttachments({
-    current: agents.draftAttachments[target.sessionId] ?? [],
-    targetKey: target.targetKey,
-    blockCount: blocks.value.length,
-    indices: next,
-    buildAttachment: (selection, id) => markdownBlockCommentAttachment({
-      target,
-      source: props.text,
-      blocks: blocks.value,
-      selection,
-      id,
-    }),
-  })
-  if (next.size) focusComposerInput()
+  if (!target || !inlineComments || !blocks.value.length) return
+  const start = clampBlock(Math.min(startIndex, endIndex)), end = clampBlock(Math.max(startIndex, endIndex))
+  const existing = threads.value.find(t => !t.messages.length && t.anchor.kind === "blocks" && t.anchor.startIndex === start && t.anchor.endIndex === end)
+  if (existing) { inlineComments.activeThreadId = existing.id; return }
+  for (const thread of threads.value) inlineComments.discardIfEmpty(target.sessionId, thread.id)
+  inlineComments.createThread(buildMarkdownBlockThreadInput({ target, source: props.text, blocks: blocks.value, selection: { startIndex: start, endIndex: end } }))
 }
 
-const { isBlockActive, onBlockPointerDown, onBlockPointerEnter, onBlockClick } = useBlockCommentSelection({
-  enabled: canComment,
-  blockCount: () => blocks.value.length,
-  committedIndices: selectedBlocks,
-  commitIndices,
-  attachments: () => (props.commentTarget && agents ? agents.draftAttachments[props.commentTarget.sessionId] ?? [] : []),
-  targetKey: () => props.commentTarget?.targetKey,
-  resetSource: () => [props.commentTarget?.targetKey, props.text] as const,
+function onBlockPointerDown(index: number, event: PointerEvent): void {
+  if (event.button !== 0 || event.shiftKey || !canComment.value) return
+  event.preventDefault()
+  drag.value = { anchor: clampBlock(index), focus: clampBlock(index) }
+}
+function onBlockPointerEnter(index: number): void {
+  if (drag.value) drag.value.focus = clampBlock(index)
+}
+useEventListener("pointerup", () => {
+  const current = drag.value
+  drag.value = null
+  if (current && current.anchor !== current.focus) { lastAnchor.value = current.focus; openThreadForSelection(current.anchor, current.focus) }
 })
-
-const activeBlock = computed(() => {
-  if (!hoveredCommentId.value && !pulsedCommentId.value) return null
-  return rows.value.find(row => isBlockActive(row.index))?.index ?? null
-})
+useEventListener("pointercancel", () => { drag.value = null })
+function onBlockClick(index: number, event: MouseEvent): void {
+  if (!canComment.value) return
+  const target = clampBlock(index)
+  openThreadForSelection(event.shiftKey && lastAnchor.value !== null ? lastAnchor.value : target, target)
+  lastAnchor.value = target
+}
+watch(() => [props.commentTarget?.targetKey, props.text] as const, () => { drag.value = null; lastAnchor.value = null })
 
 function renderedSlots(): HTMLElement[] {
   const renderer = surface.value?.querySelector<HTMLElement>(".markdown-renderer")
   return [...(renderer?.children ?? [])].filter((child): child is HTMLElement => child instanceof HTMLElement && child.classList.contains("node-slot"))
 }
 
+function slotBox(slot: HTMLElement): { top: number; height: number } {
+  const host = surface.value
+  const target = slot.querySelector<HTMLElement>(".node-content > *") ?? slot
+  if (host) {
+    const hostRect = host.getBoundingClientRect()
+    const rect = target.getBoundingClientRect()
+    if (rect.height > 0 || hostRect.height > 0) {
+      return { top: rect.top - hostRect.top, height: rect.height }
+    }
+  }
+  return { top: slot.offsetTop, height: slot.offsetHeight }
+}
+
 function tagBlocks(): void {
   const generation = ++tagGeneration
-  const slots = renderedSlots()
-  const source = blocks.value
+  const slots = renderedSlots(), source = blocks.value
   if (!slots.length || !source.length) { rows.value = []; return }
   const aligned = slots.length === source.length && slots.every((slot, index) => markdownBlockMatches(source[index]!.type, slot.dataset.nodeType))
   const tagged: MarkdownBlockCommentRow[] = []
@@ -98,18 +130,18 @@ function tagBlocks(): void {
     for (let index = 0; index < slots.length && index < MAX_MARKDOWN_COMMENT_BLOCKS; index++) {
       const slot = slots[index]!, block = source[index]!
       slot.dataset.mdBlock = String(block.index)
-      tagged.push({ index: block.index, top: slot.offsetTop, height: slot.offsetHeight, startLine: block.startLine, endLine: block.endLine })
+      const box = slotBox(slot)
+      tagged.push({ index: block.index, top: box.top, height: box.height, startLine: block.startLine, endLine: block.endLine })
     }
   } else {
-    // Front matter or an unknown extension can shift the rendered order. Keep
-    // headings selectable, matched by text, instead of commenting the wrong block.
     const headings = source.filter(block => block.heading)
     const headingSlots = slots.filter(slot => slot.dataset.nodeType === "heading")
     if (headings.length === headingSlots.length) {
       for (let index = 0; index < headings.length && index < MAX_MARKDOWN_COMMENT_BLOCKS; index++) {
         const slot = headingSlots[index]!, block = headings[index]!
         slot.dataset.mdBlock = String(block.index)
-        tagged.push({ index: block.index, top: slot.offsetTop, height: slot.offsetHeight, startLine: block.startLine, endLine: block.endLine })
+        const box = slotBox(slot)
+        tagged.push({ index: block.index, top: box.top, height: box.height, startLine: block.startLine, endLine: block.endLine })
       }
     }
   }
@@ -122,14 +154,20 @@ function tagBlocks(): void {
 function measure(): void {
   if (!rows.value.length) return
   const slots = new Map<string, HTMLElement>()
-  for (const slot of renderedSlots()) {
-    const index = slot.dataset.mdBlock
-    if (index !== undefined) slots.set(index, slot)
-  }
+  for (const slot of renderedSlots()) { if (slot.dataset.mdBlock !== undefined) slots.set(slot.dataset.mdBlock, slot) }
   rows.value = rows.value.map(row => {
     const slot = slots.get(String(row.index))
-    return slot ? { ...row, top: slot.offsetTop, height: slot.offsetHeight } : row
+    if (!slot) return row
+    const box = slotBox(slot)
+    return { ...row, top: box.top, height: box.height }
   })
+}
+
+function onSurfacePointerMove(event: PointerEvent): void {
+  if (!canComment.value || !rows.value.length || !surface.value) return
+  const y = event.clientY - surface.value.getBoundingClientRect().top
+  const hit = rows.value.find(row => y >= row.top - 4 && y <= row.top + row.height + 4)
+  hoveredBlock.value = hit ? hit.index : null
 }
 
 async function retag(attempt = 0): Promise<void> {
@@ -140,7 +178,6 @@ async function retag(attempt = 0): Promise<void> {
 
 watch(() => [props.text, props.basePath, props.api, blocks.value.length] as const, () => { void retag() }, { immediate: true, flush: "post" })
 useResizeObserver(surface, measure)
-// The Markdown renderer loads asynchronously; tag again when it first paints.
 let tagQueued = false
 useMutationObserver(surface, () => {
   if (rows.value.length || tagQueued) return
@@ -155,12 +192,10 @@ function topLine(): number | undefined {
   const element = viewport()
   if (!element || !rows.value.length) return undefined
   const target = element.scrollTop + 8
-  let low = 0, high = rows.value.length - 1
-  let row = rows.value[0]!
+  let low = 0, high = rows.value.length - 1, row = rows.value[0]!
   while (low <= high) {
     const mid = (low + high) >> 1
-    const candidate = rows.value[mid]!
-    if (candidate.top <= target) { row = candidate; low = mid + 1 } else high = mid - 1
+    if (rows.value[mid]!.top <= target) { row = rows.value[mid]!; low = mid + 1 } else high = mid - 1
   }
   const span = Math.max(1, row.endLine - row.startLine + 1)
   const fraction = row.height > 0 ? Math.min(1, Math.max(0, (target - row.top) / row.height)) : 0
@@ -172,8 +207,7 @@ function scrollToLine(line: number): void {
   if (!element || !rows.value.length) return
   const row = rows.value.find(candidate => line <= candidate.endLine) ?? rows.value.at(-1)!
   const span = Math.max(1, row.endLine - row.startLine + 1)
-  const fraction = Math.min(1, Math.max(0, (line - row.startLine) / span))
-  element.scrollTop = Math.max(0, row.top + fraction * row.height)
+  element.scrollTop = Math.max(0, row.top + Math.min(1, Math.max(0, (line - row.startLine) / span)) * row.height)
 }
 
 function scrollToBlock(index: number): void {
@@ -186,46 +220,45 @@ function onScroll(): void {
   if (line !== undefined) emit("scroll", line)
 }
 
-// The comment may be located before the renderer has painted; retry when rows arrive.
-watch([pendingCommentLocate, rows], ([request]) => {
+watch([() => inlineComments?.pendingLocate ?? null, rows], ([request]) => {
   const target = props.commentTarget
-  if (!request || !target || request.comment.kind !== "blocks" || request.comment.targetKey !== target.targetKey) return
-  const comment = request.comment
-  const row = rows.value.find(candidate => candidate.index === comment.startIndex)
+  if (!request || !target || !inlineComments || request.comment.kind !== "blocks" || request.comment.targetKey !== target.targetKey) return
+  const startIndex = request.comment.startIndex
+  const row = rows.value.find(candidate => candidate.index === startIndex)
   if (!row) return
   scrollToBlock(row.index)
-  pulseComment(request.id)
-  if (pendingCommentLocate.value?.seq === request.seq) pendingCommentLocate.value = null
+  inlineComments.pulseThread(request.id)
+  inlineComments.clearLocate(request.seq)
 }, { immediate: true, flush: "post" })
 
 let detachScroll = (): void => {}
 watch(viewport, element => {
   detachScroll()
-  detachScroll = () => {}
-  if (!element) return
-  element.addEventListener("scroll", onScroll, { passive: true })
-  detachScroll = () => element.removeEventListener("scroll", onScroll)
+  detachScroll = element ? (element.addEventListener("scroll", onScroll, { passive: true }), () => element.removeEventListener("scroll", onScroll)) : () => {}
 }, { immediate: true, flush: "post" })
 onBeforeUnmount(() => detachScroll())
 
-defineExpose({
-  get viewportElement(): HTMLElement | null { return viewport() },
-  topLine,
-  scrollToLine,
-  scrollToBlock,
-})
+defineExpose({ get viewportElement(): HTMLElement | null { return viewport() }, topLine, scrollToLine, scrollToBlock })
 </script>
 
 <template>
   <UiScrollArea ref="scroll" :fade-size="compact ? 'sm' : undefined" :class="['min-h-0 min-w-0 flex-1', compact ? 'max-h-[60vh]' : '']">
-    <div ref="surface" class="relative" :class="[compact ? 'py-2.5' : 'p-4', canComment ? 'pl-10' : '']">
-      <AgentMarkdown :text="text" :api="api" :base-path="basePath" class="min-w-0 text-sm" />
+    <div
+      ref="surface"
+      class="relative"
+      :class="[compact ? 'px-3 py-2.5' : 'p-4', canComment ? (compact ? 'pr-12' : 'pr-13') : '']"
+      @pointermove="onSurfacePointerMove"
+      @pointerleave="hoveredBlock = null"
+    >
+      <AgentMarkdown :text="text" :api="api" :base-path="basePath" class="relative z-[1] min-w-0 text-sm" />
       <MarkdownBlockCommentRail
         v-if="canComment && rows.length"
         :rows="rows"
         :selected="selectedBlocks"
         :active-index="activeBlock"
         :hovered="hoveredBlock"
+        :thread-counts="threadCounts"
+        :compact="compact"
         @hover="hoveredBlock = $event"
         @press="onBlockPointerDown"
         @enter="onBlockPointerEnter"

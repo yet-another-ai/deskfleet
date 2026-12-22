@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { AppWindow, Copy, Download, ExternalLink, Eye, FileCode, FolderOpen, LocateFixed, Maximize2, MessageSquarePlus, PanelRight, Pipette, SquareCode } from "@lucide/vue"
+import { AppWindow, Copy, Download, ExternalLink, Eye, FileCode, FolderOpen, LocateFixed, Maximize2, MessageSquare, MessageSquarePlus, PanelRight, Pipette, SquareCode } from "@lucide/vue"
 import { onKeyStroke, useResizeObserver, watchImmediate } from "@vueuse/core"
 import { getActivePinia } from "pinia"
 import { computed, defineAsyncComponent, inject, nextTick, onBeforeUnmount, provide, ref, shallowRef, useTemplateRef, watch } from "vue"
@@ -37,8 +37,10 @@ import {
   type PreviewViewLayout,
 } from "../../services/preview.ts"
 import { useFleetStore } from "../../stores/fleet.ts"
+import { useInlineCommentsStore } from "../../stores/inline-comments.ts"
 import { useLayoutStore } from "../../stores/layout.ts"
 import { broadcastPreviewLocate, broadcastPreviewTab, focusPreview, locatePreviewInMainView, usePreviewActions } from "../../stores/previews.ts"
+import InlineCommentRail from "../common/InlineCommentRail.vue"
 import UiContextMenu from "../common/UiContextMenu.vue"
 import { copyClipboardText, UiMenuItem, UiMenuSeparator } from "../common/ui-menu.ts"
 import CodeSourcePreview from "./CodeSourcePreview.vue"
@@ -249,25 +251,51 @@ function commentTargetFor(view: PreviewView): PreviewCommentTarget | undefined {
     window: request.value ? { kind: "resource", item: { request: request.value, title: props.title || resolvedName.value, source: resolvedSource() } } : { kind: "preview", item: descriptor() },
   }
 }
+const inlineComments = getActivePinia() ? useInlineCommentsStore() : undefined
 const activeCommentTarget = computed(() => commentTargetFor(activeView.value))
 const markdownCommentTarget = computed(() => commentTargetFor("markdown"))
 const sourceCommentTarget = computed(() => commentTargetFor("source"))
+const commentRailSessionId = computed(() => (isSplit.value ? markdownCommentTarget.value ?? sourceCommentTarget.value : activeCommentTarget.value)?.sessionId)
+const commentRailTargetKeys = computed(() => {
+  const candidates = isSplit.value ? [markdownCommentTarget.value, sourceCommentTarget.value] : [activeCommentTarget.value]
+  return [...new Set(candidates.flatMap(target => target ? [target.targetKey] : []))]
+})
+const canShowCommentRail = computed(() => Boolean(ready.value && inlineComments && commentRailSessionId.value && commentRailTargetKeys.value.length))
+const commentRailThreads = computed(() => {
+  if (!inlineComments || !commentRailSessionId.value || !commentRailTargetKeys.value.length) return []
+  const keys = new Set(commentRailTargetKeys.value)
+  return inlineComments.threadsForSession(commentRailSessionId.value).filter(thread => keys.has(thread.anchor.targetKey))
+})
+const commentRailOpen = ref(false)
+watch(() => commentRailThreads.value.length, (next, prev = 0) => {
+  if (next > prev) commentRailOpen.value = true
+}, { immediate: true })
+watch(() => inlineComments?.activeThreadId ?? null, id => {
+  if (id && commentRailThreads.value.some(thread => thread.id === id)) commentRailOpen.value = true
+})
 const commentKind = computed(() => (commentsAvailable.value ? resolvePreviewCommentKind(format.value, activeView.value, props.mode) : undefined))
 const canToggleRegionComment = computed(() => Boolean(ready.value && activeCommentTarget.value && commentKind.value === "region"))
-const toolbarActions = computed<PreviewToolbarAction[]>(() =>
-  canToggleRegionComment.value
-    ? [
-        ...registeredActions.value,
-        {
-          id: "comment-mode",
-          icon: MessageSquarePlus,
-          label: t("mermaid.commentRegion"),
-          pressed: commentMode.value,
-          onClick: () => { commentMode.value = !commentMode.value },
-        },
-      ]
-    : registeredActions.value,
-)
+const toolbarActions = computed<PreviewToolbarAction[]>(() => [
+  ...registeredActions.value,
+  ...(canToggleRegionComment.value
+    ? [{
+        id: "comment-mode",
+        icon: MessageSquarePlus,
+        label: t("mermaid.commentRegion"),
+        pressed: commentMode.value,
+        onClick: () => { commentMode.value = !commentMode.value },
+      }]
+    : []),
+  ...(canShowCommentRail.value
+    ? [{
+        id: "comments-rail",
+        icon: MessageSquare,
+        label: t(commentRailOpen.value ? "inlineComments.hidePanel" : "inlineComments.showPanel"),
+        pressed: commentRailOpen.value,
+        onClick: () => { commentRailOpen.value = !commentRailOpen.value },
+      }]
+    : []),
+])
 watch([canToggleRegionComment, viewerTargetPrefix], ([canToggle], [, prevPrefix]) => {
   if (!canToggle || (prevPrefix !== undefined && viewerTargetPrefix.value !== prevPrefix)) {
     commentMode.value = false
@@ -497,7 +525,8 @@ onBeforeUnmount(() => {
     >
       <div class="relative flex min-h-0 flex-1 flex-col">
         <p v-if="actionError" role="alert" class="m-0 shrink-0 px-3 py-2 text-sm text-ui-danger">{{ actionError }}</p>
-        <div class="flex min-h-0 flex-1" :class="[isSplit ? 'flex-row' : 'flex-col', isSplit && mode === 'inline' && 'max-h-[60vh]']">
+        <div class="flex min-h-0 flex-1 flex-row">
+          <div class="flex min-h-0 min-w-0 flex-1" :class="[isSplit ? 'flex-row' : 'flex-col', isSplit && mode === 'inline' && 'max-h-[60vh]']">
           <template v-if="isSplit">
             <CodeSourcePreview
               ref="sourcePane"
@@ -553,6 +582,13 @@ onBeforeUnmount(() => {
               <ColorPickerLoupe v-if="activeView === 'video'" v-model:open="pickingVideoColor" :media="video" />
             </div>
           </template>
+          </div>
+          <InlineCommentRail
+            v-if="commentRailOpen && canShowCommentRail && commentRailSessionId"
+            :session-id="commentRailSessionId"
+            :target-keys="commentRailTargetKeys"
+            :class="compact ? 'max-h-[60vh]' : ''"
+          />
         </div>
       </div>
       <template #menu>

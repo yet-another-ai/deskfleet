@@ -3188,5 +3188,34 @@
     "sent": "Files sent to the destination folder.",
     "backgroundHint": "You can close this dialog; transfers continue in the background.",
     "unavailable": "File sharing is unavailable on this device."
+  },
+  "inlineComments": {
+    "sectionTitle": "Inline comments",
+    "showPanel": "Show comments",
+    "hidePanel": "Hide comments",
+    "empty": "No comments yet",
+    "pendingList": "Pending inline comments",
+    "inputLabel": "Comment on {location}",
+    "placeholder": "Add a comment…",
+    "replyPlaceholder": "Write a reply…",
+    "save": "Save",
+    "cancel": "Cancel",
+    "edit": "Edit comment",
+    "reply": "Reply",
+    "resolve": "Resolve thread",
+    "reopen": "Reopen thread",
+    "delete": "Delete thread",
+    "deleteMessage": "Delete message",
+    "showThread": "Show thread",
+    "hideThread": "Hide thread",
+    "author": {
+      "user": "You",
+      "agent": "Agent"
+    },
+    "status": {
+      "draft": "Pending",
+      "submitted": "Sent",
+      "resolved": "Resolved"
+    }
   }
 }
