@@ -1,16 +1,18 @@
-import type { AgentEvent } from "@deskfleet/protocol/agent"
+import type { AgentEvent, AgentSnapshot } from "@deskfleet/protocol/agent"
 import { markRaw, toRaw, type Ref } from "vue"
 import type { ConversationCache } from "../services/conversation-cache.ts"
+import { mainThreadBudgetMs, yieldToMain } from "../services/yield-to-main.ts"
 import { fetchRange, type HistoryRange } from "./agent-history.ts"
-import { beforeEvent, fitHistory, pageTurns, turnEdges } from "./agent-history-turns.ts"
+import { beforeEvent, fitHistoryPage, pageTurns, turnEdges } from "./agent-history-turns.ts"
 import { messageOf, sequenceCompare, type AgentSessionView } from "./agent-sessions-shared.ts"
 import type { useAgentSessionJournal } from "./agent-sessions-journal.ts"
 
 type Destination = "earlier" | "later" | "latest" | "all" | { seq: string }
+export type PreparePage = (events: readonly AgentEvent[], snapshot: AgentSnapshot, active: () => boolean, followsLive: boolean) => Promise<void>
 interface Options {
   views: Ref<Record<string, AgentSessionView>>
-  journal: ReturnType<typeof useAgentSessionJournal>
-  cache?: ConversationCache
+  journal: Pick<ReturnType<typeof useAgentSessionJournal>, "journalTail" | "ordered" | "showTail" | "previewAfter">
+  cache?: Pick<ConversationCache, "readPage" | "writePage">
   anchors: Map<string, string>
   range(id: string, active: () => boolean): HistoryRange
 }
@@ -20,12 +22,18 @@ export function useAgentHistoryWindow({ views, journal, cache, anchors, range }:
   const requests = new Map<string, symbol>()
   const printing = new Map<string, Pick<AgentSessionView, "events" | "hasEarlier" | "hasLater" | "historyAfter">>()
 
-  async function segment(id: string, after: string, through: string, active: () => boolean): Promise<AgentEvent[]> {
+  function openRange(id: string, active: () => boolean): HistoryRange {
     const read = range(id, active)
     function available(): boolean {
-      if (!read.active() && active()) throw new Error("Agent connection closed")
-      return read.active()
+      if (read.active()) return true
+      if (active()) throw new Error("Agent connection closed")
+      return false
     }
+    return { ...read, active: available }
+  }
+
+  async function segment(read: HistoryRange, after: string, through: string): Promise<AgentEvent[]> {
+    const { id, active } = read
     // Capture the resident suffix before an asynchronous read can race a trim.
     // A cache hit can only supply the older part of a straddling page.
     const floor = views.value[id]?.historyAfter ?? "0"
@@ -34,21 +42,25 @@ export function useAgentHistoryWindow({ views, journal, cache, anchors, range }:
       : []
     if (sequenceCompare(after, floor) >= 0) return live
     const end = sequenceCompare(through, floor) > 0 ? floor : through
-    if (cache?.readPage) {
-      const cached = await cache.readPage(id, after, end)
-      if (!available()) return []
-      if (cached) return cached.map(event => markRaw(event)).concat(live)
+    const cached = await cache?.readPage?.(id, after, end)
+    if (!active()) return []
+    if (!cached) {
+      await fetchRange(read, after, end, true)
+      if (!active()) return []
     }
-    if (!available()) return []
-    await fetchRange(read, after, end, true)
-    if (!available()) return []
     const events: AgentEvent[] = []
+    let deadline = performance.now() + mainThreadBudgetMs
     for (let seq = BigInt(after) + 1n, last = BigInt(end); seq <= last; seq++) {
-      const event = read.committed.get(String(seq)) ?? read.staged.get(String(seq))
+      const event = cached ? cached[events.length] : read.committed.get(String(seq)) ?? read.staged.get(String(seq))
       if (!event) throw new Error("Conversation history is incomplete; reconnect to load missing events")
       events.push(markRaw(event))
+      if (seq < last && performance.now() >= deadline) {
+        await yieldToMain()
+        if (!active()) return []
+        deadline = performance.now() + mainThreadBudgetMs
+      }
     }
-    await cache?.writePage?.(id, events)
+    if (!cached) await cache?.writePage?.(id, events)
     return events.concat(live)
   }
 
@@ -59,7 +71,7 @@ export function useAgentHistoryWindow({ views, journal, cache, anchors, range }:
     const valid = () => active() && views.value[id] === current
     // Freeze the end for this scan even when new chunks arrive during a read.
     for (let n = 0; n < edges.length - 1 && valid(); n += pageTurns) {
-      const events = await segment(id, edges[n]!, edges[Math.min(n + pageTurns, edges.length - 1)]!, valid)
+      const events = await segment(openRange(id, valid), edges[n]!, edges[Math.min(n + pageTurns, edges.length - 1)]!)
       if (!valid() || !visit(events)) return
     }
   }
@@ -98,7 +110,7 @@ export function useAgentHistoryWindow({ views, journal, cache, anchors, range }:
     if (current) current.paging = false
   }
 
-  async function pageHistory(id: string, target: Destination): Promise<boolean> {
+  async function pageHistory(id: string, target: Destination, prepare?: PreparePage): Promise<boolean> {
     const current = views.value[id]
     if (!current?.snapshot || current.loading || current.syncing || current.error || current.printing) return false
     const adjacent = target === "earlier" || target === "later"
@@ -139,7 +151,8 @@ export function useAgentHistoryWindow({ views, journal, cache, anchors, range }:
         return true
       }
       const edges = turnEdges(snapshot, end)
-      const visible = toRaw(current.events).filter(event => sequenceCompare(event.seq, end) <= 0)
+      const displayed = toRaw(current.events)
+      const visible = displayed.slice(0, displayed.findLastIndex(event => sequenceCompare(event.seq, end) <= 0) + 1)
       let from: string, to: string
       if (target === "earlier") {
         to = beforeEvent(visible[0]!)
@@ -155,27 +168,41 @@ export function useAgentHistoryWindow({ views, journal, cache, anchors, range }:
         from = edges[Math.max(0, stop - 2)]!
         to = edges[Math.min(stop + 1, edges.length - 1)]!
       }
-      const slice = await segment(id, from, to, active)
-      if (!active()) return false
+      const read = openRange(id, active)
+      const slice = await segment(read, from, to)
+      if (!read.active()) return false
+      const boundaries = new Set(edges)
       // First bound the incoming turns *toward* the reader. If the nearest
       // turn is huge, taking the far end would skip it on both directions.
-      const expanded = target === "earlier" ? fitHistory(snapshot, slice, false).concat(visible)
-        : target === "later" ? visible.concat(fitHistory(snapshot, slice, true))
-        : slice
-      let next = fitHistory(snapshot, expanded, target === "earlier", adjacent ? anchors.get(id) : undefined)
-      if (!adjacent && !next.some(event => event.seq === target.seq)) {
-        // An oversized neighbour must neither displace the jump target nor
-        // force the reader to hold several unbounded turns at once.
-        const stop = edges.findIndex(seq => sequenceCompare(seq, target.seq) >= 0)
-        next = expanded.filter(event => sequenceCompare(event.seq, edges[stop - 1]!) > 0 && sequenceCompare(event.seq, edges[stop]!) <= 0)
+      let expanded = slice
+      if (adjacent) {
+        const incoming = await fitHistoryPage(boundaries, slice, target === "later", read.active)
+        if (!read.active()) return false
+        expanded = target === "earlier" ? incoming.concat(visible) : visible.concat(incoming)
       }
+      // An anchor moved by the user during preparation must survive a cut.
+      let next: AgentEvent[], anchor: string | undefined
+      do {
+        anchor = adjacent ? anchors.get(id) : undefined
+        next = await fitHistoryPage(boundaries, expanded, target === "earlier", read.active, anchor)
+        if (!read.active()) return false
+        if (!adjacent && !next.some(event => event.seq === target.seq)) {
+          // An oversized neighbour must neither displace the jump target nor
+          // force the reader to hold several unbounded turns at once.
+          const stop = edges.findIndex(seq => sequenceCompare(seq, target.seq) >= 0)
+          const offset = BigInt(from)
+          next = expanded.slice(Number(BigInt(edges[stop - 1]!) - offset), Number(BigInt(edges[stop]!) - offset))
+        }
+        if (prepare) await prepare(next, current.snapshot, read.active, next.at(-1)?.seq === end)
+        if (!read.active()) return false
+      } while (adjacent && next !== expanded && anchor !== anchors.get(id))
       const last = next.at(-1)?.seq
       if (!last) return false
       if (last === end && sequenceCompare(current.historyAfter ?? "0", end) <= 0
         && current.historySeq === current.snapshotSeq && current.historySeq === journal.journalTail(id)) {
         // Never drop commits or previews that arrived while awaiting a page.
-        const newer = journal.ordered(id).filter(event => sequenceCompare(event.seq, end) > 0)
-        journal.showTail(id, next.concat(newer))
+        const newer = current.historySeq === end ? [] : journal.ordered(id).filter(event => sequenceCompare(event.seq, end) > 0)
+        journal.showTail(id, newer.length ? next.concat(newer) : next)
       } else {
         current.hasEarlier = next[0]!.seq !== "1"
         current.hasLater = true

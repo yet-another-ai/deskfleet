@@ -1,5 +1,7 @@
 import type { AgentElicitation, AgentEvent, AgentInput, AgentPermission, AgentSnapshot, AgentTurn } from "@deskfleet/protocol/agent"
 import { isSubagentNotification } from "@deskfleet/protocol/agent-session-scope"
+import { toRaw } from "vue"
+import { mainThreadBudgetMs, yieldToMain } from "./yield-to-main.ts"
 import { createPromotedInputTracker, promotedPendingInputs, type AgentTerminalOutput, type CompactionEntry, type ConversationEntry, type ConversationStep, type ConversationTool, type SessionMessageEntry, type StructuredPlanEntry, type SubagentEntry } from "./agent-conversation.ts"
 
 type Content = AgentInput["content"]
@@ -72,15 +74,18 @@ function applyTerminalProjection(tool: ConversationTool, state: TerminalProjecti
 }
 
 /** Mutable reduction state stays private; published entries are immutable snapshots. */
-function createReduction(snapshot: AgentSnapshot, historical: boolean) {
+function createReduction(snapshot: AgentSnapshot) {
   const entries: ConversationEntry[] = []
   const indices = new Map<ConversationEntry, number>()
   const dirty = new Set<ConversationEntry>()
   let published: ConversationEntry[] = []
   let result: ConversationEntry[] = []
   const inputs = new Map(snapshot.inputs.map(input => [input.id, input]))
-  const promotion = createPromotedInputTracker()
-  const { promotedIds, seenPending } = promotion
+  let promotion = createPromotedInputTracker()
+  const controls: AgentEvent[] = []
+  const inputIds = new Set<string>()
+  const providerScopes = new Set<string>()
+  const removedPlans = new Set<string>()
   const seenInputs = new Set<string>()
   const permissions = new Map(snapshot.permissions.map(permission => [permission.id, permission]))
   const elicitations = new Map(snapshot.elicitations.map(elicitation => [elicitation.id, elicitation]))
@@ -98,7 +103,7 @@ function createReduction(snapshot: AgentSnapshot, historical: boolean) {
   const removed = new Set<ConversationEntry>()
   // A reconnect can restore a pending question before its journal page arrives.
   const fallback: ConversationEntry[] = snapshot.elicitations.filter(item =>
-    !historical && (!snapshot.compact || item.state === "pending"),
+    !snapshot.compact || item.state === "pending",
   ).map(elicitation => ({
     id: `elicitation-${elicitation.id}`, kind: "elicitation", elicitation, turnId: elicitation.turnId,
     providerSessionId: "sessionId" in elicitation.request && typeof elicitation.request.sessionId === "string" ? elicitation.request.sessionId : undefined,
@@ -120,6 +125,7 @@ function createReduction(snapshot: AgentSnapshot, historical: boolean) {
   }
   function childOwner(generation: number | undefined, sessionId: string, turnId: string | undefined, marked: boolean): SubagentEntry | undefined {
     const key = scopedId(generation, sessionId)
+    providerScopes.add(key)
     let child = subagents.get(key)
     if (!child && marked) {
       child = { id: `subagent-${key}`, kind: "subagent", session: { sessionId }, steps: [], turnId }
@@ -129,7 +135,10 @@ function createReduction(snapshot: AgentSnapshot, historical: boolean) {
     return child
   }
   function append(event: AgentEvent): void {
-    promotion.step(event)
+    if (event.kind === "input" || event.kind === "turn" || event.kind === "run" || event.kind === "command") {
+      controls.push(event)
+      promotion.step(event)
+    }
     if (event.kind === "elicitation") {
       const elicitation = elicitations.get((event.payload as AgentElicitation).id) ?? event.payload as AgentElicitation
       if (!seenElicitations.has(elicitation.id)) {
@@ -142,8 +151,9 @@ function createReduction(snapshot: AgentSnapshot, historical: boolean) {
     }
     if (event.kind === "input") {
       const input = event.payload as AgentInput
+      inputIds.add(input.id)
       const current = inputs.get(input.id) ?? input
-      const promoted = promotedIds.has(current.id) && !current.error
+      const promoted = promotion.promotedIds.has(current.id) && !current.error
         && ["pending", "dispatching", "delivered", "uncertain"].includes(current.state)
         && input.state === "pending"
       if (((!["delivered", "dispatching", "uncertain"].includes(current.state) || !["delivered", "dispatching"].includes(input.state)) && !promoted) || seenInputs.has(input.id)) return
@@ -249,6 +259,7 @@ function createReduction(snapshot: AgentSnapshot, historical: boolean) {
       changed(entry)
     } else if (update.sessionUpdate === "plan_removed" && typeof update.planId === "string") {
       const key = entityId(update.planId)
+      removedPlans.add(key)
       const entry = structuredPlans.get(key)
       if (entry) { removed.add(entry); structuredPlans.delete(key); changed(entry) }
     } else if ((update.sessionUpdate === "compaction_update" || update.sessionUpdate === "compaction_summary_chunk") && typeof update.compactionId === "string") {
@@ -283,11 +294,11 @@ function createReduction(snapshot: AgentSnapshot, historical: boolean) {
       changed(entry)
     }
   }
-  function publish(): ConversationEntry[] {
+  function publish(historical: boolean): ConversationEntry[] {
     if (!initial && !dirty.size) return result
     initial = false
     published = published.slice()
-    const restored = fallback.filter((entry): entry is Extract<ConversationStep, { kind: "elicitation" }> => entry.kind === "elicitation" && !seenElicitations.has(entry.elicitation.id))
+    const restored = fallback.filter((entry): entry is Extract<ConversationStep, { kind: "elicitation" }> => !historical && entry.kind === "elicitation" && !seenElicitations.has(entry.elicitation.id))
     for (const question of restored) if (question.providerSessionId) {
       childOwner(question.elicitation.runGeneration, question.providerSessionId, question.turnId, isSubagentNotification(question.elicitation.request))
     }
@@ -316,6 +327,7 @@ function createReduction(snapshot: AgentSnapshot, historical: boolean) {
       return value
     }
     for (const entry of dirty) publishEntry(entry)
+    const { promotedIds, seenPending } = promotion
     const fallbackList = historical ? [] : !seenPending.size
       ? promotedPendingInputs(snapshot)
       : snapshot.inputs.filter(input => input.state === "pending" && !input.error && promotedIds.has(input.id))
@@ -327,40 +339,134 @@ function createReduction(snapshot: AgentSnapshot, historical: boolean) {
     ]
     return result
   }
-  return { append, publish }
+  // Only join disjoint histories. Updates to an existing tool, child scope,
+  // message, or plan must run in sequence through the same reducer.
+  const keyed = { messages, tools, plans, structuredPlans, compactions, sessionMessages, subagents }
+  const state = { entries, keyed, messageScopes, terminals, owners, removed, controls, inputIds,
+    seenInputs, seenElicitations, removedPlans, providerScopes, get published() { return published } }
+  function reuse(tail: typeof state): boolean {
+    if (fallback.length || entries.at(-1)?.kind === "message" && tail.entries[0]?.kind === "message") return false
+    // Joining indexes is synchronous. For dense tool histories, continue
+    // the time-sliced reduction instead of cloning a large set of indexes.
+    if (entries.length + tail.entries.length + controls.length + tail.controls.length > 4096) return false
+    for (const key of Object.keys(keyed) as (keyof typeof keyed)[]) {
+      for (const id of keyed[key].keys()) if (tail.keyed[key].has(id)) return false
+    }
+    for (const id of inputIds) if (tail.inputIds.has(id)) return false
+    for (const id of seenElicitations) if (tail.seenElicitations.has(id)) return false
+    for (const id of subagents.keys()) if (tail.providerScopes.has(id)) return false
+    for (const id of structuredPlans.keys()) if (tail.removedPlans.has(id)) return false
+
+    // Control records alone determine whether pending inputs become visible.
+    // Verify that adding history cannot change an earlier promotion decision.
+    const combined = createPromotedInputTracker()
+    const alone = createPromotedInputTracker()
+    for (const event of controls) combined.step(event)
+    for (const event of tail.controls) {
+      combined.step(event)
+      alone.step(event)
+      if (event.kind === "input") {
+        const { id } = event.payload as AgentInput
+        if (combined.promotedIds.has(id) !== alone.promotedIds.has(id)) return false
+      }
+    }
+    promotion = combined
+    for (const event of tail.controls) controls.push(event)
+    published.length = entries.length
+    for (const entry of tail.entries) {
+      indices.set(entry, entries.length)
+      entries.push(entry)
+    }
+    published = published.concat(tail.published)
+    for (const key of Object.keys(keyed) as (keyof typeof keyed)[]) mergeMap<string, ConversationEntry>(keyed[key], tail.keyed[key])
+    mergeMap(messageScopes, tail.messageScopes)
+    mergeMap(terminals, tail.terminals)
+    mergeMap(owners, tail.owners)
+    for (const key of ["inputIds", "seenInputs", "seenElicitations", "removedPlans", "providerScopes"] as const) {
+      for (const id of tail[key]) state[key].add(id)
+    }
+    for (const entry of tail.removed) removed.add(entry)
+    return true
+  }
+  return { append, publish, state, reuse }
 }
 
-/**
- * Journal records are immutable and normally append to the same array. Replacing
- * history, switching Sessions, or changing snapshot overrides rebuilds the view.
- * Token appends only reduce new events and replace their affected entries.
- */
+function mergeMap<K, V>(target: Map<K, V>, source: Map<K, V>): void {
+  for (const [key, value] of source) target.set(key, value)
+}
+
+function overrides(snapshot: AgentSnapshot): unknown[] {
+  return [snapshot.session.id, snapshot.compact,
+    ...snapshot.inputs.flatMap(input => [input, input.state, input.error]),
+    ...snapshot.permissions.flatMap(permission => [permission, permission.state]),
+    ...snapshot.elicitations.flatMap(elicitation => [elicitation, elicitation.state]),
+  ]
+}
+
+function same(a: readonly unknown[], b: readonly unknown[]): boolean {
+  return a.length === b.length && a.every((value, index) => value === b[index])
+}
+
+/** One projector per mounted reader. A page under construction must never
+ * mutate the active reduction while live notifications are still arriving. */
 export function createConversationProjector() {
   let source: readonly AgentEvent[] | undefined
   let count = 0
   let last: AgentEvent | undefined
   let dependencies: unknown[] = []
   let reduction: ReturnType<typeof createReduction> | undefined
-  return (events: readonly AgentEvent[], snapshot: AgentSnapshot): ConversationEntry[] => {
-    // Snapshot records are replaced by the store. Tracking state also handles a
-    // caller changing a decision in place, without traversing streamed payloads.
-    // A retained server or an older peer can return a complete snapshot even
-    // when the reader has requested only an earlier page of its journal.
-    const historical = events.length > 0 && BigInt(events.at(-1)!.seq) < BigInt(snapshot.session.lastEventSeq)
-    const nextDependencies: unknown[] = [snapshot.session.id, snapshot.compact, historical,
-      ...snapshot.inputs.flatMap(input => [input, input.state, input.error]),
-      ...snapshot.permissions.flatMap(permission => [permission, permission.state]),
-      ...snapshot.elicitations.flatMap(elicitation => [elicitation, elicitation.state]),
-    ]
-    if (!reduction || source !== events || events.length < count || events[count - 1] !== last
-      || nextDependencies.length !== dependencies.length || nextDependencies.some((value, index) => value !== dependencies[index])) {
-      reduction = createReduction(snapshot, historical)
-      count = 0
+  let wasHistorical = false
+  let prepared: { events: readonly AgentEvent[]; dependencies: unknown[]; reduction: ReturnType<typeof createReduction> } | undefined
+
+  async function prepare(events: readonly AgentEvent[], snapshot: AgentSnapshot, active: () => boolean, followsLive = false) {
+    const next = createReduction(snapshot)
+    const deps = overrides(snapshot)
+    const first = source?.[0]
+    let deadline = performance.now() + mainThreadBudgetMs
+    for (let index = 0; index < events.length; index++) {
+      if (index && index % 128 === 0 && performance.now() >= deadline) {
+        await yieldToMain()
+        if (!active()) return
+        deadline = performance.now() + mainThreadBudgetMs
+      }
+      // Compare immutable records by identity, including the interior. Late
+      // repairs can replace an event without changing either endpoint.
+      if (source && reduction && events[index] === first && same(deps, dependencies)) {
+        const previous = toRaw(source)
+        const overlap = events.length - index
+        // The page cursor was captured before the read. A live reader may
+        // already include newer commits and previews. Validate them again
+        // against the actual published array before adopting this reduction.
+        if (previous.length === count && (count === overlap || followsLive && count > overlap)
+          && previous.every((event, i) => i >= overlap || events[index + i] === event)
+          && next.reuse(reduction.state)) {
+          if (count > overlap) events = events.concat(previous.slice(overlap))
+          break
+        }
+      }
+      next.append(events[index]!)
     }
+    if (active()) prepared = { events: events.slice(), dependencies: deps, reduction: next }
+  }
+
+  function project(events: readonly AgentEvent[], snapshot: AgentSnapshot): ConversationEntry[] {
+    const historical = events.length > 0 && BigInt(events.at(-1)!.seq) < BigInt(snapshot.session.lastEventSeq)
+    const nextDependencies = overrides(snapshot)
+    if (!reduction || source !== events || events.length < count || events[count - 1] !== last
+      || historical !== wasHistorical || !same(nextDependencies, dependencies)) {
+      const raw = toRaw(events)
+      const page = prepared && same(nextDependencies, prepared.dependencies)
+        && prepared.events.every((event, index) => raw[index] === event) ? prepared : undefined
+      reduction = page?.reduction ?? createReduction(snapshot)
+      count = page?.events.length ?? 0
+    }
+    prepared = undefined
+    wasHistorical = historical
     dependencies = nextDependencies
     source = events
     for (; count < events.length; count++) reduction.append(events[count]!)
     last = events[count - 1]
-    return reduction.publish()
+    return reduction.publish(historical)
   }
+  return Object.assign(project, { prepare })
 }
