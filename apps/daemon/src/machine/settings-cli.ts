@@ -39,7 +39,7 @@ function usage(): string {
     "       deskfleet-daemon settings <get|create|set|remove> <agentProviders|mcpServers> [id] --team-id ID --machine-id ID",
     "Without --global, get returns effective settings (host + <repo>/.deskfleet/config.json) and set/reset edit project overrides.",
     "Use --global (-g) to read or modify host settings in $DESKFLEET_DAEMON_DIRECTORY/config.json or ~/.deskfleet/config.json.",
-    "Registration settings require DESKFLEET_SERVER_URL and DESKFLEET_API_TOKEN. Pipe full JSON to create/set. Only set/remove take an ID.",
+    "Registration settings use credentials saved by 'deskfleet-daemon login' (or DESKFLEET_SERVER_URL and DESKFLEET_API_TOKEN overrides). Pipe full JSON to create/set. Only set/remove take an ID.",
     "",
     "Host keys:",
   ]
@@ -114,7 +114,7 @@ export async function runSettingsCli(
   })
   if (values.help || positionals[0] === "help") { log(usage()); return }
 
-  const directory = dependencies.directory ?? daemonControlDirectory()
+  const directory = dependencies.directory ?? (dependencies.env?.DESKFLEET_DAEMON_DIRECTORY || daemonControlDirectory())
   const cwd = dependencies.cwd ?? process.cwd()
   const globalOnly = values.global === true
   const [action, ...rest] = positionals
@@ -128,7 +128,7 @@ export async function runSettingsCli(
   if (target && action !== "list") {
     if (globalOnly) throw new Error("--global is not supported for registration settings")
     log(JSON.stringify(
-      await registrationSettings(target, action!, rest.slice(1), values["team-id"], values["machine-id"], dependencies),
+      await registrationSettings(target, action!, rest.slice(1), values["team-id"], values["machine-id"], { ...dependencies, directory }),
       null,
       2,
     ))
