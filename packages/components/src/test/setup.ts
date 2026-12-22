@@ -13,6 +13,10 @@ if (document.compatMode !== "CSS1Compat") {
 const api: DeskfleetDesktopApi = {
   platform: "linux",
   locale: "en-US",
+  application: {
+    restart: async () => {},
+    capturePage: async () => null,
+  },
   providers: {
     list: async () => ({
       revision: "test-settings",
