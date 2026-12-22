@@ -23,11 +23,12 @@ test("only a registered main renderer can restart, edit, or toggle DevTools", as
   let opened = false
   const mainFrame = { url: BUNDLED_RENDERER_URL }
   const openDevTools = vi.fn(() => { opened = true }), closeDevTools = vi.fn(() => { opened = false }), inspectElement = vi.fn()
+  const capturePage = vi.fn(async () => ({ isEmpty: (): boolean => false, toPNG: () => Buffer.from([137, 80, 78, 71]) }))
   const editFns = { undo: vi.fn(), redo: vi.fn(), cut: vi.fn(), copy: vi.fn(), paste: vi.fn(), selectAll: vi.fn() }
   const ee = new EventEmitter()
   const sender = Object.assign(ee, {
     mainFrame, destroyed: false, isDestroyed() { return this.destroyed },
-    isDevToolsOpened: () => opened, openDevTools, closeDevTools, inspectElement, ...editFns,
+    isDevToolsOpened: () => opened, openDevTools, closeDevTools, inspectElement, capturePage, ...editFns,
     send(ch: string, p: unknown) { ee.emit("ipc-send", ch, p) },
   })
   const makeClient = (frame: unknown = mainFrame) => {
@@ -75,6 +76,12 @@ test("only a registered main renderer can restart, edit, or toggle DevTools", as
   expect(closeDevTools).toHaveBeenCalledOnce()
   sender.emit("devtools-closed")
   await vi.waitFor(() => expect(onChanged).toHaveBeenLastCalledWith(false))
+
+  await expect(appApi.capturePage!({ x: 10.7, y: 20.4, width: 100.2, height: 50.1 })).resolves.toEqual(new Uint8Array([137, 80, 78, 71]))
+  expect(capturePage).toHaveBeenLastCalledWith({ x: 10, y: 20, width: 101, height: 51 })
+  capturePage.mockResolvedValueOnce({ isEmpty: () => true, toPNG: () => Buffer.alloc(0) })
+  await expect(appApi.capturePage!()).resolves.toBeNull()
+  await expect(appApi.capturePage!({ x: 0, y: 0, width: 0, height: 10 })).rejects.toThrow("Invalid capture rectangle")
 
   sender.destroyed = true; sender.emit("destroyed")
   expect(sender.listenerCount("devtools-opened")).toBe(0)

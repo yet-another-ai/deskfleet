@@ -1,6 +1,8 @@
 import { AbilityConstant, common, StartOptions, Want } from '@kit.AbilityKit';
-import { window } from '@kit.ArkUI';
+import { util } from '@kit.ArkTS';
+import { display, window } from '@kit.ArkUI';
 import { deviceInfo, pasteboard } from '@kit.BasicServicesKit';
+import { image } from '@kit.ImageKit';
 import { connection } from '@kit.NetworkKit';
 import { vibrator } from '@kit.SensorServiceKit';
 import {
@@ -19,6 +21,7 @@ import {
   viewerStop,
 } from 'libnsh_platform_harmonyos.so';
 import {
+  clampPageCaptureCropRegion,
   createDefaultViewerUiEnvelope,
   extractRemoteClipboardText,
   isClipboardSharingEnabled,
@@ -109,6 +112,7 @@ export class DeskFleetBridgePlugin extends CapacitorPlugin {
       'portsCall',
       'testNat',
       'haptic',
+      'capturePage',
       'getNetworkCost',
       'getInstallSource',
       'setTelemetryConsent',
@@ -160,6 +164,10 @@ export class DeskFleetBridgePlugin extends CapacitorPlugin {
     }
     if (methodName === 'haptic') {
       this.haptic(call);
+      return;
+    }
+    if (methodName === 'capturePage') {
+      this.capturePage(call);
       return;
     }
     if (methodName === 'getNetworkCost') {
@@ -507,6 +515,121 @@ export class DeskFleetBridgePlugin extends CapacitorPlugin {
       // Optional permission / emulator without haptic motor.
     }
     call.resolve();
+  }
+
+  private capturePage(call: PluginCall): void {
+    const win = this.host?.getMainWindow() ?? null;
+    if (!win) {
+      call.resolve(new JSObject().put('pngBase64', null));
+      return;
+    }
+    const cssX = call.getNumber('x');
+    const cssY = call.getNumber('y');
+    const cssWidth = call.getNumber('width');
+    const cssHeight = call.getNumber('height');
+    this.captureWindowPng(win, cssX, cssY, cssWidth, cssHeight)
+      .then((pngBase64: string | null): void => {
+        call.resolve(new JSObject().put('pngBase64', pngBase64));
+      })
+      .catch((): void => {
+        call.resolve(new JSObject().put('pngBase64', null));
+      });
+  }
+
+  private async captureWindowPng(
+    win: window.Window,
+    cssX: number | null,
+    cssY: number | null,
+    cssWidth: number | null,
+    cssHeight: number | null,
+  ): Promise<string | null> {
+    let pixelMap: image.PixelMap | null = null;
+    let packer: image.ImagePacker | null = null;
+    try {
+      pixelMap = await win.snapshot();
+      const info = await pixelMap.getImageInfo();
+      const imageWidth = info.size.width;
+      const imageHeight = info.size.height;
+      let density = 1;
+      try {
+        density = display.getDefaultDisplaySync().densityPixels;
+      } catch {
+        density = 1;
+      }
+      let originX = 0;
+      let originY = 0;
+      try {
+        const props = win.getWindowProperties();
+        if (
+          props.drawableRect.width > 0 &&
+          props.drawableRect.height > 0 &&
+          props.drawableRect.left + props.drawableRect.width <= imageWidth &&
+          props.drawableRect.top + props.drawableRect.height <= imageHeight
+        ) {
+          originX = props.drawableRect.left;
+          originY = props.drawableRect.top;
+        }
+      } catch {
+        originX = 0;
+        originY = 0;
+      }
+      const region = clampPageCaptureCropRegion(
+        cssX,
+        cssY,
+        cssWidth,
+        cssHeight,
+        density,
+        originX,
+        originY,
+        imageWidth,
+        imageHeight,
+      );
+      if (!region) {
+        return null;
+      }
+      if (
+        region.x > 0 ||
+        region.y > 0 ||
+        region.width < imageWidth ||
+        region.height < imageHeight
+      ) {
+        const cropRegion: image.Region = {
+          x: region.x,
+          y: region.y,
+          size: {
+            width: region.width,
+            height: region.height,
+          },
+        };
+        await pixelMap.crop(cropRegion);
+      }
+      packer = image.createImagePacker();
+      const packOptions: image.PackingOption = {
+        format: 'image/png',
+        quality: 100,
+      };
+      const data: ArrayBuffer = await packer.packing(pixelMap, packOptions);
+      if (data.byteLength === 0) {
+        return null;
+      }
+      const helper = new util.Base64Helper();
+      return helper.encodeToStringSync(new Uint8Array(data));
+    } finally {
+      if (packer !== null) {
+        try {
+          await packer.release();
+        } catch {
+          // Ignore release error.
+        }
+      }
+      if (pixelMap !== null) {
+        try {
+          await pixelMap.release();
+        } catch {
+          // Ignore release error.
+        }
+      }
+    }
   }
 
   private getNetworkCost(call: PluginCall): void {

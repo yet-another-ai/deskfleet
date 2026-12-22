@@ -279,3 +279,62 @@ export function mapAsciiCharToDomCode(ch: string): string | null {
   if (ch === '`' || ch === '~') return 'Backquote';
   return null;
 }
+
+export interface PageCaptureCropRegion {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export function clampPageCaptureCropRegion(
+  cssX: number | null,
+  cssY: number | null,
+  cssWidth: number | null,
+  cssHeight: number | null,
+  density: number,
+  originX: number,
+  originY: number,
+  imageWidth: number,
+  imageHeight: number,
+): PageCaptureCropRegion | null {
+  if (imageWidth <= 0 || imageHeight <= 0) {
+    return null;
+  }
+  const minX = Math.max(0, Math.min(Math.floor(originX), imageWidth));
+  const minY = Math.max(0, Math.min(Math.floor(originY), imageHeight));
+  if (cssX === null || cssY === null || cssWidth === null || cssHeight === null) {
+    const fullWidth = imageWidth - minX;
+    const fullHeight = imageHeight - minY;
+    if (fullWidth <= 0 || fullHeight <= 0) {
+      return null;
+    }
+    return { x: minX, y: minY, width: fullWidth, height: fullHeight };
+  }
+  if (
+    !Number.isFinite(cssX) ||
+    !Number.isFinite(cssY) ||
+    !Number.isFinite(cssWidth) ||
+    !Number.isFinite(cssHeight) ||
+    cssWidth <= 0 ||
+    cssHeight <= 0 ||
+    !Number.isFinite(density) ||
+    density <= 0
+  ) {
+    return null;
+  }
+  const rawLeft = minX + Math.floor(cssX * density);
+  const rawTop = minY + Math.floor(cssY * density);
+  const rawRight = minX + Math.ceil((cssX + cssWidth) * density);
+  const rawBottom = minY + Math.ceil((cssY + cssHeight) * density);
+  const left = Math.max(minX, Math.min(rawLeft, imageWidth));
+  const top = Math.max(minY, Math.min(rawTop, imageHeight));
+  const right = Math.max(minX, Math.min(rawRight, imageWidth));
+  const bottom = Math.max(minY, Math.min(rawBottom, imageHeight));
+  const width = right - left;
+  const height = bottom - top;
+  if (width <= 0 || height <= 0) {
+    return null;
+  }
+  return { x: left, y: top, width, height };
+}
