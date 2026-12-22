@@ -1,12 +1,15 @@
+import { getActivePinia } from "pinia"
 import { computed, toValue, type MaybeRefOrGetter } from "vue"
 import type { FileTarget } from "@deskfleet/client/files"
-import type { AgentActor, AgentSessionRecord } from "@deskfleet/protocol/agent"
+import type { AgentActor, AgentInput, AgentSessionRecord } from "@deskfleet/protocol/agent"
 import { useAccountSession } from "./useAccountSession.ts"
 import { usePlatformClient } from "./usePlatformClient.ts"
 import { hasIncompleteAttachmentUploads, hasSubmittableText, previewPromptContent, sessionTitleFromDraft, type ComposerAttachment } from "../services/composer-attachments.ts"
 import { commandDraft, type ComposerMention } from "../services/composer-mentions.ts"
 import { buildComposerPrompt } from "../services/composer-prompt.ts"
+import { commentThreadsToBlocks } from "../services/inline-comments.ts"
 import { useAgentSessionsStore } from "../stores/agent-sessions.ts"
+import { useInlineCommentsStore } from "../stores/inline-comments.ts"
 
 export interface CreatedDraftSession { id: string; provider: string; lifecycle?: AgentSessionRecord["lifecycle"] }
 export interface CreateWithDraftOptions {
@@ -20,11 +23,15 @@ export function useSessionDraft(key: MaybeRefOrGetter<string>, resourceTarget: M
   const client = usePlatformClient()
   const account = useAccountSession()
   const agents = useAgentSessionsStore()
+  const inlineComments = getActivePinia() ? useInlineCommentsStore() : undefined
   const draft = computed({ get: () => agents.drafts[toValue(key)] ?? "", set: value => { agents.drafts[toValue(key)] = value } })
   const attachments = computed({ get: () => agents.draftAttachments[toValue(key)] ?? [], set: value => { agents.draftAttachments[toValue(key)] = value } })
   const mentions = computed({ get: () => agents.draftMentions[toValue(key)] ?? [], set: value => { agents.draftMentions[toValue(key)] = value } })
 
-  const canSubmitDraft = () => hasSubmittableText(draft.value, attachments.value) && !hasIncompleteAttachmentUploads(attachments.value, toValue(resourceTarget))
+  const canSubmitDraft = () => (
+    hasSubmittableText(draft.value, attachments.value)
+    || Boolean(inlineComments?.pendingThreads(toValue(key)).length)
+  ) && !hasIncompleteAttachmentUploads(attachments.value, toValue(resourceTarget))
   const resolvePrompt = (sessionId: string, providerId: string, text: string, items: ComposerAttachment[], refs: ComposerMention[], target: FileTarget | undefined) =>
     items.length || refs.length
       ? buildComposerPrompt({ draft: text, attachments: items, mentions: refs, providerId, sessionId, target, filesApi: client.files, resolveReferences: agents.resolveComposerReferences })
@@ -35,10 +42,16 @@ export function useSessionDraft(key: MaybeRefOrGetter<string>, resourceTarget: M
     if (agents.preparingDrafts[sessionId] || hasIncompleteAttachmentUploads(attachments.value, fileTarget)) return false
     delete agents.draftErrors[sessionId]
     const currentDraft = draft.value, currentAttachments = attachments.value, currentMentions = mentions.value
+    const pendingComments = inlineComments ? inlineComments.pendingThreads(sessionId) : []
     const provider = providerId ?? agents.views[sessionId]?.snapshot?.session.provider ?? agents.sessions[sessionId]?.provider ?? ""
-    const content = await resolvePrompt(sessionId, provider, currentDraft, currentAttachments, currentMentions, fileTarget)
+    const resolved = await resolvePrompt(sessionId, provider, currentDraft, currentAttachments, currentMentions, fileTarget)
+    const commentBlocks = commentThreadsToBlocks(pendingComments)
+    const content: string | AgentInput["content"] = commentBlocks.length
+      ? [...commentBlocks, ...(typeof resolved === "string" ? (resolved.trim() ? [{ type: "text" as const, text: resolved }] : []) : resolved)]
+      : resolved
     const intent = commandDraft(typeof content === "string" ? content : content.find(block => block.type === "text")?.text ?? "") ? "backlog" : delivery
     await agents.submit(sessionId, content, intent, intent === "steer" ? turnId : undefined, currentDraft, { mentions: currentMentions, attachmentIds: currentAttachments.map(item => item.id) })
+    if (pendingComments.length) inlineComments?.markSubmitted(sessionId, pendingComments.map(item => item.id))
     return true
   }
 

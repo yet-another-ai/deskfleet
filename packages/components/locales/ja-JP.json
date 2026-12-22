@@ -3201,5 +3201,34 @@
     "sent": "ファイルを送信先フォルダーに送りました。",
     "backgroundHint": "このダイアログを閉じても、転送はバックグラウンドで続行されます。",
     "unavailable": "このデバイスではファイル共有を利用できません。"
+  },
+  "inlineComments": {
+    "sectionTitle": "インラインコメント",
+    "showPanel": "コメントを表示",
+    "hidePanel": "コメントを隠す",
+    "empty": "コメントはまだありません",
+    "pendingList": "送信待ちのインラインコメント",
+    "inputLabel": "{location} にコメント",
+    "placeholder": "コメントを入力…",
+    "replyPlaceholder": "返信を入力…",
+    "save": "保存",
+    "cancel": "キャンセル",
+    "edit": "コメントを編集",
+    "reply": "返信",
+    "resolve": "解決済みにする",
+    "reopen": "再オープン",
+    "delete": "スレッドを削除",
+    "deleteMessage": "メッセージを削除",
+    "showThread": "スレッドを表示",
+    "hideThread": "スレッドを折りたたむ",
+    "author": {
+      "user": "あなた",
+      "agent": "Agent"
+    },
+    "status": {
+      "draft": "送信待ち",
+      "submitted": "送信済み",
+      "resolved": "解決済み"
+    }
   }
 }

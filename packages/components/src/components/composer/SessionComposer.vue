@@ -13,6 +13,7 @@ import FolderPickerDialog from "../common/FolderPickerDialog.vue"
 import UiCheckbox from "../common/UiCheckbox.vue"
 import { ArrowUp, ChevronDown, ChevronUp, CircleAlert, CircleDot, CornerDownRight, File, FileText, Folder, FolderOpen, GitBranch, GitPullRequest, HardDrive, Laptop, MessageCircle, MessageSquare, Mic, Monitor, Plus, RotateCw, Sparkles, Square, Unplug, Upload, X, Zap } from "@lucide/vue"
 import { useConfirmDialog, useTextareaAutosize } from "@vueuse/core"
+import { getActivePinia } from "pinia"
 import { computed, onBeforeUnmount, reactive, ref, useId, useTemplateRef, watch } from "vue"
 import { useI18n } from "vue-i18n"
 import { RouterLink } from "vue-router"
@@ -43,10 +44,12 @@ import { previewKindFromMime, previewKindFromUri, type PreviewDescriptor } from 
 import type { AgentConfiguration } from "@deskfleet/client/agent-configuration"
 import { useAgentSessionsStore } from "../../stores/agent-sessions.ts"
 import { useFleetStore, type SessionTarget } from "../../stores/fleet.ts"
+import { useInlineCommentsStore } from "../../stores/inline-comments.ts"
 import { useLayoutStore } from "../../stores/layout.ts"
 import { focusPreview } from "../../stores/previews.ts"
 import AgentConfigurationSelector from "./AgentConfigurationSelector.vue"
 import AgentUsage from "./AgentUsage.vue"
+import ComposerInlineComments from "./ComposerInlineComments.vue"
 import SessionPreparation from "./SessionPreparation.vue"
 import ComposerCompletions from "./ComposerCompletions.vue"
 import { useComposerCompletions } from "./useComposerCompletions.ts"
@@ -184,6 +187,9 @@ const textarea = useTemplateRef<HTMLTextAreaElement>("textarea")
 const configurationSelector = useTemplateRef<InstanceType<typeof AgentConfigurationSelector>>("configurationSelector")
 const configuration = ref<AgentConfiguration | null>(null)
 const sessionId = computed(() => props.location?.session?.id)
+const activeSessionId = computed(() => sessionId.value ?? props.hosted?.sessionId)
+const inlineComments = getActivePinia() ? useInlineCommentsStore() : undefined
+const pendingCommentThreads = computed(() => activeSessionId.value && inlineComments ? inlineComments.pendingThreads(activeSessionId.value) : [])
 const canCompose = computed(() => !!(props.location || props.hosted))
 const hostedScope = computed(() => props.hosted && JSON.stringify([
   account?.account.value.serverUrl, account?.account.value.user?.id, account?.teamId.value, props.hosted.sessionId,
@@ -236,6 +242,7 @@ const fileReadError = ref("")
 const preparingAttachments = computed(() => !!readingFiles.value || !!fileReadError.value || (!props.hosted && hasIncompleteAttachmentUploads(attachments.value, fileTarget.value)))
 const initialPickerPath = computed(() => props.location?.worktree?.directories[0]?.path ?? props.location?.workspace?.directories[0]?.path)
 const empty = computed(() => !hasSubmittableText(draft.value, attachments.value) &&
+  !pendingCommentThreads.value.length &&
   !(props.hosted && attachments.value.some(item => item.kind === "image" || item.kind === "local_file")) &&
   !(props.workspaceAgent && attachments.value.length))
 const commandInput = computed(() => commandDraft(draft.value) || mentions.value.some(mention => mention.reference.kind === "skill" && mention.reference.invocation.startsWith("/")))
@@ -586,6 +593,12 @@ onBeforeUnmount(() => {
         <span>{{ fileReadError }}</span>
         <button type="button" :aria-label="t('common.close')" @click="fileReadError = ''"><X :size="14" aria-hidden="true" /></button>
       </div>
+      <ComposerInlineComments
+        v-if="activeSessionId && pendingCommentThreads.length"
+        :session-id="activeSessionId"
+        :threads="pendingCommentThreads"
+        :disabled="disabled || submitting"
+      />
       <ul v-if="attachments.length" class="m-0 flex list-none flex-wrap gap-2 px-3 pt-3 pb-0" :aria-label="t('composer.attachments')" data-composer-attachments>
         <li
           v-for="item in attachments"

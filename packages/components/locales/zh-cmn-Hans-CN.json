@@ -3228,5 +3228,34 @@
     "sent": "文件已发送到目标文件夹。",
     "backgroundHint": "可以关闭此对话框，传输会在后台继续。",
     "unavailable": "此设备不支持文件分享。"
+  },
+  "inlineComments": {
+    "sectionTitle": "行内评论",
+    "showPanel": "显示评论区",
+    "hidePanel": "隐藏评论区",
+    "empty": "暂无评论",
+    "pendingList": "待发送的行内评论",
+    "inputLabel": "评论 {location}",
+    "placeholder": "添加评论…",
+    "replyPlaceholder": "写一条回复…",
+    "save": "保存",
+    "cancel": "取消",
+    "edit": "编辑评论",
+    "reply": "回复",
+    "resolve": "标记为已解决",
+    "reopen": "重新打开",
+    "delete": "删除评论",
+    "deleteMessage": "删除消息",
+    "showThread": "展开对话",
+    "hideThread": "收起对话",
+    "author": {
+      "user": "你",
+      "agent": "Agent"
+    },
+    "status": {
+      "draft": "待发送",
+      "submitted": "已发送",
+      "resolved": "已解决"
+    }
   }
 }
