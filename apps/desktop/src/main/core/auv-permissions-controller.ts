@@ -27,9 +27,16 @@ function permissionsState(stdout: string, requested: boolean): AuvPermissionsSta
   if (inputBackend !== "portal" && inputBackend !== "wayland" && inputBackend !== "uinput") {
     return failure("AUV returned an invalid authorization report. Try again.")
   }
+  const captureBackend = report.capture_backend === undefined ? "portal" : report.capture_backend
+  if (captureBackend !== "portal" && captureBackend !== "wayland") {
+    return failure("AUV returned an invalid authorization report. Try again.")
+  }
   const interfaces = record(report.interfaces)
-  if (record(interfaces?.screencast)?.available === "missing") {
+  if (captureBackend === "portal" && record(interfaces?.screencast)?.available === "missing") {
     return failure("The desktop does not provide the screen sharing Portal required by AUV.")
+  }
+  if (captureBackend === "wayland" && record(interfaces?.wayland_screencopy)?.available === "missing") {
+    return failure("The desktop does not provide the Wayland screen capture protocol required by AUV.")
   }
   if (inputBackend === "portal" && record(interfaces?.remote_desktop)?.available === "missing") {
     return failure("The desktop does not provide the screen sharing and input Portals required by AUV.")
@@ -37,10 +44,11 @@ function permissionsState(stdout: string, requested: boolean): AuvPermissionsSta
   if (inputBackend === "wayland" && record(interfaces?.wayland_virtual_input)?.available === "missing") {
     return failure("The desktop does not provide the Wayland virtual input protocols required by AUV.")
   }
-  // 非 Portal 输入后端（wayland/uinput）不会产生 remote-desktop-input-token，只需保存录屏授权。
+  // 非 Portal 后端（wlr-screencopy / wayland / uinput）不会产生对应的 restore token。
   // Saved restore tokens can still be revoked by the desktop; they are not a live permission check.
+  const captureAuthorized = captureBackend !== "portal" || report.capture_token_present
   const inputAuthorized = inputBackend !== "portal" || report.input_token_present
-  if (report.capture_token_present && inputAuthorized) return { status: "saved" }
+  if (captureAuthorized && inputAuthorized) return { status: "saved" }
   return requested
     ? failure(inputBackend === "portal"
       ? "The desktop did not save screen and input authorization. It may ask again when AUV is used. Try again or skip this step."

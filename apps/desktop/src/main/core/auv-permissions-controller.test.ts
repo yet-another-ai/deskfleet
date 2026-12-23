@@ -82,6 +82,29 @@ test("wayland virtual input backend requires only screencast authorization witho
   })
 })
 
+test("wayland screencopy and virtual input require no saved portal tokens", async () => {
+  const waylandFullReport = {
+    ...report,
+    input_backend: "wayland",
+    capture_backend: "wayland",
+    capture_token_present: false,
+    input_token_present: false,
+    interfaces: {
+      screencast: { available: "missing" },
+      remote_desktop: { available: "missing" },
+      wayland_screencopy: { available: "granted" },
+      wayland_virtual_input: { available: "granted" },
+    },
+  }
+  respond(waylandFullReport)
+  await expect(new AuvPermissionsController(binary).get()).resolves.toEqual({ status: "saved" })
+  respond({ ...waylandFullReport, interfaces: { ...waylandFullReport.interfaces, wayland_screencopy: { available: "missing" } } })
+  await expect(new AuvPermissionsController(binary).get()).resolves.toMatchObject({
+    status: "error",
+    error: expect.stringContaining("Wayland screen capture"),
+  })
+})
+
 test.each([null, [], { ...report, app_id: "another.app" }, { ...report, capture_token_present: "true" }, { ...report, identity_error: undefined }])(
   "invalid doctor reports never claim saved authorization: %j", async value => {
     respond(value)
