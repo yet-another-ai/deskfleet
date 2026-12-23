@@ -295,6 +295,17 @@ validated cache files into `cacheDir/deskfleet_share_inbox/<shareId>/` without a
 second copy, and `NativeFilesEndpoint` mounts that inbox as the same private
 read-only `/@shared` virtual root.
 
+On HarmonyOS, `EntryAbility` declares `ohos.want.action.sendData` skills with
+`general.file` and `general.object` UTDs (`maxFileSupported: 50`) in
+`module.json5` and handles both cold (`onCreate`) and warm (`onNewWant`) share
+Wants while ignoring replayed recovery/continuation launches. `ShareTargetHandler`
+reads shared records through `systemShare.getSharedData`, copies each regular
+file once into `cacheDir/deskfleet_share_inbox/<shareId>/` with sanitized,
+deduplicated names, and delivers a retained `shareReceived` event through
+`DeskFleetBridgePlugin`. `ShareInbox` validates staged files in place without a
+second copy, and `OhosLocalFilesEndpoint` mounts that inbox as the same private
+read-only `/@shared` virtual root.
+
 On macOS, the sandboxed Finder Share Extension (`DeskFleetShare.appex`, staged
 into `Contents/PlugIns` and signed before the main app seal) copies attachments
 into a per-share batch directory (`DeskFleetShare-<uuid>/`) under its sandbox
@@ -317,7 +328,7 @@ entry for file managers' **Open With** menus plus a KDE Dolphin Service Menu
 (`/usr/share/kio/servicemenus/io.github.yet_another_ai.deskfleet.share.desktop`),
 feeding into the same zero-copy `--share` CLI handoff.
 
-On both platforms, machine folder transfers and session attachment uploads
+On all platforms, machine folder transfers and session attachment uploads
 stream through `FilesApi` in bounded chunks without buffering entire files in JS
 memory. Discarding a share removes its staging directory, and startup sweeps
 remove stale directories older than 24 hours.
