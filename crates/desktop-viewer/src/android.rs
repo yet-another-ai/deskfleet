@@ -13,7 +13,7 @@ use deskfleet_input::InputEvent;
 #[cfg(target_os = "android")]
 use jni::objects::{JClass, JObject, JString, JValue};
 #[cfg(target_os = "android")]
-use jni::sys::{jdouble, jint, jstring};
+use jni::sys::{jdouble, jint, jlong, jstring};
 #[cfg(target_os = "android")]
 use jni::{EnvUnowned, jni_sig, jni_str};
 #[cfg(target_os = "android")]
@@ -472,11 +472,8 @@ pub(crate) fn send_render(session_id: &str, cmd: RenderCommand) {
 }
 
 #[cfg(target_os = "android")]
-fn emit_default_error(message: &str) {
-    let sink = sessions()
-        .lock()
-        .get(DEFAULT_SESSION_ID)
-        .map(|s| s.sink.clone());
+fn emit_error(session_id: &str, message: &str) {
+    let sink = sessions().lock().get(session_id).map(|s| s.sink.clone());
     if let Some(sink) = sink {
         let _ = sink.emit(json!({ "type": "error", "error": message }));
     }
@@ -684,22 +681,29 @@ pub extern "system" fn Java_io_github_yet_1another_1ai_deskfleet_nativedesktop_D
 >(
     mut unowned_env: EnvUnowned<'local>,
     _class: JClass<'local>,
+    session_id: JString<'local>,
     callback: JObject<'local>,
 ) {
     unowned_env
         .with_env(|env| -> Result<(), jni::errors::Error> {
+            let id = session_id.to_string();
+            let callback_id = id.clone();
             let vm = env.get_java_vm()?;
             let callback_ref = env.new_global_ref(callback)?;
             start_session(
-                DEFAULT_SESSION_ID.to_owned(),
+                id,
                 Box::new(move |payload: String| {
                     vm.attach_current_thread(|env| -> Result<(), jni::errors::Error> {
-                        let jstr = JString::from_str(env, &payload)?;
+                        let j_session_id = JString::from_str(env, &callback_id)?;
+                        let j_payload = JString::from_str(env, &payload)?;
                         env.call_method(
                             &callback_ref,
                             jni_str!("onViewerEvent"),
-                            jni_sig!("(Ljava/lang/String;)V"),
-                            &[JValue::Object(jstr.as_ref())],
+                            jni_sig!("(Ljava/lang/String;Ljava/lang/String;)V"),
+                            &[
+                                JValue::Object(j_session_id.as_ref()),
+                                JValue::Object(j_payload.as_ref()),
+                            ],
                         )?;
                         Ok(())
                     })
@@ -718,11 +722,12 @@ pub extern "system" fn Java_io_github_yet_1another_1ai_deskfleet_nativedesktop_D
 >(
     mut unowned_env: EnvUnowned<'local>,
     _class: JClass<'local>,
+    session_id: JString<'local>,
     command_json: JString<'local>,
 ) {
     unowned_env
         .with_env(|_env| -> Result<(), jni::errors::Error> {
-            send_command(DEFAULT_SESSION_ID, &command_json.to_string());
+            send_command(&session_id.to_string(), &command_json.to_string());
             Ok(())
         })
         .resolve::<jni::errors::ThrowRuntimeExAndDefault>();
@@ -733,10 +738,16 @@ pub extern "system" fn Java_io_github_yet_1another_1ai_deskfleet_nativedesktop_D
 pub extern "system" fn Java_io_github_yet_1another_1ai_deskfleet_nativedesktop_DeskFleetBridge_nativeStop<
     'local,
 >(
-    _unowned_env: EnvUnowned<'local>,
+    mut unowned_env: EnvUnowned<'local>,
     _class: JClass<'local>,
+    session_id: JString<'local>,
 ) {
-    stop_session(DEFAULT_SESSION_ID);
+    unowned_env
+        .with_env(|_env| -> Result<(), jni::errors::Error> {
+            stop_session(&session_id.to_string());
+            Ok(())
+        })
+        .resolve::<jni::errors::ThrowRuntimeExAndDefault>();
 }
 
 #[cfg(target_os = "android")]
@@ -746,12 +757,15 @@ pub extern "system" fn Java_io_github_yet_1another_1ai_deskfleet_nativedesktop_D
 >(
     mut unowned_env: EnvUnowned<'local>,
     _class: JClass<'local>,
+    session_id: JString<'local>,
     surface: JObject<'local>,
     width: jint,
     height: jint,
+    surface_id: jlong,
 ) {
     unowned_env
         .with_env(|env| -> Result<(), jni::errors::Error> {
+            let id = session_id.to_string();
             if !surface.is_null() {
                 // SAFETY: `env.get_raw()` is the active JNIEnv pointer and `surface` is a live `Surface`.
                 let window = unsafe {
@@ -759,17 +773,17 @@ pub extern "system" fn Java_io_github_yet_1another_1ai_deskfleet_nativedesktop_D
                 };
                 if let Some(window) = window {
                     send_render(
-                        DEFAULT_SESSION_ID,
+                        &id,
                         RenderCommand::SurfaceAttached {
                             window,
                             width: u32::try_from(width.max(1)).unwrap_or(1),
                             height: u32::try_from(height.max(1)).unwrap_or(1),
-                            surface_id: 0,
+                            surface_id: surface_id.cast_unsigned(),
                         },
                     );
                 } else {
                     tracing::warn!("NativeWindow::from_surface returned null for Android surface");
-                    emit_default_error("failed to acquire Android native window from surface");
+                    emit_error(&id, "failed to acquire Android native window from surface");
                 }
             }
             Ok(())
@@ -782,18 +796,24 @@ pub extern "system" fn Java_io_github_yet_1another_1ai_deskfleet_nativedesktop_D
 pub extern "system" fn Java_io_github_yet_1another_1ai_deskfleet_nativedesktop_DeskFleetBridge_nativeSurfaceChanged<
     'local,
 >(
-    _unowned_env: EnvUnowned<'local>,
+    mut unowned_env: EnvUnowned<'local>,
     _class: JClass<'local>,
+    session_id: JString<'local>,
     width: jint,
     height: jint,
 ) {
-    send_render(
-        DEFAULT_SESSION_ID,
-        RenderCommand::SurfaceResized {
-            width: u32::try_from(width.max(0)).unwrap_or(0),
-            height: u32::try_from(height.max(0)).unwrap_or(0),
-        },
-    );
+    unowned_env
+        .with_env(|_env| -> Result<(), jni::errors::Error> {
+            send_render(
+                &session_id.to_string(),
+                RenderCommand::SurfaceResized {
+                    width: u32::try_from(width.max(0)).unwrap_or(0),
+                    height: u32::try_from(height.max(0)).unwrap_or(0),
+                },
+            );
+            Ok(())
+        })
+        .resolve::<jni::errors::ThrowRuntimeExAndDefault>();
 }
 
 #[cfg(target_os = "android")]
@@ -801,10 +821,20 @@ pub extern "system" fn Java_io_github_yet_1another_1ai_deskfleet_nativedesktop_D
 pub extern "system" fn Java_io_github_yet_1another_1ai_deskfleet_nativedesktop_DeskFleetBridge_nativeSurfaceDestroyed<
     'local,
 >(
-    _unowned_env: EnvUnowned<'local>,
+    mut unowned_env: EnvUnowned<'local>,
     _class: JClass<'local>,
+    session_id: JString<'local>,
+    surface_id: jlong,
 ) {
-    send_render(DEFAULT_SESSION_ID, RenderCommand::SurfaceDestroyed(None));
+    unowned_env
+        .with_env(|_env| -> Result<(), jni::errors::Error> {
+            send_render(
+                &session_id.to_string(),
+                RenderCommand::SurfaceDestroyed(Some(surface_id.cast_unsigned())),
+            );
+            Ok(())
+        })
+        .resolve::<jni::errors::ThrowRuntimeExAndDefault>();
 }
 
 #[cfg(target_os = "android")]
@@ -812,18 +842,24 @@ pub extern "system" fn Java_io_github_yet_1another_1ai_deskfleet_nativedesktop_D
 pub extern "system" fn Java_io_github_yet_1another_1ai_deskfleet_nativedesktop_DeskFleetBridge_nativeTouch<
     'local,
 >(
-    _unowned_env: EnvUnowned<'local>,
+    mut unowned_env: EnvUnowned<'local>,
     _class: JClass<'local>,
+    session_id: JString<'local>,
     kind: jint,
     x: jdouble,
     y: jdouble,
     dx: jdouble,
     dy: jdouble,
 ) {
-    send_render(
-        DEFAULT_SESSION_ID,
-        RenderCommand::Touch { kind, x, y, dx, dy },
-    );
+    unowned_env
+        .with_env(|_env| -> Result<(), jni::errors::Error> {
+            send_render(
+                &session_id.to_string(),
+                RenderCommand::Touch { kind, x, y, dx, dy },
+            );
+            Ok(())
+        })
+        .resolve::<jni::errors::ThrowRuntimeExAndDefault>();
 }
 
 fn format_nat_response(result: Result<deskfleet_native::nat::NatTestResult, String>) -> String {

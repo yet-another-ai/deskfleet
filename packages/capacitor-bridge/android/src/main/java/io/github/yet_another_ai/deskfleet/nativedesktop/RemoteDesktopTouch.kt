@@ -8,6 +8,7 @@ import android.view.ScaleGestureDetector
 import android.view.SurfaceView
 
 internal class RemoteDesktopTouch(private val surface: SurfaceView, private val controls: RemoteDesktopControls) {
+    private val sessionId = controls.sessionId
     private var dragging = false
     private var active = false
     private var multiTouch = false
@@ -40,7 +41,7 @@ internal class RemoteDesktopTouch(private val surface: SurfaceView, private val 
                 touch(if (controls.relative) 11 else 1, e)
             }
             if (e.actionMasked == MotionEvent.ACTION_MOVE) {
-                if (controls.relative) DeskFleetBridge.nativeTouch(8, 0.0, 0.0, e.x - lastX, e.y - lastY)
+                if (controls.relative) DeskFleetBridge.nativeTouch(sessionId, 8, 0.0, 0.0, e.x - lastX, e.y - lastY)
                 else touch(0, e)
             }
             return true
@@ -53,10 +54,10 @@ internal class RemoteDesktopTouch(private val surface: SurfaceView, private val 
                 endDrag()
                 controls.stopDrag()
                 val scale = (if (controls.reverseScroll) -1.0 else 1.0) / surface.resources.displayMetrics.density
-                DeskFleetBridge.nativeTouch(if (controls.relative) 13 else 5, e2.x.toDouble(), e2.y.toDouble(), dx * scale, dy * scale)
+                DeskFleetBridge.nativeTouch(sessionId, if (controls.relative) 13 else 5, e2.x.toDouble(), e2.y.toDouble(), dx * scale, dy * scale)
             } else if (!multiTouch && !longPressed) {
                 if (controls.relative) {
-                    DeskFleetBridge.nativeTouch(8, 0.0, 0.0, -dx.toDouble(), -dy.toDouble())
+                    DeskFleetBridge.nativeTouch(sessionId, 8, 0.0, 0.0, -dx.toDouble(), -dy.toDouble())
                 } else {
                     if (!dragging && e1 != null) { dragging = true; touch(1, e1) }
                     touch(0, e2)
@@ -77,12 +78,12 @@ internal class RemoteDesktopTouch(private val surface: SurfaceView, private val 
         }
 
         override fun onScale(detector: ScaleGestureDetector): Boolean {
-            DeskFleetBridge.nativeTouch(15, detector.focusX.toDouble(), detector.focusY.toDouble(), detector.scaleFactor.toDouble(), 0.0)
+            DeskFleetBridge.nativeTouch(sessionId, 15, detector.focusX.toDouble(), detector.focusY.toDouble(), detector.scaleFactor.toDouble(), 0.0)
             return true
         }
 
         override fun onScaleEnd(detector: ScaleGestureDetector) {
-            DeskFleetBridge.nativeTouch(16, 0.0, 0.0, 0.0, 0.0)
+            DeskFleetBridge.nativeTouch(sessionId, 16, 0.0, 0.0, 0.0, 0.0)
         }
     }).apply {
         // Double-tap-and-hold drags the remote pointer; it must not also zoom.
@@ -135,9 +136,9 @@ internal class RemoteDesktopTouch(private val surface: SurfaceView, private val 
     private fun endDrag() {
         if (!dragging) return
         dragging = false
-        DeskFleetBridge.nativeTouch(if (controls.relative) 12 else 2, lastX, lastY, 0.0, 0.0)
+        DeskFleetBridge.nativeTouch(sessionId, if (controls.relative) 12 else 2, lastX, lastY, 0.0, 0.0)
     }
 
     private fun touch(kind: Int, event: MotionEvent) =
-        DeskFleetBridge.nativeTouch(kind, event.x.toDouble(), event.y.toDouble(), 0.0, 0.0)
+        DeskFleetBridge.nativeTouch(sessionId, kind, event.x.toDouble(), event.y.toDouble(), 0.0, 0.0)
 }

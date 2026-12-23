@@ -21,9 +21,11 @@ import android.view.PixelCopy
 import android.view.Surface
 import android.view.SurfaceView
 import android.view.View
+import android.view.ViewGroup
 import android.webkit.MimeTypeMap
 import androidx.activity.result.ActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import com.getcapacitor.JSObject
 import com.getcapacitor.PermissionState
@@ -443,13 +445,18 @@ class DeskFleetBridge : Plugin() {
     }
 
     @Suppress("unused")
-    fun onViewerEvent(payload: String) {
-        if (payload.contains("\"type\":\"clipboard\"")) {
-            activeActivity?.get()?.applyRemoteClipboard(payload)
-        } else if (payload.contains("\"type\":\"textInputFocus\"")) {
-            activeActivity?.get()?.applyRemoteTextInputFocus(payload)
+    fun onViewerEvent(sessionId: String, payload: String) {
+        mainHandler.post {
+            val entry = sessions[sessionId]
+            if (entry != null && entry.presentation != "hidden") {
+                if (payload.contains("\"type\":\"clipboard\"")) {
+                    entry.host.applyRemoteClipboard(payload)
+                } else if (payload.contains("\"type\":\"textInputFocus\"")) {
+                    entry.host.applyRemoteTextInputFocus(payload)
+                }
+            }
+            notifyListeners("viewerEvent", JSObject().put("sessionId", sessionId).put("payload", payload))
         }
-        notifyListeners("viewerEvent", JSObject().put("payload", payload))
     }
 
     @Suppress("unused")
@@ -524,47 +531,65 @@ class DeskFleetBridge : Plugin() {
 
     @PluginMethod
     fun open(call: PluginCall) {
-        val currentActivity = activity ?: return call.reject("Activity unavailable")
-        runCatching {
-            activeViewerPlugin?.get()?.takeIf { it !== this }?.notifyListeners(
-                "viewerEvent",
-                JSObject().put("payload", "{\"type\":\"closed\"}"),
-            )
-            activeViewerPlugin = WeakReference(this)
-            activeViewerId = bridgeId
-            viewerUiState = null
-            activeActivity?.get()?.resetClipboardSession()
-            nativeStart(this)
-            currentActivity.startActivity(Intent(currentActivity, RemoteDesktopActivity::class.java))
-        }.fold({ call.resolve() }, { call.reject(it.message ?: "Failed to open native desktop") })
+        val sessionId = callSessionId(call)
+        mainHandler.post {
+            val currentActivity = activity as? AppCompatActivity
+                ?: return@post call.reject("Activity unavailable")
+            runCatching {
+                sessions.remove(sessionId)?.host?.prepareForExternalStop()
+                lateinit var entry: AndroidViewerSession
+                val host = RemoteDesktopHost(
+                    activity = currentActivity,
+                    sessionId = sessionId,
+                    onToggleDrawer = { wantDrawer -> presentSession(entry, inDrawer = wantDrawer, animated = true) },
+                    onDismissedToBackground = { notifyPresentationChanged(entry, "hidden") },
+                )
+                entry = AndroidViewerSession(sessionId, bridgeId, WeakReference(this), host)
+                sessions[sessionId] = entry
+                nativeStart(sessionId, this)
+                presentSession(entry, inDrawer = false, animated = false)
+            }.fold({ call.resolve() }, { call.reject(it.message ?: "Failed to open native desktop") })
+        }
+    }
+
+    @PluginMethod
+    fun present(call: PluginCall) {
+        val sessionId = callSessionId(call)
+        mainHandler.post {
+            val entry = sessions[sessionId] ?: return@post call.reject("Viewer session not found")
+            runCatching { presentSession(entry, inDrawer = false, animated = true) }
+                .fold({ call.resolve() }, { call.reject(it.message ?: "Failed to present native desktop") })
+        }
     }
 
     @PluginMethod
     fun send(call: PluginCall) {
         val command = call.getString("command")?.takeIf { it.isNotEmpty() }
             ?: return call.reject("Missing command payload")
-        if (activeViewerId != bridgeId) return call.reject("Viewer session is no longer active in this window")
-        runCatching {
-            val value = JSONObject(command)
-            if (value.optString("type") in listOf("start", "stop", "close")) {
-                activeActivity?.get()?.resetClipboardSession()
+        val sessionId = callSessionId(call)
+        val ownerId = bridgeId
+        mainHandler.post {
+            val entry = sessions[sessionId]
+            if (entry == null || entry.ownerBridgeId != ownerId) {
+                return@post call.reject("Viewer session is no longer active in this window")
             }
-            if (value.optString("type") == "ui") {
-                val state = value.getJSONObject("state")
-                viewerUiState = state
-                activeActivity?.get()?.applyUiState(state)
-            }
-            nativeSendCommand(command)
+            runCatching {
+                entry.host.applyViewerCommand(JSONObject(command))
+                nativeSendCommand(sessionId, command)
+            }.fold({ call.resolve() }, { call.reject(it.message ?: "Failed to send command") })
         }
-            .fold({ call.resolve() }, { call.reject(it.message ?: "Failed to send command") })
     }
 
     @PluginMethod
     fun close(call: PluginCall) {
-        if (activeViewerId != bridgeId) return call.resolve()
-        activeViewerId = null
-        runCatching { stopSession() }
-            .fold({ call.resolve() }, { call.reject(it.message ?: "Failed to close native desktop") })
+        val sessionId = callSessionId(call)
+        val ownerId = bridgeId
+        mainHandler.post {
+            val entry = sessions[sessionId]
+            if (entry == null || entry.ownerBridgeId != ownerId) return@post call.resolve()
+            sessions.remove(sessionId)
+            retireSession(entry) { call.resolve() }
+        }
     }
 
     @PluginMethod
@@ -648,25 +673,42 @@ class DeskFleetBridge : Plugin() {
         notifyListeners("outlineAudioStopped", JSObject())
     }
 
+    override fun handleOnResume() {
+        super.handleOnResume()
+        val ownerId = bridgeId
+        mainHandler.post {
+            for (entry in sessions.values) {
+                if (entry.ownerBridgeId == ownerId && entry.host.isAttached) entry.host.onHostResume()
+            }
+        }
+    }
+
     override fun handleOnPause() {
-        Handler(Looper.getMainLooper()).post { speechInput?.pause() }
+        val ownerId = bridgeId
+        mainHandler.post {
+            speechInput?.pause()
+            for (entry in sessions.values) {
+                if (entry.ownerBridgeId == ownerId && entry.host.isAttached) entry.host.onHostPause()
+            }
+        }
         super.handleOnPause()
     }
 
     override fun handleOnDestroy() {
         liveBridges.remove(this)
-        Handler(Looper.getMainLooper()).post {
+        val ownerId = bridgeId
+        mainHandler.post {
             speechInput?.dispose()
             (bridge?.webView as? DeskFleetWebView)?.apply {
                 selectionMenuConfig = SelectionMenuConfig.DISABLED
                 onSelectionMenuAction = null
             }
+            val owned = sessions.values.filter { it.ownerBridgeId == ownerId }
+            for (entry in owned) {
+                if (sessions.remove(entry.sessionId, entry)) retireSession(entry)
+            }
         }
         nativeFiles?.dispose()
-        if (activeViewerId == bridgeId) {
-            activeViewerId = null
-            stopSession()
-        }
         if (liveBridges.isEmpty()) {
             synchronized(portsLock) {
                 if (portsInitialized) {
@@ -719,17 +761,67 @@ class DeskFleetBridge : Plugin() {
         private const val EXTRA_AUTH_RELAYED = "ai.yetanother.deskfleet.extra.AUTH_RELAYED"
         private val liveBridges = CopyOnWriteArraySet<DeskFleetBridge>()
         private val portsLock = Any()
+        private val mainHandler = Handler(Looper.getMainLooper())
+        private val teardownExecutor = Executors.newSingleThreadExecutor()
+        private val sessions = ConcurrentHashMap<String, AndroidViewerSession>()
         @Volatile private var appContext: Context? = null
         @Volatile private var portsInitialized = false
-        @Volatile private var activeViewerId: UUID? = null
 
         // Activity results and service start commands both run on the main thread.
         private var pendingOutlineStartCall: PluginCall? = null
 
-        @Volatile internal var activeActivity: WeakReference<RemoteDesktopActivity>? = null
-        @Volatile internal var viewerUiState: JSONObject? = null
-        @Volatile private var activeViewerPlugin: WeakReference<DeskFleetBridge>? = null
         @Volatile private var activeOutlinePlugin: WeakReference<DeskFleetBridge>? = null
+
+        internal class AndroidViewerSession(
+            val sessionId: String,
+            val ownerBridgeId: UUID,
+            val plugin: WeakReference<DeskFleetBridge>,
+            val host: RemoteDesktopHost,
+            var presentation: String = "hidden",
+        )
+
+        private fun callSessionId(call: PluginCall): String =
+            call.getString("sessionId")?.takeIf { it.isNotEmpty() } ?: "default"
+
+        private fun presentSession(entry: AndroidViewerSession, inDrawer: Boolean, animated: Boolean) {
+            if (sessions[entry.sessionId] !== entry) return
+            for (other in sessions.values) {
+                if (other.sessionId != entry.sessionId && other.ownerBridgeId == entry.ownerBridgeId && other.host.isAttached) {
+                    other.host.hideToBackground()
+                    notifyPresentationChanged(other, "hidden")
+                }
+            }
+            entry.host.present(inDrawer = inDrawer, animated = animated)
+            notifyPresentationChanged(entry, if (inDrawer) "drawer" else "fullscreen")
+        }
+
+        private fun notifyPresentationChanged(entry: AndroidViewerSession, presentation: String) {
+            if (entry.presentation == presentation) return
+            entry.presentation = presentation
+            emitViewerEvent(
+                entry.sessionId,
+                "{\"type\":\"presentationChanged\",\"presentation\":\"$presentation\"}",
+            )
+        }
+
+        private fun emitViewerEvent(sessionId: String, payload: String) {
+            val work: () -> Unit = {
+                sessions[sessionId]?.plugin?.get()?.notifyListeners(
+                    "viewerEvent",
+                    JSObject().put("sessionId", sessionId).put("payload", payload),
+                )
+            }
+            if (Looper.myLooper() == Looper.getMainLooper()) work() else mainHandler.post(work)
+        }
+
+        private fun retireSession(entry: AndroidViewerSession, onComplete: (() -> Unit)? = null) {
+            entry.host.prepareForExternalStop()
+            val id = entry.sessionId
+            teardownExecutor.execute {
+                runCatching { nativeStop(id) }
+                if (onComplete != null) mainHandler.post(onComplete)
+            }
+        }
 
         internal fun completeOutlineAudioStart(started: Boolean, errorMessage: String?) {
             val call = pendingOutlineStartCall ?: return
@@ -748,35 +840,25 @@ class DeskFleetBridge : Plugin() {
             else activeOutlinePlugin?.get()?.emitOutlineStopped()
         }
 
-        internal fun stopSession() {
-            nativeStop()
-            activeActivity?.get()?.let { act ->
-                act.runOnUiThread { if (!act.isFinishing && !act.isDestroyed) act.finish() }
-            }
-            activeActivity = null
-            viewerUiState = null
-            activeViewerPlugin = null
+        internal fun emitViewerAction(sessionId: String, event: JSONObject) {
+            emitViewerEvent(sessionId, event.toString())
         }
 
-        internal fun emitViewerAction(event: JSONObject) {
-            activeViewerPlugin?.get()?.onViewerEvent(event.toString())
-        }
-
-        @JvmStatic external fun nativeStart(callback: Any)
-        @JvmStatic external fun nativeSendCommand(commandJson: String)
-        @JvmStatic external fun nativeStop()
-        @JvmStatic external fun nativeSurfaceCreated(surface: Surface, width: Int, height: Int)
-        @JvmStatic external fun nativeSurfaceChanged(width: Int, height: Int)
-        @JvmStatic external fun nativeSurfaceDestroyed()
-        @JvmStatic external fun nativePointer(phase: Int, buttons: Int, x: Double, y: Double)
-        @JvmStatic external fun nativeTouch(kind: Int, x: Double, y: Double, dx: Double, dy: Double)
+        @JvmStatic external fun nativeStart(sessionId: String, callback: Any)
+        @JvmStatic external fun nativeSendCommand(sessionId: String, commandJson: String)
+        @JvmStatic external fun nativeStop(sessionId: String)
+        @JvmStatic external fun nativeSurfaceCreated(sessionId: String, surface: Surface, width: Int, height: Int, surfaceId: Long)
+        @JvmStatic external fun nativeSurfaceChanged(sessionId: String, width: Int, height: Int)
+        @JvmStatic external fun nativeSurfaceDestroyed(sessionId: String, surfaceId: Long)
+        @JvmStatic external fun nativePointer(sessionId: String, phase: Int, buttons: Int, x: Double, y: Double)
+        @JvmStatic external fun nativeTouch(sessionId: String, kind: Int, x: Double, y: Double, dx: Double, dy: Double)
         @JvmStatic external fun nativePhysicalKeyCode(scan: Int): String?
-        @JvmStatic external fun nativeInputSequence(eventsJson: String)
+        @JvmStatic external fun nativeInputSequence(sessionId: String, eventsJson: String)
         @JvmStatic external fun nativeControlsOwnFocus(handle: Long): Boolean
         @JvmStatic external fun nativeControlEffects(state: String, action: String): String
-        @JvmStatic external fun nativeMountViewer(activity: Activity, keyboard: View, overlay: NshView): SurfaceView
+        @JvmStatic external fun nativeMountViewer(container: ViewGroup, keyboard: View, overlay: NshView): SurfaceView
         @JvmStatic external fun nativeControlsHit(handle: Long, x: Float, y: Float): Boolean
-        @JvmStatic external fun nativeAttachControls(view: NshView, callback: Any, stateJson: String): Long
+        @JvmStatic external fun nativeAttachControls(sessionId: String, view: NshView, callback: Any, stateJson: String): Long
         @JvmStatic external fun nativeUpdateControls(handle: Long, stateJson: String)
         @JvmStatic external fun nativeDetachControls(handle: Long)
         @JvmStatic external fun nativeTestNat(server: String): String
