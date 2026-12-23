@@ -565,12 +565,14 @@ export class AgentSessions {
       }, directories)
     }
     if (method === "_deskfleet/git/commit-diff") {
+      if (params.previousPath !== undefined && typeof params.previousPath !== "string") throw new Error("Invalid Git previous file path")
       if (params.ignoreWhitespace !== undefined && typeof params.ignoreWhitespace !== "boolean") throw new Error("Invalid Git whitespace flag")
       return readCommitFileDiff({
         sessionId,
         repositoryId: requiredString(params.repositoryId, "repository ID"),
         oid: requiredString(params.oid, "commit OID"),
         path: requiredString(params.path, "file path"),
+        ...(params.previousPath ? { previousPath: params.previousPath } : {}),
         ...(params.ignoreWhitespace === true ? { ignoreWhitespace: true } : {}),
       }, directories)
     }

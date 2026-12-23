@@ -47,14 +47,15 @@ const emit = defineEmits<{
   refresh: []
   loadMore: []
   selectCommit: [oid: string]
-  selectFile: [oid: string, path: string]
+  selectFile: [oid: string, path: string, previousPath?: string]
 }>()
 
 const { t, locale } = useI18n()
 
 const ROW_HEIGHT = 28
-const LANE_WIDTH = 14
-const LANE_OFFSET = 9
+const MAX_LANE_WIDTH = 14
+const GRAPH_PADDING = 9
+const MAX_GRAPH_WIDTH = 112
 const LANE_COLORS = [
   "var(--ui-accent)",
   "#10b981",
@@ -66,10 +67,16 @@ const LANE_COLORS = [
 
 const rows = computed(() => layoutCommitGraph(props.commits))
 const graphMaxLanes = computed(() => rows.value.reduce((max, row) => Math.max(max, row.maxLanes), 1))
-const graphWidth = computed(() => Math.min(112, Math.max(20, graphMaxLanes.value * LANE_WIDTH + 6)))
+const laneSpacing = computed(() => graphMaxLanes.value <= 1
+  ? MAX_LANE_WIDTH
+  : Math.min(MAX_LANE_WIDTH, (MAX_GRAPH_WIDTH - GRAPH_PADDING * 2) / (graphMaxLanes.value - 1)))
+const graphWidth = computed(() => Math.min(
+  MAX_GRAPH_WIDTH,
+  Math.max(20, Math.ceil(GRAPH_PADDING * 2 + Math.max(0, graphMaxLanes.value - 1) * laneSpacing.value)),
+))
 
 function laneX(lane: number): number {
-  return LANE_OFFSET + lane * LANE_WIDTH
+  return GRAPH_PADDING + lane * laneSpacing.value
 }
 function laneColor(colorIndex: number): string {
   return LANE_COLORS[colorIndex % LANE_COLORS.length]!
@@ -190,7 +197,7 @@ const adaptedFileDiff = computed<GitFileDiff | null>(() => {
             @click="emit('selectCommit', row.commit.oid)"
           >
             <svg
-              class="shrink-0 overflow-visible"
+              class="shrink-0 overflow-hidden"
               :width="graphWidth"
               :height="ROW_HEIGHT"
               :viewBox="`0 0 ${graphWidth} ${ROW_HEIGHT}`"
@@ -250,7 +257,7 @@ const adaptedFileDiff = computed<GitFileDiff | null>(() => {
                     class="flex min-h-7 w-full cursor-pointer items-center gap-1.5 px-2 py-1 text-left font-mono text-[11px] ui-motion hover:bg-ui-hover"
                     :class="selectedFilePath === file.path && 'bg-ui-hover'"
                     :data-sc-commit-file="file.path"
-                    @click="emit('selectFile', detail.oid, file.path)"
+                    @click="emit('selectFile', detail.oid, file.path, file.previousPath)"
                   >
                     <ChevronRight :size="12" class="shrink-0 text-ui-text-faint ui-motion" :class="selectedFilePath === file.path && 'rotate-90'" aria-hidden="true" />
                     <span class="min-w-0 flex-1 truncate">{{ file.path }}</span>

@@ -168,3 +168,115 @@ test("prompts for workspace trust before committing and retries commit after tru
     message: "feat: add source control",
   })
 })
+
+test("unstages renames with both paths, migrates open preview across stage, and forwards previousPath on commit diffs", async () => {
+  statusSnapshot.value = {
+    ...statusSnapshot.value,
+    workspaceTrusted: true,
+    repositories: [{
+      ...statusSnapshot.value.repositories[0]!,
+      changes: [
+        { path: "new-name.ts", previousPath: "old-name.ts", kind: "staged", status: "renamed", additions: 1, deletions: 1 },
+        { path: "unstaged.ts", kind: "unstaged", status: "modified", additions: 2, deletions: 0 },
+      ],
+    }],
+  }
+  service.gitCommitDetail.mockResolvedValueOnce({
+    ...detailResult,
+    files: [{ path: "dest.ts", previousPath: "src.ts", status: "renamed", additions: 1, deletions: 1 }],
+  })
+  service.gitStage.mockImplementationOnce(async () => {
+    statusSnapshot.value = {
+      ...statusSnapshot.value,
+      repositories: [{
+        ...statusSnapshot.value.repositories[0]!,
+        changes: [
+          { path: "new-name.ts", previousPath: "old-name.ts", kind: "staged", status: "renamed", additions: 1, deletions: 1 },
+          { path: "unstaged.ts", kind: "staged", status: "modified", additions: 2, deletions: 0 },
+        ],
+      }],
+    }
+    return null
+  })
+
+  const wrapper = mount(SourceControlPanel, { global: { plugins: [pinia!, i18n] } })
+  unmount = () => wrapper.unmount()
+  await flushPromises()
+
+  // Unstaging a rename passes both previousPath and path.
+  await wrapper.get('[data-sc-file="new-name.ts"] [data-sc-unstage-file]').trigger("click")
+  await flushPromises()
+  expect(service.gitUnstage).toHaveBeenCalledWith({ sessionId: "30", repositoryId: "repo-1", paths: ["old-name.ts", "new-name.ts"] })
+
+  // Opening unstaged.ts and staging it migrates the open preview to the staged entry.
+  await wrapper.get('[data-sc-file="unstaged.ts"] button').trigger("click")
+  await flushPromises()
+  expect(service.gitDiff).toHaveBeenCalledWith(expect.objectContaining({ path: "unstaged.ts", kind: "unstaged" }))
+  await wrapper.get('[data-sc-file="unstaged.ts"] [data-sc-stage-file]').trigger("click")
+  await flushPromises()
+  expect(service.gitDiff).toHaveBeenCalledWith(expect.objectContaining({ path: "unstaged.ts", kind: "staged" }))
+
+  // Selecting a renamed commit file forwards previousPath.
+  await wrapper.get('[data-sc-commit="1111111111111111111111111111111111111111"] button').trigger("click")
+  await flushPromises()
+  await wrapper.get('[data-sc-commit-file="dest.ts"]').trigger("click")
+  await flushPromises()
+  expect(service.gitCommitDiff).toHaveBeenCalledWith({
+    sessionId: "30",
+    repositoryId: "repo-1",
+    oid: "1111111111111111111111111111111111111111",
+    path: "dest.ts",
+    previousPath: "src.ts",
+  })
+})
+
+test("blocks Ctrl+Shift+Enter commit-and-push on detached HEAD and clamps wide commit graph lanes", async () => {
+  statusSnapshot.value = {
+    ...statusSnapshot.value,
+    workspaceTrusted: true,
+    repositories: [{
+      ...statusSnapshot.value.repositories[0]!,
+      branch: null,
+    }],
+  }
+  const parentOids = Array.from({ length: 12 }, (_, index) => `${(index + 1).toString(16).padStart(40, "a")}`)
+  logResult.value = {
+    repositoryId: "repo-1",
+    scope: "all",
+    head: "0".repeat(40),
+    commits: [
+      { oid: "0".repeat(40), parents: parentOids, authorName: "Alice", authorEmail: "a@example.invalid", authoredAt: 1_700_000_000, subject: "octopus", refs: [] },
+      ...parentOids.map((oid, index) => ({
+        oid,
+        parents: [],
+        authorName: "Alice",
+        authorEmail: "a@example.invalid",
+        authoredAt: 1_700_000_000 - index,
+        subject: `branch ${index}`,
+        refs: [],
+      })),
+    ],
+    hasMore: false,
+  }
+
+  const wrapper = mount(SourceControlPanel, { global: { plugins: [pinia!, i18n] } })
+  unmount = () => wrapper.unmount()
+  await flushPromises()
+
+  const input = wrapper.get("[data-sc-commit-input]")
+  await input.setValue("feat: detached")
+  await input.trigger("keydown", { key: "Enter", ctrlKey: true, shiftKey: true })
+  await flushPromises()
+  expect(service.gitCommit).not.toHaveBeenCalled()
+
+  const svgs = wrapper.findAll("[data-sc-commit] svg")
+  expect(svgs.length).toBeGreaterThan(0)
+  for (const svg of svgs) {
+    const width = Number(svg.attributes("width"))
+    expect(width).toBeLessThanOrEqual(112)
+    expect(svg.classes()).toContain("overflow-hidden")
+    for (const circle of svg.findAll("circle")) {
+      expect(Number(circle.attributes("cx"))).toBeLessThanOrEqual(width)
+    }
+  }
+})

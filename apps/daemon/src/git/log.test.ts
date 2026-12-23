@@ -50,7 +50,7 @@ test("readGitLog returns empty list on unborn repo and paginates commit graph wi
   assert.deepEqual(empty.commits, [])
   assert.equal(empty.hasMore, false)
 
-  await writeFile(join(root, "a.txt"), "one\n")
+  await writeFile(join(root, "a.txt"), "line one\nline two\nline three\nline four\n")
   await git(root, "add", ".")
   await git(root, "commit", "-m", "first commit")
 
@@ -80,6 +80,12 @@ test("readGitLog returns empty list on unborn repo and paginates commit graph wi
   assert.equal(page2.commits.length, 2)
   assert.equal(page2.hasMore, false)
 
+  const mergeOid = page1.commits[0]!.oid
+  const mergeDetail = await readCommitDetail({ sessionId: "1", repositoryId: repoId, oid: mergeOid }, [root])
+  assert.deepEqual(mergeDetail.files, [{ path: "b.txt", status: "added", additions: 1, deletions: 0 }])
+  const mergeDiff = await readCommitFileDiff({ sessionId: "1", repositoryId: repoId, oid: mergeOid, path: "b.txt" }, [root])
+  assert.match(mergeDiff.patch, /\+branch/u)
+
   const featureOid = page1.commits[0]!.parents[1]!
   const detail = await readCommitDetail({ sessionId: "1", repositoryId: repoId, oid: featureOid }, [root])
   assert.equal(detail.subject, "feature commit")
@@ -89,4 +95,24 @@ test("readGitLog returns empty list on unborn repo and paginates commit graph wi
   assert.match(diff.patch, /\+branch/u)
   assert.equal(diff.binary, false)
   assert.equal(diff.truncated, false)
+
+  // Renamed files in a commit include previousPath so diff-tree emits a rename diff.
+  await git(root, "mv", "a.txt", "a-renamed.txt")
+  await writeFile(join(root, "a-renamed.txt"), "line one\nline two\nline three\nline four\nrenamed\n")
+  await git(root, "add", "-A")
+  await git(root, "commit", "-m", "rename a.txt")
+  const renamedOid = await git(root, "rev-parse", "HEAD")
+  const renameDetail = await readCommitDetail({ sessionId: "1", repositoryId: repoId, oid: renamedOid }, [root])
+  assert.equal(renameDetail.files[0]?.status, "renamed")
+  assert.equal(renameDetail.files[0]?.previousPath, "a.txt")
+  assert.equal(renameDetail.files[0]?.path, "a-renamed.txt")
+  const renameDiff = await readCommitFileDiff({
+    sessionId: "1",
+    repositoryId: repoId,
+    oid: renamedOid,
+    path: "a-renamed.txt",
+    previousPath: "a.txt",
+  }, [root])
+  assert.match(renameDiff.patch, /rename from a\.txt/u)
+  assert.match(renameDiff.patch, /rename to a-renamed\.txt/u)
 })

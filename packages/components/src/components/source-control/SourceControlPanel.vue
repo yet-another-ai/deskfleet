@@ -88,6 +88,26 @@ watch([activeRepositoryId, sessionId], () => {
   actionOutput.value = null
 })
 
+watch(() => activeRepository.value?.changes, (changes) => {
+  const current = selectedFile.value
+  const repo = activeRepository.value
+  if (!current || !repo || current.repositoryId !== repo.id || !changes) return
+  const exact = changes.find(item => item.path === current.change.path && item.kind === current.change.kind)
+  if (exact) {
+    selectedFile.value = { repositoryId: repo.id, change: exact }
+    return
+  }
+  const migrated = changes.find(item => item.path === current.change.path
+    || (current.change.previousPath && item.path === current.change.previousPath))
+  collapse(current.repositoryId, current.change.path, current.change.kind)
+  if (migrated) {
+    selectedFile.value = { repositoryId: repo.id, change: migrated }
+    expand(repo.id, migrated)
+  } else {
+    selectedFile.value = null
+  }
+})
+
 function clearSelectedFile(): void {
   if (selectedFile.value) {
     collapse(selectedFile.value.repositoryId, selectedFile.value.change.path, selectedFile.value.change.kind)
@@ -343,7 +363,7 @@ async function selectCommit(oid: string): Promise<void> {
   }
 }
 
-async function selectCommitFile(oid: string, path: string): Promise<void> {
+async function selectCommitFile(oid: string, path: string, previousPath?: string): Promise<void> {
   if (selectedCommitFile.value === path) {
     selectedCommitFile.value = null
     commitFileDiff.value = null
@@ -356,7 +376,13 @@ async function selectCommitFile(oid: string, path: string): Promise<void> {
   if (!repo || !sessionId.value) return
   commitFileDiffLoading.value = true
   try {
-    const diff = await agents.gitCommitDiff({ sessionId: sessionId.value, repositoryId: repo.id, oid, path })
+    const diff = await agents.gitCommitDiff({
+      sessionId: sessionId.value,
+      repositoryId: repo.id,
+      oid,
+      path,
+      ...(previousPath ? { previousPath } : {}),
+    })
     if (selectedCommitOid.value === oid && selectedCommitFile.value === path) commitFileDiff.value = diff
   } catch (reason) {
     if (selectedCommitOid.value === oid && selectedCommitFile.value === path) {

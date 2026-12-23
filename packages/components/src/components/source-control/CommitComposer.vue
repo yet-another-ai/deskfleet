@@ -54,6 +54,7 @@ const busy = computed(() => props.committing || props.pushing)
 const hasAnyChanges = computed(() => props.stagedCount > 0 || props.unstagedCount > 0)
 const canCommit = computed(() => !props.disabled && !busy.value && message.value.trim().length > 0 && (props.stagedCount > 0 || props.unstagedCount > 0 || amend.value))
 const canPush = computed(() => !props.disabled && !busy.value && Boolean(props.branch))
+const canCommitAndPush = computed(() => canCommit.value && Boolean(props.branch))
 const commitButtonLabel = computed(() => {
   if (amend.value) return t("sourceControl.amendCommit")
   if (props.stagedCount === 0 && props.unstagedCount > 0) return t("sourceControl.stageAndCommit")
@@ -66,7 +67,7 @@ const pushButtonLabel = computed(() => {
 })
 
 function submit(pushAfter: boolean): void {
-  if (!canCommit.value) return
+  if (pushAfter ? !canCommitAndPush.value : !canCommit.value) return
   emit("commit", {
     message: message.value,
     amend: amend.value,

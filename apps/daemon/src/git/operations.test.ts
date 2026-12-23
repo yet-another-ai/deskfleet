@@ -68,6 +68,18 @@ test("stage and unstage manage tracked and untracked files including unborn HEAD
   await ops.unstage({ sessionId: "1", repositoryId: repoId, all: true }, [root])
   snapshot = await inspection.status("1", [root], true)
   assert.deepEqual(snapshot.repositories[0]!.changes.map(c => `${c.kind}:${c.path}`), ["unstaged:first.txt"])
+
+  // Unstaging a staged rename with [previousPath, path] clears both sides from the index.
+  await git(root, "checkout", "--", "first.txt")
+  await git(root, "mv", "first.txt", "renamed.txt")
+  snapshot = await inspection.status("1", [root], true)
+  const renamed = snapshot.repositories[0]!.changes.find(c => c.kind === "staged" && c.status === "renamed")
+  assert.ok(renamed)
+  assert.equal(renamed.previousPath, "first.txt")
+  assert.equal(renamed.path, "renamed.txt")
+  await ops.unstage({ sessionId: "1", repositoryId: repoId, paths: [renamed.previousPath!, renamed.path] }, [root])
+  snapshot = await inspection.status("1", [root], true)
+  assert.equal(snapshot.repositories[0]!.changes.some(c => c.kind === "staged"), false)
 })
 
 test("commit and push require a trusted workspace and execute local hooks when trusted", async context => {

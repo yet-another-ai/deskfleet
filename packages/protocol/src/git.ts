@@ -204,6 +204,7 @@ export interface GitCommitFileDiffRequest {
   repositoryId: string
   oid: string
   path: string
+  previousPath?: string
   ignoreWhitespace?: boolean
 }
 

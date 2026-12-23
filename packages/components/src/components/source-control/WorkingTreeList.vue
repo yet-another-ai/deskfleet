@@ -54,8 +54,13 @@ function parentDir(path: string): string {
 function rowKey(change: GitFileChange): string {
   return gitDiffCardKey(props.repositoryId, change.path, change.kind)
 }
+function changePaths(change: GitFileChange): string[] {
+  return change.previousPath && change.previousPath !== change.path
+    ? [change.previousPath, change.path]
+    : [change.path]
+}
 function stageGroup(items: readonly GitFileChange[]): void {
-  emit("stage", items.map(item => item.path))
+  emit("stage", [...new Set(items.flatMap(changePaths))])
 }
 </script>
 
@@ -131,7 +136,7 @@ function stageGroup(items: readonly GitFileChange[]): void {
             :label="t('sourceControl.unstageFile', { path: change.path })"
             :disabled="disabled || busy"
             data-sc-unstage-file
-            @click.stop="emit('unstage', [change.path])"
+            @click.stop="emit('unstage', changePaths(change))"
           >
             <Minus :size="13" :stroke-width="2" aria-hidden="true" />
           </UiButton>
@@ -143,7 +148,7 @@ function stageGroup(items: readonly GitFileChange[]): void {
             :label="t('sourceControl.stageFile', { path: change.path })"
             :disabled="disabled || busy"
             data-sc-stage-file
-            @click.stop="emit('stage', [change.path])"
+            @click.stop="emit('stage', changePaths(change))"
           >
             <Plus :size="13" :stroke-width="2" aria-hidden="true" />
           </UiButton>

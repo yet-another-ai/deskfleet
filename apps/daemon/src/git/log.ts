@@ -204,8 +204,8 @@ export async function readCommitDetail(request: GitCommitDetailRequest, sessionD
   const root = await resolveRoot(request.repositoryId, sessionDirectories)
   const [meta, nameStatus, numstat] = await Promise.all([
     gitRead(root, ["show", "-s", "--format=%H%x00%P%x00%an%x00%ae%x00%at%x00%s%x00%b", request.oid]),
-    gitRead(root, ["diff-tree", "--no-commit-id", "-r", "--root", "-M", "--name-status", "-z", request.oid]),
-    gitRead(root, ["diff-tree", "--no-commit-id", "-r", "--root", "-M", "--numstat", "-z", request.oid]),
+    gitRead(root, ["show", "--format=", "-m", "--first-parent", "-M", "--name-status", "-z", request.oid]),
+    gitRead(root, ["show", "--format=", "-m", "--first-parent", "-M", "--numstat", "-z", request.oid]),
   ])
   const [oid = request.oid, parentsRaw = "", authorName = "", authorEmail = "", authoredAtRaw = "0", subject = "", body = ""] = meta.text.split("\0")
   const files = parseCommitNameStatus(nameStatus.text)
@@ -228,15 +228,20 @@ export async function readCommitDetail(request: GitCommitDetailRequest, sessionD
 export async function readCommitFileDiff(request: GitCommitFileDiffRequest, sessionDirectories: string[]): Promise<GitCommitFileDiff> {
   assertValidOid(request.oid)
   const root = await resolveRoot(request.repositoryId, sessionDirectories)
-  if (!request.path || request.path.includes("\0") || isAbsolute(request.path) || !within(root, resolve(root, request.path))) {
-    throw new Error("Invalid Git file path")
+  const pathsToCheck = request.previousPath && request.previousPath !== request.path
+    ? [request.path, request.previousPath]
+    : [request.path]
+  for (const filePath of pathsToCheck) {
+    if (!filePath || filePath.includes("\0") || isAbsolute(filePath) || !within(root, resolve(root, filePath))) {
+      throw new Error("Invalid Git file path")
+    }
   }
   const args = [
-    "diff-tree", "-p", "--no-commit-id", "-r", "--root",
+    "show", "-p", "--format=", "-m", "--first-parent",
     ...diffOptions,
     "--unified=3", "--src-prefix=a/", "--dst-prefix=b/",
     ...(request.ignoreWhitespace ? ["-w"] : []),
-    request.oid, "--", request.path,
+    request.oid, "--", ...pathsToCheck,
   ]
   const output = await gitRead(root, args, PATCH_BYTES, true)
   return {
