@@ -34,13 +34,13 @@ pub extern "system" fn Java_io_github_yet_1another_1ai_deskfleet_nativedesktop_D
 >(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
+    session_id: JString<'local>,
     sequence: JString<'local>,
 ) {
     env.with_env(|env| -> Result<(), jni::errors::Error> {
+        let id = session_id.to_string();
         match serde_json::from_str::<Vec<InputEvent>>(&sequence.to_string()) {
-            Ok(events) => {
-                crate::android::send_view_input(crate::android::DEFAULT_SESSION_ID, events)
-            }
+            Ok(events) => crate::android::send_view_input(&id, events),
             Err(error) => env.throw_new(
                 jni_str!("java/lang/IllegalArgumentException"),
                 JNIString::from(error.to_string()),

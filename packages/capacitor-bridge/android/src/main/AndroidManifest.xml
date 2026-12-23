@@ -17,15 +17,6 @@
     </queries>
 
     <application>
-        <activity
-            android:name=".RemoteDesktopActivity"
-            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode|navigation|density"
-            android:exported="false"
-            android:launchMode="singleTop"
-            android:screenOrientation="fullSensor"
-            android:windowSoftInputMode="adjustResize"
-            android:theme="@style/Theme.AppCompat.NoActionBar" />
-
         <service
             android:name=".OutlineAudioCaptureService"
             android:exported="false"

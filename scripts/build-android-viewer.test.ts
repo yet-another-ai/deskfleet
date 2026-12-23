@@ -86,7 +86,7 @@ test("Android consumer ProGuard rules keep every JNI callback target invoked fro
   )
   assert.match(
     rules,
-    /-keep\s+class\s+io\.github\.yet_another_ai\.deskfleet\.nativedesktop\.DeskFleetBridge\s*\{[^}]*public\s+void\s+onViewerEvent\(java\.lang\.String\);[^}]*\}/s,
+    /-keep\s+class\s+io\.github\.yet_another_ai\.deskfleet\.nativedesktop\.DeskFleetBridge\s*\{[^}]*public\s+void\s+onViewerEvent\(java\.lang\.String,\s*java\.lang\.String\);[^}]*\}/s,
   )
   assert.match(
     rules,

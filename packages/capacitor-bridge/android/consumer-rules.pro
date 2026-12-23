@@ -4,7 +4,7 @@
     public void onControlsAction(java.lang.String);
 }
 -keep class io.github.yet_another_ai.deskfleet.nativedesktop.DeskFleetBridge {
-    public void onViewerEvent(java.lang.String);
+    public void onViewerEvent(java.lang.String, java.lang.String);
     native <methods>;
 }
 -keep class io.github.yet_another_ai.deskfleet.nativedesktop.DeskFleetBridge$PortsEventRelay {

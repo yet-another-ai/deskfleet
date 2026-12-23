@@ -52,6 +52,7 @@ pub extern "system" fn Java_io_github_yet_1another_1ai_deskfleet_nativedesktop_D
 >(
     mut unowned_env: EnvUnowned<'local>,
     _class: JClass<'local>,
+    session_id: JString<'local>,
     view: JObject<'local>,
     callback: JObject<'local>,
     state_json: JString<'local>,
@@ -62,6 +63,7 @@ pub extern "system" fn Java_io_github_yet_1another_1ai_deskfleet_nativedesktop_D
             let handle = env
                 .get_field(&view, jni_str!("handle"), jni_sig!("J"))?
                 .j()?;
+            let session_id = session_id.to_string();
             let mut initial = match serde_json::from_str::<ToolbarState>(&state_json.to_string()) {
                 Ok(state) => state,
                 Err(error) => {
@@ -77,28 +79,32 @@ pub extern "system" fn Java_io_github_yet_1another_1ai_deskfleet_nativedesktop_D
             let callback = env.new_global_ref(callback)?;
             let alive = Arc::new(AtomicBool::new(true));
             let callback_alive = Arc::clone(&alive);
-            let slot = Arc::new(ControlsSlot::new(initial, move |action| {
-                if !callback_alive.load(Ordering::Acquire) {
-                    return;
-                }
-                let Ok(payload) = serde_json::to_string(&action) else {
-                    return;
-                };
-                if let Err(error) =
-                    vm.attach_current_thread(|env| -> Result<(), jni::errors::Error> {
-                        let value = JString::from_str(env, &payload)?;
-                        env.call_method(
-                            &callback,
-                            jni_str!("onControlsAction"),
-                            jni_sig!("(Ljava/lang/String;)V"),
-                            &[JValue::Object(value.as_ref())],
-                        )?;
-                        Ok(())
-                    })
-                {
-                    tracing::error!(%error, "Android viewer controls callback failed");
-                }
-            }));
+            let slot = Arc::new(ControlsSlot::for_session(
+                Some(session_id),
+                initial,
+                move |action| {
+                    if !callback_alive.load(Ordering::Acquire) {
+                        return;
+                    }
+                    let Ok(payload) = serde_json::to_string(&action) else {
+                        return;
+                    };
+                    if let Err(error) =
+                        vm.attach_current_thread(|env| -> Result<(), jni::errors::Error> {
+                            let value = JString::from_str(env, &payload)?;
+                            env.call_method(
+                                &callback,
+                                jni_str!("onControlsAction"),
+                                jni_sig!("(Ljava/lang/String;)V"),
+                                &[JValue::Object(value.as_ref())],
+                            )?;
+                            Ok(())
+                        })
+                    {
+                        tracing::error!(%error, "Android viewer controls callback failed");
+                    }
+                },
+            ));
             if let Ok(mut hosts) = hosts().lock()
                 && let Some(previous) = hosts.insert(handle, ControlsHost { slot, alive })
             {

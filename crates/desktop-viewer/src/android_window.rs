@@ -1,9 +1,10 @@
-//! Compose one Android viewer on the activity's UI thread. The activity supplies
-//! its IME editor and hit-tested NSH overlay and retains the surface callbacks.
+//! Compose one Android viewer inside a host container on the UI thread. The
+//! host supplies its IME editor and hit-tested NSH overlay and retains the
+//! surface callbacks.
 
 #![allow(unsafe_code)] // JNI export called by DeskFleetBridge.nativeMountViewer.
 
-use jni::objects::{JClass, JObject, JValue};
+use jni::objects::{JClass, JObject, JString, JValue};
 use jni::sys::{jdouble, jint, jobject};
 use jni::{EnvUnowned, jni_sig, jni_str};
 
@@ -13,20 +14,22 @@ pub extern "system" fn Java_io_github_yet_1another_1ai_deskfleet_nativedesktop_D
 >(
     mut unowned_env: EnvUnowned<'local>,
     _class: JClass<'local>,
-    activity: JObject<'local>,
+    container: JObject<'local>,
     keyboard: JObject<'local>,
     overlay: JObject<'local>,
 ) -> jobject {
     unowned_env
         .with_env(|env| -> Result<jobject, jni::errors::Error> {
-            let context = &[JValue::Object(&activity)];
-            let root = env.new_object(
-                jni_str!("android/widget/FrameLayout"),
-                jni_sig!("(Landroid/content/Context;)V"),
-                context,
-            )?;
+            let context = env
+                .call_method(
+                    &container,
+                    jni_str!("getContext"),
+                    jni_sig!("()Landroid/content/Context;"),
+                    &[],
+                )?
+                .l()?;
             env.call_method(
-                &root,
+                &container,
                 jni_str!("setBackgroundColor"),
                 jni_sig!("(I)V"),
                 &[JValue::Int(i32::from_be_bytes([255, 0, 0, 0]))],
@@ -34,7 +37,7 @@ pub extern "system" fn Java_io_github_yet_1another_1ai_deskfleet_nativedesktop_D
             let surface = env.new_object(
                 jni_str!("android/view/SurfaceView"),
                 jni_sig!("(Landroid/content/Context;)V"),
-                context,
+                &[JValue::Object(&context)],
             )?;
             env.call_method(
                 &keyboard,
@@ -49,7 +52,7 @@ pub extern "system" fn Java_io_github_yet_1another_1ai_deskfleet_nativedesktop_D
                 (&overlay, MATCH_PARENT),
             ] {
                 env.call_method(
-                    &root,
+                    &container,
                     jni_str!("addView"),
                     jni_sig!("(Landroid/view/View;II)V"),
                     &[
@@ -59,12 +62,6 @@ pub extern "system" fn Java_io_github_yet_1another_1ai_deskfleet_nativedesktop_D
                     ],
                 )?;
             }
-            env.call_method(
-                &activity,
-                jni_str!("setContentView"),
-                jni_sig!("(Landroid/view/View;)V"),
-                &[JValue::Object(&root)],
-            )?;
             Ok(surface.into_raw())
         })
         .resolve::<jni::errors::ThrowRuntimeExAndDefault>()
@@ -76,8 +73,9 @@ pub extern "system" fn Java_io_github_yet_1another_1ai_deskfleet_nativedesktop_D
 pub extern "system" fn Java_io_github_yet_1another_1ai_deskfleet_nativedesktop_DeskFleetBridge_nativePointer<
     'local,
 >(
-    _env: EnvUnowned<'local>,
+    mut unowned_env: EnvUnowned<'local>,
     _class: JClass<'local>,
+    session_id: JString<'local>,
     phase: jint,
     buttons: jint,
     x: jdouble,
@@ -92,5 +90,10 @@ pub extern "system" fn Java_io_github_yet_1another_1ai_deskfleet_nativedesktop_D
         3 => PointerPhase::End,
         _ => return,
     };
-    crate::android::send_pointer(crate::android::DEFAULT_SESSION_ID, phase, (x, y));
+    unowned_env
+        .with_env(|_env| -> Result<(), jni::errors::Error> {
+            crate::android::send_pointer(&session_id.to_string(), phase, (x, y));
+            Ok(())
+        })
+        .resolve::<jni::errors::ThrowRuntimeExAndDefault>();
 }

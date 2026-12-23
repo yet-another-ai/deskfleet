@@ -3,15 +3,21 @@ package io.github.yet_another_ai.deskfleet.nativedesktop
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.View
 import android.view.ViewConfiguration
 
 internal fun MotionEvent.isDesktopPointer() = isFromSource(InputDevice.SOURCE_MOUSE) ||
     isFromSource(InputDevice.SOURCE_TOUCHPAD) || getToolType(0) == MotionEvent.TOOL_TYPE_MOUSE
 
 /** Touch and generic motion dispatch carry different parts of the same mouse gesture. */
-internal class RemoteDesktopPointer(private val controls: RemoteDesktopControls) {
+internal class RemoteDesktopPointer(
+    private val controls: RemoteDesktopControls,
+    private val container: View,
+) {
+    private val sessionId = controls.sessionId
     private val surface = controls.surface
-    private val location = IntArray(2)
+    private val containerLocation = IntArray(2)
+    private val surfaceLocation = IntArray(2)
     private val config = ViewConfiguration.get(surface.context)
     private val capture = PointerCapture()
     private var overVideo = false
@@ -30,9 +36,10 @@ internal class RemoteDesktopPointer(private val controls: RemoteDesktopControls)
 
     fun dispatch(event: MotionEvent): Boolean {
         if (!event.isDesktopPointer()) return false
-        surface.getLocationInWindow(location)
-        val x = event.x - location[0]
-        val y = event.y - location[1]
+        container.getLocationInWindow(containerLocation)
+        surface.getLocationInWindow(surfaceLocation)
+        val x = event.x - (surfaceLocation[0] - containerLocation[0])
+        val y = event.y - (surfaceLocation[1] - containerLocation[1])
         val action = event.actionMasked
         overVideo = action != MotionEvent.ACTION_HOVER_EXIT &&
             x >= 0 && y >= 0 && x < surface.width && y < surface.height && !controls.hitTest(x, y)
@@ -58,7 +65,7 @@ internal class RemoteDesktopPointer(private val controls: RemoteDesktopControls)
         if (action == MotionEvent.ACTION_SCROLL) {
             val dx = event.getAxisValue(MotionEvent.AXIS_HSCROLL) * config.scaledHorizontalScrollFactor
             val dy = -event.getAxisValue(MotionEvent.AXIS_VSCROLL) * config.scaledVerticalScrollFactor
-            DeskFleetBridge.nativeTouch(5, px, py, dx * scale, dy * scale)
+            DeskFleetBridge.nativeTouch(sessionId, 5, px, py, dx * scale, dy * scale)
         } else if (event.classification == MotionEvent.CLASSIFICATION_TWO_FINGER_SWIPE) {
             // API 34 precision touchpads report scroll distances in display pixels.
             var dx = event.getAxisValue(MotionEvent.AXIS_GESTURE_SCROLL_X_DISTANCE)
@@ -68,7 +75,7 @@ internal class RemoteDesktopPointer(private val controls: RemoteDesktopControls)
                 dy += event.getHistoricalAxisValue(MotionEvent.AXIS_GESTURE_SCROLL_Y_DISTANCE, sample)
             }
             if (dx != 0f || dy != 0f)
-                DeskFleetBridge.nativeTouch(5, downX, downY, dx * scale, dy * scale)
+                DeskFleetBridge.nativeTouch(sessionId, 5, downX, downY, dx * scale, dy * scale)
         } else if (event.classification != MotionEvent.CLASSIFICATION_PINCH) {
             when {
                 (begin || deferredPress) && buttons != 0 -> {
@@ -77,19 +84,19 @@ internal class RemoteDesktopPointer(private val controls: RemoteDesktopControls)
                     // original press against the video before applying its motion.
                     val originX = if (deferredPress) downX else px
                     val originY = if (deferredPress) downY else py
-                    DeskFleetBridge.nativePointer(1, buttons, originX, originY)
-                    if (px != originX || py != originY) DeskFleetBridge.nativePointer(2, buttons, px, py)
+                    DeskFleetBridge.nativePointer(sessionId, 1, buttons, originX, originY)
+                    if (px != originX || py != originY) DeskFleetBridge.nativePointer(sessionId, 2, buttons, px, py)
                 }
                 action == MotionEvent.ACTION_CANCEL ||
                     ((action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_BUTTON_RELEASE) && buttons == 0) ->
-                    DeskFleetBridge.nativePointer(3, 0, px, py)
+                    DeskFleetBridge.nativePointer(sessionId, 3, 0, px, py)
                 action == MotionEvent.ACTION_MOVE && buttons == 0 && capture.video == null ->
-                    DeskFleetBridge.nativePointer(0, 0, px, py)
+                    DeskFleetBridge.nativePointer(sessionId, 0, 0, px, py)
                 action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_UP ||
                     action == MotionEvent.ACTION_BUTTON_PRESS || action == MotionEvent.ACTION_BUTTON_RELEASE ->
-                    DeskFleetBridge.nativePointer(2, buttons, px, py)
+                    DeskFleetBridge.nativePointer(sessionId, 2, buttons, px, py)
                 action == MotionEvent.ACTION_HOVER_ENTER || action == MotionEvent.ACTION_HOVER_MOVE ->
-                    DeskFleetBridge.nativePointer(0, 0, px, py)
+                    DeskFleetBridge.nativePointer(sessionId, 0, 0, px, py)
             }
         }
         // Let Android clear the old NSH hover target when the cursor returns to the video.
