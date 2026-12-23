@@ -178,8 +178,8 @@ fn observe(observed: &Mutex<Observed>, snapshot: PermissionSnapshot, sources: Ve
 }
 
 fn access_changed(current: &Observed, snapshot: &PermissionSnapshot, sources: &[Source]) -> bool {
-    // 仅在对外可见的授权或流集合变化时触发通知，避免无权限时的
-    // Requesting -> Unavailable 转换触发 refreshAfterChange() 覆盖错误信息。
+    // Notify only when externally visible grants or sources change, so a failed
+    // Requesting -> Unavailable transition does not trigger refreshAfterChange() and mask the error.
     current.snapshot.screen_capture != snapshot.screen_capture
         || current.snapshot.control != snapshot.control
         || current.sources != sources

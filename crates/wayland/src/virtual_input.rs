@@ -1,7 +1,7 @@
-//! 基于 `zwlr_virtual_pointer_v1` 与 `zwp_virtual_keyboard_v1` 的远程输入后端。
+//! Remote input backend based on `zwlr_virtual_pointer_v1` and `zwp_virtual_keyboard_v1`.
 //!
-//! 在 niri 等未实现 `RemoteDesktop` portal / EIS 的 Wayland 合成器上，
-//! 作为独立 `ScreenCast` 会话的输入回退路径。
+//! Fallback input path for standalone ScreenCast/WlrNative sessions on Wayland
+//! compositors such as niri that do not implement the `RemoteDesktop` portal / EIS.
 use std::{
     collections::HashSet,
     fs::File,
@@ -132,7 +132,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
 struct ActiveController {
     id: u64,
     pointer: ZwlrVirtualPointerV1,
-    /// 使用 v1 全局指针时记录该输出在全部输出联合矩形中的归一化范围。
+    /// Normalized bounds of this output within the union of all outputs when using the v1 pointer protocol.
     normalized_bounds: (f64, f64, f64, f64),
 }
 
@@ -148,7 +148,7 @@ pub struct VirtualInputSetup {
 }
 
 impl VirtualInputSetup {
-    /// 完成非 `Send` 的 `xkb::State` 初始化；应在持有 `Live` 的 runtime 线程调用。
+    /// Finishes non-`Send` `xkb::State` initialization; call on the runtime thread that owns `Live`.
     pub fn finish(self) -> Result<VirtualInput> {
         let xkb_context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
         let xkb_keymap = xkb::Keymap::new_from_string(
@@ -192,7 +192,7 @@ pub struct VirtualInput {
 }
 
 impl VirtualInput {
-    /// 在阻塞线程执行 Wayland roundtrip 并上传 keymap，返回可跨线程传递的中间状态。
+    /// Performs the Wayland roundtrip and uploads the keymap on a blocking thread, returning `Send` setup state.
     pub fn prepare() -> Result<VirtualInputSetup> {
         let connection = Connection::connect_to_env().map_err(input_error)?;
         let (globals, mut queue) =
@@ -275,7 +275,7 @@ impl VirtualInput {
             .ok_or_else(|| Error::Input("compositor did not provide an XKB keymap".into()))??;
 
         let keyboard = keyboard_manager.create_virtual_keyboard(&seat, &qh, ());
-        // 合成器侧 xkbcommon 要求 keymap 以 NUL 结尾且 size 包含该字节。
+        // Compositor-side xkbcommon expects a NUL-terminated keymap with the NUL included in `size`.
         let mut bytes = xkb_text.as_bytes().to_vec();
         bytes.push(0);
         let fd = memfd_create(c"deskfleet-vk", MemfdFlags::CLOEXEC).map_err(input_error)?;
@@ -422,7 +422,7 @@ impl VirtualInput {
                     return Ok(());
                 }
                 self.keyboard.key(time, code, u32::from(pressed));
-                // XKB 的 evdev keycode 偏移固定为 +8；不主动同步 modifiers 合成器不会识别组合键。
+                // XKB evdev keycodes are offset by +8; modifiers must be synced explicitly or chords are ignored.
                 let mods_changed = self.xkb_state.update_key(
                     xkb::Keycode::new(code + 8),
                     if pressed {
@@ -559,8 +559,8 @@ fn match_output(
         }))? {
             return Ok(index);
         }
-        // niri 的 ScreenCast 流（如 5120x2160@1.35 -> 3793x1600）与 xdg-output（3792x1600）
-        // 可能存在 1px 的分数缩放舍入差异，先精确匹配再允许 ±1px 容差。
+        // niri ScreenCast sizes (e.g. 5120x2160@1.35 -> 3793x1600) can differ from xdg-output (3792x1600)
+        // by 1px due to fractional-scale rounding; try exact match before allowing ±1px tolerance.
         if let Some(index) = unique_match(outputs.iter().enumerate().filter_map(|(i, output)| {
             let dw = output.size.0.abs_diff(source.width);
             let dh = output.size.1.abs_diff(source.height);
@@ -669,7 +669,7 @@ mod tests {
                 size: (3792, 1600),
             },
         ];
-        // niri 的 Mutter/ScreenCast 流报 3793x1600，xdg-output 报 3792x1600。
+        // niri Mutter/ScreenCast reports 3793x1600 while xdg-output reports 3792x1600.
         assert_eq!(
             match_output(&source(None, Some((1000, 0)), (3793, 1600)), &outputs),
             Ok(1)

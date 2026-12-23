@@ -130,8 +130,8 @@ fn select_portal_mode(
             "ScreenCast monitor capture with an embedded cursor is required".into(),
         ));
     }
-    // niri 等合成器只实现 ScreenCast，而前端仍会暴露静态的 RemoteDesktop v2
-    // （AvailableDeviceTypes=0），此时降级到独立 ScreenCast 会话以保留屏幕共享。
+    // Compositors such as niri implement ScreenCast only while still exposing static
+    // RemoteDesktop v2 (AvailableDeviceTypes=0); fall back to standalone ScreenCast.
     let has_remote_desktop =
         remote.is_some_and(|(version, devices)| version >= 2 && devices & 3 == 3);
     Ok(if has_remote_desktop {
@@ -212,7 +212,7 @@ pub async fn authorize(
             "a logged-in Wayland session is required".into(),
         ));
     }
-    // 当合成器没有完整 RemoteDesktop/EIS 但支持 wlr-screencopy 时，直接免授权枚举全部屏幕。
+    // Enumerate all outputs without prompting when RemoteDesktop/EIS is unavailable and wlr-screencopy is supported.
     let has_remote_desktop = match tokio::time::timeout(Duration::from_millis(800), async {
         let connection = Connection::session().await?;
         let available = remote_desktop_available(&connection).await;
@@ -306,7 +306,7 @@ pub async fn authorize(
         )
         .await?;
     } else if screen_version >= 4 {
-        // 独立 ScreenCast 会话的持久化令牌归属 SelectSources（v4+）。
+        // Standalone ScreenCast sessions pass persist_mode/restore_token on SelectSources (v4+).
         screen_options.insert("persist_mode", Variant::from(2u32));
         if let Some(restore) = restore.as_deref() {
             screen_options.insert("restore_token", Variant::from(restore));
@@ -594,7 +594,7 @@ mod tests {
             select_portal_mode(Some((2, 3)), 7, 7).unwrap(),
             PortalMode::RemoteDesktop
         );
-        // niri 静态暴露 RemoteDesktop v2 但 AvailableDeviceTypes=0。
+        // niri exposes static RemoteDesktop v2 with AvailableDeviceTypes=0.
         assert_eq!(
             select_portal_mode(Some((2, 0)), 7, 7).unwrap(),
             PortalMode::ScreenCastOnly

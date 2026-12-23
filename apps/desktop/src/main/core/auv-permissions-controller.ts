@@ -44,7 +44,7 @@ function permissionsState(stdout: string, requested: boolean): AuvPermissionsSta
   if (inputBackend === "wayland" && record(interfaces?.wayland_virtual_input)?.available === "missing") {
     return failure("The desktop does not provide the Wayland virtual input protocols required by AUV.")
   }
-  // 非 Portal 后端（wlr-screencopy / wayland / uinput）不会产生对应的 restore token。
+  // Non-portal backends (wlr-screencopy / wayland / uinput) do not produce restore tokens.
   // Saved restore tokens can still be revoked by the desktop; they are not a live permission check.
   const captureAuthorized = captureBackend !== "portal" || report.capture_token_present
   const inputAuthorized = inputBackend !== "portal" || report.input_token_present
