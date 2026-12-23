@@ -124,6 +124,51 @@ async function fixture(context: TestContext, initialize = true, hooks?: GitWatch
   return { root, inspection, stop, watch, changed, errors, events: () => events }
 }
 
+test("a blocked checkout does not delay another root, and only the last subscriber cancels its scan", async context => {
+  const callbacks = controlledWatches(context)
+  const directory = await realpath(await mkdtemp(join(tmpdir(), "deskfleet-watch-start-")))
+  const slow = join(directory, "slow"), fast = join(directory, "fast")
+  let resume!: () => void
+  const gate = new Promise<void>(resolve => { resume = resolve })
+  let scans = 0
+  const inspection = new GitInspection(undefined, {
+    recursive: false,
+    watchState: async root => {
+      if (root === slow) { scans++; await gate }
+      return gitWatchState(root)
+    },
+  })
+  context.after(async () => {
+    resume()
+    inspection.close()
+    await rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+  })
+  await repository(slow)
+  await repository(fast)
+  const first = new AbortController(), second = new AbortController()
+  const changes: (string | undefined)[] = []
+  const one = inspection.watch([slow], () => {}, first.signal)
+  await eventually(() => scans === 1, "first viewer never started the scan")
+  const two = inspection.watch([slow, fast], error => changes.push(error), second.signal)
+  await eventually(() => changes.length > 0, "second checkout waited for the slow scan")
+  assert.deepEqual(changes, [undefined])
+  assert.ok(callbacks.has(fast))
+  // Wait for the shared subscription itself, independent of resolution order.
+  await eventually(() => {
+    callbacks.get(slow)!("change", ".git")
+    return changes.length === 2
+  }, "second viewer did not join the pending watch")
+  first.abort()
+  assert.ok(callbacks.has(slow), "the other viewer still owns the slow watch")
+  second.abort()
+  assert.equal(callbacks.size, 0)
+  resume()
+  await Promise.all([one, two])
+  assert.equal(scans, 1)
+  assert.equal(callbacks.size, 0)
+  assert.deepEqual(changes, [undefined, undefined], "cancelled scans must not publish a late invalidation")
+})
+
 test("OS events refresh tracked edits, atomic saves, new directories, staging and deletion", async context => {
   const f = await fixture(context)
   const status = () => f.inspection.status("1", [f.root])
@@ -167,6 +212,8 @@ for (const recursive of [false, true]) {
     let events = 0
     const errors: string[] = []
     await f.watch([f.root], error => { events++; if (error) errors.push(error) })
+    assert.equal(events, 1, "the initial watch invalidates provisional reads")
+    events = 0
     assert.deepEqual(errors, [])
     const notify = callbacks.get(f.root)
     assert.ok(notify, "repository with local configuration was not watched")
@@ -193,7 +240,12 @@ for (const recursive of [false, true]) {
     const forced = await f.inspection.status("1", [f.root], true)
     assert.notEqual(forced.repositories[0], first.repositories[0])
     let otherEvents = 0
+    const beforeJoin = f.events()
     const stopOther = await f.watch([f.root], () => { otherEvents++ })
+    assert.equal(otherEvents, 1, "a late subscriber catches up after discovery")
+    assert.equal(f.events(), beforeJoin, "a new viewer must not invalidate the shared cache")
+    assert.equal((await f.inspection.status("2", [f.root])).repositories[0], forced.repositories[0])
+    otherEvents = 0
     f.stop()
     const before = f.events()
     const notifyRoot = callbacks.get(f.root)!
@@ -235,6 +287,8 @@ test("non-recursive mode excludes ignored trees from directory subscriptions whi
   let events = 0
   const errors: string[] = []
   await f.watch([f.root], error => { events++; if (error) errors.push(error) })
+  assert.equal(events, 1, "the initial watch invalidates provisional reads")
+  events = 0
   const before = await f.inspection.status("1", [f.root])
   assert.equal(callbacks.has(join(f.root, "generated")), false)
   assert.equal(callbacks.has(join(f.root, "generated", "deep")), false)
@@ -287,6 +341,8 @@ test("recursive mode uses a single root watch while filtering ignored paths, nes
   let events = 0
   const errors: string[] = []
   await f.watch([f.root], error => { events++; if (error) errors.push(error) })
+  assert.equal(events, 1, "the initial watch invalidates provisional reads")
+  events = 0
   assert.deepEqual([...callbacks.keys()], [f.root])
   assert.equal(options.get(f.root)?.recursive, true)
   const before = await f.inspection.status("1", [f.root])
@@ -462,6 +518,8 @@ for (const recursive of [false, true]) {
     let events = 0
     const errors: string[] = []
     await f.watch([f.root], error => { events++; if (error) errors.push(error) })
+    assert.equal(events, 1, "the initial watch invalidates provisional reads")
+    events = 0
     assert.deepEqual([...callbacks.keys()], [f.root])
     assert.equal(Boolean(options.get(f.root)?.recursive), false)
     assert.equal((await f.inspection.status("1", [f.root])).repositories.length, 0)
@@ -632,6 +690,8 @@ for (const recursive of [false, true]) {
     let events = 0
     const errors: string[] = []
     await f.watch([f.root], error => { events++; if (error) errors.push(error) })
+    assert.equal(events, 1, "the initial watch invalidates provisional reads")
+    events = 0
     const gitDir = await realpath(await git(module, "rev-parse", "--absolute-git-dir"))
     if (recursive) {
       assert.deepEqual(new Set(callbacks.keys()), new Set([f.root, module, gitDir]))
@@ -693,6 +753,7 @@ for (const recursive of [false, true]) {
     const second: (string | undefined)[] = []
     const stop = await f.watch([f.root, other], error => { first.push(error) })
     await f.watch([f.root, other], error => { second.push(error) })
+    second.length = 0
     const failed = watchers.get(f.root)!
     failed.emit("error", new Error("injected lost subtree"))
     if (!recursive) {
@@ -773,6 +834,8 @@ test("recursive mode ignores changes inside untracked nested repositories withou
   const errors: string[] = []
   const stop = await inspection.watch([root], error => { events++; if (error) errors.push(error) })
   context.after(stop)
+  assert.equal(events, 1, "the initial watch invalidates provisional reads")
+  events = 0
   assert.deepEqual(errors, [])
   assert.deepEqual([...callbacks.keys()], [root])
 

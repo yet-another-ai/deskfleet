@@ -20,6 +20,7 @@ export class DaemonCatalog {
   readonly #listeners = new Set<(event: CatalogEvent) => void>()
   readonly #releasing = new Set<(worktreeId: string) => Promise<void>>()
   readonly #github = new GitHubBranches(() => this.changed())
+  #snapshotRevision = 0
   #catalog: NativeCatalog | undefined
   #sessions: ManagedSessionWorktrees | undefined
 
@@ -83,6 +84,7 @@ export class DaemonCatalog {
   }
 
   async snapshot(): Promise<CatalogSnapshot> {
+    const revision = ++this.#snapshotRevision
     const [snapshot, records] = await Promise.all([this.native.snapshot(), this.native.agentList()])
     const sessions = JSON.parse(records) as AgentSessionRecord[]
     const inactive = new Set(sessions
@@ -96,7 +98,7 @@ export class DaemonCatalog {
       ...snapshot,
       sessionIds: sessions.map(session => session.id),
       sessionArchiveStates,
-      ...await this.#github.snapshot(snapshot, inactive),
+      ...this.#github.snapshot(snapshot, inactive, revision),
     }
   }
 
