@@ -7,6 +7,7 @@ pub(super) struct Controller<B: Backend> {
     desktop_reset_pending: bool,
     last_clipboard: Option<String>,
     last_text_input_focus: Option<TextInputFocus>,
+    text_input_focus_dirty: bool,
     primary_click_pending: bool,
 }
 
@@ -19,6 +20,7 @@ impl<B: Backend> Controller<B> {
             desktop_reset_pending: false,
             last_clipboard: None,
             last_text_input_focus: None,
+            text_input_focus_dirty: false,
             primary_click_pending: false,
         }
     }
@@ -39,7 +41,7 @@ impl<B: Backend> Controller<B> {
     fn prepare_desktop(&mut self) -> Result<()> {
         if self.backend.prepare()? {
             self.last_clipboard = None;
-            self.last_text_input_focus = None;
+            self.text_input_focus_dirty = true;
             self.primary_click_pending = false;
             self.desktop_reset_pending = true;
         }
@@ -79,15 +81,19 @@ impl<B: Backend> Controller<B> {
         };
         let pointer_activated =
             state.focused && clicked && self.backend.pointer_in_focused_text_input() != Some(false);
-        match self.last_text_input_focus {
-            None if !state.focused => {
+        let force_emit = std::mem::take(&mut self.text_input_focus_dirty);
+        match (self.last_text_input_focus, force_emit) {
+            (None, _) if !state.focused => {
                 self.last_text_input_focus = Some(state);
                 None
             }
-            Some(previous) if previous == state => pointer_activated.then_some(TextInputFocus {
-                activated: true,
-                ..state
-            }),
+            (Some(previous), true) if !previous.focused && !state.focused => None,
+            (Some(previous), false) if previous == state => {
+                pointer_activated.then_some(TextInputFocus {
+                    activated: true,
+                    ..state
+                })
+            }
             _ => {
                 self.last_text_input_focus = Some(state);
                 Some(TextInputFocus {

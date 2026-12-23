@@ -693,11 +693,19 @@ fn text_input_focus_emits_only_transitions_and_resets_on_desktop_switch() {
     controller.refresh_desktop().unwrap();
     assert_eq!(controller.poll_text_input_focus(), Some(secure));
 
-    // Blurring emits once.
+    // Unlocking from a focused secure desktop to an unfocused desktop must still
+    // emit blur so mobile keyboards auto-close and clear password mode.
+    fake.desktop_changed.set(true);
+    controller.refresh_desktop().unwrap();
     fake.text_input_focus.set(Some(TextInputFocus::default()));
     assert_eq!(
         controller.poll_text_input_focus(),
         Some(TextInputFocus::default())
     );
+    assert_eq!(controller.poll_text_input_focus(), None);
+
+    // Switching desktops while already unfocused stays silent.
+    fake.desktop_changed.set(true);
+    controller.refresh_desktop().unwrap();
     assert_eq!(controller.poll_text_input_focus(), None);
 }

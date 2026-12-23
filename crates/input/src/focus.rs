@@ -185,6 +185,54 @@ pub(crate) fn classify_macos_element(info: MacOsElementInfo<'_>) -> TextInputFoc
 }
 
 #[cfg(any(target_os = "windows", test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WindowsUiaControlType {
+    Edit,
+    ComboBox,
+    Document,
+    Container,
+    Other,
+}
+
+#[cfg(any(target_os = "windows", test))]
+#[derive(Default)]
+pub(crate) struct WindowsUiaElementInfo {
+    pub(crate) control_type: Option<WindowsUiaControlType>,
+    pub(crate) enabled: Option<bool>,
+    pub(crate) is_password: bool,
+    pub(crate) value_is_read_only: Option<bool>,
+    pub(crate) has_caret: bool,
+}
+
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn classify_windows_uia_element(info: WindowsUiaElementInfo) -> TextInputFocus {
+    if info.enabled == Some(false) {
+        return TextInputFocus::default();
+    }
+    if info.is_password {
+        return TextInputFocus {
+            focused: true,
+            secure: true,
+            activated: false,
+        };
+    }
+    let focused = match info.control_type {
+        Some(WindowsUiaControlType::Edit) => info.value_is_read_only != Some(true),
+        Some(WindowsUiaControlType::ComboBox) => info.value_is_read_only == Some(false),
+        Some(WindowsUiaControlType::Document) => {
+            info.value_is_read_only == Some(false) || info.has_caret
+        }
+        Some(WindowsUiaControlType::Container) | None => info.has_caret,
+        Some(WindowsUiaControlType::Other) => false,
+    };
+    TextInputFocus {
+        focused,
+        secure: false,
+        activated: false,
+    }
+}
+
+#[cfg(any(target_os = "windows", test))]
 pub(crate) fn classify_windows_focus(
     class_name: Option<&str>,
     window_style: u32,
@@ -351,6 +399,143 @@ mod tests {
         assert_eq!(
             classify_windows_focus(Some("Chrome_RenderWidgetHostHWND"), 0, false),
             TextInputFocus::default()
+        );
+    }
+
+    #[test]
+    fn windows_uia_classifies_by_accessibility_properties() {
+        // Password fields (LogonUI PIN/password, browser <input type="password">, WinUI PasswordBox).
+        assert_eq!(
+            classify_windows_uia_element(WindowsUiaElementInfo {
+                control_type: Some(WindowsUiaControlType::Edit),
+                enabled: Some(true),
+                is_password: true,
+                value_is_read_only: Some(true),
+                has_caret: false,
+            }),
+            TextInputFocus {
+                focused: true,
+                secure: true,
+                activated: false,
+            }
+        );
+        // Disabled password control does not trigger.
+        assert_eq!(
+            classify_windows_uia_element(WindowsUiaElementInfo {
+                control_type: Some(WindowsUiaControlType::Edit),
+                enabled: Some(false),
+                is_password: true,
+                ..Default::default()
+            }),
+            TextInputFocus::default()
+        );
+        // Editable Edit vs read-only Edit.
+        assert_eq!(
+            classify_windows_uia_element(WindowsUiaElementInfo {
+                control_type: Some(WindowsUiaControlType::Edit),
+                enabled: Some(true),
+                value_is_read_only: Some(false),
+                ..Default::default()
+            }),
+            TextInputFocus {
+                focused: true,
+                secure: false,
+                activated: false,
+            }
+        );
+        assert_eq!(
+            classify_windows_uia_element(WindowsUiaElementInfo {
+                control_type: Some(WindowsUiaControlType::Edit),
+                enabled: Some(true),
+                value_is_read_only: Some(true),
+                ..Default::default()
+            }),
+            TextInputFocus::default()
+        );
+        // Non-editable webpage Document stays unfocused; editable Document or caret triggers.
+        assert_eq!(
+            classify_windows_uia_element(WindowsUiaElementInfo {
+                control_type: Some(WindowsUiaControlType::Document),
+                enabled: Some(true),
+                value_is_read_only: Some(true),
+                has_caret: false,
+                ..Default::default()
+            }),
+            TextInputFocus::default()
+        );
+        assert_eq!(
+            classify_windows_uia_element(WindowsUiaElementInfo {
+                control_type: Some(WindowsUiaControlType::Document),
+                enabled: Some(true),
+                value_is_read_only: Some(false),
+                has_caret: false,
+                ..Default::default()
+            }),
+            TextInputFocus {
+                focused: true,
+                secure: false,
+                activated: false,
+            }
+        );
+        assert_eq!(
+            classify_windows_uia_element(WindowsUiaElementInfo {
+                control_type: Some(WindowsUiaControlType::Document),
+                enabled: Some(true),
+                has_caret: true,
+                ..Default::default()
+            }),
+            TextInputFocus {
+                focused: true,
+                secure: false,
+                activated: false,
+            }
+        );
+        // ComboBox requires writable ValuePattern.
+        assert_eq!(
+            classify_windows_uia_element(WindowsUiaElementInfo {
+                control_type: Some(WindowsUiaControlType::ComboBox),
+                enabled: Some(true),
+                value_is_read_only: Some(false),
+                ..Default::default()
+            }),
+            TextInputFocus {
+                focused: true,
+                secure: false,
+                activated: false,
+            }
+        );
+        assert_eq!(
+            classify_windows_uia_element(WindowsUiaElementInfo {
+                control_type: Some(WindowsUiaControlType::ComboBox),
+                enabled: Some(true),
+                value_is_read_only: None,
+                ..Default::default()
+            }),
+            TextInputFocus::default()
+        );
+        // Non-text controls (e.g. UAC buttons) do not trigger even if a stale caret exists.
+        assert_eq!(
+            classify_windows_uia_element(WindowsUiaElementInfo {
+                control_type: Some(WindowsUiaControlType::Other),
+                enabled: Some(true),
+                has_caret: true,
+                ..Default::default()
+            }),
+            TextInputFocus::default()
+        );
+        // Custom container with an active Win32 caret still triggers.
+        assert_eq!(
+            classify_windows_uia_element(WindowsUiaElementInfo {
+                control_type: Some(WindowsUiaControlType::Container),
+                enabled: Some(true),
+                has_caret: true,
+                ..Default::default()
+            }),
+            TextInputFocus {
+                focused: true,
+                secure: false,
+                activated: false,
+            }
         );
     }
 

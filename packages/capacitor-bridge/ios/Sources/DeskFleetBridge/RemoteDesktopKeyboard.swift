@@ -123,7 +123,7 @@ final class RemoteDesktopKeyboard: UITextView, UITextViewDelegate {
             sendKey?("Enter")
             return false
         }
-        if replacement.isEmpty && text == Self.anchor {
+        if replacement.isEmpty && (text == Self.anchor || text.isEmpty) {
             if !committedPreview.isEmpty {
                 committedPreview.removeLast()
                 publishLiveText()

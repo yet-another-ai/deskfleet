@@ -360,6 +360,10 @@ export struct RemoteDesktopView {
       this.setSoftKeyboardOpen(effect.boolValue);
       return;
     }
+    if (kind === 'keyboardSecure') {
+      this.input.secure = effect.boolValue;
+      return;
+    }
     if (kind === 'pasteShift') {
       this.input.pasteShift = effect.boolValue;
       return;

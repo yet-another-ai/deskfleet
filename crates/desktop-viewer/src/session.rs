@@ -210,10 +210,10 @@ pub(crate) async fn run_peer(
                                     input_wire.send(&sink, &peer, &event).await?;
                                 }
                             },
-                            Some(Command::Text { text, paste_code, paste_shift }) => {
+                            Some(Command::Text { text, paste_code, paste_shift, secure }) => {
                                 if !input_paused
                                     && let Some(input_wire) = input_channel.ready_sender(control)
-                                    && let Some(events) = crate::input_text::paste_events(text, paste_code, paste_shift)
+                                    && let Some(events) = crate::input_text::commit_events(text, paste_code, paste_shift, secure)
                                 {
                                     input.clear()?;
                                     for event in events {

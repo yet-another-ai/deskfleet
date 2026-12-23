@@ -111,7 +111,7 @@ final class RemoteDesktopViewController: UIViewController, UIGestureRecognizerDe
             } else {
                 self.releaseInput(forTyping: true)
                 let mac = self.state["platform"] as? String == "darwin"
-                self.send(["type": "text", "text": text, "pasteCode": mac ? "MetaLeft" : "ControlLeft", "pasteShift": !mac && self.terminalPaste])
+                self.send(["type": "text", "text": text, "pasteCode": mac ? "MetaLeft" : "ControlLeft", "pasteShift": !mac && self.terminalPaste, "secure": self.inputSecure])
                 self.updateControls()
             }
         }

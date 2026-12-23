@@ -1723,7 +1723,7 @@
     "systemKeyboard": "系统键盘",
     "autoKeyboard": "自动弹出键盘",
     "inputBoxPlaceholder": "输入内容将实时发送到远程桌面…",
-    "passwordInputPlaceholder": "密码输入（实时发送）…",
+    "passwordInputPlaceholder": "密码输入…",
     "hackerKeyboard": "Hacker Keyboard",
     "dragMouse": "拖拽锁定",
     "collapseControls": "收起控制栏",

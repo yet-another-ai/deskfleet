@@ -91,6 +91,32 @@ test("auto-opens floating input bar on remote focus, marks password fields, and 
   expect(document.activeElement).not.toBe(f.editor())
 })
 
+test("secure password input types physical keystrokes without touching clipboard", async () => {
+  const f = fixture()
+  await f.wrapper.setProps({ textInputFocus: { id: 1, focused: true, secure: true } })
+  f.editor().value = "\u200baB1!"
+  f.editor().dispatchEvent(new InputEvent("input", { data: "aB1!" }))
+  expect(f.send.mock.calls).toEqual([
+    [{ type: "releaseAll" }],
+    [{ type: "key", code: "KeyA", pressed: true, repeat: false }],
+    [{ type: "key", code: "KeyA", pressed: false, repeat: false }],
+    [{ type: "key", code: "ShiftLeft", pressed: true, repeat: false }],
+    [{ type: "key", code: "KeyB", pressed: true, repeat: false }],
+    [{ type: "key", code: "KeyB", pressed: false, repeat: false }],
+    [{ type: "key", code: "ShiftLeft", pressed: false, repeat: false }],
+    [{ type: "key", code: "Digit1", pressed: true, repeat: false }],
+    [{ type: "key", code: "Digit1", pressed: false, repeat: false }],
+    [{ type: "key", code: "ShiftLeft", pressed: true, repeat: false }],
+    [{ type: "key", code: "Digit1", pressed: true, repeat: false }],
+    [{ type: "key", code: "Digit1", pressed: false, repeat: false }],
+    [{ type: "key", code: "ShiftLeft", pressed: false, repeat: false }],
+  ])
+
+  f.send.mockClear()
+  sendDesktopText(f.send, "密码", "darwin", false, true)
+  expect(f.send).not.toHaveBeenCalled()
+})
+
 test("dismissing the input bar sticks for passive polls, but re-clicking the focused input or re-focusing re-opens it", async () => {
   const f = fixture()
   await f.wrapper.setProps({ textInputFocus: { id: 1, focused: true, secure: false } })

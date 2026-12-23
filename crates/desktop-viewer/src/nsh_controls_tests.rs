@@ -498,6 +498,14 @@ fn mobile_input_bar_renders_placeholder_and_composing_text_with_nonzero_bounds()
     );
     harness.update(|s| s.composing_text = "nihao".into());
     assert!(harness.has_text("nihao"));
+
+    harness.update(|s| {
+        s.input_secure = true;
+        s.composing_text.clear();
+    });
+    assert!(harness.has_text("Password input…"));
+    harness.update(|s| s.composing_text = "abc".into());
+    assert!(harness.has_text("•••"));
 }
 
 #[test]
