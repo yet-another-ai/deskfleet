@@ -58,6 +58,40 @@ test("remote previews retain their existing automatic read flow", async () => {
   expect(view.text()).not.toContain("Allow local file previews")
 })
 
+test("streamed updates keep linked media mounted until the file scope changes", async () => {
+  const target = { kind: "machine", machineId: "machine", teamId: "team" } as const
+  const readResource = vi.fn<FilesApi["readResource"]>(async ({ uri }) => uri.endsWith(".png")
+    ? { data: new Uint8Array([1]), name: "chart.png", mimeType: "image/png" }
+    : { data: new Uint8Array([2]), name: "clip.mp4", mimeType: "video/mp4" })
+  client.files = { readResource } as unknown as FilesApi
+  const snapshot = agentSnapshot()
+  const input = agentInput({ state: "delivered", content: [
+    { type: "resource_link", uri: "file:///work/chart.png", name: "chart.png" },
+    { type: "resource_link", uri: "file:///work/clip.mp4", name: "clip.mp4" },
+  ] })
+  snapshot.inputs = [input]
+  let events = [agentEvent(1, "input", input)]
+  wrapper = mount(AgentConversation, { props: { snapshot, events, resourceTarget: target }, global: { plugins: [createPinia(), i18n] } })
+  await flushPromises()
+  const image = wrapper.get("img").element
+  const video = wrapper.get("video").element
+  for (let seq = 2; seq <= 4; seq++) {
+    const update = { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "More" } } as const
+    events = [...events, agentEvent(seq, "acp", { sessionId: "provider", update })]
+    await wrapper.setProps({ events, resourceTarget: { ...target } })
+    await flushPromises()
+  }
+  expect(readResource).toHaveBeenCalledTimes(2)
+  expect(wrapper.get("img").element).toBe(image)
+  expect(wrapper.get("video").element).toBe(video)
+
+  const otherTeam = { ...target, teamId: "other" }
+  await wrapper.setProps({ resourceTarget: otherTeam })
+  await flushPromises()
+  expect(readResource).toHaveBeenCalledTimes(4)
+  expect(readResource).toHaveBeenLastCalledWith(expect.objectContaining({ target: otherTeam }))
+})
+
 test("only the final response offers a fork, including responses split by steering", async () => {
   const snapshot = agentSnapshot()
   const first = agentInput({ state: "delivered", turnId: "70", actualDelivery: "turn_start" })

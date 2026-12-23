@@ -447,7 +447,8 @@ function loadResource(): void {
     if (!disposed && version === loadGeneration) loadError.value = reason instanceof Error ? reason.message : String(reason)
   })
 }
-watchImmediate([() => props.content, () => props.kind, request, filesApi], loadResource)
+// Session activity can rebuild the same file target. Keep the current read and blob URL in that case.
+watchImmediate([() => props.content, () => props.kind, () => JSON.stringify(request.value), filesApi], loadResource)
 
 function resolvedSource(): PreviewSource {
   return {
