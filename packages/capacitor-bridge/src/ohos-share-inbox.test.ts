@@ -47,6 +47,7 @@ import { CapacitorFilesEndpoint, type FilesBridgePlugin } from "./files.ts"
 import { createCapacitorIncomingShareApi, type IncomingShareBridgePlugin, type ShareTargetPlugin } from "./incoming-share.ts"
 
 const tempRoots: string[] = []
+const SANDBOX_ROOT = "/sandbox"
 
 function makeTempRoot(): string {
   const dir = mkdtempSync(join(tmpdir(), "deskfleet-ohos-share-"))
@@ -66,11 +67,24 @@ const UTD_TABLE: Record<string, UtdMetadata> = {
   "general.plain-text": { mimeType: "text/plain", extension: ".txt" },
 }
 
-function createNodeOhosFs(uriMap: Map<string, string> = new Map()): ShareInboxFs & OhosFilesFs {
+/**
+ * Maps HarmonyOS POSIX sandbox paths (`/sandbox/...`) onto a host temp directory
+ * so unit tests execute real filesystem I/O portably across Linux, macOS, and Windows.
+ */
+function createNodeOhosFs(realRoot: string, uriMap: Map<string, string> = new Map()): ShareInboxFs & OhosFilesFs & { toReal(posixPath: string): string } {
+  const toReal = (posixPath: string): string => {
+    if (posixPath === SANDBOX_ROOT) return realRoot
+    if (posixPath.startsWith(`${SANDBOX_ROOT}/`)) {
+      return join(realRoot, ...posixPath.slice(SANDBOX_ROOT.length + 1).split("/"))
+    }
+    throw new Error(`Unexpected test path outside ${SANDBOX_ROOT}: ${posixPath}`)
+  }
+
   return {
+    toReal,
     lstat(path: string): ShareFsStat | null {
       try {
-        const st = lstatSync(path)
+        const st = lstatSync(toReal(path))
         return {
           isFile: st.isFile(),
           isDirectory: st.isDirectory(),
@@ -83,28 +97,28 @@ function createNodeOhosFs(uriMap: Map<string, string> = new Map()): ShareInboxFs
         return null
       }
     },
-    exists: (path: string) => existsSync(path),
-    mkdirp: (path: string) => { mkdirSync(path, { recursive: true }) },
-    listDir: (path: string) => readdirSync(path),
-    openRead: (path: string) => openSync(path, "r"),
+    exists: (path: string) => existsSync(toReal(path)),
+    mkdirp: (path: string) => { mkdirSync(toReal(path), { recursive: true }) },
+    listDir: (path: string) => readdirSync(toReal(path)),
+    openRead: (path: string) => openSync(toReal(path), "r"),
     readChunk(handle: number, offset: number, length: number): Uint8Array {
       const buf = Buffer.alloc(length)
       const n = readSync(handle, buf, 0, length, offset)
       return new Uint8Array(buf.buffer, buf.byteOffset, n)
     },
     closeHandle: (handle: number) => { closeSync(handle) },
-    openWriteCreate: (path: string) => openSync(path, "w"),
+    openWriteCreate: (path: string) => openSync(toReal(path), "w"),
     writeChunk(handle: number, data: Uint8Array): void {
       writeSync(handle, data)
     },
-    rename: (from: string, to: string) => { renameSync(from, to) },
-    unlink: (path: string) => { unlinkSync(path) },
-    removeRecursive: (path: string) => { rmSync(path, { recursive: true, force: true }) },
+    rename: (from: string, to: string) => { renameSync(toReal(from), toReal(to)) },
+    unlink: (path: string) => { unlinkSync(toReal(path)) },
+    removeRecursive: (path: string) => { rmSync(toReal(path), { recursive: true, force: true }) },
     async copyUriToPath(uri: string, destPath: string): Promise<void> {
-      const sourcePath = uriMap.get(uri) ?? uri.replace(/^file:\/\//, "")
+      const sourcePath = uriMap.get(uri) ?? toReal(uri.replace(/^file:\/\//, ""))
       const st = lstatSync(sourcePath)
       if (!st.isFile()) throw new Error("A regular file is required")
-      copyFileSync(sourcePath, destPath)
+      copyFileSync(sourcePath, toReal(destPath))
     },
     extractUriName(uri: string): string {
       const mapped = uriMap.get(uri)
@@ -120,13 +134,13 @@ function createNodeOhosFs(uriMap: Map<string, string> = new Map()): ShareInboxFs
 }
 
 test("stages HarmonyOS share records once, sanitizes/deduplicates names, streams read-only via /@shared, and discards", async () => {
-  const root = makeTempRoot()
-  const sourceDir = join(root, "sender")
-  const inboxRoot = join(root, SHARE_INBOX_DIR_NAME)
-  const documentsRoot = join(root, "Documents")
-  const cacheRoot = join(root, "cache")
+  const realRoot = makeTempRoot()
+  const sourceDir = join(realRoot, "sender")
+  const inboxRoot = `${SANDBOX_ROOT}/${SHARE_INBOX_DIR_NAME}`
+  const documentsRoot = `${SANDBOX_ROOT}/Documents`
+  const cacheRoot = `${SANDBOX_ROOT}/cache`
   mkdirSync(sourceDir, { recursive: true })
-  mkdirSync(cacheRoot, { recursive: true })
+  mkdirSync(join(realRoot, "cache"), { recursive: true })
 
   const srcA = join(sourceDir, "report.pdf")
   const srcB = join(sourceDir, "dup", "report.pdf")
@@ -144,7 +158,7 @@ test("stages HarmonyOS share records once, sanitizes/deduplicates names, streams
     ["file://com.sender/media/IMG_001", srcPhoto],
     ["file://com.sender/folder", srcFolder],
   ])
-  const fs = createNodeOhosFs(uriMap)
+  const fs = createNodeOhosFs(realRoot, uriMap)
 
   const staged = await stageShareRecords(
     [
@@ -164,7 +178,7 @@ test("stages HarmonyOS share records once, sanitizes/deduplicates names, streams
     { name: "IMG_001.jpg", mimeType: "image/jpeg" },
   ])
 
-  const stagedInodeBeforeImport = lstatSync(staged!.files[1]!.uri).ino
+  const stagedInodeBeforeImport = lstatSync(fs.toReal(staged!.files[1]!.uri)).ino
   const eventJson = serializeShareReceivedEvent(staged!.files)
   const inputs = parseSharedFileInputsJson(eventJson)
   const imported = resolveStagedShareFiles(inputs, inboxRoot, fs, "2026-12-23T00:00:00.000Z")
@@ -174,7 +188,7 @@ test("stages HarmonyOS share records once, sanitizes/deduplicates names, streams
   expect(imported.files[1]!.path).toBe(`${SHARED_VIRTUAL_ROOT}/${staged!.shareId}/report (1).pdf`)
   expect(imported.files[1]!.size).toBe(10)
   // Validated in place with zero second copy.
-  expect(lstatSync(staged!.files[1]!.uri).ino).toBe(stagedInodeBeforeImport)
+  expect(lstatSync(fs.toReal(staged!.files[1]!.uri)).ino).toBe(stagedInodeBeforeImport)
 
   const endpoint = new OhosLocalFilesEndpoint(documentsRoot, cacheRoot, inboxRoot, fs)
   try {
@@ -215,32 +229,33 @@ test("stages HarmonyOS share records once, sanitizes/deduplicates names, streams
   }
 
   discardShareBatch(imported.id, inboxRoot, fs)
-  expect(existsSync(join(inboxRoot, imported.id))).toBe(false)
+  expect(existsSync(fs.toReal(`${inboxRoot}/${imported.id}`))).toBe(false)
 })
 
 test("rejects out-of-inbox paths, traversal, symlinks, invalid discard IDs, and mid-read tampering", () => {
-  const root = makeTempRoot()
-  const inboxRoot = join(root, SHARE_INBOX_DIR_NAME)
-  const documentsRoot = join(root, "Documents")
-  const cacheRoot = join(root, "cache")
+  const realRoot = makeTempRoot()
+  const inboxRoot = `${SANDBOX_ROOT}/${SHARE_INBOX_DIR_NAME}`
+  const documentsRoot = `${SANDBOX_ROOT}/Documents`
+  const cacheRoot = `${SANDBOX_ROOT}/cache`
   const batchId = "11111111-2222-3333-4444-555555555555"
-  const batchDir = join(inboxRoot, batchId)
-  mkdirSync(batchDir, { recursive: true })
-  mkdirSync(cacheRoot, { recursive: true })
+  const batchPosix = `${inboxRoot}/${batchId}`
+  const fs = createNodeOhosFs(realRoot)
 
-  const secret = join(root, "secret.txt")
-  writeFileSync(secret, "top-secret")
-  const linkFile = join(batchDir, "escape.txt")
-  symlinkSync(secret, linkFile)
-  const realFile = join(batchDir, "ok.txt")
-  writeFileSync(realFile, "hello")
+  mkdirSync(fs.toReal(batchPosix), { recursive: true })
+  mkdirSync(fs.toReal(cacheRoot), { recursive: true })
 
-  const fs = createNodeOhosFs()
+  const secretPosix = `${SANDBOX_ROOT}/secret.txt`
+  writeFileSync(fs.toReal(secretPosix), "top-secret")
+  const linkPosix = `${batchPosix}/escape.txt`
+  symlinkSync(fs.toReal(secretPosix), fs.toReal(linkPosix))
+  const realFilePosix = `${batchPosix}/ok.txt`
+  writeFileSync(fs.toReal(realFilePosix), "hello")
+
   expect(() =>
     resolveStagedShareFiles(
       [
-        { uri: secret, name: "secret.txt", mimeType: null },
-        { uri: linkFile, name: "escape.txt", mimeType: null },
+        { uri: secretPosix, name: "secret.txt", mimeType: null },
+        { uri: linkPosix, name: "escape.txt", mimeType: null },
         { uri: `${inboxRoot}/${batchId}/../secret.txt`, name: "secret.txt", mimeType: null },
       ],
       inboxRoot,
@@ -264,7 +279,7 @@ test("rejects out-of-inbox paths, traversal, symlinks, invalid discard IDs, and 
     const { value: { readId } } = JSON.parse(endpoint.callJson("openRead", JSON.stringify({ path: okPath }), null)) as {
       value: { readId: string }
     }
-    writeFileSync(realFile, "mutated-content")
+    writeFileSync(fs.toReal(realFilePosix), "mutated-content")
     expect(() =>
       endpoint.callJson("read", JSON.stringify({ readId, path: okPath, offset: 0, length: 5 }), null),
     ).toThrow("File changed during transfer")
@@ -274,51 +289,55 @@ test("rejects out-of-inbox paths, traversal, symlinks, invalid discard IDs, and 
 })
 
 test("sweeps stale share batches older than 24h while keeping fresh batches and symlinks untouched", () => {
-  const root = makeTempRoot()
-  const inboxRoot = join(root, SHARE_INBOX_DIR_NAME)
-  const outside = join(root, "outside")
-  mkdirSync(inboxRoot, { recursive: true })
-  mkdirSync(outside, { recursive: true })
-  writeFileSync(join(outside, "keep.txt"), "keep")
+  const realRoot = makeTempRoot()
+  const inboxRoot = `${SANDBOX_ROOT}/${SHARE_INBOX_DIR_NAME}`
+  const outsidePosix = `${SANDBOX_ROOT}/outside`
+  const fs = createNodeOhosFs(realRoot)
+
+  mkdirSync(fs.toReal(inboxRoot), { recursive: true })
+  mkdirSync(fs.toReal(outsidePosix), { recursive: true })
+  writeFileSync(fs.toReal(`${outsidePosix}/keep.txt`), "keep")
 
   const nowMs = Date.parse("2026-12-23T12:00:00.000Z")
-  const staleDir = join(inboxRoot, "11111111-2222-3333-4444-555555555555")
-  const freshDir = join(inboxRoot, "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee")
-  const linkDir = join(inboxRoot, "22222222-3333-4444-5555-666666666666")
-  mkdirSync(staleDir, { recursive: true })
-  writeFileSync(join(staleDir, "old.pdf"), "old")
-  mkdirSync(freshDir, { recursive: true })
-  symlinkSync(outside, linkDir)
+  const stalePosix = `${inboxRoot}/11111111-2222-3333-4444-555555555555`
+  const freshPosix = `${inboxRoot}/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee`
+  const linkPosix = `${inboxRoot}/22222222-3333-4444-5555-666666666666`
+  mkdirSync(fs.toReal(stalePosix), { recursive: true })
+  writeFileSync(fs.toReal(`${stalePosix}/old.pdf`), "old")
+  mkdirSync(fs.toReal(freshPosix), { recursive: true })
+  symlinkSync(fs.toReal(outsidePosix), fs.toReal(linkPosix), "dir")
 
   const staleSec = (nowMs - 48 * 60 * 60 * 1000) / 1000
   const freshSec = (nowMs - 60 * 1000) / 1000
-  utimesSync(staleDir, staleSec, staleSec)
-  utimesSync(freshDir, freshSec, freshSec)
+  utimesSync(fs.toReal(stalePosix), staleSec, staleSec)
+  utimesSync(fs.toReal(freshPosix), freshSec, freshSec)
 
-  const fs = createNodeOhosFs()
   sweepStaleShareBatches(inboxRoot, fs, undefined, nowMs)
 
-  expect(existsSync(staleDir)).toBe(false)
-  expect(existsSync(freshDir)).toBe(true)
-  expect(existsSync(join(outside, "keep.txt"))).toBe(true)
+  expect(existsSync(fs.toReal(stalePosix))).toBe(false)
+  expect(existsSync(fs.toReal(freshPosix))).toBe(true)
+  expect(existsSync(fs.toReal(`${outsidePosix}/keep.txt`))).toBe(true)
 })
 
 test("consolidates multi-batch share inputs and supports Documents upload lifecycle with conflict codes", async () => {
-  const root = makeTempRoot()
-  const inboxRoot = join(root, SHARE_INBOX_DIR_NAME)
-  const documentsRoot = join(root, "Documents")
-  const cacheRoot = join(root, "cache")
-  mkdirSync(cacheRoot, { recursive: true })
+  const realRoot = makeTempRoot()
+  const inboxRoot = `${SANDBOX_ROOT}/${SHARE_INBOX_DIR_NAME}`
+  const documentsRoot = `${SANDBOX_ROOT}/Documents`
+  const cacheRoot = `${SANDBOX_ROOT}/cache`
+  mkdirSync(join(realRoot, "cache"), { recursive: true })
 
-  const src1 = join(root, "a.txt")
-  const src2 = join(root, "b", "a.txt")
-  mkdirSync(join(root, "b"), { recursive: true })
+  const src1 = join(realRoot, "a.txt")
+  const src2 = join(realRoot, "b", "a.txt")
+  mkdirSync(join(realRoot, "b"), { recursive: true })
   writeFileSync(src1, "one")
   writeFileSync(src2, "two")
-  const fs = createNodeOhosFs(new Map([
-    ["file://sender/1/a.txt", src1],
-    ["file://sender/2/a.txt", src2],
-  ]))
+  const fs = createNodeOhosFs(
+    realRoot,
+    new Map([
+      ["file://sender/1/a.txt", src1],
+      ["file://sender/2/a.txt", src2],
+    ]),
+  )
 
   const first = await stageShareRecords([{ uri: "file://sender/1/a.txt", title: "a.txt", utd: "general.plain-text" }], inboxRoot, fs)
   const second = await stageShareRecords([{ uri: "file://sender/2/a.txt", title: "a.txt", utd: "general.plain-text" }], inboxRoot, fs)
@@ -335,7 +354,7 @@ test("consolidates multi-batch share inputs and supports Documents upload lifecy
   )
   expect(merged.id).toBe(first!.shareId)
   expect(merged.files.map(f => f.name)).toEqual(["a.txt", "a (1).txt"])
-  expect(existsSync(join(inboxRoot, second!.shareId))).toBe(false)
+  expect(existsSync(fs.toReal(`${inboxRoot}/${second!.shareId}`))).toBe(false)
 
   const endpoint = new OhosLocalFilesEndpoint(documentsRoot, cacheRoot, inboxRoot, fs)
   try {
@@ -376,14 +395,14 @@ test("sanitizes filenames, checks want action/launch reason, and integrates with
 
   // End-to-end JS bridge test matching apps/web/src/main.ts wiring on OHOS
   // where DeskFleetBridge acts as both ShareTargetPlugin and IncomingShareBridgePlugin.
-  const root = makeTempRoot()
-  const inboxRoot = join(root, SHARE_INBOX_DIR_NAME)
-  const documentsRoot = join(root, "Documents")
-  const cacheRoot = join(root, "cache")
-  const sourceFile = join(root, "notes.txt")
-  mkdirSync(cacheRoot, { recursive: true })
+  const realRoot = makeTempRoot()
+  const inboxRoot = `${SANDBOX_ROOT}/${SHARE_INBOX_DIR_NAME}`
+  const documentsRoot = `${SANDBOX_ROOT}/Documents`
+  const cacheRoot = `${SANDBOX_ROOT}/cache`
+  const sourceFile = join(realRoot, "notes.txt")
+  mkdirSync(join(realRoot, "cache"), { recursive: true })
   writeFileSync(sourceFile, "shared-from-harmonyos")
-  const fs = createNodeOhosFs(new Map([["file://com.notes/notes.txt", sourceFile]]))
+  const fs = createNodeOhosFs(realRoot, new Map([["file://com.notes/notes.txt", sourceFile]]))
 
   const staged = await stageShareRecords(
     [{ uri: "file://com.notes/notes.txt", title: "notes.txt", utd: "general.plain-text" }],
@@ -440,7 +459,7 @@ test("sanitizes filenames, checks want action/launch reason, and integrates with
     await filesEndpoint.call("closeRead", { readId })
 
     await incoming.discard(share!.id)
-    expect(existsSync(join(inboxRoot, share!.id))).toBe(false)
+    expect(existsSync(fs.toReal(`${inboxRoot}/${share!.id}`))).toBe(false)
   } finally {
     await filesEndpoint.close()
     await incoming.dispose()
