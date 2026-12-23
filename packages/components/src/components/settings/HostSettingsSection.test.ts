@@ -121,12 +121,49 @@ test("terminal default shell selects discovered shells, validates custom paths, 
   expect(select.props("modelValue")).toBe("/usr/local/bin/nu")
 })
 
+test("removableArtifacts validates and saves comma-separated paths", async () => {
+  let current: HostSettingsSnapshot = {
+    values: defaultHostSettings(),
+    context: { defaultWorktreeRoot: "/home/user/.deskfleet/worktrees", systemDefaultShell: "/bin/zsh", availableShells: [] },
+  }
+  vi.spyOn(platformClient.settings, "getHostSettings").mockImplementation(async () => structuredClone(current))
+  const patchSpy = vi.spyOn(platformClient.settings, "patchHostSettings").mockImplementation(async (patch: HostSettingsPatch) => {
+    current = { ...current, values: applyHostSettingsPatch(current.values, patch) }
+    return structuredClone(current)
+  })
+
+  wrapper = mount(HostSettingsSection, { props: { keys: ["worktrees.cleanup.removableArtifacts"] }, global: { plugins: [i18n] } })
+  await flushPromises()
+  await wrapper.get('[aria-controls="worktree-removableArtifacts-row"]').trigger("click")
+  await flushPromises()
+
+  const input = wrapper.get('input[name="worktrees.cleanup.removableArtifacts"]')
+  const saveButton = wrapper.findAll("button").find(btn => btn.text() === "Save")!
+
+  await input.setValue("../escape")
+  await saveButton.trigger("click")
+  await flushPromises()
+  expect(patchSpy).not.toHaveBeenCalled()
+  expect(input.attributes("aria-invalid")).toBe("true")
+
+  await input.setValue("target, node_modules")
+  await saveButton.trigger("click")
+  await flushPromises()
+  expect(patchSpy).toHaveBeenCalledExactlyOnceWith({ "worktrees.cleanup.removableArtifacts": ["target", "node_modules"] })
+  expect((input.element as HTMLInputElement).value).toBe("target, node_modules")
+
+  await input.setValue("")
+  await saveButton.trigger("click")
+  await flushPromises()
+  expect(patchSpy).toHaveBeenLastCalledWith({ "worktrees.cleanup.removableArtifacts": [] })
+})
+
 test("settings views render every daemon host setting declared in the protocol schema", async () => {
   const preferences = mount(PreferencesSettings, { global: { plugins: [i18n] } })
   const worktrees = mount(WorktreeSettings, { global: { plugins: [i18n] } })
   try {
     await flushPromises()
-    await worktrees.get('[aria-controls="worktree-settled-row worktree-unchanged-row worktree-protection-row"]').trigger("click")
+    await worktrees.get('[aria-controls="worktree-settled-row worktree-unchanged-row worktree-protection-row worktree-removableArtifacts-row"]').trigger("click")
     await flushPromises()
     const html = `${preferences.html()}\n${worktrees.html()}`
     for (const def of HOST_SETTING_DEFINITIONS) {

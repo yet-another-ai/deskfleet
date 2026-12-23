@@ -410,6 +410,9 @@
       "all": "Keeps edits, untracked files, and ignored files, including .env.",
       "none": "Deletes local edits, untracked files, and ignored files, including .env. Only committed changes can be restored."
     },
+    "removableArtifacts": "Removable build artifacts",
+    "removableArtifactsDescription": "Repository-relative paths (such as target or node_modules) that may be deleted to reclaim disk space when archiving a worktree kept for local changes. .gitignore is never used as deletion consent.",
+    "removableArtifactsPlaceholder": "target, node_modules, dist",
     "days": "days",
     "cleanupNote": "Cleanup runs while the local Agent is running and skips Sessions in use. Only generated worktrees are removed; Workspace directories stay in place. Retained Sessions can restore their committed files when reopened.",
     "storage": "Storage"

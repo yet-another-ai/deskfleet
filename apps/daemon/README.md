@@ -104,14 +104,18 @@ Project-level overrides live in `<repo>/.deskfleet/config.json` and are read aut
 CLI and daemon worktree runtime (branch naming and worktree cleanup). Without `--global`, `settings get`
 returns effective settings (host + enclosing project overrides), while `settings set` and `settings reset`
 edit `<repo>/.deskfleet/config.json`. Use `--global` (`-g`) to read or modify host-wide settings directly.
-Only keys explicitly marked `projectOverride: true` (such as `worktrees.branchNaming` and worktree cleanup
-schedules) are accepted in a project config; host security and privilege boundaries (`remoteAgents.*`,
-`worktrees.root`, `terminal.defaultShell`, `worktrees.cleanup.keepLocalChanges`, and all registration
-credentials) are strictly rejected to prevent privilege escalation.
+Only keys explicitly marked `projectOverride: true` (such as `worktrees.branchNaming`, worktree cleanup
+schedules, and `worktrees.cleanup.removableArtifacts`) are accepted in a project config; host security and
+privilege boundaries (`remoteAgents.*`, `worktrees.root`, `terminal.defaultShell`,
+`worktrees.cleanup.keepLocalChanges`, and all registration credentials) are strictly rejected to prevent
+privilege escalation. When an archived generated worktree is kept because of local changes, only explicitly
+configured `removableArtifacts` paths are deleted (never `.gitignore` entries, symlinks, uncommitted tracked
+changes, or Directory Session files).
 
 ```sh
 deskfleet-daemon settings get worktrees
 deskfleet-daemon settings set worktrees.branchNaming session
+deskfleet-daemon settings set worktrees.cleanup.removableArtifacts target,node_modules
 deskfleet-daemon settings reset worktrees.branchNaming
 ```
 

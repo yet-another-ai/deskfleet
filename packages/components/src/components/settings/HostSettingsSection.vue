@@ -39,6 +39,8 @@ const advanced = ref(false)
 const customShellEditing = reactive<Record<string, boolean>>({})
 const customShellDraft = reactive<Record<string, string>>({})
 const customShellError = reactive<Record<string, string | null>>({})
+const stringListDraft = reactive<Record<string, string | undefined>>({})
+const stringListError = reactive<Record<string, string | null>>({})
 
 const definitions = computed<HostSettingDefinition[]>(() => {
   if (props.keys) return props.keys.map(key => HOST_SETTING_BY_KEY[key])
@@ -180,6 +182,39 @@ function onCustomShellKeydown(def: HostSettingDefinition, event: KeyboardEvent):
     void submitCustomShell(def)
   }
 }
+
+function stringListDisplay(def: HostSettingDefinition): string {
+  const draft = stringListDraft[def.key]
+  if (draft !== undefined) return draft
+  const current = valueOf(def)
+  return Array.isArray(current) ? (current as string[]).join(", ") : ""
+}
+
+function onStringListInput(key: HostSettingKey, value: string): void {
+  stringListDraft[key] = value
+  if (stringListError[key]) stringListError[key] = null
+}
+
+async function submitStringList(def: HostSettingDefinition): Promise<void> {
+  if (busy.value) return
+  const raw = stringListDisplay(def).trim()
+  const items = raw ? raw.split(",").map(item => item.trim()) : []
+  const parsed = hostSettingsPatchSchema.safeParse({ [def.key]: items })
+  if (!parsed.success) {
+    stringListError[def.key] = parsed.error.issues[0]?.message ?? "Invalid value"
+    return
+  }
+  stringListError[def.key] = null
+  const updated = await store.patch(parsed.data as HostSettingsPatch)
+  if (updated && !store.error.value) delete stringListDraft[def.key]
+}
+
+function onStringListKeydown(def: HostSettingDefinition, event: KeyboardEvent): void {
+  if (event.key === "Enter" && !event.isComposing) {
+    event.preventDefault()
+    void submitStringList(def)
+  }
+}
 </script>
 
 <template>
@@ -303,6 +338,37 @@ function onCustomShellKeydown(def: HostSettingDefinition, event: KeyboardEvent):
             :disabled="busy"
             @click="saveValue(def.key, null)"
           >{{ t(ui(def).resetLabelKey ?? "settings.useDefaultWorktreeRoot") }}</UiButton>
+        </div>
+      </template>
+
+      <template v-else-if="def.kind === 'string-list'">
+        <div class="flex max-w-full flex-col items-end gap-1.5">
+          <div class="flex max-w-full flex-wrap items-center justify-end gap-2">
+            <input
+              :value="stringListDisplay(def)"
+              type="text"
+              :name="def.key"
+              class="ui-input w-56 max-w-full font-mono text-xs sm:w-64"
+              autocomplete="off"
+              autocorrect="off"
+              autocapitalize="none"
+              :spellcheck="false"
+              enterkeyhint="done"
+              :placeholder="t('worktreeSettings.removableArtifactsPlaceholder')"
+              :disabled="busy"
+              :aria-labelledby="ui(def).labelId"
+              :aria-describedby="stringListError[def.key] ? `${def.key.replaceAll('.', '-')}-list-error` : ui(def).descriptionId"
+              :aria-invalid="stringListError[def.key] ? 'true' : undefined"
+              @input="onStringListInput(def.key, ($event.target as HTMLInputElement).value)"
+              @keydown="onStringListKeydown(def, $event)"
+            />
+            <UiButton type="button" size="sm" :disabled="busy" @click="submitStringList(def)">
+              {{ t("catalog.save") }}
+            </UiButton>
+          </div>
+          <p v-if="stringListError[def.key]" :id="`${def.key.replaceAll('.', '-')}-list-error`" role="alert" class="m-0 max-w-full break-words text-right text-xs text-ui-danger">
+            {{ stringListError[def.key] }}
+          </p>
         </div>
       </template>
 

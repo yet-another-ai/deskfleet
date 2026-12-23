@@ -45,13 +45,16 @@
     "branchNaming": "session",
     "cleanup": {
       "archived": true,
-      "inactiveDays": 7
+      "inactiveDays": 7,
+      "removableArtifacts": ["target", "node_modules", "dist"]
     }
   }
 }
 ```
 
-CLI 与运行中的 daemon（分支命名、归档清理、后台自动清理）都会自动读取并合并项目覆盖。
+CLI 与运行中的 daemon（分支命名、归档清理、受保护工作树产物清理、后台自动清理）都会自动读取并合并项目覆盖。
+
+当归档的生成工作树因本地改动保护（`worktrees.cleanup.keepLocalChanges`）而保留时，DeskFleet 只会清理在 `worktrees.cleanup.removableArtifacts` 中显式声明的仓库内相对路径。绝不会将 `.gitignore` 视为删除授权，会自动跳过符号链接与存在未提交 tracked 改动的路径，且永远不会触碰目录会话（Directory Session）的源码目录。
 
 为防止不信任的仓库提升宿主机权限或削弱本地改动保护，`.deskfleet/config.json` **仅允许**声明了 `projectOverride: true` 的键。以下配置在项目文件中一律被拒绝：
 
@@ -84,6 +87,8 @@ deskfleet-daemon settings get worktrees.branchNaming
 
 # 修改或清除 <repo>/.deskfleet/config.json 中的项目覆盖
 deskfleet-daemon settings set worktrees.branchNaming session
+deskfleet-daemon settings set worktrees.cleanup.removableArtifacts target,node_modules
+deskfleet-daemon settings set worktrees.cleanup.removableArtifacts '["target","dist"]'
 deskfleet-daemon settings reset worktrees.branchNaming
 
 # 读取、修改或重置 ~/.deskfleet/config.json 中的宿主机全局配置

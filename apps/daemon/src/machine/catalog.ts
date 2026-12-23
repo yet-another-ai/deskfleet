@@ -156,6 +156,17 @@ export class DaemonCatalog {
       if (await this.#sessions.cleanup(sessionId, cleanup.keepLocalChanges)) return
     }
     await this.#sessions.retainArchive(sessionId)
+    if (cleanup.archived) {
+      const results = await this.#sessions.cleanupRemovableArtifacts(sessionId, async worktreePath => {
+        const effective = await this.getWorktreePreferences(worktreePath)
+        return effective.cleanup.archived ? effective.cleanup.removableArtifacts : []
+      })
+      for (const result of results) {
+        for (const failure of result.failed) {
+          console.warn(`Could not remove artifact ${failure.path} in Session ${sessionId}: ${failure.error}`)
+        }
+      }
+    }
   }
 
   async restoreSessionWorktree(sessionId: string): Promise<void> {

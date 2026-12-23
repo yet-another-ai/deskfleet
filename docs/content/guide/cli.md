@@ -45,13 +45,16 @@ A repository can override safe worktree preferences in `<repo>/.deskfleet/config
     "branchNaming": "session",
     "cleanup": {
       "archived": true,
-      "inactiveDays": 7
+      "inactiveDays": 7,
+      "removableArtifacts": ["target", "node_modules", "dist"]
     }
   }
 }
 ```
 
-Both the CLI and the running daemon (worktree branch naming, archive cleanup, and automatic background cleanup) merge these overrides on top of host settings.
+Both the CLI and the running daemon (worktree branch naming, archive cleanup, protected-worktree artifact cleanup, and automatic background cleanup) merge these overrides on top of host settings.
+
+When archiving a generated worktree that is kept because of local changes (`worktrees.cleanup.keepLocalChanges`), DeskFleet only deletes repository-relative paths explicitly listed in `worktrees.cleanup.removableArtifacts`. `.gitignore` is never treated as deletion consent, symlinks and uncommitted tracked changes are always skipped, and Directory Sessions are never touched.
 
 To prevent a repository from escalating host privileges or weakening local-change protection, **only** keys marked `projectOverride: true` are allowed in `.deskfleet/config.json`. The following keys are always rejected in project configs:
 
@@ -84,6 +87,8 @@ deskfleet-daemon settings get worktrees.branchNaming
 
 # Edit or clear project overrides in <repo>/.deskfleet/config.json
 deskfleet-daemon settings set worktrees.branchNaming session
+deskfleet-daemon settings set worktrees.cleanup.removableArtifacts target,node_modules
+deskfleet-daemon settings set worktrees.cleanup.removableArtifacts '["target","dist"]'
 deskfleet-daemon settings reset worktrees.branchNaming
 
 # Read, update, or reset host-wide settings in ~/.deskfleet/config.json

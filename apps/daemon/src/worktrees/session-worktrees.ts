@@ -6,6 +6,7 @@ import { createRequire } from "node:module"
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import type { CatalogDirectory, CatalogSnapshot, CatalogWorktree, CatalogWorkspaceSession } from "@deskfleet/native"
 import type { GitPreparedRevision } from "@deskfleet/protocol/git"
+import { cleanupWorktreeArtifacts, type CleanupWorktreeArtifactsOptions, type WorktreeArtifactCleanupResult } from "./artifact-cleanup.ts"
 import { inspectWorktreeCleanup, refreshWorktreeCleanupDefaults, worktreeCleanupFingerprint, type WorktreeCleanupInspection, type WorktreeLocalChanges } from "./cleanup-inspection.ts"
 
 const remove = (() => {
@@ -282,6 +283,26 @@ export class ManagedSessionWorktrees {
     if (checked.protected || expectedGit !== undefined && worktreeCleanupFingerprint(checked) !== expectedGit) return false
     await this.#archive(prepared)
     return true
+  }
+
+  /**
+   * Remove explicitly authorized build artifacts inside a retained generated
+   * worktree. Directory Sessions have no ownership manifest and are untouched.
+   */
+  async cleanupRemovableArtifacts(
+    sessionId: string,
+    artifacts: readonly string[] | ((worktreePath: string) => Promise<readonly string[]>),
+    options?: CleanupWorktreeArtifactsOptions,
+  ): Promise<WorktreeArtifactCleanupResult[]> {
+    const manifest = await this.#load(sessionId)
+    if (!manifest || manifest.state) return []
+    const results: WorktreeArtifactCleanupResult[] = []
+    for (const worktree of manifest.worktrees) {
+      const list = typeof artifacts === "function" ? await artifacts(worktree.path) : artifacts
+      if (list.length === 0) continue
+      results.push(await cleanupWorktreeArtifacts(worktree.path, list, options))
+    }
+    return results
   }
 
   /** Keep an archived Session usable when cleanup is disabled or protects edits. */

@@ -410,6 +410,9 @@
       "all": "保留修改、未跟踪的文件及忽略的文件（包括 .env）。",
       "none": "删除本地修改、未跟踪的文件及忽略的文件（包括 .env）。只能恢复已提交的内容。"
     },
+    "removableArtifacts": "可清理的构建产物",
+    "removableArtifactsDescription": "当工作树因本地改动受保护而保留时，允许删除以回收磁盘空间的仓库内相对路径（如 target、node_modules）。不会将 .gitignore 视为删除授权。",
+    "removableArtifactsPlaceholder": "target, node_modules, dist",
     "days": "天",
     "cleanupNote": "本地 Agent 运行时执行清理，跳过正在使用的会话。仅移除自动生成的工作树，工作区目录保持原样。再次打开保留的会话时，可以恢复已提交的文件。",
     "storage": "存储"

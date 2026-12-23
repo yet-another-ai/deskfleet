@@ -410,6 +410,9 @@
       "all": "編集、未追跡ファイル、.env を含む無視されたファイルを保持します。",
       "none": "編集、未追跡ファイル、.env を含む無視されたファイルを削除します。コミット済みの変更のみ復元できます。"
     },
+    "removableArtifacts": "削除可能なビルド成果物",
+    "removableArtifactsDescription": "ローカル変更の保護によりワークツリーを保持してアーカイブする際、ディスク容量を回収するために削除を許可するリポジトリ内の相対パス（例: target、node_modules）。.gitignore は削除許可として使用されません。",
+    "removableArtifactsPlaceholder": "target, node_modules, dist",
     "days": "日",
     "cleanupNote": "ローカル Agent の実行中にクリーンアップを行い、使用中のセッションはスキップします。生成されたワークツリーのみを削除し、ワークスペースのディレクトリは保持します。保持されたセッションを再度開くと、コミット済みのファイルを復元できます。",
     "storage": "ストレージ"

@@ -95,7 +95,9 @@ test("settings list describes capabilities without reading local files", async (
     assert.equal(typeof entry.projectOverride, "boolean")
     assert.deepEqual(JSON.parse(await invoke("", ["list", entry.key])), [entry])
   }
-  assert.equal(JSON.parse(await invoke("", ["list", "worktrees.cleanup"])).length, 8)
+  assert.equal(JSON.parse(await invoke("", ["list", "worktrees.cleanup"])).length, 9)
+  assert.equal(JSON.parse(await invoke("", ["list", "worktrees.cleanup.removableArtifacts"]))[0].projectOverride, true)
+  assert.equal(JSON.parse(await invoke("", ["list", "worktrees.cleanup.removableArtifacts"]))[0].kind, "string-list")
   assert.equal(JSON.parse(await invoke("", ["list", "remoteAgents.allowRead"]))[0].remoteWritable, false)
   assert.equal(JSON.parse(await invoke("", ["list", "remoteAgents.allowRead"]))[0].projectOverride, false)
   assert.equal(JSON.parse(await invoke("", ["list", "worktrees.cleanup.keepLocalChanges"]))[0].projectOverride, false)
@@ -121,6 +123,11 @@ test("settings CLI defaults to project overrides and enforces privilege guards",
 
   assert.equal(JSON.parse(await invoke(host, ["set", "worktrees.branchNaming", "session"], nested)), "session")
   assert.equal(JSON.parse(await invoke(host, ["set", "worktrees.cleanup.inactiveDays", "10"], nested)), 10)
+  assert.deepEqual(JSON.parse(await invoke(host, ["set", "worktrees.cleanup.removableArtifacts", "target, node_modules"], nested)), ["target", "node_modules"])
+  assert.deepEqual(JSON.parse(await invoke(host, ["get", "worktrees.cleanup.removableArtifacts"], nested)), ["target", "node_modules"])
+  assert.deepEqual(JSON.parse(await invoke(host, ["get", "worktrees.cleanup.removableArtifacts", "--global"], nested)), [])
+  assert.deepEqual(JSON.parse(await invoke(host, ["set", "worktrees.cleanup.removableArtifacts", '["dist","apps/web/.next"]'], nested)), ["dist", "apps/web/.next"])
+  await assert.rejects(invoke(host, ["set", "worktrees.cleanup.removableArtifacts", "../outside"], nested), /'\.' or '\.\.'/u)
   assert.ok((await stat(projectConfigPath(repo))).isFile())
   assert.equal(JSON.parse(await invoke(host, ["get", "worktrees.branchNaming"], nested)), "session")
   assert.equal(JSON.parse(await invoke(host, ["get", "worktrees.branchNaming", "--global"], nested)), "semantic")
