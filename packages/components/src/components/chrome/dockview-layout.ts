@@ -157,11 +157,19 @@ export function setCompanionVisible(
     panel.api.group.api.setVisible(true)
     panel.api.setActive()
   } else {
-    // A hidden group must not hide neighboring tabs sharing the same group.
-    if (panel.api.group.panels.length > 1 && mainPanel) {
-      panel.api.moveTo({ group: mainPanel.api.group, position: "right", skipSetActive: true })
-    }
-    panel.api.group.api.setVisible(false)
+    // Splitting with moveTo activates the new group. Hide an empty, zero-width
+    // group first so closing a background tab preserves selection and pane sizes.
+    const group = panel.api.group.panels.length > 1 && mainPanel
+      ? current.addGroup({
+        referenceGroup: mainPanel.api.group,
+        direction: "right",
+        skipSetActive: true,
+        initialWidth: 0,
+        constraints: { minimumWidth: 0 },
+      })
+      : panel.api.group
+    group.api.setVisible(false)
+    if (group !== panel.api.group) panel.api.moveTo({ group, skipSetActive: true })
   }
 }
 

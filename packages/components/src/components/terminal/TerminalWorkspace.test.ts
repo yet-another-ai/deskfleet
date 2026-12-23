@@ -63,6 +63,19 @@ test("tabs select independent shells without hanging up either and new tab dials
   expect(hangup).not.toHaveBeenCalled()
 })
 
+test("middle-click hangs up only the targeted shell without selecting it", async () => {
+  const { wrapper, hangup, sync } = setup("first")
+  const tab = wrapper.get('[data-terminal-id="second"]')
+  await tab.trigger("auxclick", { button: 2 })
+  expect(hangup).not.toHaveBeenCalled()
+  await tab.trigger("auxclick", { button: 1 })
+  await sync()
+  expect(hangup).toHaveBeenCalledExactlyOnceWith("second")
+  expect(wrapper.find('[data-terminal-id="second"]').exists()).toBe(false)
+  expect(wrapper.emitted("update:activeId")).toBeUndefined()
+  wrapper.unmount()
+})
+
 test("a shell that exits closes its tab automatically", async () => {
   const { wrapper, terminals, hangup, sync } = setup("first")
   terminals.sessions = terminals.sessions.map(session => session.id === "first" ? { ...session, status: "exited" as const, exitCode: 0 } : session)
@@ -113,6 +126,7 @@ test("archived shells can be selected and replayed but cannot create or hang up"
   await wrapper.get('[aria-label="New shell"]').trigger("click")
   await wrapper.get('[aria-label="Hang up Shell 1"]').trigger("click")
   await wrapper.findAll('[role="tab"]')[0]!.trigger("keydown", { key: "Delete" })
+  await wrapper.get('[data-terminal-id="first"]').trigger("auxclick", { button: 1 })
   await wrapper.findAll('[role="tab"]')[1]!.trigger("mousedown", { button: 0 })
   expect(wrapper.get("[data-shell]").attributes("data-id")).toBe("second")
   expect(create).not.toHaveBeenCalled()
@@ -139,6 +153,7 @@ test("agent terminal tabs are visibly read only and expose neither hangup nor De
   expect(wrapper.getComponent({ name: "LiveTerminal" }).props("readOnly")).toBe(true)
   expect(wrapper.find('[aria-label="Hang up Agent terminal"]').exists()).toBe(false)
   await tab.trigger("keydown", { key: "Delete" })
+  await tab.trigger("auxclick", { button: 1 })
   expect(hangup).not.toHaveBeenCalled()
   await wrapper.get('[data-terminal-id="second"]').trigger("mousedown", { button: 0 })
   expect(wrapper.getComponent({ name: "LiveTerminal" }).props("readOnly")).toBe(false)
