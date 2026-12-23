@@ -9,6 +9,7 @@ import { agentElicitation, agentEvent, agentInput, agentPermission, agentSnapsho
 import { catalogFixture } from "../test/catalog.ts"
 import { deferred } from "../test/desktop-media.ts"
 import { useAgentSessionsStore } from "./agent-sessions.ts"
+import { useConversationHistory } from "../composables/useConversationHistory.ts"
 import { useProvidersStore } from "./providers.ts"
 import { client as platformClient } from "@deskfleet/client/platform"
 import { captureAnalyticsContext, trackEvent } from "../services/analytics.ts"
@@ -1983,6 +1984,40 @@ function pagedSession(turns = 48) {
   })
   return { reads, events, load, snapshot }
 }
+
+test("filling a short viewport never pages the latest turns out of sight and back in", async () => {
+  accelerated = true
+  const { events } = pagedSession(9)
+  // A collapsed thought can exceed the byte budget without taking up any height.
+  events[7] = textChunk(8, "x".repeat(4 * 1024 * 1024))
+  const store = useAgentSessionsStore()
+  const root = document.createElement("div")
+  const windows: string[] = []
+  Object.defineProperties(root, { clientHeight: { value: 900 }, scrollHeight: { value: 900 } })
+  const page = store.pageHistory
+  vi.spyOn(store, "pageHistory").mockImplementation(async (id, ...args) => {
+    const view = store.views[id]!
+    windows.push(`${view.events[0]?.seq}-${view.events.at(-1)?.seq}`)
+    if (windows.length > 2) return false // Bound a regression that would otherwise loop forever.
+    return page(id, ...args)
+  })
+  const wrapper = mount(defineComponent({
+    setup() {
+      useConversationHistory(() => store.views["30"] && { view: store.views["30"], store }, ref(root), ref(true))
+      return () => null
+    },
+  }))
+  try {
+    await store.open("30")
+    await vi.waitFor(() => expect(store.views["30"]!.paging).toBe(false))
+    // Two earlier turns fit alongside the live tail. The next one cannot.
+    expect(windows).toEqual(["13-18", "9-18"])
+    receive(agentEvent(19, "input", agentInput({ acceptedSeq: "19" })))
+    await flushPromises()
+    expect(store.views["30"]!.events.at(-1)?.seq).toBe("19")
+    expect(windows).toHaveLength(2)
+  } finally { wrapper.unmount() }
+})
 
 test.each(["attached", "detached"])("live selectors stay incremental while the history reader is %s", async mode => {
   vi.useFakeTimers()
