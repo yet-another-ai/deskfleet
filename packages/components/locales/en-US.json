@@ -1881,6 +1881,9 @@
     "truncatedDiff": "This diff is large. Only the first part is shown.",
     "contextTruncated": "This file is too large to expand surrounding context lines.",
     "addLineComment": "Comment on line {line}",
+    "sendReview": "Send {count} review comment to the Agent | Send {count} review comments to the Agent",
+    "sendReviewAction": "Send review ({count})",
+    "reviewSubmitFailed": "Could not send review comments: {error}",
     "changeKind": {
       "branch": "Branch",
       "staged": "Staged",

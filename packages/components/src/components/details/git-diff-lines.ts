@@ -1,5 +1,6 @@
-import { countLines, type ComposerAttachment, type LineCommentSelection } from "../../services/composer-attachments.ts"
-import { normalizeLineSelection, selectedCommentLineIndices, syncLineCommentAttachments } from "../../composables/useInlineComments.ts"
+import type { LineCommentSelection } from "../../services/composer-attachments.ts"
+import type { CommentThread, CreateCommentThreadInput } from "../../services/inline-comments.ts"
+import { normalizeLineSelection } from "../../composables/useInlineComments.ts"
 import type { GitFileDiff } from "@deskfleet/protocol/git"
 
 export interface GitDiffLine {
@@ -61,58 +62,55 @@ export function indexDiffLines(lines: readonly GitDiffLine[]): { old: Map<number
   return { old, new: next }
 }
 
-/** Build a composer attachment for selected diff lines. */
-export function createDiffAttachment(
-  diff: Pick<GitFileDiff, "path" | "kind"> & Partial<Pick<GitFileDiff, "repositoryId">>,
+/** Build an inline comment thread input for selected diff lines. */
+export function buildDiffThreadInput(
+  diff: Pick<GitFileDiff, "sessionId" | "repositoryId" | "path" | "kind">,
   lines: readonly GitDiffLine[],
   selection: GitDiffLineSelection,
-  id: string = crypto.randomUUID(),
-): Extract<ComposerAttachment, { kind: "pasted_text" }> {
+): CreateCommentThreadInput {
   const selected = lines.slice(selection.startIndex, selection.endIndex + 1).filter(isCommentableDiffLine)
   const range = formatDiffSelectionLabel(lines, selection)
   const label = range ? `${diff.path} · ${range}` : diff.path
-  const text = [`@@ ${diff.path} (${diff.kind}${range ? `, ${range}` : ""}) @@`, ...selected.map(line => line.text)].join("\n")
+  const quote = [`@@ ${diff.path} (${diff.kind}${range ? `, ${range}` : ""}) @@`, ...selected.map(line => line.text)].join("\n")
   return {
-    id,
-    kind: "pasted_text",
+    sessionId: diff.sessionId,
     label,
     uri: `deskfleet://git-diff/${encodeURIComponent(label)}`,
-    text,
-    lines: countLines(text),
-    comment: {
+    quote,
+    anchor: {
       kind: "lines",
       targetKey: diffCommentTargetKey(diff),
-      ...(diff.repositoryId && { origin: { kind: "git-diff" as const, repositoryId: diff.repositoryId, path: diff.path, changeKind: diff.kind } }),
+      origin: { kind: "git-diff", repositoryId: diff.repositoryId, path: diff.path, changeKind: diff.kind },
       startIndex: selection.startIndex,
       endIndex: selection.endIndex,
     },
   }
 }
 
-/** Collect all line indices already attached for `(diff.path, diff.kind)`. */
-export function selectedDiffLineIndices(
-  current: readonly ComposerAttachment[],
+/** Line indices covered by active (non-resolved) comment threads for this diff. */
+export function selectedDiffThreadIndices(
+  threads: readonly CommentThread[],
   diff: Pick<GitFileDiff, "path" | "kind">,
-  lines: readonly GitDiffLine[],
+  lineCount: number,
 ): Set<number> {
-  return selectedCommentLineIndices(current, diffCommentTargetKey(diff), lines.length)
+  const targetKey = diffCommentTargetKey(diff)
+  const indices = new Set<number>()
+  for (const thread of threads) {
+    if (thread.status === "resolved" || thread.anchor.kind !== "lines" || thread.anchor.targetKey !== targetKey) continue
+    for (let index = Math.max(0, thread.anchor.startIndex); index <= Math.min(lineCount - 1, thread.anchor.endIndex); index++) indices.add(index)
+  }
+  return indices
 }
 
-/** Sync composer attachments for `(diff.path, diff.kind)` to match contiguous ranges in `indices`. */
-export function syncDiffAttachments(
-  current: readonly ComposerAttachment[],
-  diff: Pick<GitFileDiff, "path" | "kind"> & Partial<Pick<GitFileDiff, "repositoryId">>,
-  lines: readonly GitDiffLine[],
-  indices: Iterable<number>,
-): ComposerAttachment[] {
-  return syncLineCommentAttachments({
-    current,
-    targetKey: diffCommentTargetKey(diff),
-    lineCount: lines.length,
-    indices,
-    isCommentable: index => isCommentableDiffLine(lines[index]),
-    buildAttachment: (selection, id) => createDiffAttachment(diff, lines, selection, id),
-  })
+/** Anchor the inline comment widget after the last selected diff line. */
+export function diffLineWidgetAnchor(lines: readonly GitDiffLine[], endIndex: number): { side: "old" | "new"; lineNumber: number } | null {
+  for (let index = Math.min(endIndex, lines.length - 1); index >= 0; index--) {
+    const line = lines[index]
+    if (!line || !isCommentableDiffLine(line)) continue
+    if (line.after !== undefined) return { side: "new", lineNumber: line.after }
+    if (line.before !== undefined) return { side: "old", lineNumber: line.before }
+  }
+  return null
 }
 
 /** Assign old and new line numbers for a unified diff patch. */

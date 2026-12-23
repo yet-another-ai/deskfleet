@@ -77,10 +77,12 @@ export function commentThreadToBlocks(thread: CommentThread): AgentInput["conten
     const origin = getActiveCommentsSdk()?.resolveOrigin(thread.anchor.origin.originId)
     if (origin?.normalizeToLlmContent) return origin.normalizeToLlmContent(ctx)
   }
-  const colon = thread.anchor.targetKey.lastIndexOf(":")
-  const previewId = thread.anchor.previewId ?? (colon >= 0 ? thread.anchor.targetKey.slice(colon + 1) : undefined)
-  const contribution = resolvePreviewContribution(previewId)
-  if (contribution?.comments) return contribution.comments.normalizeToLlmContent(ctx)
+  if (thread.anchor.origin?.kind !== "git-diff") {
+    const colon = thread.anchor.targetKey.lastIndexOf(":")
+    const previewId = thread.anchor.previewId ?? (colon >= 0 ? thread.anchor.targetKey.slice(colon + 1) : undefined)
+    const contribution = resolvePreviewContribution(previewId)
+    if (contribution?.comments) return contribution.comments.normalizeToLlmContent(ctx)
+  }
   const resource: AgentInput["content"][number] = { type: "resource", resource: { uri: thread.uri, mimeType: "text/plain", text } }
   return thread.previewImage
     ? [resource, { type: "image", mimeType: thread.previewImage.mimeType, data: thread.previewImage.data }]

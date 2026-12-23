@@ -1881,6 +1881,9 @@
     "truncatedDiff": "差异内容较大，仅显示开头部分。",
     "contextTruncated": "文件过大，无法展开上下文行。",
     "addLineComment": "评论第 {line} 行",
+    "sendReview": "向 Agent 发送 {count} 条审阅评论",
+    "sendReviewAction": "发送审阅 ({count})",
+    "reviewSubmitFailed": "无法发送审阅评论：{error}",
     "changeKind": {
       "branch": "分支变更",
       "staged": "已暂存",

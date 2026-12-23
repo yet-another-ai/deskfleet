@@ -1,15 +1,17 @@
-import { afterEach, expect, test } from "vitest"
+import { afterEach, expect, test, vi } from "vitest"
 import { flushPromises, mount } from "@vue/test-utils"
 import { createPinia, setActivePinia } from "pinia"
 import { nextTick } from "vue"
 import type { GitFileDiff } from "@deskfleet/protocol/git"
+import { pendingCommentLocate } from "../../composables/useInlineComments.ts"
 import { i18n } from "../../i18n"
-import { buildPromptContent } from "../../services/composer-attachments.ts"
+import { commentThreadsToBlocks } from "../../services/inline-comments.ts"
 import { useAgentSessionsStore } from "../../stores/agent-sessions"
+import { useInlineCommentsStore } from "../../stores/inline-comments.ts"
 import { agentInput } from "../../test/agent.ts"
 import AgentUserMessage from "../session/AgentUserMessage.vue"
 import GitDiffView from "./GitDiffView.vue"
-import { createDiffAttachment, formatDiffSelectionLabel, indexDiffLines, isCommentableDiffLine, normalizeDiffSelection, parseGitDiffLines, prepareGitDiff } from "./git-diff-lines"
+import { buildDiffThreadInput, diffLineWidgetAnchor, formatDiffSelectionLabel, indexDiffLines, isCommentableDiffLine, normalizeDiffSelection, parseGitDiffLines, prepareGitDiff, selectedDiffThreadIndices } from "./git-diff-lines"
 
 const PATCH = [
   "diff --git a/src/app.ts b/src/app.ts", "index 1111111..2222222 100644", "--- a/src/app.ts", "+++ b/src/app.ts",
@@ -31,17 +33,27 @@ afterEach(() => {
   messageWrapper = null
   host?.remove()
   host = null
+  pendingCommentLocate.value = null
+  vi.restoreAllMocks()
 })
 
-async function mountDiff(overrides: Partial<InstanceType<typeof GitDiffView>["$props"]> = {}) {
+async function mountDiff(
+  overrides: Partial<InstanceType<typeof GitDiffView>["$props"]> = {},
+  seed?: (context: { comments: ReturnType<typeof useInlineCommentsStore>; agents: ReturnType<typeof useAgentSessionsStore> }) => void,
+) {
   const pinia = createPinia()
   setActivePinia(pinia)
-  const store = useAgentSessionsStore()
+  const agents = useAgentSessionsStore(pinia)
+  const comments = useInlineCommentsStore(pinia)
+  seed?.({ comments, agents })
   host = document.createElement("div")
   host.innerHTML = '<textarea data-composer-input></textarea>'
   document.body.appendChild(host)
   const diffHost = document.createElement("div")
   host.appendChild(diffHost)
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(() => ({
+    x: 0, y: 0, top: 0, left: 0, right: 800, bottom: 20, width: 800, height: 20, toJSON: () => ({}),
+  }) as DOMRect)
   wrapper = mount(GitDiffView, {
     attachTo: diffHost,
     props: { diff: makeDiff(), loading: false, error: null, connected: true, ...overrides },
@@ -49,10 +61,10 @@ async function mountDiff(overrides: Partial<InstanceType<typeof GitDiffView>["$p
   })
   await flushPromises()
   await nextTick()
-  return { wrapper, store, textarea: host.querySelector<HTMLTextAreaElement>("[data-composer-input]")! }
+  return { wrapper, comments, agents, textarea: host.querySelector<HTMLTextAreaElement>("[data-composer-input]")! }
 }
 
-test("selection helpers filter non-commentable lines, build prompt blocks, and render cleanly in AgentUserMessage", async () => {
+test("selection helpers filter non-commentable lines, build thread inputs, and submit ACP resource blocks", async () => {
   const lines = parseGitDiffLines(PATCH)
   expect([isCommentableDiffLine(lines[0]), isCommentableDiffLine(lines[4]), isCommentableDiffLine(lines[7])]).toEqual([false, false, true])
   const indexes = indexDiffLines(lines)
@@ -66,91 +78,169 @@ test("selection helpers filter non-commentable lines, build prompt blocks, and r
   expect(prepared.patch).not.toContain("index 1111111")
   expect(normalizeDiffSelection(lines, 3, 7)).toBeNull()
   expect(normalizeDiffSelection(lines, 7, 3)).toEqual({ startIndex: 5, endIndex: 7 })
+  expect(diffLineWidgetAnchor(lines, 7)).toEqual({ side: "new", lineNumber: 2 })
+  expect(diffLineWidgetAnchor(lines, 6)).toEqual({ side: "old", lineNumber: 2 })
+  expect(diffLineWidgetAnchor(lines, 9)).toEqual({ side: "new", lineNumber: 4 })
+  expect(diffLineWidgetAnchor([], 0)).toBeNull()
   expect(formatDiffSelectionLabel(lines, { startIndex: 7, endIndex: 7 })).toBe("L2")
   expect(formatDiffSelectionLabel(parseGitDiffLines("@@ -5,3 +5,1 @@\n-a\n-b\n c"), { startIndex: 1, endIndex: 2 })).toBe("L5-L6")
 
-  const attachment = createDiffAttachment(makeDiff({ path: "src/my file.ts" }), lines, { startIndex: 6, endIndex: 12 }, "att-1")
+  const input = buildDiffThreadInput(makeDiff({ path: "src/my file.ts" }), lines, { startIndex: 6, endIndex: 12 })
   const expectedUri = `deskfleet://git-diff/${encodeURIComponent("src/my file.ts · L2-L12")}`
-  expect(attachment).toMatchObject({ id: "att-1", kind: "pasted_text", label: "src/my file.ts · L2-L12", uri: expectedUri })
-  expect(attachment.text).toContain("@@ src/my file.ts (unstaged, L2-L12) @@")
-  expect(attachment.text).not.toContain("@@ -10,2 +11,3 @@")
+  expect(input).toMatchObject({
+    sessionId: "sess-1",
+    label: "src/my file.ts · L2-L12",
+    uri: expectedUri,
+    anchor: {
+      kind: "lines",
+      targetKey: "git-diff:unstaged:src/my file.ts",
+      origin: { kind: "git-diff", repositoryId: "repo-1", path: "src/my file.ts", changeKind: "unstaged" },
+      startIndex: 6,
+      endIndex: 12,
+    },
+  })
+  expect(input.quote).toContain("@@ src/my file.ts (unstaged, L2-L12) @@")
+  expect(input.quote).not.toContain("@@ -10,2 +11,3 @@")
 
-  const blocks = await buildPromptContent({ draft: "Split this", attachments: [attachment], sessionId: "sess-1" })
-  expect(blocks).toEqual([
-    { type: "resource", resource: { uri: expectedUri, mimeType: "text/plain", text: attachment.text } },
-    { type: "text", text: "Split this" },
-  ])
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  const comments = useInlineCommentsStore(pinia)
+  const thread = comments.createThread({ ...input, body: "Split this" })
+  const blocks = commentThreadsToBlocks([thread])
+  expect(blocks).toEqual([{
+    type: "resource",
+    resource: {
+      uri: expectedUri,
+      mimeType: "text/plain",
+      text: `${input.quote}\n\nComment:\nSplit this`,
+    },
+  }])
+  const diff = makeDiff({ path: "src/my file.ts" })
+  expect(selectedDiffThreadIndices([thread], diff, lines.length).size).toBe(7)
+  comments.resolveThread("sess-1", thread.id)
+  expect(selectedDiffThreadIndices([comments.findThread("sess-1", thread.id)!], diff, lines.length).size).toBe(0)
 
   messageWrapper = mount(AgentUserMessage, { props: { input: agentInput({ content: blocks }) }, global: { plugins: [i18n] } })
-  expect(messageWrapper.text()).toContain("src/my file.ts · L2-L12")
-  const toggle = messageWrapper.get("[data-pasted-resource] button")
-  await toggle.trigger("click")
-  expect(toggle.attributes("aria-expanded")).toBe("true")
-  expect(messageWrapper.get("[data-pasted-resource]").text()).toContain("@@ src/my file.ts (unstaged, L2-L12) @@")
+  expect(messageWrapper.text()).toContain("Split this")
+  await messageWrapper.get("[data-pasted-resource] button").trigger("click")
+  expect(messageWrapper.text()).toContain("@@ src/my file.ts (unstaged, L2-L12) @@")
 })
 
-const labels = (store: ReturnType<typeof useAgentSessionsStore>) =>
-  (store.draftAttachments["sess-1"] ?? []).map(a => ("label" in a ? a.label : a.kind))
-
-test("clicking, toggling, splitting, Shift-clicking, cross-hunk dragging, and composer removal sync draftAttachments", async () => {
-  const { wrapper, store, textarea } = await mountDiff()
+test("clicking a line opens and focuses an inline foundation thread without touching the composer", async () => {
+  const { wrapper, comments, agents, textarea } = await mountDiff()
   const buttons = wrapper.findAll("td.diff-line-num, td.diff-line-old-num, td.diff-line-new-num")
-  const selectedCount = () => new Set(
-    [...(wrapper.get("[data-git-diff-highlight]").element.textContent ?? "").matchAll(/tr\[data-line="(\d+)"\]/g)].map(match => match[1]),
-  ).size
-
   await buttons[2]!.trigger("click")
   await flushPromises()
-  expect(labels(store)).toEqual(["src/app.ts · L2"])
-  expect(document.activeElement).toBe(textarea)
 
-  await buttons[0]!.trigger("click", { shiftKey: true })
+  const threads = comments.threadsForSession("sess-1")
+  expect(threads).toHaveLength(1)
+  expect(threads[0]).toMatchObject({
+    label: "src/app.ts · L2",
+    status: "draft",
+    messages: [],
+    anchor: {
+      kind: "lines",
+      targetKey: "git-diff:unstaged:src/app.ts",
+      origin: { kind: "git-diff", repositoryId: "repo-1", path: "src/app.ts", changeKind: "unstaged" },
+      startIndex: 7,
+      endIndex: 7,
+    },
+  })
+  expect(agents.draftAttachments["sess-1"]).toBeUndefined()
+  const input = wrapper.get<HTMLTextAreaElement>("[data-inline-comment-input]")
+  expect(document.activeElement).toBe(input.element)
+  expect(document.activeElement).not.toBe(textarea)
+  expect(input.element.closest("tr")?.previousElementSibling?.textContent).toContain("const b = 20")
+
+  await input.setValue("Keep the original name")
+  await wrapper.get("[data-inline-comment-save]").trigger("click")
   await flushPromises()
-  expect(labels(store)).toEqual(["src/app.ts · L1-L2"])
-  expect(selectedCount()).toBe(3)
+  expect(comments.threadsForSession("sess-1")[0]?.messages[0]?.body).toBe("Keep the original name")
+  expect(comments.pendingThreads("sess-1")).toHaveLength(1)
+  expect(wrapper.find("[data-inline-comment-input]").exists()).toBe(false)
+  expect(wrapper.get("[data-inline-comment-body]").text()).toContain("Keep the original name")
+})
 
+test("anchors threads under deleted lines on the old side and discards empty drafts on cancel", async () => {
+  const { wrapper, comments } = await mountDiff()
+  const buttons = wrapper.findAll("td.diff-line-num, td.diff-line-old-num, td.diff-line-new-num")
+  await buttons[1]!.trigger("click")
+  await flushPromises()
+  expect(comments.threadsForSession("sess-1").map(thread => thread.label)).toEqual(["src/app.ts · L2"])
+  expect(wrapper.get("[data-inline-comment-input]").element.closest("tr")?.previousElementSibling?.textContent).toContain("const b = 2")
+  expect(wrapper.findAll("tr[data-state='widget']")).toHaveLength(1)
+
+  await wrapper.get("[data-inline-comment-cancel]").trigger("click")
+  await flushPromises()
+  expect(comments.threadsForSession("sess-1")).toHaveLength(0)
+  expect(wrapper.find("[data-inline-comment-thread]").exists()).toBe(false)
+})
+
+test("drag ranges and Shift-click create independent foundation threads", async () => {
+  const { wrapper, comments } = await mountDiff()
+  const buttons = wrapper.findAll("td.diff-line-num, td.diff-line-old-num, td.diff-line-new-num")
   await buttons[0]!.trigger("pointerdown", { button: 0 })
   await buttons[4]!.trigger("pointerenter")
   window.dispatchEvent(new PointerEvent("pointerup"))
   await flushPromises()
-  expect(labels(store)).toEqual(["src/app.ts · L1-L4"])
-  expect(selectedCount()).toBe(5)
 
+  let threads = comments.threadsForSession("sess-1")
+  expect(threads).toHaveLength(1)
+  expect(threads[0]).toMatchObject({ label: "src/app.ts · L1-L4" })
+  expect(threads[0]!.anchor).toMatchObject({ kind: "lines", startIndex: 5, endIndex: 9 })
+  await wrapper.get<HTMLTextAreaElement>("[data-inline-comment-input]").setValue("Check the whole block")
+  await wrapper.get("[data-inline-comment-save]").trigger("click")
+  await flushPromises()
+
+  await buttons[6]!.trigger("click", { shiftKey: true })
+  await flushPromises()
+  threads = comments.threadsForSession("sess-1")
+  expect(threads).toHaveLength(2)
+  expect(threads[1]).toMatchObject({ label: "src/app.ts · L4-L12" })
+  expect(threads[1]!.anchor).toMatchObject({ kind: "lines", startIndex: 9, endIndex: 12 })
+  expect(comments.pendingThreads("sess-1")).toHaveLength(1)
+})
+
+test("thread delete and resolve controls update the foundation store", async () => {
+  const { wrapper, comments } = await mountDiff()
+  const buttons = wrapper.findAll("td.diff-line-num, td.diff-line-old-num, td.diff-line-new-num")
   await buttons[2]!.trigger("click")
   await flushPromises()
-  expect(labels(store)).toEqual(["src/app.ts · L1-L2", "src/app.ts · L3-L4"])
-  expect(selectedCount()).toBe(4)
-
-  await buttons[2]!.trigger("click")
+  await wrapper.get<HTMLTextAreaElement>("[data-inline-comment-input]").setValue("Tighten this branch")
+  await wrapper.get("[data-inline-comment-save]").trigger("click")
   await flushPromises()
-  expect(labels(store)).toEqual(["src/app.ts · L1-L4"])
-  expect(selectedCount()).toBe(5)
 
-  await buttons[4]!.trigger("click")
+  const thread = comments.threadsForSession("sess-1")[0]!
+  comments.markSubmitted("sess-1", [thread.id])
   await flushPromises()
-  expect(labels(store)).toEqual(["src/app.ts · L1-L3"])
-  expect(selectedCount()).toBe(4)
+  await wrapper.get("[data-inline-comment-resolve]").trigger("click")
+  await flushPromises()
+  expect(comments.findThread("sess-1", thread.id)?.status).toBe("resolved")
+  expect(wrapper.find("[data-inline-comment-resolve]").exists()).toBe(false)
 
-  await buttons[0]!.trigger("pointerdown", { button: 0 })
-  await buttons[6]!.trigger("pointerenter")
-  window.dispatchEvent(new PointerEvent("pointerup"))
+  await wrapper.get("[data-inline-comment-delete]").trigger("click")
   await flushPromises()
-  expect(labels(store)).toEqual(["src/app.ts · L1-L12"])
-  expect(selectedCount()).toBe(7)
+  expect(comments.threadsForSession("sess-1")).toHaveLength(0)
+  expect(wrapper.find("[data-git-inline-comment]").exists()).toBe(false)
+})
 
-  await buttons[1]!.trigger("click")
+test("locates and opens a thread when its diff mounts", async () => {
+  const scroll = vi.spyOn(HTMLElement.prototype, "scrollIntoView").mockImplementation(() => {})
+  const lines = parseGitDiffLines(PATCH)
+  const input = buildDiffThreadInput(makeDiff(), lines, { startIndex: 7, endIndex: 7 })
+  const { wrapper, comments } = await mountDiff({}, ({ comments }) => {
+    const thread = comments.createThread({ ...input, body: "Locate this note" })
+    comments.activeThreadId = null
+    pendingCommentLocate.value = { seq: 3, id: thread.id, sessionId: "sess-1", comment: thread.anchor }
+  })
   await flushPromises()
-  expect(labels(store)).toEqual(["src/app.ts · L1", "src/app.ts · L2-L12"])
-  expect(selectedCount()).toBe(6)
-
-  store.draftAttachments["sess-1"] = store.draftAttachments["sess-1"]!.slice(0, 1)
-  await flushPromises()
-  expect(selectedCount()).toBe(1)
-
-  await buttons[0]!.trigger("click")
-  await flushPromises()
-  expect(labels(store)).toEqual([])
-  expect(selectedCount()).toBe(0)
+  await nextTick()
+  const thread = comments.threadsForSession("sess-1")[0]!
+  expect(comments.activeThreadId).toBe(thread.id)
+  expect(wrapper.get("[data-inline-comment-thread]").attributes("data-thread-id")).toBe(thread.id)
+  expect(wrapper.get("[data-inline-comment-body]").text()).toContain("Locate this note")
+  expect(scroll).toHaveBeenCalled()
+  expect(pendingCommentLocate.value).toBeNull()
 })
 
 test("uses the Shiki diff renderer, strips patch headers, preserves metadata and intra-line highlights", async () => {
@@ -166,7 +256,7 @@ test("uses the Shiki diff renderer, strips patch headers, preserves metadata and
     "+const answer = 42",
     "\\ No newline at end of file",
   ].join("\n")
-  const { wrapper, store } = await mountDiff({ diff: makeDiff({ patch }) })
+  const { wrapper, comments } = await mountDiff({ diff: makeDiff({ patch }) })
   expect(wrapper.get(".diff-tailwindcss-wrapper").attributes("data-highlighter")).toBe("shiki")
   expect(wrapper.find(".unified-diff-view").exists()).toBe(true)
   expect(wrapper.get("[data-git-diff-metadata]").text()).toContain("old mode 100644")
@@ -191,7 +281,8 @@ test("uses the Shiki diff renderer, strips patch headers, preserves metadata and
   expect(added).toBeDefined()
   await added!.find("td.diff-line-new-num, td.diff-line-num").trigger("click")
   await flushPromises()
-  expect(labels(store)).toEqual(["src/app.ts · L1"])
+  expect(comments.threadsForSession("sess-1").map(thread => thread.label)).toEqual(["src/app.ts · L1"])
+  expect(wrapper.find("[data-inline-comment-thread]").exists()).toBe(true)
 })
 
 test("renders built-in hunk context expansion controls when file content is available and notes truncated context", async () => {
