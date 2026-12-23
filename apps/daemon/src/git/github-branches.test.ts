@@ -32,7 +32,11 @@ async function fixture(context: TestContext, hooks?: ConstructorParameters<typeo
   await git(root, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-m", "initial")
   let notifications = 0
   const observer = new GitHubBranches(() => { notifications++ }, hooks)
-  context.after(async () => { observer.close(); await rm(directory, { recursive: true, force: true }) })
+  context.after(async () => {
+    observer.close()
+    // On Windows, a closing watch or an in-flight reftable Git command can still hold the checkout open.
+    await rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+  })
   const catalog: CatalogSnapshot = {
     machineId: "1", machineName: "test", teamId: "1", sessions: [], sessionIds: ["3"],
     workspaces: [{ id: "1", name: "test", worktrees: [{ id: "2", sessionId: "3", workspaceId: "1", directories: [{ path: root }] }] }],
