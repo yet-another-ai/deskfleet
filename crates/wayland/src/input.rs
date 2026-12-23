@@ -10,7 +10,49 @@ use reis::{
     tokio::EiConvertEventStream,
 };
 
-use crate::{Error, Result, Source};
+use crate::{Error, Result, Source, virtual_input::VirtualInput};
+
+pub enum RemoteInput {
+    Eis(Eis),
+    Virtual(VirtualInput),
+}
+
+impl RemoteInput {
+    pub(crate) fn controls(&self, source: &Source) -> bool {
+        match self {
+            Self::Eis(eis) => eis.controls(source),
+            Self::Virtual(virtual_input) => virtual_input.controls(source),
+        }
+    }
+
+    pub fn attach(&mut self, id: u64, source: Source) -> Result<()> {
+        match self {
+            Self::Eis(eis) => eis.attach(id, source),
+            Self::Virtual(virtual_input) => virtual_input.attach(id, source),
+        }
+    }
+
+    pub fn detach(&mut self) -> Result<()> {
+        match self {
+            Self::Eis(eis) => eis.detach(),
+            Self::Virtual(virtual_input) => virtual_input.detach(),
+        }
+    }
+
+    pub fn detach_controller(&mut self, id: u64) -> Result<()> {
+        match self {
+            Self::Eis(eis) => eis.detach_controller(id),
+            Self::Virtual(virtual_input) => virtual_input.detach_controller(id),
+        }
+    }
+
+    pub fn action(&mut self, id: u64, action: Action) -> Result<()> {
+        match self {
+            Self::Eis(eis) => eis.action(id, action),
+            Self::Virtual(virtual_input) => virtual_input.action(id, action),
+        }
+    }
+}
 
 pub enum Action {
     Move { x: f64, y: f64 },

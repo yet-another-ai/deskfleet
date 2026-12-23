@@ -15,6 +15,7 @@ use crate::{
     AuthorizationMode, Error, PermissionSnapshot, PermissionStatus, Result, Source,
     input::Action,
     portal::{self, Live},
+    wlr_screencopy::WlrCapture,
 };
 
 type Reply<T> = oneshot::Sender<Result<T>>;
@@ -27,6 +28,7 @@ enum Command {
     ),
     Shutdown(Reply<()>),
     Open(u32, Reply<(OwnedFd, Source)>),
+    OpenWlr(u32, f64, bool, Reply<WlrCapture>),
     Attach(u64, u32, Reply<()>),
     Input(u64, Action, Reply<()>),
     Detach(u64),
@@ -134,6 +136,12 @@ pub fn open_pipewire(id: u32) -> Result<(OwnedFd, Source)> {
     response.blocking_recv().map_err(|_| Error::Stopped)?
 }
 
+pub fn open_wlr_capture(id: u32, fps: f64, show_cursor: bool) -> Result<WlrCapture> {
+    let (reply, response) = oneshot::channel();
+    send(Command::OpenWlr(id, fps, show_cursor, reply))?;
+    response.blocking_recv().map_err(|_| Error::Stopped)?
+}
+
 pub fn attach(source: u32) -> Result<u64> {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     let id = NEXT
@@ -170,7 +178,11 @@ fn observe(observed: &Mutex<Observed>, snapshot: PermissionSnapshot, sources: Ve
 }
 
 fn access_changed(current: &Observed, snapshot: &PermissionSnapshot, sources: &[Source]) -> bool {
-    current.snapshot != *snapshot || current.sources != sources
+    // Notify only when externally visible grants or sources change, so a failed
+    // Requesting -> Unavailable transition does not trigger refreshAfterChange() and mask the error.
+    current.snapshot.screen_capture != snapshot.screen_capture
+        || current.snapshot.control != snapshot.control
+        || current.sources != sources
 }
 
 fn publish_generation(generation: &AtomicU32, notify: &Notify) {
@@ -269,19 +281,19 @@ async fn run(
         let command = if let Some(session) = live.as_mut() {
             tokio::select! {
                 command = receiver.recv() => command,
-                _ = session.closed.next() => {
+                _ = next_signal(&mut session.closed) => {
                     tracing::info!("Wayland portal session closed");
                     None
                 },
-                _ = session.owner_changed.next() => {
+                _ = next_signal(&mut session.owner_changed) => {
                     tracing::info!("Wayland portal service changed owner");
                     None
                 },
                 event = next_input(&mut session.input) => {
-                    let result = match event {
-                        Some(Ok(event)) => session.input.as_mut().ok_or(Error::Stopped).and_then(|input| input.event(event)),
-                        Some(Err(error)) => Err(Error::Input(error.to_string())),
-                        None => Err(Error::Input("the compositor disconnected remote input".into())),
+                    let result = match (event, session.input.as_mut()) {
+                        (Some(Ok(event)), Some(crate::input::RemoteInput::Eis(input))) => input.event(event),
+                        (Some(Err(error)), _) => Err(Error::Input(error.to_string())),
+                        _ => Err(Error::Input("the compositor disconnected remote input".into())),
                     };
                     if let Err(error) = result {
                         tracing::warn!(%error, "Wayland remote input ended; screen capture remains active");
@@ -326,8 +338,23 @@ async fn run(
                         session.input.is_some(),
                         session.snapshot.screen_capture,
                     ) {
-                        let input =
-                            portal::connect_input(&session.connection, &session.session).await;
+                        let input = match (
+                            session.portal_mode,
+                            session.connection.as_ref(),
+                            session.session.as_ref(),
+                        ) {
+                            (
+                                portal::PortalMode::RemoteDesktop,
+                                Some(connection),
+                                Some(session_path),
+                            ) => portal::connect_input(connection, session_path).await,
+                            (
+                                portal::PortalMode::WlrNative | portal::PortalMode::ScreenCastOnly,
+                                _,
+                                _,
+                            ) => portal::connect_virtual_input().await,
+                            _ => None,
+                        };
                         let controllable = input.as_ref().is_some_and(|input| {
                             session.sources.iter().any(|source| input.controls(source))
                         });
@@ -402,6 +429,27 @@ async fn run(
                 };
                 let _ = reply.send(result);
             }
+            Command::OpenWlr(id, fps, show_cursor, reply) => {
+                let result = if let Some(session) = live.as_ref() {
+                    if session.portal_mode != portal::PortalMode::WlrNative {
+                        Err(Error::Unavailable(
+                            "source uses PipeWire instead of wlr-screencopy".into(),
+                        ))
+                    } else if let Some(source) = session
+                        .sources
+                        .iter()
+                        .find(|source| source.id == id)
+                        .cloned()
+                    {
+                        WlrCapture::open(&source, fps, show_cursor)
+                    } else {
+                        Err(Error::StaleSource)
+                    }
+                } else {
+                    Err(Error::PermissionDenied)
+                };
+                let _ = reply.send(result);
+            }
             Command::Attach(id, source_id, reply) => {
                 let result = live
                     .as_mut()
@@ -446,12 +494,21 @@ async fn run(
     }
 }
 
+async fn next_signal(
+    stream: &mut Option<zbus::proxy::SignalStream<'static>>,
+) -> Option<zbus::Message> {
+    match stream {
+        Some(stream) => stream.next().await,
+        None => std::future::pending().await,
+    }
+}
+
 async fn next_input(
-    input: &mut Option<crate::input::Eis>,
+    input: &mut Option<crate::input::RemoteInput>,
 ) -> Option<std::result::Result<reis::event::EiEvent, reis::Error>> {
     match input {
-        Some(input) => input.events.next().await,
-        None => std::future::pending().await,
+        Some(crate::input::RemoteInput::Eis(input)) => input.events.next().await,
+        Some(crate::input::RemoteInput::Virtual(_)) | None => std::future::pending().await,
     }
 }
 
@@ -519,6 +576,7 @@ async fn pending_authorization(
                     // waits for its result instead of failing the refresh as busy.
                     Some(Command::Request(_, _, reply)) => waiting.push(reply),
                     Some(Command::Open(_, reply)) => { let _ = reply.send(Err(Error::PermissionDenied)); }
+                    Some(Command::OpenWlr(_, _, _, reply)) => { let _ = reply.send(Err(Error::PermissionDenied)); }
                     Some(Command::Attach(_, _, reply)) => { let _ = reply.send(Err(Error::PermissionDenied)); }
                     Some(Command::Input(_, action, reply)) => {
                         let released = matches!(action, Action::Release | Action::Key { pressed: false, .. } | Action::Button { pressed: false, .. });
@@ -791,6 +849,37 @@ mod tests {
         assert!(!lost.snapshot.control);
         assert!(lost.snapshot.screen_capture);
         assert!(!access_changed(&lost, &lost.snapshot, &lost.sources));
+    }
+
+    #[test]
+    fn failed_request_without_prior_grant_does_not_publish_access_change() {
+        let initial = Observed {
+            snapshot: PermissionSnapshot {
+                status: PermissionStatus::Unknown,
+                ..PermissionSnapshot::default()
+            },
+            sources: Vec::new(),
+        };
+        let requesting = PermissionSnapshot {
+            status: PermissionStatus::Requesting,
+            ..PermissionSnapshot::default()
+        };
+        let unavailable = PermissionSnapshot {
+            status: PermissionStatus::Unavailable,
+            ..PermissionSnapshot::default()
+        };
+        assert!(!access_changed(&initial, &requesting, &[]));
+        assert!(!access_changed(&initial, &unavailable, &[]));
+        let granted = Observed {
+            snapshot: PermissionSnapshot {
+                screen_capture: true,
+                control: false,
+                status: PermissionStatus::Granted,
+                persistent: true,
+            },
+            sources: Vec::new(),
+        };
+        assert!(access_changed(&granted, &unavailable, &[]));
     }
 
     #[tokio::test]

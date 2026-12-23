@@ -10,11 +10,16 @@ publish.workspace = true
 futures-util = "0.3"
 parking_lot.workspace = true
 reis = { version = "0.7.1", features = ["tokio"] }
-rustix = { version = "1", features = ["time"] }
+rustix = { version = "1", features = ["event", "fs", "time"] }
 serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
+wayland-protocols-misc = { version = "0.3", features = ["client"] }
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+xkbcommon = { version = "0.9", default-features = false }
 zbus.workspace = true
 
 [lints]

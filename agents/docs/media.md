@@ -135,7 +135,7 @@ the output name. Changing ports or docks may therefore assign a new number.
 | --- | --- | --- | --- |
 | macOS | ScreenCaptureKit / IOSurface | VideoToolbox hardware H.264/H.265/AV1, subject to runtime support; optional x264 H.264 fallback | ScreenCaptureKit → Opus |
 | Windows | DXGI Desktop Duplication / D3D11 | NVENC, then Media Foundation hardware H.264/H.265/AV1, subject to GPU/driver support; optional x264 H.264 fallback | WASAPI default playback endpoint → Opus |
-| Linux Wayland | RemoteDesktop + ScreenCast portal / PipeWire | GStreamer VA-API or NVENC H.264/H.265/AV1, subject to GPU/driver support; optional x264 H.264 software fallback | Default output monitor → Opus |
+| Linux Wayland | RemoteDesktop + ScreenCast portal / PipeWire, or `zwlr_screencopy_v1` fallback when RemoteDesktop is unavailable | GStreamer VA-API or NVENC H.264/H.265/AV1, subject to GPU/driver support; optional x264 H.264 software fallback | Default output monitor → Opus |
 | Linux X11 | RandR / MIT-SHM or GetImage with XFixes cursor | Same encoders as Wayland | Default output monitor → Opus |
 
 Windows captures the shared mix from the default multimedia playback endpoint through
@@ -386,13 +386,27 @@ while checking permissions.
 ### Wayland authorization and media
 
 Linux supports the current user's logged-in, unlocked Wayland desktop through
-RemoteDesktop portal v2, ScreenCast, PipeWire, and EIS. The portal backend must
-support keyboard and pointer access and monitor capture; a ScreenCast-only
-backend is insufficient. GNOME and KDE provide these interfaces. When the portal
-implements `org.freedesktop.portal.Clipboard`, the session requests clipboard
-access before `RemoteDesktop.Start` so plain-text clipboard updates can flow in
-both directions while remote control is active. The portal requires an unlocked
-desktop. System audio comes from the user’s audio server independently of the portal.
+RemoteDesktop portal v2, ScreenCast, PipeWire, and EIS as the primary path on
+compositors such as GNOME and KDE where `org.freedesktop.portal.RemoteDesktop`
+advertises both keyboard and pointer devices (`AvailableDeviceTypes & 3 == 3`).
+When `RemoteDesktop` is unavailable or advertises no keyboard/pointer devices
+(for example, niri with `xdg-desktop-portal-gnome`), `deskfleet-wayland` falls
+back to:
+
+- `WlrNative` unprompted multi-monitor capture via
+  `zwlr_screencopy_manager_v1` + `wl_shm` when advertised by the compositor
+  (bypassing ScreenCast consent and not requiring GStreamer `pipewiresrc` for
+  capture), or a standalone `ScreenCast` session (using v4+
+  `persist_mode`/`restore_token` when supported) otherwise.
+- Wayland virtual input via `zwlr_virtual_pointer_manager_v1` +
+  `zwp_virtual_keyboard_manager_v1` (with `±1px` fractional-scale output
+  matching tolerance).
+
+When the portal implements `org.freedesktop.portal.Clipboard`, the primary
+RemoteDesktop session requests clipboard access before `RemoteDesktop.Start` so
+plain-text clipboard updates can flow in both directions while remote control is
+active. The portal requires an unlocked desktop. System audio comes from the
+user’s audio server independently of the portal.
 
 After discovery and local IPC are ready, both standalone and Electron-hosted
 daemons request screen and input access together. This runs asynchronously so a

@@ -48,7 +48,61 @@ test.each([
 
 test.each(["screencast", "remote_desktop"])("missing %s Portal is reported even when token files exist", async name => {
   respond({ ...report, interfaces: { [name]: { available: "missing" } } })
-  await expect(new AuvPermissionsController(binary).get()).resolves.toMatchObject({ status: "error", error: expect.stringContaining("Portals") })
+  await expect(new AuvPermissionsController(binary).get()).resolves.toMatchObject({ status: "error", error: expect.stringContaining("Portal") })
+})
+
+test("wayland virtual input backend requires only screencast authorization without remote desktop token", async () => {
+  const waylandReport = {
+    ...report,
+    input_backend: "wayland",
+    input_token_present: false,
+    interfaces: {
+      screencast: { available: "granted" },
+      remote_desktop: { available: "missing" },
+      wayland_virtual_input: { available: "granted" },
+    },
+  }
+  respond(waylandReport)
+  await expect(new AuvPermissionsController(binary).get()).resolves.toEqual({ status: "saved" })
+  respond({ ...waylandReport, capture_token_present: false })
+  await expect(new AuvPermissionsController(binary).get()).resolves.toEqual({ status: "not-requested" })
+  await expect(new AuvPermissionsController(binary).request()).resolves.toMatchObject({
+    status: "error",
+    error: expect.stringContaining("screen sharing authorization"),
+  })
+  respond({ ...waylandReport, interfaces: { ...waylandReport.interfaces, screencast: { available: "missing" } } })
+  await expect(new AuvPermissionsController(binary).get()).resolves.toMatchObject({
+    status: "error",
+    error: expect.stringContaining("screen sharing Portal"),
+  })
+  respond({ ...waylandReport, interfaces: { ...waylandReport.interfaces, wayland_virtual_input: { available: "missing" } } })
+  await expect(new AuvPermissionsController(binary).get()).resolves.toMatchObject({
+    status: "error",
+    error: expect.stringContaining("Wayland virtual input"),
+  })
+})
+
+test("wayland screencopy and virtual input require no saved portal tokens", async () => {
+  const waylandFullReport = {
+    ...report,
+    input_backend: "wayland",
+    capture_backend: "wayland",
+    capture_token_present: false,
+    input_token_present: false,
+    interfaces: {
+      screencast: { available: "missing" },
+      remote_desktop: { available: "missing" },
+      wayland_screencopy: { available: "granted" },
+      wayland_virtual_input: { available: "granted" },
+    },
+  }
+  respond(waylandFullReport)
+  await expect(new AuvPermissionsController(binary).get()).resolves.toEqual({ status: "saved" })
+  respond({ ...waylandFullReport, interfaces: { ...waylandFullReport.interfaces, wayland_screencopy: { available: "missing" } } })
+  await expect(new AuvPermissionsController(binary).get()).resolves.toMatchObject({
+    status: "error",
+    error: expect.stringContaining("Wayland screen capture"),
+  })
 })
 
 test.each([null, [], { ...report, app_id: "another.app" }, { ...report, capture_token_present: "true" }, { ...report, identity_error: undefined }])(
