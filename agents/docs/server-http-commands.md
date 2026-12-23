@@ -1,6 +1,6 @@
 # Central server HTTP commands
 
-The production Actix application registers **145 method and path pairs** across **124 path patterns**. Of these, 144 are under `/api` and one is the root health check. HTTP registration includes reads and WebSocket upgrades as well as commands that change state. The handler column links to the exact registration. The [server state-machine inventory](server-state-machines.md) describes the transitions behind these endpoints.
+The production Actix application registers **146 method and path pairs** across **125 path patterns**. Of these, 145 are under `/api` and one is the root health check. HTTP registration includes reads and WebSocket upgrades as well as commands that change state. The handler column links to the exact registration. The [server state-machine inventory](server-state-machines.md) describes the transitions behind these endpoints.
 
 The executable mounts the library configuration first, followed by the optional web frontend. CORS middleware handles preflight requests independently of the route handlers. [Application assembly](../../apps/server/src/main.rs#L25)
 
@@ -10,10 +10,10 @@ The executable mounts the library configuration first, followed by the optional 
 | [Identity and account administration](../../apps/server/src/auth.rs#L59) | 49 |
 | [Billing and Session admissions](../../apps/server/src/billing/handlers.rs#L7) | 19 |
 | [Hosted Super Agent](../../apps/server/src/cloud_agent/mod.rs#L31) | 15 |
-| [GitHub App integration](../../apps/server/src/github_app.rs#L21) | 7 |
+| [GitHub App integration](../../apps/server/src/github_app.rs#L22) | 8 |
 | [Push subscriptions](../../apps/server/src/push.rs#L265) | 2 |
 
-The method totals are 9 DELETE, 54 GET, 12 PATCH, 62 POST, 8 PUT. Paths below include their enclosing scopes. The six explicit static frontend pairs and the static-file service are listed separately because the executable registers them only when web assets are configured.
+The method totals are 9 DELETE, 54 GET, 12 PATCH, 63 POST, 8 PUT. Paths below include their enclosing scopes. The six explicit static frontend pairs and the static-file service are listed separately because the executable registers them only when web assets are configured.
 
 ## Core API, Teams, Machines and peers
 
@@ -185,13 +185,14 @@ Both the daemon lookup and the account integration routes share the `/api` prefi
 
 | Method | Full path | Handler at registration |
 | --- | --- | --- |
-| GET | `/api/integrations/github` | [`settings`](../../apps/server/src/github_app.rs#L23) |
-| PATCH | `/api/integrations/github` | [`update`](../../apps/server/src/github_app.rs#L24) |
-| GET | `/api/integrations/github/pull-request` | [`pull_requests::lookup`](../../apps/server/src/github_app.rs#L25) |
-| GET | `/api/integrations/github/repository-items` | [`repository_items::list`](../../apps/server/src/github_app.rs#L29) |
-| POST | `/api/daemon/github/pull-request` | [`pull_requests::daemon_lookup`](../../apps/server/src/github_app.rs#L33) |
-| POST | `/api/integrations/github/authorization/start` | [`start`](../../apps/server/src/github_app.rs#L37) |
-| GET | `/api/integrations/github/callback` | [`callback`](../../apps/server/src/github_app.rs#L41) |
+| GET | `/api/integrations/github` | [`settings`](../../apps/server/src/github_app.rs#L24) |
+| PATCH | `/api/integrations/github` | [`update`](../../apps/server/src/github_app.rs#L25) |
+| GET | `/api/integrations/github/pull-request` | [`pull_requests::lookup`](../../apps/server/src/github_app.rs#L26) |
+| GET | `/api/integrations/github/repository-items` | [`repository_items::list`](../../apps/server/src/github_app.rs#L30) |
+| POST | `/api/daemon/github/pull-request` | [`pull_requests::daemon_lookup`](../../apps/server/src/github_app.rs#L34) |
+| POST | `/api/integrations/github/authorization/start` | [`start`](../../apps/server/src/github_app.rs#L38) |
+| GET | `/api/integrations/github/callback` | [`callback`](../../apps/server/src/github_app.rs#L42) |
+| POST | `/api/integrations/github/webhook` | [`webhook::receive`](../../apps/server/src/github_app.rs#L44) |
 
 ## Push subscriptions
 

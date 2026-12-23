@@ -23,7 +23,7 @@ export interface PushSubscriptionInput {
 }
 
 export type AccountUser = Omit<User, "email"> & { email?: User["email"] }
-export interface GithubAppSettings { configured: boolean; manageUrl: string | null; authorized: boolean; login: string | null; actAsYou: boolean }
+export interface GithubAppSettings { configured: boolean; webhooksConfigured?: boolean; manageUrl: string | null; authorized: boolean; login: string | null; actAsYou: boolean }
 export interface GithubPullRequestQuery { owner: string; repo: string; branch: string; headOwner?: string }
 export interface GithubPullRequest { number: number; title: string; url: string; state: "draft" | "open" | "merged" | "closed" }
 export interface GithubRepositoryItem {
@@ -77,7 +77,7 @@ export interface AgentSessionSummary {
 export type CentralEvent =
   | { type: "peerTelemetry"; event: PeerTelemetryEvent }
   | { type: "peerEvent"; peerId: string; event: Omit<DesktopEvent, "sessionId"> }
-  | Extract<ControlMessage, { type: "peerRevoked" | "catalogChanged" | "machinesChanged" | "presence" }>
+  | Extract<ControlMessage, { type: "peerRevoked" | "catalogChanged" | "machinesChanged" | "presence" | "githubPullRequestChanged" }>
   | { type: "connection"; connected: boolean }
   | { type: "accountChanged" }
 

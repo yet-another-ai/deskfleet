@@ -18,10 +18,11 @@ const refreshInterval = 60_000
 const inaccessibleBackoff = 15 * 60_000
 const maxFailureBackoff = 30 * 60_000
 
+const isForbidden = (error: unknown) => error instanceof CentralRequestError && error.diagnostics.status === 403
+
 function failureBackoffMs(error: unknown, failures: number): number {
-  const status = error instanceof CentralRequestError ? error.diagnostics.status : undefined
   const exponent = Math.min(failures, 10)
-  if (status === 403) return Math.min(maxFailureBackoff, inaccessibleBackoff * 2 ** (exponent - 1))
+  if (isForbidden(error)) return Math.min(maxFailureBackoff, inaccessibleBackoff * 2 ** (exponent - 1))
   return Math.min(maxFailureBackoff, refreshInterval * 2 ** exponent)
 }
 
@@ -42,9 +43,11 @@ export const usePullRequestsStore = defineStore("pull-requests", () => {
   })
   const active = computed(() => !!scope.value && visibility.value !== "hidden" && sessions.value.size > 0)
   const authorized = computed(() => !!settings.value?.configured && settings.value.authorized && settings.value.actAsYou)
+  const webhooksEnabled = computed(() => !!settings.value?.webhooksConfigured)
+  const polling = computed(() => active.value && authorized.value && !webhooksEnabled.value)
   let generation = 0
   let disposed = false
-  let settingsPending: Promise<void> | undefined
+  let settingsPending: Promise<boolean> | undefined
   const catalogPending = new Map<string, Promise<void>>()
   const catalogDirty = new Set<string>()
   const pullRequestPending = new Map<string, Promise<void>>()
@@ -84,19 +87,25 @@ export const usePullRequestsStore = defineStore("pull-requests", () => {
     }
   }
 
-  async function readSettings(force: boolean): Promise<void> {
-    if (!account || !active.value || settings.value && !force) return
+  async function readSettings(force: boolean): Promise<boolean> {
+    if (!account || !active.value) return false
+    if (settings.value && !force) return authorized.value
     if (settingsPending) return settingsPending
     const current = generation
     const request = (async () => {
       try {
         const value = await automatic!.githubSettings()
         if (current === generation && !disposed) {
+          const loginChanged = !!settings.value?.login && settings.value.login !== value.login
           settings.value = value
-          if (!authorized.value) results.value = {}
+          if (!authorized.value || loginChanged) { results.value = {}; failureBackoff.clear() }
         }
-      } catch {
-        if (current === generation && !disposed) { settings.value = null; results.value = {} }
+        return current === generation && !disposed && authorized.value
+      } catch (error) {
+        if (current === generation && !disposed && isForbidden(error)) {
+          settings.value = null; results.value = {}; failureBackoff.clear()
+        }
+        return false
       } finally { if (current === generation) settingsPending = undefined }
     })()
     settingsPending = request
@@ -134,7 +143,9 @@ export const usePullRequestsStore = defineStore("pull-requests", () => {
     const now = Date.now()
     const backoff = failureBackoff.get(key)
     if (backoff && now < backoff.retryAt) return Promise.resolve()
-    if (!account || !active.value || !authorized.value || !force && now - (results.value[key]?.checkedAt ?? 0) < refreshInterval) return Promise.resolve()
+    const existing = results.value[key]
+    const fresh = existing !== undefined && (webhooksEnabled.value ? existing.checkedAt > 0 : now - existing.checkedAt < refreshInterval)
+    if (!account || !active.value || !authorized.value || !force && fresh) return Promise.resolve()
     const current = generation
     const [owner, repo] = branch.repository.split("/") as [string, string]
     const headOwner = branch.headRepository.split("/")[0]!
@@ -148,7 +159,9 @@ export const usePullRequestsStore = defineStore("pull-requests", () => {
         const failures = (failureBackoff.get(key)?.failures ?? 0) + 1
         const failedAt = Date.now()
         failureBackoff.set(key, { failures, retryAt: failedAt + failureBackoffMs(error, failures) })
-        results.value = { ...results.value, [key]: { pullRequest: null, checkedAt: failedAt } }
+        if (isForbidden(error)) {
+          const next = { ...results.value }; delete next[key]; results.value = next
+        }
       }
     }).finally(() => { if (pullRequestPending.get(key) === request) pullRequestPending.delete(key) })
     pullRequestPending.set(key, request)
@@ -158,8 +171,7 @@ export const usePullRequestsStore = defineStore("pull-requests", () => {
   async function refresh(force = true): Promise<void> {
     if (!active.value) return
     const current = generation
-    await readSettings(force)
-    if (current !== generation || !active.value || !authorized.value) return
+    if (!await readSettings(force) || current !== generation || !active.value || !authorized.value) return
     await Promise.all([...new Set([...sessions.value.values()].map(session => session.machineId))].map(machineId => readCatalog(machineId)))
     if (current !== generation || !active.value || !authorized.value) return
     await Promise.all([...requested.value].map(([key, branch]) => readPullRequest(key, branch, force)))
@@ -171,11 +183,14 @@ export const usePullRequestsStore = defineStore("pull-requests", () => {
   }, { flush: "sync" })
   watch(() => JSON.stringify([scope.value, account?.machines.value.map(machine => machine.id), [...sessions.value.keys()], [...requested.value.keys()]]), () => { void refresh(false) }, { immediate: true })
   const interval = useIntervalFn(() => { void refresh() }, refreshInterval, { immediate: false })
-  watch(active, value => {
-    if (value) { interval.resume(); void refresh() }
+  watch(polling, value => {
+    if (value) interval.resume()
     else interval.pause()
   }, { immediate: true })
-  watch(focused, value => { if (value) void refresh() })
+  watch(active, value => {
+    if (value) void refresh(!webhooksEnabled.value)
+  }, { immediate: true })
+  watch(focused, value => { if (value && !webhooksEnabled.value) void refresh() })
   watch(() => account?.machines.value.map(machine => machine.id), machineIds => {
     for (const machineId of new Set([...Object.keys(catalogs.value), ...catalogPending.keys()])) {
       if (!machineIds?.includes(machineId)) invalidateCatalog(machineId)
@@ -183,8 +198,10 @@ export const usePullRequestsStore = defineStore("pull-requests", () => {
   })
   useEventBus(githubSettingsChanged).on(event => {
     if (event.central !== account?.central) return
+    const loginChanged = !!settings.value?.login && settings.value.login !== event.settings.login
     generation++; settingsPending = undefined; catalogPending.clear(); pullRequestPending.clear(); failureBackoff.clear()
-    settings.value = event.settings; results.value = {}
+    settings.value = event.settings
+    if (!authorized.value || loginChanged) results.value = {}
     void refresh(false)
   })
   const unsubscribe = account?.central.onEvent(event => {
@@ -196,6 +213,24 @@ export const usePullRequestsStore = defineStore("pull-requests", () => {
       }
       if (hasMachineSession) {
         void readCatalog(event.machineId).then(() => refresh(false))
+      }
+    } else if (event.type === "githubPullRequestChanged") {
+      const targetRepo = `${event.owner}/${event.repo}`.toLowerCase()
+      const targetHeadOwner = event.headOwner.toLowerCase()
+      const current = generation
+      for (const [key, branch] of requested.value) {
+        if (branch.repository.toLowerCase() !== targetRepo
+          || branch.headRepository.split("/")[0]!.toLowerCase() !== targetHeadOwner
+          || branch.branch !== event.branch) continue
+        failureBackoff.delete(key)
+        const pending = pullRequestPending.get(key)
+        if (active.value) {
+          if (pending) void pending.finally(() => { if (current === generation && !disposed) void readPullRequest(key, branch, true) })
+          else void readPullRequest(key, branch, true)
+        } else {
+          const existing = results.value[key]
+          if (existing) results.value = { ...results.value, [key]: { ...existing, checkedAt: 0 } }
+        }
       }
     } else if (event.type === "connection" && event.connected) {
       for (const machineId of new Set([...Object.keys(catalogs.value), ...catalogPending.keys()])) invalidateCatalog(machineId)

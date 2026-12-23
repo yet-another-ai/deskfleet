@@ -66,6 +66,7 @@ paths, queries and credentials are rejected.
 | `DESKFLEET_GITHUB_CLIENT_ID`, `DESKFLEET_GITHUB_CLIENT_SECRET` | Optional GitHub OAuth app credentials. Set both to enable login; register `<DESKFLEET_PUBLIC_URL>/api/auth/github/callback` as the callback URL. |
 | `DESKFLEET_GOOGLE_CLIENT_ID`, `DESKFLEET_GOOGLE_CLIENT_SECRET` | Optional Google OAuth Web application credentials. Set both to enable login; register `<DESKFLEET_PUBLIC_URL>/api/auth/google/callback` as an authorized redirect URI. See [login setup](../../agents/docs/self-hosted.md#login-and-mail-delivery). |
 | `DESKFLEET_GITHUB_APP_SLUG`, `DESKFLEET_GITHUB_APP_CLIENT_ID`, `DESKFLEET_GITHUB_APP_CLIENT_SECRET` | Separate optional GitHub App integration. Set all three and register `<DESKFLEET_PUBLIC_URL>/api/integrations/github/callback` as its user authorization callback. See the [integration guide](../../agents/docs/self-hosted.md#github-app-integration). |
+| `DESKFLEET_GITHUB_APP_WEBHOOK_SECRET` | Optional GitHub App webhook secret for `<DESKFLEET_PUBLIC_URL>/api/integrations/github/webhook` (`Pull requests` events). When set, sidebar PR indicators update via WebSocket push instead of periodic polling. |
 | `DESKFLEET_WEBAUTHN_RP_ID` | Passkey relying-party ID; defaults to the Web hostname. Keep it stable. |
 | `DESKFLEET_SMTP_HOST`, `DESKFLEET_SMTP_PORT` | STARTTLS mail relay and optional port (587). Required outside local development. |
 | `DESKFLEET_SMTP_USERNAME`, `DESKFLEET_SMTP_PASSWORD`, `DESKFLEET_MAIL_FROM` | Mail relay credentials and sender. |

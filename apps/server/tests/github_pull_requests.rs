@@ -5,8 +5,10 @@ use deskfleet_server::{
     AppState, auth::config::AuthConfig, config::ServerConfig, configure,
     github_app::GithubAppConfig,
 };
+use hmac::{Hmac, KeyInit, Mac};
 use sea_orm::{ConnectionTrait, Database};
 use serde_json::{Value, json};
+use sha2::Sha256;
 use std::{
     collections::HashMap,
     sync::{
@@ -141,9 +143,10 @@ async fn reads_branch_prs_with_opt_in_and_serializes_token_refresh() {
                     calls.fetch_add(1, Ordering::SeqCst);
                     let auth = req.headers().get("authorization").unwrap().to_str().unwrap();
                     assert!(auth == "Bearer ghu_fixture" || auth == "Bearer ghu_rotated");
+                    assert_eq!(query.get("state").unwrap(), "all");
                     assert_eq!(query.get("sort").unwrap(), "updated");
                     assert_eq!(query.get("direction").unwrap(), "desc");
-                    assert_eq!(query.get("per_page").unwrap(), "1");
+                    assert_eq!(query.get("per_page").unwrap(), "20");
                     let head = query.get("head").unwrap().strip_prefix("octocat:").unwrap();
                     match head {
                         "inaccessible" => {
@@ -174,17 +177,19 @@ async fn reads_branch_prs_with_opt_in_and_serializes_token_refresh() {
                         }
                         _ => {}
                     }
-                    let state = query.get("state").unwrap();
                     let closed = head == "merged" || head == "closed";
-                    if head == "none" || (closed && state == "open") {
+                    if head == "none" {
                         return HttpResponse::Ok().json(json!([]));
                     }
-                    assert_eq!(state, if closed { "closed" } else { "open" });
-                    HttpResponse::Ok().json(json!([{
-                        "number": 78, "title":"Show PR state", "state":state, "draft": head == "draft",
+                    let mut items = vec![json!({
+                        "number": 78, "title":"Show PR state", "state": if closed { "closed" } else { "open" }, "draft": head == "draft",
                         "merged_at": if head == "merged" { Some("2026-10-30T00:00:00Z") } else { None },
                         "html_url":"javascript:untrusted-provider-url"
-                    }]))
+                    })];
+                    if !closed {
+                        items.insert(0, json!({"number": 12, "title": "Older closed PR", "state": "closed", "draft": false, "merged_at": null}));
+                    }
+                    HttpResponse::Ok().json(items)
                 }
             }))
             .route("/graphql", web::post().to(github_items))
@@ -201,6 +206,7 @@ async fn reads_branch_prs_with_opt_in_and_serializes_token_refresh() {
             slug: "fixture".into(),
             client_id: "app-client".into(),
             client_secret: "app-secret".into(),
+            webhook_secret: Some("whsec_github_fixture".into()),
             callback_url: "http://localhost/api/integrations/github/callback".into(),
             token_url: format!("{origin}/token"),
             user_url: format!("{origin}/user"),
@@ -360,12 +366,12 @@ async fn reads_branch_prs_with_opt_in_and_serializes_token_refresh() {
     assert_eq!(body["pullRequest"]["state"], "merged");
     assert!(!body.to_string().contains("ghu_"));
 
-    for (branch, expected, requests) in [
-        ("open", "open", 1),
-        ("draft", "draft", 1),
-        ("merged", "merged", 2),
-        ("closed", "closed", 2),
-        ("feat/a&state=closed", "open", 1),
+    for (branch, expected) in [
+        ("open", "open"),
+        ("draft", "draft"),
+        ("merged", "merged"),
+        ("closed", "closed"),
+        ("feat/a&state=closed", "open"),
     ] {
         let previous = pull_calls.load(Ordering::SeqCst);
         let response = test::call_service(&app, request(token, branch).to_request()).await;
@@ -377,9 +383,96 @@ async fn reads_branch_prs_with_opt_in_and_serializes_token_refresh() {
             body["pullRequest"]["url"],
             "https://github.com/upstream/project/pull/78"
         );
-        assert_eq!(pull_calls.load(Ordering::SeqCst) - previous, requests);
+        assert_eq!(pull_calls.load(Ordering::SeqCst) - previous, 1);
         assert!(!body.to_string().contains("ghu_"));
     }
+    let settings: Value = test::read_body_json(
+        test::call_service(
+            &app,
+            test::TestRequest::get()
+                .uri("/api/integrations/github")
+                .insert_header(("Authorization", format!("Bearer {token}")))
+                .to_request(),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(settings["webhooksConfigured"], true);
+    let unsigned = test::call_service(
+        &app,
+        test::TestRequest::post()
+            .uri("/api/integrations/github/webhook")
+            .insert_header(("X-GitHub-Event", "ping"))
+            .set_payload("{}")
+            .to_request(),
+    )
+    .await;
+    assert_eq!(unsigned.status(), StatusCode::BAD_REQUEST);
+    let sign = |payload: &[u8]| {
+        let mut mac = Hmac::<Sha256>::new_from_slice(b"whsec_github_fixture").unwrap();
+        mac.update(payload);
+        let hex: String = mac
+            .finalize()
+            .into_bytes()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        format!("sha256={hex}")
+    };
+    let ping = test::call_service(
+        &app,
+        test::TestRequest::post()
+            .uri("/api/integrations/github/webhook")
+            .insert_header(("X-GitHub-Event", "ping"))
+            .insert_header(("X-Hub-Signature-256", sign(b"{}")))
+            .set_payload("{}")
+            .to_request(),
+    )
+    .await;
+    assert_eq!(ping.status(), StatusCode::NO_CONTENT);
+    state
+        .store
+        .save_catalog(
+            enrolled["machine"]["id"].as_str().unwrap(),
+            "1",
+            json!({
+                "machineId": "1",
+                "githubBranches": [{
+                    "sessionId": "30",
+                    "repositories": [{
+                        "repository": "Upstream/Project",
+                        "headRepository": "Octocat/Project",
+                        "branch": "open"
+                    }]
+                }]
+            }),
+            json!({}),
+        )
+        .await
+        .unwrap();
+    let matched = state
+        .store
+        .github_app_branch_user_ids("app-client", "upstream/project", "octocat", "open")
+        .await
+        .unwrap();
+    assert_eq!(matched, vec![user.id.clone()]);
+    let pr_payload = serde_json::to_vec(&json!({
+        "action": "opened",
+        "repository": { "name": "project", "owner": { "login": "upstream" } },
+        "pull_request": { "head": { "ref": "open", "repo": { "owner": { "login": "octocat" } } } }
+    }))
+    .unwrap();
+    let delivered = test::call_service(
+        &app,
+        test::TestRequest::post()
+            .uri("/api/integrations/github/webhook")
+            .insert_header(("X-GitHub-Event", "pull_request"))
+            .insert_header(("X-Hub-Signature-256", sign(&pr_payload)))
+            .set_payload(pr_payload)
+            .to_request(),
+    )
+    .await;
+    assert_eq!(delivered.status(), StatusCode::OK);
     let response = test::call_service(&app, request(token, "none").to_request()).await;
     let body: Value = test::read_body_json(response).await;
     assert_eq!(body, json!({"pullRequest":null}));

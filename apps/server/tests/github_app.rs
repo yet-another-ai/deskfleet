@@ -78,6 +78,7 @@ async fn github_app_authorization_is_account_bound_and_explicitly_enabled() {
             slug: "deskfleet-fixture".into(),
             client_id: "app-client".into(),
             client_secret: "app-secret".into(),
+            webhook_secret: None,
             callback_url: "http://localhost/api/integrations/github/callback".into(),
             token_url: format!("{mock_origin}/token"),
             user_url: format!("{mock_origin}/user"),

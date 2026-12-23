@@ -3,6 +3,7 @@ mod config;
 mod pull_requests;
 mod repository;
 mod repository_items;
+mod webhook;
 pub use config::GithubAppConfig;
 
 use crate::{
@@ -38,7 +39,12 @@ pub(crate) fn configure(config: &mut web::ServiceConfig) {
             "/integrations/github/authorization/start",
             web::post().to(start),
         )
-        .route("/integrations/github/callback", web::get().to(callback));
+        .route("/integrations/github/callback", web::get().to(callback))
+        .service(
+            web::resource("/integrations/github/webhook")
+                .app_data(web::PayloadConfig::new(webhook::MAX_WEBHOOK_BYTES))
+                .route(web::post().to(webhook::receive)),
+        );
 }
 
 async fn status(state: &AppState, user_id: &str) -> Result<Value> {
@@ -54,6 +60,7 @@ async fn status(state: &AppState, user_id: &str) -> Result<Value> {
     };
     Ok(json!({
         "configured": config.is_some(),
+        "webhooksConfigured": config.is_some_and(|config| config.webhook_secret.is_some()),
         "manageUrl": config.map(GithubAppConfig::manage_url),
         "authorized": grant.authorized,
         "login": grant.login,

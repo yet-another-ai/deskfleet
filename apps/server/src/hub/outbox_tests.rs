@@ -320,3 +320,34 @@ async fn final_sender_drop_finishes_after_queued_messages() {
     drop(other);
     assert!(receive.recv().await.is_none());
 }
+
+#[tokio::test]
+async fn github_pull_request_hints_coalesce_by_repository_and_branch() {
+    let (send, mut receive) = channel(2);
+    for owner in ["Upstream", "upstream"] {
+        send.try_send(ControlMessage::GithubPullRequestChanged {
+            owner: owner.into(),
+            repo: "Project".into(),
+            head_owner: "Octocat".into(),
+            branch: "feat/webhooks".into(),
+        })
+        .unwrap();
+    }
+    send.try_send(ControlMessage::GithubPullRequestChanged {
+        owner: "upstream".into(),
+        repo: "project".into(),
+        head_owner: "octocat".into(),
+        branch: "feat/other".into(),
+    })
+    .unwrap();
+    drop(send);
+    assert!(matches!(
+        message(&mut receive).await,
+        ControlMessage::GithubPullRequestChanged { branch, .. } if branch == "feat/webhooks"
+    ));
+    assert!(matches!(
+        message(&mut receive).await,
+        ControlMessage::GithubPullRequestChanged { branch, .. } if branch == "feat/other"
+    ));
+    assert!(receive.recv().await.is_none());
+}
