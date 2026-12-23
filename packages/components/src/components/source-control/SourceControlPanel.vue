@@ -103,7 +103,8 @@ watch(activeRepository, (repo) => {
     expand(repo.id, samePath)
     return
   }
-  if (repo.error) return
+  const changesIncomplete = repo.changesIncomplete ?? Boolean(repo.error)
+  if (changesIncomplete) return
   const migrated = repo.changes.find(item => item.previousPath === current.change.path)
     ?? (current.change.previousPath ? repo.changes.find(item => item.path === current.change.previousPath) : undefined)
   collapse(current.repositoryId, current.change.path, current.change.kind)

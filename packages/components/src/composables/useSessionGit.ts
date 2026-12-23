@@ -147,7 +147,8 @@ export function useSessionGit(
         for (const card of [...cards.value.values()]) {
           const repository = result.repositories.find(value => value.id === card.request.repositoryId)
           const key = gitDiffCardKey(card.request.repositoryId, card.request.path, card.request.kind)
-          if (repository && !repository.error && !repository.changes.some(change => change.path === card.request.path && change.kind === card.request.kind)) collapse(card.request.repositoryId, card.request.path, card.request.kind)
+          const changesIncomplete = repository ? (repository.changesIncomplete ?? Boolean(repository.error)) : false
+          if (repository && !changesIncomplete && !repository.changes.some(change => change.path === card.request.path && change.kind === card.request.kind)) collapse(card.request.repositoryId, card.request.path, card.request.kind)
           else await readCard(key, true)
         }
       } catch (reason) {

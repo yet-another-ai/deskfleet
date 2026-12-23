@@ -34,6 +34,8 @@ export interface GitRepositoryStatus {
   /** Resolved base branch when inspecting in `base` mode; null when unavailable. */
   baseBranch?: string | null
   changes: GitFileChange[]
+  /** True when `changes` is empty or truncated due to a status failure or entry limit. */
+  changesIncomplete?: boolean
   error?: string
 }
 

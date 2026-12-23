@@ -212,8 +212,13 @@ async function inspect(root: string, mode: GitChangesMode = "uncommitted", baseB
       counts = { staged: parseCounts(staged.text, staged.truncated), unstaged: parseCounts(unstaged.text, unstaged.truncated) }
     }
     result.changes = list.slice(0, MAX_FILES)
-    if (truncated || list.length > MAX_FILES) result.error = `Showing the first ${result.changes.length} changed entries; this checkout has too many changes to display at once`
-    else if (countsTruncated) result.error = "Some change counts are unavailable because this checkout has too many changes"
+    if (truncated || list.length > MAX_FILES) {
+      result.changesIncomplete = true
+      result.error = `Showing the first ${result.changes.length} changed entries; this checkout has too many changes to display at once`
+    } else if (countsTruncated) {
+      result.changesIncomplete = false
+      result.error = "Some change counts are unavailable because this checkout has too many changes"
+    }
     let untrackedCounts = 0
     for (const change of result.changes) {
       if (change.kind !== "untracked") {
@@ -229,7 +234,10 @@ async function inspect(root: string, mode: GitChangesMode = "uncommitted", baseB
         if (!content.truncated && !binary(content.data)) { change.additions = lineCount(content.data); change.deletions = 0 }
       } catch { /* A file may disappear during a live scan; the next snapshot reconciles it. */ }
     }
-  } catch (error) { result.error = message(error) }
+  } catch (error) {
+    result.changesIncomplete = true
+    result.error = message(error)
+  }
   return result
 }
 

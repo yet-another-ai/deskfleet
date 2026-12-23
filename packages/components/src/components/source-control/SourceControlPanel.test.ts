@@ -344,4 +344,18 @@ test("keeps rename preview on destination path after unstaging and preserves pre
   await flushPromises()
   expect(wrapper.find("[data-sc-file-preview]").exists()).toBe(true)
   expect(service.gitDiff).toHaveBeenCalledWith(expect.objectContaining({ path: "new-name.ts", kind: "untracked" }))
+
+  // A count-only truncation warning (changesIncomplete: false) still closes a disappeared preview.
+  service.gitStatus.mockResolvedValueOnce({
+    ...goodSnapshot,
+    repositories: [{
+      ...goodSnapshot.repositories[0]!,
+      changes: [],
+      changesIncomplete: false,
+      error: "Some change counts are unavailable because this checkout has too many changes",
+    }],
+  })
+  await wrapper.get('button[aria-label="Refresh Git changes"]').trigger("click")
+  await flushPromises()
+  expect(wrapper.find("[data-sc-file-preview]").exists()).toBe(false)
 })
