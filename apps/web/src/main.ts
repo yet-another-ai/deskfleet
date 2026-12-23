@@ -40,7 +40,7 @@ initializeErrorReporting("web")
 installVitePreloadRecovery()
 const configuredServerUrl = import.meta.env.VITE_DESKFLEET_SERVER_URL ?? (import.meta.env.DEV ? "http://localhost:8080" : location.origin)
 const nativePlatform = Capacitor.isNativePlatform() ? Capacitor.getPlatform() : null
-const hasNativeFilesBridge = nativePlatform === "ios" || nativePlatform === "android"
+const hasNativeFilesBridge = nativePlatform === "ios" || nativePlatform === "android" || nativePlatform === "ohos"
 const adapter = await browserClient(configuredServerUrl, captureCentralRequestError, {
   ...capacitorClientOptions(configuredServerUrl),
   ...(hasNativeFilesBridge ? { createFiles: createCapacitorFilesApi } : {}),
@@ -79,9 +79,14 @@ const clientPlugins: PluginDefinition[] = []
 if (nativePlatform === "ios" || nativePlatform === "android") {
   clientPlugins.push(provideClientStaticApi("app-icon", appIconApiKey, createCapacitorAppIconApi()))
 }
-if (nativePlatform === "ios" || nativePlatform === "android") {
+if (nativePlatform === "ios" || nativePlatform === "android" || nativePlatform === "ohos") {
   clientPlugins.push(
-    createStaticIncomingShareClientPlugin(createCapacitorIncomingShareApi(CapacitorShareTarget, DeskFleetBridge)),
+    createStaticIncomingShareClientPlugin(
+      createCapacitorIncomingShareApi(
+        nativePlatform === "ohos" ? DeskFleetBridge : CapacitorShareTarget,
+        DeskFleetBridge,
+      ),
+    ),
   )
 }
 if (Capacitor.isNativePlatform() && adapter.central) {

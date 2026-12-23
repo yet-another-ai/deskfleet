@@ -25,7 +25,7 @@ import type { SessionWindowTarget } from "@deskfleet/client/session-window"
 import { createBrowserFiles } from "@deskfleet/client/browser-files"
 import { createCapacitorAppIconApi as appIconApi, type AppIconBridgePlugin } from "./app-icon.ts"
 import { CapacitorFilesEndpoint, type FilesBridgePlugin } from "./files.ts"
-import type { IncomingShareBridgePlugin } from "./incoming-share.ts"
+import type { IncomingShareBridgePlugin, ShareTargetPlugin } from "./incoming-share.ts"
 import { createCapacitorPortsApi as portsApi, type PortsBridgePlugin } from "./ports.ts"
 import {
   createCapacitorSelectionMenuApi as selectionMenuApi,
@@ -103,6 +103,10 @@ export interface DeskFleetBridgeCapacitorPlugin extends SpeechBridgePlugin, File
   addListener(
     eventName: "selectionMenuAction",
     listenerFunc: Parameters<SelectionMenuBridgePlugin["addListener"]>[1],
+  ): Promise<PluginListenerHandle>
+  addListener(
+    eventName: "shareReceived",
+    listenerFunc: Parameters<ShareTargetPlugin["addListener"]>[1],
   ): Promise<PluginListenerHandle>
 }
 

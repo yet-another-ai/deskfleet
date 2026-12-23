@@ -57,6 +57,23 @@
                 "scheme": "ai.yetanother.deskfleet"
               }
             ]
+          },
+          {
+            "actions": [
+              "ohos.want.action.sendData"
+            ],
+            "uris": [
+              {
+                "scheme": "file",
+                "utd": "general.file",
+                "maxFileSupported": 50
+              },
+              {
+                "scheme": "file",
+                "utd": "general.object",
+                "maxFileSupported": 50
+              }
+            ]
           }
         ]
       },

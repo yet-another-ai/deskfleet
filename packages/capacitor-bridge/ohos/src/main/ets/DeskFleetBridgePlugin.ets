@@ -20,6 +20,12 @@ import {
   viewerStart,
   viewerStop,
 } from 'libnsh_platform_harmonyos.so';
+import { OhosFilesBridge } from './OhosFilesBridge';
+import {
+  serializeShareReceivedEvent,
+  StagedShareFile,
+} from './ShareInbox';
+import { ShareReceivedSink } from './ShareTargetHandler';
 import {
   clampPageCaptureCropRegion,
   createDefaultViewerUiEnvelope,
@@ -65,17 +71,30 @@ export function detachRemoteDesktopAbilityContext(): void {
   }
 }
 
-export class DeskFleetBridgePlugin extends CapacitorPlugin {
+export class DeskFleetBridgePlugin extends CapacitorPlugin implements ShareReceivedSink {
   static readonly PLUGIN_NAME: string = 'DeskFleetBridge';
   private readonly instanceId: number = nextPluginInstanceId++;
   private readonly ownedPortPeers: Set<string> = new Set<string>();
+  private readonly filesBridge: OhosFilesBridge = new OhosFilesBridge();
 
   override load(): void {
     livePlugins.add(this);
+    if (this.host) {
+      this.filesBridge.sweepStaleOnce(this.host.getContext());
+    }
+  }
+
+  emitShareReceived(files: Array<StagedShareFile>): void {
+    if (files.length === 0) {
+      return;
+    }
+    const payload = JSObject.fromJSONString(serializeShareReceivedEvent(files));
+    this.notifyListeners('shareReceived', payload, true);
   }
 
   override handleOnDestroy(): void {
     livePlugins.delete(this);
+    this.filesBridge.dispose();
     if (activeViewerOwnerId === this.instanceId) {
       this.stopViewerSessionInternal();
     }
@@ -126,6 +145,12 @@ export class DeskFleetBridgePlugin extends CapacitorPlugin {
       'outlineAudioStatus',
       'startOutlineAudio',
       'stopOutlineAudio',
+      'filesOpen',
+      'filesChooseDirectory',
+      'filesCall',
+      'filesClose',
+      'shareImport',
+      'shareDiscard',
     ];
   }
 
@@ -212,6 +237,42 @@ export class DeskFleetBridgePlugin extends CapacitorPlugin {
     }
     if (methodName === 'stopOutlineAudio') {
       call.resolve();
+      return;
+    }
+    if (methodName === 'filesOpen') {
+      if (!this.host) {
+        call.unavailable('Bridge context unavailable');
+        return;
+      }
+      this.filesBridge.open(this.host.getContext(), call);
+      return;
+    }
+    if (methodName === 'filesChooseDirectory') {
+      this.filesBridge.chooseDirectory(call);
+      return;
+    }
+    if (methodName === 'filesCall') {
+      this.filesBridge.call(call);
+      return;
+    }
+    if (methodName === 'filesClose') {
+      this.filesBridge.close(call);
+      return;
+    }
+    if (methodName === 'shareImport') {
+      if (!this.host) {
+        call.unavailable('Bridge context unavailable');
+        return;
+      }
+      this.filesBridge.shareImport(this.host.getContext(), call);
+      return;
+    }
+    if (methodName === 'shareDiscard') {
+      if (!this.host) {
+        call.unavailable('Bridge context unavailable');
+        return;
+      }
+      this.filesBridge.shareDiscard(this.host.getContext(), call);
       return;
     }
     call.unimplemented();

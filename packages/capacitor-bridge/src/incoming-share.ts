@@ -15,7 +15,7 @@ export interface CapacitorIncomingShare extends IncomingShareApi {
   dispose(): Promise<void>
 }
 
-/** Platform-agnostic Capacitor adapter shared by iOS and Android via `@capgo/capacitor-share-target`. */
+/** Platform-agnostic Capacitor adapter shared by iOS, Android, and HarmonyOS. */
 export function createCapacitorIncomingShareApi(
   shareTarget: ShareTargetPlugin,
   bridge: IncomingShareBridgePlugin,
