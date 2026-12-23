@@ -61,8 +61,7 @@ export class OhosFileSystem implements ShareInboxFs, OhosFilesFs {
       return new Uint8Array(0);
     }
     const buffer = new ArrayBuffer(length);
-    const options: fileIo.ReadOptions = { offset, length };
-    const readBytes = fileIo.readSync(handle, buffer, options);
+    const readBytes = fileIo.readSync(handle, buffer, { offset, length });
     if (readBytes <= 0) {
       return new Uint8Array(0);
     }
@@ -86,8 +85,7 @@ export class OhosFileSystem implements ShareInboxFs, OhosFilesFs {
       return;
     }
     const slice = data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength);
-    const options: fileIo.WriteOptions = { length: data.byteLength };
-    fileIo.writeSync(handle, slice, options);
+    fileIo.writeSync(handle, slice, { length: data.byteLength });
   }
 
   rename(from: string, to: string): void {
