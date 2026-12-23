@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs"
+import { resolve } from "node:path"
 import { client, getClient } from "@deskfleet/client/platform"
 import { flushPromises, mount, type VueWrapper } from "@vue/test-utils"
 import { createPinia, disposePinia, setActivePinia } from "pinia"
@@ -550,4 +552,108 @@ test("resource link click targets the component Pinia even when another Pinia be
     setActivePinia(pinia)
   }
 })
+
+test("renders task list checkboxes inline with visible checkmarks and hides bullets only on unordered task items", async () => {
+  const themeTokensCss = readFileSync(resolve(import.meta.dirname, "../../theme-tokens.css"), "utf8")
+  const css = readFileSync(resolve(import.meta.dirname, "../../styles.css"), "utf8")
+    .replaceAll(/@(?:import|apply)[^;]+;/gu, "")
+  const style = document.createElement("style")
+  style.textContent = `${themeTokensCss}\n${css}`
+  document.head.append(style)
+  try {
+    const view = wrapper = mount(AgentMarkdown, {
+      attachTo: document.body,
+      props: {
+        text: [
+          "- [x] Done item",
+          "- [ ] Todo item",
+          "- Regular bullet",
+          "- Parent bullet",
+          "  - [x] Nested task",
+          "- [x] Task parent",
+          "  - Regular child",
+          "- [ ] Multi paragraph",
+          "",
+          "  Second paragraph",
+          "",
+          "1. [x] Ordered task",
+        ].join("\n"),
+      },
+      global: {
+        plugins: [i18n, router],
+        stubs: { transition: false },
+      },
+    })
+    await flushPromises()
+
+    const listItems = view.findAll("li")
+    const itemByText = (prefix: string) => listItems.find(item => item.text().trim().startsWith(prefix))!
+    const doneItem = itemByText("Done item")
+    const todoItem = itemByText("Todo item")
+    const regularBullet = itemByText("Regular bullet")
+    const parentBullet = itemByText("Parent bullet")
+    const nestedTask = itemByText("Nested task")
+    const taskParent = itemByText("Task parent")
+    const regularChild = itemByText("Regular child")
+    const multiParagraph = itemByText("Multi paragraph")
+    const orderedTask = itemByText("Ordered task")
+    for (const item of [doneItem, todoItem, regularBullet, parentBullet, nestedTask, taskParent, regularChild, multiParagraph, orderedTask]) {
+      expect(item).toBeDefined()
+    }
+
+    // Verify the exact direct-child paths targeted by the :has(...) bullet-suppression rules in styles.css
+    // (happy-dom evaluates complex relative selectors inside :has() globally, so check exact child ownership directly).
+    const directTaskCheckbox = (li: Element) => {
+      const directParagraph = [...li.children].find(child => child.tagName === "P")
+      if (directParagraph?.firstElementChild?.classList.contains("checkbox-node")) return directParagraph.firstElementChild
+      const renderer = [...li.children].find(child => child.classList.contains("markdown-renderer"))
+      const firstSlot = renderer?.firstElementChild
+      const content = firstSlot?.classList.contains("node-slot")
+        ? [...firstSlot.children].find(child => child.classList.contains("node-content"))
+        : undefined
+      const slotParagraph = content ? [...content.children].find(child => child.tagName === "P") : undefined
+      return slotParagraph?.firstElementChild?.classList.contains("checkbox-node") ? slotParagraph.firstElementChild : null
+    }
+
+    for (const item of [doneItem, todoItem, nestedTask, taskParent, multiParagraph]) {
+      expect(item.element.parentElement?.tagName).toBe("UL")
+      expect(directTaskCheckbox(item.element), item.html()).not.toBeNull()
+    }
+    for (const item of [regularBullet, parentBullet, regularChild]) {
+      expect(item.element.parentElement?.tagName).toBe("UL")
+      expect(directTaskCheckbox(item.element)).toBeNull()
+    }
+    expect(orderedTask.element.parentElement?.tagName).toBe("OL")
+    expect(directTaskCheckbox(orderedTask.element)).not.toBeNull()
+
+    expect(css).toContain(".ui-markdown ul > li:has(> p > .checkbox-node:first-child)")
+    expect(css).toContain(".ui-markdown ul > li:has(> .markdown-renderer > .node-slot:first-child > .node-content > p > .checkbox-node:first-child)")
+
+    // Checkboxes sit inline with text and pull into the unordered list gutter only (not over ordered numbers).
+    const doneCheckbox = doneItem.get(".checkbox-node").element
+    const todoCheckbox = todoItem.get(".checkbox-node").element
+    const nestedCheckbox = nestedTask.get(".checkbox-node").element
+    const multiParagraphCheckbox = multiParagraph.get(".checkbox-node").element
+    const orderedCheckbox = orderedTask.get(".checkbox-node").element
+    for (const checkbox of [doneCheckbox, todoCheckbox, nestedCheckbox, multiParagraphCheckbox]) {
+      expect(getComputedStyle(checkbox).display).toBe("inline-flex")
+      expect(getComputedStyle(checkbox).marginInlineStart).toBe("-1.5em")
+    }
+    expect(getComputedStyle(orderedCheckbox).display).toBe("inline-flex")
+    expect(getComputedStyle(orderedCheckbox).marginInlineStart).not.toBe("-1.5em")
+
+    // Checked checkmark stroke overrides the missing --ms-background token with DeskFleet's action text token.
+    const checkedIcon = doneItem.get(".checkbox-checked").element
+    const checkedPath = doneItem.get(".checkbox-checked path").element
+    const uncheckedIcon = todoItem.get(".checkbox-unchecked").element
+    const uncheckedRect = todoItem.get(".checkbox-unchecked rect").element
+    expect(getComputedStyle(checkedIcon).color).toBe("#4a5bd4")
+    expect(getComputedStyle(checkedPath).stroke).toBe("#ffffff")
+    expect(getComputedStyle(uncheckedIcon).color).toBe("#838a9a")
+    expect(getComputedStyle(uncheckedRect).fill).toBe("#ffffff")
+  } finally {
+    style.remove()
+  }
+})
+
 

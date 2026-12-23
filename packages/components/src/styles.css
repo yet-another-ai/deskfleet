@@ -494,11 +494,52 @@ textarea {
   line-height: 1.4;
 }
 .ui-markdown :is(h1, h2) { font-size: 1.125em; }
-.ui-markdown :is(ul, ol) { padding-left: 1.5em; }
+.ui-markdown :is(ul, ol) { padding-inline-start: 1.5em; }
 .ui-markdown ul { list-style: disc; }
 .ui-markdown ol { list-style: decimal; }
 .ui-markdown li + li { margin-top: 0.25em; }
 .ui-markdown li > :is(ul, ol) { margin: 0.25em 0 0; }
+.ui-markdown ul > li:has(> p > .checkbox-node:first-child),
+.ui-markdown ul > li:has(> .markdown-renderer > .node-slot:first-child > .node-content > p > .checkbox-node:first-child) {
+  list-style: none;
+}
+.ui-markdown .checkbox-node {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.15em;
+  height: 1.15em;
+  margin-inline-end: 0.15em;
+  vertical-align: -0.22em;
+}
+.ui-markdown ul > li > p > .checkbox-node:first-child,
+.ui-markdown ul > li > .markdown-renderer > .node-slot:first-child > .node-content > p > .checkbox-node:first-child {
+  margin-inline-start: -1.5em;
+}
+.ui-markdown .checkbox-icon {
+  display: block;
+  width: 100%;
+  height: 100%;
+  flex-shrink: 0;
+}
+.ui-markdown .checkbox-unchecked {
+  color: var(--ui-color-text-faint);
+}
+.ui-markdown .checkbox-unchecked rect {
+  fill: var(--ui-color-control);
+}
+.ui-markdown .checkbox-checked {
+  color: var(--ui-color-action);
+}
+.ui-markdown .checkbox-checked path {
+  stroke: var(--ui-color-action-text);
+}
+@media (forced-colors: active) {
+  .ui-markdown .checkbox-unchecked { color: CanvasText; }
+  .ui-markdown .checkbox-unchecked rect { fill: Canvas; }
+  .ui-markdown .checkbox-checked { color: Highlight; }
+  .ui-markdown .checkbox-checked path { stroke: HighlightText; }
+}
 .ui-markdown a { color: var(--ui-color-accent); }
 @media (hover: hover) { .ui-markdown a:hover { text-decoration: underline; } }
 .ui-markdown code {
