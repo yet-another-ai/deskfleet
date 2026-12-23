@@ -1929,7 +1929,9 @@
     "moveDirectoryUp": "Move directory {number} up",
     "moveDirectoryDown": "Move directory {number} down",
     "newWorkspace": "Create workspace on {machine}",
-    "duplicateDirectory": "This directory is already included."
+    "duplicateDirectory": "This directory is already included.",
+    "trustWorkspace": "Trust this workspace",
+    "trustWorkspaceHint": "Allow repository-local Git hooks (such as pre-commit or Husky) to run when committing or pushing from Source Control."
   },
   "workspace": {
     "notFound": "This workspace does not exist.",
@@ -3259,6 +3261,51 @@
       "draft": "Pending",
       "submitted": "Sent",
       "resolved": "Resolved"
+    }
+  },
+  "sourceControl": {
+    "title": "Source Control",
+    "selectRepository": "Select Git repository",
+    "commitMessageLabel": "Commit message",
+    "commitPlaceholder": "Message (Ctrl+Enter to commit)",
+    "amend": "Amend",
+    "commit": "Commit",
+    "amendCommit": "Amend Commit",
+    "stageAndCommit": "Stage All & Commit",
+    "commitAndPush": "Commit & Push",
+    "moreCommitActions": "More commit actions",
+    "push": "Push",
+    "pushAhead": "Push ({count})",
+    "publishBranch": "Publish Branch",
+    "noChangesToCommit": "No changes to commit.",
+    "commitSuccess": "Committed {oid}",
+    "pushSuccess": "Pushed {branch} to {remote}",
+    "stageFile": "Stage {path}",
+    "unstageFile": "Unstage {path}",
+    "stageGroup": "Stage all in section",
+    "unstageAll": "Unstage all changes",
+    "commitTree": "Commit Graph",
+    "commitScope": "Commit history scope",
+    "logScope": {
+      "head": "Branch",
+      "all": "All"
+    },
+    "refreshCommits": "Refresh commit graph",
+    "loadingCommits": "Loading commit graph…",
+    "loadMoreCommits": "Load more commits",
+    "resizeCommitTree": "Resize commit graph",
+    "agentWorkingNotice": "An agent is currently working in this session. Review staged files before committing.",
+    "untrustedWorkspaceHint": "Workspace is not trusted yet. Trust it to run local Git hooks when committing or pushing.",
+    "noWorkspaceTrustHint": "Sessions without a workspace cannot run local Git hooks.",
+    "trustAction": "Trust",
+    "trustDialogTitle": "Trust this workspace?",
+    "trustDialogBody": "Committing or pushing from DeskFleet will run repository-local Git hooks configured in \"{name}\" on this machine. Only trust repositories whose hooks you trust.",
+    "trustAndContinue": "Trust & Continue",
+    "operationState": {
+      "merge": "A Git merge is in progress.",
+      "rebase": "A Git rebase is in progress.",
+      "cherry-pick": "A Git cherry-pick is in progress.",
+      "revert": "A Git revert is in progress."
     }
   }
 }

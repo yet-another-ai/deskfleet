@@ -1,5 +1,25 @@
 import type { ContentBlock, CreateElicitationRequest, CreateElicitationResponse, RequestPermissionRequest, SessionNotification, Usage } from "@agentclientprotocol/sdk/unstable"
-import type { GitBranchesSnapshot, GitChangesMode, GitDiffRequest, GitFileDiff, GitPreparationResult, GitPreparedRevision, GitStatusSnapshot } from "./git.ts"
+import type {
+  GitBranchesSnapshot,
+  GitChangesMode,
+  GitCommitDetail,
+  GitCommitDetailRequest,
+  GitCommitFileDiff,
+  GitCommitFileDiffRequest,
+  GitCommitRequest,
+  GitCommitResult,
+  GitDiffRequest,
+  GitFileDiff,
+  GitLogRequest,
+  GitLogResult,
+  GitPreparationResult,
+  GitPreparedRevision,
+  GitPushRequest,
+  GitPushResult,
+  GitStageRequest,
+  GitStatusSnapshot,
+  GitUnstageRequest,
+} from "./git.ts"
 import type { ComposerReferenceResolve, ComposerReferenceResult, ComposerReferenceSearch } from "./composer-reference.ts"
 
 import type { AgentConfiguration, AgentConfigurationParams, AgentConfigurationSelection, AgentPromptCapabilities, AgentQuotaItem } from "./agent-configuration.ts"
@@ -290,6 +310,13 @@ export interface AgentMethods {
   "_deskfleet/git/prepare": { params: { workspaceId: string; context: AgentSessionContext; confirmationToken?: string }; result: GitPreparationResult }
   "_deskfleet/git/status": { params: { sessionId: string; force?: boolean; mode?: GitChangesMode }; result: GitStatusSnapshot }
   "_deskfleet/git/diff": { params: GitDiffRequest; result: GitFileDiff }
+  "_deskfleet/git/stage": { params: GitStageRequest; result: null }
+  "_deskfleet/git/unstage": { params: GitUnstageRequest; result: null }
+  "_deskfleet/git/commit": { params: GitCommitRequest; result: GitCommitResult }
+  "_deskfleet/git/push": { params: GitPushRequest; result: GitPushResult }
+  "_deskfleet/git/log": { params: GitLogRequest; result: GitLogResult }
+  "_deskfleet/git/commit-detail": { params: GitCommitDetailRequest; result: GitCommitDetail }
+  "_deskfleet/git/commit-diff": { params: GitCommitFileDiffRequest; result: GitCommitFileDiff }
   /** Viewer-owned, transient subscriptions; never written to the Session journal. */
   "_deskfleet/git/subscribe": { params: { sessionId: string; subscriptionId: string }; result: null }
   "_deskfleet/git/unsubscribe": { params: { subscriptionId: string }; result: null }

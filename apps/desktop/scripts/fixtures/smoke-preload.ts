@@ -42,8 +42,8 @@ function machineAdapter(): NonNullable<DesktopIpcBridge["localMachine"]> {
     },
     catalog: {
       list: () => call("catalogList"),
-      createWorkspace: (name, directories) => call("workspaceCreate", { name, directories }),
-      updateWorkspace: (workspaceId, name, directories) => call("workspaceUpdate", { workspaceId, name, directories }),
+      createWorkspace: (name, directories, trusted) => call("workspaceCreate", { name, directories, ...(trusted === undefined ? {} : { trusted }) }),
+      updateWorkspace: (workspaceId, name, directories, trusted) => call("workspaceUpdate", { workspaceId, name, directories, ...(trusted === undefined ? {} : { trusted }) }),
       deleteWorkspace: workspaceId => call("workspaceDelete", { workspaceId }),
       onChanged: listener => subscribe(event => { if (event.kind === "catalogChanged") listener() }),
     },

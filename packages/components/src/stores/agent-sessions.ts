@@ -155,7 +155,12 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
       reconcileColdSubscription(id)
     },
   })
-  const { gitBranches, prepareGit, gitStatus, gitDiff, watchGit, gitChanged, clearGitSubscriptions } = useAgentSessionGit({
+  const {
+    gitBranches, prepareGit, gitStatus, gitDiff,
+    gitStage, gitUnstage, gitCommit, gitPush,
+    gitLog, gitCommitDetail, gitCommitDiff,
+    watchGit, gitChanged, clearGitSubscriptions,
+  } = useAgentSessionGit({
     call,
     connectionGeneration: () => connectionGeneration,
     canUnsubscribe: generation => !disposed && generation === connectionGeneration && state.value === "connected",
@@ -850,5 +855,5 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
   const resolveComposerReferences = (sessionId: string, references: ComposerReference[]) => call("_deskfleet/composer/resolve", { sessionId, references })
   const closeTransport = () => { flushDisplay(false); clearPreviews(); historyStream.close(); client.close() }
   onScopeDispose(() => { cacheTimer.stop(); persistConversations(); disposed = true; discardPendingDisplay(); clearGitSubscriptions(); closeTransport() })
-  return { notices: live.notices, authStatuses: live.authStatuses, dismissNotice: live.dismiss, sessions, views, isWorking, applyArchiveState, reconcileArchiveStates, reconcileSessionList, drafts, draftAttachments, draftMentions, draftErrors, preparingDrafts, optimisticInputs, elicitationDrafts, clearWorkerRequest, draftConfiguration, draftYolo, sessionDefaults, sessionDefaultsLoaded, loadSessionDefaults, saveSessionDefaults, coordinatorOptions, markDraftOverride, resetDraftOverrides, configurations, agentConfiguration, releaseAgentConfiguration, agentUsage, cachedAgentUsage, sessionConfiguration, configureSession, switchAgent, state, error, relayDeniedReason, operations, sessionPresence, refresh, open, releaseHistory, pageHistory, finishPrint, scanHistory, setHistoryAnchor, liveEvents, readPreview, attend, leave, markRead, markUnread, checkOperation, create, fork, submit, steer, withdraw, retry, cancel, respond, respondToElicitation, stop, rename, setYolo, archive, restore, remove, composerReferences, resolveComposerReferences, gitBranches, prepareGit, gitStatus, gitDiff, watchGit, closeTransport }
+  return { notices: live.notices, authStatuses: live.authStatuses, dismissNotice: live.dismiss, sessions, views, isWorking, applyArchiveState, reconcileArchiveStates, reconcileSessionList, drafts, draftAttachments, draftMentions, draftErrors, preparingDrafts, optimisticInputs, elicitationDrafts, clearWorkerRequest, draftConfiguration, draftYolo, sessionDefaults, sessionDefaultsLoaded, loadSessionDefaults, saveSessionDefaults, coordinatorOptions, markDraftOverride, resetDraftOverrides, configurations, agentConfiguration, releaseAgentConfiguration, agentUsage, cachedAgentUsage, sessionConfiguration, configureSession, switchAgent, state, error, relayDeniedReason, operations, sessionPresence, refresh, open, releaseHistory, pageHistory, finishPrint, scanHistory, setHistoryAnchor, liveEvents, readPreview, attend, leave, markRead, markUnread, checkOperation, create, fork, submit, steer, withdraw, retry, cancel, respond, respondToElicitation, stop, rename, setYolo, archive, restore, remove, composerReferences, resolveComposerReferences, gitBranches, prepareGit, gitStatus, gitDiff, gitStage, gitUnstage, gitCommit, gitPush, gitLog, gitCommitDetail, gitCommitDiff, watchGit, closeTransport }
 })

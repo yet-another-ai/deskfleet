@@ -11,6 +11,8 @@ import type { WorktreePreferences } from "@deskfleet/protocol/worktree-preferenc
 import type { AgentProvider } from "../acp/connection.ts"
 import { defaultAgentProvider as codexProvider } from "../acp/registry.ts"
 import { GitInspection } from "../git/inspection.ts"
+import { readCommitDetail, readCommitFileDiff, readGitLog } from "../git/log.ts"
+import { GitOperations } from "../git/operations.ts"
 import { prepareGitWorkspace } from "../git/preparation.ts"
 import type { DaemonCatalog } from "../machine/catalog.ts"
 import type { AgentProviders } from "../providers/providers.ts"
@@ -86,6 +88,7 @@ export class AgentSessions {
   readonly #presence = new SessionPresence()
   readonly #pendingVisits = new Set<{ sessionId: string; connectionId: string }>()
   readonly #git = new GitInspection()
+  readonly #gitOps = new GitOperations(this.#git)
   readonly #references: ComposerReferences
   readonly #discovery: AgentDiscovery
   readonly #provisioning: SessionProvisioning
@@ -421,7 +424,11 @@ export class AgentSessions {
       return this.journal.command(requiredString(params.operationId, "operation ID"))
     }
     if (method === "_deskfleet/git/branches" || method === "_deskfleet/git/prepare"
-      || method === "_deskfleet/git/status" || method === "_deskfleet/git/diff") return this.#gitQuery(method, params, actor)
+      || method === "_deskfleet/git/status" || method === "_deskfleet/git/diff"
+      || method === "_deskfleet/git/stage" || method === "_deskfleet/git/unstage"
+      || method === "_deskfleet/git/commit" || method === "_deskfleet/git/push"
+      || method === "_deskfleet/git/log" || method === "_deskfleet/git/commit-detail"
+      || method === "_deskfleet/git/commit-diff") return this.#gitQuery(method, params, actor)
     const operationId = requiredString(params.operationId, "operation ID")
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u.test(operationId)) throw new Error("Invalid operation ID")
     // Requests sharing an id are checked after the first completes; no caller
@@ -470,7 +477,14 @@ export class AgentSessions {
     return this.#references.resolve(params)
   }
 
-  async #gitQuery(method: "_deskfleet/git/branches" | "_deskfleet/git/prepare" | "_deskfleet/git/status" | "_deskfleet/git/diff", params: Record<string, unknown>, actor: AgentActor): Promise<unknown> {
+  async #gitQuery(
+    method:
+      | "_deskfleet/git/branches" | "_deskfleet/git/prepare" | "_deskfleet/git/status" | "_deskfleet/git/diff"
+      | "_deskfleet/git/stage" | "_deskfleet/git/unstage" | "_deskfleet/git/commit" | "_deskfleet/git/push"
+      | "_deskfleet/git/log" | "_deskfleet/git/commit-detail" | "_deskfleet/git/commit-diff",
+    params: Record<string, unknown>,
+    actor: AgentActor,
+  ): Promise<unknown> {
     if (method === "_deskfleet/git/branches") {
       const workspaceId = recordId(params.workspaceId, "Workspace ID")
       const directory = (await this.#workspaceDirectories(workspaceId))[0]
@@ -489,13 +503,85 @@ export class AgentSessions {
     }
     const sessionId = recordId(params.sessionId, "Session ID")
     const directories = await this.#worktreeDirectories(sessionId)
+    if (method === "_deskfleet/git/stage" || method === "_deskfleet/git/unstage"
+      || method === "_deskfleet/git/commit" || method === "_deskfleet/git/push") {
+      if (actor.kind !== "user" || !actor.userId || !actor.deviceId) throw new Error("A verified user and login session are required")
+      const repositoryId = requiredString(params.repositoryId, "repository ID")
+      if (method === "_deskfleet/git/stage" || method === "_deskfleet/git/unstage") {
+        if (params.all !== undefined && typeof params.all !== "boolean") throw new Error("Invalid Git stage all flag")
+        if (params.paths !== undefined && (!Array.isArray(params.paths) || !params.paths.every(item => typeof item === "string"))) {
+          throw new Error("Invalid Git paths")
+        }
+        const request = {
+          sessionId,
+          repositoryId,
+          ...(params.all !== undefined ? { all: params.all } : {}),
+          ...(params.paths !== undefined ? { paths: params.paths as string[] } : {}),
+        }
+        return this.#track(method === "_deskfleet/git/stage"
+          ? this.#gitOps.stage(request, directories)
+          : this.#gitOps.unstage(request, directories))
+      }
+      const workspaceTrusted = await this.#catalog.isSessionWorkspaceTrusted(sessionId)
+      if (method === "_deskfleet/git/commit") {
+        if (typeof params.message !== "string") throw new Error("Commit message is required")
+        if (params.amend !== undefined && typeof params.amend !== "boolean") throw new Error("Invalid Git amend flag")
+        return this.#track(this.#gitOps.commit({
+          sessionId,
+          repositoryId,
+          message: params.message,
+          ...(params.amend !== undefined ? { amend: params.amend } : {}),
+        }, directories, workspaceTrusted))
+      }
+      if (params.remote !== undefined && typeof params.remote !== "string") throw new Error("Invalid Git remote")
+      if (params.branch !== undefined && typeof params.branch !== "string") throw new Error("Invalid Git branch")
+      if (params.setUpstream !== undefined && typeof params.setUpstream !== "boolean") throw new Error("Invalid Git upstream flag")
+      return this.#track(this.#gitOps.push({
+        sessionId,
+        repositoryId,
+        ...(params.remote !== undefined ? { remote: params.remote } : {}),
+        ...(params.branch !== undefined ? { branch: params.branch } : {}),
+        ...(params.setUpstream !== undefined ? { setUpstream: params.setUpstream } : {}),
+      }, directories, workspaceTrusted))
+    }
+    if (method === "_deskfleet/git/log") {
+      const repositoryId = requiredString(params.repositoryId, "repository ID")
+      if (params.scope !== undefined && params.scope !== "head" && params.scope !== "all") throw new Error("Invalid Git log scope")
+      if (params.limit !== undefined && (!Number.isSafeInteger(params.limit) || Number(params.limit) <= 0)) throw new Error("Invalid Git log limit")
+      if (params.skip !== undefined && (!Number.isSafeInteger(params.skip) || Number(params.skip) < 0)) throw new Error("Invalid Git log offset")
+      return readGitLog({
+        sessionId,
+        repositoryId,
+        ...(params.scope ? { scope: params.scope } : {}),
+        ...(params.limit !== undefined ? { limit: params.limit as number } : {}),
+        ...(params.skip !== undefined ? { skip: params.skip as number } : {}),
+      }, directories)
+    }
+    if (method === "_deskfleet/git/commit-detail") {
+      return readCommitDetail({
+        sessionId,
+        repositoryId: requiredString(params.repositoryId, "repository ID"),
+        oid: requiredString(params.oid, "commit OID"),
+      }, directories)
+    }
+    if (method === "_deskfleet/git/commit-diff") {
+      if (params.ignoreWhitespace !== undefined && typeof params.ignoreWhitespace !== "boolean") throw new Error("Invalid Git whitespace flag")
+      return readCommitFileDiff({
+        sessionId,
+        repositoryId: requiredString(params.repositoryId, "repository ID"),
+        oid: requiredString(params.oid, "commit OID"),
+        path: requiredString(params.path, "file path"),
+        ...(params.ignoreWhitespace === true ? { ignoreWhitespace: true } : {}),
+      }, directories)
+    }
     const mode = params.mode
     if (mode !== undefined && mode !== "base" && mode !== "uncommitted") throw new Error("Invalid Git mode")
     const effectiveMode = mode ?? "uncommitted"
     const baseBranch = effectiveMode === "base" ? await this.#sessionBaseBranch(sessionId) : undefined
     if (method === "_deskfleet/git/status") {
       if (params.force !== undefined && typeof params.force !== "boolean") throw new Error("Invalid Git refresh flag")
-      return this.#git.status(sessionId, directories, params.force === true, effectiveMode, baseBranch)
+      const workspaceTrusted = await this.#catalog.isSessionWorkspaceTrusted(sessionId)
+      return this.#git.status(sessionId, directories, params.force === true, effectiveMode, baseBranch, workspaceTrusted)
     }
     const kind = params.kind
     if (kind !== "branch" && kind !== "staged" && kind !== "unstaged" && kind !== "untracked") throw new Error("Invalid Git diff kind")

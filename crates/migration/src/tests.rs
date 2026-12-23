@@ -34,7 +34,7 @@ async fn upgrade_baseline<M: MigratorTrait>() {
     M::up(&db, None).await.unwrap();
     assert_eq!(
         Migrator::get_pending_migrations(&db).await.unwrap().len(),
-        5
+        6
     );
 
     Migrator::up(&db, None).await.unwrap();
@@ -58,9 +58,10 @@ async fn upgrade_baseline<M: MigratorTrait>() {
             .unwrap()
             .is_empty()
     );
+    assert!(schema.has_column("workspaces", "trusted").await.unwrap());
     assert_eq!(
         Migrator::get_applied_migrations(&db).await.unwrap().len(),
-        8
+        9
     );
 
     assert!(schema.has_table("super_agent_state").await.unwrap());
@@ -140,7 +141,7 @@ async fn query_indexes_upgrade_existing_receipts_without_rewriting_audit_json() 
         "{\"sessionId\":\"10\"}"
     );
     assert_eq!(row.try_get::<i64>("", "revision").unwrap(), 0);
-    Migrator::down(&db, Some(3)).await.unwrap();
+    Migrator::down(&db, Some(4)).await.unwrap();
     assert!(
         !SchemaManager::new(&db)
             .has_column("agent_commands", "revision")

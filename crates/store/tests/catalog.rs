@@ -35,6 +35,7 @@ async fn workspace_creation_always_includes_one_main_with_ordered_actual_directo
             machine.id,
             "storefront",
             directories(&[r"C:\code\web", "/services/api"]),
+            false,
         )
         .await
         .unwrap();
@@ -50,7 +51,7 @@ async fn workspace_creation_always_includes_one_main_with_ordered_actual_directo
         Some(workspace.clone())
     );
     let sibling = catalog
-        .create_workspace(machine.id, "storefront", directories(&["/notes"]))
+        .create_workspace(machine.id, "storefront", directories(&["/notes"]), false)
         .await
         .unwrap();
     assert!(sibling.workspace.id > workspace.workspace.id);
@@ -59,7 +60,7 @@ async fn workspace_creation_always_includes_one_main_with_ordered_actual_directo
         .await
         .unwrap();
     let other_workspace = catalog
-        .create_workspace(other.id, "storefront", directories(&["/other"]))
+        .create_workspace(other.id, "storefront", directories(&["/other"]), false)
         .await
         .unwrap();
     assert_eq!(
@@ -76,9 +77,15 @@ async fn workspace_creation_always_includes_one_main_with_ordered_actual_directo
 async fn session_lifetime_owns_copies_and_workspace_edits_only_change_main() {
     let (catalog, machine) = fixture().await;
     let workspace = catalog
-        .create_workspace(machine.id, "workspace", directories(&["/checkout", "/api"]))
+        .create_workspace(
+            machine.id,
+            "workspace",
+            directories(&["/checkout", "/api"]),
+            true,
+        )
         .await
         .unwrap();
+    assert!(workspace.workspace.trusted);
     let id = workspace.workspace.id;
     let main_id = workspace.worktrees[0].id;
     let session = catalog
@@ -117,9 +124,11 @@ async fn session_lifetime_owns_copies_and_workspace_edits_only_change_main() {
             id,
             "renamed",
             directories(&["/new-api", "/new-web"]),
+            None,
         )
         .await
         .unwrap();
+    assert!(updated.workspace.trusted);
     assert_eq!(updated.worktrees.len(), 2);
     assert_eq!(updated.worktrees[0].id, main_id);
     assert_eq!(
@@ -163,11 +172,11 @@ async fn session_lifetime_owns_copies_and_workspace_edits_only_change_main() {
 async fn schema_rejects_second_main_cross_workspace_session_and_orphan_directories() {
     let (catalog, machine) = fixture().await;
     let first = catalog
-        .create_workspace(machine.id, "first", directories(&["/first"]))
+        .create_workspace(machine.id, "first", directories(&["/first"]), false)
         .await
         .unwrap();
     let second = catalog
-        .create_workspace(machine.id, "second", directories(&["/second"]))
+        .create_workspace(machine.id, "second", directories(&["/second"]), false)
         .await
         .unwrap();
     let session = catalog
@@ -240,7 +249,7 @@ async fn schema_rejects_second_main_cross_workspace_session_and_orphan_directori
 async fn failed_directory_writes_roll_back_workspace_and_session_worktrees() {
     let (catalog, machine) = fixture().await;
     let original = catalog
-        .create_workspace(machine.id, "original", directories(&["/original"]))
+        .create_workspace(machine.id, "original", directories(&["/original"]), false)
         .await
         .unwrap();
     catalog.database().execute_unprepared(
@@ -249,7 +258,7 @@ async fn failed_directory_writes_roll_back_workspace_and_session_worktrees() {
     let rejected = directories(&["/valid", "/reject"]);
     assert!(
         catalog
-            .create_workspace(machine.id, "incomplete", rejected.clone())
+            .create_workspace(machine.id, "incomplete", rejected.clone(), false)
             .await
             .is_err()
     );
@@ -259,7 +268,8 @@ async fn failed_directory_writes_roll_back_workspace_and_session_worktrees() {
                 machine.id,
                 original.workspace.id,
                 "not saved",
-                rejected.clone()
+                rejected.clone(),
+                Some(true),
             )
             .await
             .is_err()
@@ -299,7 +309,7 @@ async fn failed_directory_writes_roll_back_workspace_and_session_worktrees() {
 async fn invalid_persisted_main_context_is_reported_and_migrations_round_trip() {
     let (catalog, machine) = fixture().await;
     let value = catalog
-        .create_workspace(machine.id, "workspace", directories(&["/checkout"]))
+        .create_workspace(machine.id, "workspace", directories(&["/checkout"]), false)
         .await
         .unwrap();
     worktree_directory::Entity::delete_many()
@@ -335,7 +345,7 @@ async fn invalid_persisted_main_context_is_reported_and_migrations_round_trip() 
     let team = catalog.create_team("restored").await.unwrap();
     let machine = catalog.create_machine(team.id, "restored").await.unwrap();
     let restored = catalog
-        .create_workspace(machine.id, "restored", directories(&["/restored"]))
+        .create_workspace(machine.id, "restored", directories(&["/restored"]), false)
         .await
         .unwrap();
     assert_eq!(restored.worktrees.len(), 1);
@@ -370,7 +380,7 @@ async fn machine_session_worktrees_filter_ownership_without_binding_every_sessio
         .await
         .unwrap();
     let workspace = catalog
-        .create_workspace(machine.id, "workspace", directories(&["/workspace"]))
+        .create_workspace(machine.id, "workspace", directories(&["/workspace"]), false)
         .await
         .unwrap();
     let nested = catalog

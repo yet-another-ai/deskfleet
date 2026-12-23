@@ -8,8 +8,8 @@ export const CATALOG_CHANGED_EVENT = "deskfleet:catalog-changed"
 export interface CatalogApi {
   /** Live reads require the owning daemon; ordinary reads can use its synchronized replica. */
   list(options?: { live?: boolean; background?: boolean }): Promise<CatalogSnapshot>
-  createWorkspace(name: string, directories: CatalogDirectory[]): Promise<CatalogWorkspace>
-  updateWorkspace(workspaceId: string, name: string, directories: CatalogDirectory[]): Promise<CatalogWorkspace>
+  createWorkspace(name: string, directories: CatalogDirectory[], trusted?: boolean): Promise<CatalogWorkspace>
+  updateWorkspace(workspaceId: string, name: string, directories: CatalogDirectory[], trusted?: boolean): Promise<CatalogWorkspace>
   deleteWorkspace(workspaceId: string): Promise<void>
   onChanged(listener: (sessionId?: string) => void): () => void
 }

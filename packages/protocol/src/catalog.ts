@@ -12,6 +12,7 @@ export interface CatalogWorktree {
 export interface CatalogWorkspace {
   id: string
   name: string
+  trusted?: boolean
   worktrees: CatalogWorktree[]
 }
 export interface CatalogWorkspaceSession {
@@ -56,8 +57,8 @@ export interface ManagedWorkspaceSession extends CatalogWorkspaceSession {
 
 export interface CatalogMethods {
   catalogList: { params: Record<string, never>; result: CatalogSnapshot }
-  workspaceCreate: { params: { name: string; directories: CatalogDirectory[] }; result: CatalogWorkspace }
-  workspaceUpdate: { params: { workspaceId: string; name: string; directories: CatalogDirectory[] }; result: CatalogWorkspace }
+  workspaceCreate: { params: { name: string; directories: CatalogDirectory[]; trusted?: boolean }; result: CatalogWorkspace }
+  workspaceUpdate: { params: { workspaceId: string; name: string; directories: CatalogDirectory[]; trusted?: boolean }; result: CatalogWorkspace }
   workspaceDelete: { params: { workspaceId: string }; result: null }
   workspaceSessionCreate: { params: { workspaceId: string }; result: ManagedWorkspaceSession }
   workspaceSessionDestroy: { params: { sessionId: string }; result: null }
@@ -85,6 +86,7 @@ export function validateCatalogParams(method: keyof CatalogMethods, params: Reco
   if (method === "workspaceSessionDestroy") resourceId(params.sessionId)
   if (method !== "workspaceCreate" && method !== "workspaceUpdate") return
   name(params.name)
+  if (params.trusted !== undefined && typeof params.trusted !== "boolean") throw new Error("Invalid workspace trust flag")
   if (!Array.isArray(params.directories) || params.directories.length === 0) throw new Error("A workspace needs at least one directory")
   const paths = new Set<string>()
   for (const directory of params.directories as unknown[]) {

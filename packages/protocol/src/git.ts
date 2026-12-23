@@ -2,6 +2,11 @@
 export type GitChangesMode = "base" | "uncommitted"
 export type GitChangeKind = "branch" | "staged" | "unstaged" | "untracked"
 export type GitFileStatus = "modified" | "added" | "deleted" | "renamed" | "copied" | "untracked" | "conflicted" | "typeChanged"
+export type GitOperationState = "merge" | "rebase" | "cherry-pick" | "revert"
+export type GitLogScope = "head" | "all"
+export type GitCommitRefKind = "head" | "local" | "remote" | "tag"
+
+export const GIT_WORKSPACE_UNTRUSTED_CODE = "GIT_WORKSPACE_UNTRUSTED"
 
 export interface GitFileChange {
   path: string
@@ -18,6 +23,14 @@ export interface GitRepositoryStatus {
   root: string
   branch: string | null
   head: string | null
+  /** Upstream tracking branch (e.g. `origin/main`), null when none is configured. */
+  upstream?: string | null
+  /** Local commits ahead of upstream. */
+  ahead?: number
+  /** Remote commits behind upstream. */
+  behind?: number
+  /** Active multi-step Git operation in progress, if any. */
+  operationState?: GitOperationState | null
   /** Resolved base branch when inspecting in `base` mode; null when unavailable. */
   baseBranch?: string | null
   changes: GitFileChange[]
@@ -26,6 +39,8 @@ export interface GitRepositoryStatus {
 
 export interface GitStatusSnapshot {
   sessionId: string
+  /** Whether the Session's owning Workspace trusts local Git hooks on this machine. */
+  workspaceTrusted?: boolean
   repositories: GitRepositoryStatus[]
   /** Multiple bindings may refer to one checkout. Null means a non-Git directory. */
   directories: { path: string; repositoryId: string | null; error?: string }[]
@@ -83,4 +98,120 @@ export interface GitFileDiff extends GitDiffRequest {
   newContent?: string
   /** True when file context was requested but exceeded the context read limit. */
   contextTruncated?: boolean
+}
+
+export interface GitStageRequest {
+  sessionId: string
+  repositoryId: string
+  paths?: string[]
+  all?: boolean
+}
+
+export interface GitUnstageRequest {
+  sessionId: string
+  repositoryId: string
+  paths?: string[]
+  all?: boolean
+}
+
+export interface GitCommitRequest {
+  sessionId: string
+  repositoryId: string
+  message: string
+  amend?: boolean
+}
+
+export interface GitCommitResult {
+  oid: string
+  summary: string
+  output?: string
+}
+
+export interface GitPushRequest {
+  sessionId: string
+  repositoryId: string
+  remote?: string
+  branch?: string
+  setUpstream?: boolean
+}
+
+export interface GitPushResult {
+  remote: string
+  branch: string
+  output?: string
+}
+
+export interface GitCommitRef {
+  kind: GitCommitRefKind
+  name: string
+}
+
+export interface GitCommitNode {
+  oid: string
+  parents: string[]
+  authorName: string
+  authorEmail: string
+  /** Unix timestamp in seconds. */
+  authoredAt: number
+  subject: string
+  refs: GitCommitRef[]
+}
+
+export interface GitLogRequest {
+  sessionId: string
+  repositoryId: string
+  limit?: number
+  skip?: number
+  scope?: GitLogScope
+}
+
+export interface GitLogResult {
+  repositoryId: string
+  scope: GitLogScope
+  head: string | null
+  commits: GitCommitNode[]
+  hasMore: boolean
+}
+
+export interface GitCommitFileChange {
+  path: string
+  previousPath?: string
+  status: GitFileStatus
+  additions: number | null
+  deletions: number | null
+}
+
+export interface GitCommitDetailRequest {
+  sessionId: string
+  repositoryId: string
+  oid: string
+}
+
+export interface GitCommitDetail {
+  repositoryId: string
+  oid: string
+  parents: string[]
+  authorName: string
+  authorEmail: string
+  authoredAt: number
+  subject: string
+  body: string
+  files: GitCommitFileChange[]
+}
+
+export interface GitCommitFileDiffRequest {
+  sessionId: string
+  repositoryId: string
+  oid: string
+  path: string
+  ignoreWhitespace?: boolean
+}
+
+export interface GitCommitFileDiff {
+  repositoryId: string
+  oid: string
+  path: string
+  patch: string
+  binary: boolean
+  truncated: boolean
 }

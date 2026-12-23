@@ -157,8 +157,8 @@ export function remoteMachineClient(host: HostApi, central: CentralApi, machine:
         name = snapshot.machineName
         return snapshot
       },
-      createWorkspace: (name, directories) => userRpc("workspaceCreate", { name, directories }),
-      updateWorkspace: (workspaceId, name, directories) => userRpc("workspaceUpdate", { workspaceId, name, directories }),
+      createWorkspace: (name, directories, trusted) => userRpc("workspaceCreate", { name, directories, ...(trusted === undefined ? {} : { trusted }) }),
+      updateWorkspace: (workspaceId, name, directories, trusted) => userRpc("workspaceUpdate", { workspaceId, name, directories, ...(trusted === undefined ? {} : { trusted }) }),
       deleteWorkspace: async workspaceId => { await userRpc("workspaceDelete", { workspaceId }) },
       onChanged: listener => { catalogEvents.add(listener); return () => { catalogEvents.delete(listener) } },
     },

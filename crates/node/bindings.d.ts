@@ -20,8 +20,8 @@ export declare class NativeCatalog {
   superAgentFollowUpActions(userId: string, status: string | undefined | null, limit: number, beforeCreatedAt?: string | undefined | null, beforeId?: string | undefined | null): Promise<Array<SuperAgentFollowUpActionRecord>>
   upsertSuperAgentFollowUpAction(record: SuperAgentFollowUpActionRecord): Promise<SuperAgentFollowUpActionRecord>
   snapshot(): Promise<CatalogSnapshot>
-  createWorkspace(name: string, directories: Array<CatalogDirectory>): Promise<CatalogWorkspace>
-  updateWorkspace(workspaceId: string, name: string, directories: Array<CatalogDirectory>): Promise<CatalogWorkspace>
+  createWorkspace(name: string, directories: Array<CatalogDirectory>, trusted?: boolean | undefined | null): Promise<CatalogWorkspace>
+  updateWorkspace(workspaceId: string, name: string, directories: Array<CatalogDirectory>, trusted?: boolean | undefined | null): Promise<CatalogWorkspace>
   deleteWorkspace(workspaceId: string): Promise<void>
   createWorkspaceSession(workspaceId: string): Promise<CatalogWorkspaceSession>
   attachSessionWorktree(sessionId: string, directories: Array<CatalogDirectory>): Promise<CatalogWorktree>
@@ -126,6 +126,7 @@ export interface CatalogSnapshot {
 export interface CatalogWorkspace {
   id: string
   name: string
+  trusted?: boolean
   worktrees: Array<CatalogWorktree>
 }
 
@@ -282,6 +283,9 @@ export type LocalApplicationKind = 'editor' | 'terminal' | 'fileManager'
 
 export type LocalNetworkAccessRequest = 'attempted' | 'unavailable' | 'not-required'
 
+/** Lock the current interactive OS session for the privacy screen emergency action. */
+export declare function lockScreen(): void
+
 /** The capture worker's latest media failure, if `startDesktop` observed it first. */
 export interface MediaFailure {
   message: string
@@ -292,9 +296,6 @@ export type NatFiltering = 'unknown' | 'endpoint-independent' | 'address-depende
 
 /** Report the loaded addon version and platform without requiring a display. */
 export declare function nativeInfo(): NativeInfo
-
-/** Lock the current interactive OS session for the privacy screen emergency action. */
-export declare function lockScreen(): void
 
 /** Build information for the loaded native addon. */
 export interface NativeInfo {

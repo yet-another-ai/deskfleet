@@ -15,6 +15,7 @@ async fn snapshot_keeps_workspaces_and_machine_sessions_in_one_transaction() {
                 path: "/before".into(),
             }])
             .unwrap(),
+            false,
         )
         .await
         .unwrap();

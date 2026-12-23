@@ -27,6 +27,7 @@ pub struct CatalogWorktree {
 pub struct CatalogWorkspace {
     pub id: String,
     pub name: String,
+    pub trusted: Option<bool>,
     pub worktrees: Vec<CatalogWorktree>,
 }
 
@@ -67,6 +68,7 @@ impl From<StoredWorkspace> for CatalogWorkspace {
         Self {
             id: workspace.workspace.id.to_string(),
             name: workspace.workspace.name,
+            trusted: Some(workspace.workspace.trusted),
             worktrees: workspace.worktrees.into_iter().map(Into::into).collect(),
         }
     }
@@ -506,9 +508,14 @@ impl NativeCatalog {
         &self,
         name: String,
         directories: Vec<CatalogDirectory>,
+        trusted: Option<bool>,
     ) -> Result<CatalogWorkspace> {
         self.catalog
-            .create_workspace(&name, directory_bindings(directories)?)
+            .create_workspace(
+                &name,
+                directory_bindings(directories)?,
+                trusted.unwrap_or(false),
+            )
             .await
             .map(Into::into)
             .map_err(native_error)
@@ -520,12 +527,14 @@ impl NativeCatalog {
         workspace_id: String,
         name: String,
         directories: Vec<CatalogDirectory>,
+        trusted: Option<bool>,
     ) -> Result<CatalogWorkspace> {
         self.catalog
             .update_workspace(
                 parse_id(workspace_id)?,
                 &name,
                 directory_bindings(directories)?,
+                trusted,
             )
             .await
             .map(Into::into)

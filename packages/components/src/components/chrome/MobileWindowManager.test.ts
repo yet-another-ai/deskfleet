@@ -78,7 +78,7 @@ async function setup(options: SetupOptions = {}) {
       plugins: [pinia, router, i18n],
       provide: { [platformClientKey as symbol]: clientApi, ...activeShell.provide },
       stubs: {
-        SessionView: true, ChangesPanel: true, WindowToolbar: true,
+        SessionView: true, ChangesPanel: true, SourceControlPanel: true, WindowToolbar: true,
         GithubPanel: { emits: ["insert"], template: '<button data-insert-github @click="$emit(\'insert\')">Insert</button>' },
         SessionDesktopPanel: { props: ["sessionId", "active"], template: '<div data-session-desktops :data-session-id="sessionId" :data-active="String(active)" />' },
         SessionWebPreviewPanel: webPreviewStub,
@@ -284,8 +284,8 @@ test("mobile overview flows full-width new-window actions beneath the card grid 
   expect(actions.element.parentElement?.classList.contains("[container:overview-actions/inline-size]")).toBe(true)
   expect(actions.classes()).toEqual(expect.arrayContaining(["flex", "flex-col", "@[40rem]/overview-actions:flex-row"]))
   expect(stage.style.height).toBe("auto")
-  expect(stage.style.minHeight).toBe("68px")
-  expect(stage.style.paddingTop).toBe("68px")
+  expect(stage.style.minHeight).toBe("120px")
+  expect(stage.style.paddingTop).toBe("120px")
 
   const buttons = actions.findAll("button")
   expect(buttons.map(button => button.text())).toEqual(["Add GitHub tab", "New terminal", "New web preview"])

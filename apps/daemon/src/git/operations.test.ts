@@ -1,0 +1,142 @@
+import assert from "node:assert/strict"
+import { execFile } from "node:child_process"
+import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import test, { type TestContext } from "node:test"
+import { promisify } from "node:util"
+import { GIT_WORKSPACE_UNTRUSTED_CODE } from "@deskfleet/protocol/git"
+import { GitInspection } from "./inspection.ts"
+import { GitOperations } from "./operations.ts"
+
+const execute = promisify(execFile)
+const git = async (root: string, ...args: string[]) => (await execute("git", ["-C", root, ...args], { encoding: "utf8" })).stdout.trimEnd()
+
+async function fixture(context: TestContext): Promise<string> {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "deskfleet-git-ops-")))
+  context.after(() => rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }))
+  return root
+}
+
+async function initRepo(root: string, initial = true): Promise<void> {
+  await mkdir(root, { recursive: true })
+  await git(root, "init", "--initial-branch=main")
+  await git(root, "config", "core.autocrlf", "false")
+  await git(root, "config", "user.name", "deskfleet test")
+  await git(root, "config", "user.email", "test@example.invalid")
+  await git(root, "config", "commit.gpgsign", "false")
+  if (initial) {
+    await writeFile(join(root, "source.txt"), "initial\n")
+    await git(root, "add", ".")
+    await git(root, "commit", "--no-gpg-sign", "-m", "initial")
+  }
+}
+
+test("stage and unstage manage tracked and untracked files including unborn HEAD", async context => {
+  const root = await fixture(context)
+  await initRepo(root, false)
+  const inspection = new GitInspection()
+  const ops = new GitOperations(inspection)
+
+  await writeFile(join(root, "first.txt"), "one\n")
+  await writeFile(join(root, "second.txt"), "two\n")
+  let snapshot = await inspection.status("1", [root], true)
+  const repoId = snapshot.repositories[0]!.id
+  assert.equal(snapshot.repositories[0]!.head, null)
+  assert.deepEqual(snapshot.repositories[0]!.changes.map(c => `${c.kind}:${c.path}`).sort(), ["untracked:first.txt", "untracked:second.txt"])
+
+  await ops.stage({ sessionId: "1", repositoryId: repoId, paths: ["first.txt"] }, [root])
+  snapshot = await inspection.status("1", [root], true)
+  assert.deepEqual(snapshot.repositories[0]!.changes.map(c => `${c.kind}:${c.path}`).sort(), ["staged:first.txt", "untracked:second.txt"])
+
+  // Unstage on unborn HEAD falls back to git rm --cached without deleting the working file.
+  await ops.unstage({ sessionId: "1", repositoryId: repoId, paths: ["first.txt"] }, [root])
+  snapshot = await inspection.status("1", [root], true)
+  assert.deepEqual(snapshot.repositories[0]!.changes.map(c => `${c.kind}:${c.path}`).sort(), ["untracked:first.txt", "untracked:second.txt"])
+  assert.equal(await readFile(join(root, "first.txt"), "utf8"), "one\n")
+
+  await ops.stage({ sessionId: "1", repositoryId: repoId, all: true }, [root])
+  const committed = await ops.commit({ sessionId: "1", repositoryId: repoId, message: "feat: first commit" }, [root], true)
+  assert.match(committed.oid, /^[0-9a-f]{40,}$/u)
+  assert.equal(committed.summary, "feat: first commit")
+
+  await writeFile(join(root, "first.txt"), "updated\n")
+  await ops.stage({ sessionId: "1", repositoryId: repoId, paths: ["first.txt"] }, [root])
+  snapshot = await inspection.status("1", [root], true)
+  assert.deepEqual(snapshot.repositories[0]!.changes.map(c => `${c.kind}:${c.path}`), ["staged:first.txt"])
+
+  await ops.unstage({ sessionId: "1", repositoryId: repoId, all: true }, [root])
+  snapshot = await inspection.status("1", [root], true)
+  assert.deepEqual(snapshot.repositories[0]!.changes.map(c => `${c.kind}:${c.path}`), ["unstaged:first.txt"])
+})
+
+test("commit and push require a trusted workspace and execute local hooks when trusted", async context => {
+  const base = await fixture(context)
+  const root = join(base, "repo")
+  const remote = join(base, "remote.git")
+  await initRepo(root)
+  await mkdir(remote, { recursive: true })
+  await git(remote, "init", "--bare", "--initial-branch=main")
+  await git(root, "remote", "add", "origin", remote)
+
+  const inspection = new GitInspection()
+  const ops = new GitOperations(inspection)
+  const snapshot = await inspection.status("1", [root], true)
+  const repoId = snapshot.repositories[0]!.id
+
+  await writeFile(join(root, "source.txt"), "changed\n")
+  await ops.stage({ sessionId: "1", repositoryId: repoId, paths: ["source.txt"] }, [root])
+
+  await assert.rejects(
+    ops.commit({ sessionId: "1", repositoryId: repoId, message: "blocked" }, [root], false),
+    new RegExp(GIT_WORKSPACE_UNTRUSTED_CODE),
+  )
+  await assert.rejects(
+    ops.push({ sessionId: "1", repositoryId: repoId }, [root], false),
+    new RegExp(GIT_WORKSPACE_UNTRUSTED_CODE),
+  )
+
+  // Install a local pre-commit hook that writes a marker file when executed.
+  const marker = join(base, "hook-ran.txt").replace(/\\/gu, "/")
+  const hookPath = join(root, ".git", "hooks", "pre-commit")
+  await writeFile(hookPath, `#!/bin/sh\necho "ran" > "${marker}"\n`)
+  await chmod(hookPath, 0o755)
+
+  const result = await ops.commit({ sessionId: "1", repositoryId: repoId, message: "feat: with hook" }, [root], true)
+  assert.equal(result.summary, "feat: with hook")
+  assert.equal((await readFile(join(base, "hook-ran.txt"), "utf8")).trim(), "ran")
+
+  const pushed = await ops.push({ sessionId: "1", repositoryId: repoId }, [root], true)
+  assert.equal(pushed.remote, "origin")
+  assert.equal(pushed.branch, "main")
+
+  const afterPush = await inspection.status("1", [root], true)
+  assert.equal(afterPush.repositories[0]!.upstream, "origin/main")
+  assert.equal(afterPush.repositories[0]!.ahead, 0)
+  assert.equal(afterPush.repositories[0]!.behind, 0)
+
+  // Make one more local commit and verify ahead count updates.
+  await writeFile(join(root, "source.txt"), "ahead\n")
+  await ops.stage({ sessionId: "1", repositoryId: repoId, all: true }, [root])
+  await ops.commit({ sessionId: "1", repositoryId: repoId, message: "feat: local ahead" }, [root], true)
+  const aheadStatus = await inspection.status("1", [root], true)
+  assert.equal(aheadStatus.repositories[0]!.ahead, 1)
+  assert.equal(aheadStatus.repositories[0]!.behind, 0)
+})
+
+test("stage rejects path traversal and foreign repositories", async context => {
+  const root = await fixture(context)
+  await initRepo(root)
+  const inspection = new GitInspection()
+  const ops = new GitOperations(inspection)
+  const repoId = (await inspection.status("1", [root], true)).repositories[0]!.id
+
+  await assert.rejects(
+    ops.stage({ sessionId: "1", repositoryId: repoId, paths: ["../escape.txt"] }, [root]),
+    /Invalid Git file path/u,
+  )
+  await assert.rejects(
+    ops.stage({ sessionId: "1", repositoryId: "unknown-repo", all: true }, [root]),
+    /Repository does not belong/u,
+  )
+})

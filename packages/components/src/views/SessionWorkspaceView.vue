@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { MessageSquare, MonitorPlay } from "@lucide/vue"
+import { GitBranch, MessageSquare, MonitorPlay } from "@lucide/vue"
 import { StorageSerializers, useLocalStorage, type RemovableRef } from "@vueuse/core"
 import type { SerializedDockview } from "dockview-vue"
 import { computed, defineAsyncComponent, effectScope, onScopeDispose, ref, useTemplateRef, watch } from "vue"
@@ -14,6 +14,7 @@ import GithubIcon from "../components/common/GithubIcon.vue"
 import SessionDesktopPanel from "../components/desktop/SessionDesktopPanel.vue"
 import ChangesPanel from "../components/details/ChangesPanel.vue"
 import GithubPanel from "../components/details/GithubPanel.vue"
+import SourceControlPanel from "../components/source-control/SourceControlPanel.vue"
 import { useAccountSession } from "../composables/useAccountSession.ts"
 import { usePlatformClient } from "../composables/usePlatformClient.ts"
 import { useSessionLabel } from "../composables/useSessionLabel.ts"
@@ -195,6 +196,15 @@ const windows = computed<WindowItem[]>(() => {
       initialWidth: 288,
       defaultActive: true,
     },
+    {
+      id: "source-control",
+      title: t("sourceControl.title"),
+      icon: GitBranch,
+      kind: "companion",
+      initialWidth: 320,
+      defaultActive: false,
+      lazy: true,
+    },
     ...githubWindows,
     {
       id: "desktops",
@@ -273,6 +283,9 @@ watch(pendingPreviewLocate, request => {
     </template>
     <template #panel-changes="{ compact: isMobile }">
       <ChangesPanel windowed :standalone="isMobile" :class="!isMobile && 'h-full'" />
+    </template>
+    <template #panel-source-control="{ compact: isMobile, active }">
+      <SourceControlPanel windowed :standalone="isMobile" :active="active" :class="!isMobile && 'h-full'" />
     </template>
     <template #panel-github>
       <GithubPanel

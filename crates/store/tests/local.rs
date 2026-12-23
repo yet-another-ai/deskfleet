@@ -68,7 +68,7 @@ async fn local_workspace_and_session_contexts_keep_identity_across_restart() {
     assert!(initial.machine_id.as_i64() > 0);
     assert!(file.path().is_file());
     let workspace = local
-        .create_workspace("storefront", directories(&["/web", "/api"]))
+        .create_workspace("storefront", directories(&["/web", "/api"]), false)
         .await
         .unwrap();
     let session = local
@@ -84,9 +84,11 @@ async fn local_workspace_and_session_contexts_keep_identity_across_restart() {
             workspace.workspace.id,
             "renamed",
             directories(&["/api", "/web"]),
+            Some(true),
         )
         .await
         .unwrap();
+    assert!(changed.workspace.trusted);
     assert_eq!(changed.worktrees[1], owned);
     local.close().await.unwrap();
     let local = LocalCatalog::open(file.path(), "new-hostname")
@@ -125,7 +127,7 @@ async fn local_operations_reject_another_machines_workspace_and_session() {
     let team = catalog.create_team("another team").await.unwrap();
     let machine = catalog.create_machine(team.id, "other-host").await.unwrap();
     let workspace = catalog
-        .create_workspace(machine.id, "private", directories(&["/private"]))
+        .create_workspace(machine.id, "private", directories(&["/private"]), false)
         .await
         .unwrap();
     let session = catalog
@@ -135,7 +137,12 @@ async fn local_operations_reject_another_machines_workspace_and_session() {
     assert!(local.snapshot().await.unwrap().workspaces.is_empty());
     assert!(matches!(
         local
-            .update_workspace(workspace.workspace.id, "modified", directories(&["/tmp"]))
+            .update_workspace(
+                workspace.workspace.id,
+                "modified",
+                directories(&["/tmp"]),
+                None
+            )
             .await,
         Err(StoreError::NotFound {
             kind: "workspace",

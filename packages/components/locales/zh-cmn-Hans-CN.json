@@ -1929,7 +1929,9 @@
     "moveDirectoryUp": "上移目录 {number}",
     "moveDirectoryDown": "下移目录 {number}",
     "newWorkspace": "在 {machine} 上创建工作区",
-    "duplicateDirectory": "此目录已添加。"
+    "duplicateDirectory": "此目录已添加。",
+    "trustWorkspace": "信任此工作区",
+    "trustWorkspaceHint": "允许在源代码管理面板提交或推送时运行仓库本地 Git hooks（如 pre-commit、Husky 等）。"
   },
   "workspace": {
     "notFound": "该工作区不存在。",
@@ -3259,6 +3261,51 @@
       "draft": "待发送",
       "submitted": "已发送",
       "resolved": "已解决"
+    }
+  },
+  "sourceControl": {
+    "title": "源代码管理",
+    "selectRepository": "选择 Git 仓库",
+    "commitMessageLabel": "提交信息",
+    "commitPlaceholder": "输入提交信息（Ctrl+Enter 提交）",
+    "amend": "修改上次提交 (Amend)",
+    "commit": "提交",
+    "amendCommit": "修改提交",
+    "stageAndCommit": "全部暂存并提交",
+    "commitAndPush": "提交并推送",
+    "moreCommitActions": "更多提交操作",
+    "push": "推送",
+    "pushAhead": "推送 ({count})",
+    "publishBranch": "发布分支",
+    "noChangesToCommit": "当前没有可提交的更改。",
+    "commitSuccess": "已提交 {oid}",
+    "pushSuccess": "已推送 {branch} 到 {remote}",
+    "stageFile": "暂存 {path}",
+    "unstageFile": "取消暂存 {path}",
+    "stageGroup": "暂存此分组全部文件",
+    "unstageAll": "取消暂存全部文件",
+    "commitTree": "提交图",
+    "commitScope": "提交历史范围",
+    "logScope": {
+      "head": "当前分支",
+      "all": "全部"
+    },
+    "refreshCommits": "刷新提交图",
+    "loadingCommits": "正在加载提交图…",
+    "loadMoreCommits": "加载更多提交",
+    "resizeCommitTree": "调整提交图高度",
+    "agentWorkingNotice": "当前会话有 Agent 正在运行，提交前请确认暂存区文件。",
+    "untrustedWorkspaceHint": "尚未信任此工作区。信任后才能在提交或推送时执行本地 Git hooks。",
+    "noWorkspaceTrustHint": "未关联工作区的会话无法运行本地 Git hooks。",
+    "trustAction": "信任",
+    "trustDialogTitle": "信任此工作区？",
+    "trustDialogBody": "从 DeskFleet 提交或推送将会在此机器上运行“{name}”仓库中配置的本地 Git hooks。请仅信任你确认安全的仓库。",
+    "trustAndContinue": "信任并继续",
+    "operationState": {
+      "merge": "当前仓库正在进行 Git 合并（merge）。",
+      "rebase": "当前仓库正在进行 Git 变基（rebase）。",
+      "cherry-pick": "当前仓库正在进行 Git 拣选（cherry-pick）。",
+      "revert": "当前仓库正在进行 Git 回退（revert）。"
     }
   }
 }

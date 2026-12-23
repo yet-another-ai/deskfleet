@@ -51,6 +51,7 @@ async fn create_as(local: &LocalCatalog, actor: Option<AgentActor>) -> AgentCrea
                 path: "/repo".into(),
             }])
             .unwrap(),
+            false,
         )
         .await
         .unwrap();

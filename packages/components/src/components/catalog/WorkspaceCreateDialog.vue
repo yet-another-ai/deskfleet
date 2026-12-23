@@ -19,10 +19,12 @@ const browseDirectories = (path?: string) => platformClient.filesystem.listDirec
 const saving = ref(false)
 let created: string | undefined
 
-async function create(name: string, directories: CatalogDirectory[]): Promise<void> {
+async function create(name: string, directories: CatalogDirectory[], trusted: boolean): Promise<void> {
   saving.value = true
   try {
-    const { id } = await fleet.createWorkspace(name, directories)
+    const { id } = trusted
+      ? await fleet.createWorkspace(name, directories, true)
+      : await fleet.createWorkspace(name, directories)
     created = id
     dialog.value?.close()
   } finally { saving.value = false }

@@ -9,7 +9,7 @@ import UiDialog from "../common/UiDialog.vue"
 import OpenWithMenu from "./OpenWithMenu.vue"
 import WorkspaceForm from "./WorkspaceForm.vue"
 
-const props = defineProps<{ workspaceId: string; machineId: string; name: string; directories: CatalogDirectory[]; disabled?: boolean }>()
+const props = defineProps<{ workspaceId: string; machineId: string; name: string; directories: CatalogDirectory[]; trusted?: boolean; disabled?: boolean }>()
 const emit = defineEmits<{ close: [] }>()
 const dialog = useTemplateRef<InstanceType<typeof UiDialog>>("dialog")
 const { t } = useI18n()
@@ -21,10 +21,12 @@ const applicationTarget = computed(() => platformClient.platform !== "web" && ma
   ? { api: platformClient.applications, machineId: props.machineId, workspaceId: props.workspaceId } : undefined)
 const browse = (path?: string) => platformClient.filesystem.listDirectories(path)
 
-async function save(name: string, directories: CatalogDirectory[]): Promise<void> {
+async function save(name: string, directories: CatalogDirectory[], trusted: boolean): Promise<void> {
   saving.value = true
   try {
-    await fleet.updateWorkspace(props.workspaceId, name, directories)
+    const trustChanged = trusted !== Boolean(props.trusted)
+    if (trustChanged) await fleet.updateWorkspace(props.workspaceId, name, directories, trusted)
+    else await fleet.updateWorkspace(props.workspaceId, name, directories)
     dialog.value?.close()
   } finally { saving.value = false }
 }
@@ -36,6 +38,6 @@ async function save(name: string, directories: CatalogDirectory[]): Promise<void
       <DialogTitle class="ui-dialog-title">{{ t('workspace.edit') }}</DialogTitle>
       <OpenWithMenu v-if="applicationTarget" v-bind="applicationTarget" :disabled="disabled || saving || directories.length === 0" />
     </div>
-    <WorkspaceForm :initial="{ name, directories }" :submit-label="t('catalog.save')" :disabled="disabled" :browse="browse" :machine-name="machine?.name ?? ''" :save="save" @cancel="dialog?.close()" />
+    <WorkspaceForm :initial="{ name, directories, trusted }" :submit-label="t('catalog.save')" :disabled="disabled" :browse="browse" :machine-name="machine?.name ?? ''" :save="save" @cancel="dialog?.close()" />
   </UiDialog>
 </template>

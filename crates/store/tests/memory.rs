@@ -16,14 +16,16 @@ async fn memory_catalogs_initialize_independent_identities_and_records() {
     }])
     .unwrap();
     let first_workspace = first
-        .create_workspace("first workspace", directories.clone())
+        .create_workspace("first workspace", directories.clone(), false)
         .await
         .unwrap();
     assert!(second.snapshot().await.unwrap().workspaces.is_empty());
     let second_workspace = second
-        .create_workspace("second workspace", directories)
+        .create_workspace("second workspace", directories, true)
         .await
         .unwrap();
+    assert!(!first_workspace.workspace.trusted);
+    assert!(second_workspace.workspace.trusted);
     assert_eq!(
         first.snapshot().await.unwrap().workspaces,
         vec![first_workspace]
