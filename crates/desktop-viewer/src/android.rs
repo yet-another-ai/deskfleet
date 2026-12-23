@@ -623,10 +623,11 @@ pub(crate) fn send_command(session_id: &str, raw: &str) {
             text,
             paste_code,
             paste_shift,
+            secure,
         }) => {
             send_view_input(
                 session_id,
-                crate::input_text::mobile_commit_events(text, paste_code, paste_shift),
+                crate::input_text::mobile_commit_events(text, paste_code, paste_shift, secure),
             );
         }
         Ok(command) => {

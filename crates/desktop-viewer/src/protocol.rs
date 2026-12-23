@@ -64,13 +64,16 @@ pub(crate) enum Command {
     Input {
         event: deskfleet_input::InputEvent,
     },
-    /// Committed IME text is pasted using the controlled machine's shortcut.
+    /// Committed IME text is pasted using the controlled machine's shortcut,
+    /// or typed as physical keystrokes when `secure` is true.
     Text {
         text: String,
         #[serde(rename = "pasteCode")]
         paste_code: crate::input_text::PasteCode,
         #[serde(default, rename = "pasteShift")]
         paste_shift: bool,
+        #[serde(default)]
+        secure: bool,
     },
     PauseInput {
         paused: bool,

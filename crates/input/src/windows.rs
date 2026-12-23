@@ -54,6 +54,7 @@ impl PlatformInput {
         self.wheel_x = 0.0;
         self.wheel_y = 0.0;
         self.clipboard.reset_sequence();
+        self.focus.reset();
         // Keep physical button mappings until Controller releases old presses.
         Ok(true)
     }

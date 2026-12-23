@@ -1723,7 +1723,7 @@
     "systemKeyboard": "システムキーボード",
     "autoKeyboard": "キーボードを自動で開く",
     "inputBoxPlaceholder": "入力内容はリモートデスクトップに即時送信されます…",
-    "passwordInputPlaceholder": "パスワード入力（即時送信）…",
+    "passwordInputPlaceholder": "パスワード入力…",
     "hackerKeyboard": "Hacker Keyboard",
     "dragMouse": "ドラッグ固定",
     "collapseControls": "操作バーを折りたたむ",

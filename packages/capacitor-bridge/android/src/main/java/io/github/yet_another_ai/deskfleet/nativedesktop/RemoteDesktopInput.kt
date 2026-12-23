@@ -12,6 +12,7 @@ internal class RemoteDesktopInput(
     var enabled = false
     var pasteCode = "ControlLeft"
     var pasteShift = false
+    var secure = false
     var beforePaste: () -> Unit = {}
     // Hacker modifiers apply to the next key; selecting one must not modify remote mouse clicks.
     val modifiers = linkedSetOf<String>()
@@ -109,7 +110,7 @@ internal class RemoteDesktopInput(
             // The native paste batch releases the viewer's held keys.
             clearHolds(false)
             send(JSONObject().put("type", "text").put("text", text).put("pasteCode", pasteCode)
-                .put("pasteShift", pasteShift).toString())
+                .put("pasteShift", pasteShift).put("secure", secure).toString())
         }
     }
 

@@ -1723,7 +1723,7 @@
     "systemKeyboard": "System keyboard",
     "autoKeyboard": "Auto-open keyboard",
     "inputBoxPlaceholder": "Type to send to remote desktop…",
-    "passwordInputPlaceholder": "Password input (sent immediately)…",
+    "passwordInputPlaceholder": "Password input…",
     "hackerKeyboard": "Hacker Keyboard",
     "dragMouse": "Drag lock",
     "collapseControls": "Collapse controls",

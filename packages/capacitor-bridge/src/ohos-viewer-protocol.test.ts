@@ -166,7 +166,10 @@ test("OhosRemoteDesktopInput dispatches one-shot Hacker modifier chords, paste s
   ])
 
   input.commitText("你好")
+  input.secure = true
+  input.commitText("P@ss1")
   expect(commands.map(c => JSON.parse(c))).toEqual([
     { type: "text", text: "你好", pasteCode: "MetaLeft", pasteShift: false },
+    { type: "text", text: "P@ss1", pasteCode: "MetaLeft", pasteShift: false, secure: true },
   ])
 })

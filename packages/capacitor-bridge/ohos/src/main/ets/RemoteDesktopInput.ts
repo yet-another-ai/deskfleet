@@ -90,6 +90,7 @@ export class OhosRemoteDesktopInput {
   enabled: boolean = false;
   pasteCode: string = 'ControlLeft';
   pasteShift: boolean = false;
+  secure: boolean = false;
   modifiers: [boolean, boolean, boolean, boolean] = [false, false, false, false];
 
   private readonly hardwareKeys: Set<string> = new Set<string>();
@@ -176,7 +177,7 @@ export class OhosRemoteDesktopInput {
       return;
     }
     this.clearHolds(false);
-    this.sendCommand(serializeTextCommitCommand(text, this.pasteCode, this.pasteShift));
+    this.sendCommand(serializeTextCommitCommand(text, this.pasteCode, this.pasteShift, this.secure));
   }
 
   private isModifierHeld(code: string): boolean {

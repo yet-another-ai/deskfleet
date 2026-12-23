@@ -37,7 +37,7 @@ export type ViewerCommand =
   | { type: "configure"; control: boolean; audio: boolean }
   | { type: "clipboard"; text: string }
   | { type: "input"; event: DesktopInputMessage }
-  | { type: "text"; text: string; pasteCode: "ControlLeft" | "MetaLeft"; pasteShift?: boolean }
+  | { type: "text"; text: string; pasteCode: "ControlLeft" | "MetaLeft"; pasteShift?: boolean; secure?: boolean }
   | { type: "pauseInput"; paused: boolean }
   | { type: "stop" | "close" }
 

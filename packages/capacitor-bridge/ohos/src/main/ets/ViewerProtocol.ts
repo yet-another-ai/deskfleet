@@ -190,7 +190,16 @@ export function serializeInputWheelCommand(deltaX: number, deltaY: number): stri
   });
 }
 
-export function serializeTextCommitCommand(text: string, pasteCode: string, pasteShift: boolean): string {
+export function serializeTextCommitCommand(text: string, pasteCode: string, pasteShift: boolean, secure: boolean = false): string {
+  if (secure) {
+    return JSON.stringify({
+      type: 'text',
+      text,
+      pasteCode,
+      pasteShift,
+      secure: true,
+    });
+  }
   return JSON.stringify({
     type: 'text',
     text,

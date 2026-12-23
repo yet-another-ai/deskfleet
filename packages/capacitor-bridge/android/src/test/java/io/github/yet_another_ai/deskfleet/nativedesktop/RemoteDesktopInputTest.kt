@@ -165,6 +165,18 @@ class RemoteDesktopInputTest {
         val command = JSONObject(sent.single())
         assertEquals("ControlLeft", command.getString("pasteCode"))
         assertTrue(command.getBoolean("pasteShift"))
+        assertFalse(command.getBoolean("secure"))
+    }
+
+    @Test
+    fun `secure text mode marks committed text for direct keystroke injection`() {
+        val sent = mutableListOf<String>()
+        val input = input(sent).apply { enabled = true; pasteCode = "MetaLeft"; secure = true }
+        input.text("P@ss1")
+        val command = JSONObject(sent.single())
+        assertEquals("text", command.getString("type"))
+        assertEquals("P@ss1", command.getString("text"))
+        assertTrue(command.getBoolean("secure"))
     }
 
     @Test

@@ -160,6 +160,7 @@ internal class RemoteDesktopControls(
             "keyboardSecure" -> {
                 inputSecure = effect.getBoolean("value")
                 keyboard.secure = inputSecure
+                input.secure = inputSecure
             }
             "textFocus" -> textFocus = effect.getJSONObject("value")
             "autoKeyboard" -> autoKeyboard = effect.getBoolean("value")

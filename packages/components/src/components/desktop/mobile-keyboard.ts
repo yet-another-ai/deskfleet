@@ -14,10 +14,63 @@ export function sendDesktopKey(send: Sender, code: string, modifiers: readonly s
   for (const entry of codes.reverse()) send({ type: "key", code: entry, pressed: false, repeat: false })
 }
 
-/** Explicit IME commits use the ordered clipboard + paste path, including Unicode. */
-export function sendDesktopText(send: Sender, raw: string, platform: string, pasteShift = false): void {
+const SHIFTED_SYMBOLS: Record<string, string> = {
+  "!": "Digit1", "@": "Digit2", "#": "Digit3", "$": "Digit4", "%": "Digit5",
+  "^": "Digit6", "&": "Digit7", "*": "Digit8", "(": "Digit9", ")": "Digit0",
+  "_": "Minus", "+": "Equal", "{": "BracketLeft", "}": "BracketRight", "|": "Backslash",
+  ":": "Semicolon", "\"": "Quote", "~": "Backquote", "<": "Comma", ">": "Period", "?": "Slash",
+}
+
+function asciiPhysicalKey(ch: string): readonly [string, boolean] | undefined {
+  if (/^[a-z]$/.test(ch)) return [`Key${ch.toUpperCase()}`, false]
+  if (/^[A-Z]$/.test(ch)) return [`Key${ch}`, true]
+  if (ch === "\t") return ["Tab", false]
+  if (ch === "\n" || ch === "\r") return ["Enter", false]
+  const unshifted = textKey(ch)
+  if (unshifted) return [unshifted, false]
+  const shifted = SHIFTED_SYMBOLS[ch]
+  return shifted ? [shifted, true] : undefined
+}
+
+function sendSecureText(send: Sender, text: string): void {
+  const strokes: (readonly [string, boolean])[] = []
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!
+    if (ch === "\r" && text[i + 1] === "\n") continue
+    const mapped = asciiPhysicalKey(ch)
+    if (mapped) strokes.push(mapped)
+  }
+  if (!strokes.length || !send({ type: "releaseAll" })) return
+  let shiftDown = false
+  for (const [code, shifted] of strokes) {
+    if (shifted !== shiftDown) {
+      if (!send({ type: "key", code: "ShiftLeft", pressed: shifted, repeat: false })) {
+        send({ type: "releaseAll" })
+        return
+      }
+      shiftDown = shifted
+    }
+    if (
+      !send({ type: "key", code, pressed: true, repeat: false })
+      || !send({ type: "key", code, pressed: false, repeat: false })
+    ) {
+      send({ type: "releaseAll" })
+      return
+    }
+  }
+  if (shiftDown && !send({ type: "key", code: "ShiftLeft", pressed: false, repeat: false })) {
+    send({ type: "releaseAll" })
+  }
+}
+
+/** Explicit IME commits use the ordered clipboard + paste path, except secure password inputs which type physical keys directly. */
+export function sendDesktopText(send: Sender, raw: string, platform: string, pasteShift = false, secure = false): void {
   const text = raw.replaceAll("\0", "")
   if (!text || new TextEncoder().encode(text).byteLength > MAX_DESKTOP_CLIPBOARD_BYTES) return
+  if (secure) {
+    sendSecureText(send, text)
+    return
+  }
   if (!send({ type: "releaseAll" }) || !send({ type: "clipboard", text })) return
   sendDesktopKey(send, "KeyV", [platform === "darwin" ? "MetaLeft" : "ControlLeft", ...(pasteShift ? ["ShiftLeft"] : [])])
 }

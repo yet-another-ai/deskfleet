@@ -137,7 +137,7 @@ function input(): void {
   if (!props.enabled || !text) return
   const code = textKey(text)
   if (modifiers.value.length && code) key(code)
-  else { modifiers.value = []; sendDesktopText(props.send, text, props.platform, terminalPaste.value && props.platform !== "darwin") }
+  else { modifiers.value = []; sendDesktopText(props.send, text, props.platform, terminalPaste.value && props.platform !== "darwin", secureInput.value) }
 }
 function beforeInput(event: InputEvent): void {
   if (composing || event.isComposing) return
