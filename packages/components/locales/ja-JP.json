@@ -1881,6 +1881,9 @@
     "truncatedDiff": "差分が大きいため、先頭部分のみ表示しています。",
     "contextTruncated": "ファイルが大きすぎるため、前後の行を展開できません。",
     "addLineComment": "{line} 行目にコメント",
+    "sendReview": "Agent に {count} 件のレビューコメントを送信",
+    "sendReviewAction": "レビューを送信 ({count})",
+    "reviewSubmitFailed": "レビューコメントを送信できませんでした: {error}",
     "changeKind": {
       "branch": "ブランチ変更",
       "staged": "ステージ済み",

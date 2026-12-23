@@ -71,3 +71,27 @@ test("uses singular copy for one changed file", () => {
   expect(view.get("[data-git-total-stats]").text()).toBe("")
   expect(view.get("[data-git-viewed-progress]").text()).toBe("0 / 1 viewed")
 })
+
+test("shows the pending review count and sends or disables the review action", async () => {
+  const view = render()
+  const idle = view.get("[data-git-submit-review]")
+  expect(idle.text()).toContain("Send review (0)")
+  expect(idle.attributes("aria-disabled")).toBe("true")
+  await idle.trigger("click")
+  expect(view.emitted("submitReview")).toBeUndefined()
+
+  await view.setProps({ pendingReviewCount: 2 })
+  const ready = view.get("[data-git-submit-review]")
+  expect(ready.text()).toContain("Send review (2)")
+  expect(ready.attributes("aria-label")).toBe("Send 2 review comments to the Agent")
+  expect(ready.attributes("aria-disabled")).toBeUndefined()
+  await ready.trigger("click")
+  expect(view.emitted("submitReview")).toHaveLength(1)
+
+  await view.setProps({ pendingReviewCount: 2, reviewSubmitting: true })
+  const busy = view.get("[data-git-submit-review]")
+  expect(busy.attributes("aria-busy")).toBe("true")
+  expect(busy.attributes("aria-disabled")).toBe("true")
+  await view.setProps({ pendingReviewCount: 2, reviewSubmitting: false, disabled: true })
+  expect(view.get("[data-git-submit-review]").attributes("aria-disabled")).toBe("true")
+})

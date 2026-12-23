@@ -9,7 +9,9 @@ import type { GitChangeKind, GitChangesMode, GitFileChange } from "@deskfleet/pr
 import { pendingCommentLocate } from "../../composables/useInlineComments.ts"
 import { useFileTarget } from "../../composables/useFileTarget.ts"
 import { useSessionGit } from "../../composables/useSessionGit.ts"
+import { commentThreadsToBlocks, isPendingCommentThread } from "../../services/inline-comments.ts"
 import { useAgentSessionsStore } from "../../stores/agent-sessions.ts"
+import { useInlineCommentsStore } from "../../stores/inline-comments.ts"
 import { usePreviewActions } from "../../stores/previews.ts"
 import UiButton from "../common/UiButton.vue"
 import UiScrollArea from "../common/UiScrollArea.vue"
@@ -88,16 +90,37 @@ const allViewedRepositories = computed<Record<string, true>>(() => {
 })
 const activePinia = getActivePinia()
 const agents = activePinia ? useAgentSessionsStore(activePinia) : undefined
+const inlineComments = activePinia ? useInlineCommentsStore(activePinia) : undefined
+const reviewThreads = computed(() => (inlineComments
+  ? inlineComments.threadsForSession(props.sessionId).filter(thread => thread.anchor.origin?.kind === "git-diff")
+  : []))
+const pendingReviewThreads = computed(() => reviewThreads.value.filter(isPendingCommentThread))
+const reviewSubmitting = ref(false)
+const reviewError = ref<string | null>(null)
 const commentCounts = computed<Record<string, number>>(() => {
   const counts: Record<string, number> = {}
-  for (const item of agents?.draftAttachments?.[props.sessionId] ?? []) {
-    if (item.kind !== "pasted_text" || item.comment?.origin?.kind !== "git-diff") continue
-    const { repositoryId, path, changeKind } = item.comment.origin
-    const key = gitDiffCardKey(repositoryId, path, changeKind)
+  for (const thread of reviewThreads.value) {
+    const origin = thread.anchor.origin
+    if (thread.status === "resolved" || origin?.kind !== "git-diff") continue
+    const key = gitDiffCardKey(origin.repositoryId, origin.path, origin.changeKind)
     counts[key] = (counts[key] ?? 0) + 1
   }
   return counts
 })
+async function submitReview(): Promise<void> {
+  if (!agents || !inlineComments || reviewSubmitting.value || !pendingReviewThreads.value.length) return
+  const threads = pendingReviewThreads.value
+  reviewSubmitting.value = true
+  reviewError.value = null
+  try {
+    await agents.submit(props.sessionId, commentThreadsToBlocks(threads), "backlog", undefined, null)
+    inlineComments.markSubmitted(props.sessionId, threads.map(thread => thread.id))
+  } catch (reason) {
+    reviewError.value = t("panel.reviewSubmitFailed", { error: reason instanceof Error ? reason.message : String(reason) })
+  } finally {
+    reviewSubmitting.value = false
+  }
+}
 
 const cardsArea = useTemplateRef<InstanceType<typeof UiScrollArea>>("cardsArea")
 const cardElements = new Map<string, HTMLElement>()
@@ -303,14 +326,18 @@ watch(repositories, (next) => {
         :wrap="wrap"
         :hide-viewed="hideViewed"
         :ignore-whitespace="ignoreWhitespace"
+        :pending-review-count="pendingReviewThreads.length"
+        :review-submitting="reviewSubmitting"
         :disabled="!connected"
         @expand-all="expandAll"
         @collapse-all="collapseAll"
+        @submit-review="submitReview"
         @update:view-mode="viewMode = $event"
         @update:wrap="wrap = $event"
         @update:hide-viewed="hideViewed = $event"
         @update:ignore-whitespace="ignoreWhitespace = $event"
       />
+      <p v-if="reviewError" class="m-0 shrink-0 border-b border-ui-border px-3 py-2 text-[13px] text-ui-danger" role="alert" data-git-review-error>{{ reviewError }}</p>
       <div
         id="git-file-tree"
         class="flex min-h-0 min-w-0 flex-1 overflow-hidden"

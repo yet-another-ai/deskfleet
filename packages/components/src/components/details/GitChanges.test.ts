@@ -3,11 +3,12 @@ import { createPinia } from "pinia"
 import { computed, nextTick, ref, shallowRef, toValue, type MaybeRefOrGetter } from "vue"
 import { afterEach, beforeEach, expect, test, vi } from "vitest"
 import type { GitChangesMode, GitFileChange, GitFileDiff, GitStatusSnapshot } from "@deskfleet/protocol/git"
-import type { ComposerAttachment } from "../../services/composer-attachments.ts"
 import { pendingCommentLocate } from "../../composables/useInlineComments.ts"
+import { commentThreadsToBlocks } from "../../services/inline-comments.ts"
 import { gitDiffCardKey, type GitDiffCard } from "./git-diff-card.ts"
 import { i18n } from "../../i18n/index.ts"
 import { useAgentSessionsStore } from "../../stores/agent-sessions.ts"
+import { useInlineCommentsStore } from "../../stores/inline-comments.ts"
 import GitChanges from "./GitChanges.vue"
 import GitChangesToolbar from "./GitChangesToolbar.vue"
 
@@ -293,30 +294,17 @@ test("opens the file tree by default on wide panels with a resizable splitter an
   }
 })
 
-test("shows comment counts from draft attachments in the file tree", async () => {
+test("shows comment counts from foundation threads in the file tree and ignores resolved ones", async () => {
   state.snapshot.value = {
     sessionId: "11",
     repositories: [{ id: "repo", root: "/code/repo", branch: "main", head: "abcdef123456", changes: [change()] }],
     directories: [],
   }
   const pinia = createPinia()
-  const agents = useAgentSessionsStore(pinia)
-  const attachment: ComposerAttachment = {
-    id: "att-1",
-    kind: "pasted_text",
-    label: "src/app.ts · L2",
-    uri: "deskfleet://git-diff/src/app.ts",
-    text: "@@ src/app.ts (unstaged, L2) @@\n same",
-    lines: 2,
-    comment: {
-      kind: "lines",
-      targetKey: "git-diff:unstaged:src/app.ts",
-      origin: { kind: "git-diff", repositoryId: "repo", path: "src/app.ts", changeKind: "unstaged" },
-      startIndex: 0,
-      endIndex: 0,
-    },
-  }
-  agents.draftAttachments["11"] = [attachment]
+  const comments = useInlineCommentsStore(pinia)
+  comments.createThread({ ...reviewThread("src/app.ts", "unstaged", "L2"), sessionId: "11", body: "Rename this constant" })
+  const resolved = comments.createThread({ ...reviewThread("src/app.ts", "unstaged", "L4"), sessionId: "11", body: "Resolved note" })
+  comments.resolveThread("11", resolved.id)
   const view = mount(GitChanges, { props: { sessionId: "11", enabled: true }, global: { ...global, plugins: [pinia, i18n] } })
   wrappers.push(view)
   await view.get('button[aria-label="Show file tree"]').trigger("click")
@@ -584,7 +572,11 @@ test("unhides and scrolls to a viewed file when locating its comment", async () 
     repositories: [{ id: "repo", root: "/code/repo", branch: "main", head: "abcdef123456", changes: [change({ path: "src/app.ts" })] }],
     directories: [],
   }
-  const view = panel()
+  const pinia = createPinia()
+  const comments = useInlineCommentsStore(pinia)
+  const thread = comments.createThread({ ...reviewThread("src/app.ts", "unstaged", "L2"), sessionId: "11", body: "Rename this constant" })
+  const view = mount(GitChanges, { props: { sessionId: "11", enabled: true }, global: { ...global, plugins: [pinia, i18n] } })
+  wrappers.push(view)
   const toolbar = view.findComponent(GitChangesToolbar)
   await view.get('[data-git-cards] article[data-git-path="src/app.ts"] [data-git-viewed-checkbox]').trigger("click")
   await flushPromises()
@@ -592,18 +584,7 @@ test("unhides and scrolls to a viewed file when locating its comment", async () 
   await flushPromises()
   expect(view.find("[data-git-cards] article").exists()).toBe(false)
   const scroll = vi.spyOn(HTMLElement.prototype, "scrollIntoView").mockImplementation(() => {})
-  pendingCommentLocate.value = {
-    seq: 1,
-    id: "att-1",
-    sessionId: "11",
-    comment: {
-      kind: "lines",
-      targetKey: "git-diff:unstaged:src/app.ts",
-      origin: { kind: "git-diff", repositoryId: "repo", path: "src/app.ts", changeKind: "unstaged" },
-      startIndex: 0,
-      endIndex: 0,
-    },
-  }
+  comments.locateThread("11", thread.id)
   await flushPromises()
   await nextTick()
   expect(toolbar.props("hideViewed")).toBe(false)
@@ -660,4 +641,86 @@ test("requests diff context and updates whitespace hiding from the settings menu
   await nextTick()
   expect(toolbar.props("ignoreWhitespace")).toBe(true)
   expect(toValue(activeOptions?.ignoreWhitespace)).toBe(true)
+})
+
+
+function reviewThread(path: string, kind: "staged" | "unstaged", range: string) {
+  return {
+    label: `${path} · ${range}`,
+    uri: `deskfleet://git-diff/${encodeURIComponent(`${path} · ${range}`)}`,
+    quote: `@@ ${path} (${kind}, ${range}) @@\n-old\n+new`,
+    anchor: {
+      kind: "lines" as const,
+      targetKey: `git-diff:${kind}:${path}`,
+      origin: { kind: "git-diff" as const, repositoryId: "repo", path, changeKind: kind },
+      startIndex: 1,
+      endIndex: 1,
+    },
+  }
+}
+
+test("toolbar sends pending git-diff threads through the foundation and marks them submitted", async () => {
+  state.snapshot.value = {
+    sessionId: "11",
+    repositories: [{ id: "repo", root: "/code/repo", branch: "main", head: "abcdef123456", changes: [change()] }],
+    directories: [],
+  }
+  const pinia = createPinia()
+  const agents = useAgentSessionsStore(pinia)
+  const comments = useInlineCommentsStore(pinia)
+  const first = comments.createThread({ ...reviewThread("src/app.ts", "unstaged", "L2"), sessionId: "11", body: "Rename this constant" })
+  const second = comments.createThread({ ...reviewThread("src/other.ts", "staged", "L10-L12"), sessionId: "11", body: "Add a test\nand update docs" })
+  const unrelated = comments.createThread({
+    sessionId: "11",
+    label: "plan.md · L3",
+    uri: "deskfleet://comment/blocks/plan",
+    quote: "@@ plan.md (L3) @@\nShip it.",
+    body: "Preview note",
+    anchor: { kind: "blocks", targetKey: "preview:plan.md:markdown", startIndex: 1, endIndex: 1, startLine: 3, endLine: 3 },
+  })
+  agents.drafts["11"] = "unsent draft"
+  agents.draftAttachments["11"] = [{ id: "keep", kind: "pasted_text", text: "keep me", lines: 1 }]
+  const submit = vi.spyOn(agents, "submit").mockResolvedValue(undefined as never)
+  const view = mount(GitChanges, { props: { sessionId: "11", enabled: true }, global: { ...global, plugins: [pinia, i18n] } })
+  wrappers.push(view)
+  await flushPromises()
+
+  const send = view.get("[data-git-submit-review]")
+  expect(send.text()).toContain("Send review (2)")
+  await send.trigger("click")
+  await flushPromises()
+  expect(submit).toHaveBeenCalledTimes(1)
+  expect(submit).toHaveBeenCalledWith("11", commentThreadsToBlocks([first, second]), "backlog", undefined, null)
+  expect(comments.findThread("11", first.id)?.status).toBe("submitted")
+  expect(comments.findThread("11", second.id)?.status).toBe("submitted")
+  expect(comments.pendingThreads("11").map(thread => thread.id)).toEqual([unrelated.id])
+  expect(agents.drafts["11"]).toBe("unsent draft")
+  expect(agents.draftAttachments["11"]).toEqual([{ id: "keep", kind: "pasted_text", text: "keep me", lines: 1 }])
+  expect(view.get("[data-git-submit-review]").text()).toContain("Send review (0)")
+  expect(view.get("[data-git-submit-review]").attributes("aria-disabled")).toBe("true")
+})
+
+test("review submission failure shows an error and keeps pending threads", async () => {
+  state.snapshot.value = {
+    sessionId: "11",
+    repositories: [{ id: "repo", root: "/code/repo", branch: "main", head: "abcdef123456", changes: [change()] }],
+    directories: [],
+  }
+  const pinia = createPinia()
+  const agents = useAgentSessionsStore(pinia)
+  const comments = useInlineCommentsStore(pinia)
+  const thread = comments.createThread({ ...reviewThread("src/app.ts", "unstaged", "L2"), sessionId: "11", body: "Rename this constant" })
+  vi.spyOn(agents, "submit").mockRejectedValueOnce(new Error("Relay offline"))
+  const view = mount(GitChanges, { props: { sessionId: "11", enabled: true }, global: { ...global, plugins: [pinia, i18n] } })
+  wrappers.push(view)
+  await flushPromises()
+
+  await view.get("[data-git-submit-review]").trigger("click")
+  await flushPromises()
+  expect(view.get("[data-git-review-error]").text()).toBe("Could not send review comments: Relay offline")
+  expect(comments.findThread("11", thread.id)?.status).toBe("draft")
+  expect(comments.pendingThreads("11").map(item => item.id)).toEqual([thread.id])
+  const send = view.get("[data-git-submit-review]")
+  expect(send.attributes("aria-disabled")).toBeUndefined()
+  expect(send.attributes("aria-busy")).toBeUndefined()
 })

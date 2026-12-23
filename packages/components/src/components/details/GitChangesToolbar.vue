@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ChevronsDownUp, ChevronsUpDown, Columns2, FileDiff, SlidersHorizontal } from "@lucide/vue"
+import { ChevronsDownUp, ChevronsUpDown, Columns2, FileDiff, Send, SlidersHorizontal } from "@lucide/vue"
 import { ProgressIndicator, ProgressRoot } from "reka-ui"
 import { computed } from "vue"
 import { useI18n } from "vue-i18n"
@@ -17,11 +17,14 @@ const props = withDefaults(defineProps<{
   wrap: boolean
   hideViewed: boolean
   ignoreWhitespace?: boolean
+  pendingReviewCount?: number
+  reviewSubmitting?: boolean
   disabled?: boolean
-}>(), { ignoreWhitespace: false, disabled: false })
+}>(), { ignoreWhitespace: false, pendingReviewCount: 0, reviewSubmitting: false, disabled: false })
 const emit = defineEmits<{
   expandAll: []
   collapseAll: []
+  submitReview: []
   "update:viewMode": [value: "unified" | "split"]
   "update:wrap": [value: boolean]
   "update:hideViewed": [value: boolean]
@@ -53,6 +56,19 @@ const progress = computed(() => props.summary.files > 0
       <span class="whitespace-nowrap tabular-nums">{{ t("panel.viewedCount", { viewed: viewedCount, total: summary.files }) }}</span>
     </div>
     <div class="ml-auto flex shrink-0 items-center gap-0.5">
+      <UiButton
+        variant="default"
+        size="sm"
+        class="mr-1 gap-1.5"
+        :label="t('panel.sendReview', { count: pendingReviewCount })"
+        :loading="reviewSubmitting"
+        :disabled="disabled || reviewSubmitting || pendingReviewCount === 0"
+        data-git-submit-review
+        @click="emit('submitReview')"
+      >
+        <Send v-if="!reviewSubmitting" :size="13" :stroke-width="1.75" aria-hidden="true" />
+        <span>{{ t("panel.sendReviewAction", { count: pendingReviewCount }) }}</span>
+      </UiButton>
       <UiButton variant="ghost" size="icon" :label="t('panel.expandAll')" :disabled="disabled || !summary.files || allExpanded" data-git-expand-all @click="emit('expandAll')">
         <ChevronsUpDown :size="15" :stroke-width="1.75" aria-hidden="true" />
       </UiButton>
