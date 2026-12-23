@@ -170,7 +170,11 @@ fn observe(observed: &Mutex<Observed>, snapshot: PermissionSnapshot, sources: Ve
 }
 
 fn access_changed(current: &Observed, snapshot: &PermissionSnapshot, sources: &[Source]) -> bool {
-    current.snapshot != *snapshot || current.sources != sources
+    // 仅在对外可见的授权或流集合变化时触发通知，避免无权限时的
+    // Requesting -> Unavailable 转换触发 refreshAfterChange() 覆盖错误信息。
+    current.snapshot.screen_capture != snapshot.screen_capture
+        || current.snapshot.control != snapshot.control
+        || current.sources != sources
 }
 
 fn publish_generation(generation: &AtomicU32, notify: &Notify) {
@@ -791,6 +795,37 @@ mod tests {
         assert!(!lost.snapshot.control);
         assert!(lost.snapshot.screen_capture);
         assert!(!access_changed(&lost, &lost.snapshot, &lost.sources));
+    }
+
+    #[test]
+    fn failed_request_without_prior_grant_does_not_publish_access_change() {
+        let initial = Observed {
+            snapshot: PermissionSnapshot {
+                status: PermissionStatus::Unknown,
+                ..PermissionSnapshot::default()
+            },
+            sources: Vec::new(),
+        };
+        let requesting = PermissionSnapshot {
+            status: PermissionStatus::Requesting,
+            ..PermissionSnapshot::default()
+        };
+        let unavailable = PermissionSnapshot {
+            status: PermissionStatus::Unavailable,
+            ..PermissionSnapshot::default()
+        };
+        assert!(!access_changed(&initial, &requesting, &[]));
+        assert!(!access_changed(&initial, &unavailable, &[]));
+        let granted = Observed {
+            snapshot: PermissionSnapshot {
+                screen_capture: true,
+                control: false,
+                status: PermissionStatus::Granted,
+                persistent: true,
+            },
+            sources: Vec::new(),
+        };
+        assert!(access_changed(&granted, &unavailable, &[]));
     }
 
     #[tokio::test]
