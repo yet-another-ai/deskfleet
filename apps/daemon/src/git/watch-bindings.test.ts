@@ -38,7 +38,7 @@ test("unavailable directory bindings retain errors without disabling healthy che
   }
   assert.ok(notifications.length > before, "healthy checkout must still send invalidations")
   assert.ok((await inspection.status("1", paths)).repositories[0]?.changes.some(change => change.path === "observed.txt"))
-  assert.ok(notifications.every(error => error?.includes(missing)), "healthy events must not hide an unavailable binding")
+  assert.ok(notifications.slice(before).every(error => error?.includes(missing)), "healthy events must not hide an unavailable binding")
   stop()
   const stopped = notifications.length
   await writeFile(join(root, "after-stop.txt"), "released\n")
@@ -47,8 +47,8 @@ test("unavailable directory bindings retain errors without disabling healthy che
 
   const allUnavailable: (string | undefined)[] = []
   const stopUnavailable = await inspection.watch([missing, file], error => allUnavailable.push(error))
-  assert.equal(allUnavailable.length, 1)
-  assert.match(allUnavailable[0]!, /Could not watch Git changes/)
+  assert.match(allUnavailable.at(-1)!, /Could not watch Git changes/)
+  assert.ok(allUnavailable.at(-1)?.includes(missing) && allUnavailable.at(-1)?.includes(file))
   stopUnavailable()
 
   await mkdir(missing)

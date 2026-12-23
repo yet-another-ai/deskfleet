@@ -1,6 +1,7 @@
 import { watch, type FSWatcher } from "node:fs"
 import { lstat, readdir, realpath } from "node:fs/promises"
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
+import { setTimeout as delay } from "node:timers/promises"
 import { gitWatchState, type GitWatchState } from "@deskfleet/native"
 import { checkIgnoredPaths } from "./client.ts"
 
@@ -54,7 +55,7 @@ export class GitWatch {
   #repository = false
   readonly #candidates = new Map<string, boolean>()
   #classifying = false
-  #closed = false
+  readonly #closing = new AbortController()
   #timer: ReturnType<typeof setTimeout> | undefined
   #rebuilding: Promise<void> | undefined
   #again = false
@@ -73,13 +74,14 @@ export class GitWatch {
   }
 
   get error(): string | undefined { return this.#error }
+  get #closed(): boolean { return this.#closing.signal.aborted }
 
   async start(): Promise<void> {
     await this.#rebuild()
   }
 
   close(): void {
-    this.#closed = true
+    this.#closing.abort()
     clearTimeout(this.#timer)
     for (const { watcher } of this.#directories.values()) watcher.close()
     this.#directories.clear()
@@ -116,8 +118,7 @@ export class GitWatch {
       return false
     }
     const delayMs = Math.min(50 * this.#configLockStreak, 500)
-    await new Promise<void>(resolve => { setTimeout(resolve, delayMs) })
-    return !this.#closed
+    return delay(delayMs, undefined, { signal: this.#closing.signal }).then(() => !this.#closed, () => false)
   }
 
   #metadataRoot(path: string, fallback: string | undefined): string | undefined {
@@ -234,6 +235,7 @@ export class GitWatch {
   }
 
   async #topology(path: string): Promise<void> {
+    if (this.#closed) return
     try {
       const known = this.#directories.has(path) || this.#submodules.has(path) || this.#declaredSubmodules.has(path)
       if (this.#recursive && !known) return
@@ -252,6 +254,7 @@ export class GitWatch {
     const cached = cache.get(directory)
     if (cached !== undefined) return cached
     const exists = await lstat(join(directory, ".git")).then(() => true, () => false)
+    this.#closing.signal.throwIfAborted()
     cache.set(directory, exists)
     if (exists) this.#nestedRepositories.add(directory)
     return exists
@@ -363,12 +366,14 @@ export class GitWatch {
         this.#again = false
         try {
           await this.#scan()
+          if (this.#closed) return
           this.#configLockStreak = 0
           // Writes while a new directory was being discovered must not leave a
           // snapshot cached from before its OS watch became active.
-          if (this.#started && !this.#closed) this.#notify()
+          if (this.#started) this.#notify()
           this.#started = true
         } catch (error) {
+          if (this.#closed) return
           if (transientGitConfigLock(error) && await this.#deferConfigLock()) {
             this.#again = true
             continue
@@ -382,8 +387,11 @@ export class GitWatch {
   }
 
   async #scan(): Promise<void> {
+    // A filesystem call already in flight can outlive the last subscriber.
+    // Stop at its completion before starting more I/O or attaching child watches.
     const wanted = new Set<string>()
     const physicalRoot = await realpath(this.root).catch(() => this.root)
+    if (this.#closed) return
     const toRootPath = (physicalPath: string) =>
       within(physicalRoot, physicalPath) ? resolve(this.root, relative(physicalRoot, physicalPath)) : physicalPath
 
@@ -392,20 +400,23 @@ export class GitWatch {
     // Plain directories stay non-recursive so broad roots never watch subtrees.
     this.#watch(this.root, undefined, this.#recursive && this.#repository, wanted)
     let state = await this.#watchState(this.root)
+    if (this.#closed) return
     let pendingGit: string | undefined
     if (!state) {
       // Non-recursive root watches only see mkdir(".git"), not the later HEAD
       // write that completes git init. Watch an incomplete .git directory too.
       const candidate = await realpath(join(this.root, ".git")).catch(() => undefined)
+      if (this.#closed) return
       if (candidate && await lstat(candidate).then(entry => entry.isDirectory(), () => false)) {
+        if (this.#closed) return
         pendingGit = toRootPath(candidate)
         this.#watch(pendingGit, pendingGit, false)
         state = await this.#watchState(this.root)
       }
     }
+    if (this.#closed) return
     const repository = state !== null
     this.#repository = repository
-    if (this.#closed) return
     this.#watch(this.root, undefined, this.#recursive && repository, wanted)
     this.#tracked = new Set()
     this.#nestedRepositories.clear()
@@ -424,12 +435,13 @@ export class GitWatch {
       // Never walk subdirectories of a non-repository: without ignore rules,
       // a broad directory (such as $HOME) would attach watches to every folder on disk.
       let queue = repository ? [this.root] : []
-      while (queue.length && !this.#closed) {
+      while (queue.length) {
         const entries: { path: string; directory: boolean }[] = []
         for (const directory of queue) {
           try {
             this.#watch(directory, undefined, false, wanted)
             const children = await readdir(directory, { withFileTypes: true })
+            if (this.#closed) return
             // Git status treats untracked subdirectories containing .git as opaque
             // nested repositories; skip them instead of watching their working trees.
             if (directory !== this.root && !this.#tracked.has(key(relative(this.root, directory))) && children.some(entry => entry.name === ".git")) {
@@ -448,22 +460,28 @@ export class GitWatch {
             for (const entry of children) {
               if (entry.name !== ".git") entries.push({ path: join(directory, entry.name), directory: entry.isDirectory() })
             }
-          } catch (error) { if (missing(error) && directory !== this.root) continue; throw error }
+          } catch (error) {
+            if (this.#closed) return
+            if (!missing(error) || directory === this.root) throw error
+          }
         }
         const candidates = entries.filter(entry => !this.#tracked.has(key(relative(this.root, entry.path))))
         if (candidates.length) {
-          for (const path of await this.#ignoredPaths(this.root, candidates.map(entry => entry.path))) ignored.add(path)
+          const excluded = await this.#ignoredPaths(this.root, candidates.map(entry => entry.path))
+          if (this.#closed) return
+          for (const path of excluded) ignored.add(path)
         }
         queue = entries.filter(entry => entry.directory && !ignored.has(entry.path) && !submodules.has(entry.path)).map(entry => entry.path)
       }
     }
-    if (this.#closed) return
     this.#ignored = ignored
     for (const path of submodules) {
+      if (this.#closed) return
       const existing = this.#submodules.get(path)
       if (existing) { if (!existing.healthy) await existing.start(); continue }
       try {
         if (!(await lstat(path)).isDirectory()) continue
+        if (this.#closed) return
         const watcher = new GitWatch(path, error => {
           if (error) { this.healthy = false; this.#error = error }
           else if (this.#error) this.#schedule()
@@ -477,9 +495,11 @@ export class GitWatch {
         await watcher.start()
       } catch (error) { if (!missing(error)) throw error }
     }
+    if (this.#closed) return
     for (const [path, watcher] of this.#submodules) if (!submodules.has(path)) { watcher.close(); this.#submodules.delete(path) }
     if (!repository && pendingGit) wanted.add(pendingGit)
     const physicalMetadata = await Promise.all((state?.metadata ?? []).map(path => realpath(path)))
+    if (this.#closed) return
     this.#gitDirectories = new Set(physicalMetadata.map(toRootPath))
     if (this.#recursive) {
       const externalMetadata = [...physicalMetadata]
@@ -495,12 +515,17 @@ export class GitWatch {
       for (const directory of this.#gitDirectories) {
         this.#watch(directory, directory, false, wanted)
         const queue = [join(directory, "refs"), join(directory, "reftable"), join(directory, "info")]
-        while (queue.length && !this.#closed) {
+        while (queue.length) {
           const nested = queue.shift()!
           try {
             this.#watch(nested, directory, false, wanted)
-            for (const entry of await readdir(nested, { withFileTypes: true })) if (entry.isDirectory()) queue.push(join(nested, entry.name))
-          } catch (error) { if (!missing(error)) throw error }
+            const entries = await readdir(nested, { withFileTypes: true })
+            if (this.#closed) return
+            for (const entry of entries) if (entry.isDirectory()) queue.push(join(nested, entry.name))
+          } catch (error) {
+            if (this.#closed) return
+            if (!missing(error)) throw error
+          }
         }
       }
     }
@@ -511,6 +536,7 @@ export class GitWatch {
         if (missing(error)) return undefined
         throw error
       })
+      if (this.#closed) return
       if (physicalIgnoreDir) {
         this.#externalIgnore = toRootPath(join(physicalIgnoreDir, basename(configured)))
         if (!this.#recursive || !within(physicalRoot, physicalIgnoreDir)) {

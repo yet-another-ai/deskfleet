@@ -19,6 +19,7 @@ import { HistorySync } from "../central/history-sync.ts"
 import { canonicalJson } from "./params.ts"
 import { AgentProviders } from "../providers/providers.ts"
 import { DaemonCatalog } from "../machine/catalog.ts"
+import { GitWatch } from "../git/watch.ts"
 import { AgentChannel } from "./channel.ts"
 import { AgentSessions } from "./sessions.ts"
 import { CentralSync } from "../central/sync.ts"
@@ -1790,6 +1791,42 @@ test("Git write and log RPCs enforce user authentication and workspace trust", a
   assert.match(commitDiff.patch, /\+source control edit/u)
 })
 
+test("Git subscribe and status complete during a blocked scan and reconcile an edit before any watch exists", async t => {
+  const f = await setup(t)
+  const worktree = await f.catalog.sessionWorktree(f.sessionId)
+  assert.ok(worktree)
+  let resume!: () => void
+  const gate = new Promise<void>(resolve => { resume = resolve })
+  const start = GitWatch.prototype.start
+  const blocked = t.mock.method(GitWatch.prototype, "start", async function (this: GitWatch) {
+    await gate
+    await start.call(this)
+  })
+  const notifications: (string | undefined)[] = []
+  let stop: (() => void) | undefined
+  const subscription = f.service.watchGit(f.sessionId, f.actor, error => notifications.push(error)).then(release => { stop = release })
+  const read = async () => {
+    const status = await f.service.handle("_deskfleet/git/status", { sessionId: f.sessionId, mode: "base" }, f.actor) as GitStatusSnapshot
+    const repo = status.repositories[0]!
+    assert.equal(repo.error, undefined)
+    return repo
+  }
+  try {
+    await until(async () => blocked.mock.callCount() === 1 && !!stop, Boolean)
+    const initial = await read()
+    assert.deepEqual(initial.changes, [])
+    assert.notEqual(await read(), initial, "provisional results must not be cached")
+    await writeFile(join(worktree.directories[0]!.path, "README.md"), "before registration\n")
+    assert.deepEqual(notifications, [])
+  } finally { resume() }
+  await subscription
+  t.after(stop!)
+  await until(async () => notifications.length, count => count > 0)
+  assert.equal(notifications[0], undefined)
+  const current = await read()
+  assert.ok(current.changes.some(change => change.path === "README.md"))
+})
+
 test("Git observation uses the captured checkout without history and ends when the Session is archived", async t => {
   const f = await setup(t)
   await f.service.handle("_deskfleet/session/stop", { sessionId: f.sessionId, operationId: randomUUID() }, f.actor)
@@ -1798,6 +1835,9 @@ test("Git observation uses the captured checkout without history and ends when t
   const notifications: (string | undefined)[] = []
   const stop = await f.service.watchGit(f.sessionId, f.actor, error => notifications.push(error))
   t.after(stop)
+  await until(async () => notifications.length, count => count > 0)
+  assert.equal(notifications[0], undefined)
+  notifications.length = 0
   const before = await f.read()
   await writeFile(join(worktree.directories[0]!.path, "README.md"), "watched edit\n")
   await until(async () => notifications.length, count => count > 0)
