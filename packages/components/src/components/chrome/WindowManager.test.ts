@@ -62,7 +62,7 @@ async function setup(platformOrOptions: DeskfleetDesktopApi["platform"] | SetupO
   const wrapper = mount(SessionWorkspaceView, {
     props: { sessionId }, attachTo: document.body,
     global: { plugins: [pinia, router, i18n], provide: { [platformClientKey as symbol]: clientApi, ...shell.provide }, stubs: {
-      SessionView: true, ChangesPanel: true, GithubPanel: true, SessionPreviewWindow: true, WindowToolbar: true,
+      SessionView: true, ChangesPanel: true, SourceControlPanel: true, GithubPanel: true, SessionPreviewWindow: true, WindowToolbar: true,
       SessionDesktopPanel: desktopStub,
       SessionWebPreviewPanel: webPreviewStub,
     } },
@@ -305,6 +305,7 @@ test("a closed desktop tab stays closed when the Session layout is restored", as
 test("restoring a Chat-only layout never starts newly introduced desktop previews", async () => {
   const first = await setup()
   first.api.removePanel(first.api.getPanel("desktops")!)
+  first.api.removePanel(first.api.getPanel("source-control")!)
   first.api.removePanel(first.api.getPanel("changes")!)
   await flushPromises()
   window.localStorage.setItem(`deskfleet.window-layout-v4:${sessionId}`, JSON.stringify(first.api.toJSON()))

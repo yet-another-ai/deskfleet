@@ -13,6 +13,8 @@ export interface GitExecutionOptions {
   literalPaths?: boolean
   optionalLocks?: boolean
   acceptExit?: number[]
+  /** Allow repository-local Git hooks (only for explicit user actions on trusted workspaces). */
+  allowHooks?: boolean
 }
 
 const POLICY_PREFIX = "GIT_POLICY:"
@@ -116,17 +118,19 @@ export async function executeGit(args: string[], options: GitExecutionOptions = 
 
   const preflight = await withDeadline(() => inspectGitPolicy(repositoryPath, context[0] === "--git-dir"), remaining)
   return withGitFilterOverrides(preflight.disabledFilters, async filterFlags => {
-    const flags = ["--no-pager", "-c", `core.hooksPath=${await hooks}`, "-c", "core.fsmonitor=false", "-c", "submodule.recurse=false", "-c", "maintenance.auto=false", "-c", "gc.auto=0", ...filterFlags]
+    const hookFlags = options.allowHooks ? [] : ["-c", `core.hooksPath=${await hooks}`]
+    const flags = ["--no-pager", ...hookFlags, "-c", "core.fsmonitor=false", "-c", "submodule.recurse=false", "-c", "maintenance.auto=false", "-c", "gc.auto=0", ...filterFlags]
 
     const command = args[2]
-    if (command === "fetch" || command === "ls-remote") {
+    if (command === "fetch" || command === "ls-remote" || command === "push") {
       const separator = args.indexOf("--", 3)
       if (separator < 0 || !args[separator + 1]) throw new Error("Git remote must follow --")
       const remote = args[separator + 1]!
-      // Use `git remote get-url` so host `url.*.insteadOf` rewrites are resolved before local-target inspection.
-      let url = (await run([...flags, ...context, "remote", "get-url", remote], { timeout: remaining() }, env)).stdout.trimEnd()
+      // Use `git remote get-url` so host `url.*.insteadOf` / `pushInsteadOf` rewrites are resolved before local-target inspection.
+      const getUrlArgs = command === "push" ? ["remote", "get-url", "--push", remote] : ["remote", "get-url", remote]
+      let url = (await run([...flags, ...context, ...getUrlArgs], { timeout: remaining() }, env)).stdout.trimEnd()
       if (url.startsWith("~")) url = await withDeadline(() => gitExpandUserPath(url), remaining)
-      // Local transports execute upload-pack as this OS user. Validate that
+      // Local transports execute upload-pack / receive-pack as this OS user. Validate that
       // repository's metadata as well as the source repository's policy.
       const local = url.startsWith("file:") ? fileURLToPath(url)
         : isAbsolute(url) || !/^[a-z][a-z0-9+.-]*:|^[^/]+:/iu.test(url) ? resolve(context[0] === "-C" ? repositoryPath : dirname(repositoryPath), url)
@@ -136,9 +140,10 @@ export async function executeGit(args: string[], options: GitExecutionOptions = 
 
     const invocation = args.slice()
     if (command === "diff") invocation.splice(3, 0, "--no-ext-diff", "--no-textconv")
-    // A per-submodule fetch setting can override submodule.recurse=false. Avoid
-    // fetching targets that have not passed the remote policy inspection above.
+    // A per-submodule fetch/push setting can override submodule.recurse=false. Avoid
+    // contacting targets that have not passed the remote policy inspection above.
     if (command === "fetch") invocation.splice(invocation.indexOf("--", 3), 0, "--no-recurse-submodules")
+    if (command === "push") invocation.splice(invocation.indexOf("--", 3), 0, "--recurse-submodules=no")
     try {
       return await run([...flags, ...invocation], { ...options, timeout: remaining() }, env)
     } catch (error) {

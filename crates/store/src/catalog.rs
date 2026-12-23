@@ -69,11 +69,13 @@ impl Catalog {
         machine_id: MachineId,
         name: &str,
         directories: DirectoryBindings,
+        trusted: bool,
     ) -> Result<CatalogWorkspace, StoreError> {
         let transaction = self.database.begin().await?;
         let row = workspace::ActiveModel {
             machine_id: Set(machine_id.as_i64()),
             name: Set(name.to_owned()),
+            trusted: Set(trusted),
             ..Default::default()
         }
         .insert(&transaction)
@@ -113,6 +115,7 @@ impl Catalog {
         id: WorkspaceId,
         name: &str,
         directories: DirectoryBindings,
+        trusted: Option<bool>,
     ) -> Result<CatalogWorkspace, StoreError> {
         let transaction = self.database.begin().await?;
         let row = require_workspace(&transaction, machine_id, id).await?;
@@ -126,6 +129,9 @@ impl Catalog {
             })?;
         let mut row = row.into_active_model();
         row.name = Set(name.to_owned());
+        if let Some(trusted) = trusted {
+            row.trusted = Set(trusted);
+        }
         let row = row.update(&transaction).await?;
         worktree_directory::Entity::delete_many()
             .filter(worktree_directory::Column::WorktreeId.eq(main.id))
@@ -400,6 +406,7 @@ fn workspace_model(row: workspace::Model) -> Workspace {
         id: row.id.into(),
         machine_id: row.machine_id.into(),
         name: row.name,
+        trusted: row.trusted,
     }
 }
 

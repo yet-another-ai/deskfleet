@@ -24,6 +24,8 @@ pub struct Workspace {
     pub id: WorkspaceId,
     pub machine_id: MachineId,
     pub name: String,
+    #[serde(default)]
+    pub trusted: bool,
 }
 
 /// A workspace's main directories, or a session's managed working directories.

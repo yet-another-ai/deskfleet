@@ -140,9 +140,10 @@ impl LocalCatalog {
         &self,
         name: &str,
         directories: DirectoryBindings,
+        trusted: bool,
     ) -> Result<CatalogWorkspace, StoreError> {
         self.catalog
-            .create_workspace(self.machine.id, name, directories)
+            .create_workspace(self.machine.id, name, directories, trusted)
             .await
     }
 
@@ -151,9 +152,10 @@ impl LocalCatalog {
         id: WorkspaceId,
         name: &str,
         directories: DirectoryBindings,
+        trusted: Option<bool>,
     ) -> Result<CatalogWorkspace, StoreError> {
         self.catalog
-            .update_workspace(self.machine.id, id, name, directories)
+            .update_workspace(self.machine.id, id, name, directories, trusted)
             .await
     }
 

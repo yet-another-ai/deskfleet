@@ -576,7 +576,7 @@ const machineSummaryUnknown = computed(() => sidebarSummary.value.unknown)
           @update:open="setFolderOpen(workspace.id, $event, group.hidden)"
         >
           <div class="sidebar-sticky-header sidebar-sticky-folder" data-sidebar-sticky="folder">
-            <WorkspaceContextMenu v-slot="{ openActions }" :workspace-id="workspace.id" :machine-id="machine.id" :name="workspace.name" :directories="workspace.directories" :disabled="!machine.online || !fleet.canManageCatalog">
+            <WorkspaceContextMenu v-slot="{ openActions }" :workspace-id="workspace.id" :machine-id="machine.id" :name="workspace.name" :directories="workspace.directories" :trusted="workspace.trusted" :disabled="!machine.online || !fleet.canManageCatalog">
               <SidebarReorderRow
                 v-slot="{ source }"
                 :group="workspaceGroup"

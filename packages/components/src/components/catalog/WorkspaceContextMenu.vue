@@ -17,7 +17,7 @@ import { UiMenuItem } from "../common/ui-menu.ts"
 import UiDialog from "../common/UiDialog.vue"
 import WorkspaceEditDialog from "./WorkspaceEditDialog.vue"
 
-const props = defineProps<{ workspaceId: string; machineId: string; name: string; directories: CatalogDirectory[]; disabled?: boolean }>()
+const props = defineProps<{ workspaceId: string; machineId: string; name: string; directories: CatalogDirectory[]; trusted?: boolean; disabled?: boolean }>()
 const { t } = useI18n()
 const client = usePlatformClient()
 const fleet = useFleetStore()

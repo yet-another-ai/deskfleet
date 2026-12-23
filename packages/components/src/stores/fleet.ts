@@ -70,6 +70,7 @@ function workspaceSummary(value: CatalogWorkspace): WorkspaceSummary {
   return {
     id: value.id,
     name: value.name,
+    trusted: Boolean(value.trusted),
     directories: main?.directories.map(directory => ({ ...directory, git: undefined })) ?? [],
     sessions: value.worktrees.flatMap(worktree => worktree.sessionId === undefined ? [] : [{ id: worktree.sessionId, worktree: worktreeSummary(worktree) }]),
     terminals: [],
@@ -315,10 +316,12 @@ export const useFleetStore = defineStore("fleet", () => {
     if (!location || location.machine.id !== targetId) throw new Error("Workspace is not on the local daemon")
     return location
   }
-  async function createWorkspace(name: string, directories: CatalogDirectory[]): Promise<CatalogWorkspace> {
+  async function createWorkspace(name: string, directories: CatalogDirectory[], trusted?: boolean): Promise<CatalogWorkspace> {
     requireLocalCatalog()
     const track = captureAnalyticsContext()
-    const value = await platformClient.catalog.createWorkspace(name, directories)
+    const value = trusted === undefined
+      ? await platformClient.catalog.createWorkspace(name, directories)
+      : await platformClient.catalog.createWorkspace(name, directories, trusted)
     const workspaces = catalog.value!.workspaces
     const index = workspaces.findIndex(workspace => workspace.id === value.id)
     if (index === -1) workspaces.push(value)
@@ -328,9 +331,11 @@ export const useFleetStore = defineStore("fleet", () => {
     track("workspace_created", { directory_count: directories.length })
     return value
   }
-  async function updateWorkspace(id: string, name: string, directories: CatalogDirectory[]): Promise<void> {
+  async function updateWorkspace(id: string, name: string, directories: CatalogDirectory[], trusted?: boolean): Promise<void> {
     requireWorkspace(id)
-    const value = await platformClient.catalog.updateWorkspace(id, name, directories)
+    const value = trusted === undefined
+      ? await platformClient.catalog.updateWorkspace(id, name, directories)
+      : await platformClient.catalog.updateWorkspace(id, name, directories, trusted)
     const index = catalog.value!.workspaces.findIndex(workspace => workspace.id === id)
     if (index !== -1) catalog.value!.workspaces[index] = value
     reconcileTarget()

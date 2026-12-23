@@ -70,6 +70,15 @@ export class DaemonCatalog {
       ?? snapshot.sessions.find(worktree => worktree.sessionId === sessionId)
   }
 
+  /** Whether the owning Workspace trusts local Git hooks on this machine. */
+  async isSessionWorkspaceTrusted(sessionId: string): Promise<boolean> {
+    const snapshot = await this.native.snapshot()
+    const worktree = snapshot.workspaces.flatMap(workspace => workspace.worktrees).find(entry => entry.sessionId === sessionId)
+    if (!worktree?.workspaceId) return false
+    const workspace = snapshot.workspaces.find(entry => entry.id === worktree.workspaceId)
+    return Boolean(workspace?.trusted)
+  }
+
   /** A Session-owned Worktree by its catalog ID, including machine-scoped Sessions without a Workspace. */
   async sessionWorktreeById(worktreeId: string) {
     const snapshot = await this.native.snapshot()
@@ -179,11 +188,11 @@ export class DaemonCatalog {
         return this.snapshot()
       case "workspaceCreate":
         await checkDirectories(request.params.directories)
-        result = await catalog.createWorkspace(request.params.name, request.params.directories)
+        result = await catalog.createWorkspace(request.params.name, request.params.directories, request.params.trusted)
         break
       case "workspaceUpdate":
         await checkDirectories(request.params.directories)
-        result = await catalog.updateWorkspace(request.params.workspaceId, request.params.name, request.params.directories)
+        result = await catalog.updateWorkspace(request.params.workspaceId, request.params.name, request.params.directories, request.params.trusted)
         break
       case "workspaceDelete":
         await catalog.deleteWorkspace(request.params.workspaceId)

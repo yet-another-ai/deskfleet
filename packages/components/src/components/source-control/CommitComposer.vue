@@ -1,0 +1,179 @@
+<script setup lang="ts">
+import { ArrowDown, ArrowUp, Check, ChevronDown, CloudUpload, ShieldAlert, Sparkles } from "@lucide/vue"
+import { computed, ref, useId } from "vue"
+import { useI18n } from "vue-i18n"
+import type { GitOperationState } from "@deskfleet/protocol/git"
+import UiButton from "../common/UiButton.vue"
+import UiCheckbox from "../common/UiCheckbox.vue"
+import UiDropdownMenu from "../common/UiDropdownMenu.vue"
+import { UiMenuItem } from "../common/ui-menu.ts"
+
+const props = withDefaults(defineProps<{
+  branch: string | null
+  upstream?: string | null
+  ahead?: number
+  behind?: number
+  stagedCount: number
+  unstagedCount: number
+  operationState?: GitOperationState | null
+  agentWorking?: boolean
+  workspaceTrusted?: boolean
+  hasWorkspace?: boolean
+  committing?: boolean
+  pushing?: boolean
+  disabled?: boolean
+  error?: string | null
+  output?: string | null
+}>(), {
+  upstream: null,
+  ahead: 0,
+  behind: 0,
+  operationState: null,
+  agentWorking: false,
+  workspaceTrusted: false,
+  hasWorkspace: false,
+  committing: false,
+  pushing: false,
+  disabled: false,
+  error: null,
+  output: null,
+})
+
+const emit = defineEmits<{
+  commit: [payload: { message: string; amend: boolean; stageAllIfEmpty: boolean; pushAfter: boolean }]
+  push: []
+  trustWorkspace: []
+}>()
+
+const { t } = useI18n()
+const message = defineModel<string>("message", { default: "" })
+const amend = ref(false)
+const textareaId = useId()
+
+const busy = computed(() => props.committing || props.pushing)
+const hasAnyChanges = computed(() => props.stagedCount > 0 || props.unstagedCount > 0)
+const canCommit = computed(() => !props.disabled && !busy.value && message.value.trim().length > 0 && (props.stagedCount > 0 || props.unstagedCount > 0 || amend.value))
+const canPush = computed(() => !props.disabled && !busy.value && Boolean(props.branch))
+const canCommitAndPush = computed(() => canCommit.value && Boolean(props.branch))
+const commitButtonLabel = computed(() => {
+  if (amend.value) return t("sourceControl.amendCommit")
+  if (props.stagedCount === 0 && props.unstagedCount > 0) return t("sourceControl.stageAndCommit")
+  return t("sourceControl.commit")
+})
+const pushButtonLabel = computed(() => {
+  if (!props.upstream) return t("sourceControl.publishBranch")
+  if (props.ahead > 0) return t("sourceControl.pushAhead", { count: props.ahead })
+  return t("sourceControl.push")
+})
+
+function submit(pushAfter: boolean): void {
+  if (pushAfter ? !canCommitAndPush.value : !canCommit.value) return
+  emit("commit", {
+    message: message.value,
+    amend: amend.value,
+    stageAllIfEmpty: props.stagedCount === 0 && props.unstagedCount > 0 && !amend.value,
+    pushAfter,
+  })
+}
+
+function onKeydown(event: KeyboardEvent): void {
+  if (event.key !== "Enter" || (!event.ctrlKey && !event.metaKey)) return
+  if (event.isComposing || event.keyCode === 229) return
+  event.preventDefault()
+  submit(event.shiftKey)
+}
+</script>
+
+<template>
+  <div class="flex shrink-0 flex-col gap-2 border-b border-ui-border bg-ui-canvas px-3 py-2.5" data-sc-composer>
+    <div v-if="!workspaceTrusted" class="flex items-center justify-between gap-2 rounded-md border border-ui-warning/35 bg-ui-warning/8 px-2.5 py-1.5 text-xs text-ui-text" role="status" data-sc-untrusted-banner>
+      <div class="flex min-w-0 items-center gap-1.5">
+        <ShieldAlert :size="14" :stroke-width="1.75" class="shrink-0 text-ui-warning" aria-hidden="true" />
+        <span class="min-w-0 leading-snug">{{ hasWorkspace ? t("sourceControl.untrustedWorkspaceHint") : t("sourceControl.noWorkspaceTrustHint") }}</span>
+      </div>
+      <UiButton v-if="hasWorkspace" size="sm" variant="default" class="shrink-0" :disabled="disabled || busy" data-sc-trust-button @click="emit('trustWorkspace')">
+        {{ t("sourceControl.trustAction") }}
+      </UiButton>
+    </div>
+
+    <div v-if="operationState" class="rounded-md border border-ui-warning/35 bg-ui-warning/8 px-2.5 py-1.5 text-xs text-ui-warning" role="status" data-sc-operation-state>
+      {{ t(`sourceControl.operationState.${operationState}`) }}
+    </div>
+
+    <div v-if="agentWorking" class="flex items-center gap-1.5 rounded-md bg-ui-hover/70 px-2.5 py-1.5 text-xs text-ui-text-muted" role="status" data-sc-agent-working>
+      <Sparkles :size="13" :stroke-width="1.75" class="shrink-0 text-ui-accent" aria-hidden="true" />
+      <span>{{ t("sourceControl.agentWorkingNotice") }}</span>
+    </div>
+
+    <form class="flex flex-col gap-2" @submit.prevent="submit(false)">
+      <label :for="textareaId" class="sr-only">{{ t("sourceControl.commitMessageLabel") }}</label>
+      <textarea
+        :id="textareaId"
+        v-model="message"
+        class="ui-input h-auto w-full resize-none font-mono text-xs leading-relaxed"
+        style="field-sizing: content; min-block-size: 3lh; max-block-size: 8lh;"
+        :placeholder="t('sourceControl.commitPlaceholder')"
+        :disabled="disabled || busy"
+        data-sc-commit-input
+        @keydown="onKeydown"
+      />
+
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <label class="inline-flex cursor-pointer select-none items-center gap-1.5 text-xs text-ui-text-muted">
+          <UiCheckbox v-model="amend" :disabled="disabled || busy" data-sc-amend-checkbox />
+          <span>{{ t("sourceControl.amend") }}</span>
+        </label>
+        <div v-if="ahead > 0 || behind > 0" class="flex items-center gap-2 font-mono text-[11px] text-ui-text-muted" data-sc-ahead-behind>
+          <span v-if="ahead > 0" class="inline-flex items-center gap-0.5 text-ui-accent"><ArrowUp :size="11" :stroke-width="2" aria-hidden="true" />{{ ahead }}</span>
+          <span v-if="behind > 0" class="inline-flex items-center gap-0.5 text-ui-warning"><ArrowDown :size="11" :stroke-width="2" aria-hidden="true" />{{ behind }}</span>
+        </div>
+      </div>
+
+      <div class="flex items-center gap-1.5">
+        <div class="flex min-w-0 flex-1 items-center">
+          <UiButton
+            type="submit"
+            variant="primary"
+            size="sm"
+            class="min-w-0 flex-1 justify-center rounded-r-none"
+            :loading="committing"
+            :disabled="!canCommit"
+            data-sc-commit-submit
+          >
+            <Check v-if="!committing" :size="14" :stroke-width="2" aria-hidden="true" />
+            <span class="truncate">{{ commitButtonLabel }}</span>
+          </UiButton>
+          <UiDropdownMenu
+            :label="t('sourceControl.moreCommitActions')"
+            trigger-variant="button"
+            trigger-class="!h-7 !rounded-l-none !border-l-0 !px-1.5"
+            :disabled="!canCommit && !canPush"
+            menu-class="min-w-44"
+          >
+            <template #trigger><ChevronDown :size="13" :stroke-width="2" aria-hidden="true" /></template>
+            <UiMenuItem :icon="Check" :disabled="!canCommit" data-sc-menu-commit @select="submit(false)">{{ commitButtonLabel }}</UiMenuItem>
+            <UiMenuItem :icon="CloudUpload" :disabled="!canCommit || !branch" data-sc-menu-commit-push @select="submit(true)">{{ t("sourceControl.commitAndPush") }}</UiMenuItem>
+          </UiDropdownMenu>
+        </div>
+
+        <UiButton
+          type="button"
+          variant="default"
+          size="sm"
+          class="shrink-0 gap-1"
+          :loading="pushing"
+          :disabled="!canPush"
+          data-sc-push-button
+          @click="emit('push')"
+        >
+          <CloudUpload v-if="!pushing" :size="14" :stroke-width="1.75" aria-hidden="true" />
+          <span>{{ pushButtonLabel }}</span>
+        </UiButton>
+      </div>
+    </form>
+
+    <p v-if="!hasAnyChanges && !amend" class="m-0 text-[11px] text-ui-text-faint">{{ t("sourceControl.noChangesToCommit") }}</p>
+    <pre v-if="error" class="m-0 max-h-32 overflow-auto whitespace-pre-wrap break-words rounded-md border border-ui-danger/35 bg-ui-danger/8 px-2.5 py-1.5 font-mono text-[11px] text-ui-danger" role="alert" data-sc-error>{{ error }}</pre>
+    <pre v-else-if="output" class="m-0 max-h-24 overflow-auto whitespace-pre-wrap break-words rounded-md border border-ui-border bg-ui-surface px-2.5 py-1.5 font-mono text-[11px] text-ui-text-muted" role="status" data-sc-output>{{ output }}</pre>
+  </div>
+</template>

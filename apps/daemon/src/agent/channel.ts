@@ -55,7 +55,10 @@ const METHODS = new Set<AgentMethod>([
   "_deskfleet/turn/cancel", "_deskfleet/permission/respond", "_deskfleet/session/resume", "_deskfleet/session/stop",
   "_deskfleet/elicitation/respond",
   "_deskfleet/session/archive", "_deskfleet/session/restore", "_deskfleet/session/rename", "_deskfleet/session/yolo", "_deskfleet/session/delete", "_deskfleet/command/get",
-  "_deskfleet/git/branches", "_deskfleet/git/prepare", "_deskfleet/git/status", "_deskfleet/git/diff", "_deskfleet/git/subscribe", "_deskfleet/git/unsubscribe",
+  "_deskfleet/git/branches", "_deskfleet/git/prepare", "_deskfleet/git/status", "_deskfleet/git/diff",
+  "_deskfleet/git/stage", "_deskfleet/git/unstage", "_deskfleet/git/commit", "_deskfleet/git/push",
+  "_deskfleet/git/log", "_deskfleet/git/commit-detail", "_deskfleet/git/commit-diff",
+  "_deskfleet/git/subscribe", "_deskfleet/git/unsubscribe",
   "_deskfleet/session/attend", "_deskfleet/session/leave",
 ])
 const MAX_PENDING_REQUESTS = 128

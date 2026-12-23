@@ -9,6 +9,7 @@ pub struct Model {
     pub id: i64,
     pub machine_id: i64,
     pub name: String,
+    pub trusted: bool,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

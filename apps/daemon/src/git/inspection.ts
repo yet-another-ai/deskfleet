@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto"
 import { lstat, open, readlink, realpath, stat } from "node:fs/promises"
-import { dirname, isAbsolute, relative, resolve, sep } from "node:path"
-import type { GitBranchesSnapshot, GitChangesMode, GitDiffRequest, GitFileChange, GitFileDiff, GitFileStatus, GitRepositoryStatus, GitStatusSnapshot } from "@deskfleet/protocol/git"
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
+import type { GitBranchesSnapshot, GitChangesMode, GitDiffRequest, GitFileChange, GitFileDiff, GitFileStatus, GitOperationState, GitRepositoryStatus, GitStatusSnapshot } from "@deskfleet/protocol/git"
 import { isProtectedRoot, parsePorcelainV2Status, resolveBaseRevision, resolveCheckoutRoot, tryGitText } from "./client.ts"
-import { executeGit } from "./execution.ts"
+import { executeGit, inspectGitPolicy } from "./execution.ts"
 import { GitWatch, type GitWatchHooks } from "./watch.ts"
 
 const STATUS_BYTES = 2 * 1024 * 1024
@@ -30,10 +30,24 @@ async function git(root: string, args: string[], limit = STATUS_BYTES, allowTrun
   }
 }
 
-const repositoryId = (root: string) => createHash("sha256").update(root).digest("hex")
-const within = (root: string, path: string) => { const rel = relative(root, path); return rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel) }
+export const repositoryId = (root: string) => createHash("sha256").update(root).digest("hex")
+export const within = (root: string, path: string) => { const rel = relative(root, path); return rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel) }
 const statuses: Record<string, GitFileStatus> = { M: "modified", A: "added", D: "deleted", R: "renamed", C: "copied", T: "typeChanged", U: "conflicted" }
 const diffOptions = ["--no-ext-diff", "--no-textconv", "--no-color", "--find-renames", "--ignore-submodules=none"]
+
+async function detectOperationState(root: string): Promise<GitOperationState | null> {
+  try {
+    const { gitDirectory } = await inspectGitPolicy(root)
+    const exists = (name: string) => stat(join(gitDirectory, name)).then(() => true, () => false)
+    if (await exists("MERGE_HEAD")) return "merge"
+    if (await exists("rebase-merge") || await exists("rebase-apply")) return "rebase"
+    if (await exists("CHERRY_PICK_HEAD")) return "cherry-pick"
+    if (await exists("REVERT_HEAD")) return "revert"
+    return null
+  } catch {
+    return null
+  }
+}
 
 function parseNameStatus(text: string, truncated = false): GitFileChange[] {
   const fields = text.split("\0")
@@ -163,11 +177,15 @@ async function readDiffContext(
 }
 
 async function inspect(root: string, mode: GitChangesMode = "uncommitted", baseBranch?: string): Promise<GitRepositoryStatus> {
-  const result: GitRepositoryStatus = { id: repositoryId(root), root, branch: null, head: null, changes: [] }
+  const result: GitRepositoryStatus = { id: repositoryId(root), root, branch: null, head: null, upstream: null, ahead: 0, behind: 0, operationState: null, changes: [] }
   try {
-    const status = await readStatus(root)
+    const [status, operationState] = await Promise.all([readStatus(root), detectOperationState(root)])
     result.branch = status.branch
     result.head = status.head
+    result.upstream = status.upstream
+    result.ahead = status.ahead
+    result.behind = status.behind
+    result.operationState = operationState
     const base = mode === "base" ? await resolveBaseRevision(root, status.head, baseBranch) : undefined
     if (mode === "base") result.baseBranch = base?.branch ?? null
 
@@ -194,8 +212,13 @@ async function inspect(root: string, mode: GitChangesMode = "uncommitted", baseB
       counts = { staged: parseCounts(staged.text, staged.truncated), unstaged: parseCounts(unstaged.text, unstaged.truncated) }
     }
     result.changes = list.slice(0, MAX_FILES)
-    if (truncated || list.length > MAX_FILES) result.error = `Showing the first ${result.changes.length} changed entries; this checkout has too many changes to display at once`
-    else if (countsTruncated) result.error = "Some change counts are unavailable because this checkout has too many changes"
+    if (truncated || list.length > MAX_FILES) {
+      result.changesIncomplete = true
+      result.error = `Showing the first ${result.changes.length} changed entries; this checkout has too many changes to display at once`
+    } else if (countsTruncated) {
+      result.changesIncomplete = false
+      result.error = "Some change counts are unavailable because this checkout has too many changes"
+    }
     let untrackedCounts = 0
     for (const change of result.changes) {
       if (change.kind !== "untracked") {
@@ -211,7 +234,10 @@ async function inspect(root: string, mode: GitChangesMode = "uncommitted", baseB
         if (!content.truncated && !binary(content.data)) { change.additions = lineCount(content.data); change.deletions = 0 }
       } catch { /* A file may disappear during a live scan; the next snapshot reconciles it. */ }
     }
-  } catch (error) { result.error = message(error) }
+  } catch (error) {
+    result.changesIncomplete = true
+    result.error = message(error)
+  }
   return result
 }
 
@@ -239,7 +265,7 @@ async function resolveDirectory(path: string): Promise<{ root?: string; error?: 
   } catch (error) { return { error: message(error) } }
 }
 
-async function resolveDirectories(paths: string[]): Promise<{ directories: GitStatusSnapshot["directories"]; roots: Map<string, string> }> {
+export async function resolveDirectories(paths: string[]): Promise<{ directories: GitStatusSnapshot["directories"]; roots: Map<string, string> }> {
   const resolved = await mapCheckouts(paths, resolveDirectory)
   const roots = new Map<string, string>()
   const directories = resolved.map(({ root, error }, index) => {
@@ -373,6 +399,15 @@ export class GitInspection {
     this.#watched.clear()
   }
 
+  /** Immediately drop cached status for `root` and notify active watchers after a local write. */
+  invalidate(root: string): void {
+    const entry = this.#watched.get(root)
+    if (!entry) return
+    entry.version++
+    entry.cached.clear()
+    for (const changed of entry.listeners) changed(entry.watcher.error)
+  }
+
   async #status(root: string, force: boolean, mode: GitChangesMode, baseBranch?: string): Promise<GitRepositoryStatus> {
     const entry = this.#watched.get(root)
     if (!entry || !entry.watcher.healthy) return inspect(root, mode, baseBranch)
@@ -395,10 +430,10 @@ export class GitInspection {
     try { return await result } finally { if (entry.pending.get(key)?.result === result) entry.pending.delete(key) }
   }
 
-  async status(sessionId: string, paths: string[], force = false, mode: GitChangesMode = "uncommitted", baseBranch?: string): Promise<GitStatusSnapshot> {
+  async status(sessionId: string, paths: string[], force = false, mode: GitChangesMode = "uncommitted", baseBranch?: string, workspaceTrusted?: boolean): Promise<GitStatusSnapshot> {
     const { directories, roots } = await resolveDirectories(paths)
     const repositories = await mapCheckouts([...roots.values()], root => this.#status(root, force, mode, baseBranch))
-    return { sessionId, repositories, directories }
+    return { sessionId, ...(workspaceTrusted !== undefined ? { workspaceTrusted } : {}), repositories, directories }
   }
 
   async branches(workspaceId: string, path: string): Promise<GitBranchesSnapshot> {

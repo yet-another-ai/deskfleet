@@ -129,11 +129,14 @@ function afterSpaces(line: string, count: number): string | undefined {
 export function parsePorcelainV2Status(
   text: string,
   truncated = false,
-): { branch: string | null; head: string | null; files: GitFileChange[] } {
+): { branch: string | null; head: string | null; upstream: string | null; ahead: number; behind: number; files: GitFileChange[] } {
   const fields = text.split("\0")
   if (truncated) fields.pop()
   let branch: string | null = null
   let head: string | null = null
+  let upstream: string | null = null
+  let ahead = 0
+  let behind = 0
   const files: GitFileChange[] = []
   for (let index = 0; index < fields.length; index++) {
     const field = fields[index]!
@@ -146,6 +149,18 @@ export function parsePorcelainV2Status(
     if (field.startsWith("# branch.head ")) {
       const name = field.slice("# branch.head ".length)
       branch = name === "(detached)" ? null : name
+      continue
+    }
+    if (field.startsWith("# branch.upstream ")) {
+      upstream = field.slice("# branch.upstream ".length) || null
+      continue
+    }
+    if (field.startsWith("# branch.ab ")) {
+      const match = /^\+(\d+) -(\d+)$/u.exec(field.slice("# branch.ab ".length))
+      if (match) {
+        ahead = Number(match[1])
+        behind = Number(match[2])
+      }
       continue
     }
     if (field.startsWith("# ") || field.startsWith("! ")) continue
@@ -175,5 +190,5 @@ export function parsePorcelainV2Status(
       }
     }
   }
-  return { branch, head, files }
+  return { branch, head, upstream, ahead, behind, files }
 }

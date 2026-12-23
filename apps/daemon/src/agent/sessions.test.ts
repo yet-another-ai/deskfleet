@@ -1741,6 +1741,56 @@ test("Git reads use the captured Session checkout after Workspace edits and do n
   assert.deepEqual(await f.service.journal.history(f.sessionId, before.session.lastEventSeq), [])
 })
 
+test("Git write and log RPCs enforce user authentication and workspace trust", async t => {
+  const f = await setup(t)
+  const actor: AgentActor = { ...f.actor, deviceId: "browser" }
+  await f.service.handle("_deskfleet/session/stop", { sessionId: f.sessionId, operationId: randomUUID() }, f.actor)
+  const worktree = await f.catalog.sessionWorktree(f.sessionId)
+  assert.ok(worktree)
+  const checkout = worktree.directories[0]!.path
+  await execute("git", ["-C", checkout, "config", "user.name", "Fixture"])
+  await execute("git", ["-C", checkout, "config", "user.email", "fixture@example.invalid"])
+  await execute("git", ["-C", checkout, "config", "commit.gpgsign", "false"])
+  await writeFile(join(checkout, "README.md"), "source control edit\n")
+
+  const initial = await f.service.handle("_deskfleet/git/status", { sessionId: f.sessionId }, actor) as GitStatusSnapshot
+  assert.equal(initial.workspaceTrusted, false)
+  const repositoryId = initial.repositories[0]!.id
+
+  // Non-user actors cannot mutate Git state.
+  await assert.rejects(
+    f.service.handle("_deskfleet/git/stage", { sessionId: f.sessionId, repositoryId, paths: ["README.md"] }, { kind: "local_token" }),
+    /verified user/u,
+  )
+
+  await f.service.handle("_deskfleet/git/stage", { sessionId: f.sessionId, repositoryId, paths: ["README.md"] }, actor)
+  const staged = await f.service.handle("_deskfleet/git/status", { sessionId: f.sessionId, force: true }, actor) as GitStatusSnapshot
+  assert.ok(staged.repositories[0]!.changes.some(change => change.path === "README.md" && change.kind === "staged"))
+
+  // Untrusted workspace blocks commit until explicitly trusted.
+  await assert.rejects(
+    f.service.handle("_deskfleet/git/commit", { sessionId: f.sessionId, repositoryId, message: "blocked" }, actor),
+    /GIT_WORKSPACE_UNTRUSTED/u,
+  )
+
+  await f.catalog.native.updateWorkspace(f.create.workspaceId, "Fixture", [{ path: f.repository }], true)
+  const trustedStatus = await f.service.handle("_deskfleet/git/status", { sessionId: f.sessionId, force: true }, actor) as GitStatusSnapshot
+  assert.equal(trustedStatus.workspaceTrusted, true)
+
+  const commit = await f.service.handle("_deskfleet/git/commit", { sessionId: f.sessionId, repositoryId, message: "feat: committed from session" }, actor) as { oid: string; summary: string }
+  assert.equal(commit.summary, "feat: committed from session")
+
+  const log = await f.service.handle("_deskfleet/git/log", { sessionId: f.sessionId, repositoryId, limit: 10 }, actor) as { commits: { oid: string; subject: string }[] }
+  assert.equal(log.commits[0]!.oid, commit.oid)
+  assert.equal(log.commits[0]!.subject, "feat: committed from session")
+
+  const detail = await f.service.handle("_deskfleet/git/commit-detail", { sessionId: f.sessionId, repositoryId, oid: commit.oid }, actor) as { files: { path: string }[] }
+  assert.deepEqual(detail.files.map(file => file.path), ["README.md"])
+
+  const commitDiff = await f.service.handle("_deskfleet/git/commit-diff", { sessionId: f.sessionId, repositoryId, oid: commit.oid, path: "README.md" }, actor) as { patch: string }
+  assert.match(commitDiff.patch, /\+source control edit/u)
+})
+
 test("Git subscribe and status complete during a blocked scan and reconcile an edit before any watch exists", async t => {
   const f = await setup(t)
   const worktree = await f.catalog.sessionWorktree(f.sessionId)

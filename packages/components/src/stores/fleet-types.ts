@@ -62,6 +62,7 @@ export interface WorktreeSummary {
 export interface WorkspaceSummary {
   id: string
   name: string
+  trusted?: boolean
   githubRepositories?: string[]
   directories: DirectoryBinding[]
   sessions: AgentSessionSummary[]
