@@ -12,6 +12,7 @@ mod portal;
 mod runtime;
 mod token;
 mod virtual_input;
+mod wlr_pixel;
 mod wlr_screencopy;
 
 pub use wlr_screencopy::{WlrCapture, WlrFrame};

@@ -1,7 +1,7 @@
-//! 基于 `zwlr_screencopy_manager_v1` 的免授权多屏 Wayland 捕获后端（零 `unsafe`）。
+//! Unprompted multi-monitor Wayland capture backend based on `zwlr_screencopy_manager_v1` (zero `unsafe`).
 //!
-//! 在 niri、Sway、Hyprland 等提供该协议的合成器上无需弹出 ScreenCast 授权框，
-//! 也不依赖 GStreamer `pipewiresrc`。
+//! On compositors such as niri, Sway, and Hyprland that expose this protocol,
+//! capture works without a ScreenCast consent dialog or GStreamer `pipewiresrc`.
 use std::{
     fs::File,
     os::{fd::AsFd, unix::fs::FileExt},
@@ -35,7 +35,7 @@ use wayland_protocols_wlr::screencopy::v1::client::{
 
 use crate::{Error, Result, Source, portal};
 
-/// 单帧紧密排列的 BGRA8 像素（`stride == width * 4`）。
+/// Packed BGRA8 frame (`stride == width * 4`).
 pub struct WlrFrame {
     pub width: u32,
     pub height: u32,
@@ -125,7 +125,7 @@ impl ShmBuffer {
 
 impl Drop for ShmBuffer {
     fn drop(&mut self) {
-        // wayland-client 丢弃代理不会发送 destroy；先销毁 buffer 再销毁 pool。
+        // Dropping wayland-client proxies does not send destroy; destroy the buffer before the pool.
         self.buffer.destroy();
         self.pool.destroy();
     }
@@ -416,7 +416,7 @@ impl InnerCapture {
     }
 }
 
-/// 针对单个 Wayland 输出的免授权 `zwlr_screencopy_v1` 连续捕获器。
+/// Continuous unprompted `zwlr_screencopy_v1` capturer for a single Wayland output.
 pub struct WlrCapture {
     inner: Mutex<InnerCapture>,
 }
@@ -520,7 +520,7 @@ impl WlrCapture {
         }
         if inner.events.frame.is_none() {
             let qh = inner.queue.handle();
-            // 首帧用 copy 立刻拿画面，后续帧用 copy_with_damage 降低静止桌面 CPU 占用。
+            // Use `copy` for the first frame to grab immediately, then `copy_with_damage` to save CPU when idle.
             inner.events.with_damage = inner.last_delivered.is_some();
             let output = &inner.events.outputs[inner.output_index].wl_output;
             let frame = inner
@@ -538,13 +538,13 @@ impl WlrCapture {
                 ..
             } = &mut *inner;
             queue.dispatch_pending(events).map_err(unavailable)?;
-            // BufferDone 回调里提交的 copy/copy_with_damage 需立即 flush。
+            // Flush immediately so copy/copy_with_damage queued inside BufferDone reaches the compositor.
             connection.flush().map_err(unavailable)?;
             if events.ready || events.failed || events.error.is_some() {
                 break;
             }
             let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
-                // 保留进行中的 copy_with_damage 请求，下次轮询直接继续等待。
+                // Keep the in-flight copy_with_damage request so the next poll continues waiting on it.
                 return Ok(None);
             };
             let Some(guard) = queue.prepare_read() else {
@@ -612,7 +612,7 @@ impl WlrCapture {
             .file
             .read_exact_at(&mut scratch[..length], 0)
             .map_err(unavailable)?;
-        let (pixels, out_width, out_height) = decode_shm_to_bgra(
+        let (pixels, out_width, out_height) = crate::wlr_pixel::decode_shm_to_bgra(
             &scratch[..length],
             format,
             width,
@@ -643,7 +643,7 @@ impl Drop for WlrCapture {
     }
 }
 
-/// 快速检查当前合成器是否同时提供 `zwlr_screencopy_manager_v1`、`wl_shm`、`zxdg_output_manager_v1` 与输出。
+/// Checks whether the compositor exposes `zwlr_screencopy_manager_v1`, `wl_shm`, `zxdg_output_manager_v1`, and outputs.
 pub fn available() -> bool {
     let Ok(connection) = Connection::connect_to_env() else {
         return false;
@@ -661,7 +661,7 @@ pub fn available() -> bool {
         && list.iter().any(|global| global.interface == "wl_output")
 }
 
-/// 通过 `xdg-output` 枚举所有可用的 Wayland 输出，无需弹出任何授权框。
+/// Enumerates available Wayland outputs via `xdg-output` without prompting for consent.
 pub fn list_sources(next_id: &mut u32) -> Result<Vec<Source>> {
     let connection = Connection::connect_to_env().map_err(unavailable)?;
     let (globals, mut queue) =
@@ -773,7 +773,7 @@ fn match_output(source: &Source, outputs: &[OutputGeometry]) -> Option<usize> {
         }) {
             return Some(index);
         }
-        // niri 的 ScreenCast/Mutter 尺寸可能与 xdg-output 存在 1px 分数缩放舍入差。
+        // niri ScreenCast/Mutter sizes can differ from xdg-output by 1px due to fractional-scale rounding.
         if let Some(index) = outputs.iter().position(|output| {
             output.position == position
                 && output.size.0.abs_diff(source.width) <= 1
@@ -785,282 +785,10 @@ fn match_output(source: &Source, outputs: &[OutputGeometry]) -> Option<usize> {
     None
 }
 
-fn invert_transform(transform: Transform) -> Transform {
-    match transform {
-        Transform::Normal => Transform::Flipped180,
-        Transform::_90 => Transform::Flipped270,
-        Transform::_180 => Transform::Flipped,
-        Transform::_270 => Transform::Flipped90,
-        Transform::Flipped => Transform::_180,
-        Transform::Flipped90 => Transform::_270,
-        Transform::Flipped180 => Transform::Normal,
-        Transform::Flipped270 => Transform::_90,
-        other => other,
-    }
-}
-
-#[allow(clippy::cast_possible_wrap, clippy::cast_sign_loss)]
-fn decode_shm_to_bgra(
-    raw: &[u8],
-    format: wl_shm::Format,
-    width: u32,
-    height: u32,
-    stride: u32,
-    y_invert: bool,
-    transform: Transform,
-) -> Result<(Vec<u8>, u32, u32)> {
-    let row_bytes = width
-        .checked_mul(4)
-        .ok_or_else(|| Error::Unavailable("wlr-screencopy row overflows".into()))?
-        as usize;
-    let stride = stride as usize;
-    if stride < row_bytes {
-        return Err(Error::Unavailable(
-            "wlr-screencopy stride is narrower than row width".into(),
-        ));
-    }
-    let required = stride
-        .checked_mul(height as usize)
-        .ok_or_else(|| Error::Unavailable("wlr-screencopy buffer overflows".into()))?;
-    if raw.len() < required {
-        return Err(Error::Unavailable(
-            "wlr-screencopy buffer is shorter than expected".into(),
-        ));
-    }
-    let (swap, opaque) = match format {
-        wl_shm::Format::Argb8888 => (false, false),
-        wl_shm::Format::Xrgb8888 => (false, true),
-        wl_shm::Format::Abgr8888 => (true, false),
-        wl_shm::Format::Xbgr8888 => (true, true),
-        other => {
-            return Err(Error::Unavailable(format!(
-                "unsupported wlr-screencopy shm format {other:?}"
-            )));
-        }
-    };
-
-    let effective = if y_invert {
-        invert_transform(transform)
-    } else {
-        transform
-    };
-    let turned = matches!(
-        effective,
-        Transform::_90 | Transform::_270 | Transform::Flipped90 | Transform::Flipped270
-    );
-    let (out_width, out_height) = if turned {
-        (height, width)
-    } else {
-        (width, height)
-    };
-    let mut out = vec![0u8; out_width as usize * out_height as usize * 4];
-    let (last_x, last_y) = (width as i32 - 1, height as i32 - 1);
-
-    for y in 0..out_height as i32 {
-        for x in 0..out_width as i32 {
-            let (src_x, src_y) = match effective {
-                Transform::_90 => (y, last_y - x),
-                Transform::_180 => (last_x - x, last_y - y),
-                Transform::_270 => (last_x - y, x),
-                Transform::Flipped => (last_x - x, y),
-                Transform::Flipped90 => (y, x),
-                Transform::Flipped180 => (x, last_y - y),
-                Transform::Flipped270 => (last_x - y, last_y - x),
-                _ => (x, y),
-            };
-            let from = src_y as usize * stride + src_x as usize * 4;
-            let to = (y as usize * out_width as usize + x as usize) * 4;
-            let pixel = &raw[from..from + 4];
-            let alpha = if opaque { 255 } else { pixel[3] };
-            let bytes = if swap {
-                [pixel[2], pixel[1], pixel[0], alpha]
-            } else {
-                [pixel[0], pixel[1], pixel[2], alpha]
-            };
-            out[to..to + 4].copy_from_slice(&bytes);
-        }
-    }
-    Ok((out, out_width, out_height))
-}
-
 fn unavailable(error: impl std::fmt::Display) -> Error {
     Error::Unavailable(error.to_string())
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn padded_pixels(width: u32, height: u32, stride_extra: usize) -> (Vec<u8>, u32) {
-        let stride = width as usize * 4 + stride_extra;
-        let mut raw = vec![0xEE; stride * height as usize];
-        for y in 0..height {
-            for x in 0..width {
-                let index = u8::try_from(y * width + x + 1).unwrap();
-                let offset = y as usize * stride + x as usize * 4;
-                raw[offset..offset + 4].copy_from_slice(&[
-                    index,
-                    index + 10,
-                    index + 20,
-                    index + 30,
-                ]);
-            }
-        }
-        (raw, u32::try_from(stride).unwrap())
-    }
-
-    #[test]
-    fn decodes_all_supported_shm_formats_to_bgra_with_stride_padding() {
-        let (raw, stride) = padded_pixels(2, 1, 8);
-        let (argb, w, h) = decode_shm_to_bgra(
-            &raw,
-            wl_shm::Format::Argb8888,
-            2,
-            1,
-            stride,
-            false,
-            Transform::Normal,
-        )
-        .unwrap();
-        assert_eq!((w, h), (2, 1));
-        assert_eq!(&argb[0..4], &[1, 11, 21, 31]);
-        assert_eq!(&argb[4..8], &[2, 12, 22, 32]);
-
-        let (xrgb, _, _) = decode_shm_to_bgra(
-            &raw,
-            wl_shm::Format::Xrgb8888,
-            2,
-            1,
-            stride,
-            false,
-            Transform::Normal,
-        )
-        .unwrap();
-        assert_eq!(&xrgb[0..4], &[1, 11, 21, 255]);
-
-        let (abgr, _, _) = decode_shm_to_bgra(
-            &raw,
-            wl_shm::Format::Abgr8888,
-            2,
-            1,
-            stride,
-            false,
-            Transform::Normal,
-        )
-        .unwrap();
-        assert_eq!(&abgr[0..4], &[21, 11, 1, 31]);
-
-        let (xbgr, _, _) = decode_shm_to_bgra(
-            &raw,
-            wl_shm::Format::Xbgr8888,
-            2,
-            1,
-            stride,
-            false,
-            Transform::Normal,
-        )
-        .unwrap();
-        assert_eq!(&xbgr[0..4], &[21, 11, 1, 255]);
-    }
-
-    #[test]
-    fn decodes_y_invert_and_all_transforms() {
-        let (raw, stride) = padded_pixels(3, 2, 0);
-        let (inverted, w, h) = decode_shm_to_bgra(
-            &raw,
-            wl_shm::Format::Argb8888,
-            3,
-            2,
-            stride,
-            true,
-            Transform::Normal,
-        )
-        .unwrap();
-        assert_eq!((w, h), (3, 2));
-        assert_eq!(inverted[0], 4);
-        assert_eq!(inverted[3 * 4], 1);
-
-        let (rotated, w, h) = decode_shm_to_bgra(
-            &raw,
-            wl_shm::Format::Argb8888,
-            3,
-            2,
-            stride,
-            false,
-            Transform::_90,
-        )
-        .unwrap();
-        assert_eq!((w, h), (2, 3));
-        assert_eq!(rotated[0], 4);
-        assert_eq!(rotated[4], 1);
-
-        for transform in [
-            Transform::Normal,
-            Transform::_90,
-            Transform::_180,
-            Transform::_270,
-            Transform::Flipped,
-            Transform::Flipped90,
-            Transform::Flipped180,
-            Transform::Flipped270,
-        ] {
-            let (out, w, h) = decode_shm_to_bgra(
-                &raw,
-                wl_shm::Format::Argb8888,
-                3,
-                2,
-                stride,
-                false,
-                transform,
-            )
-            .unwrap();
-            let turned = matches!(
-                transform,
-                Transform::_90 | Transform::_270 | Transform::Flipped90 | Transform::Flipped270
-            );
-            assert_eq!((w, h), if turned { (2, 3) } else { (3, 2) });
-            let mut values: Vec<u8> = out
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .map(|pixel| pixel[0])
-                .collect();
-            values.sort_unstable();
-            assert_eq!(values, vec![1, 2, 3, 4, 5, 6]);
-        }
-    }
-
-    #[test]
-    fn matches_outputs_by_name_and_one_pixel_tolerance() {
-        let outputs = [
-            OutputGeometry {
-                name: Some("DP-3".into()),
-                position: (0, 0),
-                size: (1000, 1600),
-            },
-            OutputGeometry {
-                name: Some("DP-1".into()),
-                position: (1000, 0),
-                size: (3792, 1600),
-            },
-        ];
-        let by_pos = Source {
-            id: 1,
-            display_number: 1,
-            name: None,
-            width: 3793,
-            height: 1600,
-            node_id: 0,
-            pipewire_serial: None,
-            mapping_id: None,
-            position: Some((1000, 0)),
-        };
-        assert_eq!(match_output(&by_pos, &outputs), Some(1));
-        let by_name = Source {
-            mapping_id: Some("DP-3".into()),
-            position: None,
-            ..by_pos
-        };
-        assert_eq!(match_output(&by_name, &outputs), Some(0));
-    }
-}
+#[path = "wlr_screencopy_tests.rs"]
+mod tests;
