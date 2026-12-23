@@ -5,6 +5,8 @@ import type {
 } from "dockview-vue"
 import type { WindowItem } from "./window-manager-types.ts"
 
+const MIN_PANEL_WIDTH = 220
+
 export function effectiveGroup(item: WindowItem): "main" | "secondary" {
   return item.group ?? (item.kind === "companion" ? "secondary" : "main")
 }
@@ -56,12 +58,22 @@ export function resolveTitlebarGroupIds(current: DockviewApi | undefined): { top
   return { topLeft, topRight }
 }
 
+function activatePanel(panel: IDockviewPanel): void {
+  const group = panel.api.group
+  // Dockview clamps the cached split width when showing a group. A restored
+  // panel can lack the minimum that normally expands a zero-width split.
+  if (!group.api.isVisible && group.minimumWidth < MIN_PANEL_WIDTH) {
+    group.api.setConstraints({ minimumWidth: MIN_PANEL_WIDTH })
+  }
+  group.api.setVisible(true)
+  panel.api.setActive()
+}
+
 export function activatePanelById(current: DockviewApi, panelId: string | undefined): boolean {
   if (!panelId) return false
   const panel = current.getPanel(panelId)
   if (!panel) return false
-  panel.api.group.api.setVisible(true)
-  panel.api.setActive()
+  activatePanel(panel)
   return true
 }
 
@@ -114,7 +126,7 @@ export function addWindowPanel(
           : undefined,
       inactive: !activate,
       initialWidth: targetGroup ? undefined : (item.initialWidth ?? 336),
-      minimumWidth: 220,
+      minimumWidth: MIN_PANEL_WIDTH,
       minimumHeight: 120,
     })
     if (options.hideIfAlone && !targetGroup) panel.api.group.api.setVisible(false)
@@ -132,7 +144,7 @@ export function addWindowPanel(
     ...(item.params ? { params: item.params } : {}),
     ...(item.renderer ? { renderer: item.renderer } : {}),
     ...(targetGroup ? { position: { referenceGroup: targetGroup, direction }, inactive: !activate } : { inactive: !activate }),
-    minimumWidth: 220,
+    minimumWidth: MIN_PANEL_WIDTH,
     minimumHeight: 120,
   })
 }
@@ -154,8 +166,7 @@ export function setCompanionVisible(
     if (requestedGroup && requestedGroup !== mainPanel?.api.group && panel.api.group !== requestedGroup) {
       panel.api.moveTo({ group: requestedGroup, index: requestedGroup.panels.length })
     }
-    panel.api.group.api.setVisible(true)
-    panel.api.setActive()
+    activatePanel(panel)
   } else {
     // Splitting with moveTo activates the new group. Hide an empty, zero-width
     // group first so closing a background tab preserves selection and pane sizes.

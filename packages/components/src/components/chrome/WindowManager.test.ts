@@ -181,6 +181,33 @@ test("middle-click closes a background tab without activating it and leaves perm
   expect(chat.api.group.api.width).toBe(chatWidth)
 })
 
+test.each(["desktops", "changes"])("reopening %s restores a usable width when the saved tab has no minimum", async id => {
+  const { wrapper, api, pinia } = await setup()
+  api.layout(1400, 800, true)
+  const saved = api.toJSON()
+  delete saved.panels[id]!.minimumWidth
+  api.fromJSON(saved)
+  await flushPromises()
+
+  const panel = api.getPanel(id)!
+  await wrapper.get(`[data-window-tab-id="${id}"]`).trigger("auxclick", { button: 1 })
+  await flushPromises()
+  expect(panel.api.group.api.isVisible).toBe(false)
+
+  if (id === "changes") {
+    useLayoutStore(pinia).requestDetailsOpen()
+  } else {
+    const chat = wrapper.get('[data-window-tab-id="chat"]').element.closest(".dv-groupview")!
+    await new DOMWrapper(chat).get('[aria-label="Add window"]').trigger("click")
+    await flushPromises()
+    await new DOMWrapper(document.body).get('[data-window-type="desktops"]').trigger("click")
+  }
+  await flushPromises()
+  expect(panel.api.isActive).toBe(true)
+  expect(panel.api.group.api.isVisible).toBe(true)
+  expect(panel.api.group.api.width).toBeGreaterThanOrEqual(220)
+})
+
 test("middle-clicking a preview in the overflow menu closes both the preview and the menu", async () => {
   const { wrapper, api, windowsSdk } = await setup()
   windowsSdk!.openWindow({ windowId: "web-preview", target: { sessionId }, params: { url: "http://localhost:5173" } })
