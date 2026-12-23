@@ -157,6 +157,77 @@ test("a shell that exits closes its window automatically", async () => {
   expect(hangup).toHaveBeenCalledWith(id)
 })
 
+test("middle-click closes a background tab without activating it and leaves permanent tabs open", async () => {
+  const { wrapper, api } = await setup()
+  api.layout(1400, 800, true)
+  const desktops = wrapper.get('[data-window-tab-id="desktops"]')
+  const chat = api.getPanel("chat")!
+  const chatWidth = chat.api.group.api.width
+  await wrapper.get('[data-window-tab-id="chat"]').trigger("auxclick", { button: 1 })
+  await desktops.trigger("auxclick", { button: 2 })
+  await flushPromises()
+  expect(api.getPanel("chat")).toBe(chat)
+  expect(api.getPanel("desktops")!.api.group.api.isVisible).toBe(true)
+
+  const press = new PointerEvent("pointerdown", { pointerType: "mouse", button: 1, bubbles: true, cancelable: true })
+  desktops.element.dispatchEvent(press)
+  expect(press.defaultPrevented).toBe(true)
+  expect(api.getPanel("changes")!.api.isVisible).toBe(true)
+  await desktops.get("span").trigger("auxclick", { button: 1 })
+  await flushPromises()
+  expect(api.getPanel("desktops")!.api.group.api.isVisible).toBe(false)
+  expect(api.getPanel("changes")!.api.isVisible).toBe(true)
+  expect(api.activePanel?.id).toBe("chat")
+  expect(chat.api.group.api.width).toBe(chatWidth)
+})
+
+test.each(["desktops", "changes"])("reopening %s restores a usable width when the saved tab has no minimum", async id => {
+  const { wrapper, api, pinia } = await setup()
+  api.layout(1400, 800, true)
+  const saved = api.toJSON()
+  delete saved.panels[id]!.minimumWidth
+  api.fromJSON(saved)
+  await flushPromises()
+
+  const panel = api.getPanel(id)!
+  await wrapper.get(`[data-window-tab-id="${id}"]`).trigger("auxclick", { button: 1 })
+  await flushPromises()
+  expect(panel.api.group.api.isVisible).toBe(false)
+
+  if (id === "changes") {
+    useLayoutStore(pinia).requestDetailsOpen()
+  } else {
+    const chat = wrapper.get('[data-window-tab-id="chat"]').element.closest(".dv-groupview")!
+    await new DOMWrapper(chat).get('[aria-label="Add window"]').trigger("click")
+    await flushPromises()
+    await new DOMWrapper(document.body).get('[data-window-type="desktops"]').trigger("click")
+  }
+  await flushPromises()
+  expect(panel.api.isActive).toBe(true)
+  expect(panel.api.group.api.isVisible).toBe(true)
+  expect(panel.api.group.api.width).toBeGreaterThanOrEqual(220)
+})
+
+test("middle-clicking a preview in the overflow menu closes both the preview and the menu", async () => {
+  const { wrapper, api, windowsSdk } = await setup()
+  windowsSdk!.openWindow({ windowId: "web-preview", target: { sessionId }, params: { url: "http://localhost:5173" } })
+  await flushPromises()
+  api.getPanel("changes")!.api.setActive()
+  const preview = wrapper.get('[data-window-tab-id^="web-preview:"]')
+  // Give the tab a position outside the strip in happy-dom's zero-sized layout.
+  const tab = preview.element.closest('[role="tab"]')!
+  vi.spyOn(tab, "getBoundingClientRect").mockReturnValue(new DOMRect(100, 0, 80, 36))
+  tab.closest('[role="tablist"]')!.dispatchEvent(new Event("scroll"))
+  await wrapper.get(".dv-tabs-overflow-dropdown-root").trigger("click")
+  await flushPromises()
+  const page = new DOMWrapper(document.body)
+  await page.get('.dv-tabs-overflow-container [data-window-tab-id^="web-preview:"]').trigger("auxclick", { button: 1 })
+  await flushPromises()
+  expect(page.find(".dv-tabs-overflow-container").exists()).toBe(false)
+  expect(wrapper.find('[data-window-tab-id^="web-preview:"]').exists()).toBe(false)
+  expect(api.activePanel?.id).toBe("changes")
+})
+
 test("closing a desktop tab pauses it and + reopens it in the requested group", async () => {
   const { wrapper, api } = await setup()
   api.getPanel("desktops")!.api.setActive()

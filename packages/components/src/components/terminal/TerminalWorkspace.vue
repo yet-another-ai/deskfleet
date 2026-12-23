@@ -127,6 +127,8 @@ onMounted(() => {
             role="presentation"
             class="ui-tab-size group flex h-full shrink-0 items-center border-r border-ui-border ui-motion"
             :class="activeId === terminal.id ? 'ui-nav-active' : 'text-ui-text-muted hover:bg-ui-hover hover:text-ui-text'"
+            @pointerdown.middle.prevent
+            @auxclick.middle.prevent.stop="hangup(terminal.id)"
           >
             <button
               v-if="activeId === terminal.id"

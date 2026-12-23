@@ -162,10 +162,10 @@ closing the window closes the transport without terminating the shell. Quitting
 the app stops the daemon it hosts, which interrupts the shell. On startup
 the client lists daemon sessions; attaching an existing ID does not spawn a new
 process. One client can control a terminal at a time. Each shell has its own tab;
-switching tabs detaches the previous view without stopping that shell. Closing a
-tab is an explicit **Hang up** action: it terminates only that shell and deletes
-its history. A natural shell exit reports its exit code and closes its tab
-through the same hangup path, deleting that shell's history. Dedicated setup
+switching tabs detaches the previous view without stopping that shell. Closing
+a shell tab with the close button or a middle-click invokes **Hang up**. It
+terminates only that shell and deletes its history. A natural shell exit reports
+its exit code and closes its tab through the same hangup path. Dedicated setup
 terminals retain their transcripts under their own lifecycle.
 
 Daemon shutdown terminates its PTYs but preserves their history. After restart,
