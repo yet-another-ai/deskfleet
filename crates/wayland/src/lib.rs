@@ -11,6 +11,7 @@ mod monitor_metadata;
 mod portal;
 mod runtime;
 mod token;
+mod virtual_input;
 
 use std::{os::fd::OwnedFd, path::PathBuf};
 

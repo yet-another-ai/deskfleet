@@ -12,7 +12,9 @@ use zbus::{Connection, OwnedObjectPath, OwnedVariant, Proxy, Variant, proxy::Sig
 
 use crate::{
     APP_ID, AuthorizationMode, Error, PermissionSnapshot, PermissionStatus, Result, Source,
-    input::Eis, token,
+    input::{Eis, RemoteInput},
+    token,
+    virtual_input::VirtualInput,
 };
 
 const DESTINATION: &str = "org.freedesktop.portal.Desktop";
@@ -35,7 +37,7 @@ pub struct Live {
     pub sources: Vec<Source>,
     pub snapshot: PermissionSnapshot,
     pub portal_mode: PortalMode,
-    pub input: Option<Eis>,
+    pub input: Option<RemoteInput>,
     pub clipboard: crate::clipboard::SessionClipboard,
 }
 
@@ -270,12 +272,15 @@ pub async fn authorize(
     let mut sources = parse_sources(raw_streams, next_id)?;
     crate::monitor_metadata::describe(&connection, directory, &mut sources).await;
     // Input setup must not discard streams the user already granted.
-    let input =
-        if portal_mode == PortalMode::RemoteDesktop && grants & 3 == 3 && !sources.is_empty() {
-            connect_input(&connection, &session).await
-        } else {
-            None
-        };
+    let input = if sources.is_empty() {
+        None
+    } else if portal_mode == PortalMode::RemoteDesktop && grants & 3 == 3 {
+        connect_input(&connection, &session).await
+    } else if portal_mode == PortalMode::ScreenCastOnly {
+        connect_virtual_input().await
+    } else {
+        None
+    };
     let control = input
         .as_ref()
         .is_some_and(|input| sources.iter().any(|source| input.controls(source)));
@@ -298,7 +303,7 @@ pub async fn authorize(
 pub(crate) async fn connect_input(
     connection: &Connection,
     session: &OwnedObjectPath,
-) -> Option<Eis> {
+) -> Option<RemoteInput> {
     let connected = async {
         let remote = desktop_proxy(connection, REMOTE).await?;
         let fd: zbus::OwnedFd = remote
@@ -311,9 +316,30 @@ pub(crate) async fn connect_input(
     }
     .await;
     match connected {
-        Ok(input) => Some(input),
+        Ok(input) => Some(RemoteInput::Eis(input)),
         Err(error) => {
             tracing::warn!(%error, "Wayland screen capture remains available without remote input");
+            None
+        }
+    }
+}
+
+pub(crate) async fn connect_virtual_input() -> Option<RemoteInput> {
+    let result = tokio::task::spawn_blocking(VirtualInput::prepare).await;
+    match result {
+        Ok(Ok(setup)) => match setup.finish() {
+            Ok(input) => Some(RemoteInput::Virtual(input)),
+            Err(error) => {
+                tracing::warn!(%error, "Wayland virtual input keymap init failed; screen capture remains active");
+                None
+            }
+        },
+        Ok(Err(error)) => {
+            tracing::warn!(%error, "Wayland virtual input unavailable; screen capture remains active");
+            None
+        }
+        Err(error) => {
+            tracing::warn!(%error, "Wayland virtual input setup panicked; screen capture remains active");
             None
         }
     }

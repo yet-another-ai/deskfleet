@@ -282,10 +282,10 @@ async fn run(
                     None
                 },
                 event = next_input(&mut session.input) => {
-                    let result = match event {
-                        Some(Ok(event)) => session.input.as_mut().ok_or(Error::Stopped).and_then(|input| input.event(event)),
-                        Some(Err(error)) => Err(Error::Input(error.to_string())),
-                        None => Err(Error::Input("the compositor disconnected remote input".into())),
+                    let result = match (event, session.input.as_mut()) {
+                        (Some(Ok(event)), Some(crate::input::RemoteInput::Eis(input))) => input.event(event),
+                        (Some(Err(error)), _) => Err(Error::Input(error.to_string())),
+                        _ => Err(Error::Input("the compositor disconnected remote input".into())),
                     };
                     if let Err(error) = result {
                         tracing::warn!(%error, "Wayland remote input ended; screen capture remains active");
@@ -326,13 +326,18 @@ async fn run(
                     // A dropped handshake stays on this session. Retry it only for an
                     // explicit request so display listing does not wait on EIS.
                     if should_retry_remote_input(
-                        mode == AuthorizationMode::Request
-                            && session.portal_mode == portal::PortalMode::RemoteDesktop,
+                        mode == AuthorizationMode::Request,
                         session.input.is_some(),
                         session.snapshot.screen_capture,
                     ) {
-                        let input =
-                            portal::connect_input(&session.connection, &session.session).await;
+                        let input = match session.portal_mode {
+                            portal::PortalMode::RemoteDesktop => {
+                                portal::connect_input(&session.connection, &session.session).await
+                            }
+                            portal::PortalMode::ScreenCastOnly => {
+                                portal::connect_virtual_input().await
+                            }
+                        };
                         let controllable = input.as_ref().is_some_and(|input| {
                             session.sources.iter().any(|source| input.controls(source))
                         });
@@ -452,11 +457,11 @@ async fn run(
 }
 
 async fn next_input(
-    input: &mut Option<crate::input::Eis>,
+    input: &mut Option<crate::input::RemoteInput>,
 ) -> Option<std::result::Result<reis::event::EiEvent, reis::Error>> {
     match input {
-        Some(input) => input.events.next().await,
-        None => std::future::pending().await,
+        Some(crate::input::RemoteInput::Eis(input)) => input.events.next().await,
+        Some(crate::input::RemoteInput::Virtual(_)) | None => std::future::pending().await,
     }
 }
 
