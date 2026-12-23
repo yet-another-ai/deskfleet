@@ -13,12 +13,14 @@ function fixture(context: TestContext, version = "1.2.3"): string {
   context.after(() => rmSync(directory, { recursive: true, force: true }))
   mkdirSync(join(directory, "nix"))
   mkdirSync(join(directory, "apps/desktop/build"), { recursive: true })
+  mkdirSync(join(directory, "packaging/linux"), { recursive: true })
   writeFileSync(join(directory, "package.json"), JSON.stringify({ version }))
   writeFileSync(join(directory, "nix/flake.nix"), '{ outputs = _: {}; }\n')
   writeFileSync(join(directory, "nix/flake.lock"), '{ "nodes": {}, "version": 7 }\n')
   writeFileSync(join(directory, "nix/desktop.nix"), '{}: null\n')
   writeFileSync(join(directory, "nix/desktop-darwin.nix"), '{}: null\n')
   writeFileSync(join(directory, "apps/desktop/build/icon.png"), Buffer.from([137, 80, 78, 71]))
+  writeFileSync(join(directory, "packaging/linux/io.github.yet_another_ai.deskfleet.share-servicemenu.desktop"), "[Desktop Entry]\nType=Service\n")
   writeFileSync(join(directory, "unrelated.txt"), "This file must not ship in the release flake")
   return directory
 }
@@ -51,11 +53,23 @@ test("release flake pins Linux archives and both macOS app bundles", async conte
   const output = join(directory, "release/deskfleet-nix.tar.gz")
   await packageNixRelease(directory, output, Object.values(filenames))
   const extracted = unpack(directory, output)
-  assert.deepEqual(readdirSync(extracted).sort(), ["desktop-darwin.nix", "desktop.nix", "flake.lock", "flake.nix", "icon.png", "release.json"])
+  assert.deepEqual(readdirSync(extracted).sort(), [
+    "desktop-darwin.nix",
+    "desktop.nix",
+    "flake.lock",
+    "flake.nix",
+    "icon.png",
+    "io.github.yet_another_ai.deskfleet.share-servicemenu.desktop",
+    "release.json",
+  ])
   for (const filename of ["flake.nix", "flake.lock", "desktop.nix", "desktop-darwin.nix"]) {
     assert.deepEqual(readFileSync(join(extracted, filename)), readFileSync(join(directory, "nix", filename)))
   }
   assert.deepEqual(readFileSync(join(extracted, "icon.png")), readFileSync(join(directory, "apps/desktop/build/icon.png")))
+  assert.deepEqual(
+    readFileSync(join(extracted, "io.github.yet_another_ai.deskfleet.share-servicemenu.desktop")),
+    readFileSync(join(directory, "packaging/linux/io.github.yet_another_ai.deskfleet.share-servicemenu.desktop")),
+  )
   const release = JSON.parse(readFileSync(join(extracted, "release.json"), "utf8"))
   assert.equal(release.version, "1.2.3")
   assert.deepEqual(Object.keys(release.sources).sort(), Object.keys(filenames).sort())
@@ -88,6 +102,14 @@ test("publish workflow packages both macOS desktop ZIPs into the Nix release fla
   assert.ok(step, "Missing Nix packaging step in publish.yml")
   assert.match(step[0]!, /deskfleet-\$VERSION-mac-arm64\.zip/)
   assert.match(step[0]!, /deskfleet-\$VERSION-mac-x64\.zip/)
+})
+
+test("release flake Nix expressions only reference files inside the staged flake root", () => {
+  const nixDir = join(import.meta.dirname, "../nix")
+  for (const filename of ["flake.nix", "desktop.nix", "desktop-darwin.nix"]) {
+    const contents = readFileSync(join(nixDir, filename), "utf8")
+    assert.doesNotMatch(contents, /\$\{\s*\.\.\//u, `${filename} must not reference parent paths outside the release flake`)
+  }
 })
 
 test("rejects mismatched releases, unsupported targets and duplicate architectures before writing output", async context => {

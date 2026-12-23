@@ -40,6 +40,10 @@ export async function packageNixRelease(directory: string, destination: string, 
       copyFileSync(join(directory, "nix", filename), join(staged, filename))
     }
     copyFileSync(join(directory, "apps/desktop/build/icon.png"), join(staged, "icon.png"))
+    copyFileSync(
+      join(directory, "packaging/linux/io.github.yet_another_ai.deskfleet.share-servicemenu.desktop"),
+      join(staged, "io.github.yet_another_ai.deskfleet.share-servicemenu.desktop"),
+    )
     writeFileSync(join(staged, "release.json"), JSON.stringify({ version, sources }, null, 2) + "\n")
     const output = resolve(directory, destination)
     mkdirSync(dirname(output), { recursive: true })
