@@ -10,7 +10,7 @@ publish.workspace = true
 futures-util = "0.3"
 parking_lot.workspace = true
 reis = { version = "0.7.1", features = ["tokio"] }
-rustix = { version = "1", features = ["fs", "time"] }
+rustix = { version = "1", features = ["event", "fs", "time"] }
 serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true

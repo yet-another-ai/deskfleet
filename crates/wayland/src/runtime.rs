@@ -15,6 +15,7 @@ use crate::{
     AuthorizationMode, Error, PermissionSnapshot, PermissionStatus, Result, Source,
     input::Action,
     portal::{self, Live},
+    wlr_screencopy::WlrCapture,
 };
 
 type Reply<T> = oneshot::Sender<Result<T>>;
@@ -27,6 +28,7 @@ enum Command {
     ),
     Shutdown(Reply<()>),
     Open(u32, Reply<(OwnedFd, Source)>),
+    OpenWlr(u32, f64, bool, Reply<WlrCapture>),
     Attach(u64, u32, Reply<()>),
     Input(u64, Action, Reply<()>),
     Detach(u64),
@@ -131,6 +133,12 @@ pub async fn wait_for_access_change(seen: u32) -> Option<u32> {
 pub fn open_pipewire(id: u32) -> Result<(OwnedFd, Source)> {
     let (reply, response) = oneshot::channel();
     send(Command::Open(id, reply))?;
+    response.blocking_recv().map_err(|_| Error::Stopped)?
+}
+
+pub fn open_wlr_capture(id: u32, fps: f64, show_cursor: bool) -> Result<WlrCapture> {
+    let (reply, response) = oneshot::channel();
+    send(Command::OpenWlr(id, fps, show_cursor, reply))?;
     response.blocking_recv().map_err(|_| Error::Stopped)?
 }
 
@@ -273,11 +281,11 @@ async fn run(
         let command = if let Some(session) = live.as_mut() {
             tokio::select! {
                 command = receiver.recv() => command,
-                _ = session.closed.next() => {
+                _ = next_signal(&mut session.closed) => {
                     tracing::info!("Wayland portal session closed");
                     None
                 },
-                _ = session.owner_changed.next() => {
+                _ = next_signal(&mut session.owner_changed) => {
                     tracing::info!("Wayland portal service changed owner");
                     None
                 },
@@ -330,13 +338,22 @@ async fn run(
                         session.input.is_some(),
                         session.snapshot.screen_capture,
                     ) {
-                        let input = match session.portal_mode {
-                            portal::PortalMode::RemoteDesktop => {
-                                portal::connect_input(&session.connection, &session.session).await
-                            }
-                            portal::PortalMode::ScreenCastOnly => {
-                                portal::connect_virtual_input().await
-                            }
+                        let input = match (
+                            session.portal_mode,
+                            session.connection.as_ref(),
+                            session.session.as_ref(),
+                        ) {
+                            (
+                                portal::PortalMode::RemoteDesktop,
+                                Some(connection),
+                                Some(session_path),
+                            ) => portal::connect_input(connection, session_path).await,
+                            (
+                                portal::PortalMode::WlrNative | portal::PortalMode::ScreenCastOnly,
+                                _,
+                                _,
+                            ) => portal::connect_virtual_input().await,
+                            _ => None,
                         };
                         let controllable = input.as_ref().is_some_and(|input| {
                             session.sources.iter().any(|source| input.controls(source))
@@ -412,6 +429,27 @@ async fn run(
                 };
                 let _ = reply.send(result);
             }
+            Command::OpenWlr(id, fps, show_cursor, reply) => {
+                let result = if let Some(session) = live.as_ref() {
+                    if session.portal_mode != portal::PortalMode::WlrNative {
+                        Err(Error::Unavailable(
+                            "source uses PipeWire instead of wlr-screencopy".into(),
+                        ))
+                    } else if let Some(source) = session
+                        .sources
+                        .iter()
+                        .find(|source| source.id == id)
+                        .cloned()
+                    {
+                        WlrCapture::open(&source, fps, show_cursor)
+                    } else {
+                        Err(Error::StaleSource)
+                    }
+                } else {
+                    Err(Error::PermissionDenied)
+                };
+                let _ = reply.send(result);
+            }
             Command::Attach(id, source_id, reply) => {
                 let result = live
                     .as_mut()
@@ -453,6 +491,15 @@ async fn run(
                 }
             }
         }
+    }
+}
+
+async fn next_signal(
+    stream: &mut Option<zbus::proxy::SignalStream<'static>>,
+) -> Option<zbus::Message> {
+    match stream {
+        Some(stream) => stream.next().await,
+        None => std::future::pending().await,
     }
 }
 
@@ -529,6 +576,7 @@ async fn pending_authorization(
                     // waits for its result instead of failing the refresh as busy.
                     Some(Command::Request(_, _, reply)) => waiting.push(reply),
                     Some(Command::Open(_, reply)) => { let _ = reply.send(Err(Error::PermissionDenied)); }
+                    Some(Command::OpenWlr(_, _, _, reply)) => { let _ = reply.send(Err(Error::PermissionDenied)); }
                     Some(Command::Attach(_, _, reply)) => { let _ = reply.send(Err(Error::PermissionDenied)); }
                     Some(Command::Input(_, action, reply)) => {
                         let released = matches!(action, Action::Release | Action::Key { pressed: false, .. } | Action::Button { pressed: false, .. });

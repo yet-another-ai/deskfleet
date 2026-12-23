@@ -28,6 +28,7 @@ pub(super) fn displays() -> Result<Vec<Display>, CaptureError> {
 }
 
 enum VideoCapture {
+    Wlr(Box<deskfleet_wayland::WlrCapture>),
     Bgra(Capture),
     Va(VaCapture),
 }
@@ -42,16 +43,44 @@ impl VideoCapture {
 
     fn stop(&self) -> Result<(), CaptureError> {
         match self {
-            Self::Bgra(capture) => capture.stop(),
-            Self::Va(capture) => capture.stop(),
+            Self::Wlr(capture) => {
+                capture.stop();
+                Ok(())
+            }
+            Self::Bgra(capture) => capture.stop().map_err(map_error),
+            Self::Va(capture) => capture.stop().map_err(map_error),
         }
-        .map_err(map_error)
     }
 
     fn pull(&self, timeout: Duration, origin: Instant) -> Result<Option<Frame>, CaptureError> {
         // One clock covers the original stream and any subsequent BGRA fallback.
         let timestamp = || u64::try_from(origin.elapsed().as_nanos()).unwrap_or(u64::MAX);
         match self {
+            Self::Wlr(capture) => capture
+                .next_frame(timeout, origin)
+                .map_err(|error| match error {
+                    deskfleet_wayland::Error::Stopped | deskfleet_wayland::Error::StaleSource => {
+                        CaptureError::StreamEnded
+                    }
+                    error => CaptureError::Platform(error.to_string()),
+                })?
+                .map(|frame| {
+                    let stride = frame
+                        .width
+                        .checked_mul(4)
+                        .ok_or(CaptureError::InvalidConfig("captured row is too large"))?;
+                    Ok(Frame::new(
+                        frame.width,
+                        frame.height,
+                        stride,
+                        PixelFormat::Bgra8,
+                        frame.timestamp_ns,
+                        NativeSurface {
+                            inner: frame.pixels.into(),
+                        },
+                    ))
+                })
+                .transpose(),
             Self::Va(capture) => Ok(capture
                 .next_frame(timeout)
                 .map_err(map_error)?
@@ -113,11 +142,6 @@ impl WaylandStream {
         config: &CaptureConfig,
         prefer_va: bool,
     ) -> Result<Self, CaptureError> {
-        if !config.show_cursor {
-            return Err(CaptureError::Unsupported(
-                "hiding the authorized Wayland cursor",
-            ));
-        }
         if config.width.is_some() || config.height.is_some() {
             return Err(CaptureError::Unsupported("resizing Wayland capture"));
         }
@@ -131,6 +155,16 @@ impl WaylandStream {
             fps: config.fps,
             frame_period: Duration::from_secs_f64(1.0 / config.fps),
         };
+        match deskfleet_wayland::open_wlr_capture(display.id, config.fps, config.show_cursor) {
+            Ok(capture) => return Ok(build(VideoCapture::Wlr(Box::new(capture)))),
+            Err(deskfleet_wayland::Error::Unavailable(_)) => {}
+            Err(error) => return Err(CaptureError::Platform(error.to_string())),
+        }
+        if !config.show_cursor {
+            return Err(CaptureError::Unsupported(
+                "hiding the authorized Wayland cursor",
+            ));
+        }
         if prefer_va && VaCapture::available() {
             // Some drivers advertise a DMA-BUF modifier they then fail to import.
             // Retry with a system-memory upload to the same GPU conversion path.

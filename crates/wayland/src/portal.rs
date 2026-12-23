@@ -15,6 +15,7 @@ use crate::{
     input::{Eis, RemoteInput},
     token,
     virtual_input::VirtualInput,
+    wlr_screencopy,
 };
 
 const DESTINATION: &str = "org.freedesktop.portal.Desktop";
@@ -26,14 +27,15 @@ type Properties = HashMap<String, OwnedVariant>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PortalMode {
     RemoteDesktop,
+    WlrNative,
     ScreenCastOnly,
 }
 
 pub struct Live {
-    pub connection: Connection,
-    pub session: OwnedObjectPath,
-    pub closed: SignalStream<'static>,
-    pub owner_changed: SignalStream<'static>,
+    pub connection: Option<Connection>,
+    pub session: Option<OwnedObjectPath>,
+    pub closed: Option<SignalStream<'static>>,
+    pub owner_changed: Option<SignalStream<'static>>,
     pub sources: Vec<Source>,
     pub snapshot: PermissionSnapshot,
     pub portal_mode: PortalMode,
@@ -43,17 +45,23 @@ pub struct Live {
 
 impl Live {
     pub async fn open_pipewire(&self, id: u32) -> Result<(OwnedFd, Source)> {
+        let (Some(connection), Some(session)) = (self.connection.as_ref(), self.session.as_ref())
+        else {
+            return Err(Error::Unavailable(
+                "source uses wlr-screencopy instead of PipeWire".into(),
+            ));
+        };
         let source = self
             .sources
             .iter()
             .find(|source| source.id == id)
             .ok_or(Error::StaleSource)?
             .clone();
-        let proxy = desktop_proxy(&self.connection, SCREEN).await?;
+        let proxy = desktop_proxy(connection, SCREEN).await?;
         let fd: zbus::OwnedFd = proxy
             .call(
                 "OpenPipeWireRemote",
-                &(&self.session, HashMap::<&str, Variant<'_>>::new()),
+                &(session, HashMap::<&str, Variant<'_>>::new()),
             )
             .await?;
         Ok((fd.into(), source))
@@ -65,19 +73,24 @@ impl Live {
             let _ = input.detach();
         }
         // Closing our private bus connection also cancels any pending portal request.
-        if let Ok(proxy) = Proxy::new_owned(
-            self.connection.clone(),
-            DESTINATION,
-            self.session.clone(),
-            "org.freedesktop.portal.Session",
-        )
-        .await
-        {
-            let _ =
-                tokio::time::timeout(Duration::from_secs(1), proxy.call::<_, _, ()>("Close", &()))
-                    .await;
+        if let Some(connection) = self.connection {
+            if let Some(session) = self.session
+                && let Ok(proxy) = Proxy::new_owned(
+                    connection.clone(),
+                    DESTINATION,
+                    session,
+                    "org.freedesktop.portal.Session",
+                )
+                .await
+            {
+                let _ = tokio::time::timeout(
+                    Duration::from_secs(1),
+                    proxy.call::<_, _, ()>("Close", &()),
+                )
+                .await;
+            }
+            let _ = connection.close().await;
         }
-        let _ = self.connection.close().await;
     }
 }
 
@@ -88,6 +101,12 @@ async fn desktop_proxy(connection: &Connection, interface: &'static str) -> Resu
 pub async fn supported() -> Result<bool> {
     if !is_wayland_session() {
         return Ok(false);
+    }
+    if tokio::task::spawn_blocking(wlr_screencopy::available)
+        .await
+        .unwrap_or(false)
+    {
+        return Ok(true);
     }
     let check = async {
         let connection = Connection::session().await?;
@@ -139,18 +158,81 @@ async fn probe_mode(connection: &Connection) -> Result<(PortalMode, u32)> {
     Ok((mode, screen_version))
 }
 
+async fn remote_desktop_available(connection: &Connection) -> bool {
+    async {
+        let remote = desktop_proxy(connection, REMOTE).await?;
+        let version: u32 = remote.get_property("version").await?;
+        let devices: u32 = remote.get_property("AvailableDeviceTypes").await?;
+        Result::Ok(version >= 2 && devices & 3 == 3)
+    }
+    .await
+    .unwrap_or(false)
+}
+
+async fn authorize_wlr(next_id: &mut u32) -> Result<Live> {
+    let start_id = *next_id;
+    let (sources, updated_next_id) = tokio::task::spawn_blocking(move || {
+        let mut next = start_id;
+        let sources = wlr_screencopy::list_sources(&mut next)?;
+        Result::Ok((sources, next))
+    })
+    .await
+    .map_err(|error| Error::Unavailable(error.to_string()))??;
+    *next_id = updated_next_id;
+    let input = if sources.is_empty() {
+        None
+    } else {
+        connect_virtual_input().await
+    };
+    let control = input
+        .as_ref()
+        .is_some_and(|input| sources.iter().any(|source| input.controls(source)));
+    let snapshot = granted_snapshot(!sources.is_empty(), control, true);
+    Ok(Live {
+        connection: None,
+        session: None,
+        closed: None,
+        owner_changed: None,
+        sources,
+        snapshot,
+        portal_mode: PortalMode::WlrNative,
+        input,
+        clipboard: crate::clipboard::SessionClipboard::inactive(),
+    })
+}
+
 pub async fn authorize(
     directory: &Path,
     mode: AuthorizationMode,
     connection_slot: &mut Option<Connection>,
     next_id: &mut u32,
 ) -> Result<Live> {
-    let restore = token::prepare(directory, mode)?;
     if !is_wayland_session() {
         return Err(Error::Unavailable(
             "a logged-in Wayland session is required".into(),
         ));
     }
+    // 当合成器没有完整 RemoteDesktop/EIS 但支持 wlr-screencopy 时，直接免授权枚举全部屏幕。
+    let has_remote_desktop = match tokio::time::timeout(Duration::from_millis(800), async {
+        let connection = Connection::session().await?;
+        let available = remote_desktop_available(&connection).await;
+        let _ = connection.close().await;
+        zbus::Result::Ok(available)
+    })
+    .await
+    {
+        Ok(Ok(available)) => available,
+        Ok(Err(_)) | Err(_) => false,
+    };
+    if !has_remote_desktop
+        && tokio::task::spawn_blocking(wlr_screencopy::available)
+            .await
+            .unwrap_or(false)
+    {
+        return authorize_wlr(next_id).await;
+    }
+
+    let restore = token::prepare(directory, mode)?;
     crate::identity::ensure_desktop_entry()?;
     let connection = Connection::session().await?;
     *connection_slot = Some(connection.clone());
@@ -175,6 +257,7 @@ pub async fn authorize(
     let session_interface = match portal_mode {
         PortalMode::RemoteDesktop => REMOTE,
         PortalMode::ScreenCastOnly => SCREEN,
+        PortalMode::WlrNative => unreachable!("WlrNative returns before portal setup"),
     };
     let mut created = request(
         &connection,
@@ -288,10 +371,10 @@ pub async fn authorize(
     let clipboard =
         crate::clipboard::bind_session(&connection, &session, clipboard_enabled && control).await;
     Ok(Live {
-        connection,
-        session,
-        closed,
-        owner_changed,
+        connection: Some(connection),
+        session: Some(session),
+        closed: Some(closed),
+        owner_changed: Some(owner_changed),
         sources,
         snapshot,
         portal_mode,

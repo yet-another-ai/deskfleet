@@ -48,6 +48,12 @@ pub struct SessionClipboard {
     task: Option<JoinHandle<()>>,
 }
 
+impl SessionClipboard {
+    pub(crate) fn inactive() -> Self {
+        Self { task: None }
+    }
+}
+
 impl Drop for SessionClipboard {
     fn drop(&mut self) {
         if let Some(task) = self.task.take() {

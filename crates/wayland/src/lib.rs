@@ -12,6 +12,9 @@ mod portal;
 mod runtime;
 mod token;
 mod virtual_input;
+mod wlr_screencopy;
+
+pub use wlr_screencopy::{WlrCapture, WlrFrame};
 
 use std::{os::fd::OwnedFd, path::PathBuf};
 
@@ -142,6 +145,16 @@ pub fn sources() -> Result<Vec<Source>> {
 /// Call this synchronous API from a capture worker, outside a Tokio async task.
 pub fn open_pipewire(source_id: u32) -> Result<(OwnedFd, Source)> {
     runtime::open_pipewire(source_id)
+}
+
+/// Checks whether the compositor supports unprompted `zwlr_screencopy_v1` capture.
+pub fn wlr_capture_available() -> bool {
+    wlr_screencopy::available()
+}
+
+/// Opens a `zwlr_screencopy_v1` capture stream for a `WlrNative` source.
+pub fn open_wlr_capture(source_id: u32, fps: f64, show_cursor: bool) -> Result<WlrCapture> {
+    runtime::open_wlr_capture(source_id, fps, show_cursor)
 }
 
 /// One remote controller. Its held keys/buttons are released on drop.
