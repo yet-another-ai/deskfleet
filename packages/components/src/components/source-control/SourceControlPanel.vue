@@ -88,17 +88,24 @@ watch([activeRepositoryId, sessionId], () => {
   actionOutput.value = null
 })
 
-watch(() => activeRepository.value?.changes, (changes) => {
+watch(activeRepository, (repo) => {
   const current = selectedFile.value
-  const repo = activeRepository.value
-  if (!current || !repo || current.repositoryId !== repo.id || !changes) return
-  const exact = changes.find(item => item.path === current.change.path && item.kind === current.change.kind)
+  if (!current || !repo || current.repositoryId !== repo.id) return
+  const exact = repo.changes.find(item => item.path === current.change.path && item.kind === current.change.kind)
   if (exact) {
     selectedFile.value = { repositoryId: repo.id, change: exact }
     return
   }
-  const migrated = changes.find(item => item.path === current.change.path
-    || (current.change.previousPath && item.path === current.change.previousPath))
+  const samePath = repo.changes.find(item => item.path === current.change.path)
+  if (samePath) {
+    collapse(current.repositoryId, current.change.path, current.change.kind)
+    selectedFile.value = { repositoryId: repo.id, change: samePath }
+    expand(repo.id, samePath)
+    return
+  }
+  if (repo.error) return
+  const migrated = repo.changes.find(item => item.previousPath === current.change.path)
+    ?? (current.change.previousPath ? repo.changes.find(item => item.path === current.change.previousPath) : undefined)
   collapse(current.repositoryId, current.change.path, current.change.kind)
   if (migrated) {
     selectedFile.value = { repositoryId: repo.id, change: migrated }

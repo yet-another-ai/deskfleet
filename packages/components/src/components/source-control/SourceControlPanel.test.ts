@@ -280,3 +280,68 @@ test("blocks Ctrl+Shift+Enter commit-and-push on detached HEAD and clamps wide c
     }
   }
 })
+
+test("keeps rename preview on destination path after unstaging and preserves preview across status errors", async () => {
+  statusSnapshot.value = {
+    ...statusSnapshot.value,
+    workspaceTrusted: true,
+    repositories: [{
+      ...statusSnapshot.value.repositories[0]!,
+      changes: [
+        { path: "new-name.ts", previousPath: "old-name.ts", kind: "staged", status: "renamed", additions: 1, deletions: 0 },
+      ],
+    }],
+  }
+  service.gitUnstage.mockImplementationOnce(async () => {
+    statusSnapshot.value = {
+      ...statusSnapshot.value,
+      repositories: [{
+        ...statusSnapshot.value.repositories[0]!,
+        // Deleted previousPath appears before the untracked destination path.
+        changes: [
+          { path: "old-name.ts", kind: "unstaged", status: "deleted", additions: 0, deletions: 1 },
+          { path: "new-name.ts", kind: "untracked", status: "untracked", additions: 1, deletions: 0 },
+        ],
+      }],
+    }
+    return null
+  })
+
+  const wrapper = mount(SourceControlPanel, { global: { plugins: [pinia!, i18n] } })
+  unmount = () => wrapper.unmount()
+  await flushPromises()
+
+  // Open staged rename preview, then unstage it.
+  await wrapper.get('[data-sc-file="new-name.ts"] button').trigger("click")
+  await flushPromises()
+  expect(service.gitDiff).toHaveBeenCalledWith(expect.objectContaining({ path: "new-name.ts", kind: "staged" }))
+
+  service.gitDiff.mockClear()
+  await wrapper.get('[data-sc-file="new-name.ts"] [data-sc-unstage-file]').trigger("click")
+  await flushPromises()
+  expect(service.gitDiff).toHaveBeenCalledWith(expect.objectContaining({ path: "new-name.ts", kind: "untracked" }))
+  expect(service.gitDiff).not.toHaveBeenCalledWith(expect.objectContaining({ path: "old-name.ts" }))
+
+  // A transient repository status error returning empty changes must not close the open preview.
+  const goodSnapshot = statusSnapshot.value
+  service.gitStatus.mockResolvedValueOnce({
+    ...goodSnapshot,
+    repositories: [{
+      ...goodSnapshot.repositories[0]!,
+      changes: [],
+      error: "git status failed temporarily",
+    }],
+  })
+  await wrapper.get('button[aria-label="Refresh Git changes"]').trigger("click")
+  await flushPromises()
+  expect(wrapper.find("[data-sc-file-preview]").exists()).toBe(true)
+  expect(wrapper.get("[data-sc-file-preview]").text()).toContain("new-name.ts")
+
+  // Next successful status keeps the preview open and refreshed.
+  service.gitDiff.mockClear()
+  service.gitStatus.mockResolvedValueOnce(goodSnapshot)
+  await wrapper.get('button[aria-label="Refresh Git changes"]').trigger("click")
+  await flushPromises()
+  expect(wrapper.find("[data-sc-file-preview]").exists()).toBe(true)
+  expect(service.gitDiff).toHaveBeenCalledWith(expect.objectContaining({ path: "new-name.ts", kind: "untracked" }))
+})
