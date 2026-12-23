@@ -326,7 +326,8 @@ async fn run(
                     // A dropped handshake stays on this session. Retry it only for an
                     // explicit request so display listing does not wait on EIS.
                     if should_retry_remote_input(
-                        mode == AuthorizationMode::Request,
+                        mode == AuthorizationMode::Request
+                            && session.portal_mode == portal::PortalMode::RemoteDesktop,
                         session.input.is_some(),
                         session.snapshot.screen_capture,
                     ) {

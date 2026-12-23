@@ -21,6 +21,12 @@ const REMOTE: &str = "org.freedesktop.portal.RemoteDesktop";
 const SCREEN: &str = "org.freedesktop.portal.ScreenCast";
 type Properties = HashMap<String, OwnedVariant>;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PortalMode {
+    RemoteDesktop,
+    ScreenCastOnly,
+}
+
 pub struct Live {
     pub connection: Connection,
     pub session: OwnedObjectPath,
@@ -28,6 +34,7 @@ pub struct Live {
     pub owner_changed: SignalStream<'static>,
     pub sources: Vec<Source>,
     pub snapshot: PermissionSnapshot,
+    pub portal_mode: PortalMode,
     pub input: Option<Eis>,
     pub clipboard: crate::clipboard::SessionClipboard,
 }
@@ -82,29 +89,52 @@ pub async fn supported() -> Result<bool> {
     }
     let check = async {
         let connection = Connection::session().await?;
-        let result = capabilities(&connection).await;
+        let result = probe_mode(&connection).await;
         let _ = connection.close().await;
         result
     };
     match tokio::time::timeout(Duration::from_millis(800), check).await {
-        Ok(Ok(())) => Ok(true),
+        Ok(Ok(_)) => Ok(true),
         Ok(Err(_)) | Err(_) => Ok(false),
     }
 }
 
-async fn capabilities(connection: &Connection) -> Result<()> {
-    let remote = desktop_proxy(connection, REMOTE).await?;
-    let screen = desktop_proxy(connection, SCREEN).await?;
-    let version: u32 = remote.get_property("version").await?;
-    let devices: u32 = remote.get_property("AvailableDeviceTypes").await?;
-    let sources: u32 = screen.get_property("AvailableSourceTypes").await?;
-    let cursors: u32 = screen.get_property("AvailableCursorModes").await?;
-    if version < 2 || devices & 3 != 3 || sources & 1 == 0 || cursors & 2 == 0 {
+fn select_portal_mode(
+    remote: Option<(u32, u32)>,
+    screen_sources: u32,
+    screen_cursors: u32,
+) -> Result<PortalMode> {
+    if screen_sources & 1 == 0 || screen_cursors & 2 == 0 {
         return Err(Error::Unavailable(
-            "RemoteDesktop v2 with keyboard/pointer and monitor capture with an embedded cursor is required".into(),
+            "ScreenCast monitor capture with an embedded cursor is required".into(),
         ));
     }
-    Ok(())
+    // niri 等合成器只实现 ScreenCast，而前端仍会暴露静态的 RemoteDesktop v2
+    // （AvailableDeviceTypes=0），此时降级到独立 ScreenCast 会话以保留屏幕共享。
+    let has_remote_desktop =
+        remote.is_some_and(|(version, devices)| version >= 2 && devices & 3 == 3);
+    Ok(if has_remote_desktop {
+        PortalMode::RemoteDesktop
+    } else {
+        PortalMode::ScreenCastOnly
+    })
+}
+
+async fn probe_mode(connection: &Connection) -> Result<(PortalMode, u32)> {
+    let screen = desktop_proxy(connection, SCREEN).await?;
+    let screen_version: u32 = screen.get_property("version").await?;
+    let sources: u32 = screen.get_property("AvailableSourceTypes").await?;
+    let cursors: u32 = screen.get_property("AvailableCursorModes").await?;
+    let remote = async {
+        let remote = desktop_proxy(connection, REMOTE).await?;
+        let version: u32 = remote.get_property("version").await?;
+        let devices: u32 = remote.get_property("AvailableDeviceTypes").await?;
+        Result::Ok((version, devices))
+    }
+    .await
+    .ok();
+    let mode = select_portal_mode(remote, sources, cursors)?;
+    Ok((mode, screen_version))
 }
 
 pub async fn authorize(
@@ -128,7 +158,7 @@ pub async fn authorize(
         .await?
         .call::<_, _, ()>("Register", &(APP_ID, HashMap::<&str, Variant<'_>>::new()))
         .await?;
-    capabilities(&connection).await?;
+    let (portal_mode, screen_version) = probe_mode(&connection).await?;
     let bus = Proxy::new_owned(
         connection.clone(),
         "org.freedesktop.DBus",
@@ -140,9 +170,13 @@ pub async fn authorize(
         .receive_signal_with_args("NameOwnerChanged", &[(0, DESTINATION)])
         .await?;
     let session_token = unique_token();
+    let session_interface = match portal_mode {
+        PortalMode::RemoteDesktop => REMOTE,
+        PortalMode::ScreenCastOnly => SCREEN,
+    };
     let mut created = request(
         &connection,
-        REMOTE,
+        session_interface,
         "CreateSession",
         None,
         HashMap::from([(
@@ -165,41 +199,59 @@ pub async fn authorize(
     )
     .await?;
     let closed = session_proxy.receive_signal("Closed").await?;
-    let mut options = HashMap::from([
-        ("types", Variant::from(3u32)),
-        ("persist_mode", Variant::from(2u32)),
+    let mut screen_options = HashMap::from([
+        ("types", Variant::from(1u32)),
+        ("multiple", Variant::from(true)),
+        ("cursor_mode", Variant::from(2u32)),
     ]);
-    if let Some(restore) = restore.as_deref() {
-        options.insert("restore_token", Variant::from(restore));
+    if portal_mode == PortalMode::RemoteDesktop {
+        let mut device_options = HashMap::from([
+            ("types", Variant::from(3u32)),
+            ("persist_mode", Variant::from(2u32)),
+        ]);
+        if let Some(restore) = restore.as_deref() {
+            device_options.insert("restore_token", Variant::from(restore));
+        }
+        request(
+            &connection,
+            REMOTE,
+            "SelectDevices",
+            Some(&session),
+            device_options,
+        )
+        .await?;
+    } else if screen_version >= 4 {
+        // 独立 ScreenCast 会话的持久化令牌归属 SelectSources（v4+）。
+        screen_options.insert("persist_mode", Variant::from(2u32));
+        if let Some(restore) = restore.as_deref() {
+            screen_options.insert("restore_token", Variant::from(restore));
+        }
     }
-    request(
-        &connection,
-        REMOTE,
-        "SelectDevices",
-        Some(&session),
-        options,
-    )
-    .await?;
     request(
         &connection,
         SCREEN,
         "SelectSources",
         Some(&session),
-        HashMap::from([
-            ("types", Variant::from(1u32)),
-            ("multiple", Variant::from(true)),
-            ("cursor_mode", Variant::from(2u32)),
-        ]),
+        screen_options,
     )
     .await?;
-    crate::clipboard::request_clipboard(&connection, &session).await;
+    if portal_mode == PortalMode::RemoteDesktop {
+        crate::clipboard::request_clipboard(&connection, &session).await;
+    }
     // Persistence belongs to RemoteDesktop.SelectDevices for a combined session.
-    let mut selected =
-        request(&connection, REMOTE, "Start", Some(&session), HashMap::new()).await?;
-    let clipboard_enabled = selected
-        .remove("clipboard_enabled")
-        .and_then(|value| bool::try_from(value).ok())
-        .unwrap_or(false);
+    let mut selected = request(
+        &connection,
+        session_interface,
+        "Start",
+        Some(&session),
+        HashMap::new(),
+    )
+    .await?;
+    let clipboard_enabled = portal_mode == PortalMode::RemoteDesktop
+        && selected
+            .remove("clipboard_enabled")
+            .and_then(|value| bool::try_from(value).ok())
+            .unwrap_or(false);
     let grants = selected
         .remove("devices")
         .map(u32::try_from)
@@ -218,11 +270,12 @@ pub async fn authorize(
     let mut sources = parse_sources(raw_streams, next_id)?;
     crate::monitor_metadata::describe(&connection, directory, &mut sources).await;
     // Input setup must not discard streams the user already granted.
-    let input = if grants & 3 == 3 && !sources.is_empty() {
-        connect_input(&connection, &session).await
-    } else {
-        None
-    };
+    let input =
+        if portal_mode == PortalMode::RemoteDesktop && grants & 3 == 3 && !sources.is_empty() {
+            connect_input(&connection, &session).await
+        } else {
+            None
+        };
     let control = input
         .as_ref()
         .is_some_and(|input| sources.iter().any(|source| input.controls(source)));
@@ -236,6 +289,7 @@ pub async fn authorize(
         owner_changed,
         sources,
         snapshot,
+        portal_mode,
         input,
         clipboard,
     })
@@ -423,6 +477,29 @@ mod tests {
         assert_eq!(sources[1].display_number, 2);
         assert_eq!(sources[1].node_id, 43);
         assert_ne!(sources[0].id, sources[1].id);
+    }
+
+    #[test]
+    fn portal_mode_falls_back_to_screencast_only_without_remote_desktop_devices() {
+        assert_eq!(
+            select_portal_mode(Some((2, 3)), 7, 7).unwrap(),
+            PortalMode::RemoteDesktop
+        );
+        // niri 静态暴露 RemoteDesktop v2 但 AvailableDeviceTypes=0。
+        assert_eq!(
+            select_portal_mode(Some((2, 0)), 7, 7).unwrap(),
+            PortalMode::ScreenCastOnly
+        );
+        assert_eq!(
+            select_portal_mode(Some((1, 3)), 7, 7).unwrap(),
+            PortalMode::ScreenCastOnly
+        );
+        assert_eq!(
+            select_portal_mode(None, 7, 7).unwrap(),
+            PortalMode::ScreenCastOnly
+        );
+        assert!(select_portal_mode(Some((2, 3)), 0, 7).is_err());
+        assert!(select_portal_mode(Some((2, 3)), 7, 1).is_err());
     }
 
     #[test]
