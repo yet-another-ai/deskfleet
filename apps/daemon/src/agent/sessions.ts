@@ -316,12 +316,10 @@ export class AgentSessions {
   async watchGit(sessionId: string, _actor: AgentActor, listener: (error?: string) => void): Promise<() => void> {
     if (this.#closed) throw new Error("Agent service is stopping")
     recordId(sessionId, "Session ID")
-    let stopped = false
-    let stopWatch: (() => void) | undefined
+    const observation = new AbortController()
     const stop = () => {
-      if (stopped) return
-      stopped = true
-      stopWatch?.()
+      if (observation.signal.aborted) return
+      observation.abort()
       unsubscribe()
       this.#closing.signal.removeEventListener("abort", stop)
     }
@@ -337,8 +335,13 @@ export class AgentSessions {
       const directories = await this.#worktreeDirectories(sessionId)
       const session = await this.journal.session(sessionId)
       if (session.archiveState !== "active") throw new Error("This Session has no active Git observation")
-      stopWatch = await this.#git.watch(directories, error => { if (!stopped) listener(error) })
-      if (stopped) { stopWatch(); throw new Error("Git observation was cancelled") }
+      if (observation.signal.aborted) throw new Error("Git observation was cancelled")
+      // Acknowledge the subscription before discovery. Each newly observed checkout
+      // invalidates any provisional status once its directory watches are live.
+      void this.#git.watch(directories, listener, observation.signal).catch(error => {
+        if (!observation.signal.aborted) listener(errorMessage(error))
+        stop()
+      })
       return stop
     } catch (error) { stop(); throw error }
   }

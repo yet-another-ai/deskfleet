@@ -215,28 +215,40 @@ async function inspect(root: string, mode: GitChangesMode = "uncommitted", baseB
   return result
 }
 
-async function resolveDirectories(paths: string[]): Promise<{ directories: GitStatusSnapshot["directories"]; roots: Map<string, string> }> {
-  const directories: GitStatusSnapshot["directories"] = []
-  const roots = new Map<string, string>()
-  for (const path of paths) {
-    try {
-      if (!(await stat(path)).isDirectory()) throw new Error("Session path is not a directory")
-      const root = await resolveCheckoutRoot(path)
-      if (!root) {
-        directories.push({ path, repositoryId: null })
-        continue
-      }
-      if (await isProtectedRoot(root)) {
-        directories.push({ path, repositoryId: null, error: "Refusing to inspect the home or root directory as a Git repository" })
-        continue
-      }
-      const id = repositoryId(root)
-      roots.set(id, root)
-      directories.push({ path, repositoryId: id })
-    } catch (error) {
-      directories.push({ path, repositoryId: null, error: message(error) })
+// Limit concurrent filesystem walks and Git processes while retaining binding order.
+async function mapCheckouts<T>(paths: string[], run: (path: string) => Promise<T>): Promise<T[]> {
+  const results: T[] = []
+  let next = 0
+  const worker = async () => {
+    while (next < paths.length) {
+      const index = next++
+      results[index] = await run(paths[index]!)
     }
   }
+  await Promise.all(Array.from({ length: Math.min(4, paths.length) }, worker))
+  return results
+}
+
+async function resolveDirectory(path: string): Promise<{ root?: string; error?: string }> {
+  try {
+    if (!(await stat(path)).isDirectory()) throw new Error("Session path is not a directory")
+    const root = await resolveCheckoutRoot(path)
+    if (!root) return {}
+    if (await isProtectedRoot(root)) return { error: "Refusing to inspect the home or root directory as a Git repository" }
+    return { root }
+  } catch (error) { return { error: message(error) } }
+}
+
+async function resolveDirectories(paths: string[]): Promise<{ directories: GitStatusSnapshot["directories"]; roots: Map<string, string> }> {
+  const resolved = await mapCheckouts(paths, resolveDirectory)
+  const roots = new Map<string, string>()
+  const directories = resolved.map(({ root, error }, index) => {
+    const path = paths[index]!
+    if (!root) return { path, repositoryId: null, ...(error ? { error } : {}) }
+    const id = repositoryId(root)
+    roots.set(id, root)
+    return { path, repositoryId: id }
+  })
   return { directories, roots }
 }
 
@@ -258,7 +270,7 @@ function newFilePatch(path: string, content: { data: Buffer; truncated: boolean;
 
 interface WatchedCheckout {
   watcher: GitWatch
-  ready: Promise<void>
+  attaching?: Promise<void>
   listeners: Set<(error?: string) => void>
   version: number
   cached: Map<string, GitRepositoryStatus>
@@ -277,24 +289,19 @@ export class GitInspection {
     this.#watchHooks = watchHooks
   }
 
-  async watch(paths: string[], listener: (error?: string) => void): Promise<() => void> {
+  async watch(paths: string[], listener: (error?: string) => void, signal?: AbortSignal): Promise<() => void> {
     if (this.#closed) throw new Error("Git inspection is stopping")
-    const { directories, roots } = await resolveDirectories(paths)
-    const watchedRoots = new Set(roots.values())
-    const unavailable: string[] = []
-    for (const directory of directories) {
-      if (directory.error) unavailable.push(`${directory.path}: ${directory.error}`)
-      else if (directory.repositoryId === null) {
-        try {
-          const physical = await realpath(directory.path)
-          if (!await isProtectedRoot(physical)) watchedRoots.add(physical)
-        } catch (error) { unavailable.push(`${directory.path}: ${message(error)}`) }
-      }
+    const attached = new Set<WatchedCheckout>()
+    const unavailable = new Map<string, string>()
+    let released = false
+    const subscriber = (error?: string) => {
+      if (released || this.#closed) return
+      for (const entry of attached) if (entry.watcher.error) return listener(entry.watcher.error)
+      listener(error ?? (unavailable.size ? `Could not watch Git changes in ${[...unavailable.values()].join("; ")}` : undefined))
     }
-    const directoryError = unavailable.length ? `Could not watch Git changes in ${unavailable.join("; ")}` : undefined
-    const attached: WatchedCheckout[] = []
-    const subscriber = (error?: string) => listener(attached.find(entry => entry.watcher.error)?.watcher.error ?? error ?? directoryError)
     const release = () => {
+      released = true
+      signal?.removeEventListener("abort", release)
       for (const entry of attached) {
         entry.listeners.delete(subscriber)
         if (!entry.listeners.size) {
@@ -302,36 +309,62 @@ export class GitInspection {
           if (this.#watched.get(entry.watcher.root) === entry) this.#watched.delete(entry.watcher.root)
         }
       }
+      attached.clear()
     }
+    if (signal?.aborted) return release
+    signal?.addEventListener("abort", release, { once: true })
     try {
-      for (const root of watchedRoots) {
-        if (this.#closed) throw new Error("Git inspection is stopping")
+      await mapCheckouts(paths, async path => {
+        if (released || this.#closed) return
+        let { root, error } = await resolveDirectory(path)
+        if (!root && !error && !released && !this.#closed) {
+          try {
+            const physical = await realpath(path)
+            if (!await isProtectedRoot(physical)) root = physical
+          } catch (reason) { error = message(reason) }
+        }
+        if (released || this.#closed) return
+        if (!root) {
+          if (error) {
+            unavailable.set(path, `${path}: ${error}`)
+            subscriber()
+          }
+          return
+        }
         let entry = this.#watched.get(root)
-        const existing = !!entry
+        if (entry && attached.has(entry)) return
+        const start = !entry || !entry.watcher.healthy
         if (!entry) {
-          const watcher = new GitWatch(root, error => {
-            entry!.version++
-            entry!.cached.clear()
-            for (const changed of entry!.listeners) changed(error)
-          }, this.#maxWatchedDirectories, this.#watchHooks)
-          entry = { watcher, ready: Promise.resolve(), listeners: new Set([subscriber]), version: 0, cached: new Map(), pending: new Map() }
+          const watcher = new GitWatch(root, error => this.#invalidate(entry!, error), this.#maxWatchedDirectories, this.#watchHooks)
+          entry = { watcher, listeners: new Set(), version: 0, cached: new Map(), pending: new Map() }
           this.#watched.set(root, entry)
-          entry.ready = watcher.start()
         }
         entry.listeners.add(subscriber)
-        attached.push(entry)
-        await entry.ready
-        if (existing && !entry.watcher.healthy) {
-          entry.ready = entry.watcher.start()
-          await entry.ready
-        }
-      }
-      if (this.#closed) throw new Error("Git inspection is stopping")
-      // A missing binding must remain visible without disabling healthy checkouts.
-      // Reattaching (including manual refresh) retries unavailable directories.
-      if (directoryError) subscriber()
+        attached.add(entry)
+        // A viewer can read and miss an invalidation while resolving its path
+        // to an already observed checkout. Only that viewer needs to catch up.
+        if (start && !entry.attaching) entry.attaching = this.#start(entry)
+        else if (!entry.attaching || entry.watcher.error) subscriber()
+        await entry.attaching
+      })
       return release
     } catch (error) { release(); throw error }
+  }
+
+  #invalidate(entry: WatchedCheckout, error?: string): void {
+    entry.version++
+    entry.cached.clear()
+    for (const changed of entry.listeners) changed(error)
+  }
+
+  async #start(entry: WatchedCheckout): Promise<void> {
+    await entry.watcher.start()
+    entry.attaching = undefined
+    if (this.#watched.get(entry.watcher.root) !== entry || !entry.watcher.healthy) return
+    // A write in a directory we had yet to visit may never generate an event.
+    // Discard even in-flight provisional reads before asking viewers to catch up.
+    entry.pending.clear()
+    this.#invalidate(entry)
   }
 
   close(): void {
@@ -355,7 +388,7 @@ export class GitInspection {
     }
     const version = entry.version
     const result = inspect(root, mode, baseBranch).then(snapshot => {
-      if (entry.version === version && entry.watcher.healthy && this.#watched.get(root) === entry && !snapshot.error) entry.cached.set(key, snapshot)
+      if (!entry.attaching && entry.version === version && entry.watcher.healthy && this.#watched.get(root) === entry && !snapshot.error) entry.cached.set(key, snapshot)
       return snapshot
     })
     entry.pending.set(key, { version, result })
@@ -364,8 +397,7 @@ export class GitInspection {
 
   async status(sessionId: string, paths: string[], force = false, mode: GitChangesMode = "uncommitted", baseBranch?: string): Promise<GitStatusSnapshot> {
     const { directories, roots } = await resolveDirectories(paths)
-    const repositories: GitRepositoryStatus[] = []
-    for (const root of roots.values()) repositories.push(await this.#status(root, force, mode, baseBranch))
+    const repositories = await mapCheckouts([...roots.values()], root => this.#status(root, force, mode, baseBranch))
     return { sessionId, repositories, directories }
   }
 

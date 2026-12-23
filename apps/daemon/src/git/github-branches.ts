@@ -1,10 +1,10 @@
-import { watch, type FSWatcher } from "node:fs"
 import { access, realpath } from "node:fs/promises"
 import { join } from "node:path"
 import type { GitPolicyPreflight } from "@deskfleet/native"
 import type { CatalogDirectory, CatalogSnapshot, GitHubBranch, SessionGitHubBranches } from "@deskfleet/protocol/catalog"
 import { tryGitText } from "./client.ts"
 import { checkoutRoot, inspectGitPolicy } from "./execution.ts"
+import { GitHubBranchWatches, type WatchDirectory } from "./github-branch-watches.ts"
 
 /** Parse public GitHub remote syntax without retaining embedded credentials. */
 export function githubRepository(remote: string): string | undefined {
@@ -67,170 +67,215 @@ export async function checkoutGithubBranches(paths: string[]): Promise<GitHubBra
   return [...branches.values()]
 }
 
-interface Checkout {
-  root: string
-  watchers: Map<string, FSWatcher>
-  metadata: CheckoutMetadata
-  pending?: Promise<void>
-  timer?: ReturnType<typeof setTimeout>
+interface Directory {
+  path: string
+  owners: Set<string>
+  checkout?: Checkout
+  running: boolean
   again: boolean
-  /** Latched across coalesced refreshes so a notify=true waiter is not dropped. */
-  notify: boolean
-  closed: boolean
 }
 
-/** Observe GitHub remotes and branch identity without scanning working files. */
+interface Checkout {
+  root: string
+  directories: Set<Directory>
+  watches: GitHubBranchWatches
+  metadata: CheckoutMetadata
+  refreshing: boolean
+  timer?: ReturnType<typeof setTimeout>
+}
+
+async function resolveRoot(path: string): Promise<string> {
+  const directory = await realpath(path)
+  return checkoutRoot(directory).catch(() => directory)
+}
+
+interface ObservationHooks {
+  resolveRoot?: typeof resolveRoot
+  watch?: WatchDirectory
+}
+
+const MAX_CONCURRENT_PROBES = 4
+const EMPTY: CheckoutMetadata = { repositories: [], branches: [] }
+
+/** Project only current catalog paths, without awaiting filesystem or Git discovery. */
 export class GitHubBranches {
+  readonly #directories = new Map<string, Directory>()
   readonly #checkouts = new Map<string, Checkout>()
+  readonly #queue = new Set<Directory>()
   readonly #changed: () => void
+  readonly #hooks: ObservationHooks
+  readonly #dirty = new Set<Directory>()
+  #notifyTimer?: ReturnType<typeof setTimeout>
+  #running = 0
   #closed = false
+  #revision = 0
 
-  constructor(changed: () => void) { this.#changed = changed }
+  constructor(changed: () => void, hooks: ObservationHooks = {}) {
+    this.#changed = changed
+    this.#hooks = hooks
+  }
 
-  async snapshot(catalog: Pick<CatalogSnapshot, "workspaces" | "sessions">, inactive = new Set<string>()) {
+  snapshot(catalog: Pick<CatalogSnapshot, "workspaces" | "sessions">, inactive = new Set<string>(), revision = this.#revision + 1) {
+    // An older native catalog read may finish after a newer one removed a path.
+    const reconcile = !this.#closed && revision > this.#revision
+    if (reconcile) {
+      this.#revision = revision
+      for (const entry of this.#directories.values()) entry.owners.clear()
+    }
     const worktrees = [...catalog.sessions, ...catalog.workspaces.flatMap(workspace => workspace.worktrees)]
       .filter(worktree => worktree.sessionId && !inactive.has(worktree.sessionId))
-    const used = new Set<string>()
-    const resolved = new Map<string, Promise<Checkout | undefined>>()
-    const metadataFor = async (directories: CatalogDirectory[]) => {
-      const metadata: CheckoutMetadata[] = []
-      for (const directory of directories) {
-        let pending = resolved.get(directory.path)
-        if (!pending) {
-          pending = this.#checkout(directory.path)
-          resolved.set(directory.path, pending)
-        }
-        const checkout = await pending
-        if (!checkout) continue
-        used.add(checkout.root)
-        await checkout.pending
-        metadata.push(checkout.metadata)
+    const metadataFor = (owner: string, directories: CatalogDirectory[]) => directories.map(({ path }) => {
+      let entry = this.#directories.get(path)
+      if (!reconcile) return entry?.owners.has(owner) ? entry.checkout?.metadata ?? EMPTY : EMPTY
+      if (!entry) {
+        entry = { path, owners: new Set(), running: false, again: false }
+        this.#directories.set(path, entry)
       }
-      return metadata
-    }
+      entry.owners.add(owner)
+      return entry.checkout?.metadata ?? EMPTY
+    })
     const workspaceGithubRepositories: NonNullable<CatalogSnapshot["workspaceGithubRepositories"]> = []
     for (const workspace of catalog.workspaces) {
       const main = workspace.worktrees.find(worktree => !worktree.sessionId)
       if (!main) continue
-      const metadata = await metadataFor(main.directories)
-      const repositories = [...new Set(metadata.flatMap(entry => entry.repositories))]
+      const repositories = [...new Set(metadataFor(`workspace:${workspace.id}`, main.directories).flatMap(entry => entry.repositories))]
       if (repositories.length) workspaceGithubRepositories.push({ workspaceId: workspace.id, repositories })
     }
     const githubBranches: SessionGitHubBranches[] = []
     for (const worktree of worktrees) {
       const repositories = new Map<string, GitHubBranch>()
-      for (const checkout of await metadataFor(worktree.directories)) {
+      for (const checkout of metadataFor(`session:${worktree.sessionId}`, worktree.directories)) {
         for (const branch of checkout.branches) repositories.set(JSON.stringify(branch), branch)
       }
       if (repositories.size) githubBranches.push({ sessionId: worktree.sessionId!, repositories: [...repositories.values()] })
     }
-    for (const [root, checkout] of this.#checkouts) if (!used.has(root)) {
-      this.#release(checkout)
-      this.#checkouts.delete(root)
+    if (reconcile) {
+      for (const entry of this.#directories.values()) if (!entry.owners.size) this.#release(entry)
+      // A new snapshot also reconciles missed git init, remote edits and .git removal.
+      for (const entry of this.#directories.values()) this.#enqueue(entry)
     }
     return { githubBranches, workspaceGithubRepositories }
   }
 
-  async #checkout(path: string): Promise<Checkout | undefined> {
-    if (this.#closed) return
-    let root: string
+  #enqueue(entry: Directory): void {
+    if (entry.running) { entry.again = true; return }
+    this.#queue.add(entry)
+    this.#drain()
+  }
+
+  #drain(): void {
+    while (this.#running < MAX_CONCURRENT_PROBES && this.#queue.size) {
+      const entry = this.#queue.values().next().value!
+      this.#queue.delete(entry)
+      this.#running++
+      entry.running = true
+      void this.#probe(entry).catch(() => {
+        // GitHub metadata is optional. A later snapshot can retry this checkout.
+      }).finally(() => {
+        this.#running--
+        entry.running = false
+        if (entry.again && this.#directories.get(entry.path) === entry) {
+          entry.again = false
+          this.#queue.add(entry)
+        }
+        this.#drain()
+      })
+    }
+  }
+
+  async #probe(entry: Directory): Promise<void> {
+    const root = await (this.#hooks.resolveRoot ?? resolveRoot)(entry.path).catch(() => undefined)
+    if (this.#directories.get(entry.path) !== entry) return
+    if (entry.checkout?.root !== root) {
+      const previous = entry.checkout?.metadata ?? EMPTY
+      this.#detach(entry)
+      if (root) {
+        entry.checkout = this.#checkouts.get(root) ?? this.#create(root)
+        entry.checkout.directories.add(entry)
+      }
+      if (JSON.stringify(previous) !== JSON.stringify(entry.checkout?.metadata ?? EMPTY)) this.#notify(entry)
+    }
+    const checkout = entry.checkout
+    if (!checkout || checkout.refreshing) return
+    checkout.refreshing = true
+    try { await this.#refresh(checkout) } finally {
+      checkout.refreshing = false
+      // The directory carrying a coalesced refresh can disappear while another
+      // directory still shares the same checkout. Hand off its missed invalidations.
+      if (!checkout.directories.has(entry) && checkout.directories.size) {
+        this.#enqueue(checkout.directories.values().next().value!)
+      }
+    }
+  }
+
+  #create(root: string): Checkout {
+    const checkout: Checkout = {
+      root, metadata: EMPTY, directories: new Set(), refreshing: false,
+      watches: new GitHubBranchWatches(root, () => {
+        if (checkout.timer) return
+        checkout.timer = setTimeout(() => {
+          checkout.timer = undefined
+          for (const entry of checkout.directories) this.#enqueue(entry)
+        }, 100)
+        checkout.timer.unref()
+      }, this.#hooks.watch),
+    }
+    this.#checkouts.set(root, checkout)
+    return checkout
+  }
+
+  async #refresh(checkout: Checkout): Promise<void> {
+    const paths = new Set([checkout.root])
+    let preflight: GitPolicyPreflight | undefined
     try {
-      const directory = await realpath(path)
-      root = await checkoutRoot(directory).catch(() => directory)
-    } catch { return }
-    // Snapshot reads must self-heal when an inotify event for git init, remote
-    // edits, or .git removal is delayed or dropped under load. Retry when a
-    // concurrent snapshot releases the checkout mid-refresh so owned directories
-    // keep remotes and watchers instead of returning a permanent hole.
-    for (let attempt = 0; attempt < 3 && !this.#closed; attempt++) {
-      const existing = this.#checkouts.get(root)
-      if (existing && !existing.closed) {
-        await this.#refresh(existing, true)
-        if (!existing.closed) return existing
-        continue
-      }
-      const checkout: Checkout = { root, watchers: new Map(), metadata: { repositories: [], branches: [] }, again: false, notify: false, closed: false }
-      this.#checkouts.set(root, checkout)
-      await this.#refresh(checkout, false)
-      if (!checkout.closed) return checkout
-    }
+      // A plain Workspace directory only needs a watch for a future git init.
+      await access(join(checkout.root, ".git"))
+      preflight = await inspectGitPolicy(checkout.root)
+      paths.add(preflight.gitDirectory)
+      paths.add(preflight.commonDirectory)
+      if (preflight.refStorage === "reftable") paths.add(join(preflight.gitDirectory, "reftable"))
+    } catch { /* A directory Session can acquire a repository later. */ }
+    if (!checkout.directories.size) return
+    checkout.watches.update(paths)
+    const next = preflight ? await metadataFromPreflight(checkout.root, preflight).catch(() => EMPTY) : EMPTY
+    if (JSON.stringify(next) === JSON.stringify(checkout.metadata)) return
+    checkout.metadata = next
+    for (const entry of checkout.directories) this.#notify(entry)
   }
 
-  #schedule(checkout: Checkout): void {
-    if (checkout.closed || this.#closed) return
-    if (checkout.pending) { checkout.again = true; checkout.notify = true; return }
+  #notify(entry: Directory): void {
+    this.#dirty.add(entry)
+    if (this.#notifyTimer) return
+    this.#notifyTimer = setTimeout(() => {
+      this.#notifyTimer = undefined
+      if (!this.#dirty.size) return
+      this.#dirty.clear()
+      this.#changed()
+    }, 50)
+    this.#notifyTimer.unref()
+  }
+
+  #detach(entry: Directory): void {
+    const checkout = entry.checkout
+    if (!checkout) return
+    entry.checkout = undefined
+    checkout.directories.delete(entry)
+    if (checkout.directories.size) return
     clearTimeout(checkout.timer)
-    checkout.timer = setTimeout(() => { checkout.timer = undefined; void this.#refresh(checkout, true) }, 100)
-    checkout.timer.unref()
+    checkout.watches.close()
+    this.#checkouts.delete(checkout.root)
   }
 
-  #refresh(checkout: Checkout, notify: boolean): Promise<void> {
-    if (notify) checkout.notify = true
-    if (checkout.pending) {
-      checkout.again = true
-      return checkout.pending
-    }
-    checkout.pending = (async () => {
-      let changed = false
-      do {
-        checkout.again = false
-        const directories = new Set([checkout.root])
-        let preflight: GitPolicyPreflight | undefined
-        try {
-          // A plain Workspace directory only needs a watch for a future git init.
-          await access(join(checkout.root, ".git"))
-          preflight = await inspectGitPolicy(checkout.root)
-          directories.add(preflight.gitDirectory)
-          directories.add(preflight.commonDirectory)
-          if (preflight.refStorage === "reftable") directories.add(join(preflight.gitDirectory, "reftable"))
-        } catch { /* A directory Session can acquire a repository later. */ }
-        if (checkout.closed || this.#closed) return
-        for (const [path, watcher] of checkout.watchers) if (!directories.has(path)) {
-          watcher.close(); checkout.watchers.delete(path)
-        }
-        for (const path of directories) if (!checkout.watchers.has(path)) {
-          try {
-            const watcher = watch(path, (_event, filename) => {
-              const name = filename?.toString()
-              if (!name || (path === checkout.root ? name === ".git" : path.endsWith("reftable") || ["HEAD", "config", "config.worktree", "commondir", "reftable"].includes(name))) {
-                this.#schedule(checkout)
-              }
-            })
-            watcher.on("error", () => {
-              watcher.close(); checkout.watchers.delete(path)
-              this.#schedule(checkout)
-            })
-            checkout.watchers.set(path, watcher)
-          } catch { /* Missing checkout metadata is represented by no locator. */ }
-        }
-        const metadata = preflight ? await metadataFromPreflight(checkout.root, preflight).catch(() => undefined) : undefined
-        const next = metadata ?? { repositories: [], branches: [] }
-        if (checkout.closed || this.#closed) return
-        if (JSON.stringify(next) !== JSON.stringify(checkout.metadata)) {
-          checkout.metadata = next
-          changed = true
-        }
-      } while (checkout.again && !checkout.closed && !this.#closed)
-      // Emit once for the coalesced refresh so a notify=true waiter is not lost
-      // when an earlier iteration updated metadata under notify=false.
-      if (changed && checkout.notify && !checkout.closed && !this.#closed) {
-        checkout.notify = false
-        this.#changed()
-      }
-    })().finally(() => { checkout.pending = undefined })
-    return checkout.pending
-  }
-
-  #release(checkout: Checkout): void {
-    checkout.closed = true
-    clearTimeout(checkout.timer)
-    for (const watcher of checkout.watchers.values()) watcher.close()
-    checkout.watchers.clear()
+  #release(entry: Directory): void {
+    this.#directories.delete(entry.path)
+    this.#queue.delete(entry)
+    this.#dirty.delete(entry)
+    this.#detach(entry)
   }
 
   close(): void {
     this.#closed = true
-    for (const checkout of this.#checkouts.values()) this.#release(checkout)
-    this.#checkouts.clear()
+    clearTimeout(this.#notifyTimer)
+    for (const entry of this.#directories.values()) this.#release(entry)
   }
 }

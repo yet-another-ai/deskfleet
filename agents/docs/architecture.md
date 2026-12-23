@@ -1705,8 +1705,8 @@ Session-scoped queries resolve the captured directories to their checkouts and
 retrieve branch, HEAD, staged/unstaged/untracked status, and file diffs. Several
 bindings in one checkout share its result; non-Git directories remain usable and
 are identified separately. Queries use the ACP message transport and do not
-write history or change the index. The visible Changes panel subscribes to
-transient Git invalidations over that channel. The daemon shares filesystem
+write history or change the index. The Changes panel and Session composer
+subscribe to transient Git invalidations over that channel. The daemon shares filesystem
 observation and status reads by canonical checkout root, including the working
 files and the checkout's resolved Git metadata directories. Platforms with native
 recursive watching observe the checkout root and any out-of-tree metadata
@@ -1718,9 +1718,20 @@ and external editors invalidate the cached snapshot; the client uses VueUse's
 Invalidations arriving during a read cause a subsequent read, even when the file
 status and line counts are unchanged. There is no periodic Git polling.
 
-Subscriptions attach before the initial read and are released when the panel is
-closed, the window is hidden, the connection closes, or the Session is archived.
-The last subscriber releases the checkout's watchers and cache. Reopening or
+The daemon acknowledges Git subscriptions after validating the active Session
+and its captured directories. The initial status read can proceed while the
+daemon discovers checkouts and attaches watches. Each request processes at
+most four bindings or checkouts concurrently and preserves directory order.
+Concurrent provisional reads can share work. Their results never enter the
+cache. When a checkout becomes observable, the daemon invalidates provisional
+reads and sends a change notification so viewers reconcile edits made during
+setup. A viewer joining an already observed checkout receives its own catch-up
+notification without invalidating the shared cache.
+
+Each viewer releases its subscription on disposal, window hiding, disconnect,
+or Session archive. The last subscriber releases the checkout's watchers and
+cache immediately. An outstanding filesystem call may finish, but the closed
+watcher skips subsequent directories and discards late results. Reopening or
 reconnecting establishes fresh observation and rereads Git; manual refresh can
 bypass cached status. Watch failures are reported to the viewer, which retains
 manual refresh and retries observation on request. An unavailable directory
@@ -1743,6 +1754,16 @@ remotes retain both the target repository and the branch's head repository;
 detached checkouts have no branch locator. The central catalog retains this last
 observed projection so another machine's sidebar can resolve PR status without
 opening its Changes panel.
+
+Catalog reads return available GitHub metadata for current bindings immediately.
+Each registration reconciles up to four paths concurrently in the background,
+including on later reads to recover missed filesystem events. A cold snapshot
+may omit the projection. Changes trigger a coalesced catalog update. Removed
+bindings discard late probes, and older snapshots cannot reinstall a released
+observer. Failed metadata watches retry with exponential backoff from 500 ms
+to 30 seconds. Catalog uploads and history synchronization can continue during
+discovery and retries. Merged-PR cleanup always checks live checkout identity
+before acting.
 
 The machine's Remote control page groups Terminal, Desktop, File transfer, and
 System status. The current Electron client's own daemon is identified by its
