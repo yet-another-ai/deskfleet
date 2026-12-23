@@ -1499,6 +1499,9 @@ requires the displayed live suffix to cover the completion. Paging uses groups
 of six turns, with up to two parallel reads targeting 512 KiB each. A window
 aims for 24 turns or 8 MiB of serialized events. A single turn, overlapping
 backlog turns and a reader's current anchor can exceed these soft budgets.
+Automatic paging to fill a short viewport only adds complete turns that fit
+alongside the displayed history. Scroll adjustments that keep a row in place
+after a page change or a new measurement do not trigger edge paging.
 The reader assembles pages, measures cold events and prepares the conversation
 in batches with a 4 ms target. Ordinary scheduled tasks allow animation callbacks
 and display timers to run between batches. The reader rechecks the request,

@@ -3,7 +3,7 @@ import { computed, nextTick, onScopeDispose, provide, ref, shallowRef, watch, ty
 import { groupTranscript, projectConversation } from "../services/agent-conversation.ts"
 import { transcriptRowSequences, type SessionSearchHistory, type SessionSearchMatch } from "../services/session-search.ts"
 import type { useAgentSessionsStore } from "../stores/agent-sessions.ts"
-import type { PreparePage } from "../stores/agent-history-window.ts"
+import type { HistoryDestination, PreparePage } from "../stores/agent-history-window.ts"
 import type { AgentSessionView } from "../stores/agent-sessions-shared.ts"
 import type { ConversationReading } from "../stores/conversation-reading.ts"
 import { printingConversationKey, transcriptNavigationKey, type TranscriptNavigation } from "./useConversationViewport.ts"
@@ -16,7 +16,6 @@ export interface ConversationHistory {
 }
 
 type Anchor = NonNullable<ConversationReading["scroll"]>["anchor"]
-type Direction = "earlier" | "later" | "latest"
 
 /** Session-specific paging. Local transcripts (including tickets) still use
  * the virtualizer and the same navigation API without a journal. */
@@ -62,7 +61,7 @@ export function useConversationHistory(
     if (id) source!.store.setHistoryAnchor(id, anchor?.seq)
   }
 
-  async function page(target: Direction | { seq: string } | "all") {
+  async function page(target: HistoryDestination) {
     const source = history()
     const id = source?.view.snapshot?.session.id
     if (!source || !id) return false
@@ -77,7 +76,14 @@ export function useConversationHistory(
   function edge(direction: "earlier" | "later") {
     const view = history()?.view
     const root = scroller.value
-    if (!view || !root || view.paging || view.loading || view.pageError || printing || locating.value) return
+    if (!view || !root) return
+    const virtualTop = navigation.value?.takeVirtualTop()
+    if (virtualTop !== undefined) {
+      // A single event may combine anchor compensation with a reader scroll.
+      if (root.scrollTop === virtualTop) return
+      direction = root.scrollTop < virtualTop ? "earlier" : "later"
+    }
+    if (view.paging || view.loading || view.pageError || printing || locating.value) return
     if (direction === "earlier" && view.hasEarlier && root.scrollTop < 600) {
       followBottom.value = false
       void page("earlier")
@@ -85,15 +91,18 @@ export function useConversationHistory(
       void page("later")
     }
   }
-  // A short first page can fit inside a tall screen and produce no scroll event.
-  watch([() => history()?.view.events[0]?.seq, () => history()?.view.events.at(-1)?.seq,
-    () => history()?.view.syncing, scroller, locating], () => {
+  // A short page can produce no scroll event. Only retry when the edge we
+  // want to extend moves, not on each new chunk at the live end.
+  function fillEdge() {
+    const view = history()?.view
+    return view?.hasLater ? view.events.at(-1)?.seq : view?.events[0]?.seq
+  }
+  watch([() => history()?.view, fillEdge, () => history()?.view.syncing, scroller, locating], () => {
     const root = scroller.value
     const view = history()?.view
     if (!root?.clientHeight || root.scrollHeight > root.clientHeight + 1
       || !view || view.syncing || view.paging || view.pageError || printing || locating.value) return
-    if (view.hasLater) void page("later")
-    else if (view.hasEarlier && followBottom.value) void page("earlier")
+    if (view.hasLater || (view.hasEarlier && followBottom.value)) void page("fill")
   }, { flush: "post" })
 
   function searchHistory(): SessionSearchHistory | undefined {

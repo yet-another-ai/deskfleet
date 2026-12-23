@@ -113,6 +113,42 @@ test("a cached preview waits for the authoritative suffix before restoring the r
   expect(wrapper!.get("[data-session-scroll-viewport]").element.scrollTop).toBe(17)
 })
 
+test.each([750, 730])("a prepend does not page back when the first scroll event reports %i px", async top => {
+  const snapshot = agentSnapshot()
+  const events = [1, 2, 3].map(seq => {
+    const input = agentInput({ id: String(seq), state: "delivered", acceptedSeq: String(seq) })
+    snapshot.inputs.push(input)
+    return agentEvent(seq, "input", input)
+  })
+  snapshot.session.lastEventSeq = "3"
+  const view = reactive({ snapshot, events: events.slice(1), loading: false, error: null, historySeq: "3", snapshotSeq: "3", hasEarlier: true, hasLater: false })
+  const pageHistory = vi.fn<ConversationHistory["store"]["pageHistory"]>(async (_, target) => {
+    if (target !== "earlier") return false
+    view.events = events.slice(0, 2)
+    view.hasEarlier = false
+    view.hasLater = true
+    return true
+  })
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(676)
+  useConversationReadingStore().session("30").rowHeights.set("input-1", 676)
+  const pane = await mountPane([], "30", { view, store: { pageHistory, finishPrint: vi.fn(), scanHistory: vi.fn(), setHistoryAnchor: vi.fn() } })
+  const root = pane.get<HTMLElement>("[data-session-scroll-viewport]")
+  Object.defineProperties(root.element, { clientHeight: { value: 600 }, scrollHeight: { value: 1376 } })
+  root.element.scrollTop = 100
+  await root.trigger("scroll")
+  root.element.scrollTop = 50
+  await root.trigger("scroll")
+  await flushPromises()
+  expect(root.element.scrollTop).toBe(750)
+  // The browser may coalesce the adjustment and a further upward scroll.
+  root.element.scrollTop = top
+  await root.trigger("scroll")
+  expect(pageHistory).toHaveBeenCalledExactlyOnceWith("30", "earlier")
+  root.element.scrollTop = 770
+  await root.trigger("scroll")
+  expect(pageHistory).toHaveBeenNthCalledWith(2, "30", "later")
+})
+
 test("Ctrl+F expands collapsed thoughts, navigates matches, and manages CSS highlights", async () => {
   const highlights = new Map<string, { priority?: number; ranges: Range[] }>()
   class FakeHighlight { priority = 0; ranges: Range[]; constructor(...ranges: Range[]) { this.ranges = ranges } }

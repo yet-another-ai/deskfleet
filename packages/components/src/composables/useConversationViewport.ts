@@ -1,4 +1,4 @@
-import { defaultRangeExtractor, measureElement, useVirtualizer, type Range } from "@tanstack/vue-virtual"
+import { defaultRangeExtractor, elementScroll, measureElement, useVirtualizer, type Range } from "@tanstack/vue-virtual"
 import { useEventListener, useResizeObserver } from "@vueuse/core"
 import { computed, inject, onScopeDispose, ref, useTemplateRef, watch, type InjectionKey, type Ref } from "vue"
 import type { TranscriptEntry } from "../services/agent-conversation.ts"
@@ -7,6 +7,7 @@ import { rememberRowHeight, type ConversationReading } from "../stores/conversat
 export interface TranscriptNavigation {
   rows: Readonly<Ref<TranscriptEntry[]>>
   reveal: (id: string) => Promise<boolean>
+  takeVirtualTop: () => number | undefined
 }
 export const transcriptNavigationKey: InjectionKey<Ref<TranscriptNavigation | undefined>> = Symbol("transcript navigation")
 export const printingConversationKey: InjectionKey<Readonly<Ref<boolean>>> = Symbol("printing conversation")
@@ -27,6 +28,19 @@ export function useConversationViewport(
   const focus = ref<string>()
   const margin = ref(0)
   const navigation = inject(transcriptNavigationKey, undefined)
+  // A prepend or a later row measurement can move scrollTop to keep the
+  // same row in place. Keep the browser's actual (possibly clamped) offset
+  // as the baseline for the next scroll event.
+  let virtualTop: number | undefined
+  const scrollToFn: typeof elementScroll = (offset, options, instance) => {
+    elementScroll(offset, options, instance)
+    virtualTop = instance.scrollElement?.scrollTop
+  }
+  function takeVirtualTop() {
+    const top = virtualTop
+    virtualTop = undefined
+    return top
+  }
   useEventListener("beforeprint", () => { nativePrint.value = true })
   useEventListener("afterprint", () => { nativePrint.value = false })
   function updateMargin() {
@@ -48,7 +62,7 @@ export function useConversationViewport(
     const remembered = reading.value.rowHeights
     const extra = [locatedRow(), focus.value, ids.at(-1)].flatMap(id => id ? [ids.indexOf(id)] : []).filter(i => i >= 0)
     return {
-      enabled: enabled.value, count: ids.length, getScrollElement: () => viewport.value,
+      enabled: enabled.value, count: ids.length, getScrollElement: () => viewport.value, scrollToFn,
       anchorTo: "end" as const, gap: 24, overscan: 3, scrollMargin: margin.value,
       useAnimationFrameWithResizeObserver: true,
       getItemKey: (i: number) => ids[i]!,
@@ -121,7 +135,7 @@ export function useConversationViewport(
     return new Promise<boolean>(resolve => revealIndex(rows.value.findIndex(entry => entry.id === id), resolve))
   }
   if (navigation) {
-    const handle = { rows, reveal }
+    const handle = { rows, reveal, takeVirtualTop }
     navigation.value = handle
     onScopeDispose(() => { if (navigation.value === handle) navigation.value = undefined })
   }

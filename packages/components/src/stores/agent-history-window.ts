@@ -7,7 +7,7 @@ import { beforeEvent, fitHistoryPage, pageTurns, turnEdges } from "./agent-histo
 import { messageOf, sequenceCompare, type AgentSessionView } from "./agent-sessions-shared.ts"
 import type { useAgentSessionJournal } from "./agent-sessions-journal.ts"
 
-type Destination = "earlier" | "later" | "latest" | "all" | { seq: string }
+export type HistoryDestination = "earlier" | "later" | "fill" | "latest" | "all" | { seq: string }
 export type PreparePage = (events: readonly AgentEvent[], snapshot: AgentSnapshot, active: () => boolean, followsLive: boolean) => Promise<void>
 interface Options {
   views: Ref<Record<string, AgentSessionView>>
@@ -110,9 +110,11 @@ export function useAgentHistoryWindow({ views, journal, cache, anchors, range }:
     if (current) current.paging = false
   }
 
-  async function pageHistory(id: string, target: Destination, prepare?: PreparePage): Promise<boolean> {
+  async function pageHistory(id: string, destination: HistoryDestination, prepare?: PreparePage): Promise<boolean> {
     const current = views.value[id]
     if (!current?.snapshot || current.loading || current.syncing || current.error || current.printing) return false
+    const fill = destination === "fill"
+    const target = fill ? (current.hasLater ? "later" : "earlier") : destination
     const adjacent = target === "earlier" || target === "later"
     if (adjacent && (current.paging || !(target === "earlier" ? current.hasEarlier : current.hasLater))) return false
     const token = Symbol()
@@ -176,16 +178,21 @@ export function useAgentHistoryWindow({ views, journal, cache, anchors, range }:
       // turn is huge, taking the far end would skip it on both directions.
       let expanded = slice
       if (adjacent) {
-        const incoming = await fitHistoryPage(boundaries, slice, target === "later", read.active)
+        const incoming = fill ? slice : await fitHistoryPage(boundaries, slice, target === "later", read.active)
         if (!read.active()) return false
         expanded = target === "earlier" ? incoming.concat(visible) : visible.concat(incoming)
       }
+      // When filling a short viewport, fit from the existing window towards
+      // the incoming turns. Evicting the opposite edge would trigger a reverse
+      // page on the next render, even if the reader never moved.
+      const fromStart = fill ? target === "later" : target === "earlier"
       // An anchor moved by the user during preparation must survive a cut.
       let next: AgentEvent[], anchor: string | undefined
       do {
         anchor = adjacent ? anchors.get(id) : undefined
-        next = await fitHistoryPage(boundaries, expanded, target === "earlier", read.active, anchor)
+        next = await fitHistoryPage(boundaries, expanded, fromStart, read.active, anchor)
         if (!read.active()) return false
+        if (fill && next.length <= visible.length) return false
         if (!adjacent && !next.some(event => event.seq === target.seq)) {
           // An oversized neighbour must neither displace the jump target nor
           // force the reader to hold several unbounded turns at once.
@@ -204,6 +211,8 @@ export function useAgentHistoryWindow({ views, journal, cache, anchors, range }:
         const newer = current.historySeq === end ? [] : journal.ordered(id).filter(event => sequenceCompare(event.seq, end) > 0)
         journal.showTail(id, newer.length ? next.concat(newer) : next)
       } else {
+        // A gap or a live trim during a fill must not detach a tail reader.
+        if (fill && target === "earlier") return false
         current.hasEarlier = next[0]!.seq !== "1"
         current.hasLater = true
         current.events = next
