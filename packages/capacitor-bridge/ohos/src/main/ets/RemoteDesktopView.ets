@@ -28,14 +28,17 @@ import {
   serializeViewerErrorEvent,
 } from './RemoteDesktopInput';
 import {
+  clearBridgeBackHandler,
+  closeBridgeSession,
   createDefaultViewerUiEnvelope,
-  emitViewerJsonEvent,
+  emitSessionJsonEvent,
+  isBridgeFullscreenPresented,
   mapOhosKeyCodeToDomCode,
-  requestCloseRemoteDesktopAbility,
   serializeInputWheelCommand,
-  setClipboardSharingEnabled,
-  setRemoteDesktopBackHandler,
-  subscribeViewerUiEnvelope,
+  setBridgeBackHandler,
+  setSessionClipboardSharingEnabled,
+  subscribeSessionUiEnvelope,
+  toggleBridgeSessionDrawer,
   ViewerUiEnvelope,
 } from './ViewerProtocol';
 
@@ -69,15 +72,19 @@ class DesktopSurfaceController extends XComponentController {
 /** Thin platform adapter for the shared Rust NSH remote desktop controls; no toolbar or keyboard UI lives here. */
 @Component
 export struct RemoteDesktopView {
+  @Prop sessionId: string = 'default';
+  @Prop bridgeId: string = '';
+  @Prop inDrawer: boolean = false;
+
   @State private imeBuffer: string = IME_SENTINEL;
   private surface: NshSurface = new NshSurface(this.getUIContext(), { passThroughTouches: true });
   private xComponentController: DesktopSurfaceController = new DesktopSurfaceController();
   private input: OhosRemoteDesktopInput = new OhosRemoteDesktopInput(
     (cmd: string): void => {
-      viewerSendCommand(cmd);
+      viewerSendCommand(this.sessionId, cmd);
     },
     (seq: string): void => {
-      viewerSendSequence(seq);
+      viewerSendSequence(this.sessionId, seq);
     },
     (): void => {
       this.syncLocalClipboardToRemote(false);
@@ -90,6 +97,7 @@ export struct RemoteDesktopView {
   private destroyed: boolean = false;
   private closeSent: boolean = false;
 
+  private readonly canDrawer: boolean = deviceInfo.deviceType !== '2in1';
   private paused: boolean = false;
   private relativeMouse: boolean = false;
   private reverseScroll: boolean = false;
@@ -110,6 +118,8 @@ export struct RemoteDesktopView {
   private activeTouchMulti: boolean = false;
   private prevPinchScale: number = 1.0;
 
+  private readonly onBackPressCallback = (): boolean => this.handleBackPress();
+
   private readonly onAvoidAreaChange = (_opts: window.AvoidAreaOptions): void => {
     this.refreshWindowInsets();
   };
@@ -124,34 +134,31 @@ export struct RemoteDesktopView {
   };
 
   aboutToAppear(): void {
-    try {
-      this.getUIContext().setKeyboardAvoidMode(KeyboardAvoidMode.NONE);
-    } catch {
-      // Optional on older runtimes.
-    }
+    this.syncKeyboardAvoidMode();
 
     this.xComponentController.onCreated = (id: string, w: number, h: number): void => {
       try {
-        viewerSurfaceCreated(id, w, h);
+        viewerSurfaceCreated(this.sessionId, id, w, h);
       } catch (e) {
         const err = e as Error;
-        emitViewerJsonEvent(serializeViewerErrorEvent(err.message ?? String(e)));
+        emitSessionJsonEvent(this.sessionId, serializeViewerErrorEvent(err.message ?? String(e)));
       }
     };
     this.xComponentController.onChanged = (id: string, w: number, h: number): void => {
-      viewerSurfaceChanged(id, w, h);
+      viewerSurfaceChanged(this.sessionId, id, w, h);
     };
     this.xComponentController.onDestroyed = (id: string): void => {
-      viewerSurfaceDestroyed(id);
+      viewerSurfaceDestroyed(this.sessionId, id);
     };
 
     this.surface.setErrorHandler((message: string): void => {
       if (!this.destroyed) {
-        emitViewerJsonEvent(serializeViewerErrorEvent(message));
+        emitSessionJsonEvent(this.sessionId, serializeViewerErrorEvent(message));
       }
     });
 
     this.controlsHandle = viewerAttachControls(
+      this.sessionId,
       this.surface,
       this.snapshotJson(),
       (actionJson: string): void => {
@@ -162,9 +169,9 @@ export struct RemoteDesktopView {
     );
 
     this.bindWindowMetrics();
-    setRemoteDesktopBackHandler((): boolean => this.handleBackPress());
+    setBridgeBackHandler(this.bridgeId, this.onBackPressCallback);
 
-    this.unsubscribeUi = subscribeViewerUiEnvelope((next: ViewerUiEnvelope): void => {
+    this.unsubscribeUi = subscribeSessionUiEnvelope(this.sessionId, (next: ViewerUiEnvelope): void => {
       this.applyUiState(next);
     });
   }
@@ -173,10 +180,13 @@ export struct RemoteDesktopView {
     if (this.destroyed) {
       return;
     }
-    setRemoteDesktopBackHandler(null);
+    clearBridgeBackHandler(this.bridgeId, this.onBackPressCallback);
     if (this.unsubscribeUi) {
       this.unsubscribeUi();
       this.unsubscribeUi = null;
+    }
+    if (!isBridgeFullscreenPresented(this.bridgeId)) {
+      this.restoreHostWindowState();
     }
     this.unbindWindowMetrics();
     this.releaseInput(false);
@@ -186,6 +196,32 @@ export struct RemoteDesktopView {
       this.controlsHandle = 0;
     }
     this.surface.dispose();
+  }
+
+  private syncKeyboardAvoidMode(): void {
+    try {
+      this.getUIContext().setKeyboardAvoidMode(
+        this.inDrawer ? KeyboardAvoidMode.OFFSET : KeyboardAvoidMode.NONE,
+      );
+    } catch {
+      // Optional on older runtimes.
+    }
+  }
+
+  private restoreHostWindowState(): void {
+    try {
+      this.getUIContext().setKeyboardAvoidMode(KeyboardAvoidMode.OFFSET);
+    } catch {
+      // Ignore on unsupported runtimes.
+    }
+    if (deviceInfo.deviceType !== '2in1') {
+      const win = this.mainWindow;
+      if (win) {
+        try {
+          win.setWindowSystemBarEnable(['status', 'navigation']).catch((): void => {});
+        } catch {}
+      }
+    }
   }
 
   private bindWindowMetrics(): void {
@@ -206,6 +242,7 @@ export struct RemoteDesktopView {
         try {
           win.on('keyboardHeightChange', this.onKeyboardHeightChange);
         } catch {}
+        this.applyWindowFullscreen(!this.inDrawer && this.fullscreen);
         this.refreshWindowInsets();
       })
       .catch((): void => {});
@@ -234,32 +271,52 @@ export struct RemoteDesktopView {
     let leftPx = 0;
     let topPx = 0;
     let rightPx = 0;
-    let bottomPx = 0;
-    const types: Array<window.AvoidAreaType> = [
+    let bottomBarsPx = 0;
+    let keyboardPx = 0;
+    const barTypes: Array<window.AvoidAreaType> = [
       window.AvoidAreaType.TYPE_SYSTEM,
       window.AvoidAreaType.TYPE_CUTOUT,
       window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR,
-      window.AvoidAreaType.TYPE_KEYBOARD,
     ];
-    for (let i = 0; i < types.length; i++) {
+    for (let i = 0; i < barTypes.length; i++) {
       try {
-        const area = win.getWindowAvoidArea(types[i]);
+        const area = win.getWindowAvoidArea(barTypes[i]);
         if (area.visible) {
           leftPx = Math.max(leftPx, area.leftRect.width);
           topPx = Math.max(topPx, area.topRect.height);
           rightPx = Math.max(rightPx, area.rightRect.width);
-          bottomPx = Math.max(bottomPx, area.bottomRect.height);
+          bottomBarsPx = Math.max(bottomBarsPx, area.bottomRect.height);
         }
       } catch {
         // Ignore unsupported avoid-area category on desktop/emulator.
       }
     }
-    this.insets = [
-      uiCtx.px2vp(leftPx),
-      uiCtx.px2vp(topPx),
-      uiCtx.px2vp(rightPx),
-      uiCtx.px2vp(bottomPx),
-    ];
+    try {
+      const kbArea = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_KEYBOARD);
+      if (kbArea.visible) {
+        keyboardPx = kbArea.bottomRect.height;
+      }
+    } catch {
+      keyboardPx = 0;
+    }
+    const remoteImePx = this.imeFocused ? keyboardPx : 0;
+    const topVp = uiCtx.px2vp(topPx);
+
+    if (this.inDrawer) {
+      this.insets = [
+        uiCtx.px2vp(leftPx),
+        0,
+        uiCtx.px2vp(rightPx),
+        remoteImePx > 0 ? 0 : uiCtx.px2vp(bottomBarsPx),
+      ];
+    } else {
+      this.insets = [
+        uiCtx.px2vp(leftPx),
+        topVp,
+        uiCtx.px2vp(rightPx),
+        uiCtx.px2vp(Math.max(bottomBarsPx, remoteImePx)),
+      ];
+    }
     this.publishControls();
   }
 
@@ -282,7 +339,8 @@ export struct RemoteDesktopView {
   }
 
   private snapshotJson(): string {
-    return `{"ui":${this.ui.rawJson},"mobile":true,"paused":${this.paused},"reverseScroll":${this.reverseScroll},"clipboardSharing":${this.clipboardSharing},"fullscreen":${this.fullscreen},"dark":${this.ui.dark},"pinchZoom":${this.pinchZoom},"relativeMouse":${this.relativeMouse},"keyboardOpen":${this.imeVisible || this.imeFocused},"pasteShift":${this.input.pasteShift},"dragging":${this.dragging},"modifiers":${JSON.stringify(this.input.modifiers)},"insets":${JSON.stringify(this.insets)}}`;
+    const keyboardOpen = this.imeFocused && this.imeVisible;
+    return `{"ui":${this.ui.rawJson},"mobile":true,"paused":${this.paused},"reverseScroll":${this.reverseScroll},"clipboardSharing":${this.clipboardSharing},"fullscreen":${this.fullscreen},"canDrawer":${this.canDrawer},"drawer":${this.inDrawer},"dark":${this.ui.dark},"pinchZoom":${this.pinchZoom},"relativeMouse":${this.relativeMouse},"keyboardOpen":${keyboardOpen || this.imeFocused},"pasteShift":${this.input.pasteShift},"dragging":${this.dragging},"modifiers":${JSON.stringify(this.input.modifiers)},"insets":${JSON.stringify(this.insets)}}`;
   }
 
   private publishControls(): void {
@@ -320,7 +378,7 @@ export struct RemoteDesktopView {
     }
     if (kind === 'paused') {
       this.paused = effect.boolValue;
-      viewerSendCommand(serializePauseInputCommand(this.paused));
+      viewerSendCommand(this.sessionId, serializePauseInputCommand(this.paused));
       return;
     }
     if (kind === 'relativeMouse') {
@@ -329,11 +387,11 @@ export struct RemoteDesktopView {
     }
     if (kind === 'dragButton') {
       this.dragging = effect.boolValue;
-      viewerSendTouch(this.dragging ? 11 : 12, 0, 0, 0, 0);
+      viewerSendTouch(this.sessionId, this.dragging ? 11 : 12, 0, 0, 0, 0);
       return;
     }
     if (kind === 'resetPointer') {
-      viewerSendTouch(14, 0, 0, 0, 0);
+      viewerSendTouch(this.sessionId, 14, 0, 0, 0, 0);
       return;
     }
     if (kind === 'modifiers') {
@@ -347,13 +405,17 @@ export struct RemoteDesktopView {
         if (effect.chordCodes.includes('KeyV') || effect.chordCodes.includes('Insert')) {
           this.syncLocalClipboardToRemote(false);
         }
-        viewerSendChord(effect.chordCodes);
+        viewerSendChord(this.sessionId, effect.chordCodes);
       }
       return;
     }
     if (kind === 'fullscreen') {
       this.fullscreen = effect.boolValue;
-      this.applyWindowFullscreen(this.fullscreen);
+      this.applyWindowFullscreen(!this.inDrawer && this.fullscreen);
+      return;
+    }
+    if (kind === 'drawer') {
+      toggleBridgeSessionDrawer(this.bridgeId, this.sessionId, effect.boolValue);
       return;
     }
     if (kind === 'keyboard') {
@@ -374,7 +436,7 @@ export struct RemoteDesktopView {
     }
     if (kind === 'clipboardSharing') {
       this.clipboardSharing = effect.boolValue;
-      setClipboardSharingEnabled(this.clipboardSharing);
+      setSessionClipboardSharingEnabled(this.sessionId, this.clipboardSharing);
       return;
     }
     if (kind === 'syncClipboard') {
@@ -386,18 +448,18 @@ export struct RemoteDesktopView {
       return;
     }
     if (kind === 'resetZoom') {
-      viewerSendTouch(17, 0, 0, 0, 0);
+      viewerSendTouch(this.sessionId, 17, 0, 0, 0, 0);
       return;
     }
     if (kind === 'secureAttention') {
       if (this.input.enabled) {
-        viewerSendCommand('{"type":"input","event":{"type":"secureAttention"}}');
+        viewerSendCommand(this.sessionId, '{"type":"input","event":{"type":"secureAttention"}}');
       }
       return;
     }
     if (kind === 'emit') {
       if (effect.emitJson !== null) {
-        emitViewerJsonEvent(effect.emitJson);
+        emitSessionJsonEvent(this.sessionId, effect.emitJson);
       }
       return;
     }
@@ -459,7 +521,7 @@ export struct RemoteDesktopView {
         .then((data: pasteboard.PasteData): void => {
           const text = data.getPrimaryText();
           if (typeof text === 'string' && text.length > 0 && !this.destroyed) {
-            viewerSendCommand(serializeClipboardCommand(text));
+            viewerSendCommand(this.sessionId, serializeClipboardCommand(text));
           }
         })
         .catch((): void => {});
@@ -471,7 +533,7 @@ export struct RemoteDesktopView {
   private resetLocalPointerAndKeyHolds(preserveModifiers: boolean): void {
     if (this.heldMouseMask !== 0) {
       this.heldMouseMask = 0;
-      viewerSendPointer(3, 0, 0, 0);
+      viewerSendPointer(this.sessionId, 3, 0, 0, 0);
     }
     this.activeTouchMoved = false;
     this.activeTouchMulti = false;
@@ -482,18 +544,21 @@ export struct RemoteDesktopView {
     this.resetLocalPointerAndKeyHolds(preserveModifiers);
     if (this.dragging) {
       this.dragging = false;
-      viewerSendTouch(12, 0, 0, 0, 0);
+      viewerSendTouch(this.sessionId, 12, 0, 0, 0, 0);
     }
-    viewerSendCommand('{"type":"input","event":{"type":"releaseAll"}}');
+    viewerSendCommand(this.sessionId, '{"type":"input","event":{"type":"releaseAll"}}');
   }
 
   private handleBackPress(): boolean {
-    if (this.imeVisible || this.imeFocused) {
+    if (this.imeFocused) {
       this.focusVideoSurface();
       return true;
     }
     if (this.surface.onBackPress()) {
       return true;
+    }
+    if (this.inDrawer) {
+      return false;
     }
     this.requestCloseAndFinish();
     return true;
@@ -503,9 +568,9 @@ export struct RemoteDesktopView {
     this.releaseInput(false);
     if (!this.closeSent) {
       this.closeSent = true;
-      viewerSendTouch(7, 0, 0, 0, 0);
+      viewerSendTouch(this.sessionId, 7, 0, 0, 0, 0);
     }
-    requestCloseRemoteDesktopAbility();
+    closeBridgeSession(this.bridgeId, this.sessionId);
   }
 
   private handleImeTextChange(next: string): void {
@@ -560,16 +625,16 @@ export struct RemoteDesktopView {
       }
       const wasEmpty = this.heldMouseMask === 0;
       this.heldMouseMask = this.heldMouseMask | bit;
-      viewerSendPointer(wasEmpty ? 1 : 2, this.heldMouseMask, pxX, pxY);
+      viewerSendPointer(this.sessionId, wasEmpty ? 1 : 2, this.heldMouseMask, pxX, pxY);
       return;
     }
     if (event.action === MouseAction.Release && bit !== 0) {
       this.heldMouseMask = this.heldMouseMask & (~bit);
-      viewerSendPointer(this.heldMouseMask === 0 ? 3 : 2, this.heldMouseMask, pxX, pxY);
+      viewerSendPointer(this.sessionId, this.heldMouseMask === 0 ? 3 : 2, this.heldMouseMask, pxX, pxY);
       return;
     }
     if (event.action === MouseAction.Move) {
-      viewerSendPointer(this.heldMouseMask !== 0 ? 2 : 0, this.heldMouseMask, pxX, pxY);
+      viewerSendPointer(this.sessionId, this.heldMouseMask !== 0 ? 2 : 0, this.heldMouseMask, pxX, pxY);
     }
   }
 
@@ -584,7 +649,7 @@ export struct RemoteDesktopView {
     const dx = event.getHorizontalAxisValue() * scale;
     const dy = event.getVerticalAxisValue() * scale;
     if (dx !== 0 || dy !== 0) {
-      viewerSendCommand(serializeInputWheelCommand(dx, dy));
+      viewerSendCommand(this.sessionId, serializeInputWheelCommand(dx, dy));
     }
   }
 
@@ -619,10 +684,10 @@ export struct RemoteDesktopView {
       if (!this.activeTouchMoved) {
         this.activeTouchMoved = true;
         if (!this.relativeMouse) {
-          viewerSendTouch(2, this.activeTouchX, this.activeTouchY, 0, 0);
+          viewerSendTouch(this.sessionId, 2, this.activeTouchX, this.activeTouchY, 0, 0);
         }
       }
-      viewerSendTouch(this.relativeMouse ? 8 : 3, pxX, pxY, dx, dy);
+      viewerSendTouch(this.sessionId, this.relativeMouse ? 8 : 3, pxX, pxY, dx, dy);
       this.activeTouchX = pxX;
       this.activeTouchY = pxY;
       return;
@@ -631,15 +696,15 @@ export struct RemoteDesktopView {
       if (!this.activeTouchMulti) {
         if (this.activeTouchMoved) {
           if (!this.relativeMouse) {
-            viewerSendTouch(4, pxX, pxY, 0, 0);
+            viewerSendTouch(this.sessionId, 4, pxX, pxY, 0, 0);
           }
         } else if (event.type === TouchType.Up) {
           if (this.dragging) {
             this.dragging = false;
-            viewerSendTouch(12, 0, 0, 0, 0);
+            viewerSendTouch(this.sessionId, 12, 0, 0, 0, 0);
             this.publishControls();
           } else {
-            viewerSendTouch(this.relativeMouse ? 9 : 0, pxX, pxY, 0, 0);
+            viewerSendTouch(this.sessionId, this.relativeMouse ? 9 : 0, pxX, pxY, 0, 0);
           }
         }
       }
@@ -658,11 +723,11 @@ export struct RemoteDesktopView {
         .enableKeyboardOnFocus(true)
         .onFocus((): void => {
           this.imeFocused = true;
-          this.publishControls();
+          this.refreshWindowInsets();
         })
         .onBlur((): void => {
           this.imeFocused = false;
-          this.publishControls();
+          this.refreshWindowInsets();
         })
         .onChange((val: string): void => {
           this.handleImeTextChange(val);
@@ -689,24 +754,30 @@ export struct RemoteDesktopView {
           this.handleTouchEvent(event);
         })
         .gesture(
-          PinchGesture({ fingers: 2 })
-            .onActionStart((): void => {
-              this.prevPinchScale = 1.0;
-            })
-            .onActionUpdate((event: GestureEvent): void => {
-              if (this.pinchZoom && event.scale > 0 && this.prevPinchScale > 0) {
-                const ratio = event.scale / this.prevPinchScale;
-                this.prevPinchScale = event.scale;
-                const cx = this.getUIContext().vp2px(event.pinchCenterX);
-                const cy = this.getUIContext().vp2px(event.pinchCenterY);
-                viewerSendTouch(15, cx, cy, ratio, 0);
-              }
-            })
-            .onActionEnd((): void => {
-              if (this.pinchZoom) {
-                viewerSendTouch(16, 0, 0, 0, 0);
-              }
-            }),
+          GestureGroup(
+            GestureMode.Parallel,
+            // Claim single-finger drags on the video surface so bindSheet's pull-down gesture
+            // only triggers from the sheet's drag bar, not while dragging inside the remote desktop.
+            PanGesture({ fingers: 1, direction: PanDirection.All, distance: 1 }),
+            PinchGesture({ fingers: 2 })
+              .onActionStart((): void => {
+                this.prevPinchScale = 1.0;
+              })
+              .onActionUpdate((event: GestureEvent): void => {
+                if (this.pinchZoom && event.scale > 0 && this.prevPinchScale > 0) {
+                  const ratio = event.scale / this.prevPinchScale;
+                  this.prevPinchScale = event.scale;
+                  const cx = this.getUIContext().vp2px(event.pinchCenterX);
+                  const cy = this.getUIContext().vp2px(event.pinchCenterY);
+                  viewerSendTouch(this.sessionId, 15, cx, cy, ratio, 0);
+                }
+              })
+              .onActionEnd((): void => {
+                if (this.pinchZoom) {
+                  viewerSendTouch(this.sessionId, 16, 0, 0, 0, 0);
+                }
+              }),
+          ),
         )
 
       ContentSlot(this.surface.content)
