@@ -50,8 +50,8 @@ onMounted(async () => {
   const destination = props.session.takeMachineDestination(props.machine.id)
   // Settings and management lists survive initialization; selected resources belong to the new scope.
   if (destination) {
-    // Cross-machine results and desktop previews keep their overview in history for Back.
-    if (route.name === "search" || route.name === "remote-desktops") await router.push(destination)
+    // Cross-machine results and desktop previews keep their source page in history for Back.
+    if (route.name === "search" || route.name === "remote-desktops" || route.name === "session" || route.name === "machine-control") await router.push(destination)
     else await router.replace(destination)
   } else if (workspaceMode.value && workspaceRouteMachine(route)) {
     const redirect = enterOwner(route)

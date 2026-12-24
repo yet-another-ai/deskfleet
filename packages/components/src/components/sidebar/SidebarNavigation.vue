@@ -30,7 +30,7 @@ const conversationRouteNames = new Set([
 // Keep deep links and browser Back/Forward synced with the sidebar panel without snapping away
 // when the user opens a session or schedule from inside the Search or Remote desktop panels.
 watch(() => route.name, (name, prev) => {
-  if (name === "remote-desktops") {
+  if (name === "remote-desktops" || (prev === undefined && name === "machine-desktop")) {
     sidebarPanel.panel.value = "desktops"
   } else if (name === "search") {
     sidebarPanel.panel.value = "search"

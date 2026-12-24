@@ -157,7 +157,9 @@ export const router = createRouter({
     {
       path: "/machines/:machineId/desktop",
       name: "machine-desktop",
-      redirect: to => ({ name: "machine-control", params: { machineId: to.params.machineId }, query: { tab: "desktop" } }),
+      component: () => import("../views/MachineDesktopView.vue"),
+      props: true,
+      meta: { fullWindow: true },
     },
     {
       path: "/settings",

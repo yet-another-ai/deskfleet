@@ -71,7 +71,7 @@ test("shows every remote display in the selected Team independently of the selec
   await flushPromises()
   expect(current.adapters).toHaveLength(2)
   await wrapper!.get('[data-preview-machine="other"] [data-preview-display="2"] button').trigger("click")
-  expect(current.open).toHaveBeenCalledWith("other", { name: "machine-control", params: { machineId: "other" }, query: { tab: "desktop", display: "2", connect: "1" } })
+  expect(current.open).toHaveBeenCalledWith("other", { name: "machine-desktop", params: { machineId: "other" }, query: { display: "2", connect: "1" } })
 })
 
 test("a native overview preview opens its selected machine without changing the current machine", async () => {
