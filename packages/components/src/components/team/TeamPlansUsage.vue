@@ -61,7 +61,7 @@ const status = computed(() => {
     : { text: t("billing.renews", { date: date(value.paidThrough) }), tone: "" }
 })
 // An existing or still-payable subscription is changed in the portal, never by a second checkout.
-const hasSubscription = computed(() => !!subscription.value && (["go", "pro"].includes(state.value!.plan) || !["canceled", "incomplete_expired"].includes(subscription.value.status)))
+const hasSubscription = computed(() => !!subscription.value && (["solo", "go", "pro"].includes(state.value!.plan) || !["canceled", "incomplete_expired"].includes(subscription.value.status)))
 const billingAdmin = computed(() => !!state.value?.canManageBilling && state.value.paymentsAvailable)
 const offers = computed(() => billingAdmin.value && !hasSubscription.value && !state.value!.manualGrant && !state.value!.enterpriseOverride)
 const enterpriseContact = computed(() => {

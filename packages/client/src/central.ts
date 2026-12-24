@@ -99,7 +99,7 @@ export interface SiteAdministrationApi {
   cloudflareTurnSettings(): Promise<CloudflareTurnSettings>
   updateCloudflareTurnSettings(settings: CloudflareTurnSettingsUpdate): Promise<CloudflareTurnSettings>
   billingTeams(query?: AdminTeamBillingQuery): Promise<AdminTeamBillingPage>
-  setManualGrant(teamId: string, plan: "free" | "go" | "pro" | "enterprise" | null, expiresAt: number | null, reason: string): Promise<void>
+  setManualGrant(teamId: string, plan: HostedPlan | null, expiresAt: number | null, reason: string): Promise<void>
   deletionRequests(query?: AccountDeletionRequestQuery): Promise<AccountDeletionRequestPage>
   reviewDeletionRequest(id: string, approve: boolean, note?: string): Promise<void>
   registrationPolicy(): Promise<import("./account-security.ts").PublicAuthenticationPolicy>

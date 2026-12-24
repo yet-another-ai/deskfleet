@@ -96,6 +96,7 @@ impl ControlStore {
         let rows = catalog::Entity::find().all(&self.db).await?;
         [
             Plan::Free,
+            Plan::Solo,
             Plan::Go,
             Plan::Pro,
             Plan::Enterprise,

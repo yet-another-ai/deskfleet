@@ -5,11 +5,13 @@ pub struct BillingConfig {
     pub hosted: bool,
     pub stripe_secret_key: Option<String>,
     pub stripe_webhook_secret: Option<String>,
+    pub solo_price_id: Option<String>,
     pub go_price_id: Option<String>,
     pub pro_price_id: Option<String>,
+    pub solo_yearly_price_id: Option<String>,
     pub go_yearly_price_id: Option<String>,
     pub pro_yearly_price_id: Option<String>,
-    /// Portal configuration listing both monthly and yearly Go and Pro Prices.
+    /// Portal configuration listing both monthly and yearly Solo, Go, and Pro Prices.
     pub portal_configuration_id: Option<String>,
     /// Optional sales contact for Enterprise. Independent of Stripe configuration.
     pub enterprise_contact_email: Option<String>,
@@ -36,8 +38,10 @@ impl BillingConfig {
             hosted,
             stripe_secret_key: optional("DESKFLEET_STRIPE_SECRET_KEY"),
             stripe_webhook_secret: optional("DESKFLEET_STRIPE_WEBHOOK_SECRET"),
+            solo_price_id: optional("DESKFLEET_STRIPE_SOLO_PRICE_ID"),
             go_price_id: optional("DESKFLEET_STRIPE_GO_PRICE_ID"),
             pro_price_id: optional("DESKFLEET_STRIPE_PRO_PRICE_ID"),
+            solo_yearly_price_id: optional("DESKFLEET_STRIPE_SOLO_YEARLY_PRICE_ID"),
             go_yearly_price_id: optional("DESKFLEET_STRIPE_GO_YEARLY_PRICE_ID"),
             pro_yearly_price_id: optional("DESKFLEET_STRIPE_PRO_YEARLY_PRICE_ID"),
             portal_configuration_id: optional("DESKFLEET_STRIPE_PORTAL_CONFIGURATION_ID"),
@@ -54,8 +58,10 @@ impl BillingConfig {
         self.hosted
             && self.stripe_secret_key.is_some()
             && self.stripe_webhook_secret.is_some()
+            && self.solo_price_id.is_some()
             && self.go_price_id.is_some()
             && self.pro_price_id.is_some()
+            && self.solo_yearly_price_id.is_some()
             && self.go_yearly_price_id.is_some()
             && self.pro_yearly_price_id.is_some()
             && self.portal_configuration_id.is_some()
@@ -64,8 +70,10 @@ impl BillingConfig {
         let configured = [
             &self.stripe_secret_key,
             &self.stripe_webhook_secret,
+            &self.solo_price_id,
             &self.go_price_id,
             &self.pro_price_id,
+            &self.solo_yearly_price_id,
             &self.go_yearly_price_id,
             &self.pro_yearly_price_id,
             &self.portal_configuration_id,
@@ -73,15 +81,17 @@ impl BillingConfig {
         .iter()
         .filter(|value| value.is_some())
         .count();
-        if configured > 0 && (!self.hosted || configured != 7) {
+        if configured > 0 && (!self.hosted || configured != 9) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "Stripe requires hosted mode and all seven Stripe settings",
+                "Stripe requires hosted mode and all nine Stripe settings",
             ));
         }
         let prices = [
+            self.solo_price_id.as_deref(),
             self.go_price_id.as_deref(),
             self.pro_price_id.as_deref(),
+            self.solo_yearly_price_id.as_deref(),
             self.go_yearly_price_id.as_deref(),
             self.pro_yearly_price_id.as_deref(),
         ];
@@ -90,7 +100,7 @@ impl BillingConfig {
         if unique.windows(2).any(|pair| pair[0] == pair[1]) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "Go and Pro monthly and yearly Stripe Prices must all be distinct",
+                "Solo, Go, and Pro monthly and yearly Stripe Prices must all be distinct",
             ));
         }
         if self.ga_measurement_id.is_some() != self.ga_api_secret.is_some() {
@@ -103,15 +113,21 @@ impl BillingConfig {
     }
     pub(super) fn price(&self, plan: &str, interval: &str) -> Option<&str> {
         match (plan, interval) {
+            ("solo", "month") => self.solo_price_id.as_deref(),
             ("go", "month") => self.go_price_id.as_deref(),
             ("pro", "month") => self.pro_price_id.as_deref(),
+            ("solo", "year") => self.solo_yearly_price_id.as_deref(),
             ("go", "year") => self.go_yearly_price_id.as_deref(),
             ("pro", "year") => self.pro_yearly_price_id.as_deref(),
             _ => None,
         }
     }
     pub(super) fn plan_for_price(&self, price_id: &str) -> Option<&'static str> {
-        if self.go_price_id.as_deref() == Some(price_id)
+        if self.solo_price_id.as_deref() == Some(price_id)
+            || self.solo_yearly_price_id.as_deref() == Some(price_id)
+        {
+            Some("solo")
+        } else if self.go_price_id.as_deref() == Some(price_id)
             || self.go_yearly_price_id.as_deref() == Some(price_id)
         {
             Some("go")
@@ -124,11 +140,13 @@ impl BillingConfig {
         }
     }
     pub(super) fn interval_for_price(&self, price_id: &str) -> Option<&'static str> {
-        if self.go_price_id.as_deref() == Some(price_id)
+        if self.solo_price_id.as_deref() == Some(price_id)
+            || self.go_price_id.as_deref() == Some(price_id)
             || self.pro_price_id.as_deref() == Some(price_id)
         {
             Some("month")
-        } else if self.go_yearly_price_id.as_deref() == Some(price_id)
+        } else if self.solo_yearly_price_id.as_deref() == Some(price_id)
+            || self.go_yearly_price_id.as_deref() == Some(price_id)
             || self.pro_yearly_price_id.as_deref() == Some(price_id)
         {
             Some("year")
@@ -157,8 +175,10 @@ mod tests {
             hosted: true,
             stripe_secret_key: Some("sk".into()),
             stripe_webhook_secret: Some("whsec".into()),
+            solo_price_id: Some("price_solo".into()),
             go_price_id: Some("price_go".into()),
             pro_price_id: Some("price_pro".into()),
+            solo_yearly_price_id: Some("price_solo_year".into()),
             go_yearly_price_id: Some("price_go_year".into()),
             pro_yearly_price_id: Some("price_pro_year".into()),
             portal_configuration_id: Some("bpc".into()),
@@ -180,10 +200,14 @@ mod tests {
         assert!(config.validate().is_err());
     }
     #[test]
-    fn payments_require_all_four_prices_and_one_portal() {
+    fn payments_require_all_six_prices_and_one_portal() {
         let mut config = complete();
         assert!(config.validate().is_ok());
         assert!(config.enabled());
+        config.solo_price_id = None;
+        assert!(config.validate().is_err());
+        assert!(!config.enabled());
+        config = complete();
         config.pro_yearly_price_id = None;
         assert!(config.validate().is_err());
         assert!(!config.enabled());

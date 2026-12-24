@@ -20,7 +20,7 @@ const checkout = computed(() => props.pending === "portal" ? undefined : props.p
 const { t, locale } = useI18n()
 // Enterprise is offered separately through the sales contact.
 const plans = computed(() => props.billing.planCatalog.filter(
-  (entry): entry is PlanCatalogEntry & { plan: "free" | "go" | "pro" } => entry.plan !== "enterprise",
+  (entry): entry is PlanCatalogEntry & { plan: "free" | "solo" | "go" | "pro" } => entry.plan !== "enterprise",
 ))
 const quotaFeatures = [
   { key: "maxActiveSessions", label: "team.activeSessions" },
@@ -43,10 +43,13 @@ function relay(bytes: number | null) {
   if (bytes % 1_073_741_824) return fileSize(bytes)
   return t("billing.comparison.relayAmount", { amount: bytes / 1_073_741_824 })
 }
+function overMemberLimit(entry: PlanCatalogEntry) {
+  return entry.maxMembers !== null && props.billing.usage.memberCount > entry.maxMembers
+}
 </script>
 
 <template>
-  <div class="grid grid-cols-[repeat(auto-fit,minmax(min(100%,14rem),1fr))] gap-3">
+  <div class="grid grid-cols-[repeat(auto-fit,minmax(min(100%,16rem),1fr))] gap-3">
     <article v-for="entry in plans" :key="entry.plan" class="ui-card flex min-w-0 flex-col overflow-hidden" :class="billing.plan === entry.plan ? 'ring-1 ring-ui-accent' : ''" :data-plan-comparison="entry.plan" :data-billing-offer="offers && entry.plan !== 'free' ? entry.plan : undefined">
       <div class="flex flex-col gap-3 p-5">
         <div class="flex min-h-7 flex-wrap items-center justify-between gap-2">
@@ -86,7 +89,7 @@ function relay(bytes: number | null) {
           v-if="trialDays > 0"
           :variant="entry.plan === 'go' ? 'primary' : 'default'"
           :loading="checkout?.plan === entry.plan && checkout.start === 'trial'"
-          :disabled="!!pending"
+          :disabled="!!pending || overMemberLimit(entry)"
           :aria-label="t('billing.startTrial', { days: trialDays }) + ' · ' + t(`billing.plan.${entry.plan}`)"
           @click="emit('select', { plan: entry.plan, start: 'trial' })"
         >
@@ -95,7 +98,7 @@ function relay(bytes: number | null) {
         <UiButton
           :variant="trialDays > 0 ? 'ghost' : entry.plan === 'go' ? 'primary' : 'default'"
           :loading="checkout?.plan === entry.plan && checkout.start === 'immediate'"
-          :disabled="!!pending"
+          :disabled="!!pending || overMemberLimit(entry)"
           :label="trialDays > 0 ? t('billing.payNowHint', { plan: t(`billing.plan.${entry.plan}`) }) : undefined"
           @click="emit('select', { plan: entry.plan, start: 'immediate' })"
         >
@@ -105,6 +108,7 @@ function relay(bytes: number | null) {
           </template>
           <template v-else>{{ t("billing.upgradeTo", { plan: t(`billing.plan.${entry.plan}`) }) }}</template>
         </UiButton>
+        <p v-if="overMemberLimit(entry)" class="m-0 text-xs text-ui-text-muted">{{ t("billing.comparison.memberLimitExceeded", { max: entry.maxMembers }) }}</p>
       </div>
     </article>
   </div>

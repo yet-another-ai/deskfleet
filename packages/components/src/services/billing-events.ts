@@ -1,7 +1,7 @@
 import { BILLING_ERROR_CODES, type BillingInterval, type BillingPlan, type CheckoutSelection } from "@deskfleet/client/billing"
 import { CentralRequestError } from "@deskfleet/client/request-diagnostics"
 
-type CheckoutMetadata = { target_plan: "go" | "pro"; interval: BillingInterval; start: CheckoutSelection["start"]; request_id: string }
+type CheckoutMetadata = { target_plan: CheckoutSelection["plan"]; interval: BillingInterval; start: CheckoutSelection["start"]; request_id: string }
 type PortalMetadata = { source: "manage" | "payment_recovery" }
 export type BillingReturn = "checkout_success" | "checkout_cancel" | "portal"
 

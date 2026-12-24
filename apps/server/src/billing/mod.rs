@@ -174,6 +174,18 @@ impl BillingService {
                 "Manage the existing subscription in billing",
             ));
         }
+        let limits = store
+            .plan_limits(deskfleet_control_store::billing::Plan::paid(&request.plan)?)
+            .await?;
+        if let Some(max_members) = limits.max_members
+            && store.team_member_count(team).await? > max_members
+        {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "member_limit",
+                "This Team has more members than the selected plan allows",
+            ));
+        }
         let price = self
             .approved_price(&request.plan, &request.interval)
             .await?;

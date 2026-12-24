@@ -43,7 +43,15 @@ async fn provider(
         }
         let yearly = plan.ends_with("_year");
         let base = plan.trim_end_matches("_year");
-        json!({"id":format!("price_{plan}"),"active":true,"type":"recurring","recurring":{"interval":if yearly{"year"}else{"month"},"interval_count":1},"unit_amount":if base=="go"{if yearly{5000}else{500}}else{if yearly{15000}else{1500}},"currency":"usd","product":format!("prod_{base}")})
+        let unit_amount = match (base, yearly) {
+            ("solo", false) => 200,
+            ("solo", true) => 2000,
+            ("go", false) => 500,
+            ("go", true) => 5000,
+            (_, false) => 1500,
+            (_, true) => 15000,
+        };
+        json!({"id":format!("price_{plan}"),"active":true,"type":"recurring","recurring":{"interval":if yearly{"year"}else{"month"},"interval_count":1},"unit_amount":unit_amount,"currency":"usd","product":format!("prod_{base}")})
     } else if path == "/v1/billing_portal/configurations/bpc_deskfleet" {
         json!({
             "id":"bpc_deskfleet","active":true,
@@ -53,6 +61,7 @@ async fn provider(
                     "proration_behavior":"always_invoice",
                     "schedule_at_period_end":{"conditions":[]},
                     "products":[
+                        {"product":"prod_solo","prices":["price_solo","price_solo_year"]},
                         {"product":"prod_go","prices":["price_go","price_go_year"]},
                         {"product":"prod_pro","prices":["price_pro","price_pro_year"]}
                     ]
@@ -142,8 +151,10 @@ fn fixture_config() -> BillingConfig {
         hosted: true,
         stripe_secret_key: Some("sk_test_fixture".into()),
         stripe_webhook_secret: Some("whsec_fixture".into()),
+        solo_price_id: Some("price_solo".into()),
         go_price_id: Some("price_go".into()),
         pro_price_id: Some("price_pro".into()),
+        solo_yearly_price_id: Some("price_solo_year".into()),
         go_yearly_price_id: Some("price_go_year".into()),
         pro_yearly_price_id: Some("price_pro_year".into()),
         portal_configuration_id: Some("bpc_deskfleet".into()),
@@ -729,14 +740,16 @@ async fn display_prices_use_configured_stripe_offers_and_share_cache() {
     assert_eq!(
         prices,
         json!([
+            {"plan":"solo","interval":"month","unitAmount":200,"currency":"usd"},
             {"plan":"go","interval":"month","unitAmount":500,"currency":"usd"},
             {"plan":"pro","interval":"month","unitAmount":1500,"currency":"usd"},
+            {"plan":"solo","interval":"year","unitAmount":2000,"currency":"usd"},
             {"plan":"go","interval":"year","unitAmount":5000,"currency":"usd"},
             {"plan":"pro","interval":"year","unitAmount":15000,"currency":"usd"}
         ])
     );
     service.clone().prices().await.unwrap();
-    assert_eq!(provider_state.lock().unwrap().price_reads.len(), 4);
+    assert_eq!(provider_state.lock().unwrap().price_reads.len(), 6);
     *service.price_cache.lock().await = None;
     provider_state.lock().unwrap().price_reads_remaining = Some(0);
     assert!(service.prices().await.is_err());
@@ -793,7 +806,7 @@ async fn slow_failed_catalog_refresh_does_not_queue_other_teams_or_repeat_reques
     service.api_base = format!("http://{address}/v1");
     let refresh_service = service.clone();
     let refresh = actix_web::rt::spawn(async move { refresh_service.prices().await });
-    timeout(Duration::from_secs(5), started.acquire_many(4))
+    timeout(Duration::from_secs(5), started.acquire_many(6))
         .await
         .unwrap()
         .unwrap()
@@ -807,18 +820,18 @@ async fn slow_failed_catalog_refresh_does_not_queue_other_teams_or_repeat_reques
                 .is_none()
         );
     }
-    assert_eq!(requests.load(Ordering::SeqCst), 4);
-    release.add_permits(4);
+    assert_eq!(requests.load(Ordering::SeqCst), 6);
+    release.add_permits(6);
     assert!(refresh.await.unwrap().is_err());
     for _ in 0..8 {
         assert!(service.clone().prices().await.unwrap().is_none());
     }
-    assert_eq!(requests.load(Ordering::SeqCst), 4);
+    assert_eq!(requests.load(Ordering::SeqCst), 6);
     // Expiring the failure cooldown lets the next request retry the provider.
     service.price_cache.lock().await.as_mut().unwrap().0 -= Duration::from_secs(31);
-    release.add_permits(4);
+    release.add_permits(6);
     assert!(service.prices().await.is_err());
-    assert!(requests.load(Ordering::SeqCst) > 4);
+    assert!(requests.load(Ordering::SeqCst) > 6);
     handle.stop(true).await;
     server_task.await.unwrap().unwrap();
 }

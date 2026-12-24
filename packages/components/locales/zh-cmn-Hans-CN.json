@@ -2882,10 +2882,12 @@
       "direct": "直连",
       "teamTurn": "自有 TURN 服务器",
       "included": "包含",
-      "monthlyReset": "年付套餐的中继流量也按月重置。"
+      "monthlyReset": "年付套餐的中继流量也按月重置。",
+      "memberLimitExceeded": "需要团队人数不超过 {max} 人。"
     },
     "plan": {
       "free": "Free",
+      "solo": "Solo",
       "go": "Go",
       "pro": "Pro",
       "enterprise": "Enterprise",

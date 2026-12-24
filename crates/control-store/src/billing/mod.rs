@@ -36,6 +36,7 @@ use serde_json::{Value, json};
 #[serde(rename_all = "camelCase")]
 pub enum Plan {
     Free,
+    Solo,
     Go,
     Pro,
     Enterprise,
@@ -45,6 +46,7 @@ pub enum Plan {
 impl Plan {
     pub fn paid(value: &str) -> Result<Self> {
         match value {
+            "solo" => Ok(Self::Solo),
             "go" => Ok(Self::Go),
             "pro" => Ok(Self::Pro),
             _ => Err(Error::Invalid("unknown subscription plan")),
@@ -53,6 +55,7 @@ impl Plan {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Free => "free",
+            Self::Solo => "solo",
             Self::Go => "go",
             Self::Pro => "pro",
             Self::Enterprise => "enterprise",
@@ -98,6 +101,7 @@ impl BillingProfile {
         if self.grant_expires_at.is_none_or(|end| now < end) {
             match self.grant_plan.as_deref() {
                 Some("free") => return Ok(Plan::Free),
+                Some("solo") => return Ok(Plan::Solo),
                 Some("go") => return Ok(Plan::Go),
                 Some("pro") => return Ok(Plan::Pro),
                 Some("enterprise") => return Ok(Plan::Enterprise),
@@ -269,12 +273,25 @@ impl ControlStore {
         let p = self.billing_profile(team_id).await?;
         let plan = p.effective_plan(self.hosted, now_ms())?;
         let limits = self.plan_limits(plan).await?;
-        let valid_until = matches!(plan, Plan::Go | Plan::Pro)
+        let valid_until = matches!(plan, Plan::Solo | Plan::Go | Plan::Pro)
             .then_some(p.paid_through)
             .flatten();
         Ok(
             json!({"plan":plan,"maxTurnsPerSession":limits.max_turns_per_session,"validUntil":valid_until.map(timestamp),"limits":limits}),
         )
+    }
+
+    pub async fn team_member_count(&self, team_id: &str) -> Result<i64> {
+        let team = resource_id(team_id)?;
+        Ok(one_query(
+            &self.db,
+            Query::select()
+                .expr_as(Expr::col(Asterisk).count(), "count")
+                .from(members::Entity)
+                .and_where(Expr::col(members::Column::TeamId).eq(team)),
+        )
+        .await?
+        .try_get("", "count")?)
     }
 
     pub async fn billing_summary(&self, team_id: &str) -> Result<Value> {
@@ -363,7 +380,7 @@ impl ControlStore {
         expires_at: Option<i64>,
         reason: &str,
     ) -> Result<()> {
-        if plan.is_some_and(|p| !matches!(p, "free" | "go" | "pro" | "enterprise"))
+        if plan.is_some_and(|p| !matches!(p, "free" | "solo" | "go" | "pro" | "enterprise"))
             || (plan.is_none() && expires_at.is_some())
         {
             return Err(Error::Invalid("invalid manual grant"));
@@ -552,11 +569,20 @@ mod tests {
         assert_eq!(p.effective_plan(true, 100).unwrap(), Plan::Free);
         p.grant_plan = Some("enterprise".into());
         assert_eq!(p.effective_plan(true, 100).unwrap(), Plan::Enterprise);
+        p.grant_plan = Some("solo".into());
+        p.grant_expires_at = Some(99);
+        assert_eq!(p.effective_plan(true, 98).unwrap(), Plan::Solo);
+        assert_eq!(p.effective_plan(true, 99).unwrap(), Plan::Go);
         p.grant_plan = Some("pro".into());
         p.grant_expires_at = Some(99);
         assert_eq!(p.effective_plan(true, 98).unwrap(), Plan::Pro);
         assert_eq!(p.effective_plan(true, 99).unwrap(), Plan::Go);
         assert_eq!(p.effective_plan(true, 100).unwrap(), Plan::Free);
+        p.plan = Some("solo".into());
+        p.grant_plan = None;
+        assert_eq!(p.effective_plan(true, 99).unwrap(), Plan::Solo);
+        assert_eq!(p.effective_plan(true, 100).unwrap(), Plan::Free);
+        p.plan = Some("go".into());
         p.grant_plan = Some("free".into());
         p.grant_expires_at = None;
         assert_eq!(p.effective_plan(true, 98).unwrap(), Plan::Free);
