@@ -142,7 +142,7 @@ async function setup(t: { after(callback: () => Promise<void>): void }, selectio
   await execute("git", ["-C", repository, "config", "core.autocrlf", "false"])
   await writeFile(join(repository, "README.md"), "fixture\n")
   await execute("git", ["-C", repository, "add", "."])
-  await execute("git", ["-C", repository, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-m", "fixture"])
+  await execute("git", ["-C", repository, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--no-gpg-sign", "-m", "fixture"])
   const daemon = join(directory, "daemon")
   await mkdir(daemon)
   await writeWorktreePreferences(daemon, { ...defaultWorktreePreferences(), branchNaming: "session" })

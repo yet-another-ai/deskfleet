@@ -94,7 +94,7 @@ function initGitRepo(dir: string) {
   execFileSync("git", ["config", "user.email", "test@example.invalid"], { cwd: dir, stdio: "ignore" })
   execFileSync("git", ["config", "user.name", "Test User"], { cwd: dir, stdio: "ignore" })
   execFileSync("git", ["add", "."], { cwd: dir, stdio: "ignore" })
-  execFileSync("git", ["commit", "-m", "initial"], { cwd: dir, stdio: "ignore" })
+  execFileSync("git", ["commit", "--no-gpg-sign", "-m", "initial"], { cwd: dir, stdio: "ignore" })
 }
 
 // ============================================================================

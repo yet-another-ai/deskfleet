@@ -80,7 +80,7 @@ test("session lifecycle creates isolated Git worktrees and removes them without 
   await exec("git", ["init", "-q", checkout])
   await writeFile(join(checkout, "README.md"), "source")
   await exec("git", ["-C", checkout, "add", "."])
-  await exec("git", ["-C", checkout, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "initial"])
+  await exec("git", ["-C", checkout, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--no-gpg-sign", "-qm", "initial"])
   let daemon = await startDaemon(0, { agentQuotas: new TestAgentQuotas(), controlDirectory: join(directory, "daemon"), permissionPlatform: "darwin" as const, requestScreenCaptureAccess: async () => null, requestAccessibilityAccess: async () => null, requestFullDiskAccess: async () => null })
   let call = machineCaller(daemon.registrations.current.operations)
   context.after(async () => { await daemon.close(); await rm(directory, { recursive: true, force: true }) })
@@ -146,7 +146,7 @@ test("a Session Worktree terminal starts in the Worktree and ends when its Sessi
   await exec("git", ["init", repository])
   await writeFile(join(repository, "README.md"), "fixture\n")
   await exec("git", ["-C", repository, "add", "."])
-  await exec("git", ["-C", repository, "-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "commit", "-m", "fixture"])
+  await exec("git", ["-C", repository, "-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "commit", "--no-gpg-sign", "-m", "fixture"])
   const daemon = await startDaemon(0, { agentQuotas: new TestAgentQuotas(), openCatalog: (_path, name) => openInMemoryCatalog(name), controlDirectory, agentProvider: new BackendAgent(), permissionPlatform: "darwin" as const, requestScreenCaptureAccess: async () => null, requestAccessibilityAccess: async () => null, requestFullDiskAccess: async () => null })
   const machine = daemon.registrations.current
   const call = machineCaller(machine.operations)

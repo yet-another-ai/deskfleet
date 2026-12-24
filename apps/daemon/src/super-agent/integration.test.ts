@@ -530,7 +530,7 @@ test("historical lookup records exact journal ranges; a dirty or archived old ch
   const git = (...args: string[]) => promisify(execFile)("git", ["-C", project, ...args])
   await git("init")
   await writeFile(join(project, "README.md"), "initial\n")
-  await git("add", "README.md"); await git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-m", "initial")
+  await git("add", "README.md"); await git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--no-gpg-sign", "-m", "initial")
   const backend = new BackendAgent()
   let legacyId = ""
   const machine = await open(directory, backend, async (ctx, options) => {
@@ -608,7 +608,7 @@ test("an explicit request for uncommitted local work uses its current directory;
   await git("init")
   await git("config", "core.autocrlf", "false")
   await writeFile(join(project, "README.md"), "committed\n")
-  await git("add","README.md"); await git("-c","user.name=Fixture","-c","user.email=fixture@example.invalid","commit","-m","initial")
+  await git("add","README.md"); await git("-c","user.name=Fixture","-c","user.email=fixture@example.invalid","commit","--no-gpg-sign","-m","initial")
   await writeFile(join(project, "README.md"), "uncommitted\n")
   const machine = await open(directory, new BackendAgent(), async ctx => ({ reason:"fixture", actions:[{
     kind:"create", title:ctx.text, scope:"Review only", prompt:ctx.text,
