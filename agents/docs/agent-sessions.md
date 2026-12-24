@@ -735,8 +735,16 @@ through `_deskfleet/session/read`. The daemon advances `lastReadSeq` monotonical
 and rejects watermarks beyond its journal, so a delayed acknowledgement cannot
 hide a newer completion. `_deskfleet/session/unread` lets a person mark that
 latest completion unread again by rewinding `lastReadSeq` to the sequence
-immediately before it. A conversation that already displayed the completion
-does not acknowledge it again. Leaving that conversation starts a new visit
+immediately before it and recording `markedUnreadSeq` equal to
+`lastCompletedSeq`. The UI renders a manual unread mark differently from a newly
+completed result (hollow ring vs. solid dot) while keeping both in the unread
+filter and counts; acknowledging the completion through `_deskfleet/session/read`
+or finishing a newer turn clears `markedUnreadSeq` so new completions always
+take precedence. A conversation that already displayed the completion
+does not acknowledge it again, and marking the currently open Session unread
+suppresses auto-acknowledgement for the rest of that visit even if history is
+still syncing or scrolled to an earlier page. Leaving that conversation starts a
+new visit
 even when the next Session is still loading or has no completion, and opening
 it again acknowledges the mark. A newer completion displayed during the same
 visit is acknowledged too. The acknowledgement and unread

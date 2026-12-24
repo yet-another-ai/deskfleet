@@ -40,7 +40,11 @@ export function markSessionRead(journal: AgentJournal, command: AgentCommand, cl
   return updateRecord(journal, command, closed, snapshot => {
     if (BigInt(throughSeq) > BigInt(snapshot.session.lastEventSeq)) throw new Error("Read watermark exceeds Session history")
     if (BigInt(throughSeq) <= BigInt(snapshot.session.lastReadSeq ?? "0")) return undefined
-    return { ...snapshot.session, lastReadSeq: throughSeq, lastEventSeq: nextSeq(snapshot.session) }
+    const clearManual = snapshot.session.markedUnreadSeq !== undefined && BigInt(throughSeq) >= BigInt(snapshot.session.markedUnreadSeq)
+    const session = clearManual
+      ? (({ markedUnreadSeq: _cleared, ...rest }) => rest)(snapshot.session)
+      : snapshot.session
+    return { ...session, lastReadSeq: throughSeq, lastEventSeq: nextSeq(snapshot.session) }
   })
 }
 
@@ -50,7 +54,7 @@ export function markSessionUnread(journal: AgentJournal, command: AgentCommand, 
     const completed = snapshot.session.lastCompletedSeq
     if (!completed || !/^(?:[1-9][0-9]*)$/u.test(completed)) throw new Error("This Session has no completed result to mark unread")
     if (BigInt(completed) > BigInt(snapshot.session.lastReadSeq ?? "0")) return undefined
-    return { ...snapshot.session, lastReadSeq: String(BigInt(completed) - 1n), lastEventSeq: nextSeq(snapshot.session) }
+    return { ...snapshot.session, lastReadSeq: String(BigInt(completed) - 1n), markedUnreadSeq: completed, lastEventSeq: nextSeq(snapshot.session) }
   })
 }
 

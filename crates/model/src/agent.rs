@@ -226,6 +226,9 @@ pub struct AgentSessionRecord {
     /// Shared history watermark acknowledged by a person opening this Session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_read_seq: Option<AgentSequence>,
+    /// Completion sequence explicitly marked unread by a person; cleared on read or a newer completion.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub marked_unread_seq: Option<AgentSequence>,
     /// Journal sequence where the current provider's configuration began.
     /// Earlier configuration and commands belong to a previous Agent.
     #[serde(default, skip_serializing_if = "Option::is_none")]

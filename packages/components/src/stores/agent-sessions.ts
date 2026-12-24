@@ -87,6 +87,8 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
   const error = ref<string | null>(null)
   const relayDeniedReason = ref<RelayDeniedReason>()
   const sessionPresence = ref<Record<string, string[]>>({})
+  const lastMarkedUnread = ref<Record<string, { seq: string; token: number }>>({})
+  let unreadToken = 0
   const retainedDisplays = new Set<string>()
   const cold = new Set<string>()
   const anchors = new Map<string, string>()
@@ -767,6 +769,7 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
   }
   async function stop(sessionId: string): Promise<void> { snapshotReceived(await mutation("_deskfleet/session/stop", { sessionId })) }
   async function markRead(sessionId: string, throughSeq: string): Promise<void> {
+    delete lastMarkedUnread.value[sessionId]
     const pending = Object.values(operations.value).find(operation => operation.method === "_deskfleet/session/read"
       && operation.sessionId === sessionId && operation.params.throughSeq === throughSeq)
     if (pending) {
@@ -781,17 +784,22 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
     snapshotReceived(await mutation("_deskfleet/session/read", { sessionId, throughSeq }))
   }
   async function markUnread(sessionId: string): Promise<void> {
+    const recordManual = (snapshot: AgentSnapshot) => {
+      const seq = snapshot.session.markedUnreadSeq ?? snapshot.session.lastCompletedSeq
+      if (seq) lastMarkedUnread.value[sessionId] = { seq, token: ++unreadToken }
+      snapshotReceived(snapshot)
+    }
     const pending = Object.values(operations.value).find(operation => operation.method === "_deskfleet/session/unread" && operation.sessionId === sessionId)
     if (pending) {
       if (!pending.error) return
       delete pending.error
       try {
-        snapshotReceived(await call("_deskfleet/session/unread", { sessionId, operationId: pending.operationId }))
+        recordManual(await call("_deskfleet/session/unread", { sessionId, operationId: pending.operationId }))
         completeOperation(pending.operationId)
       } catch (reason) { pending.error = messageOf(reason); throw reason }
       return
     }
-    snapshotReceived(await mutation("_deskfleet/session/unread", { sessionId }))
+    recordManual(await mutation("_deskfleet/session/unread", { sessionId }))
   }
   async function rename(sessionId: string, title: string): Promise<void> {
     const pending = Object.values(operations.value).find(operation => operation.method === "_deskfleet/session/rename"
@@ -855,5 +863,5 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
   const resolveComposerReferences = (sessionId: string, references: ComposerReference[]) => call("_deskfleet/composer/resolve", { sessionId, references })
   const closeTransport = () => { flushDisplay(false); clearPreviews(); historyStream.close(); client.close() }
   onScopeDispose(() => { cacheTimer.stop(); persistConversations(); disposed = true; discardPendingDisplay(); clearGitSubscriptions(); closeTransport() })
-  return { notices: live.notices, authStatuses: live.authStatuses, dismissNotice: live.dismiss, sessions, views, isWorking, applyArchiveState, reconcileArchiveStates, reconcileSessionList, drafts, draftAttachments, draftMentions, draftErrors, preparingDrafts, optimisticInputs, elicitationDrafts, clearWorkerRequest, draftConfiguration, draftYolo, sessionDefaults, sessionDefaultsLoaded, loadSessionDefaults, saveSessionDefaults, coordinatorOptions, markDraftOverride, resetDraftOverrides, configurations, agentConfiguration, releaseAgentConfiguration, agentUsage, cachedAgentUsage, sessionConfiguration, configureSession, switchAgent, state, error, relayDeniedReason, operations, sessionPresence, refresh, open, releaseHistory, pageHistory, finishPrint, scanHistory, setHistoryAnchor, liveEvents, readPreview, attend, leave, markRead, markUnread, checkOperation, create, fork, submit, steer, withdraw, retry, cancel, respond, respondToElicitation, stop, rename, setYolo, archive, restore, remove, composerReferences, resolveComposerReferences, gitBranches, prepareGit, gitStatus, gitDiff, gitStage, gitUnstage, gitCommit, gitPush, gitLog, gitCommitDetail, gitCommitDiff, watchGit, closeTransport }
+  return { notices: live.notices, authStatuses: live.authStatuses, dismissNotice: live.dismiss, sessions, views, isWorking, applyArchiveState, reconcileArchiveStates, reconcileSessionList, drafts, draftAttachments, draftMentions, draftErrors, preparingDrafts, optimisticInputs, elicitationDrafts, clearWorkerRequest, draftConfiguration, draftYolo, sessionDefaults, sessionDefaultsLoaded, loadSessionDefaults, saveSessionDefaults, coordinatorOptions, markDraftOverride, resetDraftOverrides, configurations, agentConfiguration, releaseAgentConfiguration, agentUsage, cachedAgentUsage, sessionConfiguration, configureSession, switchAgent, state, error, relayDeniedReason, operations, sessionPresence, lastMarkedUnread, refresh, open, releaseHistory, pageHistory, finishPrint, scanHistory, setHistoryAnchor, liveEvents, readPreview, attend, leave, markRead, markUnread, checkOperation, create, fork, submit, steer, withdraw, retry, cancel, respond, respondToElicitation, stop, rename, setYolo, archive, restore, remove, composerReferences, resolveComposerReferences, gitBranches, prepareGit, gitStatus, gitDiff, gitStage, gitUnstage, gitCommit, gitPush, gitLog, gitCommitDetail, gitCommitDiff, watchGit, closeTransport }
 })

@@ -304,6 +304,7 @@ impl LocalCatalog {
             last_message_at: None,
             last_completed_seq: None,
             last_read_seq: None,
+            marked_unread_seq: None,
             configuration_since_seq: None,
             viewers: Vec::new(),
             yolo: request.yolo,

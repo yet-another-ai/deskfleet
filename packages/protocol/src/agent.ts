@@ -85,6 +85,8 @@ export interface AgentSessionRecord {
   lastCompletedSeq?: string
   /** Shared watermark acknowledged by a person. An unread mark may rewind it to just before `lastCompletedSeq`. */
   lastReadSeq?: string
+  /** Completion sequence explicitly marked unread by a person; cleared on read or a newer completion. */
+  markedUnreadSeq?: string
   /** Journal sequence that began the current provider's configuration; earlier choices and commands belong to a previous Agent. */
   configurationSinceSeq?: string
   /** People who have opened this Session. */
