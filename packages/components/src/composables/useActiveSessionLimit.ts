@@ -12,7 +12,8 @@ export function isActiveSessionLimitError(error: unknown): boolean {
 
 /** Checks whether restoring a Session is already blocked by the Team's unarchived Session limit. */
 export function useActiveSessionLimit(account: AccountSession | undefined) {
-  const { billing, refresh } = useTeamBilling(account)
+  const billingAccount = account?.account && account.team && account.central?.billing ? account : undefined
+  const { billing, refresh } = useTeamBilling(billingAccount)
   const agents = useAgentSessionsStore()
   const maxActiveSessions = computed(() => billing.value?.limits.maxActiveSessions ?? null)
   const localUnarchivedCount = computed(() =>
