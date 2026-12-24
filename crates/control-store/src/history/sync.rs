@@ -193,7 +193,8 @@ impl ControlStore {
             && bound >= current_snapshot_seq
             && let Some(generation) = snapshot["session"]["admissionGeneration"].as_str()
         {
-            self.bind_session_admission(&tx, machine, session_id, generation)
+            let archived = snapshot["session"]["archiveState"].as_str() == Some("archived");
+            self.sync_session_admission(&tx, machine, session_id, generation, archived)
                 .await?;
         }
         if snapshot.is_none() && current_snapshot_seq < bound {

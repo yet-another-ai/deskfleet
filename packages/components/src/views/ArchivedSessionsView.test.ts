@@ -9,7 +9,8 @@ import { useAgentSessionsStore } from "../stores/agent-sessions.ts"
 import { useFleetStore } from "../stores/fleet.ts"
 import { agentSnapshot } from "../test/agent.ts"
 import { catalogFixture, sessionId, workspaceId } from "../test/catalog.ts"
-import { fakeCentral, machineFixture } from "../test/central.ts"
+import { billingFixture, fakeCentral, machineFixture } from "../test/central.ts"
+import { quotaFixture } from "../test/plan-quotas.ts"
 import { deferred } from "../test/desktop-media.ts"
 import { relayFailureMessage, type RelayDeniedReason } from "@deskfleet/client/relay"
 import ArchivedSessionsView from "./ArchivedSessionsView.vue"
@@ -300,4 +301,45 @@ test("archive Machine tabs show the selected machine and allow selecting an offl
   expect(tabs[1]!.attributes("disabled")).toBeUndefined()
   await tabs[1]!.trigger("click")
   expect(selectMachine).toHaveBeenCalledExactlyOnceWith("other")
+})
+
+test("clicking Restore at the active limit immediately opens the upgrade dialog", async () => {
+  const fake = fakeCentral()
+  fake.central.billing.mockResolvedValue({
+    ...billingFixture({ relayedBytes: "0", activeSessionCount: 3, memberCount: 1 }),
+    plan: "free",
+    limits: quotaFixture.free,
+  })
+  account = createAccountSession(fake.central)
+  await flushPromises()
+  const openSettings = vi.spyOn(account, "openSettings").mockImplementation(() => {})
+  const { restore } = await render()
+  await flushPromises()
+  await wrapper!.get(`[data-restore-session="${sessionId}"]`).trigger("click"); await flushPromises()
+  expect(restore).not.toHaveBeenCalled()
+  const dialog = page().get('[role="dialog"]')
+  expect(dialog.find("[data-confirm-restore]").exists()).toBe(false)
+  expect(dialog.find("[data-error-notice]").exists()).toBe(false)
+  expect(dialog.text()).toContain(i18n.global.t("errors.active_session_limit.title"))
+  await dialog.get("[data-upgrade-plan]").trigger("click"); await flushPromises()
+  expect(openSettings).toHaveBeenCalledExactlyOnceWith("plans")
+  expect(page().find('[role="dialog"]').exists()).toBe(false)
+})
+
+test("restoring an archived Session at the active limit offers archive and upgrade guidance", async () => {
+  account = createAccountSession(fakeCentral().central)
+  await flushPromises()
+  const openSettings = vi.spyOn(account, "openSettings").mockImplementation(() => {})
+  const { restore } = await render()
+  restore.mockRejectedValueOnce(Object.assign(new Error("Team active Session allowance reached"), { code: "active_session_limit" }))
+  await wrapper!.get(`[data-restore-session="${sessionId}"]`).trigger("click"); await flushPromises()
+  await page().get("[data-confirm-restore]").trigger("click"); await flushPromises()
+  const dialog = page().get('[role="dialog"]')
+  expect(dialog.find("[data-error-notice]").exists()).toBe(false)
+  expect(dialog.find("[data-confirm-restore]").exists()).toBe(false)
+  expect(dialog.text()).toContain(i18n.global.t("errors.active_session_limit.title"))
+  expect(dialog.text()).toContain(i18n.global.t("errors.active_session_limit.description"))
+  await dialog.get("[data-upgrade-plan]").trigger("click"); await flushPromises()
+  expect(openSettings).toHaveBeenCalledExactlyOnceWith("plans")
+  expect(page().find('[role="dialog"]').exists()).toBe(false)
 })

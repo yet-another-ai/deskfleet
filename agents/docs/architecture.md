@@ -917,7 +917,7 @@ token. Adding a different Team creates a separate empty catalog under the same
 public Machine ID.
 
 Revoked registrations retain their durable Session admission receipts but do not
-occupy Team capacity. Reactivation checks retained non-deleted Sessions and live
+occupy Team capacity. Reactivation checks retained unarchived Sessions and live
 admissions together with the Team's current usage under the same Team lock used
 for new Session creation. It fails with `active_session_limit` if reactivating
 them would exceed the current plan. Reconnected daemon reconciliation confirms or releases

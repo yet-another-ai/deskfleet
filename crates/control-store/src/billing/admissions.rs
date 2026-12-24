@@ -5,7 +5,7 @@ use crate::entities::{
 };
 use crate::{ControlStore, Error, Result, now_ms, one_query, resource_id};
 use sea_orm::sea_query::{
-    Alias, Asterisk, Cond, Expr, ExprTrait, Func, JoinType, LockType, Order, Query,
+    Alias, Asterisk, BinOper, Cond, Expr, ExprTrait, Func, JoinType, LockType, Order, Query,
     SelectStatement, UnionType,
 };
 use sea_orm::{ConnectionTrait, QueryResult, TransactionTrait};
@@ -18,10 +18,44 @@ fn admission(row: QueryResult) -> Result<Value> {
     )
 }
 
+fn session_field(path: &'static str) -> Expr {
+    // PostgreSQL's JSON path text-extraction operator is not exposed by PgBinOper.
+    Expr::col((sessions::Entity, sessions::Column::Summary))
+        .binary(BinOper::Custom("#>>"), Expr::Constant(path.into()))
+}
+
+fn session_generation() -> Expr {
+    session_field("{session,admissionGeneration}")
+}
+
+fn session_unarchived() -> Cond {
+    let state = session_field("{session,archiveState}");
+    Cond::any()
+        .add(state.clone().is_null())
+        .add(state.ne("archived"))
+}
+
 pub(super) fn occupied_sessions(team: Expr) -> SelectStatement {
-    // History owns retained Sessions, including archived Sessions whose admission
-    // was released. Count live admissions only until history represents them;
-    // tombstones also exclude an admission whose deletion acknowledgement was lost.
+    // Unarchived Sessions occupy capacity until archived or deleted. A released
+    // admission for the snapshot's generation frees capacity before history sync.
+    let released_generation = Query::select()
+        .expr(Expr::val(1))
+        .from(admissions::Entity)
+        .and_where(
+            Expr::col((admissions::Entity, admissions::Column::RegistrationId)).eq(Expr::col((
+                sessions::Entity,
+                sessions::Column::RegistrationId,
+            ))),
+        )
+        .and_where(
+            Expr::col((admissions::Entity, admissions::Column::SessionId))
+                .eq(Expr::col((sessions::Entity, sessions::Column::SessionId))),
+        )
+        .and_where(Expr::col((admissions::Entity, admissions::Column::Id)).eq(session_generation()))
+        .and_where(Expr::col((admissions::Entity, admissions::Column::Status)).eq("released"))
+        .to_owned();
+    // Live admissions count until cp_sessions represents that exact generation
+    // (or a deleted tombstone / legacy unarchived snapshot with no generation).
     let represented = Query::select()
         .expr(Expr::val(1))
         .from(sessions::Entity)
@@ -37,6 +71,19 @@ pub(super) fn occupied_sessions(team: Expr) -> SelectStatement {
                 admissions::Column::SessionId,
             ))),
         )
+        .cond_where(
+            Cond::any()
+                .add(Expr::col((sessions::Entity, sessions::Column::DeletedAt)).is_not_null())
+                .add(
+                    session_generation()
+                        .eq(Expr::col((admissions::Entity, admissions::Column::Id))),
+                )
+                .add(
+                    Cond::all()
+                        .add(session_unarchived())
+                        .add(session_generation().is_null()),
+                ),
+        )
         .to_owned();
     let pending = Query::select()
         .column(admissions::Column::RegistrationId)
@@ -48,6 +95,8 @@ pub(super) fn occupied_sessions(team: Expr) -> SelectStatement {
         .column(sessions::Column::RegistrationId)
         .from(sessions::Entity)
         .and_where(Expr::col(sessions::Column::DeletedAt).is_null())
+        .cond_where(session_unarchived())
+        .and_where(Expr::exists(released_generation).not())
         .union(UnionType::All, pending)
         .to_owned();
     Query::select()
@@ -65,25 +114,35 @@ pub(super) fn occupied_sessions(team: Expr) -> SelectStatement {
 }
 
 impl ControlStore {
-    /// History can arrive after a local commit whose admission confirmation was
-    /// lost. Persist that association so it survives snapshot content cleanup.
-    pub(crate) async fn bind_session_admission(
+    /// History can arrive after a local commit or archive whose admission call was
+    /// lost. Bind the Session ID on active snapshots and release archived generations.
+    pub(crate) async fn sync_session_admission(
         &self,
         db: &impl ConnectionTrait,
         registration: i64,
         session_id: &str,
         generation: &str,
+        archived: bool,
     ) -> Result<()> {
-        db.execute(
-            Query::update()
-                .table(admissions::Entity)
-                .value(admissions::Column::SessionId, session_id)
-                .and_where(Expr::col(admissions::Column::RegistrationId).eq(registration))
-                .and_where(Expr::col(admissions::Column::Id).eq(generation))
-                .and_where(Expr::col(admissions::Column::SessionId).is_null())
-                .and_where(Expr::col(admissions::Column::Status).ne("released")),
-        )
-        .await?;
+        let mut update = Query::update();
+        update
+            .table(admissions::Entity)
+            .value(admissions::Column::SessionId, session_id)
+            .and_where(Expr::col(admissions::Column::RegistrationId).eq(registration))
+            .and_where(Expr::col(admissions::Column::Id).eq(generation))
+            .and_where(Expr::col(admissions::Column::Status).ne("released"));
+        if archived {
+            update
+                .value(admissions::Column::Status, "released")
+                .cond_where(
+                    Cond::any()
+                        .add(Expr::col(admissions::Column::SessionId).is_null())
+                        .add(Expr::col(admissions::Column::SessionId).eq(session_id)),
+                );
+        } else {
+            update.and_where(Expr::col(admissions::Column::SessionId).is_null());
+        }
+        db.execute(&update).await?;
         Ok(())
     }
 
@@ -146,8 +205,13 @@ impl ControlStore {
     ) -> Result<Value> {
         uuid::Uuid::parse_str(operation_id)
             .map_err(|_| Error::Invalid("operationId must be a UUID"))?;
-        if !matches!(kind, "create" | "fork") || session_id.is_some() {
+        if !matches!(kind, "create" | "fork" | "restore")
+            || (kind == "restore") != session_id.is_some()
+        {
             return Err(Error::Invalid("invalid session admission"));
+        }
+        if let Some(id) = session_id {
+            resource_id(id)?;
         }
         let machine = resource_id(machine_id)?;
         let tx = self.db.begin().await?;
@@ -203,6 +267,49 @@ impl ControlStore {
                 ));
             }
             return admission(row);
+        }
+        if let Some(id) = session_id {
+            // Release a stale admission from an archived Session (e.g., archived under an
+            // earlier policy or whose release RPC was lost) so restore can reserve a fresh
+            // generation without false conflict.
+            let archived_generation = Query::select()
+                .expr(Expr::val(1))
+                .from(sessions::Entity)
+                .and_where(
+                    Expr::col((sessions::Entity, sessions::Column::RegistrationId)).eq(machine),
+                )
+                .and_where(Expr::col((sessions::Entity, sessions::Column::SessionId)).eq(id))
+                .and_where(Expr::col((sessions::Entity, sessions::Column::DeletedAt)).is_null())
+                .and_where(session_field("{session,archiveState}").eq("archived"))
+                .and_where(
+                    session_generation()
+                        .eq(Expr::col((admissions::Entity, admissions::Column::Id))),
+                )
+                .to_owned();
+            tx.execute(
+                Query::update()
+                    .table(admissions::Entity)
+                    .value(admissions::Column::Status, "released")
+                    .and_where(Expr::col(admissions::Column::RegistrationId).eq(machine))
+                    .and_where(Expr::col(admissions::Column::SessionId).eq(id))
+                    .and_where(Expr::col(admissions::Column::Status).ne("released"))
+                    .and_where(Expr::exists(archived_generation)),
+            )
+            .await?;
+            if tx
+                .query_one(
+                    Query::select()
+                        .column(admissions::Column::Id)
+                        .from(admissions::Entity)
+                        .and_where(Expr::col(admissions::Column::RegistrationId).eq(machine))
+                        .and_where(Expr::col(admissions::Column::SessionId).eq(id))
+                        .and_where(Expr::col(admissions::Column::Status).ne("released")),
+                )
+                .await?
+                .is_some()
+            {
+                return Err(Error::Conflict("session already has an active admission"));
+            }
         }
         let limits = team_limits(&tx, team, self.hosted, now_ms()).await?;
         if let Some(limit) = limits.max_active_sessions {
@@ -335,7 +442,7 @@ impl ControlStore {
         .await?;
         if row.try_get::<String>("", "status")? == "committed" {
             return Err(Error::Conflict(
-                "committed sessions require a deletion acknowledgement",
+                "committed sessions require an archive or deletion acknowledgement",
             ));
         }
         tx.execute(
@@ -355,8 +462,8 @@ impl ControlStore {
         session_id: &str,
         generation: &str,
     ) -> Result<()> {
-        // A release requires the durable local deletion outcome. The generation
-        // fences it from another admission for the same Session ID.
+        // A release requires a durable local archive or deletion outcome. The
+        // generation fences it from another admission for the same Session ID.
         self.db
             .execute(
                 Query::update()

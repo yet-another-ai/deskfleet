@@ -1,4 +1,4 @@
-import type { AdmissionRequest, AgentQuotaAuthority, SessionAdmission } from "../agent/quotas.ts"
+import { SessionLimitReachedError, type AdmissionRequest, type AgentQuotaAuthority, type SessionAdmission } from "../agent/quotas.ts"
 
 /** Explicit local authority for tests; production always contacts the Team server. */
 export class TestAgentQuotas implements AgentQuotaAuthority {
@@ -15,9 +15,12 @@ export class TestAgentQuotas implements AgentQuotaAuthority {
   async reserve(request: AdmissionRequest): Promise<SessionAdmission> {
     const previous = this.admissions.get(request.operationId)
     if (previous) return { ...previous }
+    if (request.sessionId && [...this.admissions.values()].some(value => value.status !== "released" && value.sessionId === request.sessionId)) {
+      throw new Error("session already has an active admission")
+    }
     const occupied = [...this.admissions.values()].filter(value => value.status !== "released").length
-    if (this.capacity !== null && occupied >= this.capacity) throw new Error("Team Session allowance reached")
-    const value: SessionAdmission = { admissionId: request.operationId, generation: request.operationId, status: "reserved", sessionId: null }
+    if (this.capacity !== null && occupied >= this.capacity) throw new SessionLimitReachedError()
+    const value: SessionAdmission = { admissionId: request.operationId, generation: request.operationId, status: "reserved", sessionId: request.sessionId ?? null }
     this.admissions.set(request.operationId, value)
     return { ...value }
   }

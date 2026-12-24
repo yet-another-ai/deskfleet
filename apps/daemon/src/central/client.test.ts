@@ -11,6 +11,7 @@ import { setImmediate } from "node:timers/promises"
 import { openCatalog, openInMemoryCatalog } from "@deskfleet/native"
 import { startDaemon } from "../daemon.ts"
 import { DaemonClient } from "../control/client.ts"
+import { SessionLimitReachedError } from "../agent/quotas.ts"
 import { CentralClient } from "./client.ts"
 import type { MachineOperations } from "../machine/operations.ts"
 import type { ControlPeers } from "../control/server.ts"
@@ -738,4 +739,29 @@ test("closing the daemon cancels a quota retry before another request is sent", 
   await central.close()
   await rejection
   assert.equal(requests, 1)
+})
+
+test("RPC responses preserve active_session_limit errors for central clients", async context => {
+  const directory = await mkdtemp(join(tmpdir(), "df-rpc-limit-"))
+  const { sockets } = silentSockets(context)
+  context.mock.method(globalThis, "fetch", async () => Response.json({ lastEventSeq: "0" }))
+  await writeFile(join(directory, "central.json"), JSON.stringify({
+    serverUrl: "http://127.0.0.1:8080", serverId: "server", teamId: "team", machineId: "machine", token: "secret",
+  }))
+  const operations = {
+    ...linkOperations(),
+    handle: async () => { throw new SessionLimitReachedError() },
+  } as unknown as MachineOperations
+  const central = new CentralClient(directory, operations, {} as ControlPeers)
+  context.after(async () => { await central.close(); await rm(directory, { recursive: true, force: true }) })
+  await central.init()
+  const socket = sockets[0]!
+  socket.receive({ type: "ready", serverId: "server", machineId: "machine", teamId: "team" })
+  socket.receive({ type: "request", id: "restore-1", method: "_deskfleet/session/restore", params: { sessionId: "1", operationId: "op-1" } })
+  for (let index = 0; index < 10; index++) await setImmediate()
+  assert.deepEqual(socket.sent.find(message => (message as { id?: string }).id === "restore-1"), {
+    type: "response",
+    id: "restore-1",
+    error: { code: "active_session_limit", message: "Team active Session allowance reached" },
+  })
 })

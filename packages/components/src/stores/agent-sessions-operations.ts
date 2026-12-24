@@ -2,6 +2,7 @@ import type { AgentCommand, AgentMethods, AgentSnapshot } from "@deskfleet/proto
 import { isSnapshotReference } from "@deskfleet/protocol/agent-command-results"
 import { cloneFnJSON } from "@vueuse/core"
 import { markRaw, ref, type Ref } from "vue"
+import { isActiveSessionLimitError } from "../composables/useActiveSessionLimit.ts"
 import type { ComposerAttachment } from "../services/composer-attachments.ts"
 import type { ComposerMention } from "../services/composer-mentions.ts"
 import { messageOf, type AgentCall, type AgentMutationMethod, type PendingAgentOperation, type SubmittedAgentDraft } from "./agent-sessions-shared.ts"
@@ -82,7 +83,8 @@ export function useAgentSessionOperations({ call, drafts, draftAttachments, draf
         completeOperation(operationId)
         return result as AgentMethods[M]["result"]
       }
-      if (pending) pending.error = messageOf(reason)
+      if (isActiveSessionLimitError(reason)) delete operations.value[operationId]
+      else if (pending) pending.error = messageOf(reason)
       throw reason
     }
   }

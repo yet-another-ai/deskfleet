@@ -472,6 +472,11 @@
     "metering_unavailable": {
       "title": "中继连接暂时不可用",
       "description": "暂时无法核实中继流量用量。请稍后重试，或使用支持直连的网络。"
+    },
+    "active_session_limit": {
+      "title": "已达到未归档会话上限",
+      "description": "当前团队的套餐已达到未归档会话数量上限。请先归档另一个会话，或升级套餐以解锁无限会话。",
+      "mobileDescription": "当前团队的套餐已达到未归档会话数量上限。请先归档另一个会话后再继续。"
     }
   },
   "pullRequest": {
@@ -2361,7 +2366,7 @@
     "turnRemoveDescription": "URL 和共享密钥将被删除。新连接将根据套餐使用站点的中继。",
     "relayedTraffic": "转发的流量",
     "activeSessions": "活跃会话",
-    "activeSessionsHint": "尚未删除的会话，包括已归档的会话。",
+    "activeSessionsHint": "所有已接入机器上未归档的会话。归档会话可释放名额，同时保留历史记录。",
     "usageMembers": "团队人数",
     "usageMembersHint": "包含所有者、管理员和成员，不含待接受的邀请。",
     "unlimited": "无限额度",

@@ -278,12 +278,12 @@ async fn postgres_http_permissions_replication_and_signaling() {
             .get("binaryPath")
             .is_none()
     );
-    // Retained Sessions keep their admission and count while the machine is offline.
-    let admission_generation = uuid::Uuid::new_v4().to_string();
+    // Unarchived Sessions occupy capacity until archived; restore reserves a new generation.
+    let mut admission_generation = uuid::Uuid::new_v4().to_string();
     for (seq, archive_state, expected) in [
         ("0", "active", 1),
         ("1", "archiving", 1),
-        ("2", "archived", 1),
+        ("2", "archived", 0),
         ("3", "active", 1),
     ] {
         if seq == "0" {
@@ -297,13 +297,25 @@ async fn postgres_http_permissions_replication_and_signaling() {
                 .status(),
                 StatusCode::OK
             );
+        } else if seq == "3" {
+            admission_generation = uuid::Uuid::new_v4().to_string();
+            assert_eq!(
+                call!(
+                    post,
+                    "/api/daemon/session-admissions",
+                    machine_token,
+                    &json!({"operationId":admission_generation,"kind":"restore","sessionId":"1"})
+                )
+                .status(),
+                StatusCode::OK
+            );
         }
         let response = call!(
             post,
             "/api/daemon/history",
             machine_token,
             &json!({
-                "sessionId":"1", "snapshot":{"session":{"id":"1", "lastEventSeq":seq, "archiveState":archive_state}, "runs":[]}, "events":[]
+                "sessionId":"1", "snapshot":{"session":{"id":"1", "lastEventSeq":seq, "archiveState":archive_state, "admissionGeneration":admission_generation}, "runs":[]}, "events":[]
             })
         );
         assert_eq!(response.status(), StatusCode::OK);
@@ -312,6 +324,17 @@ async fn postgres_http_permissions_replication_and_signaling() {
                 call!(
                     post,
                     &format!("/api/daemon/session-admissions/{admission_generation}/confirm"),
+                    machine_token,
+                    &json!({"generation":admission_generation,"sessionId":"1"})
+                )
+                .status(),
+                StatusCode::OK
+            );
+        } else if seq == "2" {
+            assert_eq!(
+                call!(
+                    post,
+                    "/api/daemon/session-admissions/release",
                     machine_token,
                     &json!({"generation":admission_generation,"sessionId":"1"})
                 )

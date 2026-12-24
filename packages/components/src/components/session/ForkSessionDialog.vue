@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { FolderOpen, GitBranch, LoaderCircle } from "@lucide/vue"
 import { DialogDescription, DialogTitle, RadioGroupIndicator, RadioGroupItem, RadioGroupRoot } from "reka-ui"
-import { computed, ref, useId, useTemplateRef } from "vue"
+import { computed, ref, shallowRef, useId, useTemplateRef } from "vue"
 import { useI18n } from "vue-i18n"
 import type { AgentSessionContext } from "@deskfleet/protocol/agent"
+import { isActiveSessionLimitError } from "../../composables/useActiveSessionLimit.ts"
 import UiButton from "../common/UiButton.vue"
 import UiDialog from "../common/UiDialog.vue"
+import SessionLimitDialog from "./SessionLimitDialog.vue"
 
 const props = withDefaults(defineProps<{
   context: AgentSessionContext
@@ -21,7 +23,9 @@ const { t } = useI18n()
 const id = useId()
 const context = ref(props.allowWorktree ? props.context : "directory" as const)
 const pending = ref(false)
-const error = ref<string>()
+const error = shallowRef<unknown>()
+const limitReached = computed(() => isActiveSessionLimitError(error.value))
+const errorMessage = computed(() => error.value instanceof Error ? error.value.message : error.value !== undefined ? String(error.value) : undefined)
 const contexts = computed(() => {
   const options = [{ id: "worktree" as const, icon: GitBranch }, { id: "directory" as const, icon: FolderOpen }]
   return props.allowWorktree ? options : options.filter(option => option.id === "directory")
@@ -35,13 +39,14 @@ async function submit(): Promise<void> {
   try {
     await props.confirm(context.value)
     dialog.value?.close()
-  } catch (reason) { error.value = reason instanceof Error ? reason.message : String(reason) }
+  } catch (reason) { error.value = reason }
   finally { pending.value = false }
 }
 </script>
 
 <template>
-  <UiDialog ref="dialog" class="w-[28rem]" described :prevent-close="pending" @close="emit('close')">
+  <SessionLimitDialog v-if="limitReached" @close="emit('close')" />
+  <UiDialog v-else ref="dialog" class="w-[28rem]" described :prevent-close="pending" @close="emit('close')">
     <DialogTitle class="ui-dialog-title">{{ t('agent.fork') }}</DialogTitle>
     <DialogDescription class="ui-dialog-description">{{ t('agent.forkDescription') }}</DialogDescription>
     <fieldset class="m-0 mt-5 border-0 p-0">
@@ -55,7 +60,7 @@ async function submit(): Promise<void> {
       </RadioGroupRoot>
     </fieldset>
     <p v-if="pending" role="status" class="mb-0 mt-4 flex items-center gap-2 text-sm text-ui-text-muted"><LoaderCircle :size="14" class="animate-spin" aria-hidden="true" />{{ t('agent.forking') }}</p>
-    <p v-if="error" role="alert" class="mb-0 mt-4 text-sm text-ui-danger">{{ error }}</p>
+    <p v-else-if="errorMessage" role="alert" class="mb-0 mt-4 text-sm text-ui-danger">{{ errorMessage }}</p>
     <div class="ui-dialog-actions">
       <UiButton type="button" :disabled="pending" @click="cancel">{{ t('catalog.cancel') }}</UiButton>
       <UiButton variant="primary" type="button" :disabled="pending || disabled" @click="submit">{{ t(retrying ? 'agent.checkResult' : 'agent.fork') }}</UiButton>
