@@ -15,6 +15,7 @@ import {
   validateProjectConfig,
 } from "./host-settings.ts"
 import { SETTINGS_CATALOG } from "./settings-catalog.ts"
+import { MAX_REMOVABLE_ARTIFACT_ENTRIES, MAX_REMOVABLE_ARTIFACT_PATH_LENGTH, validateWorktreePreferences } from "./worktree-preferences.ts"
 
 test("defaultHostSettings builds the complete daemon settings tree from the definition table", () => {
   const defaults = defaultHostSettings()
@@ -26,6 +27,7 @@ test("defaultHostSettings builds the complete daemon settings tree from the defi
   assert.equal(defaults.worktrees.root, null)
   assert.equal(defaults.worktrees.branchNaming, "semantic")
   assert.equal(defaults.worktrees.cleanup.inactiveDays, 5)
+  assert.deepEqual(defaults.worktrees.cleanup.removableArtifacts, [])
   assert.equal(defaults.terminal.defaultShell, null)
 })
 
@@ -60,6 +62,72 @@ test("parseHostSettingCliValue parses booleans, integers, enums, and nullable pa
   assert.throws(() => parseHostSettingCliValue("worktrees.root", "null"), /reset worktrees\.root/u)
   assert.throws(() => parseHostSettingCliValue("terminal.defaultShell", "null"), /reset terminal\.defaultShell/u)
   assert.equal(parseHostSettingCliValue("terminal.defaultShell", "/bin/bash"), "/bin/bash")
+  assert.deepEqual(parseHostSettingCliValue("worktrees.cleanup.removableArtifacts", '["target","node_modules"]'), ["target", "node_modules"])
+  assert.deepEqual(parseHostSettingCliValue("worktrees.cleanup.removableArtifacts", "[]"), [])
+  assert.deepEqual(parseHostSettingCliValue("worktrees.cleanup.removableArtifacts", "target, node_modules, apps/web/dist"), ["target", "node_modules", "apps/web/dist"])
+  assert.deepEqual(parseHostSettingCliValue("worktrees.cleanup.removableArtifacts", ""), [])
+  assert.throws(() => parseHostSettingCliValue("worktrees.cleanup.removableArtifacts", "[broken"), /JSON string array or comma-separated paths/u)
+  assert.throws(() => parseHostSettingCliValue("worktrees.cleanup.removableArtifacts", "[123]"), /must be a string/u)
+  assert.throws(() => parseHostSettingCliValue("worktrees.cleanup.removableArtifacts", "target,.git"), /\.git or \.deskfleet/u)
+  assert.throws(() => parseHostSettingCliValue("worktrees.cleanup.removableArtifacts", "target,,dist"), /non-empty repository-relative path/u)
+})
+
+test("removableArtifacts enforces strict repository-relative path validation", () => {
+  const def = HOST_SETTING_BY_KEY["worktrees.cleanup.removableArtifacts"]
+  assert.equal(def.kind, "string-list")
+  assert.equal(def.projectOverride, true)
+  assert.equal(def.advanced, true)
+  assert.deepEqual(def.defaultValue, [])
+
+  assert.deepEqual(
+    validateHostSettingValue("worktrees.cleanup.removableArtifacts", ["target", "node_modules", "apps/web/.next", "packages/core/dist"]),
+    ["target", "node_modules", "apps/web/.next", "packages/core/dist"],
+  )
+
+  for (const invalid of [
+    [""],
+    ["   "],
+    [" target"],
+    ["target "],
+    ["foo\0bar"],
+    ["foo\nbar"],
+    ["/etc/passwd"],
+    ["C:/target"],
+    ["C:\\target"],
+    ["C:target"],
+    ["apps\\web\\dist"],
+    ["."],
+    [".."],
+    ["./dist"],
+    ["../dist"],
+    ["a/../b"],
+    ["a/./b"],
+    ["dist/"],
+    ["a//b"],
+    ["dist/*"],
+    ["*.o"],
+    ["build?"],
+    ["out[0]"],
+    [".git"],
+    [".git/objects"],
+    [".GIT"],
+    ["sub/.git"],
+    [".deskfleet"],
+    [".deskfleet/config.json"],
+    [".DESKFLEET"],
+    ["target", "target"],
+    ["a".repeat(MAX_REMOVABLE_ARTIFACT_PATH_LENGTH + 1)],
+    Array.from({ length: MAX_REMOVABLE_ARTIFACT_ENTRIES + 1 }, (_, index) => `dir-${index}`),
+  ]) {
+    assert.throws(() => validateHostSettingValue("worktrees.cleanup.removableArtifacts", invalid), `Expected rejection for ${JSON.stringify(invalid)}`)
+  }
+
+  // Legacy worktree-preferences without removableArtifacts still defaults to [].
+  const legacy = validateWorktreePreferences({
+    branchNaming: "semantic",
+    cleanup: { archived: true, merged: true, inactive: true, inactiveDays: 5, settled: true, settledDays: 6, unchanged: true, keepLocalChanges: "uncommitted" },
+  })
+  assert.deepEqual(legacy.cleanup.removableArtifacts, [])
 })
 
 test("project config validation and merge enforce privilege boundaries", () => {
@@ -72,12 +140,14 @@ test("project config validation and merge enforce privilege boundaries", () => {
       branchNaming: "session",
       cleanup: {
         inactiveDays: 10,
+        removableArtifacts: ["target", "node_modules"],
       },
     },
   })
   const merged = mergeHostAndProjectSettings(host, projectPatch)
   assert.equal(merged.worktrees.branchNaming, "session")
   assert.equal(merged.worktrees.cleanup.inactiveDays, 10)
+  assert.deepEqual(merged.worktrees.cleanup.removableArtifacts, ["target", "node_modules"])
   assert.equal(merged.worktrees.cleanup.keepLocalChanges, "all")
   assert.equal(merged.remoteAgents.allowOperate, false)
 
@@ -94,6 +164,7 @@ test("project config validation and merge enforce privilege boundaries", () => {
   assert.throws(() => parseHostSettingsConfigFile({ unknownSection: {} }), /Unknown setting key/u)
   assert.throws(() => mergeHostAndProjectSettings(host, { "remoteAgents.allowOperate": true }), /cannot be overridden by project config/u)
   assert.ok(PROJECT_OVERRIDE_SETTING_KEYS.includes("worktrees.branchNaming"))
+  assert.ok(PROJECT_OVERRIDE_SETTING_KEYS.includes("worktrees.cleanup.removableArtifacts"))
   assert.ok(!PROJECT_OVERRIDE_SETTING_KEYS.includes("worktrees.cleanup.keepLocalChanges"))
 })
 

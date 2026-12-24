@@ -45,13 +45,16 @@ DeskFleet の設定は、`deskfleet-daemon` CLI、JSON 設定ファイルの直�
     "branchNaming": "session",
     "cleanup": {
       "archived": true,
-      "inactiveDays": 7
+      "inactiveDays": 7,
+      "removableArtifacts": ["target", "node_modules", "dist"]
     }
   }
 }
 ```
 
-CLI と実行中の daemon（ブランチ命名、アーカイブ時のクリーンアップ、バックグラウンド自動クリーンアップ）の双方がホスト設定にマージして適用します。
+CLI と実行中の daemon（ブランチ命名、アーカイブ時のクリーンアップ、保護ワークツリーの成果物クリーンアップ、バックグラウンド自動クリーンアップ）の双方がホスト設定にマージして適用します。
+
+ローカル変更保護（`worktrees.cleanup.keepLocalChanges`）により生成ワークツリーを保持してアーカイブする際、DeskFleet は `worktrees.cleanup.removableArtifacts` に明示的に指定されたリポジトリ内の相対パスのみを削除します。`.gitignore` は削除許可として扱われず、シンボリックリンクや未コミットの tracked 変更を含むパスはスキップされ、ディレクトリセッション（Directory Session）のソースディレクトリには一切触れません。
 
 リポジトリによる権限昇格やローカル変更保護の弱体化を防ぐため、`.deskfleet/config.json` では `projectOverride: true` のキー**のみ**が許可されます。以下のキーは常に拒否されます：
 
@@ -84,6 +87,8 @@ deskfleet-daemon settings get worktrees.branchNaming
 
 # <repo>/.deskfleet/config.json のプロジェクト上書きを変更・解除
 deskfleet-daemon settings set worktrees.branchNaming session
+deskfleet-daemon settings set worktrees.cleanup.removableArtifacts target,node_modules
+deskfleet-daemon settings set worktrees.cleanup.removableArtifacts '["target","dist"]'
 deskfleet-daemon settings reset worktrees.branchNaming
 
 # ~/.deskfleet/config.json のホスト設定を取得・変更・リセット

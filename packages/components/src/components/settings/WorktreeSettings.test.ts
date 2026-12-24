@@ -27,7 +27,7 @@ function render() {
 }
 
 async function expand(view: VueWrapper) {
-  await view.get('[aria-controls="worktree-settled-row worktree-unchanged-row worktree-protection-row"]').trigger("click")
+  await view.get('[aria-controls="worktree-settled-row worktree-unchanged-row worktree-protection-row worktree-removableArtifacts-row"]').trigger("click")
 }
 
 beforeEach(() => {

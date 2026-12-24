@@ -909,6 +909,11 @@ daemon tests also avoids overlapping SQLite storage
 workloads while daemon IPC deadlines are active. These are ordering constraints:
 running only `check:daemon` or `check:desktop` does not add the other suites.
 
+The Windows Codex installer smoke test starts a real PowerShell process.
+`check:daemon` runs it separately after the parallel Node test pool; the
+existing process and test deadlines are unchanged. This keeps startup contention
+from the other daemon test workers out of the installer prompt contract check.
+
 Choose each test's SQLite storage from the behavior it asserts:
 
 | Test boundary | SQLite storage |

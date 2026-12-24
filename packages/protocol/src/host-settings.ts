@@ -1,5 +1,6 @@
 import { isAbsolute } from "pathe"
 import { z } from "zod"
+import { removableArtifactsSchema } from "./worktree-preferences.ts"
 
 export const isAbsoluteHostPath = (value: string): boolean => !value.includes("\0") && isAbsolute(value)
 
@@ -33,6 +34,7 @@ export const hostSettingsSchema = z.strictObject({
       settledDays: boundedDays(0, 3650).default(6).describe("Days after completion before cleanup.").meta({ advanced: true, attachedTo: "worktrees.cleanup.settled", projectOverride: true }),
       unchanged: z.boolean().default(true).describe("Clean up unchanged worktrees.").meta({ advanced: true, projectOverride: true }),
       keepLocalChanges: z.enum(["uncommitted", "all", "none"]).default("uncommitted").describe("Choose which local changes prevent cleanup.").meta({ advanced: true }),
+      removableArtifacts: removableArtifactsSchema.default([]).describe("Repository-relative artifact paths that may be deleted when archiving a protected worktree.").meta({ advanced: true, projectOverride: true }),
     }).prefault({}),
     root: nullableAbsolutePath("Worktree root must be an absolute directory path or null")
       .default(null).describe("Absolute directory for generated worktrees, or null for the host default.")
@@ -125,7 +127,7 @@ function walkSchema() {
     remoteWritable: false
     projectOverride: boolean
     section: HostSettingSection
-    kind: "boolean" | "enum" | "integer" | "directory" | "shell"
+    kind: "boolean" | "enum" | "integer" | "directory" | "shell" | "string-list"
     defaultValue: unknown
     options?: readonly string[]
     min?: number
@@ -144,7 +146,7 @@ function walkSchema() {
     }
     const key = prefix.join(".") as HostSettingKey
     const kind = node.format
-      ?? (node.enum ? "enum" : node.type === "boolean" ? "boolean" : "integer")
+      ?? (node.enum ? "enum" : node.type === "boolean" ? "boolean" : node.type === "array" ? "string-list" : "integer")
     if (!node.description) throw new Error(`Missing setting description: ${key}`)
     fields.push({
       scope: "host",
@@ -264,6 +266,17 @@ export function parseHostSettingCliValue<K extends HostSettingKey>(key: K, raw: 
   if (kind === "integer") {
     if (!/^\d+$/u.test(raw)) throw new Error(`Invalid value for ${key}: expected a whole number`)
     return validateHostSettingValue(key, Number(raw))
+  }
+  if (kind === "string-list") {
+    const trimmed = raw.trim()
+    if (trimmed === "") return validateHostSettingValue(key, [])
+    if (trimmed.startsWith("[")) {
+      let parsed: unknown
+      try { parsed = JSON.parse(trimmed) }
+      catch { throw new Error(`Invalid value for ${key}: expected a JSON string array or comma-separated paths`) }
+      return validateHostSettingValue(key, parsed)
+    }
+    return validateHostSettingValue(key, raw.split(",").map(item => item.trim()))
   }
   if ((kind === "directory" || kind === "shell") && raw === "null") {
     throw new Error(`Use 'deskfleet-daemon settings reset ${key}' to restore the default`)

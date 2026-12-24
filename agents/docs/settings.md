@@ -48,7 +48,8 @@ explicitly marked `projectOverride: true`:
 - Allowed: `worktrees.branchNaming`, `worktrees.cleanup.archived`,
   `worktrees.cleanup.merged`, `worktrees.cleanup.inactive`,
   `worktrees.cleanup.inactiveDays`, `worktrees.cleanup.settled`,
-  `worktrees.cleanup.settledDays`, `worktrees.cleanup.unchanged`.
+  `worktrees.cleanup.settledDays`, `worktrees.cleanup.unchanged`,
+  `worktrees.cleanup.removableArtifacts`.
 - Rejected: `remoteAgents.*`, `worktrees.root`, `terminal.defaultShell`,
   `worktrees.cleanup.keepLocalChanges`, unknown keys, and any registration
   collection.
@@ -74,6 +75,12 @@ The daemon resolves effective worktree preferences per Session directory:
 - `DaemonCatalog.archiveSessionWorktree`, `WorktreeCleanup`, and
   `SessionTransitions` evaluate each Session against its merged cleanup
   preferences while preserving host-enforced `keepLocalChanges` protection.
+  When an archived generated worktree is retained because of local changes,
+  `ManagedSessionWorktrees.cleanupRemovableArtifacts` removes only explicitly
+  authorized `worktrees.cleanup.removableArtifacts` paths after validating
+  every path segment with `lstat`/`realpath` and confirming no uncommitted
+  tracked changes overlap the target. `.gitignore` is never treated as deletion
+  consent, and Directory Sessions are never modified.
 
 ## Settings CLI
 
@@ -85,7 +92,10 @@ The daemon resolves effective worktree preferences per Session directory:
   overrides) by default, or host-only settings with `--global` (`-g`).
 - `set <key> <value> [--global]` and `reset <key> [--global]` edit
   `<repo>/.deskfleet/config.json` by default and require `--global` for
-  host-only keys.
+  host-only keys. For `string-list` keys such as
+  `worktrees.cleanup.removableArtifacts`, `<value>` accepts either a JSON
+  string array (`'["target","node_modules"]'`) or a comma-separated list
+  (`target,node_modules`).
 - `<get|create|set|remove> <agentProviders|mcpServers> [id] --team-id ID --machine-id ID`
   calls the authenticated central management RPC
   (`/api/teams/<team>/machines/<machine>/rpc`) using CLI credentials saved by

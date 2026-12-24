@@ -1,0 +1,120 @@
+import assert from "node:assert/strict"
+import { execFile } from "node:child_process"
+import { access, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import test, { type TestContext } from "node:test"
+import { promisify } from "node:util"
+import { cleanupWorktreeArtifacts, parseTrackedChangedPaths } from "./artifact-cleanup.ts"
+import { ManagedSessionWorktrees, type ManagedSessionCatalog } from "./session-worktrees.ts"
+
+const exec = promisify(execFile)
+const git = async (cwd: string, ...args: string[]) => (await exec("git", ["-C", cwd, ...args], { encoding: "utf8" })).stdout
+const gitStatusPorcelain = (cwd: string) => git(cwd, "status", "--porcelain=v1", "-z", "--untracked-files=no", "--ignore-submodules=none")
+
+async function createFixture(context: TestContext) {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), "df-artifact-cleanup-")))
+  context.after(() => rm(dir, { recursive: true, force: true }))
+  const source = join(dir, "source")
+  await mkdir(join(source, "dist"), { recursive: true })
+  await git(source, "init", "--initial-branch=main")
+  await git(source, "config", "core.autocrlf", "false")
+  await writeFile(join(source, "source.txt"), "original\n")
+  await writeFile(join(source, ".gitignore"), ".env\nbuild/\ntarget/\nnode_modules/\n")
+  await writeFile(join(source, "dist", "tracked.txt"), "committed\n")
+  await git(source, "add", ".")
+  await git(source, "-c", "user.name=test", "-c", "user.email=test@example.invalid", "commit", "--no-gpg-sign", "-m", "initial")
+
+  const revision = (await git(source, "rev-parse", "HEAD")).trim()
+  const machine = join(dir, "daemon")
+  const sessionDir = join(machine, "session-worktrees", "1")
+  await mkdir(sessionDir, { recursive: true })
+  const worktreePath = join(await realpath(sessionDir), "repo-0")
+  await git(source, "worktree", "add", "--detach", worktreePath, revision)
+  await writeFile(join(sessionDir, "manifest.json"), JSON.stringify({
+    sessionId: "1",
+    worktrees: [{ path: worktreePath, repository: await realpath(join(source, ".git")), revision }],
+  }))
+
+  let nextId = 1
+  const catalog: ManagedSessionCatalog = {
+    snapshot: async () => ({
+      teamId: "1", machineId: "1", machineName: "test", sessions: [],
+      workspaces: [{ id: "1", name: "ws", worktrees: [{ id: "1", workspaceId: "1", directories: [{ path: source }] }] }],
+    }),
+    createWorkspaceSession: async workspaceId => ({ id: String(++nextId), machineId: "1", workspaceId }),
+    attachSessionWorktree: async (sessionId, directories) => ({ id: sessionId, workspaceId: "1", sessionId, directories }),
+    deleteWorkspaceSession: async () => {},
+  }
+  return { dir, source, catalog, managed: new ManagedSessionWorktrees(catalog, machine), worktreePath }
+}
+
+test("parseTrackedChangedPaths handles porcelain -z entries including renames and copies", () => {
+  assert.deepEqual(
+    parseTrackedChangedPaths(" M src/app.ts\0R  dist/new.js\0dist/old.js\0C  out/copy.js\0out/orig.js\0"),
+    ["src/app.ts", "dist/new.js", "dist/old.js", "out/copy.js", "out/orig.js"],
+  )
+  assert.deepEqual(parseTrackedChangedPaths(""), [])
+})
+
+test("deletes only explicitly authorized paths and never treats .gitignore as consent", async context => {
+  const { managed, worktreePath } = await createFixture(context)
+  await writeFile(join(worktreePath, "source.txt"), "local edit\n")
+  await writeFile(join(worktreePath, "notes.txt"), "untracked\n")
+  await writeFile(join(worktreePath, ".env"), "SECRET=keep\n")
+  await mkdir(join(worktreePath, "build"), { recursive: true })
+  await writeFile(join(worktreePath, "build", "keep.bin"), "ignored\n")
+  await mkdir(join(worktreePath, "target", "debug"), { recursive: true })
+  await writeFile(join(worktreePath, "target", "debug", "app.bin"), "bin\n")
+  await mkdir(join(worktreePath, "node_modules", "pkg"), { recursive: true })
+  await writeFile(join(worktreePath, "node_modules", "pkg", "index.js"), "mod\n")
+
+  const [result] = await managed.cleanupRemovableArtifacts("1", ["target", "node_modules", "missing"], { gitStatusPorcelain })
+  assert.deepEqual(result, { removed: ["target", "node_modules"], skipped: [{ path: "missing", reason: "missing" }], failed: [] })
+  await assert.rejects(access(join(worktreePath, "target")), { code: "ENOENT" })
+  await assert.rejects(access(join(worktreePath, "node_modules")), { code: "ENOENT" })
+  assert.equal(await readFile(join(worktreePath, "source.txt"), "utf8"), "local edit\n")
+  assert.equal(await readFile(join(worktreePath, "notes.txt"), "utf8"), "untracked\n")
+  assert.equal(await readFile(join(worktreePath, ".env"), "utf8"), "SECRET=keep\n")
+  assert.equal(await readFile(join(worktreePath, "build", "keep.bin"), "utf8"), "ignored\n")
+})
+
+test("skips targets containing uncommitted tracked changes", async context => {
+  const { worktreePath } = await createFixture(context)
+  await writeFile(join(worktreePath, "dist", "tracked.txt"), "modified\n")
+  await mkdir(join(worktreePath, "target"), { recursive: true })
+  await writeFile(join(worktreePath, "target", "bin.out"), "ok\n")
+
+  const result = await cleanupWorktreeArtifacts(worktreePath, ["dist", "target"], { gitStatusPorcelain })
+  assert.deepEqual(result, { removed: ["target"], skipped: [{ path: "dist", reason: "tracked-changes" }], failed: [] })
+  assert.equal(await readFile(join(worktreePath, "dist", "tracked.txt"), "utf8"), "modified\n")
+})
+
+test("blocks direct and intermediate symlink escapes outside the worktree", async context => {
+  const { dir, worktreePath } = await createFixture(context)
+  const outside = join(dir, "outside-secret")
+  await mkdir(join(outside, "nested"), { recursive: true })
+  await writeFile(join(outside, "nested", "keep.txt"), "keep\n")
+  const type = process.platform === "win32" ? "junction" : "dir"
+  await symlink(outside, join(worktreePath, "linked-target"), type)
+  await symlink(outside, join(worktreePath, "linked-parent"), type)
+
+  const result = await cleanupWorktreeArtifacts(worktreePath, ["linked-target", "linked-parent/nested"], { gitStatusPorcelain })
+  assert.deepEqual(result, {
+    removed: [],
+    skipped: [{ path: "linked-target", reason: "symlink" }, { path: "linked-parent/nested", reason: "symlink" }],
+    failed: [],
+  })
+  assert.equal(await readFile(join(outside, "nested", "keep.txt"), "utf8"), "keep\n")
+})
+
+test("directory Sessions are never touched", async context => {
+  const { managed, catalog, source } = await createFixture(context)
+  await mkdir(join(source, "target"), { recursive: true })
+  await writeFile(join(source, "target", "keep.bin"), "keep\n")
+  const dirSession = await catalog.createWorkspaceSession("1")
+  await managed.useDirectories(dirSession)
+
+  assert.deepEqual(await managed.cleanupRemovableArtifacts(dirSession.id, ["target"]), [])
+  assert.equal(await readFile(join(source, "target", "keep.bin"), "utf8"), "keep\n")
+})
