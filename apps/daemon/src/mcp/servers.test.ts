@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
@@ -112,7 +112,7 @@ test("auto HTTP servers probe on save and lazily on session resolve, cache witho
   nextProtocol = "sse"
   const revisionBefore = servers.snapshot().revision
   const [firstResolve, secondResolve] = await Promise.all([servers.resolveAsync(), servers.resolveAsync()])
-  assert.equal(probes, 3, "concurrent resolveAsync calls deduplicate probes for the same target")
+  assert.equal(probes, 4, "concurrent resolveAsync calls probe each enabled HTTP server once and deduplicate")
   assert.equal(servers.snapshot().revision, revisionBefore, "recording detectedProtocol does not bump settings revision")
   const firstEntry = firstResolve.find(s => s.name === "Offline auto")
   const secondEntry = secondResolve.find(s => s.name === "Offline auto")
@@ -194,4 +194,134 @@ test("MCP settings reject malformed process arguments, credentials, URLs, and pr
   assert.throws(() => mcpServerInput({ name: "web", enabled: true, transport: "http", url: "https://example.com/mcp", headers: { Authorization: "bad\nheader" } }), /setting value/)
   assert.throws(() => mcpServerInput({ name: "web", enabled: true, transport: "http", protocol: "websocket", url: "https://example.com/mcp", headers: {} }), /Unknown MCP HTTP protocol/)
   assert.throws(() => mcpServerInput({ name: "web", enabled: true, transport: "sse", url: "https://example.com/mcp", headers: {} }), /Unknown MCP transport/)
+})
+
+test("resolveAsync filters temporarily unreachable HTTP servers across all protocol modes without modifying persisted settings", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "deskfleet-mcp-filter-"))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const warnings = t.mock.method(console, "warn", () => {})
+  const reachable = new Map<string, boolean>([
+    ["http://ha.local:8123/api/mcp", true],
+    ["http://auto-offline.local/mcp", false],
+    ["http://explicit-http.local/mcp", false],
+    ["http://explicit-sse.local/sse", false],
+    ["http://healthy.local/mcp", true],
+  ])
+  let probes = 0
+  let now = 1_000
+  const servers = new McpServers(directory, "/opt/auv/auv", async target => {
+    probes++
+    if (!reachable.get(target.url)) throw new Error(`connect timeout for ${target.url}`)
+    return target.protocol === "sse" ? "sse" : "streamable-http"
+  }, 1_000, { availabilityTtlMs: 10_000, now: () => now })
+  await servers.init()
+
+  const ha = await servers.create({ name: "HomeAssistant", enabled: true, transport: "http", url: "http://ha.local:8123/api/mcp", headers: { Authorization: "Bearer secret-token" } })
+  assert.equal(ha.transport === "http" ? ha.detectedProtocol : undefined, "streamable-http")
+  await servers.create({ name: "AutoOffline", enabled: true, transport: "http", url: "http://auto-offline.local/mcp", headers: {} })
+  await servers.create({ name: "ExplicitHttp", enabled: true, transport: "http", protocol: "streamable-http", url: "http://explicit-http.local/mcp", headers: {} })
+  await servers.create({ name: "ExplicitSse", enabled: true, transport: "http", protocol: "sse", url: "http://explicit-sse.local/sse", headers: {} })
+  await servers.create({ name: "Healthy", enabled: true, transport: "http", url: "http://healthy.local/mcp", headers: {} })
+
+  // HomeAssistant was online on save (has persisted detectedProtocol), then goes offline.
+  reachable.set("http://ha.local:8123/api/mcp", false)
+  const snapshotBefore = servers.snapshot()
+  const persistedBefore = await readFile(join(directory, "mcp-servers.json"), "utf8")
+  probes = 0
+
+  assert.deepEqual((await servers.resolveAsync()).map(server => server.name), ["auv", "Healthy"])
+  assert.equal(warnings.mock.callCount(), 4)
+
+  // Built-in deskfleet and auv remain intact when leased through AgentMcp, and second call hits cache.
+  const mcp = new AgentMcp({ servers: signal => servers.resolveAsync(signal), async authorize() {}, async dispatch() {} })
+  await mcp.init()
+  t.after(() => mcp.close())
+  const lease = await mcp.lease("1", "2", { kind: "user", userId: "u1", deviceId: "d1" })
+  assert.deepEqual(lease.servers.map(server => server.name), ["deskfleet", "auv", "Healthy"])
+  assert.equal(probes, 5, "second session lease reused availability cache without re-probing")
+  lease.close()
+
+  // Persisted settings and snapshot are untouched.
+  assert.deepEqual(servers.snapshot(), snapshotBefore)
+  assert.equal(await readFile(join(directory, "mcp-servers.json"), "utf8"), persistedBefore)
+
+  // Once TTL expires and servers recover, subsequent sessions include them automatically.
+  reachable.set("http://ha.local:8123/api/mcp", true)
+  reachable.set("http://explicit-sse.local/sse", true)
+  now += 10_000
+  const recovered = await servers.resolveAsync()
+  assert.deepEqual(recovered.map(server => server.name), ["auv", "HomeAssistant", "ExplicitSse", "Healthy"])
+  const sseEntry = recovered.find(server => server.name === "ExplicitSse")
+  assert.equal(sseEntry && "type" in sseEntry ? sseEntry.type : undefined, "sse")
+
+  // Config updates immediately invalidate cached availability before TTL expires.
+  reachable.set("http://healthy.local/mcp", false)
+  assert.ok((await servers.resolveAsync()).some(server => server.name === "Healthy"))
+  const healthy = servers.snapshot().servers.find(server => server.name === "Healthy")!
+  assert.equal(healthy.transport, "http")
+  await servers.update(healthy.id, { name: "HealthyRenamed", enabled: healthy.enabled, transport: "http", url: healthy.url, headers: healthy.headers })
+  assert.ok(!(await servers.resolveAsync()).some(server => server.name === "HealthyRenamed"))
+})
+
+test("resolveAsync probes HTTP servers concurrently and does not poison cache on caller abort", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "deskfleet-mcp-concurrent-"))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  t.mock.method(console, "warn", () => {})
+  let inFlight = 0
+  let maxConcurrent = 0
+  let attempts = 0
+  let allowSucceed = false
+  const servers = new McpServers(directory, undefined, async (_target, signal) => {
+    attempts++
+    inFlight++
+    maxConcurrent = Math.max(maxConcurrent, inFlight)
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(resolve, allowSucceed ? 5 : 200)
+        signal.addEventListener("abort", () => { clearTimeout(timer); reject(signal.reason) }, { once: true })
+      })
+      return "streamable-http"
+    } finally {
+      inFlight--
+    }
+  }, 5_000)
+  await servers.init()
+  await writeFile(join(directory, "mcp-servers.json"), JSON.stringify({
+    servers: [
+      { id: "s1", name: "First", enabled: true, transport: "http", protocol: "streamable-http", url: "http://first.local/mcp", headers: {} },
+      { id: "s2", name: "Second", enabled: true, transport: "http", protocol: "streamable-http", url: "http://second.local/mcp", headers: {} },
+    ],
+  }))
+  await servers.init()
+
+  const abort = new AbortController()
+  const abortedCall = servers.resolveAsync(abort.signal)
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(maxConcurrent, 2, "enabled HTTP servers are probed concurrently")
+  abort.abort(new Error("cancelled startup"))
+  await assert.rejects(abortedCall, /cancelled startup/)
+
+  allowSucceed = true
+  assert.deepEqual((await servers.resolveAsync()).map(server => server.name), ["First", "Second"])
+  assert.equal(attempts, 4)
+})
+
+test("resolveAsync filters external stdio servers with missing or non-executable binaries without modifying settings", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "deskfleet-mcp-stdio-filter-"))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const warnings = t.mock.method(console, "warn", () => {})
+  const nonExecutable = join(directory, "not-executable")
+  await writeFile(nonExecutable, "#!/bin/sh\necho should-not-run\n", { mode: 0o600 })
+  if (process.platform !== "win32") await chmod(nonExecutable, 0o600)
+
+  const servers = new McpServers(directory, "/opt/auv/missing-auv-path")
+  await servers.init()
+  await servers.create({ ...stdio, name: "working-stdio", command: process.execPath })
+  await servers.create({ ...stdio, name: "missing-stdio", command: join(directory, "does-not-exist") })
+  if (process.platform !== "win32") await servers.create({ ...stdio, name: "non-exec-stdio", command: nonExecutable })
+  const persistedBefore = await readFile(join(directory, "mcp-servers.json"), "utf8")
+
+  assert.deepEqual((await servers.resolveAsync()).map(server => server.name), ["auv", "working-stdio"])
+  assert.equal(warnings.mock.callCount(), process.platform === "win32" ? 1 : 2)
+  assert.equal(await readFile(join(directory, "mcp-servers.json"), "utf8"), persistedBefore)
 })

@@ -897,7 +897,7 @@ export class AgentRuntime {
       const snapshot = await this.journal.read(this.sessionId)
       const previous = snapshot.runs.find(run => run.generation === generation)
       if (!previous || !["starting", "running"].includes(previous.state)) return
-      const run: AgentRun = { ...previous, state: "interrupted", endedAt: timestamp(), error: error.message }
+      const run: AgentRun = { ...previous, state: "interrupted", endedAt: timestamp(), error: errorMessage(error) }
       if (this.#run?.generation === generation) this.#run = run
       await this.journal.commit(snapshot, { runs: [run], events: [this.journal.event(this.sessionId, "run", run)] })
     })
