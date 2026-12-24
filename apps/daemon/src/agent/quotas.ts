@@ -15,7 +15,7 @@ export interface AdmissionRequest {
 
 export class SessionLimitReachedError extends Error {
   readonly code = "active_session_limit"
-  constructor(message = "Team active Session allowance reached") { super(message) }
+  constructor(message = "Team Session allowance reached") { super(message) }
 }
 
 function isSessionLimitError(error: unknown): boolean {

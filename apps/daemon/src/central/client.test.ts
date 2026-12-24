@@ -762,6 +762,6 @@ test("RPC responses preserve active_session_limit errors for central clients", a
   assert.deepEqual(socket.sent.find(message => (message as { id?: string }).id === "restore-1"), {
     type: "response",
     id: "restore-1",
-    error: { code: "active_session_limit", message: "Team active Session allowance reached" },
+    error: { code: "active_session_limit", message: "Team Session allowance reached" },
   })
 })
