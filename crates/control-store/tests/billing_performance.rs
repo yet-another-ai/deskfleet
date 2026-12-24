@@ -113,7 +113,7 @@ async fn changes_to_plan_limits_apply_to_existing_teams_and_keep_usage() {
     let summary = store.billing_summary(&team).await.unwrap();
     assert_eq!(summary["limits"], json!(limits));
     let offers = summary["planCatalog"].as_array().unwrap();
-    assert_eq!(offers.len(), 4);
+    assert_eq!(offers.len(), 5);
     assert_eq!(offers[0]["plan"], "free");
     assert_eq!(offers[0]["maxTurnsPerSession"], 7);
     assert_eq!(
