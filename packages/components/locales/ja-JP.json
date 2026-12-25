@@ -551,12 +551,49 @@
   "permissionsSettings": {
     "title": "権限",
     "description": "このコンピューターで DeskFleet に必要な権限を確認します。いつでも権限を変更し、状態を再確認できます。",
+    "mobileDescription": "このデバイスで DeskFleet に必要な権限を確認します。いつでも権限を変更し、状態を再確認できます。",
     "unavailable": "権限はデスクトップアプリで設定できます。",
     "noPermissions": "現在の構成では、追加のシステム権限は必要ありません。",
     "refresh": "権限を確認",
     "refreshing": "権限を確認中…",
     "restart": "この権限を変更した後は、DeskFleet を完全に終了して再起動し、ローカルエージェントに新しい権限を反映してください。",
-    "waylandShared": "画面共有とマウス・キーボード操作は、同じデスクトップ認証を使用します。"
+    "waylandShared": "画面共有とマウス・キーボード操作は、同じデスクトップ認証を使用します。",
+    "device": {
+      "notifications": {
+        "title": "通知",
+        "description": "エージェントがタスクを完了したときや入力が必要なときに、DeskFleet からのデスクトップ通知を許可します。",
+        "mobileDescription": "タスク通知の受信や、ポート転送など動作中のバックグラウンドサービスの通知表示を許可します。"
+      },
+      "microphone": {
+        "title": "マイク",
+        "description": "音声入力のために DeskFleet によるマイクへのアクセスを許可します。",
+        "mobileDescription": "音声入力やオーディオ連動機能のために、DeskFleet によるマイクへのアクセスを許可します。"
+      },
+      "speechRecognition": {
+        "title": "音声認識",
+        "description": "口述したメッセージを文字起こしするために、システムの音声認識の使用を許可します。"
+      },
+      "localNetwork": {
+        "title": "ローカルネットワーク",
+        "description": "ターミナル、Agent セッション、ファイル、リモートデスクトップのために、ローカルネットワーク上のマシンへ直接接続することを許可します。"
+      },
+      "screenCapture": {
+        "title": "画面収録とシステムオーディオ録音",
+        "description": "オーディオ連動アウトラインのシステム音声取得や、リモートデスクトップ有効時の画面共有のために許可します。"
+      },
+      "status": {
+        "checking": "権限を確認中…",
+        "default": "まだ権限がリクエストされていません",
+        "granted": "権限が許可されています",
+        "denied": "システム設定で権限が拒否されています",
+        "requesting": "システムの許可を待っています…",
+        "attempted": "リクエストを送信しました。システム設定で権限が有効になっているか確認してください。",
+        "unavailable": "現在この権限を確認またはリクエストできません。",
+        "not-required": "追加の権限は不要です",
+        "unsupported": "このデバイスでは利用できません",
+        "error": "権限を確認できませんでした"
+      }
+    }
   },
   "auvPermissions": {
     "description": "AI エージェントが AUV を使ってスクリーンショットを撮影し、マウスとキーボードを操作できるようにします。",

@@ -551,12 +551,49 @@
   "permissionsSettings": {
     "title": "Permissions",
     "description": "Review the access DeskFleet needs on this computer. You can change permissions and check their status here at any time.",
+    "mobileDescription": "Review the access DeskFleet needs on this device. You can change permissions and check their status here at any time.",
     "unavailable": "Permission settings are available in the desktop app.",
     "noPermissions": "No additional system permissions are needed for the current configuration.",
     "refresh": "Check permissions",
     "refreshing": "Checking permissions…",
     "restart": "After changing this permission, fully quit and reopen DeskFleet so its local Agent uses the new access.",
-    "waylandShared": "Screen sharing and mouse and keyboard control use the same desktop authorization."
+    "waylandShared": "Screen sharing and mouse and keyboard control use the same desktop authorization.",
+    "device": {
+      "notifications": {
+        "title": "Notifications",
+        "description": "Allow DeskFleet to send desktop notifications when an agent finishes a task or needs your input.",
+        "mobileDescription": "Allow DeskFleet to show task alerts and keep active background services such as port forwarding visible."
+      },
+      "microphone": {
+        "title": "Microphone",
+        "description": "Allow DeskFleet to access your microphone for voice input.",
+        "mobileDescription": "Allow DeskFleet to access your microphone for voice input and audio-reactive effects."
+      },
+      "speechRecognition": {
+        "title": "Speech recognition",
+        "description": "Allow DeskFleet to use system speech recognition to transcribe dictated messages."
+      },
+      "localNetwork": {
+        "title": "Local network",
+        "description": "Allow DeskFleet to connect directly to nearby machines for terminals, agent sessions, files, and remote desktops."
+      },
+      "screenCapture": {
+        "title": "Screen & system audio recording",
+        "description": "Allow DeskFleet to capture system audio for the audio-reactive outline and share your screen when remote desktop is enabled."
+      },
+      "status": {
+        "checking": "Checking access…",
+        "default": "Access has not been requested yet",
+        "granted": "Access enabled",
+        "denied": "Access is blocked in system settings",
+        "requesting": "Waiting for system authorization…",
+        "attempted": "Request sent. Check system settings to confirm access is enabled.",
+        "unavailable": "Could not check or request access right now.",
+        "not-required": "No additional permission needed",
+        "unsupported": "Unavailable on this device",
+        "error": "Could not check access"
+      }
+    }
   },
   "auvPermissions": {
     "description": "Allow AI agents to take screenshots and use the mouse and keyboard through AUV.",

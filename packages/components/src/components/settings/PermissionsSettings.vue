@@ -1,17 +1,28 @@
 <script setup lang="ts">
 import { DESKTOP_ONBOARDING_PERMISSIONS, onboardingPermissions, type OnboardingPermission, type OnboardingPermissionsState } from "@deskfleet/client/onboarding"
 import type { DesktopPermissionsState } from "@deskfleet/client/local-agent"
-import { Bot, FolderOpen, Monitor, MousePointer2, Network, RefreshCw, RotateCcw } from "@lucide/vue"
+import {
+  devicePermissionFromNotification,
+  devicePermissionKinds,
+  hasPermissionsSettings,
+  type DevicePermissionKind,
+  type DevicePermissionState,
+} from "@deskfleet/client/permissions"
+import { AudioLines, Bell, Bot, FolderOpen, Mic, Monitor, MousePointer2, Network, RefreshCw, RotateCcw } from "@lucide/vue"
 import { useEventListener } from "@vueuse/core"
-import { computed, onBeforeUnmount, onMounted, ref } from "vue"
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import { useI18n } from "vue-i18n"
 import { usePlatformClient } from "../../composables/usePlatformClient.ts"
+import { devicePermissionsApiKey, useOptionalPluginService } from "../../sdk/index.ts"
+import { useFeatureGate } from "../../services/analytics.ts"
 import UiButton from "../common/UiButton.vue"
 import AuvPermissionControls from "../common/AuvPermissionControls.vue"
 import WindowsDesktopServiceSettings from "./WindowsDesktopServiceSettings.vue"
 
 const client = usePlatformClient()
 const onboarding = client.onboarding
+const devicePermissions = useOptionalPluginService(devicePermissionsApiKey)
+const pushNotificationsEnabled = useFeatureGate("mobile_push_notifications")
 const { t } = useI18n()
 type SystemPermission = Exclude<OnboardingPermission, "windowsDesktopService">
 const systemPermissions = (steps: readonly OnboardingPermission[]) => steps.filter((kind): kind is SystemPermission => kind !== "windowsDesktopService")
@@ -22,14 +33,31 @@ const windowsService = ref<InstanceType<typeof WindowsDesktopServiceSettings>>()
 const permissionSteps = ref<readonly SystemPermission[]>([])
 const permissions = ref<OnboardingPermissionsState>({})
 const backend = ref<DesktopPermissionsState["linuxDesktopBackend"]>()
+const deviceStates = ref<Partial<Record<DevicePermissionKind, DevicePermissionState>>>({})
+const devicePending = ref<Partial<Record<DevicePermissionKind, boolean>>>({})
 const refreshing = ref(false)
+const deviceRefreshing = ref(false)
 const pending = ref(false)
 const error = ref<string>()
 let revision = 0
-const busy = computed(() => refreshing.value || pending.value)
+const deviceRevisions = new Map<DevicePermissionKind, number>()
+
+const deviceKinds = computed(() => devicePermissionKinds(client, {
+  devicePermissions,
+  mobilePushEnabled: pushNotificationsEnabled.value,
+  exclude: permissionSteps.value,
+}))
+const available = computed(() => hasPermissionsSettings(client, {
+  devicePermissions,
+  mobilePushEnabled: pushNotificationsEnabled.value,
+}))
+const anyDevicePending = computed(() => Object.values(devicePending.value).some(Boolean))
+const busy = computed(() => refreshing.value || pending.value || deviceRefreshing.value || anyDevicePending.value)
+const hasAnyPermission = computed(() => permissionSteps.value.length > 0 || deviceKinds.value.length > 0 || hasWindowsService.value)
 const wayland = computed(() => client.platform === "linux" && backend.value === "wayland")
 const sharedRequest = computed(() => wayland.value && DESKTOP_ONBOARDING_PERMISSIONS.some(kind => permissions.value[`${kind}Permission`]?.status === "requesting"))
 const icons = { localNetwork: Network, fullDiskAccess: FolderOpen, screenCapture: Monitor, accessibility: MousePointer2, auv: Bot }
+const deviceIcons = { notifications: Bell, microphone: Mic, speechRecognition: AudioLines, localNetwork: Network, screenCapture: Monitor }
 const message = (reason: unknown) => reason instanceof Error ? reason.message : String(reason)
 const details = (kind: SystemPermission) => `welcome.${wayland.value ? "wayland" : "permissions"}.${kind}`
 const label = (kind: SystemPermission) => t(kind === "auv" ? "welcome.steps.auv" : wayland.value ? `${details(kind)}.title` : `welcome.steps.${kind}`)
@@ -43,6 +71,58 @@ const canRequest = (kind: SystemPermission) => !busy.value && (!granted(kind) ||
   && (!wayland.value || desktopPermission(kind)?.status !== "checking")
 const canRestart = client.platform === "darwin" && !!client.application
 
+function ownsDeviceKind(kind: DevicePermissionKind): boolean {
+  return Boolean(devicePermissions?.supported().includes(kind))
+}
+
+function deviceState(kind: DevicePermissionKind): DevicePermissionState {
+  return deviceStates.value[kind] ?? { status: "checking" }
+}
+
+function deviceGranted(kind: DevicePermissionKind): boolean {
+  const status = deviceState(kind).status
+  return status === "granted" || status === "not-required"
+}
+
+function deviceDescription(kind: DevicePermissionKind): string {
+  if (client.mobile && (kind === "notifications" || kind === "microphone")) {
+    return t(`permissionsSettings.device.${kind}.mobileDescription`)
+  }
+  return t(`permissionsSettings.device.${kind}.description`)
+}
+
+function deviceStatusText(kind: DevicePermissionKind): string {
+  const status = devicePending.value[kind] ? "requesting" : deviceState(kind).status
+  if (kind === "localNetwork") {
+    if (status === "attempted" || status === "unavailable" || status === "not-required") {
+      return t(`welcome.permissions.localNetwork.status.${status}`)
+    }
+    if (status === "default" || status === "checking") {
+      return t("welcome.permissions.localNetwork.status.not-requested")
+    }
+  }
+  if (kind === "notifications" && (status === "default" || status === "granted" || status === "denied" || status === "unsupported")) {
+    return t(`settings.mobileNotificationPermissionStatus.${status}`)
+  }
+  return t(`permissionsSettings.device.status.${status}`)
+}
+
+function canRequestDevice(kind: DevicePermissionKind): boolean {
+  if (busy.value) return false
+  if (!ownsDeviceKind(kind) && !(kind === "notifications" && client.settings.requestNotificationPermission)) return false
+  const status = deviceState(kind).status
+  if (kind === "localNetwork") return status !== "not-required" && status !== "granted"
+  return status === "default" || status === "error"
+}
+
+function canOpenDeviceSettings(kind: DevicePermissionKind): boolean {
+  if (busy.value) return false
+  const state = deviceState(kind)
+  if (!state.canOpenSettings) return false
+  if (kind === "localNetwork") return true
+  return state.status === "denied"
+}
+
 function accept(value: OnboardingPermissionsState, requestedRevision: number): void {
   // Local network attempts and AUV grants belong to the host; daemon events never carry them.
   if (value.localNetwork !== undefined) permissions.value.localNetwork = value.localNetwork
@@ -55,24 +135,61 @@ function accept(value: OnboardingPermissionsState, requestedRevision: number): v
   }
 }
 
+async function checkDeviceKind(kind: DevicePermissionKind): Promise<DevicePermissionState> {
+  if (ownsDeviceKind(kind)) return devicePermissions!.check(kind)
+  if (kind === "notifications" && client.settings.getNotificationPermission) {
+    const permission = await client.settings.getNotificationPermission()
+    return devicePermissionFromNotification(permission, client.platform === "darwin")
+  }
+  return { status: "unsupported" }
+}
+
+async function refreshDevicePermissions(kinds: readonly DevicePermissionKind[] = deviceKinds.value): Promise<void> {
+  if (!kinds.length || deviceRefreshing.value) return
+  deviceRefreshing.value = true
+  try {
+    await Promise.all(kinds.map(async kind => {
+      if (devicePending.value[kind]) return
+      const requestedRevision = deviceRevisions.get(kind) ?? 0
+      try {
+        const next = await checkDeviceKind(kind)
+        if ((deviceRevisions.get(kind) ?? 0) === requestedRevision) {
+          deviceStates.value = { ...deviceStates.value, [kind]: next }
+        }
+      } catch (reason) {
+        if ((deviceRevisions.get(kind) ?? 0) === requestedRevision) {
+          deviceStates.value = { ...deviceStates.value, [kind]: { status: "error", error: message(reason) } }
+        }
+      }
+    }))
+  } finally {
+    deviceRefreshing.value = false
+  }
+}
+
 async function refresh(): Promise<void> {
-  if ((!onboarding && !windowsServiceAvailable) || busy.value) return
-  refreshing.value = true
+  if (!available.value || busy.value) return
+  const hasDesktopRefresh = Boolean(onboarding || windowsServiceAvailable)
+  if (hasDesktopRefresh) refreshing.value = true
   error.value = undefined
   const requestedRevision = revision
   try {
-    if (!onboarding) {
+    let onboardingPermissionsTask: Promise<void> | undefined
+    if (onboarding) {
+      const state = await onboarding.get()
+      if (revision === requestedRevision) {
+        permissionSteps.value = systemPermissions(state.permissionSteps)
+        windowsServiceEnabled.value = state.permissionSteps.includes("windowsDesktopService")
+        backend.value = state.linuxDesktopBackend
+      }
+      if (permissionSteps.value.length) {
+        onboardingPermissionsTask = onboarding.permissions().then(value => accept(value, requestedRevision))
+      }
+    } else if (windowsServiceAvailable) {
       const state = await client.settings.get()
       if (revision === requestedRevision) windowsServiceEnabled.value = state.enabled || state.status === "running"
-      return
     }
-    const state = await onboarding.get()
-    if (revision === requestedRevision) {
-      permissionSteps.value = systemPermissions(state.permissionSteps)
-      windowsServiceEnabled.value = state.permissionSteps.includes("windowsDesktopService")
-      backend.value = state.linuxDesktopBackend
-    }
-    if (permissionSteps.value.length) accept(await onboarding.permissions(), requestedRevision)
+    await Promise.all([onboardingPermissionsTask, refreshDevicePermissions()])
   } catch (reason) { error.value = message(reason) }
   finally { refreshing.value = false }
 }
@@ -101,6 +218,61 @@ async function openLocalNetworkSettings(): Promise<void> {
   finally { pending.value = false }
 }
 
+async function requestDevicePermission(kind: DevicePermissionKind): Promise<void> {
+  if (!canRequestDevice(kind)) return
+  const requestedRevision = (deviceRevisions.get(kind) ?? 0) + 1
+  deviceRevisions.set(kind, requestedRevision)
+  devicePending.value = { ...devicePending.value, [kind]: true }
+  error.value = undefined
+  try {
+    let next: DevicePermissionState
+    if (ownsDeviceKind(kind)) {
+      next = await devicePermissions!.request(kind)
+    } else if (kind === "notifications" && client.settings.requestNotificationPermission) {
+      const permission = await client.settings.requestNotificationPermission()
+      next = devicePermissionFromNotification(permission, client.platform === "darwin")
+    } else {
+      next = { status: "unsupported" }
+    }
+    if ((deviceRevisions.get(kind) ?? 0) === requestedRevision) {
+      deviceStates.value = { ...deviceStates.value, [kind]: next }
+    }
+  } catch (reason) {
+    if ((deviceRevisions.get(kind) ?? 0) === requestedRevision) {
+      deviceStates.value = { ...deviceStates.value, [kind]: { status: "error", error: message(reason) } }
+    }
+  } finally {
+    devicePending.value = { ...devicePending.value, [kind]: false }
+  }
+}
+
+async function openDevicePermissionSettings(kind: DevicePermissionKind): Promise<void> {
+  if (!canOpenDeviceSettings(kind)) return
+  const requestedRevision = (deviceRevisions.get(kind) ?? 0) + 1
+  deviceRevisions.set(kind, requestedRevision)
+  devicePending.value = { ...devicePending.value, [kind]: true }
+  error.value = undefined
+  try {
+    if (ownsDeviceKind(kind) && devicePermissions?.openSettings) {
+      await devicePermissions.openSettings(kind)
+    } else if (kind === "notifications" && client.platform === "darwin" && client.settings.requestNotificationPermission) {
+      const permission = await client.settings.requestNotificationPermission()
+      if ((deviceRevisions.get(kind) ?? 0) === requestedRevision) {
+        deviceStates.value = { ...deviceStates.value, [kind]: devicePermissionFromNotification(permission, true) }
+      }
+    }
+  } catch (reason) {
+    if ((deviceRevisions.get(kind) ?? 0) === requestedRevision) {
+      deviceStates.value = {
+        ...deviceStates.value,
+        [kind]: { ...deviceState(kind), error: message(reason) },
+      }
+    }
+  } finally {
+    devicePending.value = { ...devicePending.value, [kind]: false }
+  }
+}
+
 function restartApplication(): void {
   void client.application?.restart().catch(reason => { error.value = message(reason) })
 }
@@ -120,6 +292,13 @@ const unsubscribe = onboarding || windowsServiceAvailable ? client.settings.onCh
   permissionSteps.value = nextSteps
   windowsServiceEnabled.value = nextWindowsService
 }) : undefined
+
+watch(deviceKinds, kinds => {
+  if (refreshing.value) return
+  const missing = kinds.filter(kind => !deviceStates.value[kind])
+  if (missing.length) void refreshDevicePermissions(missing)
+})
+
 useEventListener(window, "focus", () => { void refresh() })
 onMounted(() => { void refresh() })
 onBeforeUnmount(() => { unsubscribe?.() })
@@ -132,19 +311,19 @@ onBeforeUnmount(() => { unsubscribe?.() })
       <UiButton v-if="canRestart" type="button" :disabled="busy" @click="restartApplication">
         <RotateCcw :size="14" aria-hidden="true" />{{ t("common.restartDeskFleet") }}
       </UiButton>
-      <UiButton v-if="onboarding || windowsServiceAvailable" type="button" :disabled="busy" @click="refreshAll">
-        <RefreshCw :size="14" :class="refreshing && 'animate-spin'" aria-hidden="true" />
-        {{ t(refreshing ? "permissionsSettings.refreshing" : "permissionsSettings.refresh") }}
+      <UiButton v-if="available" type="button" :disabled="busy" @click="refreshAll">
+        <RefreshCw :size="14" :class="(refreshing || deviceRefreshing) && 'animate-spin'" aria-hidden="true" />
+        {{ t(refreshing || deviceRefreshing ? "permissionsSettings.refreshing" : "permissionsSettings.refresh") }}
       </UiButton>
     </div>
   </div>
-  <p class="m-0 mb-6 text-sm leading-relaxed text-ui-text-muted">{{ t("permissionsSettings.description") }}</p>
-  <p v-if="!onboarding && !windowsServiceAvailable" class="ui-card m-0 p-4 text-sm text-ui-text-muted">{{ t("permissionsSettings.unavailable") }}</p>
-  <template v-if="onboarding || windowsServiceAvailable">
-    <p v-if="refreshing && !permissionSteps.length" role="status" class="m-0 text-sm text-ui-text-muted">{{ t("permissionsSettings.refreshing") }}</p>
-    <p v-else-if="!permissionSteps.length && !error && !hasWindowsService" class="ui-card m-0 p-4 text-sm text-ui-text-muted">{{ t("permissionsSettings.noPermissions") }}</p>
+  <p class="m-0 mb-6 text-sm leading-relaxed text-ui-text-muted">{{ t(client.mobile ? "permissionsSettings.mobileDescription" : "permissionsSettings.description") }}</p>
+  <p v-if="!available" class="ui-card m-0 p-4 text-sm text-ui-text-muted">{{ t("permissionsSettings.unavailable") }}</p>
+  <template v-if="available">
+    <p v-if="(refreshing || deviceRefreshing) && !hasAnyPermission" role="status" class="m-0 text-sm text-ui-text-muted">{{ t("permissionsSettings.refreshing") }}</p>
+    <p v-else-if="!hasAnyPermission && !error" class="ui-card m-0 p-4 text-sm text-ui-text-muted">{{ t("permissionsSettings.noPermissions") }}</p>
     <p v-if="error" role="alert" class="m-0 mb-4 break-words text-sm text-ui-danger">{{ error }}</p>
-    <div class="flex flex-col gap-4">
+    <div v-if="permissionSteps.length || deviceKinds.length" class="flex flex-col gap-4">
       <section v-for="kind in permissionSteps" :key="kind" :data-permission="kind" :aria-labelledby="`permission-${kind}`" class="ui-card p-4">
         <div class="flex items-center gap-2">
           <component :is="icons[kind]" :size="17" :stroke-width="1.75" class="shrink-0 text-ui-text-muted" aria-hidden="true" />
@@ -181,6 +360,28 @@ onBeforeUnmount(() => { unsubscribe?.() })
           <p v-if="sharedScreens(kind) && granted(kind)" class="m-0 mt-3 text-xs leading-relaxed text-ui-text-muted">{{ t("welcome.wayland.screenCapture.reselectHint") }}</p>
           <p v-if="desktopPermission(kind)?.error" role="alert" class="m-0 mt-3 break-words text-[13px] text-ui-danger">{{ desktopPermission(kind)?.error }}</p>
         </template>
+      </section>
+
+      <section v-for="kind in deviceKinds" :key="`device-${kind}`" :data-permission="kind" :aria-labelledby="`permission-${kind}`" class="ui-card p-4">
+        <div class="flex items-center gap-2">
+          <component :is="deviceIcons[kind]" :size="17" :stroke-width="1.75" class="shrink-0 text-ui-text-muted" aria-hidden="true" />
+          <h2 :id="`permission-${kind}`" class="m-0 text-sm font-medium">{{ t(`permissionsSettings.device.${kind}.title`) }}</h2>
+        </div>
+        <p class="m-0 mt-2 text-[13px] leading-relaxed text-ui-text-muted">{{ deviceDescription(kind) }}</p>
+        <div class="mt-4 flex flex-wrap items-center justify-between gap-3">
+          <p role="status" class="m-0 text-[13px]" :class="deviceGranted(kind) ? 'text-ui-success' : 'text-ui-text-muted'">
+            {{ deviceStatusText(kind) }}
+          </p>
+          <div class="flex flex-wrap gap-2">
+            <UiButton v-if="canRequestDevice(kind)" type="button" :disabled="busy" @click="requestDevicePermission(kind)">
+              {{ t(kind === "localNetwork" ? "welcome.permissions.localNetwork.request" : kind === "notifications" ? "settings.enableBrowserNotifications" : deviceState(kind).status === "error" ? "welcome.retry" : "welcome.openSettings") }}
+            </UiButton>
+            <UiButton v-if="canOpenDeviceSettings(kind)" type="button" :disabled="busy" @click="openDevicePermissionSettings(kind)">
+              {{ t("welcome.permissions.localNetwork.openSettings") }}
+            </UiButton>
+          </div>
+        </div>
+        <p v-if="deviceState(kind).error" role="alert" class="m-0 mt-3 break-words text-[13px] text-ui-danger">{{ deviceState(kind).error }}</p>
       </section>
     </div>
   </template>

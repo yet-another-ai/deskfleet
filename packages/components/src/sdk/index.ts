@@ -5,6 +5,7 @@ export type { PluginDefinition }
 export {
   appIconApiKey,
   assertValidPluginId,
+  devicePermissionsApiKey,
   incomingShareApiKey,
   pluginClientEventaKey,
   pluginEventPrefix,

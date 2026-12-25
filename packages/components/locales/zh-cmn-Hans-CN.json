@@ -551,12 +551,49 @@
   "permissionsSettings": {
     "title": "权限配置",
     "description": "查看 DeskFleet 在本机所需的权限，随时调整配置并重新检查状态。",
+    "mobileDescription": "查看 DeskFleet 在此设备上所需的权限，随时调整配置并重新检查状态。",
     "unavailable": "请在桌面应用中配置本机权限。",
     "noPermissions": "当前配置无需额外的系统权限。",
     "refresh": "检查权限",
     "refreshing": "正在检查权限…",
     "restart": "更改此权限后，请完全退出并重新打开 DeskFleet，让本地 Agent 使用新权限。",
-    "waylandShared": "屏幕共享与鼠标键盘控制使用同一次桌面授权。"
+    "waylandShared": "屏幕共享与鼠标键盘控制使用同一次桌面授权。",
+    "device": {
+      "notifications": {
+        "title": "通知",
+        "description": "允许 DeskFleet 在智能体完成任务或需要你回应时发送桌面通知。",
+        "mobileDescription": "允许 DeskFleet 发送任务提醒，并保持端口转发等活跃后台服务的通知可见。"
+      },
+      "microphone": {
+        "title": "麦克风",
+        "description": "允许 DeskFleet 访问麦克风以使用语音输入。",
+        "mobileDescription": "允许 DeskFleet 访问麦克风以使用语音输入和音频律动功能。"
+      },
+      "speechRecognition": {
+        "title": "语音识别",
+        "description": "允许 DeskFleet 使用系统语音识别将口述内容转为消息文本。"
+      },
+      "localNetwork": {
+        "title": "本地网络",
+        "description": "允许 DeskFleet 直连局域网内的其他机器，用于终端、Agent 会话、文件和远程桌面。"
+      },
+      "screenCapture": {
+        "title": "屏幕与系统音频录制",
+        "description": "允许 DeskFleet 采集系统音频以驱动音乐律动，并在启用远程桌面时共享屏幕。"
+      },
+      "status": {
+        "checking": "正在检查权限…",
+        "default": "尚未请求权限",
+        "granted": "已开启权限",
+        "denied": "权限已在系统设置中被拒绝",
+        "requesting": "正在等待系统授权…",
+        "attempted": "已发送请求。请在系统设置中确认权限已开启。",
+        "unavailable": "暂时无法检查或请求此权限。",
+        "not-required": "无需额外权限",
+        "unsupported": "当前设备不支持此权限",
+        "error": "无法检查权限"
+      }
+    }
   },
   "auvPermissions": {
     "description": "允许 AI 智能体通过 AUV 截取屏幕并操作鼠标和键盘。",

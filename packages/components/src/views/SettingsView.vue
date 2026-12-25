@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { hasPermissionsSettings } from "@deskfleet/client/permissions"
 import { Bell, Bot, ChevronRight, Code, FlaskConical, GitBranch, Info, Palette, Plug, ShieldCheck, SlidersHorizontal, TextQuote, Users } from "@lucide/vue"
 import { useLocalStorage, useMediaQuery } from "@vueuse/core"
 import { computed, watch } from "vue"
@@ -10,6 +11,7 @@ import { supportsWorkspaceNavigation } from "../services/workspace-agent-navigat
 import GithubIcon from "../components/common/GithubIcon.vue"
 import UserAvatar from "../components/common/UserAvatar.vue"
 import SettingsLayout, { type SettingsSectionItem } from "../components/settings/SettingsLayout.vue"
+import { devicePermissionsApiKey, useOptionalPluginService } from "../sdk/index.ts"
 import { useAccountSession } from "../composables/useAccountSession.ts"
 import { useOptionalMachineClient, usePlatformClient } from "../composables/usePlatformClient.ts"
 import { useNavigationMotion } from "../composables/useNavigationMotion.ts"
@@ -21,6 +23,7 @@ const router = useRouter()
 const route = useRoute()
 const account = useAccountSession()
 const client = usePlatformClient()
+const devicePermissions = useOptionalPluginService(devicePermissionsApiKey)
 const appearance = useAppearanceStore()
 const providers = useOptionalMachineClient() ? useProvidersStore() : undefined
 const motion = useNavigationMotion()
@@ -41,7 +44,7 @@ const sections = computed<SettingsSectionItem[]>(() => {
     { to: { name: "settings-prompts" }, icon: TextQuote, label: t("promptSnippets.title"), group: "general", tone: "sky" },
     ...(!client.mobile || pushNotificationsEnabled.value ? [{ to: { name: "settings-notifications" }, icon: Bell, label: t("settings.notifications"), group: "general", tone: "amber" as const }] : []),
     ...(account ? [{ to: { name: "settings-github" }, icon: GithubIcon, label: t("githubSettings.title"), group: "integrations", tone: "slate" as const }] : []),
-    ...(client.platform !== "web" && (client.onboarding || (client.platform === "win32" && client.windowsDesktopService))
+    ...(hasPermissionsSettings(client, { devicePermissions, mobilePushEnabled: pushNotificationsEnabled.value })
       ? [{ to: { name: "settings-permissions" }, icon: ShieldCheck, label: t("permissionsSettings.title"), group: "integrations", tone: "emerald" as const }] : []),
     ...(providers ? [
       { to: { name: "settings-agents" }, icon: Bot, label: t("settings.agents"), value: agentCount, group: "integrations", tone: "sky" as const },
