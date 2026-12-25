@@ -22,6 +22,8 @@ allowBuilds:
   '@deepseek-ai/dsh-subprocess-local': true
   '@google/genai': false
   koffi: true
+  # msw only runs a postinstall notice; Histoire bundles its own worker setup.
+  msw: false
   node-pty: true
   protobufjs: false
   # Platform packages supply the binary; do not run the CLI's download fallback.

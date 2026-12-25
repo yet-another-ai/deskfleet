@@ -23,7 +23,7 @@ import { newTerminalWindowKey, windowHeaderActionsId, windowHeaderActionsTarget,
 const props = withDefaults(defineProps<{
   /** Outer landmark element on compact viewports; pass `"div"` when already hosted inside `<main>`. */
   as?: "main" | "div"
-  /** Explicit compact-mode override (e.g. Storybook); defaults to viewport `layout.compact`. */
+  /** Explicit compact-mode override (e.g. component stories); defaults to viewport `layout.compact`. */
   compact?: boolean
   /** Owner scope key; changing resets mobile visited state and active-request consumption. */
   scopeKey?: string

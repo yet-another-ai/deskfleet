@@ -22,7 +22,7 @@ const PREVIEW_ITEMS: OutlineItem[] = [
   { id: "preview-11", label: "Check dark and light themes", reply: "Verified contrast and border tokens in both color schemes." },
   { id: "preview-12", label: "Verify TypeScript types", reply: "Ran vue-tsc with zero type errors." },
   { id: "preview-13", label: "Format locale files", reply: "Added translations for English, Simplified Chinese, and Japanese." },
-  { id: "preview-14", label: "Clean up stories", reply: "Updated AgentOutline story in Storybook." },
+  { id: "preview-14", label: "Clean up stories", reply: "Updated AgentOutline story." },
   { id: "preview-15", label: "Ship it", reply: "Ready to merge." },
 ]
 </script>

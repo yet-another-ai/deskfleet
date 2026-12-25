@@ -155,7 +155,7 @@ export default defineConfig({
   ],
   content: {
     pipeline: {
-      include: [/\.(vue|[jt]sx|mdx?|html)($|\?)/, /\.stories\.ts($|\?)/],
+      include: [/\.(vue|[jt]sx|mdx?|html)($|\?)/],
     },
   },
   theme: {

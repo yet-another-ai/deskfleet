@@ -240,9 +240,19 @@ run = "node scripts/build-ios-viewer.ts"
 description = "Build and stage the OHOS (HarmonyOS NEXT) native remote desktop viewer library"
 run = "node scripts/build-ohos-viewer.ts"
 
-[tasks."viewer:storybook:prepare"]
-description = "Build and stage the NSH WebAssembly viewer runtime for Storybook"
-run = "node scripts/prepare-viewer-storybook.ts"
+[tasks."viewer:story:prepare"]
+description = "Build and stage the NSH WebAssembly viewer runtime for Histoire component stories"
+run = "node scripts/prepare-viewer-story.ts"
+
+[tasks."story:dev"]
+description = "Run the Histoire component workbench"
+depends = ["install"]
+run = "pnpm --filter @deskfleet/components story:dev"
+
+[tasks."story:build"]
+description = "Build the Histoire component workbench"
+depends = ["install"]
+run = "pnpm --filter @deskfleet/components story:build"
 
 [tasks."desktop:smoke-native-viewer"]
 description = "Verify native WebRTC decoding and shallow FIFO window presentation"

@@ -6,7 +6,7 @@ import { importSpecifiers, type SourceFile } from "./check-package-boundaries.ts
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..")
 
-const SUPPORT_FILE = /(?:\.(?:test|spec|stories)\.ts$|(?:^|\/)(?:fixtures|scripts|benchmarks|\.storybook|test)\/|\.config\.[cm]?ts$)/u
+const SUPPORT_FILE = /(?:\.(?:test|spec)\.ts$|\.story\.vue$|(?:^|\/)(?:fixtures|scripts|benchmarks|histoire|test)\/|\.config\.[cm]?ts$)/u
 const NAMED_INJECA_IMPORT = /^\s*(?:import|export)\s*\{([^}]+)\}\s*from\s*(["'])injeca\2/gmu
 const NAMESPACE_INJECA_IMPORT = /^\s*import\s*\*\s*as\s+[A-Za-z0-9_$]+\s+from\s*(["'])injeca\1/gmu
 const FORBIDDEN_INJECA_EXPORTS = new Set(["injeca", "getContainer", "resetContainer", "setLogger"])

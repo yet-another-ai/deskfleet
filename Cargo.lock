@@ -3322,7 +3322,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "deskfleet-viewer-storybook-web"
+name = "deskfleet-viewer-story-web"
 version = "0.37.0"
 dependencies = [
  "deskfleet-viewer-controls",

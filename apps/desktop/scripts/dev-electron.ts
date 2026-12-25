@@ -11,6 +11,7 @@ const developmentInfo = {
   CFBundleDisplayName: "DeskFleet Dev",
   NSMicrophoneUsageDescription: "DeskFleet uses your microphone to dictate messages.",
   NSSpeechRecognitionUsageDescription: "DeskFleet uses system speech recognition to transcribe dictated messages.",
+  NSLocalNetworkUsageDescription: "DeskFleet connects to your other machines for terminals, agent sessions, files, and remote desktops.",
 }
 
 /** Keep a signed development host with its own macOS privacy permission identity. */

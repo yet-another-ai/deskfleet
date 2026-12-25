@@ -2,14 +2,24 @@ import { getClient } from "@deskfleet/client/platform"
 import type { DeskfleetDesktopApi } from "@deskfleet/client/desktop-api"
 import type { LocalAgentState } from "@deskfleet/client/local-agent"
 import { onboardingPermissions, type OnboardingApi, type OnboardingPermissionsState, type OnboardingState } from "@deskfleet/client/onboarding"
+import type { DevicePermissionKind, DevicePermissionsApi, DevicePermissionState } from "@deskfleet/client/permissions"
+import { createStaticDevicePermissionsClientPlugin } from "@deskfleet/client/plugins/index"
 import { flushPromises, mount, type VueWrapper } from "@vue/test-utils"
 import { afterEach, expect, test, vi } from "vitest"
 import { platformClientKey } from "../../composables/usePlatformClient.ts"
 import { i18n } from "../../i18n/index.ts"
+import { createTestUiShell, type TestUiShellContext } from "../../test/ui-shell.ts"
 import PermissionsSettings from "./PermissionsSettings.vue"
 
 let view: VueWrapper | undefined
-afterEach(() => { view?.unmount(); view = undefined; vi.restoreAllMocks() })
+let uiShell: TestUiShellContext | undefined
+afterEach(async () => {
+  view?.unmount()
+  view = undefined
+  await uiShell?.dispose()
+  uiShell = undefined
+  vi.restoreAllMocks()
+})
 
 function setup(platform: DeskfleetDesktopApi["platform"] = "darwin", localAgent = true, backend: OnboardingState["linuxDesktopBackend"] = platform === "linux" ? "wayland" : undefined) {
   const state: OnboardingState = { step: "complete", permissionSteps: onboardingPermissions(platform, backend, localAgent), linuxDesktopBackend: backend }
@@ -477,4 +487,138 @@ test("does not expose permission actions without the desktop onboarding API", as
   await flushPromises()
   expect(view!.findAll("button")).toHaveLength(0)
   expect(app.listeners.size).toBe(0)
+})
+
+test("macOS desktop includes notification permission and opens system settings when denied", async () => {
+  const app = setup("darwin")
+  const getNotificationPermission = vi.fn<() => Promise<"default" | "granted" | "denied">>(async () => "default")
+  const requestNotificationPermission = vi.fn<() => Promise<"default" | "granted" | "denied">>(async () => "denied")
+  app.host.settings.getNotificationPermission = getNotificationPermission
+  app.host.settings.requestNotificationPermission = requestNotificationPermission
+  app.mount()
+  await flushPromises()
+  expect(view!.findAll("h2").map(title => title.text())).toEqual([
+    "Local network",
+    "Full Disk Access",
+    "Screen recording",
+    "Mouse and keyboard control",
+    "Notifications",
+  ])
+  expect(getNotificationPermission).toHaveBeenCalledOnce()
+  await card("notifications").get("button").trigger("click")
+  await flushPromises()
+  expect(requestNotificationPermission).toHaveBeenCalledOnce()
+  expect(card("notifications").get('[role="status"]').text()).toContain("blocked")
+  await card("notifications").get("button").trigger("click")
+  await flushPromises()
+  expect(requestNotificationPermission).toHaveBeenCalledTimes(2)
+})
+
+test("mobile client renders device permissions from devicePermissionsApiKey and opens OS settings when denied", async () => {
+  const states: Record<DevicePermissionKind, DevicePermissionState> = {
+    notifications: { status: "default" },
+    microphone: { status: "denied", canOpenSettings: true },
+    speechRecognition: { status: "granted" },
+    localNetwork: { status: "default", canOpenSettings: true },
+    screenCapture: { status: "unsupported" },
+  }
+  const deviceApi: DevicePermissionsApi = {
+    supported: () => ["notifications", "microphone", "speechRecognition", "localNetwork"],
+    check: vi.fn(async (kind: DevicePermissionKind) => ({ ...states[kind] })),
+    request: vi.fn(async (kind: DevicePermissionKind) => {
+      if (kind === "localNetwork") {
+        states.localNetwork = { status: "attempted", canOpenSettings: true }
+        return { ...states.localNetwork }
+      }
+      states[kind] = { status: "granted" }
+      return { ...states[kind] }
+    }),
+    openSettings: vi.fn(async () => {}),
+  }
+  const host: DeskfleetDesktopApi = {
+    ...getClient(),
+    platform: "web",
+    mobile: true,
+    onboarding: undefined,
+  }
+  uiShell = await createTestUiShell({
+    api: host,
+    clientPlugins: [createStaticDevicePermissionsClientPlugin(deviceApi)],
+  })
+  view = mount(PermissionsSettings, {
+    global: {
+      plugins: [i18n],
+      provide: {
+        ...uiShell.provide,
+        [platformClientKey as symbol]: host,
+      },
+    },
+  })
+  await flushPromises()
+  expect(view.text()).toContain("Review the access DeskFleet needs on this device.")
+  expect(view.text()).not.toContain(i18n.global.t("permissionsSettings.unavailable"))
+  expect(view.findAll("h2").map(title => title.text())).toEqual([
+    "Notifications",
+    "Microphone",
+    "Speech recognition",
+    "Local network",
+  ])
+  expect(card("speechRecognition").get('[role="status"]').text()).toBe("Access enabled")
+  expect(card("speechRecognition").find("button").exists()).toBe(false)
+
+  await card("notifications").get("button").trigger("click")
+  await flushPromises()
+  expect(deviceApi.request).toHaveBeenCalledWith("notifications")
+  expect(card("notifications").get('[role="status"]').text()).toBe("Notifications are allowed on this device.")
+
+  await card("microphone").get("button").trigger("click")
+  await flushPromises()
+  expect(deviceApi.openSettings).toHaveBeenCalledWith("microphone")
+
+  await card("localNetwork").findAll("button")[0]!.trigger("click")
+  await flushPromises()
+  expect(deviceApi.request).toHaveBeenCalledWith("localNetwork")
+  expect(card("localNetwork").get('[role="status"]').text()).toContain("Request sent.")
+})
+
+test("desktop deduplicates device permissions already covered by onboarding steps", async () => {
+  const app = setup("darwin", true)
+  const deviceApi: DevicePermissionsApi = {
+    supported: () => ["microphone", "screenCapture"],
+    check: vi.fn(async () => ({ status: "default" as const })),
+    request: vi.fn(async () => ({ status: "granted" as const })),
+  }
+  uiShell = await createTestUiShell({
+    api: app.host,
+    clientPlugins: [createStaticDevicePermissionsClientPlugin(deviceApi)],
+  })
+  view = mount(PermissionsSettings, {
+    global: {
+      plugins: [i18n],
+      provide: {
+        ...uiShell.provide,
+        [platformClientKey as symbol]: app.host,
+      },
+    },
+  })
+  await flushPromises()
+  expect(view.findAll('[data-permission="screenCapture"]')).toHaveLength(1)
+  expect(view.findAll("h2").map(title => title.text())).toEqual([
+    "Local network",
+    "Full Disk Access",
+    "Screen recording",
+    "Mouse and keyboard control",
+    "Microphone",
+  ])
+  expect(deviceApi.check).toHaveBeenCalledExactlyOnceWith("microphone")
+
+  // Turning off machine control drops onboarding's screenCapture card and reveals the device-level one.
+  app.changedSnapshot({ enabled: false, status: "stopped" })
+  await flushPromises()
+  expect(view.findAll("h2").map(title => title.text())).toEqual([
+    "Local network",
+    "Microphone",
+    "Screen & system audio recording",
+  ])
+  expect(deviceApi.check).toHaveBeenCalledWith("screenCapture")
 })

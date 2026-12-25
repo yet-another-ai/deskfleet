@@ -7,7 +7,7 @@ members = [
     "crates/desktop-viewer",
     "crates/native-ui",
     "crates/viewer-controls",
-    "crates/viewer-storybook-web",
+    "crates/viewer-story-web",
     "crates/capture",
     "crates/encoder",
     "crates/input",
@@ -35,8 +35,8 @@ resolver = "3"
 [profile.dev.package.pyrowave]
 opt-level = 3
 
-# Keep the Storybook WebAssembly NSH runtime compact for fast browser and mobile preview loads.
-[profile.wasm-storybook]
+# Keep the component story WebAssembly NSH runtime compact for fast browser and mobile preview loads.
+[profile.wasm-story]
 inherits = "release"
 opt-level = "s"
 lto = "thin"
