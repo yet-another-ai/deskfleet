@@ -15,6 +15,33 @@ const { entryPoint } = sourceDshRuntime()
 const runtime = createRequire(entryPoint)
 const acl = (...args: string[]) => execFileSync("icacls.exe", args, { encoding: "utf8", windowsHide: true })
 
+// Hosted Windows workers can open WRITE_OWNER through token privileges even
+// with only Modify in the DACL. Disable ownership privileges on this test
+// thread's copy of the token, retaining normal directory traversal rights.
+function useFixturePermissions(t: TestContext, backend: string) {
+  const koffi = createRequire(backend)("koffi")
+  const security = koffi.load("advapi32.dll")
+  const impersonateSelf = security.func("int ImpersonateSelf(int)")
+  const revert = security.func("int RevertToSelf()")
+  const open = security.func("int OpenThreadToken(void *, uint32, int, void *)")
+  const lookup = security.func("int LookupPrivilegeValueW(str16, str16, void *)")
+  const adjust = security.func("int AdjustTokenPrivileges(void *, int, void *, uint32, void *, void *)")
+  const close = koffi.load("kernel32.dll").func("int CloseHandle(void *)")
+  assert.ok(impersonateSelf(2)) // SecurityImpersonation
+  t.after(() => { assert.ok(revert()) })
+  const slot = Buffer.alloc(8)
+  assert.ok(open(BigInt.asUintN(64, -2n), 0x20, 1, slot)) // GetCurrentThread(), TOKEN_ADJUST_PRIVILEGES
+  const token = slot.readBigUInt64LE()
+  try {
+    const privileges = Buffer.alloc(16) // TOKEN_PRIVILEGES with one LUID and attributes = 0
+    privileges.writeUInt32LE(1)
+    for (const name of ["SeTakeOwnershipPrivilege", "SeRestorePrivilege"]) {
+      assert.ok(lookup(null, name, privileges.subarray(4)))
+      assert.ok(adjust(token, 0, privileges, 0, null, null))
+    }
+  } finally { close(token) }
+}
+
 function userRules(root: string) {
   return execFileSync(pwsh, ["-NonInteractive", "-Command", `
     $ErrorActionPreference = 'Stop'
@@ -48,6 +75,8 @@ async function workspace(t: TestContext, mode: "modify" | "partial" | "full") {
   // Elevated workers can create files owned by Administrators instead of the user.
   acl(parent, "/setowner", `*${sid}`, "/T")
   acl(parent, "/inheritance:r", "/grant:r", `*${sid}:(OI)(CI)(${mode === "full" ? "F" : "M"})`, "*S-1-5-18:(OI)(CI)(F)")
+  acl(root, "/reset", "/T")
+  if (mode === "modify") useFixturePermissions(t, backend)
   if (mode === "partial") {
     // A privileged runner may propagate even a root-only grant. Move an unlabeled
     // sibling into the already granted root so the real DSH cache skips it.
@@ -78,7 +107,7 @@ for (const partial of [false, true]) {
     assert.match(originalRules, /Modify/u)
     let requests = 0
     const prepare = (allow: boolean) => prepareWorkspace(entryPoint, root, async () => { requests++; return allow }, t.signal)
-    await assert.rejects(prepare(false), /declined/)
+    await assert.rejects(prepare(false), /declined/, before)
     assert.equal(requests, 1)
     assert.equal(acl(root, "/T"), before)
 
