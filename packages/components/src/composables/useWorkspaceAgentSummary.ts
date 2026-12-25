@@ -23,6 +23,7 @@ import {
   summarizeUnopenedCentralSession,
   workspaceSummaryKey,
   type MachineSaSummaryRecord,
+  type UnopenedSessionSummary,
   type WorkspaceSaViewState,
 } from "../services/workspace-agent-sidebar.ts"
 import type { AccountSession } from "./useAccountSession.ts"
@@ -223,6 +224,9 @@ export function createWorkspaceAgentSummary(options: {
   const workspaceMode = useWorkspaceAgentMode()
   const machines = shallowReactive(new Map<string, MachineSaSummaryRecord>())
   const refreshes = createRefreshQueue()
+  let readOrder = 0
+  const lastInventory = new Map<string, number>()
+  const scopedReads = new WeakMap<UnopenedSessionSummary, number>()
   const observerCleanups = new Set<() => void>()
   let disposed = false
   let scopeGeneration = 0
@@ -482,19 +486,27 @@ export function createWorkspaceAgentSummary(options: {
     let sessionsOk = false
     let saOk = false
 
+    const inventory = ++readOrder
     const sessionsPromise = !includeSessions ? Promise.resolve() : session.central.sessions(machine.teamId, machine.id)
       .then(list => {
         if (!isCurrent()) return
         const current: MachineSaSummaryRecord = machines.get(machineId) ?? { status: "unknown", workspaces: {} }
         const merged = new Map(list.map(row => [row.session.id, summarizeUnopenedCentralSession(row)]))
-        // A scoped hint can finish while this inventory is still paging.
-        const before = new Set(existing?.unopenedSessions)
+        // A scoped update of a known ID cannot veto its removal. Only an ID
+        // first discovered by a later read may be absent from this inventory.
+        const before = new Set(existing?.unopenedSessions?.map(row => row.id))
         for (const row of current.unopenedSessions ?? []) {
           const incoming = merged.get(row.id)
+          const later = (scopedReads.get(row) ?? 0) > inventory
+          if (!incoming) {
+            if (later && !before.has(row.id)) merged.set(row.id, row)
+            continue
+          }
           const priorSeq = BigInt(row.lastEventSeq ?? "0")
-          const incomingSeq = BigInt(incoming?.lastEventSeq ?? "0")
-          if (incoming && priorSeq > incomingSeq || !before.has(row) && priorSeq >= incomingSeq) merged.set(row.id, row)
+          const incomingSeq = BigInt(incoming.lastEventSeq ?? "0")
+          if (priorSeq > incomingSeq || (later && priorSeq === incomingSeq)) merged.set(row.id, row)
         }
+        lastInventory.set(machineId, inventory)
         machines.set(machineId, { ...current, unopenedSessions: [...merged.values()] })
         sessionsOk = true
       })
@@ -549,6 +561,8 @@ export function createWorkspaceAgentSummary(options: {
     const account = options.session
     const valid = () => current() && !disposed && account?.machines.value.some(machine => machine.id === id && machine.teamId === teamId)
     if (!account || !valid()) return
+    const read = ++readOrder
+    const known = machines.get(id)?.unopenedSessions?.some(row => row.id === sessionId)
     try {
       const list = await account.central.sessions(teamId, id, sessionId)
       const row = list.find(item => item.session.id === sessionId)
@@ -556,8 +570,14 @@ export function createWorkspaceAgentSummary(options: {
       const state: MachineSaSummaryRecord = machines.get(id) ?? { status: "unknown", workspaces: {} }
       const values = [...(state.unopenedSessions ?? [])]
       const index = values.findIndex(item => item.id === sessionId)
-      if (BigInt(values[index]?.lastEventSeq ?? "0") > BigInt(row.session.lastEventSeq)) return
-      values[index < 0 ? values.length : index] = summarizeUnopenedCentralSession(row)
+      const newerInventory = (lastInventory.get(id) ?? 0) > read
+      if (index < 0 && (known || newerInventory)) return
+      const priorSeq = BigInt(values[index]?.lastEventSeq ?? "0")
+      const incomingSeq = BigInt(row.session.lastEventSeq)
+      if (priorSeq > incomingSeq || (newerInventory && priorSeq === incomingSeq)) return
+      const summary = summarizeUnopenedCentralSession(row)
+      scopedReads.set(summary, read)
+      values[index < 0 ? values.length : index] = summary
       machines.set(id, { ...state, unopenedSessions: values })
     } catch { /* Keep the last known summary until the next hint or poll. */ }
   }
@@ -676,6 +696,7 @@ export function createWorkspaceAgentSummary(options: {
 
   function resetScope(): void {
     scopeGeneration++
+    lastInventory.clear()
     refreshes.clear()
     machines.clear()
   }
@@ -684,6 +705,7 @@ export function createWorkspaceAgentSummary(options: {
     disposed = true
     for (const cleanup of [...observerCleanups]) cleanup()
     observerCleanups.clear()
+    lastInventory.clear()
     refreshes.clear()
     machines.clear()
   }

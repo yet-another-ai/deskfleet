@@ -113,6 +113,40 @@ test("unopened Session hints read one summary while the full inventory is pendin
   expect(store.machineState(machine.id)?.unopenedSessions).toMatchObject([{ id: "31" }, { id: "30", working: "permission" }])
 })
 
+test.each([
+  { known: true, inventoryFirst: true, replyFirst: "hint" },
+  { known: true, inventoryFirst: true, replyFirst: "inventory" },
+  { known: true, inventoryFirst: false, replyFirst: "inventory" },
+  { known: false, inventoryFirst: false, replyFirst: "inventory" },
+  { known: false, inventoryFirst: false, replyFirst: "hint" },
+  { known: false, inventoryFirst: true, replyFirst: "inventory" },
+])("an inventory omission respects membership and request order (known=$known, inventory first=$inventoryFirst, first reply=$replyFirst)", async ({ known, inventoryFirst, replyFirst }) => {
+  const { central, emit, scope, store } = await fixture()
+  const inventory = Promise.withResolvers<ReturnType<typeof agentSnapshot>[]>()
+  const scoped = Promise.withResolvers<ReturnType<typeof agentSnapshot>[]>()
+  const fresh = agentSnapshot()
+  fresh.session.lastEventSeq = "7"
+  const read = vi.fn().mockResolvedValueOnce(known ? [agentSnapshot()] : [])
+    .mockImplementation((_team, _machine, id) => id ? scoped.promise : inventory.promise)
+  central.sessions = read
+  scope.run(() => store.observeMachine(() => machine.id, () => ({ online: true, unopened: true, machine })))
+  await flushPromises()
+  const update = { ...hint, sessionId: fresh.session.id }
+  emit(inventoryFirst ? hint : update)
+  await flushPromises()
+  emit(inventoryFirst ? update : hint)
+  await flushPromises()
+  expect(read).toHaveBeenCalledTimes(3)
+  if (replyFirst === "hint") scoped.resolve([fresh])
+  else inventory.resolve([])
+  await flushPromises()
+  if (replyFirst === "hint") inventory.resolve([])
+  else scoped.resolve([fresh])
+  await flushPromises()
+  const rows = store.machineState(machine.id)?.unopenedSessions
+  expect(rows?.map(row => row.id)).toEqual(!known && inventoryFirst ? ["30"] : [])
+})
+
 test("drops malformed persisted archive states and non-decimal delegated seqs instead of persisting them", async () => {
   localStorage.clear()
   const { scope, store } = await fixture()
