@@ -408,7 +408,7 @@ export class HttpCentralClient implements CentralApi, SiteAdministrationApi {
     if (password === undefined) await authenticatePasskey(this, "reauthenticate")
     else await this.request("POST", "/api/auth/reauthenticate", { password })
   }
-  async setManualGrant(teamId: string, plan: "free" | "go" | "pro" | "enterprise" | null, expiresAt: number | null, reason: string) { await this.request("PUT", `/api/admin/teams/${encodeURIComponent(teamId)}/grant`, { plan, expiresAt, reason }) }
+  async setManualGrant(teamId: string, plan: HostedPlan | null, expiresAt: number | null, reason: string) { await this.request("PUT", `/api/admin/teams/${encodeURIComponent(teamId)}/grant`, { plan, expiresAt, reason }) }
   deletionRequests(query: AccountDeletionRequestQuery = {}): Promise<AccountDeletionRequestPage> {
     const params = new URLSearchParams({ limit: String(query.limit ?? 20) })
     if (query.cursor) params.set("cursor", query.cursor)

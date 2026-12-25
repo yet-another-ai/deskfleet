@@ -50,27 +50,41 @@ impl BillingService {
                 None,
             )
             .await?;
-        let (go_month, pro_month, go_year, pro_year) = tokio::try_join!(
+        let (solo_month, go_month, pro_month, solo_year, go_year, pro_year) = tokio::try_join!(
+            self.approved_price("solo", "month"),
             self.approved_price("go", "month"),
             self.approved_price("pro", "month"),
+            self.approved_price("solo", "year"),
             self.approved_price("go", "year"),
             self.approved_price("pro", "year"),
         )?;
-        if portal_valid(&config, &[go_month, pro_month, go_year, pro_year]) {
+        if portal_valid(
+            &config,
+            &[
+                solo_month, go_month, pro_month, solo_year, go_year, pro_year,
+            ],
+        ) {
             Ok(())
         } else {
             Err(billing_error(
                 "invalid_portal_configuration",
-                "Billing Portal must offer the four configured Prices on separate Go/Pro Products, invoice prorated changes immediately, and cancel at period end",
+                "Billing Portal must offer the six configured Prices on separate Solo/Go/Pro Products, invoice prorated changes immediately, and cancel at period end",
             ))
         }
     }
 }
 
 /// One Portal exposes both intervals for each plan. Stripe permits one Price per
-/// Product and interval, so Go and Pro must use separate Products.
-fn portal_valid(config: &Value, prices: &[Value; 4]) -> bool {
-    let [go_month, pro_month, go_year, pro_year] = prices;
+/// Product and interval, so Solo, Go, and Pro must use separate Products.
+fn portal_valid(config: &Value, prices: &[Value; 6]) -> bool {
+    let [
+        solo_month,
+        go_month,
+        pro_month,
+        solo_year,
+        go_year,
+        pro_year,
+    ] = prices;
     let updates = &config["features"]["subscription_update"];
     let allowed = updates["default_allowed_updates"]
         .as_array()
@@ -79,15 +93,22 @@ fn portal_valid(config: &Value, prices: &[Value; 4]) -> bool {
         .as_array()
         .is_some_and(Vec::is_empty);
     let catalog_matches = updates["products"].as_array().is_some_and(|products| {
-        products.len() == 2
-            && [(go_month, go_year), (pro_month, pro_year)]
-                .iter()
-                .all(|(month, year)| {
-                    products
-                        .iter()
-                        .any(|product| product_matches(product, month, year))
-                })
+        products.len() == 3
+            && [
+                (solo_month, solo_year),
+                (go_month, go_year),
+                (pro_month, pro_year),
+            ]
+            .iter()
+            .all(|(month, year)| {
+                products
+                    .iter()
+                    .any(|product| product_matches(product, month, year))
+            })
     });
+    let solo_product = stripe_id(&solo_month["product"]);
+    let go_product = stripe_id(&go_month["product"]);
+    let pro_product = stripe_id(&pro_month["product"]);
     config["active"] == true
         && updates["enabled"] == true
         && allowed
@@ -99,16 +120,22 @@ fn portal_valid(config: &Value, prices: &[Value; 4]) -> bool {
         && config["features"]["payment_method_update"]["enabled"] == true
         && prices
             .iter()
-            .all(|price| price["currency"] == go_month["currency"])
-        && stripe_id(&go_month["product"]) != stripe_id(&pro_month["product"])
-        && [(go_month, pro_month), (go_year, pro_year)]
-            .iter()
-            .all(|(go, pro)| {
-                go["unit_amount"]
-                    .as_i64()
-                    .zip(pro["unit_amount"].as_i64())
-                    .is_some_and(|(go, pro)| go < pro)
-            })
+            .all(|price| price["currency"] == solo_month["currency"])
+        && solo_product != go_product
+        && go_product != pro_product
+        && solo_product != pro_product
+        && [
+            (solo_month, go_month, pro_month),
+            (solo_year, go_year, pro_year),
+        ]
+        .iter()
+        .all(|(solo, go, pro)| {
+            solo["unit_amount"]
+                .as_i64()
+                .zip(go["unit_amount"].as_i64())
+                .zip(pro["unit_amount"].as_i64())
+                .is_some_and(|((solo, go), pro)| solo < go && go < pro)
+        })
         && catalog_matches
 }
 
@@ -134,10 +161,12 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn prices() -> [Value; 4] {
+    fn prices() -> [Value; 6] {
         [
+            json!({"id":"price_solo","currency":"usd","product":"prod_solo","unit_amount":200}),
             json!({"id":"price_go","currency":"usd","product":"prod_go","unit_amount":500}),
             json!({"id":"price_pro","currency":"usd","product":"prod_pro","unit_amount":1500}),
+            json!({"id":"price_solo_year","currency":"usd","product":"prod_solo","unit_amount":2000}),
             json!({"id":"price_go_year","currency":"usd","product":"prod_go","unit_amount":5000}),
             json!({"id":"price_pro_year","currency":"usd","product":"prod_pro","unit_amount":15000}),
         ]
@@ -153,6 +182,7 @@ mod tests {
                     "proration_behavior": "always_invoice",
                     "schedule_at_period_end": {"conditions":[]},
                     "products": [
+                        {"product":"prod_solo","prices":["price_solo","price_solo_year"]},
                         {"product":"prod_go","prices":["price_go","price_go_year"]},
                         {"product":"prod_pro","prices":["price_pro","price_pro_year"]}
                     ]
@@ -165,7 +195,7 @@ mod tests {
     }
 
     #[test]
-    fn one_portal_accepts_two_products_with_monthly_and_yearly_prices() {
+    fn one_portal_accepts_three_products_with_monthly_and_yearly_prices() {
         let mut config = portal_config();
         assert!(portal_valid(&config, &prices()));
         config["features"]["subscription_update"]["products"]
@@ -178,10 +208,10 @@ mod tests {
     #[test]
     fn portal_rejects_same_product_for_different_plans() {
         let mut catalog = prices();
-        catalog[1]["product"] = json!("prod_go");
-        catalog[3]["product"] = json!("prod_go");
+        catalog[1]["product"] = json!("prod_solo");
+        catalog[4]["product"] = json!("prod_solo");
         let mut config = portal_config();
-        config["features"]["subscription_update"]["products"][1]["product"] = json!("prod_go");
+        config["features"]["subscription_update"]["products"][1]["product"] = json!("prod_solo");
         assert!(!portal_valid(&config, &catalog));
     }
 
@@ -193,14 +223,14 @@ mod tests {
             json!(["price_go", "price_go_year", "price_other"]),
         ] {
             let mut config = portal_config();
-            config["features"]["subscription_update"]["products"][0]["prices"] = ids;
+            config["features"]["subscription_update"]["products"][1]["prices"] = ids;
             assert!(!portal_valid(&config, &prices()));
         }
         let mut config = portal_config();
-        config["features"]["subscription_update"]["products"][0]["product"] = json!("prod_other");
+        config["features"]["subscription_update"]["products"][1]["product"] = json!("prod_other");
         assert!(!portal_valid(&config, &prices()));
         let mut catalog = prices();
-        catalog[2]["product"] = json!("prod_other");
+        catalog[4]["product"] = json!("prod_other");
         assert!(!portal_valid(&portal_config(), &catalog));
     }
 
@@ -231,10 +261,13 @@ mod tests {
     #[test]
     fn portal_preserves_currency_and_plan_price_ordering() {
         let mut catalog = prices();
-        catalog[2]["currency"] = json!("eur");
+        catalog[3]["currency"] = json!("eur");
         assert!(!portal_valid(&portal_config(), &catalog));
         let mut catalog = prices();
-        catalog[3]["unit_amount"] = json!(1000);
+        catalog[0]["unit_amount"] = json!(500);
+        assert!(!portal_valid(&portal_config(), &catalog));
+        let mut catalog = prices();
+        catalog[5]["unit_amount"] = json!(1000);
         assert!(!portal_valid(&portal_config(), &catalog));
     }
 }

@@ -2888,10 +2888,12 @@
       "direct": "Direct connections",
       "teamTurn": "Own TURN server",
       "included": "Included",
-      "monthlyReset": "Relay allowance resets monthly, including on annual plans."
+      "monthlyReset": "Relay allowance resets monthly, including on annual plans.",
+      "memberLimitExceeded": "Requires {max} or fewer Team members."
     },
     "plan": {
       "free": "Free",
+      "solo": "Solo",
       "go": "Go",
       "pro": "Pro",
       "enterprise": "Enterprise",

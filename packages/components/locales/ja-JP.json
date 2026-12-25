@@ -2888,10 +2888,12 @@
       "direct": "直接接続",
       "teamTurn": "独自の TURN サーバー",
       "included": "含まれる",
-      "monthlyReset": "年間プランでも中継通信量の利用枠は毎月リセットされます。"
+      "monthlyReset": "年間プランでも中継通信量の利用枠は毎月リセットされます。",
+      "memberLimitExceeded": "チームメンバーが {max} 人以下の場合に選択できます。"
     },
     "plan": {
       "free": "Free",
+      "solo": "Solo",
       "go": "Go",
       "pro": "Pro",
       "enterprise": "Enterprise",

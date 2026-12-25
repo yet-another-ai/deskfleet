@@ -60,7 +60,7 @@ async fn public_pricing(s: web::Data<AppState>) -> Result<HttpResponse> {
         Vec::new()
     };
     plans.retain(|entry| match entry.plan {
-        Plan::Free | Plan::Go | Plan::Pro => true,
+        Plan::Free | Plan::Solo | Plan::Go | Plan::Pro => true,
         Plan::Enterprise => contact.is_some(),
         Plan::SelfHosted => false,
     });

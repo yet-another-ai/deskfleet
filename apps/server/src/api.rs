@@ -145,9 +145,21 @@ pub async fn accept_invite(
     b: web::Json<Token>,
 ) -> Result<web::Json<Value>> {
     let a = auth::user(&req, &s).await?;
-    Ok(web::Json(json!(
-        s.store.accept_invite(&a.user.id, &b.token).await?
-    )))
+    let team = match s
+        .store
+        .accept_invite_or_blocked_checkout(&a.user.id, &b.token)
+        .await?
+    {
+        deskfleet_control_store::AcceptInviteResult::Accepted(team) => team,
+        deskfleet_control_store::AcceptInviteResult::BlockedByOpenCheckout { team_id } => {
+            s.billing
+                .accept_invite_after_expiring_open_checkout(
+                    &s.store, &team_id, &a.user.id, &b.token,
+                )
+                .await?
+        }
+    };
+    Ok(web::Json(json!(team)))
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

@@ -38,12 +38,14 @@ impl BillingService {
             return Ok(prices.clone());
         }
         let result = tokio::try_join!(
+            self.display_price("solo", "month"),
             self.display_price("go", "month"),
             self.display_price("pro", "month"),
+            self.display_price("solo", "year"),
             self.display_price("go", "year"),
             self.display_price("pro", "year"),
         );
-        let (go, pro, go_year, pro_year) = match result {
+        let (solo, go, pro, solo_year, go_year, pro_year) = match result {
             Ok(prices) => prices,
             Err(error) => {
                 // Cache failure as well, so following requests do not each retry
@@ -52,7 +54,7 @@ impl BillingService {
                 return Err(error);
             }
         };
-        let prices = Some(vec![go, pro, go_year, pro_year]);
+        let prices = Some(vec![solo, go, pro, solo_year, go_year, pro_year]);
         *cache = Some((Instant::now(), prices.clone()));
         Ok(prices)
     }

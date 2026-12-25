@@ -64,22 +64,24 @@ async fn public_catalog_reflects_deployment_and_shares_the_paid_prices() {
                 .iter()
                 .map(|p| p["plan"].as_str().unwrap())
                 .collect();
-            assert_eq!(plans, ["free", "go", "pro", "enterprise"]);
+            assert_eq!(plans, ["free", "solo", "go", "pro", "enterprise"]);
             assert_eq!(catalog["enterpriseContactEmail"], "sales@example.test");
             assert_eq!(catalog["paymentsAvailable"], true);
             assert_eq!(catalog["trialDays"], 7);
             assert_eq!(
                 catalog["prices"],
                 json!([
+                    {"plan":"solo","interval":"month","unitAmount":200,"currency":"usd"},
                     {"plan":"go","interval":"month","unitAmount":500,"currency":"usd"},
                     {"plan":"pro","interval":"month","unitAmount":1500,"currency":"usd"},
+                    {"plan":"solo","interval":"year","unitAmount":2000,"currency":"usd"},
                     {"plan":"go","interval":"year","unitAmount":5000,"currency":"usd"},
                     {"plan":"pro","interval":"year","unitAmount":15000,"currency":"usd"}
                 ])
             );
             let second: Value = test::call_and_read_body_json(&app, get()).await;
             assert_eq!(second, catalog);
-            assert_eq!(provider_state.lock().unwrap().price_reads.len(), 4);
+            assert_eq!(provider_state.lock().unwrap().price_reads.len(), 6);
         } else {
             assert_eq!(
                 catalog,

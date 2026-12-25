@@ -120,7 +120,7 @@ test("Free shows finite limits, relay as not included, and no billing actions fo
   expect(metric("turns").text()).toContain("30 per Session")
   expect(usage().find("[data-billing-offer]").exists()).toBe(false)
   expect(usage().text()).toContain("The Team owner can upgrade this Team.")
-  expect(usage().findAll("[data-plan-comparison]")).toHaveLength(3)
+  expect(usage().findAll("[data-plan-comparison]")).toHaveLength(4)
 })
 
 test("metered relay shows the remaining allowance and next reset", async () => {
@@ -139,7 +139,7 @@ test("Team admins choose an offer and reuse its checkout request id when retryin
     fake.central.billing.mockResolvedValue({ ...free(), canManageBilling: true })
     fake.central.checkout.mockRejectedValue(new Error("Try checkout again"))
   })
-  expect(usage().findAll("[data-billing-offer]").map(offer => offer.attributes("data-billing-offer"))).toEqual(["go", "pro"])
+  expect(usage().findAll("[data-billing-offer]").map(offer => offer.attributes("data-billing-offer"))).toEqual(["solo", "go", "pro"])
   expect(usage().get("[data-billing-interval-option='month']").attributes("aria-pressed")).toBe("true")
   await button("Upgrade to Go")!.trigger("click"); await flushPromises()
   expect(usage().get('[role="alert"]').text()).toBe("Try checkout again")
@@ -186,10 +186,11 @@ test("annual billing creates a yearly checkout and keeps monthly request ids sep
   await usage().get("[data-billing-interval-option='year']").trigger("click")
   expect(usage().get("[data-billing-interval-option='year']").attributes("aria-pressed")).toBe("true")
   expect(usage().text()).toContain("Billed annually")
+  expect(usage().get('[data-plan-comparison="solo"]').text()).toContain("1 GiB")
   expect(usage().get('[data-plan-comparison="go"]').text()).toContain("2 GiB")
   expect(usage().get('[data-plan-comparison="pro"]').text()).toContain("20 GiB")
   expect(usage().get('[data-plan-comparison="free"]').text()).toContain("Current plan")
-  expect(usage().findAll("[data-plan-team-turn]").map(row => [row.attributes("data-plan-team-turn"), row.get("dd").text()])).toEqual([["false", "Not included"], ["false", "Not included"], ["true", "Included"]])
+  expect(usage().findAll("[data-plan-team-turn]").map(row => [row.attributes("data-plan-team-turn"), row.get("dd").text()])).toEqual([["false", "Not included"], ["false", "Not included"], ["false", "Not included"], ["true", "Included"]])
   await button("Upgrade to Go")!.trigger("click"); await flushPromises()
   expect(fake.central.checkout.mock.calls[0]).toEqual(["team-1", { plan: "go", requestId: expect.any(String), interval: "year", start: "immediate" }])
   const yearlyId = fake.central.checkout.mock.calls[0]![1].requestId
@@ -356,7 +357,7 @@ test("comparison uses server allowances for the current plan and stays visible t
   expect(pro.text()).toContain("512 B")
   expect(current.text()).toContain("Unlimited")
   expect(current.find("button").exists()).toBe(false)
-  expect(usage().findAll("[data-plan-comparison]")).toHaveLength(3)
+  expect(usage().findAll("[data-plan-comparison]")).toHaveLength(4)
   expect(button("Manage billing")).toBeDefined()
 })
 
@@ -364,7 +365,7 @@ test("a closed rollout hides credit allowances across usage and the catalog", as
   await setup(fake => fake.central.billing.mockResolvedValue(free()))
   expect(usage().find("[data-team-usage=tokens]").exists()).toBe(false)
   expect(usage().text()).not.toContain("Monthly credits")
-  expect(usage().findAll("[data-plan-comparison]")).toHaveLength(3)
+  expect(usage().findAll("[data-plan-comparison]")).toHaveLength(4)
 })
 
 test.each([
@@ -470,6 +471,36 @@ test.each([
   expect(trackEvent).toHaveBeenCalledWith("billing_checkout", expect.objectContaining({ outcome: "failed", reason: "trial_unavailable" }))
   expect(button("Upgrade to Pro")).toBeDefined()
   expect(button("Pay now (Alipay accepted)")).toBeUndefined()
+})
+
+test("Solo displays 1 GiB relay and 1-member cap, and requires 1 or fewer members to subscribe", async () => {
+  const overLimit = await setup(fake => fake.central.billing.mockResolvedValue({
+    ...free({ relayedBytes: "0", activeSessionCount: 1, memberCount: 2 }),
+    canManageBilling: true,
+    prices: [
+      { plan: "solo", interval: "month", unitAmount: 200, currency: "usd" },
+      { plan: "go", interval: "month", unitAmount: 500, currency: "usd" },
+    ],
+  }))
+  const soloCard = () => usage().get('[data-plan-comparison="solo"]')
+  expect(soloCard().text()).toContain("Solo")
+  expect(soloCard().text()).toContain("1 GiB")
+  expect(soloCard().text()).toContain("Requires 1 or fewer Team members.")
+  expect(soloCard().get("button").attributes("disabled")).toBeDefined()
+  await soloCard().get("button").trigger("click"); await flushPromises()
+  expect(overLimit.central.checkout).not.toHaveBeenCalled()
+
+  const singleMember = await setup(fake => fake.central.billing.mockResolvedValue({
+    ...free({ relayedBytes: "0", activeSessionCount: 1, memberCount: 1 }),
+    canManageBilling: true,
+    prices: [{ plan: "solo", interval: "month", unitAmount: 200, currency: "usd" }],
+  }))
+  expect(soloCard().text()).not.toContain("Requires 1 or fewer Team members.")
+  expect(soloCard().get("button").attributes("disabled")).toBeUndefined()
+  await button("Upgrade to Solo")!.trigger("click"); await flushPromises()
+  expect(singleMember.central.checkout).toHaveBeenCalledExactlyOnceWith("team-1", {
+    plan: "solo", requestId: expect.any(String), interval: "month", start: "immediate",
+  })
 })
 
 test("trialing subscriptions distinguish scheduled billing from trial cancellation", async () => {

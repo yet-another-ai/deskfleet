@@ -7,24 +7,26 @@ contains no live keys or provisioned Stripe objects.
 
 ## Configuration
 
-Set `DESKFLEET_DEPLOYMENT_MODE=hosted` to enforce Free/Go/Pro limits. With no Stripe
+Set `DESKFLEET_DEPLOYMENT_MODE=hosted` to enforce Free/Solo/Go/Pro limits. With no Stripe
 configuration, hosted Free and manually assigned Enterprise still work. To enable
-payments, configure all seven settings:
+payments, configure all nine settings:
 
 | Variable | Value |
 | --- | --- |
 | `DESKFLEET_STRIPE_SECRET_KEY` | Stripe test or live secret/restricted key with access to customers, Prices, subscriptions, invoices, Checkout, and Billing Portal |
 | `DESKFLEET_STRIPE_WEBHOOK_SECRET` | Signing secret for this deployment's webhook endpoint |
+| `DESKFLEET_STRIPE_SOLO_PRICE_ID` | Active monthly recurring Price for Solo |
 | `DESKFLEET_STRIPE_GO_PRICE_ID` | Active monthly recurring Price for Go |
 | `DESKFLEET_STRIPE_PRO_PRICE_ID` | Active monthly recurring Price for Pro |
+| `DESKFLEET_STRIPE_SOLO_YEARLY_PRICE_ID` | Active yearly recurring Price for Solo |
 | `DESKFLEET_STRIPE_GO_YEARLY_PRICE_ID` | Active yearly recurring Price for Go |
 | `DESKFLEET_STRIPE_PRO_YEARLY_PRICE_ID` | Active yearly recurring Price for Pro |
-| `DESKFLEET_STRIPE_PORTAL_CONFIGURATION_ID` | One Billing Portal configuration containing all four Go/Pro Prices |
+| `DESKFLEET_STRIPE_PORTAL_CONFIGURATION_ID` | One Billing Portal configuration containing all six Solo/Go/Pro Prices |
 
-Create two Stripe Products: Go and Pro. Each Product has one monthly and one
-yearly recurring Price. The four Price IDs must be distinct, share the same
-currency, use quantity one, and have a positive fixed amount. Go must be cheaper
-than Pro for each interval. The site's [plan quotas](identity-billing.md#plan-matrix) supply
+Create three Stripe Products: Solo, Go, and Pro. Each Product has one monthly and one
+yearly recurring Price. The six Price IDs must be distinct, share the same
+currency, use quantity one, and have a positive fixed amount. Solo must be cheaper
+than Go, and Go cheaper than Pro, for each interval. The site's [plan quotas](identity-billing.md#plan-matrix) supply
 monthly allowances for both billing intervals. Checkout accepts `interval` of `month` or `year` and selects
 the matching Price. When the site-wide free-trial duration (`trialDays`, configurable in
 **Site administration → Plan quotas**, default `7`, `0` disables trials, maximum `730`) is
@@ -60,7 +62,7 @@ no entitlements; only a server-verified paid invoice can establish paid coverage
 
 ## Display prices
 
-The Team billing summary includes `prices` for the four configured Go/Pro offers,
+The Team billing summary includes `prices` for the six configured Solo/Go/Pro offers,
 with `plan`, `interval`, `unitAmount` (Stripe minor units), and `currency`. The
 server retrieves and validates these through the same Prices API used by checkout,
 then caches the catalog for five minutes across requests. Only the request that
@@ -71,7 +73,7 @@ are sent to the client. A provider error returns `prices: null` while preserving
 current entitlements and usage; installations without payments return an empty list.
 Checkout continues to validate prices independently of the display cache.
 
-Plans & Usage compares Free, Go, and Pro allowances for all hosted Team members.
+Plans & Usage compares Free, Solo, Go, and Pro allowances for all hosted Team members.
 The current plan uses server-returned limits. Monthly/yearly selection displays
 the full price for that billing period; relay allowances remain monthly. The UI
 formats Stripe minor units according to the currency, including Stripe's ISK and
@@ -93,8 +95,8 @@ allow 30 seconds of HTTP caching. Responses with temporarily unavailable prices
 Create one Portal configuration with:
 
 - `subscription_update.enabled=true` and `default_allowed_updates=["price"]`.
-- Exactly the four configured Prices under their two Products: Go monthly/yearly
-  under Go, and Pro monthly/yearly under Pro.
+- Exactly the six configured Prices under their three Products: Solo monthly/yearly
+  under Solo, Go monthly/yearly under Go, and Pro monthly/yearly under Pro.
 - `subscription_update.proration_behavior="always_invoice"`.
 - No scheduled updates: `subscription_update.schedule_at_period_end.conditions=[]`.
 - `subscription_cancel.enabled=true` and `mode="at_period_end"`.

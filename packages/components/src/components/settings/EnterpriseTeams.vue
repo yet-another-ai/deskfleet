@@ -4,7 +4,7 @@ import { useDebounceFn } from "@vueuse/core"
 import { ref, watch } from "vue"
 import { useI18n } from "vue-i18n"
 import { intlLocale, type AppLocale } from "@deskfleet/client/i18n"
-import type { AdminTeamBilling } from "@deskfleet/client/billing"
+import type { AdminTeamBilling, HostedPlan } from "@deskfleet/client/billing"
 import type { SiteAdministrationApi } from "@deskfleet/client/central"
 import { failureMessage, type RecentAuthentication } from "../../composables/useRecentAuthentication.ts"
 import ConfirmDialog from "../common/ConfirmDialog.vue"
@@ -100,7 +100,7 @@ function subscriptionSummary(team: AdminTeamBilling): string {
   }
   return parts.join(" · ")
 }
-const grantPlan = ref<"free" | "go" | "pro" | "enterprise" | "none">("enterprise")
+const grantPlan = ref<HostedPlan | "none">("enterprise")
 const expiry = ref("")
 const reason = ref("")
 function openGrant(team: AdminTeamBilling): void {
@@ -170,7 +170,7 @@ void load({ cursor: null, search: "", index: 0, history: [null] })
       <label class="text-sm">{{ t("billing.grantPlan") }}
         <select v-model="grantPlan" class="ui-input mt-1">
           <option value="none">{{ t("billing.removeGrant") }}</option>
-          <option v-for="item in ['free', 'go', 'pro', 'enterprise']" :key="item" :value="item">{{ plan(item) }}</option>
+          <option v-for="item in ['free', 'solo', 'go', 'pro', 'enterprise']" :key="item" :value="item">{{ plan(item) }}</option>
         </select>
       </label>
       <label v-if="grantPlan !== 'none'" class="text-sm">{{ t("billing.grantExpiry") }}

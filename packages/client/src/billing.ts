@@ -1,5 +1,6 @@
-export type BillingPlan = "free" | "go" | "pro" | "enterprise" | "selfHosted"
+export type BillingPlan = "free" | "solo" | "go" | "pro" | "enterprise" | "selfHosted"
 export type HostedPlan = Exclude<BillingPlan, "selfHosted">
+export type PaidPlan = "solo" | "go" | "pro"
 /** Site-wide credits per token, encoded as exact decimal strings. */
 export interface CreditRates {
   input: string
@@ -21,10 +22,10 @@ export type BillingInterval = "month" | "year"
 /** Fixed provider-independent failures shared by IPC diagnostics and billing recovery. */
 export const BILLING_ERROR_CODES: ReadonlySet<string> = new Set([
   "payments_unavailable", "subscription_exists", "checkout_finished", "checkout_pending",
-  "trial_unavailable", "payment_required", "payment_provider_unavailable", "invalid_portal_configuration",
+  "trial_unavailable", "member_limit", "payment_required", "payment_provider_unavailable", "invalid_portal_configuration",
 ])
 export interface CheckoutSelection {
-  plan: "go" | "pro"
+  plan: PaidPlan
   start: "trial" | "immediate"
 }
 export interface CheckoutRequest extends CheckoutSelection {
@@ -32,7 +33,7 @@ export interface CheckoutRequest extends CheckoutSelection {
   requestId: string
 }
 export interface BillingPrice {
-  plan: "go" | "pro"
+  plan: PaidPlan
   interval: BillingInterval
   unitAmount: number
   currency: string
@@ -67,8 +68,8 @@ export interface TeamBilling {
   period: { start: string; end: string } | null
   nextResetAt: string | null
   enterpriseOverride: boolean
-  manualGrant?: { plan: "free" | "go" | "pro" | "enterprise"; expiresAt: string | null } | null
-  subscription: { plan: "go" | "pro"; status: string; paidThrough: string | null; cancelAtPeriodEnd: boolean } | null
+  manualGrant?: { plan: HostedPlan; expiresAt: string | null } | null
+  subscription: { plan: PaidPlan; status: string; paidThrough: string | null; cancelAtPeriodEnd: boolean } | null
   paymentsAvailable: boolean
   canManageBilling: boolean
   /** Site-wide free-trial duration in days (0 when disabled). */

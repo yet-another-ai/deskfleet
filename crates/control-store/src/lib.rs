@@ -51,6 +51,7 @@ pub use super_agent::{
     SuperAgentSessionSummary, TeamSuperAgentConfig, TeamSuperAgentConfigUpdate,
 };
 pub use team_turn::TeamTurnServer;
+pub use teams::AcceptInviteResult;
 pub use turn_usage::{TurnUsage, TurnUsageSide};
 
 use chrono::{SecondsFormat, Utc};

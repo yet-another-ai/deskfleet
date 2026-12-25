@@ -157,7 +157,7 @@ async fn site_routes_enforce_roles_validate_settings_and_recheck_revocations() {
     );
     let quotas: Vec<Value> =
         test::read_body_json(call!(get, quota_path, admin_token, &json!({}))).await;
-    assert_eq!(quotas.len(), 5);
+    assert_eq!(quotas.len(), 6);
     assert!(quotas.contains(&expected));
 
     // A visitor on the separate marketing site sees the operator's current allowances.
@@ -181,7 +181,7 @@ async fn site_routes_enforce_roles_validate_settings_and_recheck_revocations() {
     assert_eq!(
         pricing,
         json!({
-            "planCatalog": [quotas[0], quotas[1], expected],
+            "planCatalog": [quotas[0], quotas[1], quotas[2], expected],
             "prices": [],
             "paymentsAvailable": false,
             "trialDays": 0,

@@ -44,6 +44,12 @@ pub enum CheckoutStart {
     Immediate,
 }
 
+struct OpenCheckout {
+    request_id: String,
+    session_id: String,
+    open: bool,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Checkout {
@@ -174,6 +180,32 @@ impl BillingService {
                 "Manage the existing subscription in billing",
             ));
         }
+        let limits = store
+            .plan_limits(deskfleet_control_store::billing::Plan::paid(&request.plan)?)
+            .await?;
+        let member_count = store.team_member_count(team).await?;
+        if let Some(max_members) = limits.max_members
+            && member_count > max_members
+        {
+            if let Some(open) = store.open_checkout(team).await?
+                && store
+                    .plan_limits(deskfleet_control_store::billing::Plan::paid(&open.plan)?)
+                    .await?
+                    .max_members
+                    .is_some_and(|cap| member_count > cap)
+            {
+                let inspected = self
+                    .inspect_open_checkout(store, team, lease, &profile, open)
+                    .await?;
+                self.expire_open_checkout(store, team, lease, &inspected)
+                    .await?;
+            }
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "member_limit",
+                "This Team has more members than the selected plan allows",
+            ));
+        }
         let price = self
             .approved_price(&request.plan, &request.interval)
             .await?;
@@ -201,40 +233,11 @@ impl BillingService {
                 .complete_checkout(store, team, lease, &profile, &attempt, &price)
                 .await;
         }
-        let previous = if let Some(mut old) = store.open_checkout(team).await? {
-            if old.session_id.is_none() {
-                let old_price = self
-                    .approved_price(&old.plan, &old.billing_interval)
-                    .await?;
-                self.complete_checkout(store, team, lease, &profile, &old, &old_price)
-                    .await?;
-                old = store
-                    .checkout_attempt(&old.request_id)
-                    .await?
-                    .ok_or_else(ApiError::internal)?;
-            }
-            let session_id = old.session_id.ok_or_else(ApiError::internal)?;
-            let session = self
-                .stripe(
-                    Method::GET,
-                    &format!("checkout/sessions/{session_id}"),
-                    vec![],
-                    None,
-                )
-                .await?;
-            let open = match session["status"].as_str() {
-                Some("complete") => {
-                    return Err(ApiError::new(
-                        StatusCode::CONFLICT,
-                        "checkout_pending",
-                        "Payment is being synchronized",
-                    ));
-                }
-                Some("open") => true,
-                Some("expired") => false,
-                _ => return Err(ApiError::internal()),
-            };
-            Some((old.request_id, session_id, open))
+        let previous = if let Some(old) = store.open_checkout(team).await? {
+            Some(
+                self.inspect_open_checkout(store, team, lease, &profile, old)
+                    .await?,
+            )
         } else {
             None
         };
@@ -243,18 +246,8 @@ impl BillingService {
         let trial_days = self
             .checkout_trial_days(store, &profile, request.start)
             .await?;
-        if let Some((request_id, session_id, open)) = previous {
-            if open {
-                self.stripe(
-                    Method::POST,
-                    &format!("checkout/sessions/{session_id}/expire"),
-                    vec![],
-                    Some(&format!("expire-{session_id}")),
-                )
-                .await?;
-            }
-            store
-                .update_checkout_attempt(team, lease, &request_id, &session_id, "expired", &[])
+        if let Some(previous) = previous {
+            self.expire_open_checkout(store, team, lease, &previous)
                 .await?;
         }
         let attempt = store
@@ -270,6 +263,137 @@ impl BillingService {
             .await?;
         self.complete_checkout(store, team, lease, &profile, &attempt, &price)
             .await
+    }
+    /// Expire an unpaid open checkout whose member cap would be exceeded by a
+    /// newly accepted member, while holding the Team's billing lease so no
+    /// concurrent checkout can race the membership insert.
+    pub async fn accept_invite_after_expiring_open_checkout(
+        &self,
+        store: &ControlStore,
+        team: &str,
+        user_id: &str,
+        token: &str,
+    ) -> Result<deskfleet_protocol::control::Team> {
+        if !self.enabled() {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "member_limit",
+                "A pending plan checkout limits Team membership",
+            ));
+        }
+        let lease = store.claim_billing_operation(team).await?.ok_or_else(|| {
+            ApiError::new(
+                StatusCode::CONFLICT,
+                "billing_busy",
+                "Another billing operation is in progress",
+            )
+        })?;
+        let result = self
+            .accept_invite_locked(store, team, user_id, token, &lease)
+            .await;
+        store.release_billing_operation(team, &lease).await?;
+        result
+    }
+    async fn accept_invite_locked(
+        &self,
+        store: &ControlStore,
+        team: &str,
+        user_id: &str,
+        token: &str,
+        lease: &str,
+    ) -> Result<deskfleet_protocol::control::Team> {
+        if let Some(open) = store.open_checkout(team).await? {
+            let plan = deskfleet_control_store::billing::Plan::paid(&open.plan)?;
+            let member_count = store.team_member_count(team).await?;
+            if store
+                .plan_limits(plan)
+                .await?
+                .max_members
+                .is_some_and(|cap| member_count >= cap)
+            {
+                let profile = store.billing_profile(team).await?;
+                let inspected = self
+                    .inspect_open_checkout(store, team, lease, &profile, open)
+                    .await?;
+                self.expire_open_checkout(store, team, lease, &inspected)
+                    .await?;
+            }
+        }
+        Ok(store.accept_invite(user_id, token).await?)
+    }
+    async fn inspect_open_checkout(
+        &self,
+        store: &ControlStore,
+        team: &str,
+        lease: &str,
+        profile: &BillingProfile,
+        mut old: CheckoutAttempt,
+    ) -> Result<OpenCheckout> {
+        if old.session_id.is_none() {
+            let old_price = self
+                .approved_price(&old.plan, &old.billing_interval)
+                .await?;
+            self.complete_checkout(store, team, lease, profile, &old, &old_price)
+                .await?;
+            old = store
+                .checkout_attempt(&old.request_id)
+                .await?
+                .ok_or_else(ApiError::internal)?;
+        }
+        let session_id = old.session_id.ok_or_else(ApiError::internal)?;
+        let session = self
+            .stripe(
+                Method::GET,
+                &format!("checkout/sessions/{session_id}"),
+                vec![],
+                None,
+            )
+            .await?;
+        let open = match session["status"].as_str() {
+            Some("complete") => {
+                return Err(ApiError::new(
+                    StatusCode::CONFLICT,
+                    "checkout_pending",
+                    "Payment is being synchronized",
+                ));
+            }
+            Some("open") => true,
+            Some("expired") => false,
+            _ => return Err(ApiError::internal()),
+        };
+        Ok(OpenCheckout {
+            request_id: old.request_id,
+            session_id,
+            open,
+        })
+    }
+    async fn expire_open_checkout(
+        &self,
+        store: &ControlStore,
+        team: &str,
+        lease: &str,
+        checkout: &OpenCheckout,
+    ) -> Result<()> {
+        if checkout.open {
+            self.stripe(
+                Method::POST,
+                &format!("checkout/sessions/{}/expire", checkout.session_id),
+                vec![],
+                Some(&format!("expire-{}", checkout.session_id)),
+            )
+            .await?;
+        }
+        store
+            .update_checkout_attempt(
+                team,
+                lease,
+                &checkout.request_id,
+                &checkout.session_id,
+                "expired",
+                &[],
+            )
+            .await?;
+        Ok(())
     }
     async fn checkout_trial_days(
         &self,

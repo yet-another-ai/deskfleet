@@ -399,7 +399,7 @@ impl ControlStore {
         actor_user_id: &str,
         trial_days: i32,
     ) -> Result<CheckoutAttempt> {
-        Plan::paid(plan)?;
+        let paid_plan = Plan::paid(plan)?;
         let interval = parse_interval(interval)?;
         if !(0..=MAX_TRIAL_DAYS).contains(&trial_days) {
             return Err(Error::Invalid(
@@ -411,6 +411,22 @@ impl ControlStore {
         let team = resource_id(team_id)?;
         let tx = self.db.begin().await?;
         lock_billing_operation(&tx, team, token).await?;
+        if self.hosted
+            && let Some(max_members) = super::plan_limits(&tx, paid_plan).await?.max_members
+        {
+            let count: i64 = one_query(
+                &tx,
+                Query::select()
+                    .expr_as(Expr::col(Asterisk).count(), "count")
+                    .from(crate::entities::cp_members::Entity)
+                    .and_where(Expr::col(crate::entities::cp_members::Column::TeamId).eq(team)),
+            )
+            .await?
+            .try_get("", "count")?;
+            if count > max_members {
+                return Err(Error::Conflict("member_limit"));
+            }
+        }
         let attempt = checkout(
             one_query(
                 &tx,

@@ -37,7 +37,7 @@ test("free owner sees compact borderless upgrade CTA without a machine", async (
 })
 
 test.each([
-  { plan: "go" as const }, { plan: "pro" as const }, { plan: "selfHosted" as const }, { canManageBilling: false },
+  { plan: "solo" as const }, { plan: "go" as const }, { plan: "pro" as const }, { plan: "selfHosted" as const }, { canManageBilling: false },
   { paymentsAvailable: false }, { manualGrant: { plan: "free" as const, expiresAt: null } },
   { subscription: { plan: "go" as const, status: "past_due", paidThrough: null, cancelAtPeriodEnd: false } },
 ])("hides sidebar billing entry for %j", async override => {
