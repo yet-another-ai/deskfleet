@@ -616,6 +616,7 @@ mod tests {
         let mut pipeline = CapturePipeline::new(
             DesktopConfig {
                 display_id: display.id,
+                emulator_id: None,
                 fps: 1.0,
                 bitrate_bps: 150_000,
                 max_bitrate_bps: 0,

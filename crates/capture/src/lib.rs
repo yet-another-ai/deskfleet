@@ -5,6 +5,7 @@
 
 mod audio;
 mod backend;
+mod bgra;
 mod error;
 mod frame;
 #[cfg(any(target_os = "macos", test))]
@@ -20,6 +21,9 @@ mod types;
 mod windows;
 
 pub use audio::AudioFrame;
+pub use bgra::BgraFrameUploader;
+#[cfg(target_os = "windows")]
+pub use bgra::create_default_d3d11_device;
 pub use error::CaptureError;
 pub use frame::{Frame, PixelFormat};
 pub use scale::FrameScaler;

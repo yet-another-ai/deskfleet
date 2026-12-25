@@ -1,4 +1,4 @@
-use deskfleet_native::media;
+use deskfleet_native::{android_emulator, media};
 use napi::Result;
 use napi_derive::napi;
 
@@ -62,8 +62,75 @@ pub async fn capture_displays() -> Result<Vec<DisplayInfo>> {
 }
 
 #[napi(object)]
+pub struct AndroidEmulatorInfo {
+    pub id: String,
+    pub name: String,
+    pub running: bool,
+    pub pid: Option<u32>,
+    pub serial: Option<String>,
+    pub grpc_port: Option<u32>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub codecs: Vec<String>,
+}
+
+impl From<android_emulator::AndroidEmulatorInfo> for AndroidEmulatorInfo {
+    fn from(info: android_emulator::AndroidEmulatorInfo) -> Self {
+        Self {
+            id: info.id,
+            name: info.name,
+            running: info.running,
+            pid: info.pid,
+            serial: info.serial,
+            grpc_port: info.grpc_port.map(u32::from),
+            width: info.width,
+            height: info.height,
+            codecs: info.codecs,
+        }
+    }
+}
+
+/// Discover running Android Emulators and installed AVDs on this host.
+#[napi]
+pub async fn list_android_emulators() -> Result<Vec<AndroidEmulatorInfo>> {
+    Ok(android_emulator::list_emulators()
+        .await
+        .map_err(native_error)?
+        .into_iter()
+        .map(Into::into)
+        .collect())
+}
+
+/// Start an installed Android AVD headless and wait until its gRPC endpoint is ready.
+#[napi]
+pub async fn start_android_emulator(avd_id: String) -> Result<AndroidEmulatorInfo> {
+    android_emulator::start_emulator(avd_id)
+        .await
+        .map(Into::into)
+        .map_err(native_error)
+}
+
+/// Gracefully shut down a running Android Emulator via gRPC.
+#[napi]
+pub async fn stop_android_emulator(id: String) -> Result<()> {
+    android_emulator::stop_emulator(id)
+        .await
+        .map_err(native_error)
+}
+
+/// Trigger a navigation/hardware action (`back`, `home`, `recents`, `power`, `rotate`).
+#[napi]
+pub async fn send_android_emulator_action(id: String, action: String) -> Result<()> {
+    android_emulator::send_emulator_action(id, action)
+        .await
+        .map_err(native_error)
+}
+
+#[napi(object)]
 pub struct DesktopConfig {
     pub display_id: u32,
+    /// Optional running Android Emulator ID for emulator preview streaming.
+    pub emulator_id: Option<String>,
     /// Enable mouse and keyboard input for this display after authorization.
     pub control: Option<bool>,
     pub force_codec: Option<bool>,
@@ -80,6 +147,7 @@ impl From<DesktopConfig> for media::DesktopConfig {
     fn from(config: DesktopConfig) -> Self {
         Self {
             display_id: config.display_id,
+            emulator_id: config.emulator_id,
             fps: config.fps.unwrap_or(60.0),
             bitrate_bps: config.bitrate_bps.unwrap_or(8_000_000),
             max_bitrate_bps: config.max_bitrate_bps.unwrap_or(0),

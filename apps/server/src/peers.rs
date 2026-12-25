@@ -268,6 +268,7 @@ async fn revoke_failed_setup(
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Start {
     display_id: Value,
+    emulator_id: Option<String>,
     audio: Option<bool>,
     fps: Option<u32>,
     bitrate_bps: Option<u32>,
@@ -299,7 +300,26 @@ pub async fn start(
     {
         return Err(ApiError::forbidden());
     }
-    Ok(web::Json(s.hub.request(&registration_id,"peer.start",json!({"peerId":p.as_str(),"displayId":b.display_id,"audio":b.audio,"fps":b.fps,"bitrateBps":b.bitrate_bps,"forceCodec":b.force_codec,"maxWidth":b.max_width,"maxHeight":b.max_height,"control":b.control,"preview":b.preview}),None).await?))
+    let mut payload = json!({
+        "peerId": p.as_str(),
+        "displayId": b.display_id,
+        "audio": b.audio,
+        "fps": b.fps,
+        "bitrateBps": b.bitrate_bps,
+        "forceCodec": b.force_codec,
+        "maxWidth": b.max_width,
+        "maxHeight": b.max_height,
+        "control": b.control,
+        "preview": b.preview,
+    });
+    if let Some(emulator_id) = &b.emulator_id {
+        payload["emulatorId"] = json!(emulator_id);
+    }
+    Ok(web::Json(
+        s.hub
+            .request(&registration_id, "peer.start", payload, None)
+            .await?,
+    ))
 }
 pub async fn close(
     req: HttpRequest,

@@ -247,6 +247,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                     DesktopStream::start(peer, DesktopConfig {
                         display_id: display.id,
+                        emulator_id: None,
                         fps: source_fps,
                         bitrate_bps: if preview { 150_000 } else { 8_000_000 },
                         max_bitrate_bps: 0,

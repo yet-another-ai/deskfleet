@@ -45,6 +45,13 @@ pub fn supported_codecs(display_id: u32) -> Result<Vec<Codec>, EncoderError> {
     Ok(codecs)
 }
 
+/// Probe standard video codecs (H.264/H.265/AV1) for host-side encoding of
+/// non-display sources (such as Android Emulator frames) without enumerating
+/// physical displays or prompting for screen-capture permissions.
+pub fn supported_codecs_for_host() -> Result<Vec<Codec>, EncoderError> {
+    backend::platform_supported_codecs_for_host()
+}
+
 enum EncoderImpl {
     Platform(Box<backend::PlatformEncoder>),
     PyroWave(Box<pyrowave_enc::PyroWaveVideoEncoder>),

@@ -57,6 +57,7 @@ interface AuthorizedPeer extends AuthorizedChannels {
   input?: DesktopInputChannel
   audioOffered?: boolean
   desktopStart?: "starting" | "started"
+  emulatorId?: string
   desktopViewer?: boolean
   desktopStreams?: RegistrationDesktopStreams
   drainingTerminalError?: boolean
@@ -158,7 +159,7 @@ export class AuthorizedPeers {
   #syncDesktopControllers(): void {
     const next = [...this.#peers.values()]
       .filter(peer => peer.authorization.purpose === "desktop" && peer.desktopStart === "started"
-        && peer.input?.controlling && !peer.local)
+        && peer.input?.controlling && !peer.local && !peer.emulatorId)
       .map(peer => ({
         peerId: peer.authorization.peerId,
         teamId: peer.authorization.teamId,
@@ -490,10 +491,11 @@ export class AuthorizedPeers {
       if (audio !== undefined) native.setDesktopAudio(audio)
       await native.startDesktop(capture, streams.pool ??= createDesktopStreamPool())
       this.#live(id, "desktop:stream")
+      owned.emulatorId = options.emulatorId
       await owned.input.started(options.control === true, options.audio ?? (owned.audioOffered === true))
       this.#live(id, "desktop:stream")
       owned.desktopStart = "started"
-      if (options.preview !== true) this.#markDesktopViewer(owned, true)
+      if (options.preview !== true && !options.emulatorId) this.#markDesktopViewer(owned, true)
       this.#syncDesktopControllers()
     } catch (error) {
       const startupError = desktopStartupFailure(error, native.takeMediaFailure?.())

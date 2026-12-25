@@ -378,6 +378,7 @@ export function useDesktopConnection(api: DesktopMediaApi) {
         remoteCandidates: [], remoteAdding: Promise.resolve(),
         start: {
           sessionId: id, displayId: options.displayId,
+          ...(options.emulatorId ? { emulatorId: options.emulatorId } : {}),
           ...(options.control ? { control: true } : {}),
           ...(options.fps === undefined ? {} : { fps: options.fps }),
           ...(options.bitrateBps === undefined ? {} : { bitrateBps: options.bitrateBps }),

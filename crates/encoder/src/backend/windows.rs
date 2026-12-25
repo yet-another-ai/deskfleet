@@ -97,6 +97,19 @@ pub(crate) fn supported_codecs(display_id: u32) -> Result<Vec<Codec>, EncoderErr
     ))
 }
 
+pub(crate) fn supported_codecs_for_host() -> Result<Vec<Codec>, EncoderError> {
+    let preference = Preference::current()?;
+    let (device, _context) = deskfleet_capture::create_default_d3d11_device()
+        .map_err(|error| EncoderError::Platform(format!("open default video adapter: {error}")))?;
+    Ok(probe_device_codecs(
+        preference,
+        &device,
+        windows::WindowsEncoder::probe_supported_codecs,
+        windows_mf::supported_codecs,
+        software::available,
+    ))
+}
+
 /// Both backends must inspect the same display device, including fallback probes.
 fn probe_device_codecs<D>(
     preference: Preference,

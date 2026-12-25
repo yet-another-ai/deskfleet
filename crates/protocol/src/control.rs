@@ -369,6 +369,10 @@ pub const MANAGEMENT_METHODS: &[&str] = &[
     "mcpServerUpdate",
     "mcpServerRemove",
     "mcpServerStatus",
+    "androidEmulatorList",
+    "androidEmulatorStart",
+    "androidEmulatorStop",
+    "androidEmulatorAction",
 ];
 
 /// Bindings consumed by the browser and daemon. JSON resource payloads

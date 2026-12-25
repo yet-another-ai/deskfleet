@@ -1,4 +1,6 @@
 import type {
+  AndroidEmulatorAction,
+  AndroidEmulatorSummary,
   DesktopCapabilities,
   DesktopErrorReason,
   DesktopEvent,
@@ -11,6 +13,8 @@ import type { RelayDeniedReason } from "./relay.ts"
 import type { NativeDesktopOptions } from "./native-desktop.ts"
 
 export type {
+  AndroidEmulatorAction,
+  AndroidEmulatorSummary,
   DesktopCapabilities,
   DesktopDisplay,
   DesktopErrorReason,
@@ -45,6 +49,10 @@ export interface DesktopMediaApi {
   connectionFailureReason?(sessionId: string): RelayDeniedReason | null | undefined
   target(options?: { background?: boolean }): Promise<LocalDesktopTarget>
   capabilities(): Promise<DesktopCapabilities>
+  androidEmulators?(): Promise<AndroidEmulatorSummary[]>
+  startAndroidEmulator?(id: string): Promise<AndroidEmulatorSummary>
+  stopAndroidEmulator?(id: string): Promise<void>
+  androidEmulatorAction?(id: string, action: AndroidEmulatorAction): Promise<void>
   /** Used only when a desktop input answer does not declare a protocol. */
   daemonVersion(): Promise<string>
   offer(options: DesktopOffer): Promise<{ sdp: string }>

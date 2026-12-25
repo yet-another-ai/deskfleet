@@ -34,8 +34,9 @@ pub use local_applications::{
     LocalApplication, LocalApplicationKind, open_local_application, scan_local_applications,
 };
 pub use media::{
-    DesktopConfig, DesktopStreamPool, DisplayInfo, capture_displays, desktop_audio_supported,
-    supported_video_codecs,
+    AndroidEmulatorInfo, DesktopConfig, DesktopStreamPool, DisplayInfo, capture_displays,
+    desktop_audio_supported, list_android_emulators, send_android_emulator_action,
+    start_android_emulator, stop_android_emulator, supported_video_codecs,
 };
 pub use nat::{NatFiltering, NatMapping, NatTestResult, NatTestStatus, test_nat};
 pub use network_cost::is_network_metered;

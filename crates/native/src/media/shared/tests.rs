@@ -202,6 +202,7 @@ fn video(value: u8, keyframe: bool) -> Packet {
 fn config() -> DesktopConfig {
     DesktopConfig {
         display_id: 1,
+        emulator_id: None,
         fps: 1.0,
         bitrate_bps: 150_000,
         max_bitrate_bps: 0,
