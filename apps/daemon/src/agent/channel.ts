@@ -7,6 +7,7 @@ import {
   type AgentActor, type AgentEvent, type AgentMethod, type AgentPermission, type AgentPreview, type AgentSnapshot,
 } from "@deskfleet/protocol/agent"
 import { parseSuperFeedbackUnsubscribe, type SuperFeedbackPush, type SuperFeedbackSubscribeResult } from "@deskfleet/protocol/super-agent-feedback"
+import { errorMessage } from "./store.ts"
 
 export type SuperHandler = (method: string, params: unknown, actor: AgentActor) => Promise<unknown>
 export type SuperFeedbackSubscribeHandler = (
@@ -71,7 +72,6 @@ function object(value: unknown): value is JsonObject {
 function rpcId(value: unknown): value is RpcId {
   return value === null || typeof value === "string" || typeof value === "number" && Number.isFinite(value)
 }
-function errorMessage(error: unknown): string { return error instanceof Error ? error.message : String(error) }
 
 async function encodeResult(json: string, size: number, compress: boolean): Promise<string> {
   if (!compress || size < 4096) return json

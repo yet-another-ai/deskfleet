@@ -120,16 +120,27 @@ async function connectHttp(
   }
 }
 
-/** Probes an HTTP MCP endpoint using Streamable HTTP first and falling back to legacy SSE per the MCP specification. */
+/** Probes an HTTP MCP endpoint using its configured protocol (or Streamable HTTP -> SSE auto-detection). */
 export async function probeMcpHttpProtocol(
-  target: { url: string; headers: Record<string, string> },
+  target: {
+    url: string
+    headers: Record<string, string>
+    protocol?: McpHttpProtocol
+    detectedProtocol?: McpDetectedHttpProtocol
+  },
   signal: AbortSignal,
   timeout = 10_000,
 ): Promise<McpDetectedHttpProtocol> {
   signal.throwIfAborted()
   const probeSignal = AbortSignal.any([signal, AbortSignal.timeout(timeout)])
   const connected = await connectHttp(
-    { transport: "http", url: target.url, headers: target.headers, protocol: "auto" },
+    {
+      transport: "http",
+      url: target.url,
+      headers: target.headers,
+      protocol: target.protocol ?? "auto",
+      ...(target.detectedProtocol ? { detectedProtocol: target.detectedProtocol } : {}),
+    },
     probeSignal,
     timeout,
     true,

@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import { setImmediate as nextTurn, setTimeout as delay } from "node:timers/promises"
 import { gunzipSync } from "node:zlib"
+import { RequestError } from "@agentclientprotocol/sdk/unstable"
 import { AgentChannel, type AgentChannelSessions } from "./channel.ts"
 import { AgentLiveState } from "./live.ts"
 import { AGENT_CHUNK_BYTES, AGENT_MESSAGE_BYTES, type AgentActor, type AgentElicitation, type AgentEvent, type AgentMethod, type AgentPermission, type AgentPreview, type AgentSnapshot } from "@deskfleet/protocol/agent"
@@ -907,4 +908,17 @@ test("unsubscribe during an in-flight subscribe suppresses buffered events, live
   assert.equal(h.messages.some(message => message.method === "_deskfleet/session/preview"), false)
   assert.equal(h.messages.some(message => message.method === "_deskfleet/session/live"), false)
   assert.equal(h.messages.some(message => message.method === "session/request_permission"), false)
+})
+
+test("AgentChannel serializes ACP RequestError data.details instead of bare Internal error", async t => {
+  const sessions = new Sessions()
+  sessions.handler = async () => {
+    throw RequestError.internalError({ details: "mcp-client(HomeAssistant): initial connection or tool synchronization failed" })
+  }
+  const h = attach(sessions)
+  t.after(() => h.channel.close())
+  await h.initialize()
+  h.request("err", "_deskfleet/session/list", {})
+  const reply = await h.waitFor(message => message.id === "err")
+  assert.equal(reply.error?.message, "Internal error: mcp-client(HomeAssistant): initial connection or tool synchronization failed")
 })

@@ -97,3 +97,55 @@ test("status stops in-flight checks when the inspector closes", async t => {
   inspector.close()
   await assert.rejects(pending, /stopping/u)
 })
+
+test("status inspection invalidates session availability cache and still reports real disconnect reasons", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "df-mcp-status-cache-"))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  t.mock.method(console, "warn", () => {})
+  let online = false
+  let probes = 0
+  const servers = new McpServers(directory, undefined, async () => {
+    probes++
+    if (!online) throw new Error("mDNS lookup timed out")
+    return "streamable-http"
+  }, 1_000, { availabilityTtlMs: 60_000 })
+  await servers.init()
+  const httpServer = await servers.create({
+    name: "HomeAssistant",
+    enabled: true,
+    transport: "http",
+    protocol: "streamable-http",
+    url: "http://homeassistant.local:8123/api/mcp",
+    headers: {},
+  })
+
+  // First session resolve filters it out and populates the unavailable cache.
+  assert.deepEqual(await servers.resolveAsync(), [])
+  assert.equal(probes, 1)
+  assert.deepEqual(await servers.resolveAsync(), [])
+  assert.equal(probes, 1, "cached unavailable state avoids immediate re-probe")
+
+  // Settings inspector still reports disconnected with the real failure reason.
+  const inspector = new McpServerInspector(servers, directory, {
+    list: async () => {
+      if (!online) throw new Error("getaddrinfo ENOTFOUND homeassistant.local")
+      return [{ name: "ha_turn_on" }]
+    },
+  })
+  t.after(() => inspector.close())
+  assert.deepEqual(await inspector.inspect(httpServer.id), {
+    status: "disconnected",
+    tools: [],
+    error: "getaddrinfo ENOTFOUND homeassistant.local",
+  })
+
+  // Once the server recovers and status is refreshed, the session availability cache is invalidated immediately.
+  online = true
+  assert.deepEqual(await inspector.inspect(httpServer.id), {
+    status: "connected",
+    tools: [{ name: "ha_turn_on" }],
+  })
+  const resolved = await servers.resolveAsync()
+  assert.equal(probes, 2, "inspect invalidated cached unavailability before TTL elapsed")
+  assert.deepEqual(resolved.map(server => server.name), ["HomeAssistant"])
+})

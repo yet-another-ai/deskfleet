@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promise
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { RequestError } from "@agentclientprotocol/sdk/unstable"
+import { extractErrorDataDetail, formatErrorMessage } from "@deskfleet/protocol/error-message"
 import { commandEnvironment } from "../acp/command-path.ts"
 import type { AgentConfig, AgentProvider } from "../acp/connection.ts"
 import { defaultAgentProvider, getAgentPlugin, getDaemonAgentProvider } from "../acp/registry.ts"
@@ -19,10 +20,9 @@ function testFailure(error: unknown): string {
   if ((error as { code?: unknown } | null)?.code === RequestError.authRequired().code) {
     return "Authentication required. Use the Log in button before testing the connection."
   }
-  const data = (error as { data?: unknown } | null | undefined)?.data
-  const details = data && typeof data === "object" && "details" in data ? data.details : undefined
-  if (typeof details === "string" && details.trim()) return details.trim()
-  return error instanceof Error ? error.message : String(error)
+  const detail = extractErrorDataDetail((error as { data?: unknown } | null | undefined)?.data)
+  if (detail) return detail
+  return formatErrorMessage(error)
 }
 
 /** Machine-local launch settings stay outside the synchronized conversation journal. */

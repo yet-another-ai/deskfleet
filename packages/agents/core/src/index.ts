@@ -1,4 +1,5 @@
 export { canContinueSession, connectAcpProcess, standardAcpProvider, supportsSteering } from "./acp.ts"
+export { extractErrorDataDetail, formatErrorMessage } from "@deskfleet/protocol/error-message"
 export { configureAdapterFallbackEntry, configureAdapterHost, hostedProcess } from "./adapter-host.ts"
 export { agentAuthStatus, AUTH_STATUS_UPDATE_METHOD } from "./auth-status.ts"
 export { createAcpFilesystem } from "./filesystem.ts"
