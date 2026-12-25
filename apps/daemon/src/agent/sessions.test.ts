@@ -498,23 +498,39 @@ test("a person can mark the latest completed result unread again", async t => {
   const unread = await markUnread()
   assert.equal(unread.session.lastReadSeq, String(BigInt(completionSeq) - 1n))
   assert.equal(unread.session.lastCompletedSeq, completionSeq)
+  assert.equal(unread.session.markedUnreadSeq, completionSeq)
   assert.equal(unread.session.updatedAt, acknowledged.session.updatedAt, "marking unread does not reorder recent Sessions")
   assert.ok(BigInt(unread.session.lastEventSeq) > BigInt(acknowledged.session.lastEventSeq))
   const repeated = await markUnread()
   assert.equal(repeated.session.lastEventSeq, unread.session.lastEventSeq, "an unread Session is not rewritten")
   assert.equal(repeated.session.lastReadSeq, unread.session.lastReadSeq)
+  assert.equal(repeated.session.markedUnreadSeq, completionSeq)
   const stale = await markRead(String(BigInt(completionSeq) - 1n))
   assert.equal(stale.session.lastReadSeq, unread.session.lastReadSeq, "an older watermark does not move the unread mark")
+  assert.equal(stale.session.markedUnreadSeq, completionSeq)
   const cleared = await markRead(completionSeq)
   assert.equal(cleared.session.lastReadSeq, completionSeq)
+  assert.equal(cleared.session.markedUnreadSeq, undefined)
+
+  // A newer completion upgrades a manual unread mark back to a natural completion unread.
+  const reMarked = await markUnread()
+  assert.equal(reMarked.session.markedUnreadSeq, completionSeq)
+  await f.submit("second completion").result
+  await until(f.read, () => f.provider.prompts.length === 2)
+  f.provider.finish()
+  const secondCompleted = await until(f.read, snapshot => snapshot.turns[1]?.state === "completed")
+  assert.ok(BigInt(secondCompleted.session.lastCompletedSeq!) > BigInt(completionSeq))
+  assert.equal(secondCompleted.session.markedUnreadSeq, undefined, "a newly completed turn clears any manual unread marker")
 
   await f.service.handle("_deskfleet/session/archive", { sessionId: f.sessionId, operationId: randomUUID() }, f.actor)
   const archived = await markRead((await f.read()).session.lastEventSeq)
   assert.equal(archived.session.archiveState, "archived")
+  assert.equal(archived.session.markedUnreadSeq, undefined)
   const operationId = randomUUID()
   const marked = await markUnread(f.bob, operationId)
   assert.equal(marked.session.archiveState, "archived")
   assert.equal(marked.session.lastReadSeq, String(BigInt(marked.session.lastCompletedSeq!) - 1n))
+  assert.equal(marked.session.markedUnreadSeq, marked.session.lastCompletedSeq)
   assert.equal(marked.session.updatedAt, archived.session.updatedAt)
   assert.deepEqual(await markUnread(f.bob, operationId), marked, "lost unread marks can be retried")
 
@@ -525,6 +541,7 @@ test("a person can mark the latest completed result unread again", async t => {
     const session = await restored.journal.session(f.sessionId)
     assert.equal(session.lastReadSeq, marked.session.lastReadSeq)
     assert.equal(session.lastCompletedSeq, marked.session.lastCompletedSeq)
+    assert.equal(session.markedUnreadSeq, marked.session.markedUnreadSeq)
   } finally { await restored.close() }
 })
 

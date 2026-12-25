@@ -479,7 +479,13 @@ test("dual-mode replay & unified sidebar counts: deduplicates same dispatched re
       await flushPromises()
       const collapsedHeaderUnread = wrapper.find('[data-machine-id="local-daemon"] > div [data-session-unread]').exists()
 
-      details = { ...details, pinnedDelegatedUnread, ws1ChildLinks, ws2ChildLinks, defaultHasUnread, unassignedLink, collapsedHeaderUnread }
+      // Manually marking the delegated Worker unread surfaces it even though SA already delivered seq 20.
+      agents.sessions["worker-delegated"]!.lastReadSeq = "19"
+      agents.sessions["worker-delegated"]!.markedUnreadSeq = "20"
+      await flushPromises()
+      const pinnedDelegatedManualUnread = wrapper.get('[data-pinned-session="worker-delegated"]').find('[data-session-unread="manual"]').exists()
+
+      details = { ...details, pinnedDelegatedUnread, pinnedDelegatedManualUnread, ws1ChildLinks, ws2ChildLinks, defaultHasUnread, unassignedLink, collapsedHeaderUnread }
     }
 
     wrapper.unmount()
@@ -497,6 +503,7 @@ test("dual-mode replay & unified sidebar counts: deduplicates same dispatched re
   expect(sa.totalUnread).toBe(5)
   expect(sa.summaryCalls).toBeGreaterThan(0)
   expect(sa.pinnedDelegatedUnread).toBe(false)
+  expect(sa.pinnedDelegatedManualUnread).toBe(true)
   expect(sa.ws1ChildLinks).toEqual([expect.stringContaining("/sessions/worker-independent")])
   expect(sa.ws2ChildLinks).toEqual([])
   expect(sa.defaultHasUnread).toBe(true)

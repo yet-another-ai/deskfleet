@@ -3,7 +3,7 @@ import type { SessionRefTarget } from "@deskfleet/protocol/session-reference"
 import { computed, inject, toValue, type MaybeRefOrGetter } from "vue"
 import { useI18n } from "vue-i18n"
 import { routerKey, type RouteLocationRaw } from "vue-router"
-import { sessionIsUnread, type SessionActivity } from "../services/agent-conversation.ts"
+import { sessionUnreadKind, type SessionActivity } from "../services/agent-conversation.ts"
 import { agentResourceContextKey } from "../services/agent-resources.ts"
 import { useAgentSessionsStore } from "../stores/agent-sessions.ts"
 import { useFleetStore } from "../stores/fleet.ts"
@@ -64,6 +64,7 @@ export function useSessionReference(
     if (isOwnerAgent) canOpen = Boolean(router)
     else if (target) canOpen = isCrossMachine ? Boolean(account && machine) : Boolean(router || account)
 
+    const unreadKind = session ? sessionUnreadKind(session) : false
     return {
       target, title, machineId, isCrossMachine, working, canOpen,
       machineName: machine?.name ?? (isCrossMachine ? machineId : undefined),
@@ -72,7 +73,8 @@ export function useSessionReference(
       providerIcon: loc?.session.providerIcon,
       providerTemplate: loc?.session.providerTemplate,
       archiveState: session?.archiveState,
-      unread: session ? sessionIsUnread(session) : false,
+      unread: Boolean(unreadKind),
+      unreadKind,
       offline: Boolean(target && !(isOwnerAgent && !target.machineId) && machine?.online === false),
       canOpenInNewWindow: target?.kind === "session" && canOpen && canOpenSessionInNewWindow(client),
     }

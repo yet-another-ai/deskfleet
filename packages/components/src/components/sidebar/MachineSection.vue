@@ -226,15 +226,15 @@ const defaultWorkspaceIndicator = computed(() => {
 })
 const defaultWorkspaceUnread = computed(() => {
   const row = sidebarSummary.value.defaultWorkspace
-  return defaultWorkspaceExpanded.value ? row.saUnread : row.unread
+  return defaultWorkspaceExpanded.value ? (row.saUnread ? "completed" as const : false) : row.unread
 })
 function workspaceIndicator(workspaceId: string, open: boolean): SessionIndicatorState | false {
   const row = sidebarSummary.value.workspaces.get(workspaceId)
   return row ? (open ? row.saWorking : row.working) : false
 }
-function workspaceUnread(workspaceId: string, open: boolean): boolean {
+function workspaceUnread(workspaceId: string, open: boolean) {
   const row = sidebarSummary.value.workspaces.get(workspaceId)
-  return row ? (open ? row.saUnread : row.unread) : false
+  return row ? (open ? (row.saUnread ? "completed" as const : false) : row.unread) : false
 }
 const workspaceActive = (workspaceId: string) => projectHome.value && route.name === "workspace-agent" && route.params.workspaceId === workspaceId && selectedMachine.value
 const workspaceDisplayName = (workspace: { id: string; name: string }) => repeatedNames.value.has(workspace.name) ? `${workspace.name} #${workspace.id}` : workspace.name
@@ -345,7 +345,7 @@ async function closeWorkspaceTerminal(terminalId: string): Promise<void> {
   catch (reason) { console.warn("[deskfleet] close terminal failed:", reason) }
 }
 const machineIndicator = computed(() => collapsed.value ? sidebarSummary.value.machineWorking : false)
-const machineHeaderUnread = computed(() => collapsed.value && sidebarSummary.value.machineUnread)
+const machineHeaderUnread = computed(() => collapsed.value ? sidebarSummary.value.machineUnread : false)
 const machineSummaryUnknown = computed(() => sidebarSummary.value.unknown)
 </script>
 
@@ -385,7 +385,7 @@ const machineSummaryUnknown = computed(() => sidebarSummary.value.unknown)
             </span>
             <MachineBatteryIndicator :machine-id="machine.id" :online="machine.online" />
             <SessionWorkingIndicator v-if="machineIndicator" :state="machineIndicator" />
-            <SessionUnreadIndicator v-if="machineHeaderUnread" />
+            <SessionUnreadIndicator v-if="machineHeaderUnread" :kind="machineHeaderUnread" />
           </CollapsibleTrigger>
           <div class="flex shrink-0 items-center gap-0.5">
             <UiButton
@@ -477,7 +477,7 @@ const machineSummaryUnknown = computed(() => sidebarSummary.value.unknown)
                 <MessageCircle :size="15" :stroke-width="1.75" class="shrink-0" aria-hidden="true" />
                 <span class="min-w-0 flex-1 truncate">{{ t("superAgent.defaultWorkspace") }}</span>
                 <SessionWorkingIndicator v-if="defaultWorkspaceIndicator" :state="defaultWorkspaceIndicator" />
-                <SessionUnreadIndicator v-else-if="defaultWorkspaceUnread" />
+                <SessionUnreadIndicator v-else-if="defaultWorkspaceUnread" :kind="defaultWorkspaceUnread" />
               </button>
               <CollapsibleTrigger v-if="defaultWorkspaceSessions.length" type="button" :aria-label="t('superAgent.toggleSessions', { name: t('superAgent.defaultWorkspace') })" :class="CHEVRON_BTN">
                 <ChevronRight :size="14" :stroke-width="1.75" class="ui-motion" :class="defaultWorkspaceExpanded && 'rotate-90'" aria-hidden="true" />
@@ -523,7 +523,7 @@ const machineSummaryUnknown = computed(() => sidebarSummary.value.unknown)
                 <MessageCircle :size="15" :stroke-width="1.75" class="shrink-0" aria-hidden="true" />
                 <span class="min-w-0 flex-1 truncate">{{ t(projectHome ? "superAgent.machineNav.unassigned" : "sidebar.chat") }}</span>
                 <SessionWorkingIndicator v-if="!open && sidebarSummary.unassigned.working" :state="sidebarSummary.unassigned.working" />
-                <SessionUnreadIndicator v-else-if="!open && sidebarSummary.unassigned.unread" />
+                <SessionUnreadIndicator v-else-if="!open && sidebarSummary.unassigned.unread" :kind="sidebarSummary.unassigned.unread" />
               </CollapsibleTrigger>
               <div class="flex shrink-0 items-center gap-0.5">
                 <div class="flex shrink-0 items-center gap-0.5 text-ui-text-faint ui-motion can-hover:max-w-0 can-hover:overflow-hidden can-hover:op-0 can-hover:pointer-events-none group-hover/chat:max-w-7 group-hover/chat:op-100 group-hover/chat:pointer-events-auto group-has-[:focus-visible]/chat:max-w-7 group-has-[:focus-visible]/chat:op-100 group-has-[:focus-visible]/chat:pointer-events-auto">
@@ -603,7 +603,7 @@ const machineSummaryUnknown = computed(() => sidebarSummary.value.unknown)
                   <span v-if="repeatedNames.has(workspace.name)" class="shrink-0 pr-1 text-xs text-ui-text-muted">#{{ workspace.id }}</span>
                   <span v-if="group.hidden" data-workspace-hidden-badge class="ui-badge shrink-0">{{ t("workspace.hiddenBadge") }}</span>
                   <SessionWorkingIndicator v-if="workspaceIndicator(workspace.id, open)" :state="workspaceIndicator(workspace.id, open)" />
-                  <SessionUnreadIndicator v-else-if="workspaceUnread(workspace.id, open)" />
+                  <SessionUnreadIndicator v-else-if="workspaceUnread(workspace.id, open)" :kind="workspaceUnread(workspace.id, open) || 'completed'" />
                 </component>
                 <div class="flex shrink-0 items-center gap-0.5">
                   <div class="flex shrink-0 items-center gap-0.5 text-ui-text-faint ui-motion can-hover:max-w-0 can-hover:overflow-hidden can-hover:op-0 can-hover:pointer-events-none group-hover/ws:max-w-20 group-hover/ws:op-100 group-hover/ws:pointer-events-auto group-has-[:focus-visible]/ws:max-w-20 group-has-[:focus-visible]/ws:op-100 group-has-[:focus-visible]/ws:pointer-events-auto">

@@ -8,7 +8,9 @@ import { useSessionRead } from "./useSessionRead.ts"
 
 const service = reactive({
   state: "connected",
+  sessions: {} as Record<string, AgentSessionView["snapshot"] extends infer S ? S extends { session: infer R } ? R : never : never>,
   views: {} as Record<string, AgentSessionView>,
+  lastMarkedUnread: {} as Record<string, { seq: string; token: number }>,
   markRead: vi.fn<(id: string, throughSeq: string) => Promise<void>>(),
 })
 vi.mock("../stores/agent-sessions.ts", () => ({ useAgentSessionsStore: () => service }))
@@ -32,6 +34,8 @@ function visibility(state: DocumentVisibilityState) {
 beforeEach(() => {
   service.state = "connected"
   service.views = { "30": view(), "31": view("7") }
+  service.sessions = { "30": service.views["30"]!.snapshot!.session, "31": service.views["31"]!.snapshot!.session }
+  service.lastMarkedUnread = {}
   service.markRead.mockReset().mockResolvedValue(undefined)
   visibility("visible")
 })
@@ -174,4 +178,47 @@ test("history progress does not duplicate an in-flight acknowledgement", async (
   response.reject(new Error("Connection lost"))
   await flushPromises()
   expect(service.markRead).toHaveBeenCalledTimes(1)
+})
+
+test("marking the open session unread while syncing or scrolled up does not bounce back to read when the latest completion settles", async () => {
+  const current = service.views["30"]!
+  current.snapshot!.session.lastReadSeq = "5"
+  service.views["31"]!.snapshot!.session.lastReadSeq = "7"
+  current.syncing = true
+  current.hasLater = true
+  const { sessionId } = setup()
+  await flushPromises()
+  expect(service.markRead).not.toHaveBeenCalled()
+
+  // Local markUnread updates lastMarkedUnread and rewinds lastReadSeq before syncing/paging settles.
+  service.lastMarkedUnread["30"] = { seq: "5", token: 1 }
+  current.snapshot!.session.lastReadSeq = "4"
+  current.snapshot!.session.markedUnreadSeq = "5"
+  current.syncing = false
+  current.hasLater = false
+  await flushPromises()
+  expect(service.markRead).not.toHaveBeenCalled()
+
+  // Leaving and opening the conversation again acknowledges the manual unread mark.
+  sessionId.value = "31"
+  await nextTick()
+  sessionId.value = "30"
+  await flushPromises()
+  expect(service.markRead).toHaveBeenCalledExactlyOnceWith("30", "5")
+})
+
+test("opening a session whose stale cache lacked markedUnreadSeq still acknowledges it once sync completes", async () => {
+  const current = service.views["30"]!
+  current.snapshot!.session.lastReadSeq = "5"
+  current.syncing = true
+  setup()
+  await flushPromises()
+  expect(service.markRead).not.toHaveBeenCalled()
+
+  // Daemon sync delivers a prior manual unread mark from another device while syncing.
+  current.snapshot!.session.lastReadSeq = "4"
+  current.snapshot!.session.markedUnreadSeq = "5"
+  current.syncing = false
+  await flushPromises()
+  expect(service.markRead).toHaveBeenCalledExactlyOnceWith("30", "5")
 })

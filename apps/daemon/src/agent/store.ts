@@ -229,7 +229,8 @@ export class AgentJournal {
         const index = events.findLastIndex(event => event.kind === "turn"
           && finished.has((event.payload as AgentTurn).id) && terminal(event.payload as AgentTurn))
         if (index < 0) throw new Error("Finishing a turn requires its journal event")
-        const completed = { ...changes.session ?? session,
+        const { markedUnreadSeq: _cleared, ...baseSession } = changes.session ?? session
+        const completed = { ...baseSession,
           lastCompletedSeq: String(BigInt(session.lastEventSeq) + BigInt(index) + 1n) }
         if (!events.some(event => event.kind === "session")) events.push(this.event(session.id, "session", completed))
         changes = { ...changes, session: completed, events }

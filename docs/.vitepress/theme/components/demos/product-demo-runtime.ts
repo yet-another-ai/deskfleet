@@ -195,8 +195,14 @@ export async function mountProductDemoApp(target: HTMLElement, options: ProductD
   agents.attend = async () => true
   agents.leave = async () => {}
   agents.markRead = async (id, throughSeq) => {
-    if (agents.sessions[id]) agents.sessions[id].lastReadSeq = throughSeq
-    if (agents.views[id]?.snapshot) agents.views[id].snapshot.session.lastReadSeq = throughSeq
+    if (agents.sessions[id]) {
+      agents.sessions[id].lastReadSeq = throughSeq
+      delete agents.sessions[id].markedUnreadSeq
+    }
+    if (agents.views[id]?.snapshot) {
+      agents.views[id].snapshot.session.lastReadSeq = throughSeq
+      delete agents.views[id].snapshot.session.markedUnreadSeq
+    }
   }
   agents.markUnread = async id => {
     const session = agents.sessions[id]
@@ -204,7 +210,11 @@ export async function mountProductDemoApp(target: HTMLElement, options: ProductD
     if (!session || !completed || BigInt(completed) === 0n || BigInt(completed) > BigInt(session.lastReadSeq ?? "0")) return
     const lastReadSeq = String(BigInt(completed) - 1n)
     session.lastReadSeq = lastReadSeq
-    if (agents.views[id]?.snapshot) agents.views[id].snapshot.session.lastReadSeq = lastReadSeq
+    session.markedUnreadSeq = completed
+    if (agents.views[id]?.snapshot) {
+      agents.views[id].snapshot.session.lastReadSeq = lastReadSeq
+      agents.views[id].snapshot.session.markedUnreadSeq = completed
+    }
   }
   agents.checkOperation = async () => undefined
   agents.agentConfiguration = async params => configuration(locale, params.provider, params.model, params.reasoningEffort)

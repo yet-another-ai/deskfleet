@@ -442,7 +442,7 @@ function restoreSessionMenuFocus(event: Event): void { event.preventDefault(); s
                       </span>
                       <span v-if="originHasStatus" class="inline-flex shrink-0 items-center gap-1">
                         <SessionWorkingIndicator v-if="originState.working" :state="originState.working" />
-                        <SessionUnreadIndicator v-else-if="originState.unread" />
+                        <SessionUnreadIndicator v-else-if="originState.unread" :kind="originState.unreadKind || 'completed'" />
                         <Archive v-else-if="originState.archiveState === 'archived'" :size="12" :stroke-width="1.9" class="shrink-0 text-ui-text-muted" :aria-label="t('agent.archivedBadge')" />
                         <Unplug v-if="originState.offline" :size="12" :stroke-width="1.9" class="shrink-0 text-ui-warning" :aria-label="t('machine.offline')" />
                       </span>

@@ -1,7 +1,7 @@
 import { expect, test } from "vitest"
 import { compactConversationSnapshot, type AgentEvent, type AgentTurn } from "@deskfleet/protocol/agent"
 import { agentElicitation, agentEvent, agentInput, agentPermission, agentSnapshot } from "../test/agent.ts"
-import { groupTranscript, projectConversation, sessionCanMarkUnread, sessionIsUnread, snapshotIsWorking, summarizeTools } from "./agent-conversation.ts"
+import { groupTranscript, mergeSessionUnreadKind, projectConversation, sessionCanMarkUnread, sessionIsUnread, sessionUnreadKind, snapshotIsWorking, summarizeTools } from "./agent-conversation.ts"
 const update = (seq: number, update: Record<string, unknown>) => agentEvent(seq, "acp", { sessionId: "provider-session", update } as AgentEvent["payload"])
 test("reconstructs text around tools without user echoes or mutating the durable journal", () => {
   const input = agentInput({ state: "delivered" })
@@ -183,6 +183,15 @@ test("unread completion compares durable sequence numbers without losing integer
   expect(sessionCanMarkUnread({ lastCompletedSeq: "0", lastReadSeq: "0" })).toBe(false)
   expect(sessionCanMarkUnread({ lastCompletedSeq: "9", lastReadSeq: "9" })).toBe(true)
   expect(sessionCanMarkUnread({ lastCompletedSeq: "9", lastReadSeq: "12" })).toBe(true)
+  expect(sessionUnreadKind(undefined)).toBe(false)
+  expect(sessionUnreadKind({ lastCompletedSeq: "9", lastReadSeq: "9" })).toBe(false)
+  expect(sessionUnreadKind({ lastCompletedSeq: "9", lastReadSeq: "8" })).toBe("completed")
+  expect(sessionUnreadKind({ lastCompletedSeq: "9", lastReadSeq: "8", markedUnreadSeq: "9" })).toBe("manual")
+  expect(sessionUnreadKind({ lastCompletedSeq: "12", lastReadSeq: "8", markedUnreadSeq: "9" })).toBe("completed")
+  expect(mergeSessionUnreadKind(false, false)).toBe(false)
+  expect(mergeSessionUnreadKind(false, "manual")).toBe("manual")
+  expect(mergeSessionUnreadKind("manual", "completed")).toBe("completed")
+  expect(mergeSessionUnreadKind("completed", "manual")).toBe("completed")
 })
 
 test.each(["starting", "running", "cancelling"] as const)("snapshotIsWorking projects a %s turn", state => {

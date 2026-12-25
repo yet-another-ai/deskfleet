@@ -2183,6 +2183,7 @@
     "copyFailed": "Could not copy the message. Try again.",
     "working": "Working",
     "unread": "Unread result",
+    "markedUnread": "Marked as unread",
     "markUnread": "Mark as unread",
     "workingFor": "Working for {duration}",
     "worked": "Worked",

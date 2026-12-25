@@ -223,11 +223,15 @@ test("pinned rows on another machine do not use this scope's live turns", async 
 test("pinned unread results follow each machine's metadata and yield to the working indicator", async () => {
   const { pins, agents, remoteSnapshot } = await render(true)
   agents.sessions["30"]!.lastCompletedSeq = "7"
+  agents.sessions["30"]!.lastReadSeq = "6"
+  agents.sessions["30"]!.markedUnreadSeq = "7"
   remoteSnapshot.session.lastCompletedSeq = "11"
   pins.pin("first", "30", "Local title")
   pins.pin("second", "30", "Remote title")
   await flushPromises()
-  expect(row("first").get("[data-session-unread]").text()).toBe("Unread result")
+  expect(row("first").get("[data-session-unread]").attributes("data-session-unread")).toBe("manual")
+  expect(row("first").get("[data-session-unread]").text()).toBe("Marked as unread")
+  expect(row("second").get("[data-session-unread]").attributes("data-session-unread")).toBe("completed")
   expect(row("second").get("[data-session-unread]").text()).toBe("Unread result")
 
   const live = agentSnapshot()

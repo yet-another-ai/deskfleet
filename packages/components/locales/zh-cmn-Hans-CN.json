@@ -2183,6 +2183,7 @@
     "copyFailed": "无法复制消息，请重试。",
     "working": "工作中",
     "unread": "未读结果",
+    "markedUnread": "手动标为未读",
     "markUnread": "标为未读",
     "workingFor": "已工作 {duration}",
     "worked": "已完成",
