@@ -491,17 +491,21 @@ launch failures surface as detection errors rather than missing installations.
 On Windows the bundled ACP profile checks the session workspace before the
 first `workspace-write` PowerShell call. A user can have Modify access yet lack
 `WRITE_OWNER`, which Windows requires to set the sandbox's Low integrity label.
-The check covers the root and samples up to 64 immediate children because a
-previous setup may have labeled only the root.
+The check covers the root and samples up to 64 immediate children. When the
+owner already has the required rights, the provider applies DSH's normal
+standing grant and checks the result before dispatch. Windows can label the
+root while leaving an existing child at a higher integrity level.
 
 For an affected owner-managed local workspace, the provider requests manual
 approval before running the command. Approval lets it temporarily grant the
 owner inheritable `WRITE_OWNER`, apply the normal DSH workspace rules and
 remove the temporary entry. The DSH capability, delete protection and Low
 label remain across sessions. A forced process termination during setup can
-interrupt cleanup. A rejection blocks that shell setup for the live session.
-The agent can still use its file tools. Read-only sessions, custom runners
-and external installations keep their existing behavior.
+interrupt cleanup. Parallel calls share the pending setup. An explicit
+rejection blocks that shell setup for the live session. If approval is
+cancelled or unavailable, or setup fails, a later call can request approval
+again. The agent can still use its file tools. Read-only sessions, custom
+runners and external installations keep their existing behavior.
 
 The Antigravity template runs the native
 [Antigravity CLI ACP server](https://antigravity.google/docs/cli/acp/) as

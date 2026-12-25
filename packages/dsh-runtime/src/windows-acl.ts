@@ -34,15 +34,19 @@ export async function apply(ctx: PluginContext, { entryPoint }: { entryPoint: st
     if (policy.mode !== "workspace-write") return next()
     let pending = prepared.get(agent.session)
     if (!pending) {
-      let decided = false
+      let rejected = false
       pending = prepareWorkspace(entryPoint, policy.workspaceRoot, async reason => {
         const decision = await ctx.approval.request({ agent, callId, signal, toolName: "deskfleet-windows-workspace-acl", reason })
-        decided = decision === "allowed-once" || decision === "rejected"
-        return decision === "allowed-once"
+        signal.throwIfAborted()
+        if (decision === "allowed-once") return true
+        if (decision === "cancelled") throw new Error("Workspace sandbox repair approval cancelled.")
+        if (decision !== "rejected") throw new Error("Workspace sandbox repair approval unavailable.")
+        rejected = true
+        return false
       }, signal)
-      // Parallel tools share one decision. Retry a cancelled or unavailable prompt on the next turn.
+      // Share in-flight work. Only success and an explicit refusal last for the session.
       prepared.set(agent.session, pending)
-      pending.catch(() => { if (!decided || signal.aborted) prepared.delete(agent.session) })
+      pending.catch(() => { if (!rejected || signal.aborted) prepared.delete(agent.session) })
     }
     await pending
     signal.throwIfAborted()
@@ -136,11 +140,11 @@ function windowsSecurity(backend: string, workspaceSid: string) {
     if (code) throw new Error("Cannot apply workspace permissions (Win32 " + code + ")")
   }
 
-  function needsRepair(root: string) {
+  function inspect(root: string) {
     const state = withHandle(root, READ_CONTROL | WRITE_DAC, read)
-    if (!state?.owned || !state.entries.length) return false
+    if (!state?.owned || !state.entries.length) return "skip"
     const standing = state.low && state.entries.some(entry => entry[0] === 0 && entry.subarray(8).equals(capability))
-    if (!standing && !withHandle(root, WRITE_OWNER, () => true)) return true
+    if (!standing && !withHandle(root, WRITE_OWNER, () => true)) return "repair"
     // DSH caches the root even if Windows could not propagate its Low label.
     // Bound the probe independently of the checkout size. A disappearing or
     // locked child is not evidence that the workspace needs new permissions.
@@ -153,11 +157,11 @@ function windowsSecurity(backend: string, workspaceSid: string) {
         const path = join(root, child.name)
         try {
           const info = withHandle(path, READ_CONTROL, read)
-          if (info?.owned && !info.low && (standing || !withHandle(path, WRITE_OWNER, () => true))) return true
+          if (info?.owned && !info.low && (standing || !withHandle(path, WRITE_OWNER, () => true))) return "repair"
         } catch { /* best-effort child sample */ }
       }
     } finally { children.closeSync() }
-    return false
+    return standing ? "ready" : "uninitialized"
   }
 
   function repair(root: string, apply: () => void) {
@@ -193,7 +197,7 @@ function windowsSecurity(backend: string, workspaceSid: string) {
     })
     if (!result) throw new Error("Cannot open the workspace for sandbox setup")
   }
-  return { driveType, needsRepair, repair }
+  return { driveType, inspect, repair }
 }
 
 /** Only the bundled ACP process calls this, before dispatching the first confined shell. */
@@ -207,7 +211,19 @@ export async function prepareWorkspace(entryPoint: string, workspace: string, ap
   if (isTempRootInsideWorkspace(root, tmpdir())) return
   const workspaceSid = workspaceWriteSid(root)
   const security = windowsSecurity(backend, workspaceSid)
-  if (security.driveType(drive) !== 3 || !security.needsRepair(root)) return
+  if (security.driveType(drive) !== 3) return
+  signal.throwIfAborted()
+  let state = security.inspect(root)
+  if (state === "skip" || state === "ready") return
+  if (state === "uninitialized") {
+    // WRITE_OWNER permits DSH to set the root label, but does not prove that
+    // children inherited it. Verify the normal standing grant before dispatch.
+    const grant = AclWriteGrant.create(workspaceSid)
+    try { grant.add(root, true) } finally { grant.dispose() }
+    state = security.inspect(root)
+    if (state === "ready") return
+    if (state !== "repair") throw new Error("Cannot verify the DSH workspace grant")
+  }
   const identity = lstatSync(root, { bigint: true })
   const message = "Repair the DeepSeek sandbox for " + root + "? Temporarily grant your account WRITE_OWNER on this tree to propagate the sandbox write rule and Low integrity label. The sandbox rules remain."
   if (!await approve(message)) throw new Error("Workspace sandbox repair declined. Do not retry or change ACLs. Use file tools or report the blocked shell.")
@@ -219,9 +235,9 @@ export async function prepareWorkspace(entryPoint: string, workspace: string, ap
       if (!current.isDirectory() || current.dev !== identity.dev || current.ino !== identity.ino || realpathSync.native(root) !== root) {
         throw new Error("Workspace changed during approval")
       }
-      if (!security.needsRepair(root)) return
+      if (security.inspect(root) === "ready") return
       security.repair(root, apply)
-      if (security.needsRepair(root)) throw new Error("Windows could not propagate the DSH sandbox grant. Stop and report the workspace permissions issue.")
+      if (security.inspect(root) !== "ready") throw new Error("Windows could not propagate the DSH sandbox grant. Stop and report the workspace permissions issue.")
     })
   } finally { grant.dispose() }
 }
