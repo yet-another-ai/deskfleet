@@ -6,6 +6,84 @@ use std::borrow::Cow;
 
 const CHUNK: usize = 32 * 1024;
 
+// Object order cannot affect size. Avoid sorting or materializing an entire
+// event just to decide whether it needs paging.
+fn json_units(value: &Value) -> usize {
+    fn string_units(text: &str) -> usize {
+        2 + text
+            .chars()
+            .map(|c| match c {
+                '"' | '\\' | '\x08' | '\t' | '\n' | '\x0c' | '\r' => 2,
+                '\x00'..='\x1f' => 6,
+                _ => c.len_utf16(),
+            })
+            .sum::<usize>()
+    }
+    match value {
+        Value::Null | Value::Bool(true) => 4,
+        Value::Bool(false) => 5,
+        Value::String(text) => string_units(text),
+        Value::Number(n) => dragonbox_ecma::Buffer::new()
+            .format_finite(n.as_f64().expect("finite JSON number"))
+            .len(),
+        Value::Array(items) => {
+            2 + items.len().saturating_sub(1) + items.iter().map(json_units).sum::<usize>()
+        }
+        Value::Object(fields) => {
+            2 + fields.len().saturating_sub(1)
+                + fields
+                    .iter()
+                    .map(|(key, item)| string_units(key) + 1 + json_units(item))
+                    .sum::<usize>()
+        }
+    }
+}
+
+// JSONB loses insertion order and rewrites numbers. Match bodyJson in
+// agent-history-content.ts, including non-BMP keys and exponent formatting.
+fn body_json(value: &Value) -> String {
+    fn write(out: &mut Vec<u8>, value: &Value) {
+        match value {
+            Value::Object(fields) => {
+                let mut fields: Vec<_> = fields.iter().collect();
+                fields.sort_unstable_by(|(a, _), (b, _)| a.encode_utf16().cmp(b.encode_utf16()));
+                out.push(b'{');
+                for (i, (key, item)) in fields.into_iter().enumerate() {
+                    if i > 0 {
+                        out.push(b',');
+                    }
+                    serde_json::to_writer(&mut *out, key).expect("serialize JSON key to memory");
+                    out.push(b':');
+                    write(out, item);
+                }
+                out.push(b'}');
+            }
+            Value::Array(items) => {
+                out.push(b'[');
+                for (i, item) in items.iter().enumerate() {
+                    if i > 0 {
+                        out.push(b',');
+                    }
+                    write(out, item);
+                }
+                out.push(b']');
+            }
+            Value::Number(n) => {
+                let number = n.as_f64().expect("finite JSON number");
+                out.extend_from_slice(
+                    dragonbox_ecma::Buffer::new()
+                        .format_finite(number)
+                        .as_bytes(),
+                );
+            }
+            _ => serde_json::to_writer(out, value).expect("serialize JSON scalar to memory"),
+        }
+    }
+    let mut out = Vec::new();
+    write(&mut out, value);
+    String::from_utf8(out).expect("JSON is UTF-8")
+}
+
 fn part(text: &str, index: u32) -> Result<(&str, usize)> {
     let start = index as usize * CHUNK;
     let mut units = 0;
@@ -30,7 +108,7 @@ fn part(text: &str, index: u32) -> Result<(&str, usize)> {
 fn body(value: &Value) -> Cow<'_, str> {
     if let Some(text) = value
         .as_array()
-        .filter(|a| a.len() == 1)
+        .filter(|a| a.len() == 1 && a[0]["type"] == "text")
         .and_then(|a| a[0].get("text"))
         .and_then(Value::as_str)
     {
@@ -41,53 +119,61 @@ fn body(value: &Value) -> Cow<'_, str> {
     {
         return Cow::Borrowed(text);
     }
-    Cow::Owned(value.to_string())
+    Cow::Owned(body_json(value))
+}
+
+fn project_content(event: &mut Value, index: u32) -> Result<bool> {
+    let (path, empty) = match event["kind"].as_str() {
+        Some("input") if event["payload"]["content"].is_array() => {
+            ("/payload/content", json!([{"type":"text","text":""}]))
+        }
+        Some("acp")
+            if matches!(
+                event["payload"]["update"]["sessionUpdate"].as_str(),
+                Some("agent_message_chunk" | "agent_thought_chunk" | "user_message_chunk")
+            ) =>
+        {
+            ("/payload/update/content", json!({"type":"text","text":""}))
+        }
+        _ => return Ok(false),
+    };
+    let Some(slot) = event.pointer_mut(path) else {
+        return Ok(false);
+    };
+    let content = std::mem::replace(slot, empty);
+    // Choose a stable representation for every page before slicing. Reserve
+    // six units per escaped character plus 64 for historyPart, as in the daemon.
+    if json_units(event) + 64 > CHUNK * 2 {
+        *event.pointer_mut(path).unwrap() = content;
+        return Ok(false);
+    }
+    let text = body(&content);
+    let (text, count) = part(&text, index)?;
+    let slot = event.pointer_mut(path).unwrap();
+    if slot.is_array() {
+        slot[0]["text"] = text.into();
+    } else {
+        slot["text"] = text.into();
+    }
+    event["historyPart"] = json!({"index":index,"count":count});
+    Ok(true)
 }
 
 pub(super) fn project(event: &mut Value, index: u32) -> Result<()> {
-    if event.to_string().encode_utf16().count() <= CHUNK * 2 {
+    if json_units(event) <= CHUNK * 2 || project_content(event, index)? {
         return Ok(());
+    }
+    if event["kind"] == "command" {
+        let params = std::mem::replace(&mut event["payload"]["params"], json!({}));
+        if json_units(event) <= CHUNK * 8 {
+            return Ok(());
+        }
+        event["payload"]["params"] = params;
     }
     let payload = &event["payload"];
     let update = &payload["update"];
     let kind = event["kind"].as_str().unwrap_or_default();
     let activity = update["sessionUpdate"].as_str().unwrap_or_default();
-    let mut output = match kind {
-        "input" if payload["content"].is_array() => {
-            let text = body(&payload["content"]);
-            let (text, count) = part(&text, index)?;
-            let mut entry = event.clone();
-            entry["payload"]["content"] = json!([{"type":"text","text":text}]);
-            entry["historyPart"] = json!({"index":index,"count":count});
-            Some(entry)
-        }
-        "acp"
-            if matches!(
-                activity,
-                "agent_message_chunk" | "agent_thought_chunk" | "user_message_chunk"
-            ) =>
-        {
-            let text = body(&update["content"]);
-            let (text, count) = part(&text, index)?;
-            let mut entry = event.clone();
-            entry["payload"]["update"]["content"] = json!({"type":"text","text":text});
-            entry["historyPart"] = json!({"index":index,"count":count});
-            Some(entry)
-        }
-        "command" => {
-            let mut entry = event.clone();
-            entry["payload"]["params"] = json!({});
-            Some(entry)
-        }
-        _ => None,
-    };
-    if let Some(entry) = output
-        .take()
-        .filter(|entry| entry.to_string().encode_utf16().count() <= CHUNK * 8)
-    {
-        *event = entry;
-        return Ok(());
-    }
     let is_tool = kind == "acp" && matches!(activity, "tool_call" | "tool_call_update");
     let text = if is_tool {
         let blocks = update["content"].as_array();
@@ -104,10 +190,10 @@ pub(super) fn project(event: &mut Value, index: u32) -> Result<()> {
         {
             Cow::Borrowed(text)
         } else {
-            Cow::Owned(update.to_string())
+            Cow::Owned(body_json(update))
         }
     } else {
-        Cow::Owned(payload.to_string())
+        Cow::Owned(body_json(payload))
     };
     let (text, count) = part(&text, index)?;
     let tool = if is_tool {
@@ -157,6 +243,12 @@ pub(super) fn project(event: &mut Value, index: u32) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn size_check_counts_the_same_units_as_the_page_text() {
+        let value = json!({"x\n": [null, true, false, -0.0, 0.000001, 1e21, "😀\"\\\x08\t\n\x0c\r\x00\x1f", {}, []]});
+        assert_eq!(json_units(&value), body_json(&value).encode_utf16().count());
+    }
+
     #[test]
     fn utf16_page_boundaries_preserve_surrogate_pairs() {
         let value = format!("{}😀z", "x".repeat(CHUNK - 1));

@@ -234,10 +234,17 @@ async fn state_and_ordered_events_commit_atomically_and_replay_after_restart() {
         [1, 2, 3]
     );
     assert_eq!(result.events[2].event.payload["lastEventSeq"], "3");
-    for (tail, expected) in [(false, 0), (true, 2)] {
+    // A single oversized event must still advance the reader. The requested
+    // range can end before, at, or after the last committed event.
+    for (tail, after, limit, expected) in [
+        (false, 0, 3, 0),
+        (true, 0, 2, 1),
+        (true, 0, 3, 2),
+        (true, 1, 100, 2),
+    ] {
         assert_eq!(
             local
-                .agent_history_page(created.session.id, 0.into(), 3, Some(1), tail)
+                .agent_history_page(created.session.id, after.into(), limit, Some(1), tail)
                 .await
                 .unwrap(),
             result.events[expected..=expected]

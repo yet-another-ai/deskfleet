@@ -26,15 +26,15 @@ pub(super) fn history_sequences(
     let through = after.saturating_add(i64::from(limit));
     // SQLite length(TEXT) counts code points; length(BLOB) counts bytes.
     let length = Func::cust(Alias::new("length")).arg(Expr::col(RecordJson).cast_as("blob"));
+    let window = WindowStatement::new()
+        .order_by(Seq, if tail { Order::Desc } else { Order::Asc })
+        .to_owned();
     let sized = Query::select()
         .column(Seq)
-        .expr_window_as(
-            Func::sum(length),
-            WindowStatement::new()
-                .order_by(Seq, if tail { Order::Desc } else { Order::Asc })
-                .to_owned(),
-            Alias::new("page_bytes"),
-        )
+        .expr_window_as(Func::sum(length), window.clone(), Alias::new("page_bytes"))
+        // The requested end can be beyond the journal. Always admit the
+        // first existing row in scan order, even when it alone is too large.
+        .expr_window_as(Expr::col(Seq).count(), window, Alias::new("page_position"))
         .from(agent_event::Entity)
         .and_where(Expr::col(SessionId).eq(id))
         .and_where(Expr::col(Seq).gt(after))
@@ -46,11 +46,7 @@ pub(super) fn history_sequences(
         .and_where(
             Expr::col(Alias::new("page_bytes"))
                 .lte(i64::from(bytes))
-                .or(Expr::col(Seq).eq(if tail {
-                    through
-                } else {
-                    after.saturating_add(1)
-                })),
+                .or(Expr::col(Alias::new("page_position")).eq(1)),
         )
         .to_owned()
 }

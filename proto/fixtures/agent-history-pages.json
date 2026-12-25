@@ -1,0 +1,56 @@
+[
+  {
+    "name": "text input",
+    "kind": "input",
+    "payload": {"content":[{"type":"text","text":"@long@"}]},
+    "body": "@long@"
+  },
+  {
+    "name": "non-text input with a text extension",
+    "kind": "input",
+    "payload": {"content":[{"type":"resource_link","text":"@long@","uri":"file:///tmp/test","name":"file"}]},
+    "body": "[{\"name\":\"file\",\"text\":\"@long@\",\"type\":\"resource_link\",\"uri\":\"file:///tmp/test\"}]"
+  },
+  {
+    "name": "mixed input",
+    "kind": "input",
+    "payload": {"content":[{"type":"text","text":"before"},{"type":"image","mimeType":"image/png","data":"@long@"}]},
+    "body": "[{\"text\":\"before\",\"type\":\"text\"},{\"data\":\"@long@\",\"mimeType\":\"image/png\",\"type\":\"image\"}]"
+  },
+  {
+    "name": "nested tool result",
+    "kind": "acp",
+    "payload": {"sessionId":"provider","update":{"toolCallId":"t","sessionUpdate":"tool_call_update","rawOutput":{"2":1e-7,"10":1e+21,"zz":"@long@","a":0.000001,"Ｚ":true,"😀":{"z":0.000015,"a":100000000000000000000}}}},
+    "body": "{\"rawOutput\":{\"10\":1e+21,\"2\":1e-7,\"a\":0.000001,\"zz\":\"@long@\",\"😀\":{\"a\":100000000000000000000,\"z\":0.000015},\"Ｚ\":true},\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"t\"}"
+  },
+  {
+    "name": "tool with falsy input",
+    "kind": "acp",
+    "payload": {"sessionId":"provider","update":{"sessionUpdate":"tool_call","toolCallId":"t","title":"Run","rawOutput":"@long@","rawInput":false}},
+    "body": "{\"rawInput\":false,\"rawOutput\":\"@long@\",\"sessionUpdate\":\"tool_call\",\"title\":\"Run\",\"toolCallId\":\"t\"}"
+  },
+  {
+    "name": "tool with oversized notification metadata",
+    "kind": "acp",
+    "payload": {"_meta":{"pad":"@long@@long@@long@@long@","deskfleet":{"subagent":true}},"sessionId":"provider","update":{"sessionUpdate":"tool_call_update","toolCallId":"t","rawOutput":"@long@"}},
+    "body": "@long@"
+  },
+  {
+    "name": "short message with oversized extension",
+    "kind": "acp",
+    "payload": {"sessionId":"provider","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"hello"},"_meta":{"pad":"@long@@long@@long@@long@"}}},
+    "body": "{\"sessionId\":\"provider\",\"update\":{\"_meta\":{\"pad\":\"@long@@long@@long@@long@\"},\"content\":{\"text\":\"hello\",\"type\":\"text\"},\"sessionUpdate\":\"agent_message_chunk\"}}"
+  },
+  {
+    "name": "non-text message",
+    "kind": "acp",
+    "payload": {"sessionId":"provider","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"audio","mimeType":"audio/wav","data":"@long@"}}},
+    "body": "{\"data\":\"@long@\",\"mimeType\":\"audio/wav\",\"type\":\"audio\"}"
+  },
+  {
+    "name": "uncommon ACP update",
+    "kind": "acp",
+    "payload": {"sessionId":"provider","update":{"sessionUpdate":"custom","data":"@long@","count":0.00001}},
+    "body": "{\"sessionId\":\"provider\",\"update\":{\"count\":0.00001,\"data\":\"@long@\",\"sessionUpdate\":\"custom\"}}"
+  }
+]

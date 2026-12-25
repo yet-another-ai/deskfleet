@@ -10,8 +10,9 @@ publish.workspace = true
 
 [dependencies]
 deskfleet-protocol.workspace = true
+dragonbox_ecma = "0.1.12"
 sea-orm = { workspace = true, features = ["sqlx-postgres", "with-json", "with-chrono", "with-rust_decimal", "with-bigdecimal", "runtime-tokio-rustls"] }
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["float_roundtrip"] }
 serde.workspace = true
 thiserror.workspace = true
 uuid = { version = "1", features = ["v4", "v7"] }

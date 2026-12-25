@@ -1513,8 +1513,12 @@ to 256 KiB of PostgreSQL event text and never advances the live cursor.
 Compact snapshots keep turn metadata, the latest run, actionable inputs
 and short labels for older or oversized delivered inputs. Viewer history
 can return a `historyPart` with an index and count. Large bodies use
-32 Ki UTF-16 code unit pages with surrogate pairs kept intact. Paging a
-body replaces the previous part without changing the committed event.
+32 Ki UTF-16 code unit pages with surrogate pairs kept intact. Only a single
+text block is displayed as plain text in an input. For structured bodies,
+the daemon and offline reader sort JSON object keys by UTF-16 code units,
+preserve array order and use ECMAScript number formatting. This keeps page
+boundaries stable after PostgreSQL JSONB storage. Paging a body replaces
+the previous part without changing the committed event.
 Full snapshots and original event bodies remain available to other readers.
 
 When the Machine is offline, Central applies a compact snapshot projection

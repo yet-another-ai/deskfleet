@@ -11,6 +11,8 @@ mod metadata;
 mod retention;
 #[path = "history_performance/sidebar.rs"]
 mod sidebar;
+#[path = "history_performance/viewer.rs"]
+mod viewer;
 
 #[path = "history_performance/cleanup.rs"]
 mod cleanup;
