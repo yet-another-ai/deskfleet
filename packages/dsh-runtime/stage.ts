@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process"
-import { copyFile, readdir, readFile, rm, unlink, writeFile } from "node:fs/promises"
+import { chmod, copyFile, readdir, readFile, rm, unlink, writeFile } from "node:fs/promises"
 import { stripTypeScriptTypes } from "node:module"
 import { join, resolve } from "node:path"
 
@@ -36,7 +36,7 @@ export async function stageDshHelpers(destination: string): Promise<void> {
 }
 
 /** Preserve the dynamic plugins and native helpers for the Desktop runtime. */
-export async function stageDsh(destination: string): Promise<void> {
+export async function stageDsh(destination: string, target?: "macos-x64"): Promise<void> {
   const root = resolve(import.meta.dirname, "../..")
   await rm(destination, { recursive: true, force: true })
   // Use the dedicated deploy lockfile; legacy deploy re-resolves packages from registry metadata.
@@ -45,8 +45,15 @@ export async function stageDsh(destination: string): Promise<void> {
   // are allowed because they are outside this production dependency graph.
   execFileSync("mise", ["exec", "--", "pnpm",
     "--filter", "@deskfleet/dsh-runtime", "deploy", "--prod",
-    "--node-linker=hoisted", "--offline", "--frozen-lockfile", "--trust-lockfile", destination,
+    "--node-linker=hoisted", "--offline", "--frozen-lockfile", "--trust-lockfile",
+    // Select only the target prebuilds. Install scripts would detect the arm64 host.
+    ...(target === "macos-x64" ? ["--cpu=x64", "--ignore-scripts"] : []),
+    destination,
   ], { cwd: root, env: { ...process.env, PNPM_CONFIG_ALLOW_UNUSED_PATCHES: "true" }, stdio: "inherit" })
+  if (target === "macos-x64") {
+    // Mirror dsh-subprocess-local's host-specific postinstall for the target PTY.
+    await chmod(join(destination, "node_modules/node-pty/prebuilds/darwin-x64/spawn-helper"), 0o755)
+  }
   await pruneDshArtifacts(destination)
   await stageDshHelpers(destination)
 }

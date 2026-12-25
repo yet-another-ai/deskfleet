@@ -195,11 +195,31 @@ DEB/RPM validation also runs after packaging builds in `ci.yml`.
   verifies the Debug HAP build with Hvigor; `Build (ohos-arm64)` compiles the
   release viewer library and uploads the Release HAP as `deskfleet-ohos`.
 
-The build matrix covers Linux x64/arm64, macOS arm64/x64, and Windows x64. The
-Apple Silicon builds and platform tests use the Xcode 27 SDKs on the
-`xcode-27` runner. Intel packages build natively on `macos-26-intel` with Xcode 26.6
-because Xcode 27 requires an Apple Silicon host. Intel builds get 90 minutes
-for cold compiles on both CI and release runs. Each server/daemon archive, such as
+The build matrix covers Linux x64/arm64, macOS arm64/x64, and Windows x64.
+Both macOS jobs run independently on Apple Silicon (`xcode-27`). The target
+comes from `DESKFLEET_BUILD_PLATFORM`, so each job keeps its own artifacts,
+source maps and updater metadata. The Intel job retains a 90-minute budget.
+
+For `macos-x64`, the workspace install includes arm64 tooling and x64 optional
+dependencies. `mise run build:macos-x64` compiles the server, Node addon and
+native UI for `x86_64-apple-darwin`. The Rust build targets macOS 11 to match
+arm64 and avoid the older CoreMedia redirect to `@rpath/libswiftCoreMedia.dylib`.
+Without `DESKFLEET_BUILD_PLATFORM`, the task still builds just the server
+and daemon. Bun embeds the target addon, and Electron's main bundle includes
+the same file. The Intel job skips Web compilation because Linux x64 supplies
+the published Web bundle.
+
+Use a clean checkout for the Intel job. The first Electron install selects
+x64 for the pre-package DSH smoke test. Under Rosetta, the DSH command probes
+allow 90 seconds each and the full ACP session check allows 180 seconds.
+The offline DSH deploy selects x64 prebuilds and restores the PTY helper's
+executable bit without running host install scripts. Both unsigned and
+signed packaging target x64 explicitly.
+Before upload, `lipo` checks the server, daemon, Electron executable, addon,
+AUV, native UI and Share Extension. Rosetta runs the server help, standalone
+daemon smoke test, packaged addon and packaged DSH checks.
+
+Each server/daemon archive, such as
 `deskfleet-macos-x64.tar.gz`, contains `deskfleet-server` and `deskfleet-daemon`
 (`.exe` on Windows).
 Separate desktop artifacts contain macOS arm64/x64 DMG/ZIP, Windows x64 NSIS, and
@@ -298,8 +318,9 @@ same-origin.
 Both clients receive the same Sentry release identifier automatically from the
 Git tag, such as `deskfleet@v0.2.1`; no release variable needs configuring.
 Tagged builds generate hidden source maps and upload them after compilation,
-before packaging. The Web distribution is `web`; desktop uses the matrix platform.
-Upload validates all three bundle groups, waits for processing, and fails the
+before packaging. The Web distribution is `web` and desktop uses the matrix platform.
+Upload validates the desktop main and renderer maps on every platform and the Web
+maps on every platform except Intel macOS. It waits for processing and fails the
 release if reporting is configured but credentials/maps are missing or delivery
 fails. Maps are removed from the public Web output. See [error reporting](error-reporting.md#source-maps).
 
@@ -969,7 +990,8 @@ Local builds retain their normal target paths.
 | Role | Jobs | Saves |
 | --- | --- | --- |
 | `test` | Tests on each platform; Static checks and PostgreSQL restore Linux's entry | Tests only |
-| `release` | Build | Main Linux x64 smoke builds and scheduled Intel macOS builds |
+| `release` | Native Build | Main Linux x64 smoke builds |
+| `release-intel` | Intel cross-build on Darwin arm64 | Scheduled Intel macOS builds |
 
 The steady-state budget is 7 GiB. This leaves about 3 GiB for overlapping
 uploads. After removing superseded entries, cleanup evicts the scheduled

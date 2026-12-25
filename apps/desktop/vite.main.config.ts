@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises"
 import { resolve } from "node:path"
 import { defineConfig } from "vite"
 import { nodeBuiltins } from "./build/node-builtins.ts"
+import { macIntel } from "./build/target.ts"
 
 export default defineConfig({
   define: { __DESKFLEET_ADHD_SKILL__: JSON.stringify(readFileSync(resolve(import.meta.dirname, "../../.agents/skills/i-have-adhd/SKILL.md"), "utf8")) },
@@ -12,7 +13,9 @@ export default defineConfig({
       this.emitFile({
         type: "asset",
         fileName: "deskfleet.node",
-        source: await readFile(resolve(import.meta.dirname, "../../crates/node/deskfleet.node")),
+        source: await readFile(resolve(import.meta.dirname, macIntel
+          ? "../daemon/dist/macos-x64/deskfleet.node"
+          : "../../crates/node/deskfleet.node")),
       })
     },
   }],

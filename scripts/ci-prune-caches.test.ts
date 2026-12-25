@@ -43,6 +43,12 @@ function entry(id: number, family: string, mib: number, accessed = id): Cache {
   }
 }
 
+test("the retired Intel runner cache never displaces the cross-build", () => {
+  const retired = entry(1, "release-Darwin-x64", 1532)
+  const intel = entry(2, "release-intel-Darwin-arm64", 1532)
+  assert.deepEqual(staleCaches([retired, intel, entry(3, "release-Darwin-arm64", 1532)]), [retired])
+})
+
 test("only completed uploads replace a platform entry and identical timestamps break ties by ID", () => {
   const old = entry(1, "test-Linux-x64", 1420)
   const newer = { ...entry(2, "test-Linux-x64", 1420), created_at: old.created_at }
@@ -57,7 +63,7 @@ test("7 GiB applies after deduplication, with Intel then Linux release caches sa
   const linux = entry(2, "test-Linux-x64", 1420)
   const mac = entry(3, "test-Darwin-arm64", 1260)
   const smoke = entry(4, "release-Linux-x64", 1306)
-  const intel = entry(5, "release-Darwin-x64", 1532)
+  const intel = entry(5, "release-intel-Darwin-arm64", 1532)
   const atLimit = [windows, linux, mac, smoke, intel]
   assert.deepEqual(staleCaches(atLimit), [])
   const replacement = entry(6, "test-Linux-x64", 1420)

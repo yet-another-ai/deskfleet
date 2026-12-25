@@ -44,8 +44,9 @@ test("an unconfigured project skips uploads and removes public maps", t => {
   assert.ok(f.files.every(file => !existsSync(join(f.root, `${file}.map`))))
 })
 
-test("the Intel macOS build uploads its desktop maps and cleans up all maps", t => {
+test("the Intel macOS build uploads and removes desktop maps without a Web build", t => {
   const f = fixture(t)
+  rmSync(join(f.root, "apps/web/dist"), { recursive: true })
   const calls: string[][] = []
   uploadSourceMaps(f.root, "macos-x64", f.env, args => calls.push(args))
   assert.deepEqual(calls.map(args => [args[args.indexOf("--url-prefix") + 1], args[args.indexOf("--dist") + 1]]), [

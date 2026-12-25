@@ -24,7 +24,8 @@ _.file = ".config/build-env/{{ os() }}.toml"
 
 [tasks.install]
 description = "Install the locked TypeScript workspace dependencies"
-run = "pnpm install --frozen-lockfile"
+# The cross-build runs native arm64 tools and stages x64 optional packages offline.
+run = "pnpm install --frozen-lockfile{% if env.DESKFLEET_BUILD_PLATFORM | default(value='') == 'macos-x64' %} --cpu=arm64,x64{% endif %}"
 
 [tasks."skills:install"]
 description = "Restore the pinned, repository-local agent skills"
@@ -150,11 +151,15 @@ run = "node scripts/build-daemon.ts"
 
 [tasks."build:macos-x64"]
 description = "Cross-compile the Intel macOS server and standalone daemon on Apple Silicon"
+# Match the arm64 deployment floor. With rustc's Intel default (10.12), Xcode 27
+# redirects CoreMedia to @rpath/libswiftCoreMedia.dylib, which Bun cannot load.
+env = { MACOSX_DEPLOYMENT_TARGET = "11.0" }
 depends = ["install"]
 run = [
   'test "$(uname -sm)" = "Darwin arm64"',
   "rustup target add x86_64-apple-darwin",
-  "cargo build --release --locked --target x86_64-apple-darwin --target-dir target -p deskfleet-node -p deskfleet-server",
+  # Headless-only builds do not require the desktop Metal toolchain.
+  "cargo build --release --locked --target x86_64-apple-darwin --target-dir target -p deskfleet-node -p deskfleet-server{% if env.DESKFLEET_BUILD_PLATFORM | default(value='') == 'macos-x64' %} -p deskfleet-native-ui{% endif %}",
   "mkdir -p apps/daemon/dist/macos-x64",
   "cp target/x86_64-apple-darwin/release/libdeskfleet_node.dylib apps/daemon/dist/macos-x64/deskfleet.node",
   "node scripts/build-daemon.ts macos-x64",

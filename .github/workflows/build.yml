@@ -123,9 +123,11 @@ jobs:
       cache_write_pending: ${{ steps.setup_build.outputs.cache-write-pending }}
     name: Build (${{ matrix.platform }})
     # Build on the oldest supported Ubuntu LTS to preserve the glibc floor.
-    runs-on: ${{ fromJSON('{"linux-x64":"ubuntu-24.04","linux-arm64":"ubuntu-24.04-arm","macos-arm64":"xcode-27","macos-x64":"macos-26-intel","windows-x64":"windows-latest"}')[matrix.platform] }}
+    runs-on: ${{ fromJSON('{"linux-x64":"ubuntu-24.04","linux-arm64":"ubuntu-24.04-arm","macos-arm64":"xcode-27","macos-x64":"xcode-27","windows-x64":"windows-latest"}')[matrix.platform] }}
     environment: ${{ inputs.production_release && 'production' || '' }}
-    # Cold Intel builds can exceed an hour even without signing and notarization.
+    env:
+      DESKFLEET_BUILD_PLATFORM: ${{ matrix.platform }}
+    # Retain the Intel budget while measuring cold cross-builds and Rosetta smoke tests.
     timeout-minutes: ${{ matrix.platform == 'macos-x64' && 90 || 60 }}
     strategy:
       fail-fast: false
@@ -164,13 +166,12 @@ jobs:
         with:
           github-token: ${{ github.token }}
           tools: node pnpm rust bun cmake
-          # Limit main's release caches to Linux smoke and slow scheduled Intel
-          # builds. Tagged releases always build from scratch.
-          rust-cache: ${{ !inputs.production_release && 'release' || '' }}
+          # Both Macs have an arm64 host. Keep the cross-target cache separate.
+          rust-cache: ${{ !inputs.production_release && (matrix.platform == 'macos-x64' && 'release-intel' || 'release') || '' }}
           rust-cache-save: ${{ inputs.smoke_build || (matrix.platform == 'macos-x64' && github.event_name == 'schedule') }}
 
       - name: Build the server, daemon, Web client, and Electron bundles
-        if: ${{ !inputs.production_release }}
+        if: ${{ !inputs.production_release && matrix.platform != 'macos-x64' }}
         run: mise run ci:build
 
       - name: Validate production release configuration
@@ -184,9 +185,19 @@ jobs:
             exit 1
           fi
 
+      - name: Cross-compile Intel macOS binaries on Apple Silicon
+        if: matrix.platform == 'macos-x64'
+        run: |
+          arch -x86_64 /usr/bin/true
+          mise run build:macos-x64
+
+      - name: Build unsigned Intel Electron bundles
+        if: ${{ matrix.platform == 'macos-x64' && !inputs.production_release }}
+        run: mise exec -- pnpm --filter @deskfleet/desktop build
+
       # Keep the runner's native shell so Windows uses Strawberry Perl for OpenSSL.
       - name: Build production server, daemon, and Web bundles
-        if: ${{ inputs.production_release }}
+        if: ${{ inputs.production_release && matrix.platform != 'macos-x64' }}
         env:
           DESKFLEET_SOURCEMAPS: "1"
           DESKFLEET_WINDOWS_SERVICE_PUBLIC_KEYS: ${{ runner.os == 'Windows' && vars.DESKFLEET_WINDOWS_SERVICE_PUBLIC_KEYS || '' }}
@@ -252,6 +263,7 @@ jobs:
         # keep every configured target and default release compression.
         run: >-
           mise exec -- pnpm --filter @deskfleet/desktop run package
+          ${{ matrix.platform == 'macos-x64' && '--mac --x64' || '' }}
           ${{ inputs.smoke_build && runner.os == 'Linux' && '--linux tar.gz -c.compression=store' || '' }}
 
       - name: Prepare macOS notarization key
@@ -286,7 +298,9 @@ jobs:
           APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
         # Stage native executables through the shared packaging script before signing.
-        run: mise exec -- pnpm --filter @deskfleet/desktop run package --config electron-builder.release.yml
+        run: >-
+          mise exec -- pnpm --filter @deskfleet/desktop run package --config electron-builder.release.yml
+          ${{ matrix.platform == 'macos-x64' && '--mac --x64' || '' }}
 
       - name: Remove macOS notarization key
         if: ${{ always() && runner.os == 'macOS' && inputs.production_release }}
@@ -345,7 +359,11 @@ jobs:
           retention-days: 14
 
       - name: Verify the standalone daemon
-        run: mise run daemon:smoke
+        run: mise run daemon:smoke ${{ matrix.platform == 'macos-x64' && 'macos-x64' || '' }}
+
+      - name: Verify Intel desktop binaries and load the packaged addon under Rosetta
+        if: matrix.platform == 'macos-x64'
+        run: mise exec -- node scripts/verify-macos-x64.ts
 
       - name: Verify packaged DeepSeek Harness
         run: mise run desktop:smoke-packaged-dsh
@@ -360,9 +378,14 @@ jobs:
             Windows) extension=.exe ;;
             *) extension= ;;
           esac
-          host_target=$(mise exec -- rustc --print host-tuple)
-          cp "target/$host_target/release/deskfleet-server$extension" dist/
-          cp "apps/daemon/dist/deskfleet-daemon$extension" dist/
+          target=$(mise exec -- rustc --print host-tuple)
+          daemon_dir=apps/daemon/dist
+          if [[ "$PLATFORM" == macos-x64 ]]; then
+            target=x86_64-apple-darwin
+            daemon_dir="$daemon_dir/macos-x64"
+          fi
+          cp "target/$target/release/deskfleet-server$extension" dist/
+          cp "$daemon_dir/deskfleet-daemon$extension" dist/
           if [[ "$PLATFORM" == macos-x64 ]]; then
             test "$(lipo -archs dist/deskfleet-server)" = x86_64
             test "$(lipo -archs dist/deskfleet-daemon)" = x86_64
