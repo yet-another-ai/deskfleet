@@ -7,6 +7,14 @@ type MachineRequest = {
   [M in keyof MachineMethods]: { method: M; params: MachineMethods[M]["params"] }
 }[keyof MachineMethods]
 
+const ANDROID_EMULATOR_ACTIONS = new Set(["back", "home", "recents", "power", "rotate"])
+
+function androidEmulatorId(value: unknown): void {
+  if (typeof value !== "string" || !/^[A-Za-z0-9_.-]{1,256}$/u.test(value)) {
+    throw new Error("Invalid Android emulator ID")
+  }
+}
+
 export function parseMachineRequest(method: string, value: unknown): MachineRequest {
   const params = object(value)
   if (validateProviderParams(method, params)) return { method, params } as MachineRequest
@@ -23,8 +31,19 @@ export function parseMachineRequest(method: string, value: unknown): MachineRequ
       validateCatalogParams(method, params)
       break
     case "capabilities":
+    case "androidEmulatorList":
     case "systemStatus":
     case "terminalList":
+      break
+    case "androidEmulatorStart":
+    case "androidEmulatorStop":
+      androidEmulatorId(params.id)
+      break
+    case "androidEmulatorAction":
+      androidEmulatorId(params.id)
+      if (typeof params.action !== "string" || !ANDROID_EMULATOR_ACTIONS.has(params.action)) {
+        throw new Error("Invalid Android emulator action")
+      }
       break
     case "terminalDial":
       sessionId(params.terminalId)

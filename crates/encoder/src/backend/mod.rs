@@ -54,3 +54,23 @@ pub fn platform_supported_codecs(display_id: u32) -> Result<Vec<Codec>, EncoderE
 pub(crate) fn platform_supported_codecs(_display_id: u32) -> Result<Vec<Codec>, EncoderError> {
     Ok(Vec::new())
 }
+
+#[cfg(target_os = "linux")]
+pub(crate) fn platform_supported_codecs_for_host() -> Result<Vec<Codec>, EncoderError> {
+    Ok(linux::supported_codecs())
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn platform_supported_codecs_for_host() -> Result<Vec<Codec>, EncoderError> {
+    macos::supported_codecs()
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn platform_supported_codecs_for_host() -> Result<Vec<Codec>, EncoderError> {
+    windows::supported_codecs_for_host()
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+pub(crate) fn platform_supported_codecs_for_host() -> Result<Vec<Codec>, EncoderError> {
+    Ok(Vec::new())
+}

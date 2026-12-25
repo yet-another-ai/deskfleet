@@ -1,3 +1,10 @@
+import {
+  listAndroidEmulators,
+  sendAndroidEmulatorAction,
+  startAndroidEmulator,
+  stopAndroidEmulator,
+  type AndroidEmulatorInfo,
+} from "@deskfleet/native"
 import { isAgentManagementMethod } from "@deskfleet/protocol/management"
 import { SCHEDULE_METHODS } from "@deskfleet/protocol/schedule"
 import { readSystemStatus } from "./system-status.ts"
@@ -5,7 +12,7 @@ import type { AgentSessions } from "../agent/sessions.ts"
 import type { AgentActor, AgentMethod } from "@deskfleet/protocol/agent"
 import type { AgentProviders } from "../providers/providers.ts"
 import type { DaemonCatalog } from "./catalog.ts"
-import type { DesktopCapabilities } from "@deskfleet/protocol/control"
+import type { AndroidEmulatorSummary, DesktopCapabilities, VideoCodec } from "@deskfleet/protocol/control"
 import { parseMachineRequest } from "./request.ts"
 import { listDirectories } from "../files/filesystem.ts"
 import type { TerminalDial, TerminalSummary } from "@deskfleet/protocol/terminal"
@@ -20,6 +27,20 @@ import type { McpServers } from "../mcp/servers.ts"
 import type { McpServerStatusSource } from "../mcp/status.ts"
 import { mcpServerInput, validateMcpServerId } from "../mcp/server-input.ts"
 import type { SystemStatus } from "@deskfleet/protocol/system"
+
+function toEmulatorSummary(info: AndroidEmulatorInfo): AndroidEmulatorSummary {
+  return {
+    id: info.id,
+    name: info.name,
+    running: info.running,
+    ...(info.pid === undefined ? {} : { pid: info.pid }),
+    ...(info.serial === undefined ? {} : { serial: info.serial }),
+    ...(info.grpcPort === undefined ? {} : { grpcPort: info.grpcPort }),
+    ...(info.width === undefined ? {} : { width: info.width }),
+    ...(info.height === undefined ? {} : { height: info.height }),
+    codecs: info.codecs.filter((codec): codec is VideoCodec => codec === "h264" || codec === "h265" || codec === "av1"),
+  }
+}
 
 // Only daemon callers can use these operations through this dispatcher.
 const INTERNAL_AGENT_METHODS = new Set<AgentMethod>([
@@ -131,6 +152,10 @@ export class MachineOperations {
       case "providerInstall": return this.setup.install(request.params.provider)
       case "providerLogin": return this.setup.login(request.params.provider)
       case "capabilities": return this.#capabilities()
+      case "androidEmulatorList": return (await listAndroidEmulators()).map(toEmulatorSummary)
+      case "androidEmulatorStart": return toEmulatorSummary(await startAndroidEmulator(request.params.id))
+      case "androidEmulatorStop": await stopAndroidEmulator(request.params.id); return null
+      case "androidEmulatorAction": await sendAndroidEmulatorAction(request.params.id, request.params.action); return null
       case "systemStatus": return this.#systemStatus()
       case "terminalList": return this.terminals.list()
       case "terminalDial": return this.dial(request.params)

@@ -288,7 +288,7 @@ test("mobile overview flows full-width new-window actions beneath the card grid 
   expect(stage.style.paddingTop).toBe("120px")
 
   const buttons = actions.findAll("button")
-  expect(buttons.map(button => button.text())).toEqual(["Add GitHub tab", "New terminal", "New web preview"])
+  expect(buttons.map(button => button.text())).toEqual(["Add GitHub tab", "New terminal", "New web preview", "New Android emulator preview"])
   for (const button of buttons) {
     expect(button.classes()).toEqual(expect.arrayContaining(["w-full", "min-h-11", "@[40rem]/overview-actions:w-auto"]))
   }
@@ -298,7 +298,7 @@ test("mobile overview flows full-width new-window actions beneath the card grid 
   await flushPromises()
   await view.get("[data-open-overview]").trigger("click")
   await flushPromises()
-  expect(view.findAll("[data-overview-actions] button").map(button => button.text())).toEqual(["New terminal", "New web preview"])
+  expect(view.findAll("[data-overview-actions] button").map(button => button.text())).toEqual(["New terminal", "New web preview", "New Android emulator preview"])
 
   view.unmount()
   const emptyView = await setup({ platform: "web", mobile: false, ports: undefined })

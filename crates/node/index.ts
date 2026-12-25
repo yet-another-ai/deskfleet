@@ -1,9 +1,9 @@
 import { join } from "node:path"
-import type { DesktopStreamPool, DisplayInfo, LocalApplication, LocalNetworkAccessRequest, NativeCatalog, NativeInfo, NativePeer, NativeTerminal, NotificationPermission, PeerConfig, SystemStatus, TerminalConfig, LinuxDesktopAccess } from "./bindings.d.ts"
+import type { AndroidEmulatorInfo, DesktopStreamPool, DisplayInfo, LocalApplication, LocalNetworkAccessRequest, NativeCatalog, NativeInfo, NativePeer, NativeTerminal, NotificationPermission, PeerConfig, SystemStatus, TerminalConfig, LinuxDesktopAccess } from "./bindings.d.ts"
 import type { NatTestResult } from "./bindings.d.ts"
 import type { NativeSpeech, NativeSpeechStatus } from "./bindings.d.ts"
 
-export type { DesktopConfig, DesktopStreamPool, DisplayInfo, IceCandidate, IceServer, MediaFailure, NativeInfo, NativePeer, NativeTerminal, NotificationPermission, PeerConfig, PeerEvent, TerminalConfig, TerminalEvent, VideoCodec, LinuxDesktopAccess } from "./bindings.d.ts"
+export type { AndroidEmulatorInfo, DesktopConfig, DesktopStreamPool, DisplayInfo, IceCandidate, IceServer, MediaFailure, NativeInfo, NativePeer, NativeTerminal, NotificationPermission, PeerConfig, PeerEvent, TerminalConfig, TerminalEvent, VideoCodec, LinuxDesktopAccess } from "./bindings.d.ts"
 export type { CatalogDirectory, CatalogSnapshot, CatalogWorkspace, CatalogWorkspaceSession, CatalogWorktree, NativeCatalog } from "./bindings.d.ts"
 export type { SystemStatus } from "./bindings.d.ts"
 export type { LocalApplication, LocalApplicationKind } from "./bindings.d.ts"
@@ -113,6 +113,22 @@ export function supportedVideoCodecs(displayId: number): Promise<string[]> {
 
 export function captureDisplays(): Promise<DisplayInfo[]> {
   return (bindings ??= loadBindings()).captureDisplays()
+}
+
+export function listAndroidEmulators(): Promise<AndroidEmulatorInfo[]> {
+  return (bindings ??= loadBindings()).listAndroidEmulators()
+}
+
+export function startAndroidEmulator(avdId: string): Promise<AndroidEmulatorInfo> {
+  return (bindings ??= loadBindings()).startAndroidEmulator(avdId)
+}
+
+export function stopAndroidEmulator(id: string): Promise<void> {
+  return (bindings ??= loadBindings()).stopAndroidEmulator(id)
+}
+
+export function sendAndroidEmulatorAction(id: string, action: string): Promise<void> {
+  return (bindings ??= loadBindings()).sendAndroidEmulatorAction(id, action)
 }
 
 /** Report whether the active `self` desktop backend carries system audio. */

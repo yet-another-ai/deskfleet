@@ -31,6 +31,7 @@ pub(crate) static INPUT_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::
 
 enum Session<B: deskfleet_input::Backend = deskfleet_input::OsBackend> {
     Local(InputSession<B>),
+    Emulator(Box<InputSession<crate::android_emulator::EmulatorInput>>),
     #[cfg(target_os = "linux")]
     Android(InputSession<crate::android_scrcpy::ScrcpyInput>),
     Bridge(InputSession<crate::screen_bridge::ScreenBridgeInput>),
@@ -42,6 +43,12 @@ enum Session<B: deskfleet_input::Backend = deskfleet_input::OsBackend> {
 }
 
 impl Session {
+    fn open_emulator(emulator_id: &str, runtime: tokio::runtime::Handle) -> Result<Self> {
+        Ok(Self::Emulator(Box::new(InputSession::with_backend(
+            || crate::android_emulator::EmulatorInput::open(emulator_id, runtime),
+        )?)))
+    }
+
     fn open(display_id: u32) -> Result<Self> {
         #[cfg(target_os = "linux")]
         if crate::android_scrcpy::is_configured() {
@@ -82,6 +89,7 @@ impl<B: deskfleet_input::Backend> Session<B> {
     fn handle(&mut self, event: InputEvent) -> Result<()> {
         match self {
             Self::Local(session) => session.handle(event),
+            Self::Emulator(session) => session.handle(event),
             #[cfg(target_os = "linux")]
             Self::Android(session) => session.handle(event),
             Self::Bridge(session) => session.handle(event),
@@ -103,6 +111,7 @@ impl<B: deskfleet_input::Backend> Session<B> {
     fn refresh(&mut self) -> Result<RefreshOutput> {
         match self {
             Self::Local(session) => refresh_input_session(session, true),
+            Self::Emulator(session) => refresh_input_session(session, true),
             #[cfg(target_os = "linux")]
             Self::Android(session) => refresh_input_session(session, false),
             Self::Bridge(session) => refresh_input_session(session, false),
@@ -114,6 +123,7 @@ impl<B: deskfleet_input::Backend> Session<B> {
     fn release_all(&mut self) -> Result<()> {
         match self {
             Self::Local(session) => session.release_all(),
+            Self::Emulator(session) => session.release_all(),
             #[cfg(target_os = "linux")]
             Self::Android(session) => session.release_all(),
             Self::Bridge(session) => session.release_all(),
@@ -208,6 +218,15 @@ impl InputWorker {
         peer: Option<Arc<crate::rtc::Peer>>,
     ) -> Result<Self> {
         Self::start_with(move || Session::open(display_id), peer).await
+    }
+
+    /// Initialize input targeting a running Android Emulator via gRPC.
+    pub async fn start_emulator_with_peer(
+        emulator_id: String,
+        peer: Option<Arc<crate::rtc::Peer>>,
+    ) -> Result<Self> {
+        let runtime = tokio::runtime::Handle::current();
+        Self::start_with(move || Session::open_emulator(&emulator_id, runtime), peer).await
     }
 
     async fn start_with<B: deskfleet_input::Backend + 'static>(

@@ -110,6 +110,18 @@ export declare class NativeTerminal {
   close(): Promise<void>
 }
 
+export interface AndroidEmulatorInfo {
+  id: string
+  name: string
+  running: boolean
+  pid?: number
+  serial?: string
+  grpcPort?: number
+  width?: number
+  height?: number
+  codecs: Array<string>
+}
+
 /** Power direction reported by a battery controller. */
 export type BatteryState = 'unknown' | 'charging' | 'discharging' | 'empty' | 'full' | 'paused'
 
@@ -195,6 +207,8 @@ export declare function desktopAudioSupported(): Promise<boolean>
 
 export interface DesktopConfig {
   displayId: number
+  /** Optional running Android Emulator ID for emulator preview streaming. */
+  emulatorId?: string
   /** Enable mouse and keyboard input for this display after authorization. */
   control?: boolean
   forceCodec?: boolean
@@ -283,6 +297,9 @@ export interface LinuxDesktopAccess {
 
 /** Identify the selected Linux session without connecting or prompting. */
 export declare function linuxDesktopBackend(): 'wayland' | 'x11' | null
+
+/** Discover running Android Emulators and installed AVDs on this host. */
+export declare function listAndroidEmulators(): Promise<Array<AndroidEmulatorInfo>>
 
 export interface LocalApplication {
   id: string
@@ -409,7 +426,16 @@ export declare function scanLocalApplications(): Promise<Array<LocalApplication>
 /** Check the installed Windows desktop service and policy for Ctrl+Alt+Del. */
 export declare function secureAttentionSupported(): Promise<boolean>
 
+/** Trigger a navigation/hardware action (`back`, `home`, `recents`, `power`, `rotate`). */
+export declare function sendAndroidEmulatorAction(id: string, action: string): Promise<void>
+
 export declare function speechStatus(locale: string): Promise<NativeSpeechStatus>
+
+/** Start an installed Android AVD headless and wait until its gRPC endpoint is ready. */
+export declare function startAndroidEmulator(avdId: string): Promise<AndroidEmulatorInfo>
+
+/** Gracefully shut down a running Android Emulator via gRPC. */
+export declare function stopAndroidEmulator(id: string): Promise<void>
 
 export interface SuperAgentFollowUpActionRecord {
   id: string

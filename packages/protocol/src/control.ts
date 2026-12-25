@@ -46,9 +46,25 @@ export interface TerminalOffer {
   sdp: string
 }
 
+export type AndroidEmulatorAction = "back" | "home" | "recents" | "power" | "rotate"
+
+export interface AndroidEmulatorSummary {
+  id: string
+  name: string
+  running: boolean
+  pid?: number
+  serial?: string
+  grpcPort?: number
+  width?: number
+  height?: number
+  codecs: VideoCodec[]
+}
+
 export interface DesktopStart {
   sessionId: string
   displayId: number
+  /** Optional running Android Emulator ID; streams the emulator via gRPC instead of a host display. */
+  emulatorId?: string
   control?: boolean
   /** Pin the selected codec for this peer (used by manual codec preferences). */
   forceCodec?: boolean
@@ -187,6 +203,10 @@ export interface ControlMethods {
 export interface MachineMethods extends Pick<CatalogMethods, "catalogList" | "workspaceCreate" | "workspaceUpdate" | "workspaceDelete">,
   FilesystemMethods, ProviderMethods, SystemMethods {
   capabilities: ControlMethods["capabilities"]
+  androidEmulatorList: { params: Record<string, never>; result: AndroidEmulatorSummary[] }
+  androidEmulatorStart: { params: { id: string }; result: AndroidEmulatorSummary }
+  androidEmulatorStop: { params: { id: string }; result: null }
+  androidEmulatorAction: { params: { id: string; action: AndroidEmulatorAction }; result: null }
   terminalList: { params: Record<string, never>; result: TerminalSummary[] }
   terminalDial: { params: TerminalDial; result: TerminalSummary }
   terminalHangup: { params: { terminalId: string }; result: null }

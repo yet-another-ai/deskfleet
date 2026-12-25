@@ -39,7 +39,14 @@ mod windows_keys;
 use windows::PlatformInput;
 #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 mod linux;
-#[cfg(any(target_os = "linux", target_os = "android", test))]
+#[cfg(any(
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "windows",
+    target_os = "android",
+    test
+))]
+#[allow(dead_code)]
 mod linux_keys;
 #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 use linux::PlatformInput;
@@ -79,6 +86,18 @@ pub enum InputError {
 
 /// Result returned by the input backend.
 pub type Result<T> = std::result::Result<T, InputError>;
+
+/// Map a physical W3C DOM `KeyboardEvent.code` to a Linux evdev key code.
+#[cfg(any(
+    all(target_os = "linux", not(target_env = "ohos")),
+    target_os = "macos",
+    target_os = "windows",
+    test
+))]
+#[must_use]
+pub fn evdev_key_code(code: &str) -> Option<u32> {
+    linux_keys::keycode(code)
+}
 
 /// Check Accessibility consent without prompting or initializing input.
 ///

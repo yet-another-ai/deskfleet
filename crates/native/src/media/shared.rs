@@ -62,6 +62,7 @@ struct Subscription {
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct Profile {
     display: u32,
+    emulator: Option<String>,
     codec: &'static str,
     audio: bool,
     fps: u64,
@@ -74,6 +75,7 @@ impl Profile {
     fn new(config: &DesktopConfig, codec: Codec, audio: bool) -> Self {
         Self {
             display: config.display_id,
+            emulator: config.emulator_id.clone(),
             codec: codec.as_str(),
             audio,
             fps: config.fps.to_bits(),
@@ -120,8 +122,10 @@ impl DesktopStreamPool {
         }
         let audio = peer.has_audio();
         let source_config = config.clone();
+        let runtime = tokio::runtime::Handle::current();
         self.start_with(peer, config, codec, audio, move || {
-            CaptureSource::open(source_config, codec, audio).map(|source| Box::new(source) as _)
+            CaptureSource::open(source_config, codec, audio, runtime)
+                .map(|source| Box::new(source) as _)
         })
         .await
     }

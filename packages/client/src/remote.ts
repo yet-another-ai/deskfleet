@@ -255,6 +255,10 @@ export function remoteMachineClient(host: HostApi, central: CentralApi, machine:
         }
       },
       capabilities: () => rpc("capabilities", {}),
+      androidEmulators: () => rpc("androidEmulatorList", {}),
+      startAndroidEmulator: id => userRpc("androidEmulatorStart", { id }),
+      stopAndroidEmulator: async id => { await userRpc("androidEmulatorStop", { id }) },
+      androidEmulatorAction: async (id, action) => { await userRpc("androidEmulatorAction", { id, action }) },
       daemonVersion: async () => (await rpc("systemStatus", {})).daemonVersion,
       start: ({ sessionId, ...options }: DesktopStart) => {
         const peer = peers.get(sessionId)

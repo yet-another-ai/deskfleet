@@ -164,6 +164,7 @@ pub struct NativePeer {
 struct DesktopSession {
     stream: DesktopStream,
     display_id: u32,
+    emulator_id: Option<String>,
 }
 
 /// Create a transport without accessing a display or initializing an encoder.
@@ -331,12 +332,17 @@ impl NativePeer {
             return Err(native_error("desktop stream is already started"));
         }
         let display_id = config.display_id;
+        let emulator_id = config.emulator_id.clone();
         let input = if config.control.unwrap_or(false) {
-            Some(
+            Some(if let Some(emu_id) = emulator_id.clone() {
+                InputWorker::start_emulator_with_peer(emu_id, Some(Arc::clone(&self.peer)))
+                    .await
+                    .map_err(native_error)?
+            } else {
                 InputWorker::start_with_peer(config.display_id, Some(Arc::clone(&self.peer)))
                     .await
-                    .map_err(native_error)?,
-            )
+                    .map_err(native_error)?
+            })
         } else {
             None
         };
@@ -359,7 +365,11 @@ impl NativePeer {
                 return Err(native_error(error));
             }
         };
-        *desktop = Some(DesktopSession { stream, display_id });
+        *desktop = Some(DesktopSession {
+            stream,
+            display_id,
+            emulator_id,
+        });
         *self.input.lock().await = input;
         Ok(())
     }
@@ -379,11 +389,15 @@ impl NativePeer {
         let mut input = self.input.lock().await;
         if enabled {
             if input.is_none() {
-                *input = Some(
+                *input = Some(if let Some(emu_id) = desktop.emulator_id.clone() {
+                    InputWorker::start_emulator_with_peer(emu_id, Some(Arc::clone(&self.peer)))
+                        .await
+                        .map_err(native_error)?
+                } else {
                     InputWorker::start_with_peer(desktop.display_id, Some(Arc::clone(&self.peer)))
                         .await
-                        .map_err(native_error)?,
-                );
+                        .map_err(native_error)?
+                });
             }
         } else if let Some(worker) = input.take() {
             worker.stop().await.map_err(native_error)?;

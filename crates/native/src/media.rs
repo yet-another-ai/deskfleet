@@ -228,6 +228,10 @@ pub async fn request_screen_capture_access() -> Result<Option<bool>, MediaError>
 #[cfg_attr(any(windows, test), derive(serde::Serialize, serde::Deserialize))]
 pub struct DesktopConfig {
     pub display_id: u32,
+    /// Optional running Android Emulator ID; when set, captures the emulator via
+    /// gRPC instead of a host physical display.
+    #[cfg_attr(any(windows, test), serde(default))]
+    pub emulator_id: Option<String>,
     pub fps: f64,
     /// Adaptive bitrate ceiling in bits/sec (default 8 Mbps). GCC/TWCC targets
     /// are clamped to this value before live encoder updates.
@@ -296,6 +300,7 @@ pub(crate) enum Packet {
 
 enum CaptureSource {
     Local(Box<CapturePipeline>),
+    Emulator(Box<crate::android_emulator::EmulatorCapture>),
     #[cfg(target_os = "linux")]
     Android(crate::android_scrcpy::ScrcpyCapture),
     Bridge(crate::screen_bridge::ScreenBridgeCapture),
@@ -304,7 +309,23 @@ enum CaptureSource {
 }
 
 impl CaptureSource {
-    fn open(config: DesktopConfig, codec: Codec, audio: bool) -> Result<Self, MediaError> {
+    fn open(
+        config: DesktopConfig,
+        codec: Codec,
+        audio: bool,
+        runtime: tokio::runtime::Handle,
+    ) -> Result<Self, MediaError> {
+        if let Some(emulator_id) = config.emulator_id.clone() {
+            return Ok(Self::Emulator(Box::new(
+                crate::android_emulator::EmulatorCapture::open(
+                    &emulator_id,
+                    config,
+                    codec,
+                    audio,
+                    runtime,
+                )?,
+            )));
+        }
         #[cfg(target_os = "linux")]
         if crate::android_scrcpy::is_configured() {
             return Ok(Self::Android(crate::android_scrcpy::ScrcpyCapture::open(
@@ -339,6 +360,12 @@ impl CaptureSource {
                 }
                 pipeline.poll(keyframe, video_paused)
             }
+            Self::Emulator(client) => {
+                if let Some(budget) = budget {
+                    client.apply_budget(budget)?;
+                }
+                client.poll(keyframe, video_paused)
+            }
             #[cfg(target_os = "linux")]
             // Upstream scrcpy exposes bitrate only at server launch. Preserve
             // its configured fixed rate; it has no live retarget command here.
@@ -356,6 +383,7 @@ impl CaptureSource {
     fn stop(self) -> Result<(), MediaError> {
         match self {
             Self::Local(pipeline) => (*pipeline).stop(),
+            Self::Emulator(client) => (*client).stop(),
             #[cfg(target_os = "linux")]
             Self::Android(client) => client.stop(),
             Self::Bridge(client) => client.stop(),
@@ -373,6 +401,7 @@ mod tests {
     fn invalid_settings_fail_before_capture() {
         let mut config = DesktopConfig {
             display_id: 0,
+            emulator_id: None,
             fps: 60.0,
             bitrate_bps: 8_000_000,
             max_bitrate_bps: 0,
@@ -400,6 +429,7 @@ mod tests {
     fn preview_dimensions_fit_landscape_portrait_and_small_displays() {
         let config = DesktopConfig {
             display_id: 0,
+            emulator_id: None,
             fps: 1.0,
             bitrate_bps: 150_000,
             max_bitrate_bps: 0,
