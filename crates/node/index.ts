@@ -1,9 +1,9 @@
 import { join } from "node:path"
-import type { DesktopStreamPool, DisplayInfo, LocalApplication, LocalNetworkAccessRequest, NativeCatalog, NativeInfo, NativePeer, NativeTerminal, NotificationPermission, PeerConfig, SystemStatus, TerminalConfig, LinuxDesktopAccess } from "./bindings.d.ts"
+import type { DesktopStreamPool, DevicePermissionStatus, DisplayInfo, LocalApplication, LocalNetworkAccessRequest, NativeCatalog, NativeInfo, NativePeer, NativeTerminal, NotificationPermission, PeerConfig, SystemStatus, TerminalConfig, LinuxDesktopAccess } from "./bindings.d.ts"
 import type { NatTestResult } from "./bindings.d.ts"
 import type { NativeSpeech, NativeSpeechStatus } from "./bindings.d.ts"
 
-export type { DesktopConfig, DesktopStreamPool, DisplayInfo, IceCandidate, IceServer, MediaFailure, NativeInfo, NativePeer, NativeTerminal, NotificationPermission, PeerConfig, PeerEvent, TerminalConfig, TerminalEvent, VideoCodec, LinuxDesktopAccess } from "./bindings.d.ts"
+export type { DesktopConfig, DesktopStreamPool, DevicePermissionStatus, DisplayInfo, IceCandidate, IceServer, MediaFailure, NativeInfo, NativePeer, NativeTerminal, NotificationPermission, PeerConfig, PeerEvent, TerminalConfig, TerminalEvent, VideoCodec, LinuxDesktopAccess } from "./bindings.d.ts"
 export type { CatalogDirectory, CatalogSnapshot, CatalogWorkspace, CatalogWorkspaceSession, CatalogWorktree, NativeCatalog } from "./bindings.d.ts"
 export type { SystemStatus } from "./bindings.d.ts"
 export type { LocalApplication, LocalApplicationKind } from "./bindings.d.ts"
@@ -168,6 +168,41 @@ export function checkNotificationAccess(): Promise<NotificationPermission | null
 /** Request system notification authorization in the calling process; null elsewhere. */
 export function requestNotificationAccess(): Promise<NotificationPermission | null> {
   return (bindings ??= loadBindings()).requestNotificationAccess()
+}
+
+/** Check microphone authorization without prompting; null on unsupported platforms. */
+export function checkMicrophoneAccess(): Promise<DevicePermissionStatus | null> {
+  return (bindings ??= loadBindings()).checkMicrophoneAccess()
+}
+
+/** Request microphone authorization in the calling process; null elsewhere. */
+export function requestMicrophoneAccess(): Promise<DevicePermissionStatus | null> {
+  return (bindings ??= loadBindings()).requestMicrophoneAccess()
+}
+
+/** Open OS microphone privacy settings; a no-op on unsupported platforms. */
+export function openMicrophoneSettings(): Promise<void> {
+  return (bindings ??= loadBindings()).openMicrophoneSettings()
+}
+
+/** Check speech recognition authorization without prompting; null outside macOS. */
+export function checkSpeechRecognitionAccess(): Promise<DevicePermissionStatus | null> {
+  return (bindings ??= loadBindings()).checkSpeechRecognitionAccess()
+}
+
+/** Request speech recognition authorization in the calling process; null outside macOS. */
+export function requestSpeechRecognitionAccess(): Promise<DevicePermissionStatus | null> {
+  return (bindings ??= loadBindings()).requestSpeechRecognitionAccess()
+}
+
+/** Open macOS Speech Recognition settings; a no-op elsewhere. */
+export function openSpeechRecognitionSettings(): Promise<void> {
+  return (bindings ??= loadBindings()).openSpeechRecognitionSettings()
+}
+
+/** Open macOS Screen & System Audio Recording settings; a no-op elsewhere. */
+export function openScreenCaptureSettings(): Promise<void> {
+  return (bindings ??= loadBindings()).openScreenCaptureSettings()
 }
 
 /** The native-selected desktop backend; absent outside an interactive Linux session. */

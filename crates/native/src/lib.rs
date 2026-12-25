@@ -11,6 +11,8 @@ pub mod credential_pipe;
 #[cfg(feature = "host")]
 pub mod desktop_access;
 #[cfg(feature = "host")]
+pub mod device_permissions;
+#[cfg(feature = "host")]
 pub mod filesystem_permissions;
 #[cfg(feature = "git")]
 pub mod git;

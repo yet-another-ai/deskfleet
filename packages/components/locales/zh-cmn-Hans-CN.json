@@ -579,7 +579,8 @@
       },
       "screenCapture": {
         "title": "屏幕与系统音频录制",
-        "description": "允许 DeskFleet 采集系统音频以驱动音乐律动，并在启用远程桌面时共享屏幕。"
+        "description": "允许 DeskFleet 采集系统音频以驱动音乐律动，并在启用远程桌面时共享屏幕。",
+        "restart": "更改此权限后，请完全退出并重新打开 DeskFleet 以应用新权限。"
       },
       "status": {
         "checking": "正在检查权限…",
@@ -2737,7 +2738,7 @@
         "skip": "你可以先使用有限的文件访问功能，稍后在系统设置中开启此权限。"
       },
       "screenCapture": {
-        "description": "允许 DeskFleet 在远程桌面会话中共享这台电脑的屏幕和系统音频。",
+        "description": "允许 DeskFleet 采集这台电脑的屏幕和系统音频，用于远程桌面会话与音乐律动。",
         "path": "隐私与安全性 → 屏幕与系统录音",
         "skip": "开启此权限之前，无法使用远程屏幕共享。你可以稍后在系统设置中开启。"
       },
