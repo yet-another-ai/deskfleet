@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto"
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
+import { desktopArch } from "../build/target.ts"
 
 export const MAC_SHARE_EXTENSION_BUNDLE_ID = "io.github.yet-another-ai.deskfleet.ShareExtension"
 
@@ -167,6 +168,6 @@ export function signMacShareExtension(
 }
 
 if (import.meta.main) {
-  const appex = stageMacShareExtension()
+  const appex = stageMacShareExtension({ arch: desktopArch })
   if (appex) console.log(`Staged ${appex}`)
 }

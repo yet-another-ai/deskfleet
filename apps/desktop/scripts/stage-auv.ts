@@ -1,10 +1,15 @@
 import { copyFile, cp, mkdir, rm } from "node:fs/promises"
+import { createRequire } from "node:module"
 import { dirname, join, resolve } from "node:path"
 import { binaryPath } from "@auv-js/cli/binary"
+import { macIntel } from "../build/target.ts"
 
 /** Linux's private libraries, OCR data, and licenses travel beside its executable. */
 export async function stageAuv(): Promise<void> {
-  const source = binaryPath()
+  // The CLI's binaryPath() always selects the host's optional dependency.
+  const source = macIntel
+    ? createRequire(import.meta.resolve("@auv-js/cli/package.json")).resolve("@auv-js/cli-darwin-x64/bin/auv")
+    : binaryPath()
   const override = process.env.DESKFLEET_AUV_BINARY?.trim()
   const destination = resolve(import.meta.dirname, "../out/auv")
   await rm(destination, { recursive: true, force: true })

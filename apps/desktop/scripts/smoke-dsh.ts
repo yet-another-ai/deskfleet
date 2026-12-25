@@ -4,10 +4,11 @@ import assert from "node:assert/strict"
 import { existsSync } from "node:fs"
 import { createRequire } from "node:module"
 import { join, resolve } from "node:path"
+import { desktopArch } from "../build/target.ts"
 
 if (process.argv[2] === "--packaged") {
   const platform = process.platform === "darwin" ? "mac" : process.platform === "win32" ? "win" : "linux"
-  const arch = process.arch === "x64" ? "" : `-${process.arch}`
+  const arch = desktopArch === "x64" ? "" : `-${desktopArch}`
   const output = resolve(import.meta.dirname, "../release", `${platform}${arch}${platform === "mac" ? "" : "-unpacked"}`)
   const contents = platform === "mac" ? join(output, "deskfleet.app", "Contents") : output
   const directory = join(contents, platform === "mac" ? "Resources" : "resources", "dsh")

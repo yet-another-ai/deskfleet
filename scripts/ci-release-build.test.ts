@@ -4,6 +4,41 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os"
 import { delimiter, join } from "node:path"
 import test, { type TestContext } from "node:test"
+import { runInNewContext } from "node:vm"
+import { parse } from "yaml"
+
+test("both macOS targets build once on Apple Silicon and package the requested architecture", () => {
+  const workflow = parse(readFileSync(new URL("../.github/workflows/build.yml", import.meta.url), "utf8"))
+  const job = workflow.jobs.package
+  type Step = { if?: string; run?: string; id?: string; with?: Record<string, string> }
+  const steps: Step[] = job.steps
+  for (const platform of ["macos-arm64", "macos-x64"]) {
+    const intel = platform === "macos-x64"
+    for (const production_release of [false, true]) {
+      const context = { inputs: { production_release }, matrix: { platform }, runner: { os: "macOS" }, fromJSON: JSON.parse }
+      const expand = (value: string) => value.replace(/\$\{\{ (.+?) \}\}/gu, (_, expr) => runInNewContext(expr, context))
+      const commands = steps.flatMap(step => {
+        if (!step.run || !/mise run |mise exec -- pnpm |verify-macos-x64/u.test(step.run)) return []
+        if (step.if && !runInNewContext(expand(step.if), context)) return []
+        return [expand(step.run).trim()]
+      })
+      assert.equal(expand(job["runs-on"]), "xcode-27")
+      assert.equal(expand(job.env.DESKFLEET_BUILD_PLATFORM), platform)
+      const cache = steps.find(s => s.id === "setup_build")!.with!["rust-cache"]
+      assert.equal(expand(cache), production_release ? "" : intel ? "release-intel" : "release")
+      const build = intel ? "build:macos-x64" : production_release ? "build" : "ci:build"
+      assert.match(commands[0], new RegExp(`mise run ${build}$`))
+      assert.deepEqual(commands.slice(1), [
+        ...(intel || production_release ? ["mise exec -- pnpm --filter @deskfleet/desktop build"] : []),
+        "mise exec -- pnpm --filter @deskfleet/desktop run package" +
+          (production_release ? " --config electron-builder.release.yml" : "") + (intel ? " --mac --x64" : ""),
+        "mise run daemon:smoke" + (intel ? " macos-x64" : ""),
+        ...(intel ? ["mise exec -- node scripts/verify-macos-x64.ts"] : []),
+        "mise run desktop:smoke-packaged-dsh",
+      ])
+    }
+  }
+})
 
 function releaseBuild(context: TestContext) {
   const yaml = readFileSync(join(import.meta.dirname, "../.github/workflows/build.yml"), "utf8").replace(/\r\n/g, "\n")
