@@ -89,7 +89,8 @@ export class CentralClient {
       onDesktopControllersChanged: lifecycle?.onDesktopControllersChanged,
       onDesktopViewersChanged: lifecycle?.onDesktopViewersChanged,
     })
-    this.#sync = new CentralSync(operations.agents, operations.catalog, operations.providers, (path, body) => this.#http(path, body), undefined, operations.schedules, operations.providerUpdates, !!superAgent)
+    this.#sync = new CentralSync(operations.agents, operations.catalog, operations.providers, (path, body) => this.#http(path, body), undefined, operations.schedules, operations.providerUpdates, !!superAgent,
+      async ids => JSON.parse(await operations.agents.journal.native.agentSyncIndex(ids)))
     this.#unsubscribeTerminals = operations.terminals.onChange(() => this.#sync.changed())
   }
 
@@ -398,6 +399,15 @@ export class CentralClient {
   async #request(method: string, value: unknown, actor?: AgentActor): Promise<unknown> {
     const params = value as Record<string, unknown>
     switch (method) {
+      case "workspaceCreate":
+      case "workspaceUpdate":
+      case "workspaceDelete": {
+        const socket = this.#socket
+        return this.#sync.writeWorkspace(() => {
+          if (!this.#connected || socket !== this.#socket) throw new Error("Machine is not connected to a team")
+          return this.#operations.handle(method, value, actor)
+        })
+      }
       case "remoteMcpDiscover":
       case "remoteMcp":
         if (!this.#credentials || !this.#remoteMcp) throw new Error("Remote MCP is unavailable")

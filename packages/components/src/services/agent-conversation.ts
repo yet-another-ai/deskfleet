@@ -1,4 +1,5 @@
 import { createConversationProjector } from "./conversation-projector.ts"
+import type { AgentSessionSummary } from "@deskfleet/client/central"
 import { isRemoteMcpTool } from "./remote-mcp-tool.ts"
 import { isSessionMcpTool } from "./session-mcp-tool.ts"
 import type { AgentElicitation, AgentEvent, AgentInput, AgentPermission, AgentSessionRecord, AgentSnapshot, AgentTurn } from "@deskfleet/protocol/agent"
@@ -195,7 +196,7 @@ export function promotedPendingInput(
 export type SessionActivity = "working" | "permission" | "question"
 
 /** Projects the highest-priority live activity for a Session snapshot. */
-export function snapshotIsWorking(snapshot: Partial<Pick<AgentSnapshot, "turns" | "permissions" | "elicitations">> | null | undefined): SessionActivity | false {
+export function snapshotIsWorking(snapshot: Partial<Pick<AgentSessionSummary, "turns" | "permissions" | "elicitations">> | null | undefined): SessionActivity | false {
   if (snapshot?.permissions?.some(permission => permission.state === "pending")) return "permission"
   if (snapshot?.elicitations?.some(elicitation => elicitation.state === "pending")) return "question"
   if (snapshot?.turns?.some(turn => liveTurnStates.includes(turn.state))) return "working"

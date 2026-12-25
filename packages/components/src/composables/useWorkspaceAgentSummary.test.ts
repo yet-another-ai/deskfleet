@@ -6,6 +6,7 @@ import { effectScope } from "vue"
 import { afterEach, expect, test, vi } from "vitest"
 import { useWorkspaceAgentMode } from "../services/workspace-agent-navigation.ts"
 import { fakeCentral, machineFixture } from "../test/central.ts"
+import { agentPermission, agentSnapshot } from "../test/agent.ts"
 import { deferred } from "../test/desktop-media.ts"
 import { mockSuperAgentApi } from "../test/super-agent.ts"
 import { createAccountSession } from "./useAccountSession.ts"
@@ -85,6 +86,65 @@ test("unopened machines listen only for hints in their own Team", async () => {
   emit(hint)
   await flushPromises()
   expect(central.sessions).toHaveBeenCalledTimes(2)
+})
+
+test("unopened Session hints read one summary while the full inventory is pending", async () => {
+  const { central, emit, scope, store } = await fixture()
+  const fresh = agentSnapshot()
+  fresh.session.lastEventSeq = "8"
+  fresh.permissions = [agentPermission()]
+  const other = agentSnapshot()
+  other.session.id = "31"
+  const full = Promise.withResolvers<typeof other[]>()
+  const read = vi.fn().mockReturnValueOnce(full.promise).mockResolvedValueOnce([fresh]).mockResolvedValue([])
+  central.sessions = read
+  scope.run(() => store.observeMachine(() => machine.id, () => ({ online: true, unopened: true, machine })))
+  await flushPromises()
+  for (let i = 0; i < 12; i++) emit({ ...hint, sessionId: "30" })
+  await flushPromises()
+  expect(read).toHaveBeenCalledTimes(2)
+  expect(read).toHaveBeenLastCalledWith(machine.teamId, machine.id, "30")
+  expect(store.machineState(machine.id)?.unopenedSessions).toMatchObject([{ id: "30", working: "permission" }])
+  full.resolve([other])
+  await flushPromises()
+  emit({ ...hint, sessionId: "30" })
+  await flushPromises()
+  expect(read).toHaveBeenCalledTimes(3)
+  expect(store.machineState(machine.id)?.unopenedSessions).toMatchObject([{ id: "31" }, { id: "30", working: "permission" }])
+})
+
+test.each([
+  { known: true, inventoryFirst: true, replyFirst: "hint" },
+  { known: true, inventoryFirst: true, replyFirst: "inventory" },
+  { known: true, inventoryFirst: false, replyFirst: "inventory" },
+  { known: false, inventoryFirst: false, replyFirst: "inventory" },
+  { known: false, inventoryFirst: false, replyFirst: "hint" },
+  { known: false, inventoryFirst: true, replyFirst: "inventory" },
+])("an inventory omission respects membership and request order (known=$known, inventory first=$inventoryFirst, first reply=$replyFirst)", async ({ known, inventoryFirst, replyFirst }) => {
+  const { central, emit, scope, store } = await fixture()
+  const inventory = Promise.withResolvers<ReturnType<typeof agentSnapshot>[]>()
+  const scoped = Promise.withResolvers<ReturnType<typeof agentSnapshot>[]>()
+  const fresh = agentSnapshot()
+  fresh.session.lastEventSeq = "7"
+  const read = vi.fn().mockResolvedValueOnce(known ? [agentSnapshot()] : [])
+    .mockImplementation((_team, _machine, id) => id ? scoped.promise : inventory.promise)
+  central.sessions = read
+  scope.run(() => store.observeMachine(() => machine.id, () => ({ online: true, unopened: true, machine })))
+  await flushPromises()
+  const update = { ...hint, sessionId: fresh.session.id }
+  emit(inventoryFirst ? hint : update)
+  await flushPromises()
+  emit(inventoryFirst ? update : hint)
+  await flushPromises()
+  expect(read).toHaveBeenCalledTimes(3)
+  if (replyFirst === "hint") scoped.resolve([fresh])
+  else inventory.resolve([])
+  await flushPromises()
+  if (replyFirst === "hint") inventory.resolve([])
+  else scoped.resolve([fresh])
+  await flushPromises()
+  const rows = store.machineState(machine.id)?.unopenedSessions
+  expect(rows?.map(row => row.id)).toEqual(!known && inventoryFirst ? ["30"] : [])
 })
 
 test("drops malformed persisted archive states and non-decimal delegated seqs instead of persisting them", async () => {

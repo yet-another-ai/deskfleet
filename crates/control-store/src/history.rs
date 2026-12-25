@@ -14,6 +14,7 @@ use sea_orm::{
 mod cleanup;
 mod command_storage;
 mod event_storage;
+mod heads;
 mod lifecycle;
 mod purge;
 mod sync;
@@ -30,10 +31,40 @@ impl ControlStore {
         snapshot: Value,
         providers: Value,
     ) -> Result<()> {
+        self.replace_catalog(machine_id, None, revision, snapshot, providers)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn save_machine_catalog(
+        &self,
+        auth: &crate::MachineAuth,
+        revision: &str,
+        snapshot: Value,
+        providers: Value,
+    ) -> Result<bool> {
+        self.replace_catalog(
+            &auth.machine.id,
+            Some(&auth.token_hash),
+            revision,
+            snapshot,
+            providers,
+        )
+        .await
+    }
+
+    async fn replace_catalog(
+        &self,
+        machine_id: &str,
+        token_hash: Option<&str>,
+        revision: &str,
+        snapshot: Value,
+        providers: Value,
+    ) -> Result<bool> {
         let registration = resource_id(machine_id)?;
         let revision = resource_id(revision)?;
         let tx = self.db.begin().await?;
-        lifecycle::lock_registration(&tx, registration, None).await?;
+        lifecycle::lock_registration(&tx, registration, token_hash).await?;
         if let Some(previous) = tx
             .query_one(
                 Query::select()
@@ -45,7 +76,7 @@ impl ControlStore {
             && previous.try_get::<i64>("", "inventory_revision")? >= revision
         {
             tx.commit().await?;
-            return Ok(());
+            return Ok(false);
         }
         lifecycle::mark_removed(&tx, registration, &snapshot).await?;
         catalogs::Entity::insert(catalogs::ActiveModel {
@@ -68,7 +99,7 @@ impl ControlStore {
         .exec_without_returning(&tx)
         .await?;
         tx.commit().await?;
-        Ok(())
+        Ok(true)
     }
     pub async fn catalog(&self, machine_id: &str) -> Result<Value> {
         let row = one_query(
@@ -76,6 +107,7 @@ impl ControlStore {
             Query::select()
                 .columns([
                     catalogs::Column::Snapshot,
+                    catalogs::Column::InventoryRevision,
                     catalogs::Column::Providers,
                     catalogs::Column::ObservedAt,
                 ])
@@ -95,9 +127,17 @@ impl ControlStore {
                 ),
         )
         .await?;
-        Ok(
-            json!({"machineId":row.try_get::<i64>("", "machine_id")?.to_string(),"snapshot":row.try_get::<Value>("","snapshot")?,"providers":row.try_get::<Value>("","providers")?,"lastObservedAt":timestamp(row.try_get("","observed_at")?)}),
-        )
+        let mut snapshot: Value = row.try_get("", "snapshot")?;
+        if let Some(object) = snapshot.as_object_mut() {
+            let revision: i64 = row.try_get("", "inventory_revision")?;
+            object.insert("inventoryRevision".into(), revision.to_string().into());
+        }
+        Ok(json!({
+            "machineId": row.try_get::<i64>("", "machine_id")?.to_string(),
+            "snapshot": snapshot,
+            "providers": row.try_get::<Value>("", "providers")?,
+            "lastObservedAt": timestamp(row.try_get("", "observed_at")?),
+        }))
     }
     pub async fn sessions(
         &self,

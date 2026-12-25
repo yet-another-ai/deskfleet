@@ -1,6 +1,7 @@
 import { useMachineClient } from "../composables/usePlatformClient.ts"
 import { isPrivateAgentWorkspace, useWorkspaceAgentMode } from "../services/workspace-agent-navigation.ts"
 import { defineStore } from "pinia"
+import { useTimeoutFn } from "@vueuse/core"
 import { computed, hasInjectionContext, onScopeDispose, ref, watch } from "vue"
 import type { CatalogDirectory, CatalogSnapshot, CatalogWorktree, CatalogWorkspace } from "@deskfleet/client/catalog"
 import type { LocalDesktopTarget } from "@deskfleet/client/desktop-media"
@@ -214,6 +215,21 @@ export const useFleetStore = defineStore("fleet", () => {
   let refreshingCatalog: Promise<void> | null = null
   let refreshRequested = false
   let refreshBackground = true
+  let disposed = false
+  let directWriteGeneration = 0
+  const pendingWrites = new Map<string, bigint>()
+  let retries = 0
+  const retry = useTimeoutFn(() => {
+    if (disposed) return
+    if (target && localDesktopTarget.value.error) void refreshLocal({ background: true })
+    else void refreshLocalCatalog({ background: true })
+  }, () => 500 * 2 ** (retries - 1), { immediate: false })
+  function retryCatalog() {
+    if (disposed || retries >= 4 || retry.isPending.value) return
+    retries++
+    retry.start()
+  }
+  onScopeDispose(() => { disposed = true; retry.stop() })
 
   function findWorkspace(workspaceId: string): WorkspaceLocation | null {
     for (const machine of machines.value) {
@@ -239,16 +255,50 @@ export const useFleetStore = defineStore("fleet", () => {
       targetWorkspaceId.value = values[0]?.id ?? null
     }
   }
-  function applySnapshot(snapshot: CatalogSnapshot): void {
+  function acceptWorkspaceWrite(id: string, revision?: string) {
+    if (revision) {
+      const version = BigInt(revision)
+      if (version <= BigInt(catalog.value?.inventoryRevision ?? "0") || version <= (pendingWrites.get(id) ?? 0n)) return false
+      pendingWrites.set(id, version)
+      retryCatalog()
+    } else directWriteGeneration++
+    return true
+  }
+  function applySnapshot(snapshot: CatalogSnapshot, generation: number): void {
+    const revision = BigInt(snapshot.inventoryRevision ?? "0")
+    const previous = catalog.value?.inventoryRevision
+    if (previous !== undefined && revision < BigInt(previous)) {
+      if (!catalogReady.value || pendingWrites.size) retryCatalog()
+      return
+    }
+    // Direct reads have no durable revision. Discard only those that
+    // crossed a successful write, never a read invalidated by a hint alone.
+    if (generation !== directWriteGeneration) {
+      refreshRequested = true
+      return
+    }
+    if (pendingWrites.size) {
+      const workspaces = new Map(snapshot.workspaces.map(value => [value.id, value]))
+      for (const [id, committed] of pendingWrites) {
+        if (revision >= committed) { pendingWrites.delete(id); continue }
+        const local = catalog.value?.workspaces.find(value => value.id === id)
+        if (local) workspaces.set(id, local)
+        else workspaces.delete(id)
+      }
+      snapshot = { ...snapshot, workspaces: [...workspaces.values()] }
+    }
     catalog.value = snapshot
-    localDesktopTarget.value = { ...localDesktopTarget.value, name: snapshot.machineName, online: target ? localDesktopTarget.value.online : true, error: undefined }
+    localDesktopTarget.value = { ...localDesktopTarget.value, name: snapshot.machineName, online: target ? localDesktopTarget.value.online : true, error: target ? localDesktopTarget.value.error : undefined }
     catalogReady.value = true
     catalogError.value = null
     reconcileTarget()
+    if (localDesktopTarget.value.error || pendingWrites.size) retryCatalog()
+    else { retries = 0; retry.stop() }
+    if (workspaceMode.value) void refreshHistoryLinks()
   }
   function refreshLocalDesktop(options?: { background?: boolean }): Promise<LocalDesktopTarget> {
     refreshingTarget ??= platformClient.desktop.target(options?.background ? { background: true } : undefined).catch((error: unknown) => ({
-      ...localDesktopTarget.value, online: false, error: error instanceof Error ? error.message : String(error),
+      ...localDesktopTarget.value, error: error instanceof Error ? error.message : String(error),
     })).then(target => {
       localDesktopTarget.value = target
       if (!target.online) catalogReady.value = false
@@ -257,6 +307,7 @@ export const useFleetStore = defineStore("fleet", () => {
     return refreshingTarget
   }
   function refreshLocalCatalog(options?: { background?: boolean }): Promise<void> {
+    if (disposed) return Promise.resolve()
     refreshRequested = true
     refreshBackground = refreshBackground && options?.background === true
     refreshingCatalog ??= (async () => {
@@ -268,20 +319,18 @@ export const useFleetStore = defineStore("fleet", () => {
           refreshRequested = false
           refreshBackground = true
           try {
+            const generation = directWriteGeneration
             const snapshot = await platformClient.catalog.list(background ? { background: true } : undefined)
-            if (!refreshRequested) {
-              applySnapshot(snapshot)
-              if (workspaceMode.value) void refreshHistoryLinks()
-            }
+            if (!disposed) applySnapshot(snapshot, generation)
           } catch (error) {
             // A newer notification still needs a read when this request fails.
-            if (!refreshRequested) {
+            if (!disposed && !refreshRequested) {
               catalogError.value = error instanceof Error ? error.message : String(error)
               catalogReady.value = false
-              localDesktopTarget.value = { ...localDesktopTarget.value, online: false }
+              retryCatalog()
             }
           }
-        } while (refreshRequested)
+        } while (refreshRequested && !disposed)
       } finally {
         catalogLoading.value = false
         refreshingCatalog = null
@@ -306,7 +355,13 @@ export const useFleetStore = defineStore("fleet", () => {
     void agents.refresh(sessionId, { background: true })
   })
   onScopeDispose(unsubscribe)
-  const canManageCatalog = computed(() => localDesktopTarget.value.online && catalogReady.value)
+  const writeAvailable = ref(true)
+  const stopAvailability = platformClient.catalog.onWriteAvailability?.(available => {
+    if (writeAvailable.value !== available) catalogReady.value = false
+    writeAvailable.value = available
+  })
+  onScopeDispose(() => { writeAvailable.value = false; stopAvailability?.() })
+  const canManageCatalog = computed(() => writeAvailable.value && localDesktopTarget.value.online && !localDesktopTarget.value.error && catalogReady.value)
   function requireLocalCatalog(): void {
     if (!canManageCatalog.value) throw new Error(catalogError.value ?? "The local daemon is unavailable")
   }
@@ -322,12 +377,16 @@ export const useFleetStore = defineStore("fleet", () => {
     const value = trusted === undefined
       ? await platformClient.catalog.createWorkspace(name, directories)
       : await platformClient.catalog.createWorkspace(name, directories, trusted)
-    const workspaces = catalog.value!.workspaces
-    const index = workspaces.findIndex(workspace => workspace.id === value.id)
-    if (index === -1) workspaces.push(value)
-    else workspaces[index] = value
-    noWorkspaceSelected = false
-    targetWorkspaceId.value = value.id
+    if (acceptWorkspaceWrite(value.id, value.inventoryRevision)) {
+      const workspaces = catalog.value!.workspaces
+      const index = workspaces.findIndex(workspace => workspace.id === value.id)
+      if (index === -1) workspaces.push(value)
+      else workspaces[index] = value
+    }
+    if (findWorkspace(value.id)) {
+      noWorkspaceSelected = false
+      targetWorkspaceId.value = value.id
+    }
     track("workspace_created", { directory_count: directories.length })
     return value
   }
@@ -336,16 +395,19 @@ export const useFleetStore = defineStore("fleet", () => {
     const value = trusted === undefined
       ? await platformClient.catalog.updateWorkspace(id, name, directories)
       : await platformClient.catalog.updateWorkspace(id, name, directories, trusted)
+    if (!acceptWorkspaceWrite(id, value.inventoryRevision)) return
     const index = catalog.value!.workspaces.findIndex(workspace => workspace.id === id)
     if (index !== -1) catalog.value!.workspaces[index] = value
+    else catalog.value!.workspaces.push(value)
     reconcileTarget()
   }
   async function deleteWorkspace(id: string, options?: { deleteSessions?: boolean }): Promise<void> {
     requireWorkspace(id)
     // Other rejection reasons, such as scheduled tasks, must leave Sessions in place.
     const sessionIds = options?.deleteSessions ? findWorkspace(id)?.workspace.sessions.filter(session => !importedWorktrees.value.has(session.id)).map(session => session.id) ?? [] : []
+    let result
     try {
-      await platformClient.catalog.deleteWorkspace(id)
+      result = await platformClient.catalog.deleteWorkspace(id)
     } catch (error) {
       if (!sessionIds.length || !(error instanceof Error) || !error.message.includes("still has active sessions")) throw error
       // Deletion skips archive, so pins would otherwise keep navigating to removed Sessions.
@@ -354,8 +416,9 @@ export const useFleetStore = defineStore("fleet", () => {
         await agents.remove(sessionId)
         pins.unpin(targetId, sessionId)
       }
-      await platformClient.catalog.deleteWorkspace(id)
+      result = await platformClient.catalog.deleteWorkspace(id)
     }
+    if (!acceptWorkspaceWrite(id, result?.inventoryRevision)) return
     catalog.value!.workspaces = catalog.value!.workspaces.filter(workspace => workspace.id !== id)
     reconcileTarget()
   }

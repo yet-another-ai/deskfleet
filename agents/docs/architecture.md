@@ -1872,11 +1872,24 @@ flush the window first. Preview offsets never advance durable history cursors.
 An abnormal daemon exit can lose the uncommitted tail. Reconnecting viewers
 discard their old preview and obtain the current tail after their authorized
 snapshot, while central synchronization reads only committed history.
+
+Each registration publishes its inventory, live Session activity, schedules
+and durable history independently. The daemon waits for inventory confirmation
+before sending a newly discovered ID. A newer activity record can appear in
+the sidebar while its journal is still uploading. It cannot advance the event
+or receipt cursors, trigger completion notifications or override a tombstone.
+On connection, the server returns the contiguous event sequence and the last
+complete receipt revision for the authenticated registration and origin.
+The daemon compares these with a content-free SQLite index before opening
+any history. An absent or rolled-back cursor replays the missing work.
+
 The daemon captures the first history page, command receipts, and snapshot for
 up to 16 Sessions in one SQLite read transaction. It groups uploads by size.
 The central server commits and acknowledges each Session independently, so a
 failed Session can retry while others advance. The daemon advances the receipt
 cursor only after the server acknowledges the last page for that capture.
+The server records receipt progress in the transaction with the final
+command page, even when more event pages remain.
 The owning daemon remains
 the single writer even when multiple clients operate concurrently.
 Central event pages and their completeness watermark are read in one SQL
@@ -1978,6 +1991,13 @@ reject history uploads and disappear from direct history, receipt, and search
 reads even if a later catalog includes their ID. Archive/restore keep their IDs
 in the inventory and do not soft-delete them. Migration 28 waits for a versioned
 inventory rather than guessing deletions from an old unordered catalog.
+
+Remote Workspace mutations reserve a lower bound on the next inventory
+revision. Clients keep each acknowledged change until a sufficiently recent
+catalog confirms it. Session hints fetch just the named sidebar entry.
+Full inventory and archive reconciliation can finish independently. A failed
+catalog read keeps the previous view stale and schedules a retry. Presence
+and authorization continue to govern access independently of that retry.
 
 Immutable local command receipts remain. Central soft deletion retains content
 until an operator runs `deskfleet-server storage cleanup --apply --deleted-before

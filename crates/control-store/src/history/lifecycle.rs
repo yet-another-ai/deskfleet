@@ -1,3 +1,4 @@
+use crate::entities::cp_session_heads as heads;
 use crate::entities::{
     cp_catalogs as catalogs, cp_machine_registrations as registrations, cp_sessions as sessions,
 };
@@ -51,6 +52,19 @@ pub(super) async fn mark_removed(
     {
         return Err(Error::Invalid("invalid Session inventory"));
     }
+    // Live metadata is disposable. Never let removed bodies survive an inventory refresh.
+    db.execute(
+        Query::delete()
+            .from_table(heads::Entity)
+            .and_where(Expr::col(heads::Column::RegistrationId).eq(registration))
+            .and_where(
+                Expr::val(ids.clone())
+                    .cast_as("jsonb")
+                    .binary(BinOper::Custom("?"), Expr::col(heads::Column::SessionId))
+                    .not(),
+            ),
+    )
+    .await?;
     db.execute(
         Query::update()
             .table(sessions::Entity)

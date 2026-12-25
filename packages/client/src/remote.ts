@@ -27,10 +27,15 @@ export function remoteMachineClient(host: HostApi, central: CentralApi, machine:
   const peers = new Map<string, Peer>()
   const events = new Set<(event: DesktopEvent) => void>()
   const catalogEvents = new Set<(sessionId?: string) => void>()
+  const writeAvailability = new Set<(available: boolean) => void>()
   const providerEvents = new Set<() => void>()
   let disposed = false
   let online = machine.online
   let awaitingRoster = options.rosterReady === false
+  const canWrite = () => !disposed && online && !awaitingRoster
+  function notifyWriteAvailability() {
+    for (const listener of writeAvailability) listener(canWrite())
+  }
   // The central catalog carries the Team's current name for the machine, including later renames.
   let name = machine.name
   let knownTerminals: TerminalSummary[] = []
@@ -58,10 +63,12 @@ export function remoteMachineClient(host: HostApi, central: CentralApi, machine:
       // The account reloads the roster after reconnect. Cached presence must not
       // trigger a terminal RPC before that shared read has completed.
       awaitingRoster = true
+      notifyWriteAvailability()
     } else if (event.type === "catalogChanged" && event.teamId === machine.teamId && event.machineId === machine.id) {
       refreshCatalog(event.sessionId)
     } else if (event.type === "presence" && event.teamId === machine.teamId && event.machineId === machine.id) {
       online = event.online
+      notifyWriteAvailability()
       if (!awaitingRoster) for (const listener of catalogEvents) listener()
     }
   })
@@ -159,7 +166,12 @@ export function remoteMachineClient(host: HostApi, central: CentralApi, machine:
       },
       createWorkspace: (name, directories, trusted) => userRpc("workspaceCreate", { name, directories, ...(trusted === undefined ? {} : { trusted }) }),
       updateWorkspace: (workspaceId, name, directories, trusted) => userRpc("workspaceUpdate", { workspaceId, name, directories, ...(trusted === undefined ? {} : { trusted }) }),
-      deleteWorkspace: async workspaceId => { await userRpc("workspaceDelete", { workspaceId }) },
+      deleteWorkspace: async workspaceId => (await userRpc("workspaceDelete", { workspaceId })) ?? undefined,
+      onWriteAvailability(listener) {
+        writeAvailability.add(listener)
+        listener(canWrite())
+        return () => { writeAvailability.delete(listener) }
+      },
       onChanged: listener => { catalogEvents.add(listener); return () => { catalogEvents.delete(listener) } },
     },
     filesystem: { listDirectories: path => rpc("directoryList", path === undefined ? {} : { path }) },
@@ -177,7 +189,7 @@ export function remoteMachineClient(host: HostApi, central: CentralApi, machine:
         parallel: () => !local,
         available: () => online,
         liveReady: () => online && !awaitingRoster,
-        list: async options => (await (options?.background ? automatic : central).sessions(machine.teamId, machine.id)).map(snapshot => ({
+        list: async options => (await (options?.background ? automatic : central).sessions(machine.teamId, machine.id, options?.sessionId)).map(snapshot => ({
           ...snapshot.session,
           lastMessageAt: snapshot.session.lastMessageAt ?? snapshot.turns.reduce<string | undefined>((latest, t) => t.endedAt && (!latest || t.endedAt > latest) ? t.endedAt : latest, undefined),
           working: snapshot.permissions?.some(permission => permission.state === "pending") ? "permission" as const
@@ -239,6 +251,7 @@ export function remoteMachineClient(host: HostApi, central: CentralApi, machine:
       const lastSeen = value.lastSeenAt ?? undefined
       if (!refresh && online === value.online && name === value.name && api.target!.lastSeen === lastSeen) return
       online = value.online
+      notifyWriteAvailability()
       name = value.name
       api.target!.lastSeen = lastSeen
       // Even unchanged metadata can hide catalog/history changes missed offline.
@@ -253,6 +266,14 @@ export function remoteMachineClient(host: HostApi, central: CentralApi, machine:
       api.terminal.connectChannel = messageChannel("terminal")
       api.terminal.multiplexed = !local && !!api.terminal.connectChannel
     },
-    dispose() { disposed = true; unsubscribe(); for (const channel of localChannels.values()) channel.close(); for (const [id] of peers) void api.agent.close(id).catch(() => {}); events.clear(); catalogEvents.clear(); providerEvents.clear() },
+    dispose() {
+      disposed = true
+      notifyWriteAvailability()
+      writeAvailability.clear()
+      unsubscribe()
+      for (const channel of localChannels.values()) channel.close()
+      for (const [id] of peers) void api.agent.close(id).catch(() => {})
+      events.clear(); catalogEvents.clear(); providerEvents.clear()
+    },
   }
 }

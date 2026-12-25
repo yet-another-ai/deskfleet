@@ -602,6 +602,20 @@ impl NativeCatalog {
     }
 
     #[napi]
+    pub async fn agent_sync_index(&self, session_ids: Vec<String>) -> Result<String> {
+        let ids = session_ids
+            .into_iter()
+            .map(parse_id)
+            .collect::<Result<Vec<_>>>()?;
+        json(
+            self.catalog
+                .agent_sync_index(&ids)
+                .await
+                .map_err(native_error)?,
+        )
+    }
+
+    #[napi]
     pub async fn agent_session(&self, session_id: String) -> Result<String> {
         json(
             self.catalog

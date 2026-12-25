@@ -236,13 +236,16 @@ async fn soft_delete_migration_waits_for_a_versioned_inventory() {
     }
     // Reproduce the old schema with an inventory that no longer includes Session 1.
     let tx = f.store.database().begin().await.unwrap();
+    tx.execute_unprepared(include_str!("../../src/session_heads_down.sql"))
+        .await
+        .unwrap();
     tx.execute_unprepared(include_str!("../../src/history_purge_down.sql"))
         .await
         .unwrap();
     tx.execute_unprepared(include_str!("../../src/history_retention_down.sql"))
         .await
         .unwrap();
-    tx.execute_unprepared("DELETE FROM cp_migrations WHERE version IN (28,31)")
+    tx.execute_unprepared("DELETE FROM cp_migrations WHERE version IN (28,31,50)")
         .await
         .unwrap();
     tx.execute_raw(Statement::from_sql_and_values(DbBackend::Postgres,
@@ -294,10 +297,9 @@ async fn older_catalog_replays_cannot_delete_later_sessions() {
         .await
         .unwrap();
     assert!(f.store.session_snapshot(&f.machine, "2").await.is_ok());
-    assert_eq!(
-        f.store.catalog(&f.machine).await.unwrap()["snapshot"]["sessionIds"],
-        json!(["1", "2"])
-    );
+    let catalog = f.store.catalog(&f.machine).await.unwrap();
+    assert_eq!(catalog["snapshot"]["sessionIds"], json!(["1", "2"]));
+    assert_eq!(catalog["snapshot"]["inventoryRevision"], "2");
     f.catalog(&["1", "2"]).await;
     assert!(f.store.session_snapshot(&f.machine, "2").await.is_ok());
     f.close().await;

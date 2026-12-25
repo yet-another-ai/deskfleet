@@ -8,6 +8,31 @@ use crate::{
     error::{ApiError, Result},
 };
 
+pub async fn sync_heads(
+    req: HttpRequest,
+    s: web::Data<AppState>,
+    rows: web::Json<Vec<Value>>,
+) -> Result<web::Json<Value>> {
+    let m = auth::machine(&req, &s).await?;
+    let ids = s
+        .store
+        .publish_session_heads(&m, rows.into_inner())
+        .await
+        .map_err(auth::machine_auth_error)?;
+    for id in ids {
+        s.notify_team(
+            &m.machine.team_id,
+            ControlMessage::CatalogChanged {
+                team_id: m.machine.team_id.clone(),
+                machine_id: m.machine.machine_id.clone(),
+                session_id: Some(id),
+            },
+        )
+        .await?;
+    }
+    Ok(web::Json(json!({})))
+}
+
 pub async fn sync_history(
     req: HttpRequest,
     s: web::Data<AppState>,

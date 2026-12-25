@@ -115,7 +115,7 @@ test("session changes read only the affected lightweight summary and retain noti
   f.state.snapshots.set("local", [updated, other])
   f.emit({ type: "catalogChanged", teamId: "team", machineId: "local", sessionId: "1" })
   await vi.waitFor(() => expect(f.notify).toHaveBeenCalledTimes(2))
-  expect(f.source.sessions).toHaveBeenCalledExactlyOnceWith("team", "local", "1")
+  expect(f.source.sessions).toHaveBeenCalledExactlyOnceWith("team", "local", "1", "notifications")
   expect(f.notify.mock.calls.map(([notice]) => [notice.sessionId, notice.kind])).toEqual([
     ["1", "taskCompleted"], ["1", "taskNeedsInput"],
   ])
@@ -124,7 +124,7 @@ test("session changes read only the affected lightweight summary and retain noti
   expect(f.notify).toHaveBeenCalledTimes(2)
   f.emit({ type: "catalogChanged", teamId: "team", machineId: "local", sessionId: "2" })
   await vi.waitFor(() => expect(f.notify).toHaveBeenCalledTimes(3))
-  expect(f.source.sessions).toHaveBeenLastCalledWith("team", "local", "2")
+  expect(f.source.sessions).toHaveBeenLastCalledWith("team", "local", "2", "notifications")
   f.monitor.close()
 })
 
@@ -140,7 +140,7 @@ test("queued session changes coalesce and a full machine refresh supersedes targ
   f.emit({ type: "catalogChanged", teamId: "team", machineId: "local", sessionId: "3" })
   reading.resolve([snapshot("1", 2)])
   await vi.waitFor(() => expect(f.source.sessions).toHaveBeenCalledTimes(3))
-  expect(f.source.sessions.mock.calls).toEqual([["team", "local", "1"], ["team", "local", "2"], ["team", "local", "3"]])
+  expect(f.source.sessions.mock.calls).toEqual([["team", "local", "1", "notifications"], ["team", "local", "2", "notifications"], ["team", "local", "3", "notifications"]])
 
   const next = deferred<AgentSessionSummary[]>()
   f.source.sessions.mockImplementationOnce(() => next.promise)
@@ -150,7 +150,7 @@ test("queued session changes coalesce and a full machine refresh supersedes targ
   f.emit({ type: "catalogChanged", teamId: "team", machineId: "local", sessionId: "3" })
   next.resolve([snapshot("1", 3)])
   await vi.waitFor(() => expect(f.source.sessions).toHaveBeenCalledTimes(5))
-  expect(f.source.sessions).toHaveBeenLastCalledWith("team", "local")
+  expect(f.source.sessions).toHaveBeenLastCalledWith("team", "local", undefined, "notifications")
   f.monitor.close()
 })
 
@@ -167,10 +167,10 @@ test("a failed targeted read recovers all missed sessions on the next change", a
   f.state.snapshots.set("local", [first, second])
   f.emit({ type: "catalogChanged", teamId: "team", machineId: "local", sessionId: "2" })
   await vi.waitFor(() => expect(f.notify).toHaveBeenCalledTimes(2))
-  expect(f.source.sessions.mock.calls).toEqual([["team", "local", "1"], ["team", "local"]])
+  expect(f.source.sessions.mock.calls).toEqual([["team", "local", "1", "notifications"], ["team", "local", undefined, "notifications"]])
   f.emit({ type: "catalogChanged", teamId: "team", machineId: "local", sessionId: "1" })
   await vi.waitFor(() => expect(f.source.sessions).toHaveBeenCalledTimes(3))
-  expect(f.source.sessions).toHaveBeenLastCalledWith("team", "local", "1")
+  expect(f.source.sessions).toHaveBeenLastCalledWith("team", "local", "1", "notifications")
   expect(f.notify).toHaveBeenCalledTimes(2)
   f.monitor.close()
 })
@@ -230,7 +230,7 @@ test("a newly discovered machine establishes its own baseline", async () => {
   existing.turns = [turn("old-completion")]
   f.state.snapshots.set("new-machine", [existing])
   f.emit({ type: "catalogChanged", teamId: "team", machineId: "new-machine" })
-  await vi.waitFor(() => expect(f.source.sessions).toHaveBeenCalledWith("team", "new-machine"))
+  await vi.waitFor(() => expect(f.source.sessions).toHaveBeenCalledWith("team", "new-machine", undefined, "notifications"))
   expect(f.notify).not.toHaveBeenCalled()
   existing.session.lastEventSeq = "2"
   existing.turns.push(turn("new-completion"))
@@ -245,7 +245,7 @@ test("late history after an empty machine baseline suppresses old events and kee
   vi.mocked(Date.now).mockReturnValue(Date.parse("2026-10-25T11:00:00Z"))
   f.state.machines.push(machine("enrolled"))
   f.emit({ type: "machinesChanged", teamId: team.id })
-  await vi.waitFor(() => expect(f.source.sessions).toHaveBeenCalledWith("team", "enrolled"))
+  await vi.waitFor(() => expect(f.source.sessions).toHaveBeenCalledWith("team", "enrolled", undefined, "notifications"))
 
   const history = snapshot("existing-task", 10)
   history.turns = [turn("old-completion")]
@@ -451,7 +451,7 @@ test("equal Machine, Session and turn IDs in two Teams have independent notifica
   snapshots.set(team.id, [a])
   f.emit({ type: "catalogChanged", teamId: team.id, machineId: "shared", sessionId: "1" })
   await vi.waitFor(() => expect(f.notify).toHaveBeenCalledTimes(1))
-  expect(f.source.sessions).toHaveBeenCalledExactlyOnceWith(team.id, "shared", "1")
+  expect(f.source.sessions).toHaveBeenCalledExactlyOnceWith(team.id, "shared", "1", "notifications")
   expect(f.notify).toHaveBeenLastCalledWith({ kind: "taskCompleted", teamId: team.id, machineId: "shared", sessionId: "1", title: "Team A task" })
 
   f.source.sessions.mockClear()
@@ -462,7 +462,7 @@ test("equal Machine, Session and turn IDs in two Teams have independent notifica
   snapshots.set("other-team", [b])
   f.emit({ type: "catalogChanged", teamId: "other-team", machineId: "shared", sessionId: "1" })
   await vi.waitFor(() => expect(f.notify).toHaveBeenCalledTimes(3))
-  expect(f.source.sessions).toHaveBeenCalledExactlyOnceWith("other-team", "shared", "1")
+  expect(f.source.sessions).toHaveBeenCalledExactlyOnceWith("other-team", "shared", "1", "notifications")
   expect(f.notify.mock.calls.slice(1).map(([notice]) => notice)).toEqual([
     { kind: "taskCompleted", teamId: "other-team", machineId: "shared", sessionId: "1", title: "Team B task" },
     { kind: "taskNeedsInput", teamId: "other-team", machineId: "shared", sessionId: "1", title: "Team B task" },

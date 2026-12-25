@@ -31,9 +31,9 @@ export async function fetchAuthoritativeSessionArchiveStates(
   const isLiveReady = () => !!api.history?.available() && (!api.history.liveReady || api.history.liveReady())
   if (!isLiveReady() || !api.control) return undefined
 
-  const pending = api.control("_deskfleet/session/list", {})
-  if (!pending) return undefined
   try {
+    const pending = api.control("_deskfleet/session/list", {})
+    if (!pending) return undefined
     const records = await pending as AgentSessionRecord[]
     if (isDisposed()) return undefined
     return archiveStatesFromRecords(records)

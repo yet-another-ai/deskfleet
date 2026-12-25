@@ -23,6 +23,7 @@ export interface AgentPersistence {
   agentIdentity(): Promise<string>
   agentAllocateId(): Promise<string>
   agentList(): Promise<string>
+  agentSyncIndex(sessionIds: string[]): Promise<string>
   agentSession(sessionId: string): Promise<string>
   agentSnapshot(sessionId: string): Promise<string>
   agentSnapshots(sessionIds: string[]): Promise<string>

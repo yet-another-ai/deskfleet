@@ -419,7 +419,7 @@ test("collects Session summary pages without merging equal IDs from another mach
   const f = setup()
   f.responses.push({ sessions: [{ session: { id: "1" } }], nextCursor: "1" }, { sessions: [{ session: { id: "3" } }] })
   expect(await f.client.sessions("team", "remote7")).toEqual([{ session: { id: "1" } }, { session: { id: "3" } }])
-  await expectRequest(f.fetch, 2, "https://fleet.example/api/teams/team/machines/remote7/sessions?after=1&limit=200")
+  await expectRequest(f.fetch, 2, "https://fleet.example/api/teams/team/machines/remote7/sessions?after=1&limit=200&sidebar=true")
 })
 
 test.each([null, undefined])("opens a machine before capabilities are reported and adopts later reports: %j", async capabilities => {
@@ -484,7 +484,7 @@ test("loads a targeted Session summary using the indexed collection filter", asy
   f.responses.push({ sessions: [summary] })
   expect(await f.client.sessions("team", "remote/7", "7")).toEqual([summary])
   expect(f.fetch).toHaveBeenCalledOnce()
-  await expectRequest(f.fetch, 1, "https://fleet.example/api/teams/team/machines/remote%2F7/sessions?after=0&limit=200&sessionId=7")
+  await expectRequest(f.fetch, 1, "https://fleet.example/api/teams/team/machines/remote%2F7/sessions?after=0&limit=200&sidebar=true&sessionId=7")
 })
 
 test("searches a Team with encoded literal text and retains paging and Machine scope", async () => {

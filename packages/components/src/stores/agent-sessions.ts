@@ -106,10 +106,15 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
   let connectionGeneration = 0
   let attendanceAttempt = 0
   let initialized: Promise<void> | null = null
-  let refreshPending = false
-  let refreshBackground = true
+  const refreshes = new Map<string | undefined, {
+    pending: boolean
+    background: boolean
+    targets: Set<string | undefined>
+    done: Promise<void>
+  }>()
+  let updatedDuringInventory: Set<string> | undefined
   let refreshFailed = false
-  let refreshing: Promise<void> | null = null
+  let latestRefresh = 0
   let reconcilingList: Promise<void> | null = null
   let activeSessionId: string | undefined
   let disposed = false
@@ -341,89 +346,109 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
     return client.call<AgentMethods[M]["result"]>(method, requestParams)
   }
   function refresh(sessionId?: string, options?: { background?: boolean }): Promise<void> {
-    refreshPending = true
-    refreshBackground = refreshBackground && options?.background === true
-    const list = (refreshing ??= (async () => {
-      do {
-        const background = refreshBackground
-        refreshPending = false
-        refreshBackground = true
-        try {
-          await refreshList(background)
-          if (refreshFailed) {
-            refreshFailed = false
-            error.value = null
-            relayDeniedReason.value = undefined
-          }
-        } catch (reason) {
-          // A newer notification still needs its own read after this request fails.
-          // Central history recovery does not recover a failed live connection.
-          if (!refreshPending && state.value !== "error") {
-            refreshFailed = true
-            error.value = messageOf(reason)
-            relayDeniedReason.value = reason instanceof RelayConnectionError ? reason.relayDeniedReason : undefined
+    // Central reads are scoped. Daemon hints share an inventory read, so keep
+    // their original targets to avoid reopening an unrelated conversation.
+    const key = api.history ? sessionId : undefined
+    const active = refreshes.get(key)
+    if (active) {
+      active.pending = true
+      active.background &&= options?.background === true
+      active.targets.add(sessionId)
+      return active.done
+    }
+    const entry = { pending: true, background: options?.background === true, targets: new Set([sessionId]), done: Promise.resolve() }
+    refreshes.set(key, entry)
+    const owned = () => !disposed && refreshes.get(key) === entry
+    entry.done = (async () => {
+      try {
+        while (entry.pending && owned()) {
+          const attempt = ++latestRefresh
+          const background = entry.background
+          entry.pending = false
+          entry.background = true
+          if (!key) updatedDuringInventory = new Set()
+          try {
+            await refreshList(key, background, owned)
+            if (owned() && attempt === latestRefresh && refreshFailed) {
+              refreshFailed = false
+              error.value = null
+              relayDeniedReason.value = undefined
+            }
+          } catch (reason) {
+            if (owned() && attempt === latestRefresh && !entry.pending && state.value !== "error") {
+              refreshFailed = true
+              error.value = messageOf(reason)
+              relayDeniedReason.value = reason instanceof RelayConnectionError ? reason.relayDeniedReason : undefined
+            }
+          } finally {
+            if (!key) updatedDuringInventory = undefined
           }
         }
-      } while (refreshPending && !disposed)
-    })().finally(() => { refreshing = null }))
-    return list.then(() => {
-      const id = sessionId ?? activeSessionId
-      if (id && id === activeSessionId && sessions.value[id]) return open(id, false)
-    })
+        if (!owned()) return
+      } finally {
+        if (refreshes.get(key) === entry) refreshes.delete(key)
+      }
+      const id = activeSessionId
+      if (id && sessions.value[id] && (entry.targets.has(undefined) || entry.targets.has(id))) {
+        const current = views.value[id]
+        if (key && subscribed.get(id)?.mode === "full" && current && !current.error &&
+          sequenceCompare(current.snapshotSeq, sessions.value[id].lastEventSeq) >= 0) return
+        await open(id, false)
+      }
+    })()
+    return entry.done
   }
-  async function refreshList(background = false): Promise<void> {
-    const listedBefore = new Map(Object.values(sessions.value).map(session => [session.id, session.lastEventSeq]))
+  async function refreshList(sessionId: string | undefined, background: boolean, owned: () => boolean): Promise<void> {
+    const before = sessionId ? undefined : new Map(Object.values(sessions.value).map(session => [session.id, session.lastEventSeq]))
     const readOptions = background ? { background: true } : undefined
-    // Catalog activity must not depend on opening every conversation's live channel.
-    const listPromise: Promise<(AgentSessionRecord & { working?: boolean | SessionActivity })[]> = api.history ? api.history.list(readOptions) : call("_deskfleet/session/list", {})
-    const [records, daemonStates] = await Promise.all([listPromise, api.history && fetchAuthoritativeArchiveStates()])
-    if (disposed) return
-    const listed = new Set(records.map(session => session.id))
-    let catalogSessions = new Set<string>()
-    if (api.history && Object.keys(sessions.value).some(id => !listed.has(id))) {
-      // Catalog and history uploads are independent. Missing retained history
-      // cannot erase live metadata while the catalog still owns the Session.
-      const catalog = await platformClient.catalog.list(readOptions)
-      if (disposed) return
-      if (catalog.sessionArchiveStates) reconcileArchiveStates(catalog.sessionArchiveStates)
-      catalogSessions = new Set(catalog.sessionIds)
-    }
-    for (const id of awaitingReplication) {
-      if (listed.has(id) || catalogSessions.has(id)) awaitingReplication.delete(id)
-    }
-    const received = new Map(records.filter(session => !deletedSessions.has(session.id)).map(session => [session.id, session]))
+    const history = api.history
+    const daemon = history && !sessionId ? fetchAuthoritativeArchiveStates() : undefined
+    const records: (AgentSessionRecord & { working?: boolean | SessionActivity })[] = history
+      ? await history.list(sessionId ? { ...readOptions, sessionId } : readOptions)
+      : await call("_deskfleet/session/list", {})
+    if (!owned()) return
+
+    // Publish summaries as soon as Central responds. Archive overrides carry
+    // their own sequence and can safely be reconciled later.
     for (const record of records) {
-      if (deletedSessions.has(record.id)) continue
-      if (effectiveArchiveState(record) === "archived") {
-        delete activity.value[record.id]
-        continue
+      const { id, lastEventSeq } = record
+      if ((sessionId && sessionId !== id) || deletedSessions.has(id)) continue
+      awaitingReplication.delete(id)
+      const current = sessions.value[id]
+      if (current) {
+        const order = sequenceCompare(current.lastEventSeq, lastEventSeq)
+        if (order > 0 || (order === 0 && !sessionId && updatedDuringInventory?.has(id))) continue
       }
-      const previous = activity.value[record.id]
-      if (record.working !== undefined && (!previous || sequenceCompare(record.lastEventSeq, previous.seq) >= 0)) {
-        activity.value[record.id] = { seq: record.lastEventSeq, working: record.working === true ? "working" : record.working }
-      }
-    }
-    for (const current of Object.values(sessions.value)) {
-      const { id, lastEventSeq } = current
-      const record = received.get(id)
-      if (record) {
-        if (sequenceCompare(lastEventSeq, record.lastEventSeq) > 0) received.set(id, current)
-        continue
-      }
-      // An unavailable daemon list cannot confirm deletion before the first sync.
-      const keepUntilSync = daemonStates ? Object.hasOwn(daemonStates, id) : awaitingReplication.has(id)
-      const before = listedBefore.get(id)
-      if (keepUntilSync || catalogSessions.has(id) || before === undefined || sequenceCompare(lastEventSeq, before) > 0) {
-        received.set(id, current)
+      if (sessionId) updatedDuringInventory?.add(id)
+      updateSession(record)
+      if (effectiveArchiveState(record) === "archived") continue
+      const previous = activity.value[id]
+      if (record.working !== undefined && (!previous || sequenceCompare(lastEventSeq, previous.seq) >= 0)) {
+        activity.value[id] = { seq: lastEventSeq, working: record.working === true ? "working" : record.working }
       }
     }
-    if (api.history) for (const id of listedBefore.keys()) {
-      if (!received.has(id) && !catalogSessions.has(id)) forgetSession(id)
+    // A filtered miss says nothing about deletion or cache membership.
+    if (!before) return
+    const listed = new Set(records.map(session => session.id))
+    const missing = [...before.keys()].filter(id => !listed.has(id))
+    const catalogSessions = new Set<string>()
+    if (missing.length) {
+      const [catalog, daemonStates] = history ? await Promise.all([platformClient.catalog.list(readOptions), daemon]) : []
+      if (!owned()) return
+      if (catalog?.sessionArchiveStates) reconcileArchiveStates(catalog.sessionArchiveStates)
+      for (const id of catalog?.sessionIds ?? []) {
+        awaitingReplication.delete(id)
+        catalogSessions.add(id)
+      }
+      for (const id of missing) {
+        if (catalogSessions.has(id) || updatedDuringInventory?.has(id) || sessions.value[id]?.lastEventSeq !== before.get(id)) continue
+        // Only a confirmed absence can drop a newly created or forked Session.
+        if (daemonStates ? Object.hasOwn(daemonStates, id) : awaitingReplication.has(id)) continue
+        if (history) forgetSession(id)
+        else { delete sessions.value[id]; delete activity.value[id] }
+      }
     }
-    if (cache) void cache.retain([...received.keys(), ...catalogSessions])
-    for (const record of received.values()) updateSession(record)
-    for (const id of Object.keys(sessions.value)) if (!received.has(id)) delete sessions.value[id]
-    for (const id of Object.keys(activity.value)) if (!received.has(id)) delete activity.value[id]
+    if (cache) void cache.retain([...Object.keys(sessions.value), ...catalogSessions])
   }
   function isWorking(id: string): SessionActivity | false {
     if (sessions.value[id]?.archiveState === "archived") return false
@@ -840,6 +865,7 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
     forgetSession(sessionId)
   }
   function forgetSession(sessionId: string): void {
+    refreshes.delete(sessionId)
     unsubscribe(sessionId, "all")
     cancelPages(sessionId)
     forget(sessionId)

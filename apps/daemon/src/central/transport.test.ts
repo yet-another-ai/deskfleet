@@ -73,7 +73,8 @@ test("the host transport reaches every Team's enrollment, control link, requests
   for (const teamId of identities.keys()) {
     const paths = requests.filter(request => request.headers.get("authorization") === `Bearer token-${teamId}`)
       .map(request => new URL(request.url).pathname)
-    assert.deepEqual(paths, ["/api/daemon/me", "/api/daemon/authorize-delegation", "/api/daemon/catalog", "/api/daemon/schedules"])
+    assert.deepEqual(paths.slice(0, 2), ["/api/daemon/me", "/api/daemon/authorize-delegation"])
+    assert.deepEqual(paths.slice(2).toSorted(), ["/api/daemon/catalog", "/api/daemon/schedules"])
   }
   assert.equal(sockets.length, 2)
   assert.ok(sockets.every(({ socket }) => socket.readyState === 3))
