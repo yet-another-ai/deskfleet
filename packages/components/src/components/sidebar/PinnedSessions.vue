@@ -72,7 +72,7 @@ function open(machineId: string, sessionId: string): void {
     <div class="sidebar-sticky-fade sidebar-sticky-fade-pinned" aria-hidden="true" />
     <ul class="m-0 flex list-none flex-col gap-1 p-0">
       <SidebarReorderRow v-for="item in orderedPins" :key="item.id" v-slot="{ source }" as="li" :group="pinnedSessionOrderGroup" :id="item.id" :items="orderedPins" class="sidebar-pinned-row" :data-pinned-machine="item.machineId" :data-pinned-session="item.sessionId" :data-sidebar-session="item.sessionId" :data-sidebar-session-active="active(item.machineId, item.sessionId) ? 'true' : undefined">
-        <SessionContextMenu :machine-id="item.machineId" :session-id="item.sessionId" :title="item.title" :context="item.context" :archive-state="item.archiveState" :disabled="!item.online || !item.loaded">
+        <SessionContextMenu :machine-id="item.machineId" :machine-name="item.machineName" :session-id="item.sessionId" :title="item.title" :context="item.context" :archive-state="item.archiveState" :online="item.online" :disabled="!item.online || !item.loaded" :peek-open="() => open(item.machineId, item.sessionId)">
           <SessionHoverTooltip :machine-id="item.machineId" :session-id="item.sessionId" :title="pinLabel(item)" :machine-name="item.machineName" :online="item.online" :context="item.context">
             <button
               v-bind="source"

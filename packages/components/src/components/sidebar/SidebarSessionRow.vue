@@ -2,7 +2,8 @@
 import { Archive } from "@lucide/vue"
 import { computed, type HTMLAttributes } from "vue"
 import { useI18n } from "vue-i18n"
-import type { RouteLocationRaw } from "vue-router"
+import { useRouter, type RouteLocationRaw } from "vue-router"
+import { useAccountSession } from "../../composables/useAccountSession.ts"
 import { useSessionLabel } from "../../composables/useSessionLabel.ts"
 import { sessionUnreadKind, type SessionActivity, type SessionUnreadKind } from "../../services/agent-conversation.ts"
 import { resolveSessionIndicator } from "../../services/workspace-agent-sidebar.ts"
@@ -33,6 +34,8 @@ const props = withDefaults(defineProps<{
   workingOverride: undefined,
 })
 const { t } = useI18n()
+const router = useRouter()
+const account = useAccountSession()
 const sessionLabel = useSessionLabel()
 const agents = useAgentSessionsStore()
 const label = computed(() => sessionLabel(props.session))
@@ -44,18 +47,22 @@ const unreadKind = computed<SessionUnreadKind | false>(() => {
   if (props.unreadOverride === true) return sessionUnreadKind(props.session) || "completed"
   return props.unreadOverride
 })
+const openFromPeek = () => account && props.machineId ? account.openMachineRoute(props.machineId, props.to) : void router.push(props.to)
 </script>
 
 <template>
   <SessionContextMenu
     v-slot="{ requestArchive, pending }"
     :machine-id="machineId"
+    :machine-name="machineName ?? machineId"
     :session-id="session.id"
     :title="session.title ?? ''"
     :context="session.context"
     :archive-state="session.archiveState"
     :project-worker="projectWorker"
+    :online="online"
     :disabled="!online"
+    :peek-open="openFromPeek"
   >
     <!-- A Session's shells open in its bottom panel, not the sidebar. -->
     <SessionHoverTooltip
@@ -82,6 +89,7 @@ const unreadKind = computed<SessionUnreadKind | false>(() => {
           <UiButton
             variant="ghost"
             size="icon"
+            data-peek-ignore
             class="!h-6 !w-6 rounded-md text-current [&:not(:disabled,[aria-disabled=true])]:hover:bg-ui-text/8 [&:not(:disabled,[aria-disabled=true])]:hover:text-ui-text [&:not(:disabled,[aria-disabled=true])]:active:bg-ui-text/14"
             :label="t(session.archiveState === 'archiving' ? 'agent.retryArchive' : 'agent.archive')"
             :disabled="!online || pending || !session.context"

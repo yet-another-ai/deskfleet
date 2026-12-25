@@ -3,7 +3,7 @@ import { contiguousThrough, maxSequence, sequenceCompare } from "./agent-session
 import { historyContentPage } from "@deskfleet/protocol/agent-history-content"
 import { eventBytes, stagingBytes, turnEdges } from "./agent-history-turns.ts"
 
-const pageBytes = 256 * 1024
+export const pageBytes = 256 * 1024
 const span = BigInt(AGENT_HISTORY_MAX_EVENTS)
 const incomplete = "Conversation history is incomplete; reconnect to load missing events"
 

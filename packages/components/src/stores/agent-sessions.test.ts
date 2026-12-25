@@ -2514,6 +2514,56 @@ test("Session previews follow the current response while the reader is detached"
   expect(await store.readPreview("30")).toMatchObject({ assistantReply: "Latest response" })
 })
 
+test("readConversationPreview loads snapshot and recent events without mutating views or releasing active history", async () => {
+  accelerated = ranges = true
+  pagedSession()
+  const store = useAgentSessionsStore()
+  mock.state("connected")
+  await store.open("30")
+  const activeBefore = store.views["30"]!.events.length
+  const otherSnapshot = agentSnapshot()
+  otherSnapshot.session.id = "31"
+  otherSnapshot.session.lastEventSeq = "2"
+  otherSnapshot.inputs = [agentInput({ id: "in-31", sessionId: "31", acceptedSeq: "1", content: [{ type: "text", text: "Hello from 31" }] })]
+  const otherEvents = [
+    { ...agentEvent(1, "input", otherSnapshot.inputs[0]!), sessionId: "31" },
+    { ...agentEvent(2, "acp", { sessionId: "provider-session", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Reply from 31" } } }), sessionId: "31" },
+  ]
+  mock.call.mockImplementationOnce(async (method: string, params: Record<string, unknown>) => {
+    expect(method).toBe("_deskfleet/session/subscribe")
+    expect(params).toEqual({ sessionId: "31" })
+    return otherSnapshot
+  }).mockImplementationOnce(async (method: string, params: Record<string, unknown>) => {
+    expect(method).toBe("_deskfleet/session/history")
+    expect(params).toMatchObject({ sessionId: "31", afterSeq: "0", limit: 2, pageBytes: 256 * 1024, tail: true })
+    return otherEvents
+  })
+  const preview = await store.readConversationPreview("31")
+  expect(preview).toMatchObject({ hasEarlier: false })
+  expect(preview?.snapshot.session.id).toBe("31")
+  expect(preview?.events).toHaveLength(2)
+  expect(store.views["31"]).toBeUndefined()
+  expect(store.views["30"]!.events.length).toBe(activeBefore)
+  expect(mock.call.mock.calls.filter(([method]) => method === "_deskfleet/session/unsubscribe"))
+    .toEqual([["_deskfleet/session/unsubscribe", { sessionId: "31" }]])
+})
+
+test("a sidebar peek reads the bounded tail of retained history and reports the omitted prefix", async () => {
+  const previous = platformClient.agent.history
+  const snapshot = agentSnapshot()
+  snapshot.session.lastEventSeq = "3"
+  const events = vi.fn(async () => [textChunk(3, "latest")])
+  platformClient.agent.history = { available: () => false, list: async () => [], snapshot: async () => snapshot, events }
+  try {
+    const store = useAgentSessionsStore()
+    const preview = await store.readConversationPreview("30")
+    expect(events).toHaveBeenCalledExactlyOnceWith("30", "0", 3, false, 0, true)
+    expect(preview?.events.map(event => event.seq)).toEqual(["3"])
+    expect(preview?.hasEarlier).toBe(true)
+    expect(store.views["30"]).toBeUndefined()
+  } finally { platformClient.agent.history = previous }
+})
+
 test("late subscribe and page completions cannot replace a new visit or start a second restore", async () => {
   accelerated = true
   const { events, reads, load, snapshot } = pagedSession()

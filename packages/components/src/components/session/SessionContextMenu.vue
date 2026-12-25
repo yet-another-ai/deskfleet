@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { useWorkspaceAgentMode } from "../../services/workspace-agent-navigation.ts"
-import { Archive, ArchiveRestore, Copy, ExternalLink, Mail, Pencil, Pin, PinOff } from "@lucide/vue"
-import { useTimeoutFn } from "@vueuse/core"
+import { Archive, ArchiveRestore, ArrowUpRight, Copy, ExternalLink, Mail, Pencil, Pin, PinOff } from "@lucide/vue"
+import { onLongPress, useTimeoutFn } from "@vueuse/core"
 import { formatWorkerReference } from "@deskfleet/client/worker-reference"
 import { DialogTitle } from "reka-ui"
 import { computed, ref, useTemplateRef } from "vue"
@@ -21,8 +21,14 @@ import { UiMenuItem } from "../common/ui-menu.ts"
 import UiDialog from "../common/UiDialog.vue"
 import RenameSessionDialog from "./RenameSessionDialog.vue"
 import SessionConfirmDialog from "./SessionConfirmDialog.vue"
+import SessionPeekDialog, { type SessionPeekAction } from "./SessionPeekDialog.vue"
 
-const props = defineProps<{ sessionId: string; machineId?: string; title: string; context?: "directory" | "worktree"; archiveState?: "active" | "archiving" | "archived"; disabled?: boolean; projectWorker?: boolean }>()
+const props = withDefaults(defineProps<{
+  sessionId: string; machineId?: string; machineName?: string; title: string
+  context?: "directory" | "worktree"; archiveState?: "active" | "archiving" | "archived"
+  disabled?: boolean; online?: boolean; projectWorker?: boolean; peekOpen?: () => void
+}>(), { online: true })
+
 const { t } = useI18n()
 const client = usePlatformClient()
 const account = useAccountSession()
@@ -34,16 +40,11 @@ const pins = usePinnedSessionsStore()
 const machineId = computed(() => props.machineId ?? fleet.findSession(props.sessionId)?.machine.id ?? account?.machineId.value ?? fleet.targetId)
 const workspaceMode = useWorkspaceAgentMode()
 const workerRegistration = computed(() => {
-  if (!workspaceMode.value) return
-  if (!props.projectWorker || props.archiveState !== "active" || !props.machineId) return
-  // Target IDs name server registrations. The native catalog's numeric machine ID is local to its database.
+  if (!workspaceMode.value || !props.projectWorker || props.archiveState !== "active" || !props.machineId) return
   const target = client.target
-  if (target?.teamId) {
-    if (target.id !== props.machineId || (account && account.teamId.value !== target.teamId)) return
-    return { teamId: target.teamId, machineId: target.id }
-  }
+  if (target?.teamId) return target.id === props.machineId && (!account || account.teamId.value === target.teamId) ? { teamId: target.teamId, machineId: target.id } : undefined
   const registration = account?.machines.value.find(machine => machine.id === props.machineId && machine.teamId === account.teamId.value)
-  if (registration) return { teamId: registration.teamId, machineId: registration.id }
+  return registration ? { teamId: registration.teamId, machineId: registration.id } : undefined
 })
 const copyFeedback = ref<"copied" | "failed">()
 const { start: resetCopyFeedback, stop: cancelCopyReset } = useTimeoutFn(() => { copyFeedback.value = undefined }, 2200, { immediate: false })
@@ -51,15 +52,17 @@ const canOpenInNewWindow = computed(() => !layout.standaloneSession && canOpenSe
 const pinned = computed(() => pins.isPinned(machineId.value, props.sessionId))
 const canMarkUnread = computed(() => sessionCanMarkUnread(agents.sessions[props.sessionId]))
 const menu = useTemplateRef<InstanceType<typeof UiContextMenu>>("menu")
+const peekTrigger = useTemplateRef<HTMLElement>("peekTrigger")
 const dialog = ref<"rename" | "archive" | "restore" | "unread">()
 const restoreLimitBlocked = ref(false)
 const unreadDialog = useTemplateRef<InstanceType<typeof UiDialog>>("unreadDialog")
 const pending = ref(false)
 const error = ref<string>()
+const peeking = ref(false)
+let suppressClickUntil = 0
 
 async function choose(action: "rename" | "archive" | "restore"): Promise<void> {
   if (action !== "rename" && !props.context) return
-  // Capture a durable row as the dialog's focus target before the menu unmounts.
   menu.value?.focusTrigger()
   error.value = undefined
   restoreLimitBlocked.value = false
@@ -89,12 +92,9 @@ async function copyWorkerId(): Promise<void> {
   copyFeedback.value = undefined
   cancelCopyReset()
   try {
-    const reference = formatWorkerReference({ ...registration, sessionId: props.sessionId })
-    await navigator.clipboard.writeText(reference)
+    await navigator.clipboard.writeText(formatWorkerReference({ ...registration, sessionId: props.sessionId }))
     copyFeedback.value = "copied"
-  } catch {
-    copyFeedback.value = "failed"
-  }
+  } catch { copyFeedback.value = "failed" }
   resetCopyFeedback()
 }
 function openInNewWindow(): void {
@@ -114,22 +114,54 @@ async function confirmRestore(): Promise<void> {
   await agents.restore(props.sessionId)
 }
 
+const menuActions = computed<SessionPeekAction[]>(() => {
+  const items: SessionPeekAction[] = []
+  if (canOpenInNewWindow.value) items.push({ id: "open-in-new-window", icon: ExternalLink, label: t("agent.openInNewWindow"), run: openInNewWindow })
+  if (workerRegistration.value) items.push({ id: "copy-id", icon: Copy, label: t("superAgent.copyWorkerId"), run: copyWorkerId })
+  if (props.archiveState !== "archived") items.push({ id: "pin", icon: pinned.value ? PinOff : Pin, label: t(pinned.value ? "agent.unpin" : "agent.pin"), run: togglePin })
+  if (canMarkUnread.value) items.push({ id: "mark-unread", icon: Mail, label: t("agent.markUnread"), disabled: props.disabled || pending.value, run: markUnread })
+  items.push({ id: "rename", icon: Pencil, label: t("agent.rename"), disabled: props.disabled || !props.archiveState, run: () => choose("rename") })
+  if (props.archiveState === "archived") items.push({ id: "restore", icon: ArchiveRestore, label: t("agent.restore"), disabled: props.disabled || !props.context, run: () => choose("restore") })
+  else items.push({ id: "archive", icon: Archive, tone: "danger", label: t(props.archiveState === "archiving" ? "agent.retryArchive" : "agent.archive"), disabled: props.disabled || !props.archiveState || !props.context, run: () => choose("archive") })
+  return items
+})
+const peekActions = computed<SessionPeekAction[]>(() => [
+  ...(props.peekOpen ? [{ id: "open", icon: ArrowUpRight, tone: "accent" as const, label: t("agent.peek.openSession"), run: () => props.peekOpen?.() }] : []),
+  ...menuActions.value,
+])
+
+onLongPress(peekTrigger, event => {
+  if (!props.peekOpen || (event.pointerType === "mouse" && event.button !== 0)) return
+  if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return
+  if (event.target instanceof Element && event.target.closest("[data-peek-ignore]")) return
+  suppressClickUntil = performance.now() + 800
+  window.getSelection()?.removeAllRanges()
+  client.haptic?.("activate")
+  peeking.value = true
+}, { delay: 450, distanceThreshold: 10 })
+
+function swallowAfterPeek(event: MouseEvent, includeOpen = false): void {
+  if (performance.now() <= suppressClickUntil || (includeOpen && peeking.value)) {
+    if (!includeOpen) suppressClickUntil = 0
+    event.preventDefault()
+    event.stopPropagation()
+  }
+}
+
 defineExpose({ cursor: computed(() => menu.value?.cursor), pointerReference: computed(() => menu.value?.pointerReference ?? null) })
 </script>
 
 <template>
-  <UiContextMenu ref="menu" :label="t('agent.sessionActions')" menu-class="w-44" :prevent-outside-dismiss="!!dialog">
-    <slot :request-archive="() => choose('archive')" :pending="pending" />
+  <UiContextMenu ref="menu" :label="t('agent.sessionActions')" menu-class="w-44" :touch-long-press="!peekOpen" :prevent-outside-dismiss="!!dialog">
+    <div v-if="peekOpen" ref="peekTrigger" class="ui-context-trigger w-full select-none [-webkit-user-select:none]" data-session-peek-trigger @click.capture="swallowAfterPeek($event)" @contextmenu.capture="swallowAfterPeek($event, true)">
+      <slot :request-archive="() => choose('archive')" :pending="pending" />
+    </div>
+    <slot v-else :request-archive="() => choose('archive')" :pending="pending" />
     <template #menu>
-      <UiMenuItem v-if="canOpenInNewWindow" :icon="ExternalLink" data-session-action="open-in-new-window" @select="openInNewWindow">{{ t("agent.openInNewWindow") }}</UiMenuItem>
-      <UiMenuItem v-if="workerRegistration" :icon="Copy" data-session-action="copy-id" @select="copyWorkerId">{{ t("superAgent.copyWorkerId") }}</UiMenuItem>
-      <UiMenuItem v-if="archiveState !== 'archived'" :icon="pinned ? PinOff : Pin" @select="togglePin">{{ t(pinned ? "agent.unpin" : "agent.pin") }}</UiMenuItem>
-      <UiMenuItem v-if="canMarkUnread" :icon="Mail" :disabled="disabled || pending" @select="markUnread">{{ t("agent.markUnread") }}</UiMenuItem>
-      <UiMenuItem :icon="Pencil" :disabled="disabled || !archiveState" @select="choose('rename')">{{ t("agent.rename") }}</UiMenuItem>
-      <UiMenuItem v-if="archiveState === 'archived'" :icon="ArchiveRestore" :disabled="disabled || !context" @select="choose('restore')">{{ t("agent.restore") }}</UiMenuItem>
-      <UiMenuItem v-else :icon="Archive" :disabled="disabled || !archiveState || !context" @select="choose('archive')">{{ t(archiveState === "archiving" ? "agent.retryArchive" : "agent.archive") }}</UiMenuItem>
+      <UiMenuItem v-for="item in menuActions" :key="item.id" :icon="item.icon" :disabled="item.disabled" :data-session-action="item.id" @select="item.run()">{{ item.label }}</UiMenuItem>
     </template>
   </UiContextMenu>
+  <SessionPeekDialog v-if="peeking" :session-id="sessionId" :machine-id="machineId" :machine-name="machineName ?? machineId" :title="title" :context="context" :online="online" :actions="peekActions" @close="peeking = false" />
   <p v-if="copyFeedback" data-worker-id-feedback :role="copyFeedback === 'failed' ? 'alert' : 'status'" class="mx-2.5 my-1 text-xs" :class="copyFeedback === 'failed' ? 'text-ui-danger' : 'text-ui-text-muted'">{{ t(copyFeedback === 'copied' ? 'superAgent.workerIdCopied' : 'superAgent.copyWorkerIdFailed') }}</p>
   <RenameSessionDialog v-if="dialog === 'rename'" :title="title" :disabled="disabled" :confirm="value => agents.rename(sessionId, value)" @close="dialog = undefined" />
   <UiDialog v-else-if="dialog === 'unread'" ref="unreadDialog" v-slot="{ close }" class="w-[24rem]" :prevent-close="pending" @close="dialog = undefined">
