@@ -4,11 +4,12 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "prepare-nsh-storybook": "node ../../scripts/prepare-viewer-storybook.ts",
-    "prestorybook": "pnpm run prepare-nsh-storybook",
-    "storybook": "storybook dev -p 6006 --no-open",
-    "prebuild-storybook": "pnpm run prepare-nsh-storybook",
-    "build-storybook": "storybook build"
+    "prepare-nsh-viewer": "node ../../scripts/prepare-viewer-story.ts",
+    "prestory:dev": "pnpm run prepare-nsh-viewer",
+    "story:dev": "histoire dev",
+    "prestory:build": "pnpm run prepare-nsh-viewer",
+    "story:build": "histoire build",
+    "story:preview": "histoire preview"
   },
   "exports": {
     ".": "./src/mount.ts",
@@ -65,15 +66,14 @@
   },
   "devDependencies": {
     "@agentclientprotocol/sdk": "2.15.0",
+    "@histoire/plugin-vue": "1.0.0-beta.7",
     "@intlify/unplugin-vue-i18n": "11.2.9",
-    "@storybook/addon-docs": "11.0.7",
-    "@storybook/vue3-vite": "11.0.7",
     "@types/node": "24.19.5",
     "@types/three": "^0.187.0",
     "@vitejs/plugin-vue": "6.1.2",
     "@vue/compiler-sfc": "3.6.0-rc.20",
     "@vue/test-utils": "2.6.0",
-    "storybook": "11.0.7",
+    "histoire": "1.0.0-beta.7",
     "typescript": "npm:@typescript/typescript6@6.0.2",
     "unocss": "66.14.0",
     "vite": "8.4.4",

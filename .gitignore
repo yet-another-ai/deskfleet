@@ -8,8 +8,8 @@
 **/node_modules/
 **/.pnpm-store/
 **/dist/
-**/storybook-static/
-/packages/components/.storybook/generated/
+/packages/components/.histoire/
+/packages/components/histoire/generated/
 /docs/.vitepress/cache/
 /apps/desktop/out/
 /apps/desktop/release/
