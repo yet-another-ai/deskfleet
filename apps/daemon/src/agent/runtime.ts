@@ -187,7 +187,7 @@ export class AgentRuntime {
       // for it, then let this explicit replacement control the next startup.
       await this.#starting?.catch(() => {})
       await this.start(selection)
-      const snapshot = await this.journal.read(this.sessionId)
+      const snapshot = await this.journal.runtime(this.sessionId)
       requireActiveSession(snapshot.session)
       if (this.#active || snapshot.turns.some(liveTurn)) throw new Error("Wait for the current turn before changing the Agent configuration")
       const sessionId = snapshot.session.providerSessionId!
@@ -287,7 +287,7 @@ export class AgentRuntime {
     const startupAbort = new AbortController()
     this.#startupAbort = startupAbort
     this.#configurationEpoch++
-    const snapshot = await this.journal.read(this.sessionId)
+    const snapshot = await this.journal.runtime(this.sessionId)
     requireActiveSession(snapshot.session)
     if (snapshot.session.lifecycle !== "ready" && !(forkSource && snapshot.session.lifecycle === "provisioning")) throw new Error("Session is not available for execution")
     await this.#active?.completion
@@ -646,9 +646,9 @@ export class AgentRuntime {
     let launched = false
     const delivery = (async () => {
       try {
-        const snapshot = await this.journal.read(this.sessionId)
+        const snapshot = await this.journal.runtime(this.sessionId)
         if (snapshot.session.archiveState !== "active" || snapshot.session.lifecycle !== "ready") return
-        const input = snapshot.inputs.filter(input => input.state === "pending").sort((a, b) => Number(BigInt(a.acceptedSeq) - BigInt(b.acceptedSeq)))[0]
+        const input = snapshot.inputs.find(input => input.state === "pending")
         if (input) {
           await this.#launch(input.id, await systemCommand(this.journal, this.sessionId, input.id))
           launched = true
@@ -686,7 +686,7 @@ export class AgentRuntime {
 
   async #steer(inputId: string, command: AgentCommand, requestedTurnId?: string): Promise<void> {
     const queuedCommand = await this.journal.serial(this.sessionId, async () => {
-      const snapshot = await this.journal.read(this.sessionId)
+      const snapshot = await this.journal.runtime(this.sessionId, { inputId })
       const previous = this.#claim(snapshot, inputId, command, true)
       const firstText = previous.content.find(block => block.type === "text")?.text ?? ""
       if (!/^\s*\/\S+/u.test(firstText) && !adhdCommand(firstText)) return false
@@ -713,11 +713,11 @@ export class AgentRuntime {
       const connection = this.#connection!
       if (!supportsSteering(connection.initialization)) throw new Error("This agent does not support steering")
       const styledContent = await this.journal.serial(this.sessionId, async () => {
-        const snapshot = await this.journal.read(this.sessionId)
+        const snapshot = await this.journal.runtime(this.sessionId, { inputId, turnId: active.turn.id })
         if (snapshot.turns.find(turn => turn.id === active.turn.id)?.state === "cancelling") return
         const input = this.#claim(snapshot, inputId, command, true)
         await this.journal.commit(snapshot, { inputs: [input], command, events: [this.journal.event(this.sessionId, "input", input)] })
-        return workerReplyPrompt(input.content, snapshot)
+        return workerReplyPrompt(input.content, (await this.journal.promptContext(this.sessionId)).adhd)
       })
       if (!styledContent) {
         // A stop was committed before this steer could join. Use the normal inactive-turn fallback.
@@ -770,15 +770,16 @@ export class AgentRuntime {
         name: models.options.find(option => option.id === models.currentValue)?.name ?? models.currentValue,
       } } : {}),
     }
-    const styledContent = await this.journal.serial(this.sessionId, async () => {
-      const snapshot = await this.journal.read(this.sessionId)
+    const { styledContent, hasTask, original } = await this.journal.serial(this.sessionId, async () => {
+      const snapshot = await this.journal.runtime(this.sessionId, { inputId })
       if (!this.running || snapshot.session.lifecycle !== "ready") throw new Error("Agent is stopping")
       if (snapshot.turns.some(liveTurn)) throw new Error("The current turn has not finished")
       const input = { ...this.#claim(snapshot, inputId, command, alreadyClaimed), turnId: turn.id, actualDelivery: "turn_start" as const }
+      const context = await this.journal.promptContext(this.sessionId)
       await this.journal.commit(snapshot, { inputs: [input], turns: [turn], command, events: [
         this.journal.event(this.sessionId, "input", input), this.journal.event(this.sessionId, "turn", turn),
       ] })
-      return workerReplyPrompt(input.content, snapshot)
+      return { styledContent: workerReplyPrompt(input.content, context.adhd), hasTask: context.hasTask, original: input.content }
     })
     const session = await this.journal.session(this.sessionId)
     if (session.archiveState !== "active" || !this.running || this.#connection !== connection) {
@@ -795,11 +796,10 @@ export class AgentRuntime {
         styledContent,
         connection.initialization.agentCapabilities?.promptCapabilities ?? undefined,
       )
-      if (session.context === "worktree") {
-        const snapshot = await this.journal.read(this.sessionId)
+      if (session.context === "worktree" && !hasTask) {
         const worktree = await this.#catalog.sessionWorktree(this.sessionId)
         const preferences = await this.#catalog.getWorktreePreferences(worktree?.directories[0]?.path)
-        prompt = await prepareWorktreeBranchPrompt(snapshot, turn.id, worktree?.directories ?? [],
+        prompt = await prepareWorktreeBranchPrompt(session, original, worktree?.directories ?? [],
           preferences.branchNaming, this.journal.identity.originId, prompt)
       }
       if (!this.running || this.#connection !== connection) throw new Error("Agent stopped before delivery")
@@ -823,7 +823,7 @@ export class AgentRuntime {
 
   async #delivered(inputId: string, command: AgentCommand, turnId: string, delivery: "steer" | "turn_start"): Promise<void> {
     await this.journal.serial(this.sessionId, async () => {
-      const snapshot = await this.journal.read(this.sessionId)
+      const snapshot = await this.journal.runtime(this.sessionId, { inputId })
       const previous = snapshot.inputs.find(input => input.id === inputId)
       if (!previous || previous.dispatchCommandId !== command.id) return
       const input: AgentInput = { ...previous, state: "delivered", turnId, actualDelivery: delivery, deliveredAt: timestamp() }
@@ -836,7 +836,7 @@ export class AgentRuntime {
 
   async #inputError(inputId: string, command: AgentCommand, error: unknown, uncertain = true): Promise<void> {
     await this.journal.serial(this.sessionId, async () => {
-      const snapshot = await this.journal.read(this.sessionId)
+      const snapshot = await this.journal.runtime(this.sessionId, { inputId })
       const previous = snapshot.inputs.find(input => input.id === inputId)
       if (!previous || previous.dispatchCommandId !== command.id) return
       const state = uncertain ? "uncertain" : "failed"
@@ -852,7 +852,7 @@ export class AgentRuntime {
     if (result) await this.#delivered(inputId, command, turn.id, "turn_start")
     else await this.#inputError(inputId, command, error, uncertain)
     await this.journal.serial(this.sessionId, async () => {
-      const snapshot = await this.journal.read(this.sessionId)
+      const snapshot = await this.journal.runtime(this.sessionId, { turnId: turn.id })
       const current = snapshot.turns.find(value => value.id === turn.id)
       if (!current || !liveTurn(current)) return
       const interrupted = Boolean(error) || (this.#interrupting && result?.stopReason === "cancelled")
@@ -894,7 +894,7 @@ export class AgentRuntime {
     await this.cancelPermissions()
     await this.elicitations.cancel()
     await this.journal.serial(this.sessionId, async () => {
-      const snapshot = await this.journal.read(this.sessionId)
+      const snapshot = await this.journal.runtime(this.sessionId, { generation })
       const previous = snapshot.runs.find(run => run.generation === generation)
       if (!previous || !["starting", "running"].includes(previous.state)) return
       const run: AgentRun = { ...previous, state: "interrupted", endedAt: timestamp(), error: errorMessage(error) }

@@ -187,8 +187,7 @@ impl ControlStore {
         }
         let machine = resource_id(machine_id)?;
         let tx = self.db.begin().await?;
-        lifecycle::lock_registration(&tx, machine, token_hash).await?;
-        lifecycle::require_inventory(&tx, machine, session_id).await?;
+        lifecycle::require_inventory(&tx, machine, session_id, token_hash).await?;
         if let Some(snapshot) = &snapshot
             && base.is_none()
         {
@@ -231,6 +230,7 @@ impl ControlStore {
             other => other,
         })?;
         let mut watermark = row.try_get::<i64>("", "event_seq")?;
+        let previous_watermark = watermark;
         let current_snapshot_seq = row.try_get::<i64>("", "snapshot_seq")?;
         // The committed snapshot can lead the contiguous journal. A patch
         // must have its base on disk and can never create a Session.
@@ -239,8 +239,8 @@ impl ControlStore {
         {
             return Err(Error::HistoryBaseMissing);
         }
-        if let Some(snapshot) = &snapshot
-            && bound >= current_snapshot_seq
+        let accepted_snapshot = snapshot.filter(|_| bound >= current_snapshot_seq);
+        if let Some(snapshot) = &accepted_snapshot
             && let Some(generation) = snapshot["session"]["admissionGeneration"].as_str()
         {
             let archived = snapshot["session"]["archiveState"].as_str() == Some("archived");
@@ -340,7 +340,6 @@ impl ControlStore {
                 seen.insert(row.try_get("", "request_id")?);
             }
         }
-        let latest = snapshot.as_ref().filter(|_| bound >= current_snapshot_seq);
         let notifications = if !insertions.iter().any(|event| {
             matches!(
                 (event["kind"].as_str(), event["payload"]["state"].as_str()),
@@ -349,12 +348,13 @@ impl ControlStore {
             )
         }) {
             Vec::new()
-        } else if let Some(full) = latest
+        } else if let Some(full) = &accepted_snapshot
             && base.is_none()
         {
             extract_session_notifications(session_id, full, &insertions, seen)
         } else {
-            let context = notification_context(&tx, machine, session_id, latest).await?;
+            let context =
+                notification_context(&tx, machine, session_id, accepted_snapshot.as_ref()).await?;
             extract_session_notifications(session_id, &context, &insertions, seen)
         };
         if !insertions.is_empty() {
@@ -456,16 +456,20 @@ impl ControlStore {
             )
             .await?;
         }
-        crate::search::project_history(
-            &tx,
-            machine,
-            session_id,
-            snapshot.as_ref().filter(|_| bound >= current_snapshot_seq),
-            watermark,
-            terminal_seq,
-        )
-        .await?;
-        if let Some(snapshot) = snapshot.filter(|_| bound >= current_snapshot_seq) {
+        // Only an accepted snapshot or newly contiguous events can affect
+        // search. Receipt-only pages and duplicate retries leave it alone.
+        if accepted_snapshot.is_some() || watermark != previous_watermark {
+            crate::search::project_history(
+                &tx,
+                machine,
+                session_id,
+                accepted_snapshot.as_ref(),
+                watermark,
+                terminal_seq,
+            )
+            .await?;
+        }
+        if let Some(snapshot) = accepted_snapshot {
             // PostgreSQL JSONB concatenation replaces just the top-level keys
             // of this typed patch, retaining the content already on disk.
             let next = if base.is_some() {
@@ -493,7 +497,7 @@ impl ControlStore {
                     ),
             )
             .await?;
-        } else {
+        } else if watermark != previous_watermark {
             tx.execute(
                 Query::update()
                     .table(sessions::Entity)
@@ -526,6 +530,7 @@ impl ControlStore {
             }
             tx.execute(&update).await?;
         }
+        lifecycle::confirm_registration(&tx, machine, token_hash).await?;
         tx.commit().await?;
         Ok((watermark.to_string(), notifications))
     }

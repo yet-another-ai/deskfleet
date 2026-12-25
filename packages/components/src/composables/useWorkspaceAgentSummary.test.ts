@@ -20,17 +20,19 @@ const cleanup: (() => void)[] = []
 afterEach(() => {
   for (const stop of cleanup.splice(0)) stop()
   useWorkspaceAgentMode().value = false
+  vi.restoreAllMocks()
+  vi.useRealTimers()
 })
 
-async function fixture() {
-  const { central, emit } = fakeCentral({ machines: [machine] })
+async function fixture(machines = [machine]) {
+  const { central, emit } = fakeCentral({ machines })
   const session = createAccountSession(central)
   const scope = effectScope()
   cleanup.push(() => scope.stop(), () => session.dispose())
   await flushPromises()
   useWorkspaceAgentMode().value = true
   const store = scope.run(() => createWorkspaceAgentSummary({ session }))!
-  return { central, emit, scope, store }
+  return { central, emit, scope, store, session }
 }
 
 test("an opened machine reads once per catalog burst and follows a pending read with one fresh summary", async () => {
@@ -86,6 +88,93 @@ test("unopened machines listen only for hints in their own Team", async () => {
   emit(hint)
   await flushPromises()
   expect(central.sessions).toHaveBeenCalledTimes(2)
+})
+
+test.each([true, false])("continuous hints publish each valid reply before a single follow-up read (scoped=%s)", async scoped => {
+  const { central, emit, scope, store } = await fixture()
+  const updates = Array.from({ length: 4 }, () => deferred<ReturnType<typeof agentSnapshot>[]>())
+  const read = vi.fn().mockResolvedValueOnce([agentSnapshot()])
+  for (const update of updates) read.mockReturnValueOnce(update.promise)
+  central.sessions = read
+  scope.run(() => store.observeMachine(() => machine.id, () => ({ online: true, unopened: true, machine })))
+  await flushPromises()
+  const notify = () => emit(scoped ? { ...hint, sessionId: "30" } : hint)
+  notify()
+  await flushPromises()
+  for (const [index, update] of updates.entries()) {
+    if (index < updates.length - 1) for (let count = 0; count < 100; count++) notify()
+    const next = agentSnapshot()
+    next.session.lastEventSeq = String(index + 1)
+    next.session.lastCompletedSeq = String(index + 1)
+    if (index % 2 === 0) next.permissions = [agentPermission()]
+    update.resolve([next])
+    await flushPromises()
+    expect(store.machineState(machine.id)?.unopenedSessions).toMatchObject([
+      { id: "30", lastCompletedSeq: String(index + 1), working: index % 2 === 0 ? "permission" : false },
+    ])
+  }
+  expect(read).toHaveBeenCalledTimes(5)
+  if (scoped) expect(read.mock.calls.slice(1).every(args => args[2] === "30")).toBe(true)
+})
+
+test("hidden observers pause and reconcile missed revisions on resume without polling or touching offline peers", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout"] })
+  const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden")
+  const offline = machineFixture("offline", machine.teamId, "Offline", false)
+  const { central, emit, scope, store } = await fixture([machine, offline])
+  const read = vi.fn(async () => [agentSnapshot()])
+  central.sessions = read
+  for (const item of [machine, offline]) scope.run(() => store.observeMachine(() => item.id, () => ({
+    online: item.online, unopened: true, machine: item,
+  })))
+  await flushPromises()
+  expect(read).not.toHaveBeenCalled()
+  const show = async (value: DocumentVisibilityState) => {
+    visibility.mockReturnValue(value)
+    document.dispatchEvent(new Event("visibilitychange"))
+    await flushPromises()
+  }
+  await show("visible")
+  await vi.advanceTimersByTimeAsync(60_000)
+  expect(read).toHaveBeenCalledExactlyOnceWith(machine.teamId, machine.id)
+  await show("hidden")
+  emit({ ...hint, sessionId: "30" })
+  emit({ ...hint, machineId: offline.id })
+  await vi.advanceTimersByTimeAsync(60_000)
+  expect(read).toHaveBeenCalledOnce()
+  const changed = agentSnapshot()
+  changed.session.lastEventSeq = "9"
+  changed.session.lastCompletedSeq = "8"
+  changed.permissions = [agentPermission()]
+  read.mockResolvedValueOnce([changed])
+  await show("visible")
+  expect(read).toHaveBeenCalledTimes(2)
+  expect(store.machineState(machine.id)?.unopenedSessions).toMatchObject([{ working: "permission", lastCompletedSeq: "8" }])
+  emit({ type: "connection", connected: false })
+  emit({ type: "connection", connected: true })
+  await flushPromises()
+  expect(read).toHaveBeenCalledTimes(3)
+  expect(store.machineState(machine.id)?.unopenedSessions?.[0]?.lastEventSeq).toBe("9")
+  window.dispatchEvent(new Event("pageshow"))
+  await flushPromises()
+  expect(read).toHaveBeenCalledTimes(4)
+})
+
+test("a failed scoped hint retries only that Session and stops retrying after recovery", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout"] })
+  const { central, emit, scope, store } = await fixture()
+  const next = agentSnapshot()
+  next.session.lastEventSeq = "5"
+  const read = vi.fn().mockResolvedValueOnce([]).mockRejectedValueOnce(new Error("offline")).mockResolvedValue([next])
+  central.sessions = read
+  scope.run(() => store.observeMachine(() => machine.id, () => ({ online: true, unopened: true, machine })))
+  await flushPromises()
+  emit({ ...hint, sessionId: "30" })
+  await vi.advanceTimersByTimeAsync(60_000)
+  expect(read.mock.calls).toEqual([
+    [machine.teamId, machine.id], [machine.teamId, machine.id, "30"], [machine.teamId, machine.id, "30"],
+  ])
+  expect(store.machineState(machine.id)?.unopenedSessions?.[0]?.lastEventSeq).toBe("5")
 })
 
 test("unopened Session hints read one summary while the full inventory is pending", async () => {

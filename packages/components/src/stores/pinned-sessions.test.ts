@@ -1,9 +1,10 @@
 import { configureClient, getClient } from "@deskfleet/client/platform"
 import { flushPromises } from "@vue/test-utils"
 import { createPinia, disposePinia, type Pinia } from "pinia"
-import { createApp, ref } from "vue"
+import { createApp, effectScope, ref } from "vue"
 import { afterEach, beforeEach, expect, test, vi } from "vitest"
 import { accountSessionKey, createAccountSession, type AccountSession } from "../composables/useAccountSession.ts"
+import { createWorkspaceAgentSummary } from "../composables/useWorkspaceAgentSummary.ts"
 import { agentSnapshot } from "../test/agent.ts"
 import { fakeCentral, machineFixture } from "../test/central.ts"
 import { deferred } from "../test/desktop-media.ts"
@@ -255,6 +256,43 @@ test("a burst of catalog hints only refreshes the affected remote pin once", asy
   for (let i = 0; i < 100; i++) fake.emit({ type: "catalogChanged", teamId: "team-1", machineId: "m2", sessionId: "30" })
   await flushPromises()
   expect(session).toHaveBeenCalledExactlyOnceWith("team-1", "m2", "30")
+})
+
+test("a pinned Session and an unopened machine share one scoped read per hint", async ({ onTestFinished }) => {
+  const { account, fake, session, snapshot } = await accountFixture()
+  fake.emit({ type: "presence", teamId: "team-1", machineId: "m2", online: true })
+  const { store } = fixture(account)
+  store.pin("m2", "30", "First")
+  const scope = effectScope()
+  onTestFinished(() => scope.stop())
+  const summary = scope.run(() => {
+    const value = createWorkspaceAgentSummary({ session: account })
+    value.observeMachine(() => "m2", () => ({ online: true, unopened: true }))
+    return value
+  })!
+  await flushPromises()
+  session.mockClear()
+  const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden")
+  onTestFinished(() => visibility.mockRestore())
+  document.dispatchEvent(new Event("visibilitychange"))
+  await flushPromises()
+  fake.emit({ type: "catalogChanged", teamId: "team-1", machineId: "m2", sessionId: "30" })
+  await flushPromises()
+  expect(session).not.toHaveBeenCalled()
+  visibility.mockReturnValue("visible")
+  document.dispatchEvent(new Event("visibilitychange"))
+  await flushPromises()
+  session.mockClear()
+  for (const revision of ["1", "2"]) {
+    snapshot.session.lastEventSeq = revision
+    snapshot.session.lastCompletedSeq = revision
+    for (let i = 0; i < 50; i++) fake.emit({ type: "catalogChanged", teamId: "team-1", machineId: "m2", sessionId: "30" })
+    await flushPromises()
+    expect(session).toHaveBeenCalledExactlyOnceWith("team-1", "m2", "30")
+    expect(store.items[0]?.lastCompletedSeq).toBe(revision)
+    expect(summary.machineState("m2")?.unopenedSessions?.[0]?.lastCompletedSeq).toBe(revision)
+    session.mockClear()
+  }
 })
 
 test("reconnection refreshes missed remote pin metadata with an unchanged machine roster", async () => {

@@ -2,10 +2,15 @@
 
 mod commit;
 mod index;
+mod prompt;
 mod queries;
+mod recovery;
+pub(crate) mod runtime;
 mod snapshots;
 pub(crate) mod sync;
+mod telemetry;
 mod validation;
+mod viewer;
 
 #[cfg(test)]
 mod tests;

@@ -10,6 +10,8 @@ pub struct Model {
     pub providers: Json,
     pub observed_at: i64,
     pub inventory_revision: i64,
+    /// Stored generated column, never written by the application.
+    pub inventory_complete: bool,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

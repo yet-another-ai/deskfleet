@@ -129,8 +129,7 @@ export class SessionResultDelivery {
     this.#unsubscribe = journal.onEvent(event => this.#event(event))
   }
   async recover(): Promise<void> {
-    for (const session of await this.#journal.list()) if (session.lastCompletedSeq) this.#dirty.add(session.id)
-    for (const id of await this.#journal.recoveryIds()) this.#dirty.add(id)
+    for (const id of await this.#journal.resultCandidates()) this.#dirty.add(id)
     this.#start()
   }
   #event(event: AgentEvent) {
@@ -159,9 +158,10 @@ export class SessionResultDelivery {
     while (!this.#closed && this.#dirty.size) {
       const id = this.#dirty.values().next().value!
       this.#dirty.delete(id)
-      let snapshot: AgentSnapshot
+      let snapshot: AgentSnapshot | null
       try {
-        snapshot = await this.#journal.read(id)
+        snapshot = await this.#journal.resultEvidence(id)
+        if (!snapshot) continue
       } catch (error) {
         if (classifyJournalReadError(error) === "transient") this.#retry.add(id)
         continue

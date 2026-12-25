@@ -4,6 +4,7 @@ export class SyncLane {
   readonly #delay: number
   #enabled = false
   #dirty = false
+  #immediate = false
   #timer?: ReturnType<typeof setTimeout>
   #running?: Promise<void>
 
@@ -15,9 +16,11 @@ export class SyncLane {
   enable(): void { this.#enabled = true; this.#schedule() }
   disable(): void { this.#enabled = false; clearTimeout(this.#timer); this.#timer = undefined }
   request(): void { this.#dirty = true; this.#schedule() }
+  /** A bounded task yielded with more work already available. */
+  continueSoon(): void { this.#immediate = true; this.request() }
   async idle(): Promise<void> { await this.#running?.catch(() => {}) }
 
-  #schedule(delay = this.#delay): void {
+  #schedule(delay = this.#immediate ? 0 : this.#delay): void {
     if (!this.#dirty || !this.#enabled || this.#running || this.#timer) return
     this.#timer = setTimeout(() => { void this.flush(false).catch(() => {}) }, delay)
     this.#timer.unref()
@@ -33,6 +36,7 @@ export class SyncLane {
     clearTimeout(this.#timer)
     this.#timer = undefined
     this.#dirty = false
+    this.#immediate = false
     let retry = false
     this.#running = this.#task(manual).catch(error => {
       this.#dirty = true
@@ -40,7 +44,7 @@ export class SyncLane {
       throw error
     }).finally(() => {
       this.#running = undefined
-      this.#schedule(retry ? 5_000 : this.#delay)
+      this.#schedule(retry ? 5_000 : undefined)
     })
     return this.#running
   }

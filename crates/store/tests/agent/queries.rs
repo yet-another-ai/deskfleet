@@ -281,6 +281,96 @@ async fn metadata_capture_skips_only_details_covered_by_the_receivers_ack() {
 }
 
 #[tokio::test]
+async fn history_capture_bounds_json_before_serialization_and_freezes_receipt_revision() {
+    use deskfleet_store::HistoryCursor;
+    let local = LocalCatalog::open_in_memory("history-bounds")
+        .await
+        .unwrap();
+    let session = create(&local).await.session;
+    let id = session.id;
+    let (_, start) = local.agent_commands_since(id, -1).await.unwrap();
+    let large = "界".repeat(750_000);
+    let mut receipts = Vec::new();
+    for index in 0..203 {
+        let mut row = command(&local, Some(id)).await;
+        if index == 1 {
+            row.params.insert("text".into(), large.clone().into());
+        }
+        receipts.push(row.id);
+        local
+            .agent_commit(AgentCommit {
+                command: Some(row),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+    }
+    let mut changes = transaction(&session);
+    changes.events = ["a", large.as_str(), "b"]
+        .into_iter()
+        .map(|text| event(id, EventKind::Acp, json!({"text": text})))
+        .collect();
+    local.agent_commit(changes).await.unwrap();
+    let first = local
+        .agent_history_captures(
+            [(
+                id,
+                HistoryCursor {
+                    after_seq: 0.into(),
+                    after_revision: start.into(),
+                    snapshot_seq: None,
+                },
+            )]
+            .into(),
+        )
+        .await
+        .unwrap()
+        .pop()
+        .unwrap();
+    assert_eq!(first.events.len(), 1);
+    assert_eq!(first.commands.len(), 1);
+    assert!(serde_json::to_vec(&first).unwrap().len() < 32_768);
+    for after in [1i64, 2] {
+        let events = local
+            .agent_history_pages([(id, after.into())].into())
+            .await
+            .unwrap();
+        assert_eq!(events[&id].len(), 1);
+        assert_eq!(events[&id][0].seq.as_i64(), after + 1);
+    }
+    let newer = command(&local, Some(id)).await;
+    local
+        .agent_commit(AgentCommit {
+            command: Some(newer.clone()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let mut ids = vec![first.commands[0].id];
+    let mut cursor = first.next_receipt;
+    for expected in [1, 200, 1] {
+        let page = local
+            .agent_history_receipts(id, cursor.take().unwrap())
+            .await
+            .unwrap();
+        assert_eq!(page.commands.len(), expected);
+        ids.extend(page.commands.into_iter().map(|row| row.id));
+        cursor = page.next_receipt;
+    }
+    assert!(cursor.is_none());
+    assert_eq!(ids, receipts);
+    assert_eq!(
+        local
+            .agent_commands_since(id, first.revision.as_i64())
+            .await
+            .unwrap()
+            .0,
+        vec![newer]
+    );
+    local.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn history_capture_pages_keep_independent_session_and_receipt_cursors() {
     use deskfleet_store::HistoryCursor;
     let local = LocalCatalog::open_in_memory("history-capture")

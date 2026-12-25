@@ -626,10 +626,99 @@ impl NativeCatalog {
     }
 
     #[napi]
+    pub async fn agent_runtime(&self, session_id: String, options: String) -> Result<String> {
+        let query = serde_json::from_str(&options).map_err(native_error)?;
+        json(
+            self.catalog
+                .agent_runtime(parse_id(session_id)?, query)
+                .await
+                .map_err(native_error)?,
+        )
+    }
+
+    #[napi]
+    pub async fn agent_viewer_snapshot(&self, session_id: String) -> Result<String> {
+        json(
+            self.catalog
+                .agent_viewer_snapshot(parse_id(session_id)?)
+                .await
+                .map_err(native_error)?,
+        )
+    }
+
+    #[napi]
+    pub async fn agent_telemetry(&self, session_ids: Vec<String>) -> Result<String> {
+        let ids = session_ids
+            .into_iter()
+            .map(parse_id)
+            .collect::<Result<Vec<_>>>()?;
+        json(
+            self.catalog
+                .agent_telemetry(&ids)
+                .await
+                .map_err(native_error)?,
+        )
+    }
+
+    #[napi]
+    pub async fn agent_system_backlogs(&self) -> Result<String> {
+        json(
+            self.catalog
+                .agent_system_backlogs()
+                .await
+                .map_err(native_error)?,
+        )
+    }
+
+    #[napi]
+    pub async fn agent_result_candidates(&self) -> Result<String> {
+        json(
+            self.catalog
+                .agent_result_candidates()
+                .await
+                .map_err(native_error)?,
+        )
+    }
+
+    #[napi]
+    pub async fn agent_result_evidence(&self, session_id: String) -> Result<String> {
+        json(
+            self.catalog
+                .agent_result_evidence(parse_id(session_id)?)
+                .await
+                .map_err(native_error)?,
+        )
+    }
+
+    #[napi]
     pub async fn agent_pending_requests(&self, session_id: String) -> Result<String> {
         json(
             self.catalog
                 .agent_pending_requests(parse_id(session_id)?)
+                .await
+                .map_err(native_error)?,
+        )
+    }
+
+    #[napi]
+    pub async fn agent_prompt_context(&self, session_id: String) -> Result<String> {
+        json(
+            self.catalog
+                .agent_prompt_context(parse_id(session_id)?)
+                .await
+                .map_err(native_error)?,
+        )
+    }
+
+    #[napi]
+    pub async fn agent_configuration_events(
+        &self,
+        session_id: String,
+        through: String,
+    ) -> Result<String> {
+        json(
+            self.catalog
+                .agent_configuration_events(parse_id(session_id)?, parse_id(through)?)
                 .await
                 .map_err(native_error)?,
         )
@@ -740,6 +829,21 @@ impl NativeCatalog {
         json(
             self.catalog
                 .agent_history_pages(cursors)
+                .await
+                .map_err(native_error)?,
+        )
+    }
+
+    #[napi]
+    pub async fn agent_history_receipts(
+        &self,
+        session_id: String,
+        cursor: String,
+    ) -> Result<String> {
+        let cursor = serde_json::from_str(&cursor).map_err(native_error)?;
+        json(
+            self.catalog
+                .agent_history_receipts(parse_id(session_id)?, cursor)
                 .await
                 .map_err(native_error)?,
         )

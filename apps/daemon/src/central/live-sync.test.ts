@@ -101,9 +101,10 @@ for (const fail of [false, true]) {
   test("inventory and live activity overtake 60 history pages, final failure=" + fail, async t => {
     const f = fixture(t)
     f.rows.set("1", session("1", "12000"))
+    let lost = false
     f.hooks.history = async (_id, seq) => {
       await new Promise(resolve => setTimeout(resolve, 200))
-      if (fail && seq === "12000" && f.uploads.length === 60) throw new Error("response lost")
+      if (fail && seq === "12000" && !lost) { lost = true; throw new Error("response lost") }
     }
     f.sync.enable()
     await f.tick(40)
@@ -117,19 +118,22 @@ for (const fail of [false, true]) {
     assert.deepEqual(f.catalogs.at(-1), ["1", "2"])
     assert.ok(f.heads.includes("2/1") && f.heads.includes("1/12001"))
     assert.equal(f.uploads.length, 1)
-    for (let page = 0; page < 60; page++) await f.tick(200)
-    assert.equal(f.uploads.length, 60)
-    assert.deepEqual(f.early, [])
-    await f.tick(250)
-    assert.ok(f.uploads.includes("2/1/8"), "a failed page must not delay another Session")
-    await f.tick(200)
+    for (let page = 0; page < 61; page++) {
+      await f.tick(200)
+      await f.tick(0) // Let each bounded replay pass yield to fresh inventory.
+    }
+    assert.deepEqual(f.uploads.slice(0, 3), ["1/200/8", "1/400", "2/1/8"])
+    assert.equal(f.uploads[60], "1/12000")
+    assert.equal(lost, fail)
     if (fail) {
       await f.tick(5_000)
       await f.tick(250)
-      await f.tick(200)
-      assert.equal(f.uploads.at(-1), "1/12001")
+      assert.equal(f.uploads.at(-1), "1/12000/8")
       await f.tick(200)
     }
+    assert.equal(f.uploads.at(-1), fail ? "1/12001" : "1/12001/8")
+    await f.tick(200)
+    assert.deepEqual(f.early, [])
   })
 }
 

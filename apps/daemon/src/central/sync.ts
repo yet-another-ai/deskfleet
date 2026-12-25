@@ -194,6 +194,7 @@ export class CentralSync {
     } finally {
       if (history === this.#history) {
         clearTimeout(this.#historyRetry)
+        if (history.hasMore) this.#replay.continueSoon()
         const delay = history.retryDelay
         if (delay !== undefined && !manual) {
           this.#historyRetry = setTimeout(() => this.#replay.request(), delay)

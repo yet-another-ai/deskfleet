@@ -17,7 +17,7 @@ interface ReferenceCatalog {
 interface ReferenceJournal {
   identity: { originId: string }
   list(): Promise<AgentSessionRecord[]>
-  read(sessionId: string): Promise<{ session: AgentSessionRecord }>
+  session(sessionId: string): Promise<AgentSessionRecord>
 }
 interface ReferenceContext { workspaceId?: string; sessionId?: string; directories: string[] }
 interface SearchBudget { entries: number; directories: number; deadline: number; truncated: boolean }
@@ -89,7 +89,7 @@ export class ComposerReferences {
   async #context(scope: ComposerReferenceScope): Promise<ReferenceContext> {
     validateScope(scope)
     if (scope.sessionId) {
-      const { session } = await this.#journal.read(scope.sessionId)
+      const session = await this.#journal.session(scope.sessionId)
       if (scope.workspaceId !== undefined && scope.workspaceId !== session.workspaceId) throw new Error("Session is outside the reference Workspace")
       // A machine-scoped Session uses home for execution, not for implicit search.
       if (!session.workspaceId) return { sessionId: session.id, directories: [] }
@@ -184,7 +184,7 @@ export class ComposerReferences {
       if (reference.kind === "file") {
         blocks.push(await this.#file(reference, context))
       } else {
-        const { session } = await this.#journal.read(reference.sessionId)
+        const session = await this.#journal.session(reference.sessionId)
         if (session.workspaceId !== context.workspaceId || session.lifecycle === "deleting") throw new Error("Referenced Session is outside this Workspace or unavailable")
         blocks.push({ type: "text", text: `Referenced DeskFleet Session: ${JSON.stringify({ ...reference, title: session.title })}.\nFirst inspect its current snapshot with deskfleet_session({"sessionId":${JSON.stringify(session.id)}}). From the returned session.lastEventSeq, compute afterSeq as the decimal string for max(0, BigInt(session.lastEventSeq) - 100n). Call deskfleet_session_history with sessionId ${JSON.stringify(session.id)}, that afterSeq, and limit 100 to read its latest recorded context. Request earlier pages only if more context is needed.` })
       }

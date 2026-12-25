@@ -13,5 +13,6 @@ export interface CatalogApi {
   deleteWorkspace(workspaceId: string): Promise<void | CatalogWriteReceipt>
   /** Report write eligibility synchronously while the remote roster is being reconciled. */
   onWriteAvailability?(listener: (available: boolean) => void): () => void
-  onChanged(listener: (sessionId?: string) => void): () => void
+  /** An inventory hint alone does not invalidate the machine roster. */
+  onChanged(listener: (sessionId?: string, source?: "inventory") => void): () => void
 }

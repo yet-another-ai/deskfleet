@@ -98,11 +98,13 @@ export async function consumeTurn(journal: AgentJournal, authority: AgentQuotaAu
   try { limit = await authority.turnLimit() }
   catch (error) { throw new TurnAdmissionBlocked("authority_unavailable", error instanceof Error ? error.message : "Team allowance is unavailable") }
   await journal.serial(turn.sessionId, async () => {
-    const snapshot = await journal.read(turn.sessionId)
+    const snapshot = await journal.runtime(turn.sessionId, { turnId: turn.id, includeCounts: true })
     const current = snapshot.turns.find(value => value.id === turn.id)
     if (!current || current.state !== "running" || snapshot.session.archiveState !== "active") throw new Error("Agent stopped before provider dispatch")
     if (current.consumed) return
-    if (limit !== null && consumedTurns(snapshot) >= limit) throw new TurnAdmissionBlocked("turn_limit_reached", `This Session has reached its ${limit}-turn allowance.`)
+    if (limit !== null && (snapshot.session.inheritedTurnCount ?? 0) + snapshot.consumedTurnCount >= limit) {
+      throw new TurnAdmissionBlocked("turn_limit_reached", `This Session has reached its ${limit}-turn allowance.`)
+    }
     const consumed = { ...current, consumed: true }
     const session = { ...snapshot.session, turnLimitCode: undefined, turnLimitReason: undefined }
     await journal.commit(snapshot, { session, turns: [consumed], events: [
@@ -114,7 +116,7 @@ export async function consumeTurn(journal: AgentJournal, authority: AgentQuotaAu
 /** Settle a claimed input that never reached its provider. Cancellation wins over a late quota reply. */
 export async function settleUndispatchedTurn(journal: AgentJournal, turn: AgentTurn, command: AgentCommand, error: unknown): Promise<"cancelled" | "paused" | undefined> {
   return journal.serial(turn.sessionId, async () => {
-    const snapshot = await journal.read(turn.sessionId)
+    const snapshot = await journal.runtime(turn.sessionId, { turnId: turn.id, inputId: turn.initialInputId })
     const previous = snapshot.inputs.find(input => input.id === turn.initialInputId)
     const current = snapshot.turns.find(value => value.id === turn.id)
     if (current?.state === "cancelling" && current.consumed === false && previous?.dispatchCommandId === command.id) {

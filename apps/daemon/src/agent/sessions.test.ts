@@ -217,6 +217,53 @@ test("streamed updates, receipt persistence, and history pages use session metad
 })
 
 for (const bytes of [0, 1024 * 1024]) {
+  test(`turn dispatch, approval and cancellation read bounded native state (${bytes} historical bytes)`, async t => {
+    const f = await setup(t)
+    const { sessionId, service: { journal }, catalog: { native } } = f
+    const current = await journal.session(sessionId)
+    const input: AgentInput = {
+      id: await journal.id(), sessionId, submissionCommandId: (await journal.command(f.create.operationId))!.id,
+      acceptedSeq: String(BigInt(current.lastEventSeq) + 1n), author: f.actor, state: "delivered",
+      content: [{ type: "text", text: "x".repeat(bytes) }], requestedDelivery: "backlog", createdAt: new Date().toISOString(),
+    }
+    await journal.commit(current, { inputs: [input], events: [journal.event(sessionId, "input", input)] })
+    const runtime = native.agentRuntime.bind(native)
+    const original = native.agentSnapshot.bind(native)
+    let queries = 0, nativeBytes = 0
+    native.agentSnapshot = async () => { throw new Error("Runtime operation requested the whole transcript") }
+    native.agentRuntime = async (id, options) => {
+      const json = await runtime(id, options)
+      queries++
+      nativeBytes += Buffer.byteLength(json)
+      return json
+    }
+    try {
+      const read = async () => JSON.parse(await runtime(sessionId, '{"includeLatestTurn":true}')) as AgentSnapshot
+      await f.submit("approve this").result
+      const active = await until(read, value => value.turns.length === 1 && !!f.provider.active)
+      const answer = f.provider.askPermission()
+      const waiting = await until(read, value => value.permissions.length === 1)
+      await f.service.handle("_deskfleet/permission/respond", {
+        sessionId, operationId: randomUUID(), permissionId: waiting.permissions[0]!.id, optionId: "allow",
+      }, f.actor)
+      assert.equal((await answer).outcome.outcome, "selected")
+      await f.service.handle("_deskfleet/turn/cancel", {
+        sessionId, operationId: randomUUID(), turnId: active.turns[0]!.id, requireUnshared: true,
+      }, f.actor)
+      await until(read, value => value.turns[0]?.state === "cancelled")
+      await f.submit("finish this").result
+      await until(read, () => f.provider.prompts.length === 2)
+      f.provider.finish()
+      await until(read, value => value.turns[0]?.state === "completed")
+      t.diagnostic(`${queries} runtime reads returned ${nativeBytes} bytes with ${bytes} bytes of prior input`)
+      assert.ok(queries > 0 && queries < 32)
+      assert.ok(nativeBytes < 128 * 1024)
+    } finally {
+      native.agentSnapshot = original
+      native.agentRuntime = runtime
+    }
+  })
+
   test(`metadata mutations and uploads skip acknowledged content (${bytes} bytes)`, async t => {
     const f = await setup(t)
     const { sessionId, service: { journal }, catalog: { native } } = f
@@ -2382,6 +2429,35 @@ test("addressed replies queue at the turn boundary without resolving human decis
   assert.equal(f.provider.prompts.length, 1)
 })
 
+test("reconnecting an idle worker skips full snapshots and compact subscribers read only the viewer projection", async t => {
+  const { SessionResultDelivery } = await import("../mcp/results.ts")
+  const f = await setup(t)
+  await f.submit("x".repeat(80_000)).result
+  await until(f.read, () => f.provider.prompts.length === 1)
+  f.provider.finish()
+  const full = await until(f.read, state => state.turns.some(turn => turn.state === "completed"))
+  const outbox = new SessionResultDelivery(f.service.journal, async () => assert.fail("ordinary input cannot send a result"))
+  const single = t.mock.method(f.catalog.native, "agentSnapshot")
+  const batch = t.mock.method(f.catalog.native, "agentSnapshots")
+  const viewer = t.mock.method(f.catalog.native, "agentViewerSnapshot")
+  try {
+    await Promise.all([outbox.recover(), f.service.resumeSystemBacklogs()])
+    assert.deepEqual(await f.service.journal.resultCandidates(), [])
+    const result = await f.service.handle("_deskfleet/session/subscribe", { sessionId: f.sessionId, compact: true }, f.actor) as AgentSnapshot
+    assert.equal(result.compact, true)
+    assert.equal(result.inputs[0]?.contentPreview, true)
+    assert.equal(result.session.lastEventSeq, full.session.lastEventSeq)
+    assert.equal(viewer.mock.callCount(), 1)
+    assert.equal(single.mock.callCount(), 0)
+    assert.equal(batch.mock.callCount(), 0)
+  } finally {
+    await outbox.close()
+    single.mock.restore()
+    batch.mock.restore()
+    viewer.mock.restore()
+  }
+})
+
 test("delegated terminal output reaches its bound owner after reconnect and retries one result from the journal", async t => {
   const { sendMcpSession } = await import("../mcp/dispatch.ts")
   const { SessionResultDelivery, verifyResult, waitingAssignment } = await import("../mcp/results.ts")
@@ -2408,6 +2484,7 @@ test("delegated terminal output reaches its bound owner after reconnect and retr
   assert.equal(await verifyResult(f.service.journal,done,actor.userId!,source,false,{...proof,turnId:"foreign"}),false)
   assert.equal(await verifyResult(f.service.journal,done,actor.userId!,{...source,sessionId:"other"},false,proof),false)
   const results: Record<string,unknown>[] = []
+  assert.deepEqual(await f.service.journal.resultCandidates(), [f.sessionId])
   const outbox = new SessionResultDelivery(f.service.journal,async request => {
     results.push(request.arguments)
     return {exchangeId:"receipt"}
@@ -2415,6 +2492,7 @@ test("delegated terminal output reaches its bound owner after reconnect and retr
   try {
     await outbox.recover()
     await until(() => f.service.journal.commands(f.sessionId),commands => commands.some(c=>c.method==="_deskfleet/mcp/result" && c.status==="completed"))
+    assert.deepEqual(await f.service.journal.resultCandidates(), [])
     await outbox.recover()
     assert.equal(results.length,1)
     assert.equal(results[0]?.requestId,id)
@@ -2473,6 +2551,7 @@ test("a coordinator recovers outstanding worker forms and retries each notificat
     const delivered = (id: string) => until(() => f.service.journal.commands(f.sessionId), commands =>
       commands.some(c => c.method === "_deskfleet/mcp/result" && c.params.elicitationId === id))
     await delivered(row.id)
+    assert.deepEqual(await f.service.journal.resultCandidates(), [])
     assert.deepEqual(attempts[0], { owner, ...proof })
     assert.deepEqual(attempts[1], attempts[0])
     const second = f.provider.askQuestion()

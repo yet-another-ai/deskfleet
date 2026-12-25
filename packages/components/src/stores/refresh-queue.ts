@@ -1,4 +1,4 @@
-type Read = (isCurrent: () => boolean) => Promise<void>
+type Read = (isLatest: () => boolean, owned: () => boolean) => Promise<void>
 interface Entry { next?: Read; done: Promise<void> }
 
 /** One reader per key. Collapse synchronous hints and re-read if invalidated during I/O. */
@@ -19,7 +19,9 @@ export function createRefreshQueue() {
           while (owned() && entry.next) {
             const run = entry.next
             entry.next = undefined
-            await run(() => owned() && !entry.next)
+            // A later hint schedules another read. It need not invalidate a
+            // versioned result that can already advance the visible state.
+            await run(() => owned() && !entry.next, owned)
           }
         } finally {
           if (owned()) entries.delete(key)

@@ -1,14 +1,15 @@
 use super::{lifecycle, page, validate_page};
 use crate::{
     ControlStore, Error, MachineAuth, Result,
-    entities::{cp_catalogs as catalogs, cp_session_heads as heads, cp_sessions as sessions},
+    entities::{
+        cp_catalog_members as members, cp_catalogs as catalogs, cp_session_heads as heads,
+        cp_sessions as sessions,
+    },
     json_query, resource_id,
 };
 use sea_orm::{
     ConnectionTrait, TransactionTrait,
-    sea_query::{
-        Alias, BinOper, Expr, ExprTrait, OnConflict, Order, Query, extension::postgres::PgExpr,
-    },
+    sea_query::{Alias, Expr, ExprTrait, OnConflict, Order, Query, extension::postgres::PgExpr},
 };
 use serde_json::{Value, json};
 
@@ -56,28 +57,44 @@ impl ControlStore {
             return Err(Error::Invalid("invalid Session summary count"));
         }
         let registration = resource_id(&auth.machine.id)?;
+        let requested = rows
+            .iter()
+            .map(|row| {
+                let id = row["session"]["id"]
+                    .as_str()
+                    .ok_or(Error::Invalid("missing Session ID"))?;
+                resource_id(id)?;
+                Ok(id)
+            })
+            .collect::<Result<Vec<_>>>()?;
         let tx = self.db.begin().await?;
         lifecycle::lock_registration(&tx, registration, Some(&auth.token_hash)).await?;
-        let inventory = crate::one_query(
+        // A batch may span many membership keys. Pin the catalog version
+        // while writing its heads, avoiding lock inversion with removals.
+        crate::one_query(
             &tx,
             Query::select()
-                .expr_as(
-                    Expr::col(catalogs::Column::Snapshot)
-                        .get_json_field(Expr::Constant("sessionIds".into())),
-                    Alias::new("ids"),
-                )
+                .expr(Expr::val(1))
                 .from(catalogs::Entity)
-                .and_where(Expr::col(catalogs::Column::RegistrationId).eq(registration)),
+                .and_where(Expr::col(catalogs::Column::RegistrationId).eq(registration))
+                .and_where(Expr::col(catalogs::Column::InventoryComplete).eq(true))
+                .lock_shared(),
         )
         .await?;
-        let ids: Value = inventory.try_get("", "ids")?;
-        let members: std::collections::HashSet<_> = ids
-            .as_array()
-            .ok_or(Error::NotFound)?
-            .iter()
-            .filter_map(Value::as_str)
-            .collect();
+        let members = tx
+            .query_all(
+                Query::select()
+                    .column(members::Column::SessionId)
+                    .from(members::Entity)
+                    .and_where(Expr::col(members::Column::RegistrationId).eq(registration))
+                    .and_where(Expr::col(members::Column::SessionId).is_in(requested)),
+            )
+            .await?
+            .into_iter()
+            .map(|row| row.try_get::<String>("", "session_id"))
+            .collect::<std::result::Result<std::collections::HashSet<_>, _>>()?;
         let mut accepted = Vec::new();
+        let mut updates = Vec::new();
         let mut insert = Query::insert();
         insert.into_table(heads::Entity).columns([
             heads::Column::RegistrationId,
@@ -89,7 +106,6 @@ impl ControlStore {
             let id = row["session"]["id"]
                 .as_str()
                 .ok_or(Error::Invalid("missing Session ID"))?;
-            resource_id(id)?;
             if !members.contains(id) {
                 continue;
             }
@@ -99,12 +115,12 @@ impl ControlStore {
                 .filter(|s| *s >= 0)
                 .ok_or(Error::Invalid("invalid Session sequence"))?;
             accepted.push(id.to_owned());
-            insert.values_panic([
-                registration.into(),
-                id.to_owned().into(),
-                seq.into(),
-                row.into(),
-            ]);
+            updates.push((id.to_owned(), seq, row));
+        }
+        // Concurrent head batches acquire overlapping keys in one order.
+        updates.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        for (id, seq, row) in updates {
+            insert.values_panic([registration.into(), id.into(), seq.into(), row.into()]);
         }
         if !accepted.is_empty() {
             insert.on_conflict(
@@ -118,6 +134,7 @@ impl ControlStore {
             );
             tx.execute(&insert).await?;
         }
+        lifecycle::confirm_registration(&tx, registration, Some(&auth.token_hash)).await?;
         tx.commit().await?;
         Ok(accepted)
     }
@@ -132,23 +149,15 @@ impl ControlStore {
     ) -> Result<Value> {
         validate_page(after, limit)?;
         let registration = resource_id(machine)?;
-        let inventory = Query::select()
-            .expr(
-                Expr::col(catalogs::Column::Snapshot)
-                    .get_json_field(Expr::Constant("sessionIds".into())),
-            )
-            .from(catalogs::Entity)
-            .and_where(Expr::col(catalogs::Column::RegistrationId).eq(registration))
-            .to_owned();
         let mut query = Query::select();
         query
             .expr_as(Expr::col(Listing::Summary), Alias::new("record"))
             .from(Listing::Table)
             .and_where(Expr::col(Listing::RegistrationId).eq(registration))
-            // PostgreSQL JSONB membership has no PgBinOper variant.
-            .and_where(
-                Expr::from(inventory).binary(BinOper::Custom("?"), Expr::col(Listing::SessionId)),
-            );
+            .and_where(Expr::exists(lifecycle::member(
+                registration,
+                Expr::col((Listing::Table, Listing::SessionId)),
+            )));
         if let Some(id) = id {
             resource_id(id)?;
             query.and_where(Expr::col(Listing::SessionId).eq(id));

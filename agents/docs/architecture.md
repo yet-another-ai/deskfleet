@@ -296,6 +296,16 @@ machine is offline; unchanged online machines still refresh after reconciliation
 Roster reads started before a signaling connection change are discarded. This
 reconciliation preserves already authorized peers and their live streams.
 
+Catalog hints coalesce by Team, Machine and optional Session. Views using
+the same adapter share matching in-flight reads. A scoped hint updates the
+Session summary. An unscoped hint also reconciles the catalog and terminal
+list. Healthy streams stay attached, while a journal gap triggers catch-up.
+Sidebar mutations update the record and pending actions without creating a
+transcript reader. Unopened Machines refresh their Session inventories on
+invalidation, resume and signaling recovery. Hidden views suspend background
+reads. The visible Workspace Agent view retains a periodic lightweight summary
+check. A failing Machine retries independently of other registrations.
+
 A known signaling recovery immediately fences new machine work, including while
 a resume ping is pending. It does not report the signaling link as down: consumers
 keep the last known connection state and their authorized peers until the socket

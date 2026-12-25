@@ -329,6 +329,37 @@ pub struct AgentInput {
     pub error: Option<String>,
 }
 
+/// Input content is immutable. Store the two decisions needed by subsequent
+/// prompts once, so dispatch never has to deserialize prior message bodies.
+/// Mirrors adhd-command.ts and the composer marker in branch-naming.ts.
+pub fn prompt_flags(content: &[Value]) -> (Option<bool>, bool) {
+    let mut texts = content.iter().filter(|block| block["type"] == "text");
+    let provider = |block: &Value| block["_meta"]["deskfleet/composerProvider"].is_string();
+    let Some(first) = texts.next() else {
+        return (None, true);
+    };
+    if provider(first) {
+        return (None, false);
+    }
+    let ordinary = !texts.any(provider);
+    if first["_meta"]["deskfleet/adhdReplyStyle"] == true {
+        return (None, ordinary);
+    }
+    let text = first["text"].as_str().unwrap_or_default().trim();
+    if text.eq_ignore_ascii_case("stop adhd mode") || text.eq_ignore_ascii_case("normal mode") {
+        return (Some(false), ordinary && content.len() != 1);
+    }
+    let command = text.split_whitespace().next().unwrap_or_default();
+    if command.eq_ignore_ascii_case("/i-have-adhd") || command.eq_ignore_ascii_case("$i-have-adhd")
+    {
+        return (
+            Some(true),
+            ordinary && (content.len() != 1 || command.len() != text.len()),
+        );
+    }
+    (None, ordinary)
+}
+
 /// The configured model at turn creation, rather than individual provider calls.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

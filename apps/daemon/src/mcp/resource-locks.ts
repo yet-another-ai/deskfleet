@@ -1,7 +1,6 @@
 import { z } from "zod"
 import { AgentSessionNotFoundError } from "../agent/store.ts"
 import type { MachineOperations } from "../machine/operations.ts"
-import { summarizeSessionSnapshot } from "./telemetry.ts"
 
 export interface ActiveResourceLock {
   lock: string
@@ -50,10 +49,7 @@ export async function activeResourceLocks(agents: MachineOperations["agents"]): 
     if (entry.committed.size > 0) {
       let busy = false
       try {
-        const snapshot = await agents.journal.read(sessionId)
-        if (snapshot.session.archiveState !== "archived" && snapshot.session.lifecycle !== "deleting") {
-          busy = summarizeSessionSnapshot(snapshot).busy
-        }
+        busy = (await agents.journal.telemetry([sessionId]))[sessionId]?.busy ?? false
       } catch (error) {
         // Only prune on definitive missing/deleted session errors; preserve claims across transient read failures.
         busy = !isMissingSessionError(error)

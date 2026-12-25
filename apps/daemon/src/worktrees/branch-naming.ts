@@ -1,6 +1,6 @@
 import type { ContentBlock } from "@agentclientprotocol/sdk/unstable"
 import { adhdToggleOnly } from "@deskfleet/protocol/adhd-command"
-import type { AgentSnapshot } from "@deskfleet/protocol/agent"
+import type { AgentSessionRecord } from "@deskfleet/protocol/agent"
 import { executeGit, inspectGitPolicy } from "../git/execution.ts"
 import type { WorktreePreferences } from "@deskfleet/protocol/worktree-preferences"
 
@@ -23,23 +23,15 @@ export function providerPromptContent(content: ContentBlock[], provider: string)
 
 /** Apply the naming preference to the first ordinary task in a generated checkout. */
 export async function prepareWorktreeBranchPrompt(
-  snapshot: AgentSnapshot,
-  currentTurnId: string,
+  session: AgentSessionRecord,
+  original: ContentBlock[],
   directories: readonly { path: string }[],
   naming: WorktreePreferences["branchNaming"],
   originId: string,
   prompt: ContentBlock[],
 ): Promise<ContentBlock[]> {
-  if (snapshot.session.context !== "worktree" || snapshot.session.inheritedTurnCount
-    || hasComposerInvocation(prompt)) return prompt
-  const turn = snapshot.turns.find(turn => turn.id === currentTurnId)
-  const initial = turn && snapshot.inputs.find(input => input.id === turn.initialInputId)
-  if (initial && adhdToggleOnly(initial.content)) return prompt
-  const completed = snapshot.turns.filter(turn => turn.id !== currentTurnId && turn.consumed !== false)
-  if (completed.length) {
-    const commands = new Set(snapshot.inputs.filter(input => hasComposerInvocation(input.content) || adhdToggleOnly(input.content)).map(input => input.id))
-    if (completed.some(turn => !commands.has(turn.initialInputId))) return prompt
-  }
+  if (session.context !== "worktree" || session.inheritedTurnCount
+    || hasComposerInvocation(prompt) || adhdToggleOnly(original)) return prompt
   const roots = new Set<string>()
   for (const directory of directories) {
     const preflight = await inspectGitPolicy(directory.path)
@@ -53,7 +45,7 @@ export async function prepareWorktreeBranchPrompt(
     // A person or provider may already have selected a branch before dispatch.
     if (branch.stdout.trim()) continue
     if (naming === "session") {
-      const name = `deskfleet/session-${originId.slice(0, 8)}-${snapshot.session.id}${index ? `-${index + 1}` : ""}`
+      const name = `deskfleet/session-${originId.slice(0, 8)}-${session.id}${index ? `-${index + 1}` : ""}`
       await executeGit(["-C", root, "switch", "-c", name])
     } else unnamed.push(root)
   }

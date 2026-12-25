@@ -317,6 +317,7 @@ test("locality changes update existing signaling objects and keep management sub
   await agent.control!("_deskfleet/agent/configuration", projectChoices)
   expect(f.central.rpc).toHaveBeenCalledWith("team2", "central7", "_deskfleet/agent/configuration", projectChoices)
   f.emit({ type: "catalogChanged", teamId: "team2", machineId: "central7" })
+  await Promise.resolve()
   expect(catalog).toHaveBeenCalledOnce()
 })
 test("passes TURN config to the browser, preserves peers during signaling loss, and closes authorization at 24 hours", async () => {

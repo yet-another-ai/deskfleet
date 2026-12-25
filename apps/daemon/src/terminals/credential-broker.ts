@@ -13,7 +13,7 @@ import { ASKPASS_MAX_BYTES, type AskpassRefusal } from "./askpass.ts"
 /** The subset of the Agent journal the broker needs, so tests need no native store. */
 export interface CredentialJournal {
   id(): Promise<string>
-  read(sessionId: string): Promise<AgentSnapshot>
+  runtime(sessionId: string, options: { turnId?: string; elicitationId?: string }): Promise<AgentSnapshot>
   serial<T>(sessionId: string, action: () => Promise<T>): Promise<T>
   commit(snapshot: AgentSnapshot, changes: { elicitations?: AgentElicitation[]; events?: AgentEventDraft[] }): Promise<unknown>
   event(sessionId: string, kind: "elicitation", payload: AgentElicitation, context?: Partial<AgentEventDraft>): AgentEventDraft
@@ -247,7 +247,7 @@ export class CredentialBroker {
     this.#join(pending, socket)
     try {
       await this.#journal.serial(context.sessionId, async () => {
-        const snapshot = await this.#journal.read(context.sessionId)
+        const snapshot = await this.#journal.runtime(context.sessionId, { turnId })
         const turn = snapshot.turns.find(row => row.id === turnId)
         if (pending.settled) return
         if (context.turnId() !== turnId || !turn || !["starting", "running"].includes(turn.state)
@@ -298,7 +298,7 @@ export class CredentialBroker {
     if (!acknowledge && pending.elicitationId) {
       // A disconnect may race the initial commit. Queue cancellation behind it.
       void this.#journal.serial(pending.sessionId, async () => {
-        const snapshot = await this.#journal.read(pending.sessionId)
+        const snapshot = await this.#journal.runtime(pending.sessionId, { elicitationId: pending.elicitationId })
         const previous = snapshot.elicitations.find(row => row.id === pending.elicitationId)
         if (previous?.state !== "pending") return
         const row: AgentElicitation = { ...previous, state: "cancelled", response: { action: "cancel" }, resolvedAt: new Date().toISOString() }

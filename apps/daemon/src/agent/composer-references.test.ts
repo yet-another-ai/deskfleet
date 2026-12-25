@@ -30,10 +30,10 @@ async function fixture(context: TestContext) {
   const journal = {
     identity: { originId: "test-origin" },
     list: async () => [...sessions.values()],
-    read: async (id: string) => {
+    session: async (id: string) => {
       const session = sessions.get(id)
       if (!session) throw new Error("Agent Session was not found")
-      return { session }
+      return session
     },
   }
   function workspace(id: string, directories: string[]) {

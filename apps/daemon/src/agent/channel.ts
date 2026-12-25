@@ -317,7 +317,7 @@ export class AgentChannel {
       if (this.#closed) return
       // Keep full-snapshot mutations consistent with this viewer's subscription.
       if (object(result) && object(result.session) && typeof result.session.id === "string"
-        && this.#subscriptions.get(result.session.id)?.compact && Array.isArray(result.inputs) && Array.isArray(result.runs)) {
+        && result.compact !== true && this.#subscriptions.get(result.session.id)?.compact && Array.isArray(result.inputs) && Array.isArray(result.runs)) {
         result = compactConversationSnapshot(result as unknown as AgentSnapshot)
       }
       const compress = object(params) && params.responseEncoding === "gzip"

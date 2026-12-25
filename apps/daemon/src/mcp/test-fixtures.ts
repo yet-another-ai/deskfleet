@@ -3,6 +3,7 @@ import type { SystemStatus } from "@deskfleet/protocol/system"
 import type { TerminalSummary } from "@deskfleet/protocol/terminal"
 import { AgentSessionNotFoundError } from "../agent/store.ts"
 import type { MachineOperations } from "../machine/operations.ts"
+import { summarizeSessionSnapshot } from "./telemetry.ts"
 
 export function makeTestSystemStatus(overrides: Partial<SystemStatus> = {}): SystemStatus {
   return {
@@ -84,6 +85,20 @@ export function makeTestOperations(options: TestMachineOperationsOptions = {}): 
   }
   const defaultJournal = {
     list: async () => [] as AgentSessionRecord[],
+    async telemetry(this: { read(id: string): Promise<AgentSnapshot> }, ids: string[]) {
+      const rows: Record<string, ReturnType<typeof summarizeSessionSnapshot>> = {}
+      for (const id of ids) {
+        try {
+          const snapshot = await this.read(id)
+          if (snapshot.session.archiveState !== "archived" && snapshot.session.lifecycle !== "deleting") {
+            rows[id] = summarizeSessionSnapshot(snapshot)
+          }
+        } catch (error) {
+          if (!(error instanceof AgentSessionNotFoundError)) throw error
+        }
+      }
+      return rows
+    },
     read: async (id: string) => {
       throw new AgentSessionNotFoundError(`Agent Session was not found: ${id}`)
     },

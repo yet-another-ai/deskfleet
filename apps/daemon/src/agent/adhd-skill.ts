@@ -21,7 +21,7 @@
  */
 import { readFileSync } from "node:fs"
 import { adhdCommand, adhdReplyMarker } from "@deskfleet/protocol/adhd-command"
-import type { AgentInput, AgentSnapshot } from "@deskfleet/protocol/agent"
+import type { AgentInput } from "@deskfleet/protocol/agent"
 
 // Desktop and standalone daemon bundles embed the same APM-pinned skill file used by source runs.
 declare const __DESKFLEET_ADHD_SKILL__: string
@@ -37,24 +37,7 @@ export function adhdReplyInstructions(): string {
   return rules
 }
 
-function workerStyleCommand(content: AgentInput["content"]) {
-  const first = content.find(block => block.type === "text")
-  if (first && !first._meta?.[adhdReplyMarker] && !first._meta?.["deskfleet/composerProvider"]) return adhdCommand(first.text)
-}
-
-/** Use actual turn order. Pending, withdrawn and failed commands cannot change the style. */
-function previousWorkerStyle(snapshot: Pick<AgentSnapshot, "inputs" | "turns">): boolean {
-  const inputs = new Map(snapshot.inputs.map(input => [input.id, input]))
-  for (let i = snapshot.turns.length - 1; i >= 0; i--) {
-    const input = inputs.get(snapshot.turns[i]!.initialInputId)
-    if (input?.state !== "delivered" && input?.state !== "dispatching") continue
-    const command = workerStyleCommand(input.content)
-    if (command) return command.enabled
-  }
-  return false
-}
-
-export function workerReplyPrompt(content: AgentInput["content"], snapshot: Pick<AgentSnapshot, "inputs" | "turns">): AgentInput["content"] {
+export function workerReplyPrompt(content: AgentInput["content"], previousStyle: boolean): AgentInput["content"] {
   const first = content.find(block => block.type === "text")
   // Expand a front-desk selection only at the ACP boundary, after the visible input was recorded.
   if (first?._meta?.[adhdReplyMarker] === true) {
@@ -66,7 +49,7 @@ export function workerReplyPrompt(content: AgentInput["content"], snapshot: Pick
   // Provider-bound commands need their exact native spelling and payload.
   if (first?._meta?.["deskfleet/composerProvider"]) return content
   const command = first && adhdCommand(first.text)
-  if (!command && (/^\s*\/\S+/u.test(first?.text ?? "") || !previousWorkerStyle(snapshot))) return content
+  if (!command && (/^\s*\/\S+/u.test(first?.text ?? "") || !previousStyle)) return content
   const active = command?.enabled ?? true
   const prompt = command ? content.flatMap(block => {
     if (block !== first) return [block]

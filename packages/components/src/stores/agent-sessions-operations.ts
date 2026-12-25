@@ -13,7 +13,8 @@ interface AgentSessionOperationsOptions {
   draftAttachments: Ref<Record<string, ComposerAttachment[]>>
   draftMentions: Ref<Record<string, ComposerMention[]>>
   draftErrors: Ref<Record<string, string>>
-  snapshotReceived(snapshot: AgentSnapshot | AgentSessionUpdate, method: PendingAgentOperation["method"]): void
+  sessionUpdated(update: AgentSessionUpdate): void
+  snapshotReceived(snapshot: AgentSnapshot, method: PendingAgentOperation["method"]): void
   open(id: string): Promise<void>
   isConnected(): boolean
 }
@@ -22,7 +23,7 @@ interface AgentSessionOperationsOptions {
  * Idempotent command ledger: each mutation keeps its operation identity until the
  * daemon confirms it, so a lost response can be checked or replayed without duplication.
  */
-export function useAgentSessionOperations({ call, drafts, draftAttachments, draftMentions, draftErrors, snapshotReceived, open, isConnected }: AgentSessionOperationsOptions) {
+export function useAgentSessionOperations({ call, drafts, draftAttachments, draftMentions, draftErrors, sessionUpdated, snapshotReceived, open, isConnected }: AgentSessionOperationsOptions) {
   const operations = ref<Record<string, PendingAgentOperation>>({})
   function completeOperation(operationId: string): void {
     const pending = operations.value[operationId]
@@ -101,9 +102,10 @@ export function useAgentSessionOperations({ call, drafts, draftAttachments, draf
       const resolved = updateOnly && isSnapshotReference(result)
         ? await call(method, pending.params as AgentMethods[typeof method]["params"])
         : await resolveCommandResult(result)
-      if (updateOnly || isSnapshotReference(result) || method === "_deskfleet/session/create"
+      if (updateOnly) sessionUpdated(resolved as AgentSessionUpdate)
+      else if (isSnapshotReference(result) || method === "_deskfleet/session/create"
         || method === "_deskfleet/session/fork" || method === "_deskfleet/session/yolo") {
-        snapshotReceived(resolved as AgentSnapshot | AgentSessionUpdate, method)
+        snapshotReceived(resolved as AgentSnapshot, method)
       }
       completeOperation(operationId)
       return resolved

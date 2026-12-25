@@ -3,6 +3,7 @@ import type { CatalogSnapshot } from "@deskfleet/client/catalog"
 import type { LocalEnrollment } from "@deskfleet/client/central"
 import { remoteMachineClient } from "@deskfleet/client/remote"
 import { createPinia, getActivePinia, setActivePinia } from "pinia"
+import { flushPromises } from "@vue/test-utils"
 import { createApp } from "vue"
 import { afterEach, beforeEach, expect, test, vi } from "vitest"
 import { catalogFixture, sessionId, sessionWorktreeId, mainWorktreeId, workspaceId } from "../test/catalog.ts"
@@ -478,8 +479,32 @@ function remoteFleet() {
   central.sessions = vi.fn(async () => [])
   const remote = remoteMachineClient(getClient(), central, machine)
   configureClient(remote.api)
-  return { store: setup(), read, remote, machine, state, emit, rpc: vi.mocked(central.rpc), sessions: vi.mocked(central.sessions) }
+  return { store: setup(), read, remote, machine, state, emit, central, rpc: vi.mocked(central.rpc), sessions: vi.mocked(central.sessions) }
 }
+
+test("a provider inventory burst shares one catalog and bounds each unscoped reconciliation", async ({ onTestFinished }) => {
+  const { store, read, remote, machine, emit, rpc, sessions, central } = remoteFleet()
+  onTestFinished(remote.dispose)
+  await store.refreshLocal()
+  const providers = useProvidersStore()
+  // The missing row needs deletion corroboration from the very same inventory.
+  const agents = useAgentSessionsStore()
+  agents.sessions["90"] = { ...agentSnapshot().session, id: "90" }
+  const roster = vi.mocked(central.machines)
+  roster.mockClear()
+  read.mockClear()
+  rpc.mockResolvedValue([])
+  central.catalog = async () => ({ machineId: machine.id, lastObservedAt: "now", snapshot: await read(),
+    providers: { revision: "new", providers: [{ id: "codex", name: "New Agent", template: "codex" }] } })
+  for (let i = 0; i < 100; i++) emit({ type: "catalogChanged", teamId: machine.teamId, machineId: machine.id })
+  await flushPromises()
+  expect(providers.providers[0]?.name).toBe("New Agent")
+  expect(agents.sessions["90"]).toBeUndefined()
+  expect(read).toHaveBeenCalledOnce()
+  expect(roster).not.toHaveBeenCalled()
+  expect(sessions).toHaveBeenCalledOnce()
+  expect(rpc.mock.calls.map(args => args[2]).sort()).toEqual(["_deskfleet/session/list", "terminalList"])
+})
 
 test("a single Session notification through the machine adapter skips catalog, terminal and archive reads", async ({ onTestFinished }) => {
   const { store, read, remote, machine, emit, rpc, sessions } = remoteFleet()
@@ -492,6 +517,14 @@ test("a single Session notification through the machine adapter skips catalog, t
   expect(rpc).not.toHaveBeenCalled()
   expect(read).not.toHaveBeenCalled()
   expect(store.catalog).toBeNull()
+  sessions.mockClear()
+  sessions.mockResolvedValue([{ ...snapshot, session: { ...snapshot.session, title: "Renamed", lastEventSeq: "1" } }])
+  for (let i = 0; i < 100; i++) emit({ type: "catalogChanged", teamId: machine.teamId, machineId: machine.id, sessionId: snapshot.session.id })
+  await flushPromises()
+  expect(useAgentSessionsStore().sessions[snapshot.session.id]?.title).toBe("Renamed")
+  expect(sessions).toHaveBeenCalledExactlyOnceWith(machine.teamId, machine.id, snapshot.session.id)
+  expect(rpc).not.toHaveBeenCalled()
+  expect(read).not.toHaveBeenCalled()
 })
 
 test("late catalog responses cannot undo confirmed remote creation, rename or deletion", async ({ onTestFinished }) => {

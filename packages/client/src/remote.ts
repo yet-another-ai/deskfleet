@@ -18,15 +18,25 @@ interface Peer { id: string; relayDeniedReason?: RelayDeniedReason | null; timer
 
 const managementReads = new Set<string>(["_deskfleet/agent/configuration", "_deskfleet/agent/usage", "_deskfleet/session/configuration", "_deskfleet/session/list", "_deskfleet/command/get", "_deskfleet/git/branches"])
 
+export type ReadSidebarSession = (teamId: string, machineId: string, sessionId: string) => ReturnType<CentralApi["sessions"]>
+
 /** One opened machine owns this adapter until its account/Team scope is released. */
-export function remoteMachineClient(host: HostApi, central: CentralApi, machine: Machine, options: { local?: boolean; rosterReady?: boolean } = {}): { api: DeskfleetDesktopApi; refreshCatalog(): void; updateMachine(value: Machine, rosterRefreshed?: boolean): void; setLocal(local: boolean): void; dispose(): void } {
+export function remoteMachineClient(host: HostApi, central: CentralApi, machine: Machine, options: { local?: boolean; rosterReady?: boolean; readSidebarSession?: ReadSidebarSession } = {}): { api: DeskfleetDesktopApi; refreshCatalog(): void; updateMachine(value: Machine, rosterRefreshed?: boolean): void; setLocal(local: boolean): void; dispose(): void } {
   const user = withCentralRequestTrigger(central, "user")
   const automatic = withCentralRequestTrigger(central, "background")
+  const listSessions = (opts?: { background?: boolean; sessionId?: string }) => {
+    if (opts?.background && opts.sessionId && options.readSidebarSession) {
+      return options.readSidebarSession(machine.teamId, machine.id, opts.sessionId)
+    }
+    return (opts?.background ? automatic : central).sessions(machine.teamId, machine.id, opts?.sessionId)
+  }
   let local = options.local === true && host.platform !== "web"
   const localChannels = new Map<string, DataChannel>()
   const peers = new Map<string, Peer>()
   const events = new Set<(event: DesktopEvent) => void>()
-  const catalogEvents = new Set<(sessionId?: string) => void>()
+  const catalogEvents = new Set<(sessionId?: string, source?: "inventory") => void>()
+  const inventoryHints = new Set<string | undefined>()
+  let catalogRead: ReturnType<CentralApi["catalog"]> | undefined
   const writeAvailability = new Set<(available: boolean) => void>()
   const providerEvents = new Set<() => void>()
   let disposed = false
@@ -40,8 +50,20 @@ export function remoteMachineClient(host: HostApi, central: CentralApi, machine:
   let name = machine.name
   let knownTerminals: TerminalSummary[] = []
   const emit = (event: DesktopEvent) => { for (const listener of events) listener(event) }
-  function refreshCatalog(sessionId?: string): void {
-    for (const listener of catalogEvents) listener(sessionId)
+  function readCatalog(background?: boolean) {
+    if (!background) return central.catalog(machine.teamId, machine.id)
+    // Workspace and provider projections consume the same response. A later
+    // invalidation must never join a read started before that notification.
+    if (catalogRead) return catalogRead
+    const pending = automatic.catalog(machine.teamId, machine.id).finally(() => {
+      if (catalogRead === pending) catalogRead = undefined
+    })
+    catalogRead = pending
+    return pending
+  }
+  function refreshCatalog(sessionId?: string, source?: "inventory"): void {
+    if (!sessionId) catalogRead = undefined
+    for (const listener of catalogEvents) listener(sessionId, source)
     if (!sessionId) for (const listener of providerEvents) listener()
   }
   const unsubscribe = central.onEvent((event: CentralEvent) => {
@@ -65,7 +87,12 @@ export function remoteMachineClient(host: HostApi, central: CentralApi, machine:
       awaitingRoster = true
       notifyWriteAvailability()
     } else if (event.type === "catalogChanged" && event.teamId === machine.teamId && event.machineId === machine.id) {
-      refreshCatalog(event.sessionId)
+      if (!inventoryHints.size) queueMicrotask(() => {
+        const batch = [...inventoryHints]
+        inventoryHints.clear()
+        if (!disposed) for (const id of batch) refreshCatalog(id, "inventory")
+      })
+      inventoryHints.add(event.sessionId)
     } else if (event.type === "presence" && event.teamId === machine.teamId && event.machineId === machine.id) {
       online = event.online
       notifyWriteAvailability()
@@ -160,7 +187,7 @@ export function remoteMachineClient(host: HostApi, central: CentralApi, machine:
           const rpcClient = options.background ? automatic : user
           return { ...await rpcClient.rpc(machine.teamId, machine.id, "catalogList", {}), machineName: name }
         }
-        const { snapshot } = await (options?.background ? automatic : central).catalog(machine.teamId, machine.id)
+        const { snapshot } = await readCatalog(options?.background)
         name = snapshot.machineName
         return snapshot
       },
@@ -177,7 +204,7 @@ export function remoteMachineClient(host: HostApi, central: CentralApi, machine:
     filesystem: { listDirectories: path => rpc("directoryList", path === undefined ? {} : { path }) },
     system: { status: () => rpc("systemStatus", {}) },
     providers: {
-      display: async options => (await (options?.background ? automatic : central).catalog(machine.teamId, machine.id)).providers ?? { providers: [] },
+      display: async options => (await readCatalog(options?.background)).providers ?? { providers: [] },
       list: options => (options?.background ? automatic : central).rpc(machine.teamId, machine.id, "providerList", {}),
       ...providerActions(userRpc),
       onChanged: listener => { providerEvents.add(listener); return () => { providerEvents.delete(listener) } },
@@ -189,7 +216,7 @@ export function remoteMachineClient(host: HostApi, central: CentralApi, machine:
         parallel: () => !local,
         available: () => online,
         liveReady: () => online && !awaitingRoster,
-        list: async options => (await (options?.background ? automatic : central).sessions(machine.teamId, machine.id, options?.sessionId)).map(snapshot => ({
+        list: async options => (await listSessions(options)).map(snapshot => ({
           ...snapshot.session,
           lastMessageAt: snapshot.session.lastMessageAt ?? snapshot.turns.reduce<string | undefined>((latest, t) => t.endedAt && (!latest || t.endedAt > latest) ? t.endedAt : latest, undefined),
           working: snapshot.permissions?.some(permission => permission.state === "pending") ? "permission" as const

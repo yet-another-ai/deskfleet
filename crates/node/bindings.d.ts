@@ -31,7 +31,15 @@ export declare class NativeCatalog {
   agentList(): Promise<string>
   agentSyncIndex(sessionIds: Array<string>): Promise<string>
   agentSession(sessionId: string): Promise<string>
+  agentRuntime(sessionId: string, options: string): Promise<string>
+  agentViewerSnapshot(sessionId: string): Promise<string>
+  agentTelemetry(sessionIds: Array<string>): Promise<string>
+  agentSystemBacklogs(): Promise<string>
+  agentResultCandidates(): Promise<string>
+  agentResultEvidence(sessionId: string): Promise<string>
   agentPendingRequests(sessionId: string): Promise<string>
+  agentPromptContext(sessionId: string): Promise<string>
+  agentConfigurationEvents(sessionId: string, through: string): Promise<string>
   agentSnapshot(sessionId: string): Promise<string>
   agentSnapshots(sessionIds: Array<string>): Promise<string>
   agentRecoveryIds(): Promise<string>
@@ -41,6 +49,7 @@ export declare class NativeCatalog {
   agentAdmissionDeleted(operationId: string): Promise<boolean>
   agentCommands(sessionId: string): Promise<string>
   agentHistoryPages(cursors: string): Promise<string>
+  agentHistoryReceipts(sessionId: string, cursor: string): Promise<string>
   agentHistoryCaptures(cursors: string): Promise<string>
   agentCommandsSince(sessionId: string, afterRevision: string): Promise<string>
   agentCommit(transaction: string): Promise<string>

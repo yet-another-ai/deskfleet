@@ -71,7 +71,7 @@ class FakeJournal implements CredentialJournal {
   } as unknown as AgentSnapshot
 
   async id(): Promise<string> { return String(this.#next++) }
-  async read(): Promise<AgentSnapshot> { return this.snapshot }
+  async runtime(): Promise<AgentSnapshot> { return this.snapshot }
   async serial<T>(_sessionId: string, action: () => Promise<T>): Promise<T> { return action() }
   async commit(_snapshot: AgentSnapshot, changes: { elicitations?: AgentElicitation[]; events?: AgentEventDraft[]; command?: AgentCommand }): Promise<unknown> {
     for (const row of changes.elicitations ?? []) {
