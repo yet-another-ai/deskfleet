@@ -20,6 +20,12 @@ function boundary(text: string, offset: number) {
   return before >= 0xd800 && before <= 0xdbff && offset < text.length ? offset - 1 : offset
 }
 
+function toolTitle(text: string) {
+  if (text.length <= 1024) return text
+  // Copy the prefix so a retained page cannot keep a large title alive.
+  return JSON.parse(JSON.stringify(text.slice(0, boundary(text, 1024)))) as string
+}
+
 /** Only the viewer uses this projection. Do not change the durable journal,
  * sync uploads or command replay. Old inputs and tool bodies can be larger
  * than the entire reader, even when requesting a single event. */
@@ -45,7 +51,7 @@ export function historyContentPage(event: AgentEvent, index = 0): AgentEvent {
       ...(notification && isSubagentNotification(notification) ? { _meta: { deskfleet: { subagent: true } } } : {}),
       update: {
         sessionUpdate: "tool_call", toolCallId: tool?.toolCallId ?? `history-${event.seq}`,
-        title: (tool?.title ?? ("update" in payload ? payload.update.sessionUpdate : event.kind)).slice(0, 1024),
+        title: toolTitle(tool?.title ?? ("update" in payload ? payload.update.sessionUpdate : event.kind)),
         content: [{ type: "content", content: { type: "text", text: part.value } }],
       },
     },
@@ -101,8 +107,8 @@ function project(event: AgentEvent, index: number): AgentEvent | undefined {
         sessionId: payload.sessionId,
         ...(isSubagentNotification(payload) ? { _meta: { deskfleet: { subagent: true } } } : {}),
         update: update.sessionUpdate === "tool_call"
-          ? { ...body, sessionUpdate: "tool_call", title: update.title.slice(0, 1024) }
-          : { ...body, sessionUpdate: "tool_call_update", ...(update.title ? { title: update.title.slice(0, 1024) } : {}) },
+          ? { ...body, sessionUpdate: "tool_call", title: toolTitle(update.title) }
+          : { ...body, sessionUpdate: "tool_call_update", ...(update.title != null ? { title: toolTitle(update.title) } : {}) },
       }
     })
   }

@@ -25,6 +25,7 @@
   },
   {
     "name": "tool with falsy input",
+    "title": "Run",
     "kind": "acp",
     "payload": {"sessionId":"provider","update":{"sessionUpdate":"tool_call","toolCallId":"t","title":"Run","rawOutput":"@long@","rawInput":false}},
     "body": "{\"rawInput\":false,\"rawOutput\":\"@long@\",\"sessionUpdate\":\"tool_call\",\"title\":\"Run\",\"toolCallId\":\"t\"}"
@@ -37,6 +38,7 @@
   },
   {
     "name": "short message with oversized extension",
+    "title": "agent_message_chunk",
     "kind": "acp",
     "payload": {"sessionId":"provider","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"hello"},"_meta":{"pad":"@long@@long@@long@@long@"}}},
     "body": "{\"sessionId\":\"provider\",\"update\":{\"_meta\":{\"pad\":\"@long@@long@@long@@long@\"},\"content\":{\"text\":\"hello\",\"type\":\"text\"},\"sessionUpdate\":\"agent_message_chunk\"}}"
@@ -49,8 +51,30 @@
   },
   {
     "name": "uncommon ACP update",
+    "title": "custom",
     "kind": "acp",
     "payload": {"sessionId":"provider","update":{"sessionUpdate":"custom","data":"@long@","count":0.00001}},
     "body": "{\"sessionId\":\"provider\",\"update\":{\"count\":0.00001,\"data\":\"@long@\",\"sessionUpdate\":\"custom\"}}"
+  },
+  {
+    "name": "tool title crossing the UTF-16 limit",
+    "kind": "acp",
+    "payload": {"sessionId":"provider","update":{"sessionUpdate":"tool_call","toolCallId":"t","title":"@prefix@🌱end","rawOutput":"@long@"}},
+    "title": "@prefix@",
+    "body": "@long@"
+  },
+  {
+    "name": "tool update title ending exactly at the UTF-16 limit",
+    "kind": "acp",
+    "payload": {"sessionId":"provider","update":{"sessionUpdate":"tool_call_update","toolCallId":"t","title":"@wide@end","rawOutput":"@long@"}},
+    "title": "@wide@",
+    "body": "@long@"
+  },
+  {
+    "name": "inert permission detail with a long title",
+    "kind": "permission",
+    "payload": {"sessionId":"1","request":{"sessionId":"provider","_meta":{"deskfleet":{"subagent":true}},"toolCall":{"toolCallId":"t","title":"@prefix@🌱end","rawInput":"@long@"}}},
+    "title": "@prefix@",
+    "body": "{\"request\":{\"_meta\":{\"deskfleet\":{\"subagent\":true}},\"sessionId\":\"provider\",\"toolCall\":{\"rawInput\":\"@long@\",\"title\":\"@prefix@🌱end\",\"toolCallId\":\"t\"}},\"sessionId\":\"1\"}"
   }
 ]

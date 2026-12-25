@@ -1517,8 +1517,10 @@ can return a `historyPart` with an index and count. Large bodies use
 text block is displayed as plain text in an input. For structured bodies,
 the daemon and offline reader sort JSON object keys by UTF-16 code units,
 preserve array order and use ECMAScript number formatting. This keeps page
-boundaries stable after PostgreSQL JSONB storage. Paging a body replaces
-the previous part without changing the committed event.
+boundaries stable after PostgreSQL JSONB storage. Viewer tool titles keep up
+to 1,024 UTF-16 code units without splitting surrogate pairs. For other ACP
+updates shown as tool details, the title is the update name. Paging a body
+replaces the previous part without changing the committed event.
 Full snapshots and original event bodies remain available to other readers.
 
 When the Machine is offline, Central applies a compact snapshot projection

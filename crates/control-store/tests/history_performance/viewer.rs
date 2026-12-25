@@ -7,7 +7,9 @@ async fn jsonb_replay_matches_daemon_body_pages() {
     let long = format!("{}🌱{}", "x".repeat(32767), "y".repeat(32768));
     let cases: Vec<Value> = serde_json::from_str(
         &include_str!("../../../../proto/fixtures/agent-history-pages.json")
-            .replace("@long@", &long),
+            .replace("@long@", &long)
+            .replace("@prefix@", &"t".repeat(1023))
+            .replace("@wide@", &"🌱".repeat(512)),
     )
     .unwrap();
     let events = cases
@@ -43,11 +45,15 @@ async fn jsonb_replay_matches_daemon_body_pages() {
                 .await
                 .unwrap();
             let row = &result["events"][0];
-            assert_eq!(
-                row["historyPart"],
-                json!({"index":index,"count":count}),
-                "{name}"
-            );
+            let mut part = json!({"index":index,"count":count});
+            if case["kind"] == "permission" {
+                part["requiresSnapshot"] = true.into();
+                assert_eq!(row["kind"], "acp");
+                assert_eq!(row["payload"]["sessionId"], "provider");
+                assert_eq!(row["payload"]["_meta"]["deskfleet"]["subagent"], true);
+            }
+            assert_eq!(row["historyPart"], part, "{name}");
+            assert_eq!(row["payload"]["update"]["title"], case["title"], "{name}");
             let page = [
                 "/payload/content/0/text",
                 "/payload/update/content/text",

@@ -105,6 +105,17 @@ fn part(text: &str, index: u32) -> Result<(&str, usize)> {
     Ok((&text[from.unwrap_or(0)..to.unwrap_or(text.len())], count))
 }
 
+fn tool_title(text: &str) -> &str {
+    let mut units = 0;
+    for (byte, c) in text.char_indices() {
+        units += c.len_utf16();
+        if units > 1024 {
+            return &text[..byte];
+        }
+    }
+    text
+}
+
 fn body(value: &Value) -> Cow<'_, str> {
     if let Some(text) = value
         .as_array()
@@ -196,39 +207,42 @@ pub(super) fn project(event: &mut Value, index: u32) -> Result<()> {
         Cow::Owned(body_json(payload))
     };
     let (text, count) = part(&text, index)?;
+    // Permission records wrap the original provider notification in request.
+    let notification = match kind {
+        "acp" => payload,
+        "permission" => &payload["request"],
+        _ => &Value::Null,
+    };
     let tool = if is_tool {
         update
     } else {
-        &payload["request"]["toolCall"]
+        &notification["toolCall"]
     };
-    let title = tool["title"]
-        .as_str()
-        .unwrap_or(kind)
-        .chars()
-        .take(1024)
-        .collect::<String>();
     let mut item = json!({
         "toolCallId":tool["toolCallId"].as_str().map(str::to_owned).unwrap_or_else(||format!("history-{}",event["seq"].as_str().unwrap_or_default())),
         "sessionUpdate":if is_tool{activity}else{"tool_call"},
         "content":[{"type":"content","content":{"type":"text","text":text}}]
     });
-    if activity != "tool_call_update" || tool["title"].is_string() {
-        item["title"] = title.into();
+    if let Some(title) = tool["title"].as_str() {
+        item["title"] = tool_title(title).into();
+    } else if activity != "tool_call_update" {
+        let title = update["sessionUpdate"].as_str().unwrap_or(kind);
+        item["title"] = tool_title(title).into();
     }
     for key in ["status", "kind"] {
-        if tool[key].is_string() {
+        if is_tool && tool[key].is_string() {
             item[key] = tool[key].clone();
         }
     }
     let mut entry = json!({
         "sessionId":event["sessionId"],"seq":event["seq"],"createdAt":event["createdAt"],"kind":"acp",
         "historyPart":{"index":index,"count":count},
-        "payload":{"sessionId":payload.get("sessionId").unwrap_or(&event["sessionId"]),"update":item}
+        "payload":{"sessionId":notification.get("sessionId").unwrap_or(&event["sessionId"]),"update":item}
     });
     if !is_tool && kind != "acp" {
         entry["historyPart"]["requiresSnapshot"] = true.into();
     }
-    if payload.pointer("/_meta/deskfleet/subagent") == Some(&Value::Bool(true)) {
+    if notification.pointer("/_meta/deskfleet/subagent") == Some(&Value::Bool(true)) {
         entry["payload"]["_meta"] = json!({"deskfleet":{"subagent":true}});
     }
     for key in ["turnId", "runGeneration"] {
