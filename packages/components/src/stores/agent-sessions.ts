@@ -26,7 +26,7 @@ import { useProvidersStore } from "./providers.ts"
 import { AgentClient, type AgentConnectionState, type AgentNotification } from "../services/agent-client.ts"
 import { captureAnalyticsContext } from "../services/analytics.ts"
 import type { SessionCapacityDetails } from "../services/entitlement-events.ts"
-import { contiguousThrough, messageOf, replace, sequenceCompare, type AgentSessionView, type SubmittedAgentDraft } from "./agent-sessions-shared.ts"
+import { contiguousThrough, messageOf, replace, sequenceCompare, type AgentSessionView, type SessionConversationPreview, type SubmittedAgentDraft } from "./agent-sessions-shared.ts"
 import { useAgentSessionArchive } from "./agent-sessions-archive.ts"
 import { useAgentSessionConfiguration } from "./agent-sessions-configuration.ts"
 import { useAgentDraftConfiguration } from "./agent-sessions-draft-configuration.ts"
@@ -35,7 +35,7 @@ import { useAgentSessionJournal } from "./agent-sessions-journal.ts"
 import { useAgentSessionOperations } from "./agent-sessions-operations.ts"
 import { useAgentUsageCache } from "./agent-sessions-usage.ts"
 
-export type { AgentSelection, AgentSessionView, PendingAgentOperation, SubmittedAgentDraft } from "./agent-sessions-shared.ts"
+export type { AgentSelection, AgentSessionView, PendingAgentOperation, SessionConversationPreview, SubmittedAgentDraft } from "./agent-sessions-shared.ts"
 
 function viewerSnapshot(snapshot: AgentSnapshot): AgentSnapshot {
   return snapshot.compact || (snapshot.turns.length <= 8 && BigInt(snapshot.session.lastEventSeq) <= AGENT_HISTORY_MAX_EVENTS)
@@ -102,6 +102,7 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
   const reads = new Map<string, Promise<void>>()
   const previewCache = new Map<string, { seq: string; preview: SessionMessagePreview }>()
   const previewLoads = new Map<string, Promise<SessionMessagePreview | null>>()
+  const conversationPreviewLoads = new Map<string, Promise<SessionConversationPreview | null>>()
   const permissionRequests = new Map<string, { sessionId: string; permissionId: string; resolve(value: unknown): void }>()
   let connectionGeneration = 0
   let attendanceAttempt = 0
@@ -548,6 +549,35 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
     previewLoads.set(id, task)
     return task
   }
+  async function readConversationPreview(id: string): Promise<SessionConversationPreview | null> {
+    if (deletedSessions.has(id)) return null
+    const loaded = views.value[id]
+    if (!cold.has(id) && loaded?.snapshot && (loaded.events.length > 0 || loaded.snapshot.inputs.length === 0)) {
+      return { snapshot: loaded.snapshot, events: liveEvents(id), hasEarlier: Boolean(loaded.hasEarlier) }
+    }
+    const existing = conversationPreviewLoads.get(id)
+    if (existing) return existing
+    const task = (async (): Promise<SessionConversationPreview | null> => {
+      const snapshot = api.history ? await api.history.snapshot(id) : await call("_deskfleet/session/subscribe", { sessionId: id })
+      if (disposed || deletedSessions.has(id)) return null
+      const start = recentHistoryStart(snapshot)
+      const events: AgentEvent[] = []
+      let after = start
+      for (let pageIndex = 0; pageIndex < 2 && sequenceCompare(after, snapshot.session.lastEventSeq) < 0; pageIndex++) {
+        const page = await (api.history
+          ? api.history.events(id, after, AGENT_HISTORY_MAX_EVENTS)
+          : call("_deskfleet/session/history", { sessionId: id, afterSeq: after, limit: AGENT_HISTORY_MAX_EVENTS }))
+        if (disposed || deletedSessions.has(id)) return null
+        for (const event of page) events.push(markRaw(event))
+        const next = page.at(-1)?.seq
+        if (!next || sequenceCompare(next, after) <= 0 || sequenceCompare(next, snapshot.session.lastEventSeq) >= 0) break
+        after = next
+      }
+      return { snapshot: viewerSnapshot(snapshot), events, hasEarlier: start !== "0" }
+    })().finally(() => { conversationPreviewLoads.delete(id) })
+    conversationPreviewLoads.set(id, task)
+    return task
+  }
   function open(id: string, showLoading = true): Promise<void> {
     if (deletedSessions.has(id)) return Promise.resolve()
     if (showLoading) {
@@ -889,5 +919,5 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
   const resolveComposerReferences = (sessionId: string, references: ComposerReference[]) => call("_deskfleet/composer/resolve", { sessionId, references })
   const closeTransport = () => { flushDisplay(false); clearPreviews(); historyStream.close(); client.close() }
   onScopeDispose(() => { cacheTimer.stop(); persistConversations(); disposed = true; discardPendingDisplay(); clearGitSubscriptions(); closeTransport() })
-  return { notices: live.notices, authStatuses: live.authStatuses, dismissNotice: live.dismiss, sessions, views, isWorking, applyArchiveState, reconcileArchiveStates, reconcileSessionList, drafts, draftAttachments, draftMentions, draftErrors, preparingDrafts, optimisticInputs, elicitationDrafts, clearWorkerRequest, draftConfiguration, draftYolo, sessionDefaults, sessionDefaultsLoaded, loadSessionDefaults, saveSessionDefaults, coordinatorOptions, markDraftOverride, resetDraftOverrides, configurations, agentConfiguration, releaseAgentConfiguration, agentUsage, cachedAgentUsage, sessionConfiguration, configureSession, switchAgent, state, error, relayDeniedReason, operations, sessionPresence, lastMarkedUnread, refresh, open, releaseHistory, pageHistory, finishPrint, scanHistory, setHistoryAnchor, liveEvents, readPreview, attend, leave, markRead, markUnread, checkOperation, create, fork, submit, steer, withdraw, retry, cancel, respond, respondToElicitation, stop, rename, setYolo, archive, restore, remove, composerReferences, resolveComposerReferences, gitBranches, prepareGit, gitStatus, gitDiff, gitStage, gitUnstage, gitCommit, gitPush, gitLog, gitCommitDetail, gitCommitDiff, watchGit, closeTransport }
+  return { notices: live.notices, authStatuses: live.authStatuses, dismissNotice: live.dismiss, sessions, views, isWorking, applyArchiveState, reconcileArchiveStates, reconcileSessionList, drafts, draftAttachments, draftMentions, draftErrors, preparingDrafts, optimisticInputs, elicitationDrafts, clearWorkerRequest, draftConfiguration, draftYolo, sessionDefaults, sessionDefaultsLoaded, loadSessionDefaults, saveSessionDefaults, coordinatorOptions, markDraftOverride, resetDraftOverrides, configurations, agentConfiguration, releaseAgentConfiguration, agentUsage, cachedAgentUsage, sessionConfiguration, configureSession, switchAgent, state, error, relayDeniedReason, operations, sessionPresence, lastMarkedUnread, refresh, open, releaseHistory, pageHistory, finishPrint, scanHistory, setHistoryAnchor, liveEvents, readPreview, readConversationPreview, attend, leave, markRead, markUnread, checkOperation, create, fork, submit, steer, withdraw, retry, cancel, respond, respondToElicitation, stop, rename, setYolo, archive, restore, remove, composerReferences, resolveComposerReferences, gitBranches, prepareGit, gitStatus, gitDiff, gitStage, gitUnstage, gitCommit, gitPush, gitLog, gitCommitDetail, gitCommitDiff, watchGit, closeTransport }
 })

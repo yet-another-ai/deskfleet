@@ -4,6 +4,12 @@ import type { ComposerMention } from "../services/composer-mentions.ts"
 
 export interface AgentSelection { provider: string; model?: string; reasoningEffort?: string; mode?: string; configValues?: Record<string, string | boolean> }
 
+export interface SessionConversationPreview {
+  snapshot: AgentSnapshot
+  events: AgentEvent[]
+  hasEarlier: boolean
+}
+
 export interface AgentSessionView {
   snapshot: AgentSnapshot | null
   /** Display history includes an ephemeral preview tail; cursors below are durable. */
