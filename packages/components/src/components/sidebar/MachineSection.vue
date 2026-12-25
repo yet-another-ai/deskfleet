@@ -303,9 +303,14 @@ function startSession(workspaceId: string | null): void {
   fleet.targetWorkspace(workspaceId)
   openRoute({ name: "new-session" })
 }
+function availableTerminalDirectory(workspace: WorkspaceSummary): string | undefined {
+  // A failed refresh leaves the machine online but its cached directory may be stale.
+  if (!props.machine.online || fleet.catalogError !== null || openingTerminal.value) return
+  return workspace.directories[0]?.path
+}
 async function openTerminal(workspace: WorkspaceSummary): Promise<void> {
-  const cwd = workspace.directories[0]?.path
-  if (!props.machine.online || openingTerminal.value || !cwd) return
+  const cwd = availableTerminalDirectory(workspace)
+  if (!cwd) return
   openingTerminal.value = true
   terminalError.value = null
   try {
@@ -607,7 +612,7 @@ const machineSummaryUnknown = computed(() => sidebarSummary.value.unknown)
                 </component>
                 <div class="flex shrink-0 items-center gap-0.5">
                   <div class="flex shrink-0 items-center gap-0.5 text-ui-text-faint ui-motion can-hover:max-w-0 can-hover:overflow-hidden can-hover:op-0 can-hover:pointer-events-none group-hover/ws:max-w-20 group-hover/ws:op-100 group-hover/ws:pointer-events-auto group-has-[:focus-visible]/ws:max-w-20 group-has-[:focus-visible]/ws:op-100 group-has-[:focus-visible]/ws:pointer-events-auto">
-                    <UiButton variant="ghost" size="icon" :label="t('workspace.openDefaultTerminal')" :class="ICON_BTN" :disabled="!machine.online || openingTerminal || workspace.directories.length === 0" @click="openTerminal(workspace)">
+                    <UiButton variant="ghost" size="icon" :label="t('workspace.openDefaultTerminal')" :class="ICON_BTN" :disabled="!availableTerminalDirectory(workspace)" @click="openTerminal(workspace)">
                       <SquareTerminal :size="14" :stroke-width="1.75" aria-hidden="true" />
                     </UiButton>
                     <UiButton variant="ghost" size="icon" :label="t('workspace.newSession')" :class="ICON_BTN" :disabled="!machine.online" @click="startSession(workspace.id)">

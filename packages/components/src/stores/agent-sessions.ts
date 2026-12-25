@@ -106,7 +106,12 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
   let connectionGeneration = 0
   let attendanceAttempt = 0
   let initialized: Promise<void> | null = null
-  const refreshes = new Map<string | undefined, { pending: boolean; background: boolean; done: Promise<void> }>()
+  const refreshes = new Map<string | undefined, {
+    pending: boolean
+    background: boolean
+    targets: Set<string | undefined>
+    done: Promise<void>
+  }>()
   let updatedDuringInventory: Set<string> | undefined
   let refreshFailed = false
   let latestRefresh = 0
@@ -341,16 +346,17 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
     return client.call<AgentMethods[M]["result"]>(method, requestParams)
   }
   function refresh(sessionId?: string, options?: { background?: boolean }): Promise<void> {
-    // Inventory and individual Session hints have independent in-flight reads.
-    // A slow list or deletion check must not hold up newer per-Session updates.
+    // Central reads are scoped. Daemon hints share an inventory read, so keep
+    // their original targets to avoid reopening an unrelated conversation.
     const key = api.history ? sessionId : undefined
     const active = refreshes.get(key)
     if (active) {
       active.pending = true
       active.background &&= options?.background === true
+      active.targets.add(sessionId)
       return active.done
     }
-    const entry = { pending: true, background: options?.background === true, done: Promise.resolve() }
+    const entry = { pending: true, background: options?.background === true, targets: new Set([sessionId]), done: Promise.resolve() }
     refreshes.set(key, entry)
     const owned = () => !disposed && refreshes.get(key) === entry
     entry.done = (async () => {
@@ -382,8 +388,8 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
       } finally {
         if (refreshes.get(key) === entry) refreshes.delete(key)
       }
-      const id = key ?? activeSessionId
-      if (id && id === activeSessionId && sessions.value[id]) {
+      const id = activeSessionId
+      if (id && sessions.value[id] && (entry.targets.has(undefined) || entry.targets.has(id))) {
         const current = views.value[id]
         if (key && subscribed.get(id)?.mode === "full" && current && !current.error &&
           sequenceCompare(current.snapshotSeq, sessions.value[id].lastEventSeq) >= 0) return
