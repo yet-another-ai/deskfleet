@@ -612,6 +612,16 @@ async fn postgres_migration_can_revert_and_reapply_in_isolated_schema() {
         );
     }
     deskfleet_control_store::schema::migrate(&db).await.unwrap();
+    // Seed Solo rows across all three plan-constrained tables to verify rollback rewrites them cleanly.
+    db.execute_unprepared(
+        "INSERT INTO cp_billing_profiles (team_id, plan, paid_through, period_anchor, grant_plan)
+         SELECT id, 'solo', 9999999999999, 0, 'solo' FROM cp_teams WHERE name = 'existing team';
+         INSERT INTO cp_checkout_attempts (request_id, team_id, plan, status, created_at)
+         SELECT '00000000-0000-0000-0000-000000000001', id, 'solo', 'expired', 0
+         FROM cp_teams WHERE name = 'existing team';",
+    )
+    .await
+    .unwrap();
     deskfleet_control_store::schema::down(&db).await.unwrap();
     let row = db
         .query_one_raw(Statement::from_string(

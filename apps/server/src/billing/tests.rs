@@ -1214,3 +1214,130 @@ async fn free_trial_lifecycle_usage_conversion_and_single_trial_eligibility() {
     handle.stop(true).await;
     task.await.unwrap().unwrap();
 }
+
+#[actix_web::test]
+#[ignore = "requires PostgreSQL TEST_DATABASE_URL; Stripe is replaced by a local HTTP fixture"]
+async fn solo_member_growth_expires_open_checkout_and_completed_checkout_blocks_join() {
+    let store =
+        ControlStore::connect(&std::env::var("TEST_DATABASE_URL").expect("TEST_DATABASE_URL"))
+            .await
+            .unwrap()
+            .with_hosted_mode(true);
+    let owner = store
+        .verified_user(
+            &format!("solo-owner-{}@example.test", uuid::Uuid::new_v4()),
+            "Owner",
+        )
+        .await
+        .unwrap();
+    let guest_email = format!("solo-guest-{}@example.test", uuid::Uuid::new_v4());
+    let guest = store.verified_user(&guest_email, "Guest").await.unwrap();
+    let team = store.create_team(&owner.id, "Solo Team").await.unwrap();
+    let invite = store
+        .invite(&owner.id, &team.id, &guest_email, "member")
+        .await
+        .unwrap();
+    let invite_token = invite["token"].as_str().unwrap().to_owned();
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let provider_state = web::Data::new(Mutex::new(Provider::default()));
+    let server_state = provider_state.clone();
+    let server = HttpServer::new(move || {
+        App::new()
+            .app_data(server_state.clone())
+            .default_service(web::route().to(provider))
+    })
+    .listen(listener)
+    .unwrap()
+    .run();
+    let handle = server.handle();
+    let task = actix_web::rt::spawn(server);
+    let mut service =
+        BillingService::new(fixture_config(), "https://web.example.test".into()).unwrap();
+    service.api_base = format!("http://{address}/v1");
+
+    // 1-member Free Team opens a Solo Checkout session.
+    let solo_req: Checkout = serde_json::from_value(json!({
+        "plan": "solo",
+        "requestId": uuid::Uuid::new_v4().to_string(),
+        "start": "immediate"
+    }))
+    .unwrap();
+    service
+        .checkout(&store, &team.id, &owner.id, &solo_req)
+        .await
+        .unwrap();
+    assert_eq!(provider_state.lock().unwrap().created, 1);
+
+    // Accepting an invite detects the open Solo checkout, expires it on Stripe,
+    // and then admits the second member so the old Stripe URL can no longer be paid.
+    match store
+        .accept_invite_or_blocked_checkout(&guest.id, &invite_token)
+        .await
+        .unwrap()
+    {
+        deskfleet_control_store::AcceptInviteResult::BlockedByOpenCheckout { team_id } => {
+            assert_eq!(team_id, team.id);
+        }
+        deskfleet_control_store::AcceptInviteResult::Accepted(_) => {
+            panic!("second member must not join while an open Solo checkout is payable");
+        }
+    }
+    let joined = service
+        .accept_invite_after_expiring_open_checkout(&store, &team.id, &guest.id, &invite_token)
+        .await
+        .unwrap();
+    assert_eq!(joined.id, team.id);
+    assert_eq!(provider_state.lock().unwrap().expired, 1);
+    assert!(store.open_checkout(&team.id).await.unwrap().is_none());
+
+    // Now that the Team has 2 members, Solo checkout is rejected with member_limit.
+    let retry_err = service
+        .checkout(&store, &team.id, &owner.id, &solo_req)
+        .await
+        .unwrap_err();
+    assert_eq!(retry_err.status, StatusCode::CONFLICT);
+    assert_eq!(retry_err.code, "member_limit");
+
+    // On a second Team, if the Solo Checkout session is already complete on Stripe,
+    // accepting the invite must reject with checkout_pending without expiring it.
+    provider_state.lock().unwrap().customer.clear();
+    let team2 = store
+        .create_team(&owner.id, "Solo Paid Team")
+        .await
+        .unwrap();
+    let invite2 = store
+        .invite(&owner.id, &team2.id, &guest_email, "member")
+        .await
+        .unwrap();
+    let invite2_token = invite2["token"].as_str().unwrap().to_owned();
+    let solo_req2: Checkout = serde_json::from_value(json!({
+        "plan": "solo",
+        "requestId": uuid::Uuid::new_v4().to_string(),
+        "start": "immediate"
+    }))
+    .unwrap();
+    service
+        .checkout(&store, &team2.id, &owner.id, &solo_req2)
+        .await
+        .unwrap();
+    {
+        let mut state = provider_state.lock().unwrap();
+        state
+            .sessions
+            .get_mut(&format!("cs_{}_2", team2.id))
+            .unwrap()["status"] = json!("complete");
+    }
+    let pending_err = service
+        .accept_invite_after_expiring_open_checkout(&store, &team2.id, &guest.id, &invite2_token)
+        .await
+        .unwrap_err();
+    assert_eq!(pending_err.status, StatusCode::CONFLICT);
+    assert_eq!(pending_err.code, "checkout_pending");
+    assert_eq!(provider_state.lock().unwrap().expired, 1);
+    assert_eq!(store.team_member_count(&team2.id).await.unwrap(), 1);
+
+    handle.stop(true).await;
+    task.await.unwrap().unwrap();
+}

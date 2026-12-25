@@ -23,6 +23,27 @@ use sea_orm::{
 };
 use serde_json::{Value, json};
 
+pub enum AcceptInviteResult {
+    Accepted(Team),
+    /// An active checkout for a member-capped plan (such as Solo) must be
+    /// checked and expired on Stripe before this Team can grow.
+    BlockedByOpenCheckout {
+        team_id: String,
+    },
+}
+
+async fn team_member_count(tx: &impl ConnectionTrait, team_id: i64) -> Result<i64> {
+    Ok(one_query(
+        tx,
+        Query::select()
+            .expr_as(Expr::col(Asterisk).count(), Alias::new("count"))
+            .from(members::Entity)
+            .and_where(members::Column::TeamId.eq(team_id)),
+    )
+    .await?
+    .try_get("", "count")?)
+}
+
 impl ControlStore {
     pub(crate) async fn team_policy(&self, user_id: &str, team_id: &str) -> Result<TeamPolicy> {
         team_policy(&self.db, user_id, team_id).await
@@ -413,6 +434,21 @@ impl ControlStore {
         Ok(json!({"token":token,"expiresAt":timestamp(expires)}))
     }
     pub async fn accept_invite(&self, user_id: &str, token: &str) -> Result<Team> {
+        match self
+            .accept_invite_or_blocked_checkout(user_id, token)
+            .await?
+        {
+            AcceptInviteResult::Accepted(team) => Ok(team),
+            AcceptInviteResult::BlockedByOpenCheckout { .. } => {
+                Err(Error::Conflict("member_limit"))
+            }
+        }
+    }
+    pub async fn accept_invite_or_blocked_checkout(
+        &self,
+        user_id: &str,
+        token: &str,
+    ) -> Result<AcceptInviteResult> {
         let tx = self.db.begin().await?;
         let id = invites::Entity::find_by_id(secret_hash(token))
             .filter(invites::Column::ExpiresAt.gt(now_ms()))
@@ -469,18 +505,36 @@ impl ControlStore {
             .map(|row| row.role);
         if existing.is_none() {
             let limits = team_limits(&tx, id, self.hosted, now_ms()).await?;
+            let mut count = None;
             if let Some(limit) = limits.max_members {
-                let count: i64 = one_query(
-                    &tx,
-                    Query::select()
-                        .expr_as(Expr::col(Asterisk).count(), Alias::new("count"))
-                        .from(members::Entity)
-                        .and_where(members::Column::TeamId.eq(id)),
-                )
-                .await?
-                .try_get("", "count")?;
-                if count >= limit {
+                let current = team_member_count(&tx, id).await?;
+                if current >= limit {
                     return Err(Error::Conflict("member_limit"));
+                }
+                count = Some(current);
+            }
+            if self.hosted
+                && let Some(row) = tx
+                    .query_one(
+                        Query::select()
+                            .column(checkouts::Column::Plan)
+                            .from(checkouts::Entity)
+                            .and_where(checkouts::Column::TeamId.eq(id))
+                            .and_where(checkouts::Column::Status.is_in(["pending", "open"])),
+                    )
+                    .await?
+            {
+                let plan = Plan::paid(&row.try_get::<String>("", "plan")?)?;
+                if let Some(limit) = plan_limits(&tx, plan).await?.max_members {
+                    let current = match count {
+                        Some(current) => current,
+                        None => team_member_count(&tx, id).await?,
+                    };
+                    if current >= limit {
+                        return Ok(AcceptInviteResult::BlockedByOpenCheckout {
+                            team_id: id.to_string(),
+                        });
+                    }
                 }
             }
         }
@@ -500,11 +554,11 @@ impl ControlStore {
             .exec(&tx)
             .await?;
         tx.commit().await?;
-        Ok(Team {
+        Ok(AcceptInviteResult::Accepted(Team {
             id: id.to_string(),
             name: invite.try_get("", "name")?,
             role: existing.unwrap_or(role),
-        })
+        }))
     }
     pub async fn team_user_ids(&self, team_id: &str) -> Result<Vec<String>> {
         Ok(members::Entity::find()
