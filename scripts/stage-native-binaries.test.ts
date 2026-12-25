@@ -7,25 +7,29 @@ import test from "node:test"
 import { pathToFileURL } from "node:url"
 
 const stages = [
-  ...["linux", "darwin", "win32"].map(platform => ({
-    script: "stage-native-ui.ts", platform, output: "native",
-    binaries: [platform === "win32" ? "deskfleet-native-ui.exe" : "deskfleet-native-ui"],
+  ...["linux", "darwin", "win32", "macos-x64"].map(target => ({
+    script: "stage-native-ui.ts", platform: target === "macos-x64" ? "darwin" : target, output: "native",
+    cross: target === "macos-x64",
+    binaries: [target === "win32" ? "deskfleet-native-ui.exe" : "deskfleet-native-ui"],
   })),
   {
-    script: "stage-windows-service.ts", platform: "win32", output: "windows",
+    script: "stage-windows-service.ts", platform: "win32", output: "windows", cross: false,
     binaries: ["deskfleet-desktop-service.exe", "deskfleet-maintenance-service.exe"],
   },
 ]
 
 for (const stage of stages) {
   for (const mode of ["local", "prebuilt", "missing"] as const) {
-    test(`${stage.script} on ${stage.platform}: ${mode}`, context => {
+    const cross = stage.cross ? "macos-x64" : undefined
+    test(`${stage.script} on ${cross ?? stage.platform}: ${mode}`, context => {
       const root = mkdtempSync(join(tmpdir(), "deskfleet-native-staging-"))
       context.after(() => rmSync(root, { recursive: true, force: true }))
       const scripts = join(root, "apps/desktop/scripts")
-      const release = join(root, "target/fixture-target/release")
+      const release = join(root, "target", cross ? "x86_64-apple-darwin" : "fixture-target", "release")
       mkdirSync(scripts, { recursive: true })
       mkdirSync(release, { recursive: true })
+      mkdirSync(join(root, "apps/desktop/build"), { recursive: true })
+      copyFileSync(join(import.meta.dirname, "../apps/desktop/build/target.ts"), join(root, "apps/desktop/build/target.ts"))
       const script = join(scripts, stage.script)
       copyFileSync(join(import.meta.dirname, "../apps/desktop/scripts", stage.script), script)
       const binaries = stage.binaries.map(name => join(release, name))
@@ -51,7 +55,10 @@ for (const stage of stages) {
         await import(${JSON.stringify(pathToFileURL(script).href)})
       `], {
         encoding: "utf8",
-        env: { ...process.env, DESKFLEET_NATIVE_PREBUILT: mode === "local" ? undefined : "1", WINDOWS_SERVICE_SIGNING_KEY: "" },
+        env: {
+          ...process.env, DESKFLEET_BUILD_PLATFORM: cross,
+          DESKFLEET_NATIVE_PREBUILT: mode === "local" ? undefined : "1", WINDOWS_SERVICE_SIGNING_KEY: "",
+        },
       })
       assert.ifError(result.error)
       const outputs = stage.binaries.map(name => join(root, "apps/desktop/out", stage.output, name))
@@ -66,6 +73,9 @@ for (const stage of stages) {
         }
       }
       assert.equal(existsSync(calls), mode === "local")
+      if (cross && mode === "local") {
+        assert.deepEqual(JSON.parse(readFileSync(calls, "utf8")).slice(-2), ["--target", "x86_64-apple-darwin"])
+      }
     })
   }
 }
