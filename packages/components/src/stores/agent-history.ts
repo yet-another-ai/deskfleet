@@ -26,10 +26,19 @@ export function recentHistoryStart(snapshot: AgentSnapshot): string {
   return maxSequence(edge, floor)!
 }
 
+interface EvictedRange {
+  through?: string
+  from?: string
+}
+
 /** The two readers can complete out of order. Keep the side nearest the
  * viewport, protecting the requested event for search and outline jumps. */
-export function stageHistory(staged: Map<string, AgentEvent>, page: readonly AgentEvent[], direction: "head" | "tail" | { seq: string }) {
-  for (const event of page) staged.set(event.seq, historyContentPage(event))
+export function stageHistory(staged: Map<string, AgentEvent>, page: readonly AgentEvent[], direction: "head" | "tail" | { seq: string }, evicted: EvictedRange = {}) {
+  for (const event of page) {
+    if (evicted.through && sequenceCompare(event.seq, evicted.through) <= 0) continue
+    if (evicted.from && sequenceCompare(event.seq, evicted.from) >= 0) continue
+    staged.set(event.seq, historyContentPage(event))
+  }
   let bytes = 0
   for (const event of staged.values()) bytes += eventBytes(event)
   if (bytes <= stagingBytes) return
@@ -38,6 +47,8 @@ export function stageHistory(staged: Map<string, AgentEvent>, page: readonly Age
   while (first < last && bytes > stagingBytes) {
     const keepHead = direction === "head" || typeof direction === "object" && sequenceCompare(keys[first]!, direction.seq) >= 0
     const key = keepHead ? keys[last--]! : keys[first++]!
+    if (keepHead) evicted.from = key
+    else evicted.through = key
     bytes -= eventBytes(staged.get(key)!)
     staged.delete(key)
   }
@@ -62,6 +73,9 @@ interface HistoryRead extends HistoryRange {
 export async function fetchRange(read: HistoryRange, after: string, through: string, background: boolean, direction: Parameters<typeof stageHistory>[2] = "tail"): Promise<void> {
   let next = BigInt(after)
   const end = BigInt(through)
+  // Share both cuts across responses. Once a large event has been evicted,
+  // a smaller event arriving beyond it would leave a hole in the page.
+  const evicted: EvictedRange = {}
   let stopped = false
   async function worker(): Promise<void> {
     while (!stopped && read.active() && next < end) {
@@ -80,7 +94,7 @@ export async function fetchRange(read: HistoryRange, after: string, through: str
           if (event.sessionId !== read.id || event.seq !== String(cursor + 1n) || cursor >= bound) throw new Error(incomplete)
           cursor++
         }
-        stageHistory(read.staged, page, direction)
+        stageHistory(read.staged, page, direction, evicted)
         if (!page.length) {
           const live = BigInt(contiguousThrough(String(cursor), read.committed))
           if (live < bound) throw new Error(incomplete)
