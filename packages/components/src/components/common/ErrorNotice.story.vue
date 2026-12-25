@@ -38,6 +38,25 @@ const RetryNotice = defineComponent({
     ])
   },
 })
+const DismissibleExpandedNotice = defineComponent({
+  setup() {
+    const { t } = useI18n()
+    const open = ref(true)
+    return () => h("div", { class: "max-w-lg" }, [
+      open.value
+        ? h(ErrorNotice, {
+            error: "Agent DataChannel failed\nICE connection state changed to disconnected after 30s.",
+            title: t("agent.disconnected"),
+            detailsOpen: true,
+            dismissible: true,
+            onClose: () => { open.value = false },
+          }, {
+            default: () => h(UiButton, { size: "sm" }, { default: () => t("agent.reconnect") }),
+          })
+        : h(UiButton, { size: "sm", onClick: () => { open.value = true } }, { default: () => t("agent.disconnected") }),
+    ])
+  },
+})
 </script>
 
 <template>
@@ -78,6 +97,10 @@ const RetryNotice = defineComponent({
 
     <Variant title="With Retry" auto-props-disabled>
       <RetryNotice />
+    </Variant>
+
+    <Variant title="Dismissible Expanded Details" auto-props-disabled>
+      <DismissibleExpandedNotice />
     </Variant>
   </Story>
 </template>

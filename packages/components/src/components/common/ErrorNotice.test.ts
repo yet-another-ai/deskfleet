@@ -90,3 +90,11 @@ test("displays detailed JSON-RPC error diagnostics and redacts sensitive tokens"
   expect(detailsText).toContain("Internal error: mcp-client(HomeAssistant): failed with Authorization: [REDACTED]")
   expect(detailsText).not.toContain("secret-ha-token")
 })
+
+test("can expand diagnostics by default and be dismissed", async () => {
+  const view = render({ error: new Error("Peer handshake timed out"), detailsOpen: true, dismissible: true })
+  expect(view.get("details").element.open).toBe(true)
+  expect(view.get("pre").text()).toBe("Peer handshake timed out")
+  await view.get("[data-error-notice-close]").trigger("click")
+  expect(view.emitted("close")).toHaveLength(1)
+})

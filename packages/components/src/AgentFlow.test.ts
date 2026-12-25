@@ -77,11 +77,20 @@ beforeEach(async () => {
 })
 afterEach(() => { wrapper?.unmount(); disposePinia(pinia); vi.restoreAllMocks() })
 
-test.each(["idle", "connecting"])("a retained Session in %s state does not invent an error", async state => {
+test("a retained Session shows connecting and offline states on the machine icon without an error box", async () => {
   await wrapper.get("textarea").setValue("Keep this Session available")
   await wrapper.get('[aria-label="Send"]').trigger("click")
   await flushPromises()
-  transport.state(state)
+
+  transport.state("connecting")
+  await flushPromises()
+  expect(wrapper.find("[data-error-notice]").exists()).toBe(false)
+  expect(wrapper.get('[data-composer-machine-status="connecting"] svg').classes()).toContain("animate-spin")
+
+  transport.state("idle")
+  await flushPromises()
+  expect(wrapper.find("[data-error-notice]").exists()).toBe(false)
+  await wrapper.get('button[data-composer-machine-status="error"]').trigger("click")
   await flushPromises()
 
   const notice = wrapper.get("[data-error-notice]")
@@ -89,7 +98,16 @@ test.each(["idle", "connecting"])("a retained Session in %s state does not inven
   expect(notice.text()).not.toContain(i18n.global.t("errors.generic.description"))
   expect(notice.find("details").exists()).toBe(false)
   expect(notice.get("button").text()).toBe(i18n.global.t("agent.reconnect"))
-  expect(notice.get("button").attributes("disabled") !== undefined).toBe(state === "connecting")
+  expect(notice.get("button").attributes("disabled")).toBeUndefined()
+  await notice.get("[data-error-notice-close]").trigger("click")
+  await flushPromises()
+  expect(wrapper.find("[data-error-notice]").exists()).toBe(false)
+
+  useFleetStore(pinia).localDesktopTarget.online = false
+  transport.state("error")
+  await flushPromises()
+  expect(wrapper.find("[data-error-notice]").exists()).toBe(false)
+  expect(wrapper.get('[data-composer-machine-status="offline"] svg').classes()).toContain("text-ui-warning")
 })
 
 test("a resumed page reconnects a failed Session without a manual action", async () => {
@@ -176,12 +194,17 @@ test("Session subscription retries stop after five failures on a connected peer 
 
     await vi.advanceTimersByTimeAsync(90_000)
     expect(subscribe).toHaveBeenCalledTimes(6)
+    expect(wrapper.find("[data-error-notice]").exists()).toBe(false)
+    await wrapper.get('button[data-composer-machine-status="error"]').trigger("click")
+    await flushPromises()
     expect(wrapper.get("[data-error-notice]").text()).toContain("Session subscription failed")
+    expect(wrapper.get<HTMLDetailsElement>("[data-error-notice] details").element.open).toBe(true)
     subscribe.mockResolvedValue(structuredClone(snapshot))
     dispatchAppForeground()
     await flushPromises()
     expect(subscribe).toHaveBeenCalledTimes(7)
     expect(wrapper.find("[data-error-notice]").exists()).toBe(false)
+    expect(wrapper.find('[data-composer-machine-status="connected"]').exists()).toBe(true)
     expect(wrapper.get("textarea").element.disabled).toBe(false)
   } finally { vi.useRealTimers() }
 })
@@ -194,17 +217,26 @@ test("the Session disconnect notice retains guidance and diagnostics for real fa
   transport.state("error")
   agents.error = "Failed to fetch"
   await flushPromises()
+  expect(wrapper.find("[data-error-notice]").exists()).toBe(false)
+  await wrapper.get('button[data-composer-machine-status="error"]').trigger("click")
+  await flushPromises()
   expect(wrapper.get("[data-error-notice]").text()).toContain(i18n.global.t("errors.network.description"))
+  expect(wrapper.get<HTMLDetailsElement>("[data-error-notice] details").element.open).toBe(true)
   expect(wrapper.get("[data-error-notice] pre").text()).toBe("Failed to fetch")
 
   agents.views["30"]!.error = "Could not subscribe to the Session"
   await flushPromises()
   expect(wrapper.get("[data-error-notice]").text()).toContain(i18n.global.t("errors.generic.description"))
+  expect(wrapper.get<HTMLDetailsElement>("[data-error-notice] details").element.open).toBe(true)
   expect(wrapper.get("[data-error-notice] pre").text()).toBe("Could not subscribe to the Session")
 
   agents.views["30"]!.relayDeniedReason = "turn_quota_exhausted"
   await flushPromises()
   expect(wrapper.get("[data-error-notice]").text()).toContain(i18n.global.t("errors.turn_quota_exhausted.description"))
+
+  await wrapper.get("[data-error-notice-close]").trigger("click")
+  await flushPromises()
+  expect(wrapper.find("[data-error-notice]").exists()).toBe(false)
 })
 
 test("Session actions use the right side of the top-left window tab bar", async () => {
@@ -226,6 +258,9 @@ test("a disconnected Session ignores a relay reason without its error", async ()
   await flushPromises()
   transport.state("idle")
   useAgentSessionsStore(pinia).relayDeniedReason = "turn_quota_exhausted"
+  await flushPromises()
+  expect(wrapper.find("[data-error-notice]").exists()).toBe(false)
+  await wrapper.get('button[data-composer-machine-status="error"]').trigger("click")
   await flushPromises()
   const notice = wrapper.get("[data-error-notice]")
   expect(notice.text()).toContain(i18n.global.t("agent.disconnected"))
