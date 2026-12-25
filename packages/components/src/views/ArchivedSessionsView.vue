@@ -7,6 +7,8 @@ import { DialogTitle } from "reka-ui"
 import { computed, onBeforeUnmount, ref, shallowRef } from "vue"
 import { useI18n } from "vue-i18n"
 import { RouterLink, useRouter } from "vue-router"
+import { useAccountSession } from "../composables/account-session-context.ts"
+import { isActiveSessionLimitError, useActiveSessionLimit } from "../composables/useActiveSessionLimit.ts"
 import { useSessionLabel } from "../composables/useSessionLabel.ts"
 import { useAgentSessionsStore } from "../stores/agent-sessions.ts"
 import { useFleetStore } from "../stores/fleet.ts"
@@ -18,8 +20,10 @@ import UiButton from "../components/common/UiButton.vue"
 import UiDialog from "../components/common/UiDialog.vue"
 import UiScrollArea from "../components/common/UiScrollArea.vue"
 import SessionContextMenu from "../components/session/SessionContextMenu.vue"
+import SessionLimitDialog from "../components/session/SessionLimitDialog.vue"
 
 const { t } = useI18n()
+const sessionLimit = useActiveSessionLimit(useAccountSession())
 const motion = useNavigationMotion()
 const router = useRouter()
 const sessionLabel = useSessionLabel()
@@ -28,6 +32,7 @@ const fleet = useFleetStore()
 const confirmingId = ref<string>()
 const confirmingAction = ref<"restore" | "delete">("restore")
 const restoreError = shallowRef<unknown>()
+const limitBlocked = ref(false)
 const busy = ref(false)
 let disposed = false
 onBeforeUnmount(() => { disposed = true })
@@ -46,6 +51,7 @@ const archived = computed(() => Object.values(agents.sessions)
     }
   }))
 const confirming = computed(() => archived.value.find(item => item.session.id === confirmingId.value))
+const limitReached = computed(() => limitBlocked.value || isActiveSessionLimitError(restoreError.value))
 const { isLoading, error: loadError, executeImmediate: refresh } = useAsyncState(async () => {
   agents.error = null
   agents.relayDeniedReason = undefined
@@ -53,8 +59,19 @@ const { isLoading, error: loadError, executeImmediate: refresh } = useAsyncState
   if (agents.error) throw Object.assign(new Error(agents.error), { relayDeniedReason: agents.relayDeniedReason })
 }, undefined, { onError: () => {} }) // Load failures are shown below with a retry action.
 
-function requestAction(sessionId: string, action: "restore" | "delete"): void {
+async function requestAction(sessionId: string, action: "restore" | "delete"): Promise<void> {
+  if (busy.value) return
   restoreError.value = undefined
+  limitBlocked.value = false
+  if (action === "restore") {
+    busy.value = true
+    try {
+      limitBlocked.value = await sessionLimit.isReached()
+    } finally {
+      busy.value = false
+    }
+    if (disposed) return
+  }
   confirmingAction.value = action
   confirmingId.value = sessionId
 }
@@ -116,7 +133,8 @@ async function confirmAction(): Promise<void> {
       </ul>
     </div>
   </UiScrollArea>
-  <UiDialog v-if="confirming" v-slot="{ close }" class="w-[24rem]" :prevent-close="busy" @close="confirmingId = undefined">
+  <SessionLimitDialog v-if="confirming && limitReached" @close="confirmingId = undefined" />
+  <UiDialog v-else-if="confirming" v-slot="{ close }" class="w-[24rem]" :prevent-close="busy" @close="confirmingId = undefined">
     <DialogTitle class="ui-dialog-title">{{ t(confirmingAction === 'delete' ? 'agent.delete' : 'agent.restore') }}</DialogTitle>
     <p class="m-0 text-sm leading-relaxed">{{ t(confirmingAction === 'delete' ? (confirming.session.context === 'directory' ? 'agent.deleteDirectoryQuestion' : 'agent.deleteQuestion') : (confirming.session.context === 'worktree' ? 'agent.restoreWorktreeQuestion' : 'agent.restoreQuestion')) }}</p>
     <ErrorNotice v-if="restoreError" :error="restoreError" class="mt-3" />

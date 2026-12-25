@@ -155,12 +155,17 @@ async fn free_seats_and_session_admissions_are_atomic_and_generation_safe() {
 
 #[tokio::test]
 #[ignore = "requires PostgreSQL TEST_DATABASE_URL"]
-async fn retained_sessions_count_once_until_deleted_even_when_admission_responses_are_lost() {
+async fn unarchived_sessions_count_once_archive_releases_and_restore_requires_capacity() {
     let (store, owner, team, machine) = fixture().await;
     let archived = uuid::Uuid::new_v4().to_string();
     let unconfirmed = uuid::Uuid::new_v4().to_string();
+    let active_third = uuid::Uuid::new_v4().to_string();
     let pending = uuid::Uuid::new_v4().to_string();
-    for (generation, session_id) in [(&archived, "1"), (&unconfirmed, "2")] {
+    for (generation, session_id, archive_state) in [
+        (&archived, "1", "archived"),
+        (&unconfirmed, "2", "active"),
+        (&active_third, "3", "active"),
+    ] {
         store
             .reserve_session(&machine, generation, "create", None)
             .await
@@ -169,22 +174,14 @@ async fn retained_sessions_count_once_until_deleted_even_when_admission_response
             .sync_history(
                 &machine,
                 session_id,
-                json!({"session":{"id":session_id,"lastEventSeq":"0","archiveState":"archived","admissionGeneration":generation}}),
+                json!({"session":{"id":session_id,"lastEventSeq":"0","archiveState":archive_state,"admissionGeneration":generation}}),
                 vec![],
                 vec![],
             )
             .await
             .unwrap();
     }
-    // Previously archived Sessions may already have released their admission.
-    store
-        .confirm_session_admission(&machine, &archived, &archived, "1")
-        .await
-        .unwrap();
-    store
-        .release_session_admission(&machine, "1", &archived)
-        .await
-        .unwrap();
+    // Archived session 1 was released on archive history sync, leaving 2 unarchived + 1 pending = 3.
     store
         .reserve_session(&machine, &pending, "fork", None)
         .await
@@ -197,6 +194,7 @@ async fn retained_sessions_count_once_until_deleted_even_when_admission_response
         store.billing_summary(&team).await.unwrap()["usage"]["activeSessionCount"],
         3
     );
+    // Both creating and restoring an archived Session are blocked at capacity.
     assert!(matches!(
         store
             .reserve_session(&machine, &uuid::Uuid::new_v4().to_string(), "create", None)
@@ -214,8 +212,8 @@ async fn retained_sessions_count_once_until_deleted_even_when_admission_response
                 Some("1")
             )
             .await,
-        Err(deskfleet_control_store::Error::Invalid(
-            "invalid session admission"
+        Err(deskfleet_control_store::Error::Conflict(
+            "active_session_limit"
         ))
     ));
     let receipts = store.session_admissions(&machine).await.unwrap();
@@ -226,6 +224,54 @@ async fn retained_sessions_count_once_until_deleted_even_when_admission_response
             .unwrap()["sessionId"],
         "2",
         "history durably associates a reservation after lost confirmation"
+    );
+    assert!(
+        receipts
+            .iter()
+            .all(|receipt| receipt["generation"] != archived),
+        "archived history releases its admission generation"
+    );
+    // Archiving another Session frees capacity immediately via release (even before history sync).
+    store
+        .confirm_session_admission(&machine, &active_third, &active_third, "3")
+        .await
+        .unwrap();
+    store
+        .release_session_admission(&machine, "3", &active_third)
+        .await
+        .unwrap();
+    assert_eq!(
+        store.team_usage(&owner, &team).await.unwrap()["activeSessionCount"],
+        2
+    );
+    // Now restoring archived Session 1 succeeds and immediately occupies capacity before history sync.
+    let restored_gen = uuid::Uuid::new_v4().to_string();
+    store
+        .reserve_session(&machine, &restored_gen, "restore", Some("1"))
+        .await
+        .unwrap();
+    assert_eq!(
+        store.team_usage(&owner, &team).await.unwrap()["activeSessionCount"],
+        3
+    );
+    store
+        .confirm_session_admission(&machine, &restored_gen, &restored_gen, "1")
+        .await
+        .unwrap();
+    store
+        .sync_history(
+            &machine,
+            "1",
+            json!({"session":{"id":"1","lastEventSeq":"1","archiveState":"active","admissionGeneration":restored_gen}}),
+            vec![],
+            vec![],
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        store.team_usage(&owner, &team).await.unwrap()["activeSessionCount"],
+        3,
+        "synced restore is counted once, not twice"
     );
     // A complete inventory proves deletion even if releasing its receipt fails.
     store

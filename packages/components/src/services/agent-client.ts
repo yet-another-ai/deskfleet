@@ -184,7 +184,13 @@ export class AgentClient {
     if (!pending) return
     this.#pending.delete(value.id)
     clearTimeout(pending.timeout)
-    if (object(value.error)) pending.reject(new Error(typeof value.error.message === "string" ? value.error.message : "Agent operation failed"))
+    if (object(value.error)) {
+      const error = new Error(typeof value.error.message === "string" ? value.error.message : "Agent operation failed")
+      if (object(value.error.data) && typeof value.error.data.code === "string") {
+        Object.assign(error, { code: value.error.data.code })
+      }
+      pending.reject(error)
+    }
     else if ("result" in value) pending.resolve(value.result)
     else pending.reject(new Error("Invalid agent response"))
   }

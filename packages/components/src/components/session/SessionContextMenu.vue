@@ -8,6 +8,7 @@ import { computed, ref, useTemplateRef } from "vue"
 import { useI18n } from "vue-i18n"
 import { canOpenSessionInNewWindow, openSessionInNewWindow } from "@deskfleet/client/session-window"
 import { useAccountSession } from "../../composables/useAccountSession.ts"
+import { useActiveSessionLimit } from "../../composables/useActiveSessionLimit.ts"
 import { usePlatformClient } from "../../composables/usePlatformClient.ts"
 import { sessionCanMarkUnread } from "../../services/agent-conversation.ts"
 import { useAgentSessionsStore } from "../../stores/agent-sessions.ts"
@@ -25,6 +26,7 @@ const props = defineProps<{ sessionId: string; machineId?: string; title: string
 const { t } = useI18n()
 const client = usePlatformClient()
 const account = useAccountSession()
+const sessionLimit = useActiveSessionLimit(account)
 const agents = useAgentSessionsStore()
 const fleet = useFleetStore()
 const layout = useLayoutStore()
@@ -50,15 +52,18 @@ const pinned = computed(() => pins.isPinned(machineId.value, props.sessionId))
 const canMarkUnread = computed(() => sessionCanMarkUnread(agents.sessions[props.sessionId]))
 const menu = useTemplateRef<InstanceType<typeof UiContextMenu>>("menu")
 const dialog = ref<"rename" | "archive" | "restore" | "unread">()
+const restoreLimitBlocked = ref(false)
 const unreadDialog = useTemplateRef<InstanceType<typeof UiDialog>>("unreadDialog")
 const pending = ref(false)
 const error = ref<string>()
 
-function choose(action: "rename" | "archive" | "restore"): void {
+async function choose(action: "rename" | "archive" | "restore"): Promise<void> {
   if (action !== "rename" && !props.context) return
   // Capture a durable row as the dialog's focus target before the menu unmounts.
   menu.value?.focusTrigger()
   error.value = undefined
+  restoreLimitBlocked.value = false
+  if (action === "restore") restoreLimitBlocked.value = await sessionLimit.isReached()
   dialog.value = action
 }
 async function markUnread(): Promise<void> {
@@ -99,12 +104,14 @@ function openInNewWindow(): void {
     ...(machineId.value ? { machineId: machineId.value } : {}),
   }, client)
 }
-function confirm(): void {
+function confirmArchive(): void {
   if (props.disabled || !props.context) return
-  const action = dialog.value
   dialog.value = undefined
-  if (action === "restore") void agents.restore(props.sessionId).catch(error => console.warn("[deskfleet] restore session failed:", error))
-  else if (action === "archive") void agents.archive(props.sessionId).catch(error => console.warn("[deskfleet] archive session failed:", error))
+  void agents.archive(props.sessionId).catch(error => console.warn("[deskfleet] archive session failed:", error))
+}
+async function confirmRestore(): Promise<void> {
+  if (props.disabled || !props.context) return
+  await agents.restore(props.sessionId)
 }
 
 defineExpose({ cursor: computed(() => menu.value?.cursor), pointerReference: computed(() => menu.value?.pointerReference ?? null) })
@@ -133,5 +140,6 @@ defineExpose({ cursor: computed(() => menu.value?.cursor), pointerReference: com
       <UiButton variant="primary" type="button" :disabled="pending || disabled || !canMarkUnread" @click="markUnread">{{ t('agent.markUnread') }}</UiButton>
     </div>
   </UiDialog>
-  <SessionConfirmDialog v-else-if="dialog" :action="dialog" :context="context" @close="dialog = undefined" @confirm="confirm" />
+  <SessionConfirmDialog v-else-if="dialog === 'restore'" action="restore" :context="context" :execute="confirmRestore" :limit-blocked="restoreLimitBlocked" @close="dialog = undefined" />
+  <SessionConfirmDialog v-else-if="dialog" :action="dialog" :context="context" @close="dialog = undefined" @confirm="confirmArchive" />
 </template>

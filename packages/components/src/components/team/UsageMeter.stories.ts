@@ -24,7 +24,7 @@ export const NormalAllowance: Story = {}
 export const WarningOverEightyPercent: Story = {
   args: {
     label: "Active sessions",
-    hint: "Sessions that have not been deleted, including archived sessions.",
+    hint: "Unarchived sessions across enrolled machines. Archive a session to free capacity while keeping its history.",
     used: 21,
     limit: 25,
     format: (v: number) => String(v),

@@ -143,7 +143,7 @@ test("entitlement failures preserve unconsumed input for an explicit retry witho
   }
 })
 
-test("Team capacity counts archived Sessions, restore retains admission at capacity, and delete releases", async t => {
+test("Team capacity counts unarchived Sessions, archive releases capacity, and restore requires capacity", async t => {
   const quotas = new TestAgentQuotas(); quotas.capacity = 3
   const f = await setup(t, quotas)
   const results = await Promise.allSettled([f.create(), f.create(), f.create()])
@@ -151,37 +151,54 @@ test("Team capacity counts archived Sessions, restore retains admission at capac
   assert.equal((await f.sessions.journal.list()).length, 3)
   const original = f.source.session.admissionGeneration!
   await f.transition("archive")
-  assert.equal(quotas.admissions.get(original)?.status, "committed")
-  await assert.rejects(f.create(), /Team Session allowance reached/u)
+  assert.equal(quotas.admissions.get(original)?.status, "released")
+  assert.equal((await quotas.list()).length, 2)
+  // Archiving freed a slot, so creating a 4th Session (3rd unarchived) succeeds.
+  const replacement = await f.create()
+  assert.equal((await quotas.list()).length, 3)
+  // Restoring the archived Session while 3 unarchived Sessions exist is rejected with active_session_limit.
+  await assert.rejects(f.transition("restore"), error => error instanceof Error && (error as { code?: string }).code === "active_session_limit")
+  assert.equal((await f.read()).session.archiveState, "archived")
+  // Archiving another Session frees a slot so restore succeeds with a fresh generation.
+  await f.transition("archive", replacement.session.id)
+  assert.equal((await quotas.list()).length, 2)
   await f.transition("restore")
   const restored = await f.read()
-  assert.equal(restored.session.admissionGeneration, original)
+  assert.equal(restored.session.archiveState, "active")
+  assert.notEqual(restored.session.admissionGeneration, original)
   assert.equal(quotas.admissions.get(restored.session.admissionGeneration!)?.status, "committed")
   assert.equal((await quotas.list()).length, 3)
   await f.transition("delete")
   assert.equal((await quotas.list()).length, 2)
-  await f.create()
-  assert.equal((await quotas.list()).length, 3)
 })
 
-test("restoring an existing archive whose admission was released does not reserve again", async t => {
+test("reconciling a legacy archived Session releases its admission before restore reserves a new generation", async t => {
   const f = await setup(t)
   const generation = f.source.session.admissionGeneration!
-  await f.transition("archive")
-  await f.quotas.release(generation, f.source.session.id)
-  f.quotas.reserve = async () => { throw new Error("Restore must not reserve capacity") }
-  await f.restart()
+  const release = f.quotas.release.bind(f.quotas)
+  f.quotas.release = async () => { throw new Error("Legacy archive did not release") }
+  await assert.rejects(f.transition("archive"), /Legacy archive did not release/u)
+  assert.equal(f.quotas.admissions.get(generation)?.status, "committed")
+  f.quotas.release = release
+  const confirm = f.quotas.confirm.bind(f.quotas)
+  let confirms = 0
+  f.quotas.confirm = async (g, id) => { confirms++; return confirm(g, id) }
   await f.transition("restore")
-  assert.equal((await f.read()).session.archiveState, "active")
-  assert.equal((await f.read()).session.admissionGeneration, generation)
+  const restored = await f.read()
+  assert.equal(restored.session.archiveState, "active")
+  assert.notEqual(restored.session.admissionGeneration, generation)
+  assert.equal(f.quotas.admissions.get(generation)?.status, "released")
+  assert.equal(f.quotas.admissions.get(restored.session.admissionGeneration!)?.status, "committed")
+  assert.equal(confirms, 1, "reconcile releases the legacy committed archive without a redundant confirm")
 })
 
-test("rearchiving at full Team capacity preserves archived state and existing occupancy", async t => {
+test("rearchiving at full Team capacity preserves archived state without reserving capacity", async t => {
   const quotas = new TestAgentQuotas(); quotas.capacity = 1
   const f = await setup(t, quotas)
   const generation = f.source.session.admissionGeneration!
   await f.transition("archive")
   const archived = (await f.read()).session
+  await f.create()
   let reservations = 0, cleanups = 0, sessionEvents = 0
   const reserve = quotas.reserve.bind(quotas)
   quotas.reserve = async request => { reservations++; return reserve(request) }
@@ -189,7 +206,7 @@ test("rearchiving at full Team capacity preserves archived state and existing oc
   f.catalog.archiveSessionWorktree = async sessionId => {
     cleanups++
     assert.equal((await f.read()).session.archiveState, "archived")
-    assert.equal(quotas.admissions.get(generation)?.status, "committed")
+    assert.equal(quotas.admissions.get(generation)?.status, "released")
     assert.equal((await quotas.list()).length, 1)
     await cleanup(sessionId)
   }
@@ -205,28 +222,28 @@ test("rearchiving at full Team capacity preserves archived state and existing oc
   assert.equal(cleanups, 1)
   assert.equal(sessionEvents, 0)
   assert.equal(reservations, 0)
-  assert.equal(quotas.admissions.get(generation)?.status, "committed")
+  assert.equal(quotas.admissions.get(generation)?.status, "released")
   assert.equal((await quotas.list()).length, 1)
 })
 
-test("a fresh archive operation retries a failed confirmation without reopening the archived Session", async t => {
+test("a fresh archive operation retries a failed release without reopening the archived Session", async t => {
   for (const applied of [false, true]) {
-    await t.test(applied ? "confirmation applied but response lost" : "confirmation failed before applying", async t => {
+    await t.test(applied ? "release applied but response lost" : "release failed before applying", async t => {
       const f = await setup(t)
       const generation = f.source.session.admissionGeneration!
-      const confirm = f.quotas.confirm.bind(f.quotas)
+      const release = f.quotas.release.bind(f.quotas)
       let attempts = 0
-      f.quotas.confirm = async (generation, sessionId) => {
+      f.quotas.release = async (generation, sessionId) => {
         if (++attempts === 1) {
-          if (applied) await confirm(generation, sessionId)
-          throw new Error("Archive confirmation interrupted")
+          if (applied) await release(generation, sessionId)
+          throw new Error("Archive release interrupted")
         }
-        await confirm(generation, sessionId)
+        await release(generation, sessionId)
       }
-      await assert.rejects(f.transition("archive"), /Archive confirmation interrupted/u)
+      await assert.rejects(f.transition("archive"), /Archive release interrupted/u)
       const archived = (await f.read()).session
       assert.equal(archived.archiveState, "archived")
-      assert.equal(f.quotas.admissions.get(generation)?.status, "committed")
+      assert.equal(f.quotas.admissions.get(generation)?.status, applied ? "released" : "committed")
       let cleanups = 0, sessionEvents = 0
       const cleanup = f.catalog.archiveSessionWorktree.bind(f.catalog)
       f.catalog.archiveSessionWorktree = async sessionId => {
@@ -246,8 +263,8 @@ test("a fresh archive operation retries a failed confirmation without reopening 
       assert.equal(cleanups, 1)
       assert.equal(sessionEvents, 0)
       assert.equal(attempts, 2)
-      assert.equal(f.quotas.admissions.get(generation)?.status, "committed")
-      assert.equal((await f.quotas.list()).length, 1)
+      assert.equal(f.quotas.admissions.get(generation)?.status, "released")
+      assert.equal((await f.quotas.list()).length, 0)
     })
   }
 })
@@ -262,13 +279,14 @@ test("a lost confirmation or release is reconciled from durable local outcomes, 
   await f.sessions.reconcileAdmissions()
   assert.equal((await quotas.list())[0]?.status, "committed")
   quotas.release = async () => { throw new Error("Offline release") }
-  await f.transition("archive")
+  await assert.rejects(f.transition("archive"), /Offline release/u)
   assert.equal((await f.read()).session.archiveState, "archived")
   assert.equal((await quotas.list()).length, 1)
   quotas.release = release
   await f.restart()
-  assert.equal((await quotas.list()).length, 1)
+  assert.equal((await quotas.list()).length, 0, "archived Session receipts reconcile a lost release")
   await f.transition("restore")
+  assert.equal((await quotas.list()).length, 1)
   quotas.release = async () => { throw new Error("Offline deletion release") }
   await f.transition("delete")
   assert.equal((await quotas.list()).length, 1)

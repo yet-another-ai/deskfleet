@@ -379,7 +379,8 @@ export class AgentChannel {
         this.#sessions.unsubscribed?.(subscribing.sessionId, this.#connectionId)
         for (const item of subscribing.subscription.events) this.#queuedBytes -= item.bytes
       }
-      this.#error(id, -32000, errorMessage(error))
+      const errorCode = error && typeof error === "object" && "code" in error && typeof error.code === "string" ? error.code : undefined
+      this.#error(id, -32000, errorMessage(error), errorCode === "active_session_limit" ? { code: errorCode } : undefined)
     }
   }
 
@@ -525,8 +526,8 @@ export class AgentChannel {
     })
   }
 
-  #error(id: RpcId, code: number, message: string): void {
-    this.#queue({ jsonrpc: "2.0", id, error: { code, message } })
+  #error(id: RpcId, code: number, message: string, data?: Record<string, unknown>): void {
+    this.#queue({ jsonrpc: "2.0", id, error: { code, message, ...(data ? { data } : {}) } })
   }
 
   async #queueHistory(id: RpcId, events: AgentEvent[], compress: boolean, pageBytes = AGENT_MESSAGE_BYTES + 1): Promise<void> {

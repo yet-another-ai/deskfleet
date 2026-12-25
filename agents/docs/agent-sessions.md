@@ -266,10 +266,10 @@ Reading an archived Session cannot trigger implicit resume or terminal creation.
 Archive state must be durable and synchronized, distinct from provider process
 state. Archived Sessions retain their Workspace ownership and Worktree records.
 
-The active Session quota counts every non-deleted Session, including archived
-Sessions. Archive retains its slot, restore does not require another slot, and
-deletion releases the slot. Archive and restore preserve consumed turns and
-inherited usage.
+The active Session quota counts every unarchived, non-deleted Session. Archive
+and deletion release the slot while archived Sessions remain readable and
+searchable; restore reserves a new slot and requires available capacity.
+Archive and restore preserve consumed turns and inherited usage.
 
 Archive cannot reuse Session destruction or terminal hangup, both of which delete
 retained records and history. See [terminal archive behavior](terminals.md#ownership-and-lifecycle)
@@ -614,7 +614,7 @@ Leaving and rejoining the same Team retains the catalog origin, Session IDs,
 conversation history, and admission generations. The backend reactivates the
 existing registration and rotates its execution credential. Retained admissions
 stop counting while the registration is revoked; rejoining checks retained
-non-deleted Sessions and live admissions against current Team capacity and can
+unarchived Sessions and live admissions against current Team capacity and can
 fail with `active_session_limit`. After reconnection,
 the daemon reconciles those same receipts against durable Session outcomes.
 

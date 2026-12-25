@@ -6,7 +6,7 @@ use crate::{
 };
 use actix_web::{HttpRequest, HttpResponse, web};
 use actix_ws::{CloseCode, CloseReason};
-use deskfleet_protocol::control::ControlMessage;
+use deskfleet_protocol::control::{ControlMessage, RpcError};
 use futures_util::StreamExt;
 use serde_json::Value;
 use std::time::Duration;
@@ -218,9 +218,7 @@ async fn connect(
                                             reason = e.reason.as_deref(),
                                             "daemon RPC returned error"
                                         );
-                                        let mut failure=ApiError::new(actix_web::http::StatusCode::UNPROCESSABLE_ENTITY,"daemon_error",e.message);
-                                        if e.reason.as_deref().is_some_and(is_desktop_error_reason) { failure.reason = e.reason; }
-                                        Err(failure)
+                                        Err(daemon_rpc_error(e))
                                     }
                                     None=>Ok(result.unwrap_or(Value::Null)),
                                 };
@@ -345,8 +343,51 @@ fn pre_auth_close(outcome: PreAuthOutcome) -> u16 {
     }
 }
 
+fn daemon_rpc_error(error: RpcError) -> ApiError {
+    let mut failure = if error.code == "active_session_limit" {
+        ApiError::new(
+            actix_web::http::StatusCode::CONFLICT,
+            "active_session_limit",
+            error.message,
+        )
+    } else {
+        ApiError::new(
+            actix_web::http::StatusCode::UNPROCESSABLE_ENTITY,
+            "daemon_error",
+            error.message,
+        )
+    };
+    if error.reason.as_deref().is_some_and(is_desktop_error_reason) {
+        failure.reason = error.reason;
+    }
+    failure
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn daemon_rpc_error_preserves_active_session_limit_and_desktop_reason() {
+        let limit = super::daemon_rpc_error(super::RpcError {
+            code: "active_session_limit".into(),
+            message: "Team active Session allowance reached".into(),
+            reason: None,
+        });
+        assert_eq!(limit.status, actix_web::http::StatusCode::CONFLICT);
+        assert_eq!(limit.code, "active_session_limit");
+        assert_eq!(limit.message, "Team active Session allowance reached");
+
+        let desktop = super::daemon_rpc_error(super::RpcError {
+            code: "operation_failed".into(),
+            message: "Accessibility permission required".into(),
+            reason: Some("accessibility".into()),
+        });
+        assert_eq!(
+            desktop.status,
+            actix_web::http::StatusCode::UNPROCESSABLE_ENTITY
+        );
+        assert_eq!(desktop.code, "daemon_error");
+        assert_eq!(desktop.reason.as_deref(), Some("accessibility"));
+    }
     #[test]
     fn transient_storage_failure_does_not_revoke_existing_peer_access() {
         use deskfleet_control_store::Error;

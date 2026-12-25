@@ -47,17 +47,25 @@ export class SessionTransitions {
     const { journal, catalog, admissions } = this.#host
     const sessionId = command.sessionId!
     return this.#after(sessionId, async () => {
-      if (command.method === "_deskfleet/session/archive") await this.#archive(sessionId)
-      else await journal.serial(sessionId, async () => {
+      if (command.method === "_deskfleet/session/archive") {
+        await this.#archive(sessionId)
+        const snapshot = await journal.read(sessionId)
+        await admissions.synchronize(snapshot.session)
+        await journal.complete(command, snapshot)
+        return snapshot
+      }
+      await journal.serial(sessionId, async () => {
         const snapshot = await journal.read(sessionId)
         if (snapshot.session.archiveState === "archiving") throw new Error("Finish archiving this Session before restoring it")
         if (snapshot.session.archiveState === "active") return
-        await catalog.restoreSessionWorktree(sessionId)
-        const session = { ...snapshot.session, archiveState: "active" as const, updatedAt: timestamp() }
-        await journal.commit(snapshot, { session, events: [journal.event(sessionId, "session", session)] })
+        await admissions.allocate(command, "restore", async admissionGeneration => {
+          await catalog.restoreSessionWorktree(sessionId)
+          const session = { ...snapshot.session, admissionGeneration, archiveState: "active" as const, updatedAt: timestamp() }
+          await journal.commit(snapshot, { session, events: [journal.event(sessionId, "session", session)] })
+          return session
+        })
       })
       const snapshot = await journal.read(sessionId)
-      await admissions.synchronize(snapshot.session)
       await journal.complete(command, snapshot)
       return snapshot
     })

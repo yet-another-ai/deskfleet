@@ -93,6 +93,7 @@ const chromiumNetErrorPattern = /\b(net::ERR_[A-Z0-9_]+)\b/u
 const apiErrorCodes = new Set([
   "invalid_request", "unauthorized", "invalid_credentials", "forbidden", "internal", "not_found", "conflict", "rate_limited",
   "machine_offline", "machine_busy", "daemon_timeout", "daemon_error", "turn_service_unavailable",
+  "active_session_limit",
   "github_unavailable", "github_repository_inaccessible",
   ...BILLING_ERROR_CODES,
   "super_agent_disabled", "super_agent_unavailable", "super_agent_conflict",

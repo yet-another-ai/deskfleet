@@ -388,7 +388,10 @@ export class CentralClient {
       this.#send({ type: "response", id: message.id, result })
     } catch (error) {
       const reason = desktopErrorReason(error)
-      this.#send({ type: "response", id: message.id, error: { code: "operation_failed", message: error instanceof Error ? error.message : String(error), ...(reason ? { reason } : {}) } })
+      const code = error && typeof error === "object" && (error as { code?: unknown }).code === "active_session_limit"
+        ? "active_session_limit"
+        : "operation_failed"
+      this.#send({ type: "response", id: message.id, error: { code, message: error instanceof Error ? error.message : String(error), ...(reason ? { reason } : {}) } })
     }
   }
 
