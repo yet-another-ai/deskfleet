@@ -227,7 +227,7 @@ flowchart LR
 | `deskfleet-desktop-viewer` | [`crates/desktop-viewer`](crates/desktop-viewer) | Native remote desktop viewer (`GPUI` + `NSH` on desktop; native Metal/Vulkan/OHOS surfaces + `NSH` on mobile) with hardware H.264/HEVC/AV1 and PyroWave decoding |
 | `deskfleet-native-ui` | [`crates/native-ui`](crates/native-ui) | Unified desktop native GPUI/NSH window host (`viewer` and `exit-prompt`) |
 | `deskfleet-viewer-controls` | [`crates/viewer-controls`](crates/viewer-controls) | Shared pure-Rust NSH control surface, actions, and host effects across desktop and mobile viewers |
-| `deskfleet-viewer-storybook-web` | [`crates/viewer-storybook-web`](crates/viewer-storybook-web) | WebAssembly NSH runtime host for previewing viewer controls in Storybook |
+| `deskfleet-viewer-story-web` | [`crates/viewer-story-web`](crates/viewer-story-web) | WebAssembly NSH runtime host for previewing viewer controls in component stories |
 | `deskfleet-capture` / `encoder` / `input` | [`crates/capture`](crates/capture), [`crates/encoder`](crates/encoder), [`crates/input`](crates/input) | Cross-platform screen capture, video encoding, and input injection |
 | `deskfleet-nvenc` / `nvenc-sys` | [`crates/nvenc`](crates/nvenc), [`crates/nvenc-sys`](crates/nvenc-sys) | NVIDIA NVENC hardware video encoder bindings |
 | `pyrowave` / `pyrowave-sys` | [`crates/pyrowave`](crates/pyrowave), [`crates/pyrowave-sys`](crates/pyrowave-sys) | Safe Rust wrapper around the PyroWave ultra-low-latency GPU wavelet video codec |

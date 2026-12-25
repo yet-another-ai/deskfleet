@@ -25,7 +25,7 @@ export const PLATFORM_NEUTRAL_PACKAGES = new Set(["@deskfleet/protocol"])
 // Tests, stories, fixtures, benchmarks, and tool configuration may reach into other
 // packages' internals and run only under Node; shipped source goes through the
 // owner's package exports. Every workspace import still needs a declared dependency.
-const SUPPORT_FILE = /(?:\.(?:test|spec|stories)\.ts$|(?:^|\/)(?:fixtures|scripts|benchmarks|\.storybook|test)\/|\.config\.[cm]?ts$)/u
+const SUPPORT_FILE = /(?:\.(?:test|spec)\.ts$|\.story\.vue$|(?:^|\/)(?:fixtures|scripts|benchmarks|histoire|test)\/|\.config\.[cm]?ts$)/u
 const SPECIFIER = /(?:\bfrom|\bimport\s*\(|^\s*import)\s*(["'])([^"'\n]+)\1/gmu
 const WORKSPACE_SPECIFIER = /^(@deskfleet\/[a-z0-9-]+)(?:\/|$)/u
 
