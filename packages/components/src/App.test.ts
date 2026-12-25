@@ -373,16 +373,24 @@ test("the workspace sidebar opens a terminal in its default directory and retain
 
 test("refresh failure preserves the workspace and disables its terminal action until retry", async () => {
   const wrapper = await mountApp()
-  vi.mocked(platformClient.catalog.list).mockRejectedValueOnce(new Error("Daemon disconnected"))
+  const dial = vi.spyOn(platformClient.terminal, "dial")
+  const recovery = deferred<ReturnType<typeof catalogFixture>>()
+  vi.mocked(platformClient.catalog.list).mockRejectedValueOnce(new Error("Daemon disconnected")).mockReturnValueOnce(recovery.promise)
   const refresh = () => wrapper.get('aside button[aria-label="Refresh"]')
+  const terminal = () => wrapper.get('button[aria-label="Open terminal in default directory"]')
   await refresh().trigger("click")
   await flushPromises()
   expect(wrapper.get('aside [role="alert"]').text()).toBe("Daemon disconnected")
   expect(wrapper.find('button[aria-label="storefront"]').exists()).toBe(true)
-  expect(wrapper.get('button[aria-label="Open terminal in default directory"]').attributes("aria-disabled")).toBe("true")
+  expect(terminal().attributes("aria-disabled")).toBe("true")
+  await terminal().trigger("click")
+  expect(dial).not.toHaveBeenCalled()
   await refresh().trigger("click")
   await flushPromises()
-  expect(wrapper.get('button[aria-label="Open terminal in default directory"]').attributes("aria-disabled")).toBeUndefined()
+  expect(terminal().attributes("aria-disabled")).toBe("true")
+  recovery.resolve(catalogFixture())
+  await flushPromises()
+  expect(terminal().attributes("aria-disabled")).toBeUndefined()
 })
 
 test("a session links to its own read-only worktree", async () => {

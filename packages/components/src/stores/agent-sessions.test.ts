@@ -1458,6 +1458,25 @@ test("a Session notification shows central state while a full archive read is st
   } finally { Object.assign(platformClient.agent, { history, control }) }
 })
 
+test.each([
+  { first: "99", next: "98", subscriptions: 0 },
+  { first: "99", next: "30", subscriptions: 1 },
+  { first: "30", next: "99", subscriptions: 1 },
+  { first: "99", next: undefined, subscriptions: 1 },
+])("coalesced daemon refreshes for $first then $next reopen only a requested conversation", async ({ first, next, subscriptions }) => {
+  const store = useAgentSessionsStore()
+  await store.open("30")
+  mock.call.mockClear()
+  const list = deferred<ReturnType<typeof agentSnapshot>["session"][]>()
+  mock.call.mockReturnValueOnce(list.promise)
+  const reading = store.refresh(first)
+  const queued = store.refresh(next)
+  list.resolve([agentSnapshot().session])
+  await Promise.all([reading, queued])
+  expect(mock.call.mock.calls.filter(([method]) => method === "_deskfleet/session/list")).toHaveLength(2)
+  expect(mock.call.mock.calls.filter(([method]) => method === "_deskfleet/session/subscribe")).toHaveLength(subscriptions)
+})
+
 test("concurrent targeted reads are scoped and preserve newer records without sweeping other IDs", async () => {
   const previous = platformClient.agent.history
   const oldest = Promise.withResolvers<ReturnType<typeof agentSnapshot>["session"][]>()
