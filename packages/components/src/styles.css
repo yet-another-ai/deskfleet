@@ -781,6 +781,33 @@ span[style*="--shiki-light"] {
   color: var(--ui-color-text-faint);
 }
 
+.session-peek-dialog {
+  margin: auto;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ui-color-text);
+  width: min(calc(100vw - 1.5rem), 34rem);
+  max-width: min(calc(100vw - 1.5rem), 34rem);
+  max-height: min(88dvh, 46rem);
+}
+
+.session-peek-dialog:modal {
+  display: flex;
+  flex-direction: column;
+  gap: 0.625rem;
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+.session-peek-dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background: var(--ui-color-scrim, rgba(15, 23, 42, 0.45));
+  backdrop-filter: blur(10px) saturate(1.2);
+  -webkit-backdrop-filter: blur(10px) saturate(1.2);
+}
+
 /* Mobile navigation owns gestures; the browser may scroll but must not zoom the page. */
 @media (width < 1024px) {
   :where(html, body, body *) { touch-action: pan-x pan-y; }

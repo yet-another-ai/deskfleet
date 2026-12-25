@@ -2239,6 +2239,37 @@ test("Session previews follow the current response while the reader is detached"
   expect(await store.readPreview("30")).toMatchObject({ assistantReply: "Latest response" })
 })
 
+test("readConversationPreview loads snapshot and recent events without mutating views or releasing active history", async () => {
+  accelerated = true
+  pagedSession()
+  const store = useAgentSessionsStore()
+  await store.open("30")
+  const activeBefore = store.views["30"]!.events.length
+  const otherSnapshot = agentSnapshot()
+  otherSnapshot.session.id = "31"
+  otherSnapshot.session.lastEventSeq = "2"
+  otherSnapshot.inputs = [agentInput({ id: "in-31", sessionId: "31", acceptedSeq: "1", content: [{ type: "text", text: "Hello from 31" }] })]
+  const otherEvents = [
+    { ...agentEvent(1, "input", otherSnapshot.inputs[0]!), sessionId: "31" },
+    { ...agentEvent(2, "acp", { sessionId: "provider-session", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Reply from 31" } } }), sessionId: "31" },
+  ]
+  mock.call.mockImplementationOnce(async (method: string, params: Record<string, unknown>) => {
+    expect(method).toBe("_deskfleet/session/subscribe")
+    expect(params).toEqual({ sessionId: "31" })
+    return otherSnapshot
+  }).mockImplementationOnce(async (method: string, params: Record<string, unknown>) => {
+    expect(method).toBe("_deskfleet/session/history")
+    expect(params).toMatchObject({ sessionId: "31", afterSeq: "0" })
+    return otherEvents
+  })
+  const preview = await store.readConversationPreview("31")
+  expect(preview).toMatchObject({ hasEarlier: false })
+  expect(preview?.snapshot.session.id).toBe("31")
+  expect(preview?.events).toHaveLength(2)
+  expect(store.views["31"]).toBeUndefined()
+  expect(store.views["30"]!.events.length).toBe(activeBefore)
+})
+
 test("late subscribe and page completions cannot replace a new visit or start a second restore", async () => {
   accelerated = true
   const { events, reads, load, snapshot } = pagedSession()

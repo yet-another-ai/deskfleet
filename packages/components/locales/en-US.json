@@ -2233,6 +2233,13 @@
       "other": "Used {n} tool | Used {n} tools"
     },
     "openInNewWindow": "Open in new window",
+    "peek": {
+      "openSession": "Open session",
+      "loading": "Loading preview…",
+      "empty": "No messages in this session yet.",
+      "offline": "Machine is offline. Preview unavailable.",
+      "recentNotice": "Showing recent messages"
+    },
     "pin": "Pin session",
     "unpin": "Unpin session",
     "sessionActions": "Session actions",

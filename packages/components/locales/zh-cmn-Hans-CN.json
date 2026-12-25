@@ -2233,6 +2233,13 @@
       "other": "使用了 {n} 个工具"
     },
     "openInNewWindow": "在新窗口中打开",
+    "peek": {
+      "openSession": "打开会话",
+      "loading": "正在加载预览…",
+      "empty": "此会话暂无消息。",
+      "offline": "设备已离线，暂时无法预览。",
+      "recentNotice": "仅显示最近消息"
+    },
     "pin": "置顶会话",
     "unpin": "取消置顶",
     "sessionActions": "会话操作",
