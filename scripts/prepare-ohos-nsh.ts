@@ -14,17 +14,18 @@ interface CargoMetadata {
 
 const DESKFLEET_VIEWER_TYPES = `
 // DeskFleet native viewer, NSH controls overlay, and TCP port forwarding exports.
-export declare function viewerStart(onEvent: (payload: string) => void): void
-export declare function viewerSendCommand(commandJson: string): void
-export declare function viewerSendSequence(eventsJson: string): void
-export declare function viewerSendChord(codes: Array<string>): void
-export declare function viewerStop(): void
-export declare function viewerSurfaceCreated(surfaceId: string, width: number, height: number): void
-export declare function viewerSurfaceChanged(surfaceId: string, width: number, height: number): void
-export declare function viewerSurfaceDestroyed(surfaceId: string): void
-export declare function viewerSendPointer(phaseCode: number, mask: number, x: number, y: number): void
-export declare function viewerSendTouch(kind: number, x: number, y: number, dx: number, dy: number): void
+export declare function viewerStart(sessionId: string, onEvent: (payload: string) => void): void
+export declare function viewerSendCommand(sessionId: string, commandJson: string): void
+export declare function viewerSendSequence(sessionId: string, eventsJson: string): void
+export declare function viewerSendChord(sessionId: string, codes: Array<string>): void
+export declare function viewerStop(sessionId: string): void
+export declare function viewerSurfaceCreated(sessionId: string, surfaceId: string, width: number, height: number): void
+export declare function viewerSurfaceChanged(sessionId: string, surfaceId: string, width: number, height: number): void
+export declare function viewerSurfaceDestroyed(sessionId: string, surfaceId: string): void
+export declare function viewerSendPointer(sessionId: string, phaseCode: number, mask: number, x: number, y: number): void
+export declare function viewerSendTouch(sessionId: string, kind: number, x: number, y: number, dx: number, dy: number): void
 export declare function viewerAttachControls(
+  sessionId: string,
   surface: NshSurface,
   stateJson: string,
   onAction: (actionJson: string) => void,

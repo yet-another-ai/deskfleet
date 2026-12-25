@@ -41,6 +41,7 @@ fn slot_for(handle: i64) -> Option<Arc<ControlsSlot>> {
 #[napi]
 pub fn viewer_attach_controls(
     env: Env,
+    session_id: String,
     surface: &NshSurface,
     state_json: String,
     #[napi(ts_arg_type = "(actionJson: string) => void")] on_action: ThreadsafeFunction<
@@ -56,15 +57,19 @@ pub fn viewer_attach_controls(
     initial.mobile = true;
     let alive = Arc::new(AtomicBool::new(true));
     let callback_alive = Arc::clone(&alive);
-    let slot = Arc::new(ControlsSlot::new(initial, move |action| {
-        if !callback_alive.load(Ordering::Acquire) {
-            return;
-        }
-        let Ok(payload) = serde_json::to_string(&action) else {
-            return;
-        };
-        let _ = on_action.call(payload, ThreadsafeFunctionCallMode::NonBlocking);
-    }));
+    let slot = Arc::new(ControlsSlot::for_session(
+        Some(session_id),
+        initial,
+        move |action| {
+            if !callback_alive.load(Ordering::Acquire) {
+                return;
+            }
+            let Ok(payload) = serde_json::to_string(&action) else {
+                return;
+            };
+            let _ = on_action.call(payload, ThreadsafeFunctionCallMode::NonBlocking);
+        },
+    ));
     surface.load_source(env, slot.source(), None)?;
     let handle = NEXT_HANDLE.fetch_add(1, Ordering::Relaxed);
     if let Ok(mut hosts) = hosts().lock()

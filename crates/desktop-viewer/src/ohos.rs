@@ -2,9 +2,11 @@
 
 #![allow(unsafe_code)]
 
+use std::collections::HashMap;
 use std::ffi::c_void;
 use std::io;
 use std::ptr::{NonNull, null_mut};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use deskfleet_input::InputEvent;
@@ -30,15 +32,17 @@ unsafe extern "C" {
 #[derive(Clone)]
 struct AttachedSurface {
     id: String,
+    generation: u64,
     window: NativeWindow,
     width: u32,
     height: u32,
 }
 
-static CURRENT_SURFACE: OnceLock<Mutex<Option<AttachedSurface>>> = OnceLock::new();
+static NEXT_SURFACE_GEN: AtomicU64 = AtomicU64::new(1);
+static SURFACES: OnceLock<Mutex<HashMap<String, AttachedSurface>>> = OnceLock::new();
 
-fn surface_slot() -> &'static Mutex<Option<AttachedSurface>> {
-    CURRENT_SURFACE.get_or_init(|| Mutex::new(None))
+fn surfaces() -> &'static Mutex<HashMap<String, AttachedSurface>> {
+    SURFACES.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 fn clamp_surface_dim(px: f64) -> u32 {
@@ -53,6 +57,7 @@ fn clamp_surface_dim(px: f64) -> u32 {
 
 #[napi]
 pub fn viewer_start(
+    session_id: String,
     #[napi(ts_arg_type = "(payload: string) => void")] on_event: ThreadsafeFunction<
         String,
         (),
@@ -68,7 +73,7 @@ pub fn viewer_start(
         )
         .try_init();
     crate::android::start_session(
-        crate::android::DEFAULT_SESSION_ID.to_owned(),
+        session_id.clone(),
         Box::new(move |payload| {
             let rc = on_event.call(payload, ThreadsafeFunctionCallMode::NonBlocking);
             if rc == Status::Ok {
@@ -81,40 +86,52 @@ pub fn viewer_start(
             }
         }),
     );
-    if let Some(attached) = surface_slot().lock().clone() {
-        crate::android::attach_surface(attached.window, attached.width, attached.height);
+    if let Some(attached) = surfaces().lock().get(&session_id).cloned() {
+        crate::android::attach_surface(
+            &session_id,
+            attached.window,
+            attached.width,
+            attached.height,
+            attached.generation,
+        );
     }
 }
 
 #[napi]
-pub fn viewer_send_command(command_json: String) {
-    crate::android::send_command(crate::android::DEFAULT_SESSION_ID, &command_json);
+pub fn viewer_send_command(session_id: String, command_json: String) {
+    crate::android::send_command(&session_id, &command_json);
 }
 
 #[napi]
-pub fn viewer_send_sequence(events_json: String) -> Result<()> {
+pub fn viewer_send_sequence(session_id: String, events_json: String) -> Result<()> {
     let events: Vec<InputEvent> = serde_json::from_str(&events_json)
         .map_err(|error| Error::from_reason(error.to_string()))?;
     if !events.is_empty() {
-        crate::android::send_view_input(crate::android::DEFAULT_SESSION_ID, events);
+        crate::android::send_view_input(&session_id, events);
     }
     Ok(())
 }
 
 #[napi]
-pub fn viewer_send_chord(codes: Vec<String>) {
+pub fn viewer_send_chord(session_id: String, codes: Vec<String>) {
     if !codes.is_empty() {
-        crate::android::send_view_input(crate::android::DEFAULT_SESSION_ID, chord_events(&codes));
+        crate::android::send_view_input(&session_id, chord_events(&codes));
     }
 }
 
 #[napi]
-pub fn viewer_stop() {
-    crate::android::stop_session(crate::android::DEFAULT_SESSION_ID);
+pub fn viewer_stop(session_id: String) {
+    surfaces().lock().remove(&session_id);
+    crate::android::stop_session(&session_id);
 }
 
 #[napi]
-pub fn viewer_surface_created(surface_id: String, width: f64, height: f64) -> Result<()> {
+pub fn viewer_surface_created(
+    session_id: String,
+    surface_id: String,
+    width: f64,
+    height: f64,
+) -> Result<()> {
     let id: u64 = surface_id
         .trim()
         .parse()
@@ -141,43 +158,60 @@ pub fn viewer_surface_created(surface_id: String, width: f64, height: f64) -> Re
     };
     let w = clamp_surface_dim(width);
     let h = clamp_surface_dim(height);
-    *surface_slot().lock() = Some(AttachedSurface {
-        id: surface_id,
-        window: native_window.clone(),
-        width: w,
-        height: h,
-    });
-    crate::android::attach_surface(native_window, w, h);
+    let generation = NEXT_SURFACE_GEN.fetch_add(1, Ordering::Relaxed);
+    surfaces().lock().insert(
+        session_id.clone(),
+        AttachedSurface {
+            id: surface_id,
+            generation,
+            window: native_window.clone(),
+            width: w,
+            height: h,
+        },
+    );
+    crate::android::attach_surface(&session_id, native_window, w, h, generation);
     Ok(())
 }
 
 #[napi]
-pub fn viewer_surface_changed(surface_id: String, width: f64, height: f64) {
+pub fn viewer_surface_changed(session_id: String, surface_id: String, width: f64, height: f64) {
     let w = clamp_surface_dim(width);
     let h = clamp_surface_dim(height);
-    let mut guard = surface_slot().lock();
-    if let Some(entry) = guard.as_mut()
+    let mut guard = surfaces().lock();
+    let matches = if let Some(entry) = guard.get_mut(&session_id)
         && entry.id == surface_id
     {
         entry.width = w;
         entry.height = h;
-    }
+        true
+    } else {
+        false
+    };
     drop(guard);
-    crate::android::resize_surface(w, h);
-}
-
-#[napi]
-pub fn viewer_surface_destroyed(surface_id: String) {
-    let mut guard = surface_slot().lock();
-    if guard.as_ref().is_some_and(|entry| entry.id == surface_id) {
-        *guard = None;
-        drop(guard);
-        crate::android::destroy_surface();
+    if matches {
+        crate::android::resize_surface(&session_id, w, h);
     }
 }
 
 #[napi]
-pub fn viewer_send_pointer(phase_code: i32, mask: i32, x: f64, y: f64) {
+pub fn viewer_surface_destroyed(session_id: String, surface_id: String) {
+    let mut guard = surfaces().lock();
+    let generation = if guard
+        .get(&session_id)
+        .is_some_and(|entry| entry.id == surface_id)
+    {
+        guard.remove(&session_id).map(|entry| entry.generation)
+    } else {
+        None
+    };
+    drop(guard);
+    if let Some(generation) = generation {
+        crate::android::destroy_surface(&session_id, generation);
+    }
+}
+
+#[napi]
+pub fn viewer_send_pointer(session_id: String, phase_code: i32, mask: i32, x: f64, y: f64) {
     let buttons = u8::try_from(mask.clamp(0, 255)).unwrap_or(0);
     let phase = match phase_code {
         0 => PointerPhase::Hover,
@@ -185,12 +219,12 @@ pub fn viewer_send_pointer(phase_code: i32, mask: i32, x: f64, y: f64) {
         2 => PointerPhase::Drag(buttons),
         _ => PointerPhase::End,
     };
-    crate::android::send_pointer(crate::android::DEFAULT_SESSION_ID, phase, (x, y));
+    crate::android::send_pointer(&session_id, phase, (x, y));
 }
 
 #[napi]
-pub fn viewer_send_touch(kind: i32, x: f64, y: f64, dx: f64, dy: f64) {
-    crate::android::send_touch(kind, x, y, dx, dy);
+pub fn viewer_send_touch(session_id: String, kind: i32, x: f64, y: f64, dx: f64, dy: f64) {
+    crate::android::send_touch(&session_id, kind, x, y, dx, dy);
 }
 
 #[napi]

@@ -1,4 +1,4 @@
-import { AbilityConstant, common, StartOptions, Want } from '@kit.AbilityKit';
+import { AbilityConstant, StartOptions, Want } from '@kit.AbilityKit';
 import { util } from '@kit.ArkTS';
 import { display, window } from '@kit.ArkUI';
 import { deviceInfo, pasteboard } from '@kit.BasicServicesKit';
@@ -6,6 +6,7 @@ import { image } from '@kit.ImageKit';
 import { connection } from '@kit.NetworkKit';
 import { vibrator } from '@kit.SensorServiceKit';
 import {
+  CapBridge,
   CapacitorPlugin,
   JSObject,
   PluginCall,
@@ -28,60 +29,73 @@ import {
 import { ShareReceivedSink } from './ShareTargetHandler';
 import {
   clampPageCaptureCropRegion,
+  clearBridgeViewerHost,
+  clearSessionState,
   createDefaultViewerUiEnvelope,
+  dispatchBridgeBackPress,
   extractRemoteClipboardText,
-  isClipboardSharingEnabled,
+  isSessionClipboardSharingEnabled,
   isViewerClosedEvent,
+  normalizeSessionId,
   parseNatResponse,
   parsePortCommandMeta,
   parseViewerUiCommand,
-  requestCloseRemoteDesktopAbility,
   serializeClosePortPeer,
-  setClipboardSharingEnabled,
-  setRemoteDesktopCloseHandler,
-  setViewerEventEmitter,
-  setViewerUiEnvelope,
+  serializePresentationChangedEvent,
+  setBridgeHostActions,
+  setBridgeViewerPresentation,
+  setSessionClipboardSharingEnabled,
+  setSessionEventEmitter,
+  setSessionUiEnvelope,
+  ViewerPresentation,
 } from './ViewerProtocol';
+
+interface OhosViewerSession {
+  sessionId: string;
+  ownerId: number;
+  owner: DeskFleetBridgePlugin;
+  bridgeId: string;
+  presentation: ViewerPresentation;
+}
 
 let nextPluginInstanceId: number = 1;
 const livePlugins: Set<DeskFleetBridgePlugin> = new Set<DeskFleetBridgePlugin>();
 let portsInitialized: boolean = false;
-let activeViewerOwnerId: number = 0;
-let activeViewerPlugin: DeskFleetBridgePlugin | null = null;
-
-export function attachRemoteDesktopAbilityContext(ctx: common.UIAbilityContext): void {
-  setRemoteDesktopCloseHandler((): void => {
-    try {
-      ctx.terminateSelf().catch((): void => {});
-    } catch {
-      // Ignore if ability already terminated.
-    }
-  });
-}
-
-export function detachRemoteDesktopAbilityContext(): void {
-  setRemoteDesktopCloseHandler(null);
-  if (activeViewerPlugin !== null) {
-    const owner = activeViewerPlugin;
-    activeViewerOwnerId = 0;
-    activeViewerPlugin = null;
-    viewerStop();
-    setViewerEventEmitter(null);
-    owner.notifyListeners('viewerEvent', new JSObject().put('payload', '{"type":"closed"}'), true);
-  }
-}
+const viewerSessions: Map<string, OhosViewerSession> = new Map<string, OhosViewerSession>();
 
 export class DeskFleetBridgePlugin extends CapacitorPlugin implements ShareReceivedSink {
   static readonly PLUGIN_NAME: string = 'DeskFleetBridge';
   private readonly instanceId: number = nextPluginInstanceId++;
   private readonly ownedPortPeers: Set<string> = new Set<string>();
   private readonly filesBridge: OhosFilesBridge = new OhosFilesBridge();
+  private cachedBridgeId: string = '';
 
   override load(): void {
     livePlugins.add(this);
     if (this.host) {
       this.filesBridge.sweepStaleOnce(this.host.getContext());
     }
+    const bridgeId = this.resolveBridgeId();
+    setBridgeHostActions(bridgeId, {
+      toggleDrawer: (sessionId: string, inDrawer: boolean): void => {
+        const entry = viewerSessions.get(sessionId);
+        if (entry && entry.ownerId === this.instanceId) {
+          this.presentSession(entry, inDrawer);
+        }
+      },
+      hideToBackground: (sessionId: string): void => {
+        const entry = viewerSessions.get(sessionId);
+        if (entry && entry.ownerId === this.instanceId) {
+          this.hideSessionToBackground(entry);
+        }
+      },
+      closeSession: (sessionId: string): void => {
+        const entry = viewerSessions.get(sessionId);
+        if (entry && entry.ownerId === this.instanceId) {
+          this.retireSession(entry);
+        }
+      },
+    });
   }
 
   emitShareReceived(files: Array<StagedShareFile>): void {
@@ -92,12 +106,15 @@ export class DeskFleetBridgePlugin extends CapacitorPlugin implements ShareRecei
     this.notifyListeners('shareReceived', payload, true);
   }
 
+  override handleOnBackPress(): boolean {
+    return dispatchBridgeBackPress(this.resolveBridgeId());
+  }
+
   override handleOnDestroy(): void {
     livePlugins.delete(this);
     this.filesBridge.dispose();
-    if (activeViewerOwnerId === this.instanceId) {
-      this.stopViewerSessionInternal();
-    }
+    this.retireOwnedSessions();
+    clearBridgeViewerHost(this.resolveBridgeId());
     if (livePlugins.size === 0) {
       if (portsInitialized) {
         portsInitialized = false;
@@ -126,6 +143,7 @@ export class DeskFleetBridgePlugin extends CapacitorPlugin implements ShareRecei
       'openSessionWindow',
       'openExternal',
       'open',
+      'present',
       'send',
       'close',
       'portsCall',
@@ -169,6 +187,10 @@ export class DeskFleetBridgePlugin extends CapacitorPlugin implements ShareRecei
     }
     if (methodName === 'open') {
       this.openViewer(call);
+      return;
+    }
+    if (methodName === 'present') {
+      this.presentViewer(call);
       return;
     }
     if (methodName === 'send') {
@@ -278,25 +300,121 @@ export class DeskFleetBridgePlugin extends CapacitorPlugin implements ShareRecei
     call.unimplemented();
   }
 
+  private resolveBridgeId(): string {
+    if (this.cachedBridgeId.length > 0) {
+      return this.cachedBridgeId;
+    }
+    const bridges = CapBridge.getAllBridges();
+    for (let i = 0; i < bridges.length; i++) {
+      if (bridges[i].getPlugin(DeskFleetBridgePlugin.PLUGIN_NAME) === this) {
+        this.cachedBridgeId = bridges[i].bridgeId;
+        return this.cachedBridgeId;
+      }
+    }
+    return `plugin-${this.instanceId}`;
+  }
+
+  private emitViewerEvent(sessionId: string, payload: string): void {
+    this.notifyListeners(
+      'viewerEvent',
+      new JSObject().put('sessionId', sessionId).put('payload', payload),
+      true,
+    );
+  }
+
+  private notifyPresentationChanged(entry: OhosViewerSession, next: ViewerPresentation): void {
+    if (entry.presentation === next) {
+      return;
+    }
+    entry.presentation = next;
+    entry.owner.emitViewerEvent(entry.sessionId, serializePresentationChangedEvent(next));
+  }
+
+  private presentSession(entry: OhosViewerSession, inDrawer: boolean): void {
+    viewerSessions.forEach((other: OhosViewerSession): void => {
+      if (other !== entry && other.bridgeId === entry.bridgeId && other.presentation !== 'hidden') {
+        this.notifyPresentationChanged(other, 'hidden');
+      }
+    });
+    setBridgeViewerPresentation(entry.bridgeId, {
+      sessionId: entry.sessionId,
+      inDrawer,
+    });
+    this.notifyPresentationChanged(entry, inDrawer ? 'drawer' : 'fullscreen');
+  }
+
+  private hideSessionToBackground(entry: OhosViewerSession): void {
+    if (entry.presentation === 'hidden') {
+      return;
+    }
+    setBridgeViewerPresentation(entry.bridgeId, {
+      sessionId: null,
+      inDrawer: false,
+    });
+    this.notifyPresentationChanged(entry, 'hidden');
+  }
+
+  private retireSession(entry: OhosViewerSession): void {
+    if (viewerSessions.get(entry.sessionId) !== entry) {
+      return;
+    }
+    viewerSessions.delete(entry.sessionId);
+    const wasVisible = entry.presentation !== 'hidden';
+    entry.presentation = 'hidden';
+    clearSessionState(entry.sessionId);
+    if (wasVisible) {
+      setBridgeViewerPresentation(entry.bridgeId, {
+        sessionId: null,
+        inDrawer: false,
+      });
+    }
+    try {
+      viewerStop(entry.sessionId);
+    } catch {
+      // Ignore native stop failure.
+    }
+  }
+
+  private retireOwnedSessions(): void {
+    const owned: Array<OhosViewerSession> = [];
+    viewerSessions.forEach((entry: OhosViewerSession): void => {
+      if (entry.ownerId === this.instanceId) {
+        owned.push(entry);
+      }
+    });
+    for (let i = 0; i < owned.length; i++) {
+      this.retireSession(owned[i]);
+    }
+  }
+
   private openViewer(call: PluginCall): void {
-    const host = this.host;
-    if (!host) {
+    if (!this.host) {
       call.unavailable('Bridge context unavailable');
       return;
     }
-    if (activeViewerPlugin !== null && activeViewerPlugin !== this) {
-      activeViewerPlugin.notifyListeners('viewerEvent', new JSObject().put('payload', '{"type":"closed"}'), true);
+    const sessionId = normalizeSessionId(call.getString('sessionId'));
+    const existing = viewerSessions.get(sessionId);
+    if (existing) {
+      this.retireSession(existing);
     }
-    activeViewerOwnerId = this.instanceId;
-    activeViewerPlugin = this;
-    setClipboardSharingEnabled(true);
-    setViewerUiEnvelope(createDefaultViewerUiEnvelope());
+
+    const bridgeId = this.resolveBridgeId();
+    const entry: OhosViewerSession = {
+      sessionId,
+      ownerId: this.instanceId,
+      owner: this,
+      bridgeId,
+      presentation: 'hidden',
+    };
+    viewerSessions.set(sessionId, entry);
+    setSessionClipboardSharingEnabled(sessionId, true);
+    setSessionUiEnvelope(sessionId, createDefaultViewerUiEnvelope());
 
     const emitToWeb = (payload: string): void => {
-      if (activeViewerOwnerId !== this.instanceId) {
+      if (viewerSessions.get(sessionId) !== entry) {
         return;
       }
-      if (isClipboardSharingEnabled()) {
+      if (entry.presentation !== 'hidden' && isSessionClipboardSharingEnabled(sessionId)) {
         const clipText = extractRemoteClipboardText(payload);
         if (clipText !== null) {
           try {
@@ -307,30 +425,35 @@ export class DeskFleetBridgePlugin extends CapacitorPlugin implements ShareRecei
           }
         }
       }
-      this.notifyListeners('viewerEvent', new JSObject().put('payload', payload), true);
+      this.emitViewerEvent(sessionId, payload);
       if (isViewerClosedEvent(payload)) {
-        requestCloseRemoteDesktopAbility();
+        this.retireSession(entry);
       }
     };
 
-    setViewerEventEmitter(emitToWeb);
-    viewerStart((payload: string): void => {
-      emitToWeb(payload);
-    });
-
-    const ctx = host.getContext();
-    const want: Want = {
-      bundleName: ctx.abilityInfo.bundleName,
-      abilityName: 'RemoteDesktopAbility',
-    };
-    ctx.startAbility(want)
-      .then((): void => {
-        call.resolve();
-      })
-      .catch((err: Error): void => {
-        this.stopViewerSessionInternal();
-        call.reject(err.message ?? 'Failed to open RemoteDesktopAbility');
+    setSessionEventEmitter(sessionId, emitToWeb);
+    try {
+      viewerStart(sessionId, (payload: string): void => {
+        emitToWeb(payload);
       });
+      this.presentSession(entry, false);
+      call.resolve();
+    } catch (e) {
+      const err = e as Error;
+      this.retireSession(entry);
+      call.reject(err.message ?? 'Failed to open native desktop');
+    }
+  }
+
+  private presentViewer(call: PluginCall): void {
+    const sessionId = normalizeSessionId(call.getString('sessionId'));
+    const entry = viewerSessions.get(sessionId);
+    if (!entry || entry.ownerId !== this.instanceId) {
+      call.reject('Viewer session not found');
+      return;
+    }
+    this.presentSession(entry, false);
+    call.resolve();
   }
 
   private sendViewer(call: PluginCall): void {
@@ -339,16 +462,18 @@ export class DeskFleetBridgePlugin extends CapacitorPlugin implements ShareRecei
       call.reject('Missing command payload');
       return;
     }
-    if (activeViewerOwnerId !== this.instanceId) {
+    const sessionId = normalizeSessionId(call.getString('sessionId'));
+    const entry = viewerSessions.get(sessionId);
+    if (!entry || entry.ownerId !== this.instanceId) {
       call.reject('Viewer session is no longer active in this window');
       return;
     }
     const uiEnvelope = parseViewerUiCommand(command);
     if (uiEnvelope !== null) {
-      setViewerUiEnvelope(uiEnvelope);
+      setSessionUiEnvelope(sessionId, uiEnvelope);
     }
     try {
-      viewerSendCommand(command);
+      viewerSendCommand(sessionId, command);
       call.resolve();
     } catch (e) {
       const err = e as Error;
@@ -357,24 +482,16 @@ export class DeskFleetBridgePlugin extends CapacitorPlugin implements ShareRecei
   }
 
   private closeViewer(call: PluginCall): void {
-    if (activeViewerOwnerId !== this.instanceId) {
-      call.resolve();
-      return;
+    const rawId = call.getString('sessionId');
+    if (rawId && rawId.trim().length > 0) {
+      const entry = viewerSessions.get(rawId.trim());
+      if (entry && entry.ownerId === this.instanceId) {
+        this.retireSession(entry);
+      }
+    } else {
+      this.retireOwnedSessions();
     }
-    this.stopViewerSessionInternal();
     call.resolve();
-  }
-
-  private stopViewerSessionInternal(): void {
-    activeViewerOwnerId = 0;
-    activeViewerPlugin = null;
-    setViewerEventEmitter(null);
-    try {
-      viewerStop();
-    } catch {
-      // Ignore native stop failure.
-    }
-    requestCloseRemoteDesktopAbility();
   }
 
   private portsCall(call: PluginCall): void {

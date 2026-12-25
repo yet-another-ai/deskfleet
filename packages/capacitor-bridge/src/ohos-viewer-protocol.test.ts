@@ -8,16 +8,31 @@ import {
 } from "../ohos/src/main/ets/RemoteDesktopInput.ts"
 import {
   clampPageCaptureCropRegion,
+  clearBridgeBackHandler,
+  clearBridgeViewerHost,
+  clearSessionState,
+  createDefaultViewerUiEnvelope,
+  dispatchBridgeBackPress,
   extractRemoteClipboardText,
+  isBridgeFullscreenPresented,
   isViewerClosedEvent,
   mapAsciiCharToDomCode,
   mapOhosKeyCodeToDomCode,
+  normalizeSessionId,
   parseNatResponse,
   parsePortCommandMeta,
   parseViewerUiCommand,
   serializeClosePortPeer,
   serializeInputWheelCommand,
+  serializePresentationChangedEvent,
   serializeTextCommitCommand,
+  setBridgeBackHandler,
+  setBridgeViewerPresentation,
+  setSessionUiEnvelope,
+  subscribeBridgeViewerPresentation,
+  subscribeSessionUiEnvelope,
+  type ViewerPresentationSnapshot,
+  type ViewerUiEnvelope,
 } from "../ohos/src/main/ets/ViewerProtocol.ts"
 
 test("parseNatResponse parses result and error payloads without ArkTS dependency", () => {
@@ -196,4 +211,47 @@ test("clampPageCaptureCropRegion scales CSS rects by density, applies drawable o
   })
   expect(clampPageCaptureCropRegion(500, 500, 20, 20, 2, 0, 0, 400, 400)).toBeNull()
   expect(clampPageCaptureCropRegion(0, 0, 0, 50, 2, 0, 0, 400, 400)).toBeNull()
+})
+
+test("multi-session protocol helpers isolate per-session UI state and bridge presentation", () => {
+  expect(normalizeSessionId("  session-a  ")).toBe("session-a")
+  expect(normalizeSessionId("")).toBe("default")
+  expect(normalizeSessionId(null)).toBe("default")
+  expect(JSON.parse(serializePresentationChangedEvent("drawer"))).toEqual({
+    type: "presentationChanged",
+    presentation: "drawer",
+  })
+
+  const seenA: ViewerUiEnvelope[] = []
+  const seenB: ViewerUiEnvelope[] = []
+  const unsubA = subscribeSessionUiEnvelope("s-a", env => seenA.push(env))
+  const unsubB = subscribeSessionUiEnvelope("s-b", env => seenB.push(env))
+  const envA = { ...createDefaultViewerUiEnvelope(), status: "connected", displayId: 2 }
+  setSessionUiEnvelope("s-a", envA)
+  expect(seenA.at(-1)?.displayId).toBe(2)
+  expect(seenB.at(-1)?.displayId).toBe(0)
+  unsubA()
+  unsubB()
+  clearSessionState("s-a")
+  clearSessionState("s-b")
+
+  const presentations: ViewerPresentationSnapshot[] = []
+  const unsubPres = subscribeBridgeViewerPresentation("bridge-1", snap => presentations.push(snap))
+  setBridgeViewerPresentation("bridge-1", { sessionId: "s-a", inDrawer: true })
+  expect(presentations.at(-1)).toEqual({ sessionId: "s-a", inDrawer: true })
+  expect(isBridgeFullscreenPresented("bridge-1")).toBe(false)
+  setBridgeViewerPresentation("bridge-1", { sessionId: "s-a", inDrawer: false })
+  expect(isBridgeFullscreenPresented("bridge-1")).toBe(true)
+
+  const staleBack = (): boolean => false
+  const activeBack = (): boolean => true
+  setBridgeBackHandler("bridge-1", staleBack)
+  setBridgeBackHandler("bridge-1", activeBack)
+  clearBridgeBackHandler("bridge-1", staleBack)
+  expect(dispatchBridgeBackPress("bridge-1")).toBe(true)
+  clearBridgeBackHandler("bridge-1", activeBack)
+  expect(dispatchBridgeBackPress("bridge-1")).toBe(false)
+
+  unsubPres()
+  clearBridgeViewerHost("bridge-1")
 })
