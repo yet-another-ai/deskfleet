@@ -7,6 +7,7 @@ import PaneHeader from "../components/chrome/PaneHeader.vue"
 import WindowManager from "../components/chrome/WindowManager.vue"
 import type { WindowActiveRequest, WindowItem } from "../components/chrome/window-manager-types.ts"
 import UiScrollArea from "../components/common/UiScrollArea.vue"
+import SessionDesktopPanel from "../components/desktop/SessionDesktopPanel.vue"
 import { useAccountSession } from "../composables/useAccountSession.ts"
 import { useFileTarget } from "../composables/useFileTarget.ts"
 import { usePlatformClient } from "../composables/usePlatformClient.ts"
@@ -19,11 +20,10 @@ const platformClient = usePlatformClient()
 const allowReload = () => platformClient.platform === "web"
 
 const FileTransferPanel = defineRecoverableAsyncComponent(() => import("../components/files/FileTransferPanel.vue"), { allowReload })
-const DesktopView = defineRecoverableAsyncComponent(() => import("./DesktopView.vue"), { allowReload })
 const SystemStatusPanel = defineRecoverableAsyncComponent(() => import("../components/system/SystemStatusPanel.vue"), { allowReload })
 
 const coreTools = [
-  { id: "desktop", labelKey: "remoteControl.desktop", icon: MonitorPlay },
+  { id: "desktop", labelKey: "desktopOverview.title", icon: MonitorPlay },
   { id: "files", labelKey: "files.title", icon: FolderSync },
   { id: "system", labelKey: "systemStatus.title", icon: Activity },
 ] as const
@@ -87,11 +87,6 @@ const machineTerminals = computed(() => currentTarget.value
   : [])
 const createTerminal = computed(() => currentTarget.value ? () => terminals.create() : undefined)
 
-const desktopDisplay = computed(() => {
-  const value = typeof route.query.display === "string" ? Number(route.query.display) : NaN
-  return Number.isSafeInteger(value) && value >= 0 ? value : undefined
-})
-
 const defaultActiveId = computed<string | undefined>(() => {
   if (!machine.value) return undefined
   if (!machine.value.local && hasDesktop.value) return "desktop"
@@ -154,14 +149,7 @@ const activeRequest = computed<WindowActiveRequest | undefined>(() => {
       </div>
     </template>
     <template #panel-desktop="{ active, activated }">
-      <div v-if="activated && !machine.local" class="flex h-full min-h-0 flex-col p-3">
-        <DesktopView
-          :machine-id="machineId"
-          :visible="active"
-          :initial-display-id="desktopDisplay"
-          :auto-connect="route.query.connect === '1'"
-        />
-      </div>
+      <SessionDesktopPanel v-if="activated && !machine.local" :machine-id="machineId" :active="active" class="h-full" />
     </template>
     <template #panel-files="{ activated }">
       <UiScrollArea v-if="activated" orientation="both" class="h-full min-h-0" content-class="flex min-h-full flex-col p-3">

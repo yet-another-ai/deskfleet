@@ -39,7 +39,7 @@ const machines = computed(() => {
 })
 
 function isActiveMachine(machineId: string): boolean {
-  return route.name === "machine-control" && route.params.machineId === machineId
+  return (route.name === "machine-control" || route.name === "machine-desktop") && route.params.machineId === machineId
     && (!account || account.machineId.value === machineId)
 }
 

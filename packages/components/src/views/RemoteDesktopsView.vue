@@ -30,8 +30,8 @@ function refresh(): void {
 
 function open(machineId: string, displayId: number): void {
   account?.openMachineRoute(machineId, {
-    name: "machine-control", params: { machineId },
-    query: { tab: "desktop", display: String(displayId), connect: "1" },
+    name: "machine-desktop", params: { machineId },
+    query: { display: String(displayId), connect: "1" },
   })
 }
 </script>

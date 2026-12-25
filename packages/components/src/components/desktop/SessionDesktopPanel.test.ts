@@ -82,7 +82,7 @@ test("defaults to every display on the Session's machine with bounded, silent, r
   expect(wrapper!.text()).not.toContain("1 fps")
   expect(remote.api.start.mock.calls.map(([options]) => options)).toEqual([1, 2].map(displayId => ({ sessionId: expect.any(String), displayId, fps: 1, bitrateBps: 150_000, maxWidth: 320, maxHeight: 180, preview: true })))
   await wrapper!.get('[data-preview-display="2"] button').trigger("click")
-  expect(current.open).toHaveBeenCalledWith("remote", { name: "machine-control", params: { machineId: "remote" }, query: { tab: "desktop", display: "2", connect: "1" } })
+  expect(current.open).toHaveBeenCalledWith("remote", { name: "machine-desktop", params: { machineId: "remote" }, query: { display: "2", connect: "1" } })
 })
 
 test("previews show monitor metadata and list numbers while routing with opaque IDs", async () => {
@@ -97,7 +97,7 @@ test("previews show monitor metadata and list numbers while routing with opaque 
   expect(second.text()).toContain("Display 2")
   expect(second.text()).not.toContain("65539")
   await second.get("button").trigger("click")
-  expect(current.open).toHaveBeenCalledWith("remote", { name: "machine-control", params: { machineId: "remote" }, query: { tab: "desktop", display: "65539", connect: "1" } })
+  expect(current.open).toHaveBeenCalledWith("remote", { name: "machine-desktop", params: { machineId: "remote" }, query: { display: "65539", connect: "1" } })
 })
 
 test("a native Session preview opens its own machine without navigating away from the Session", async () => {
@@ -267,4 +267,24 @@ test("one failed preview can retry without interrupting the other display", asyn
   await flushPromises()
   expect(TestPeer.instances).toHaveLength(3)
   expect(second.close).not.toHaveBeenCalled()
+})
+
+test("machineId mode shows only that remote machine's previews without a scope switcher and opens full-window machine-desktop", async () => {
+  const current = await setup([desktopMachine("local"), desktopMachine("remote"), desktopMachine("other")])
+  wrapper!.unmount()
+  current.open.mockClear()
+  current.adapters.length = 0
+  const pinia = createPinia()
+  cleanups.push(() => disposePinia(pinia))
+  wrapper = mount(SessionDesktopPanel, {
+    props: { machineId: "remote", active: true },
+    global: { plugins: [pinia, router, i18n], provide: { [accountSessionKey as symbol]: current.account } },
+  })
+  await flushPromises()
+  expect(wrapper.text()).not.toContain("Session machine")
+  expect(wrapper.text()).not.toContain("All machines")
+  expect(current.adapters.map(value => value.machineId)).toEqual(["remote"])
+  expect(wrapper.findAll("[data-preview-display]")).toHaveLength(2)
+  await wrapper.get('[data-preview-display="2"] button').trigger("click")
+  expect(current.open).toHaveBeenCalledWith("remote", { name: "machine-desktop", params: { machineId: "remote" }, query: { display: "2", connect: "1" } })
 })

@@ -220,7 +220,8 @@ machines start collapsed and report when they were last seen.
 | `/worktrees/:worktreeId` | Directory bindings and the owning Session of a session Worktree |
 | `/sessions/:sessionId` | Conversation, tools, permissions, candidate backlog, composer, and agent lifecycle |
 | `/terminals/:terminalId` | Redirects machine terminals to Remote control and Session terminals to their Session's panel |
-| `/machines/:machineId/control` | Machine tools selected by `tab=terminal`, `tab=desktop`, `tab=files`, or `tab=system`; local machines omit Desktop; `terminal` selects a shell |
+| `/machines/:machineId/control` | Machine tools selected by `tab=desktop` (Desktop overview previews), `tab=terminal`, `tab=files`, or `tab=system`; local machines omit Desktop overview; `terminal` selects a shell |
+| `/machines/:machineId/desktop` | Full-window remote desktop viewer for a remote machine (`display` and `connect=1` open a display directly; local machines redirect to `/machines/:machineId/control`) |
 | `/machines/:machineId/terminals` | Redirects to the Terminal tab in Remote control |
 | `/machines/:machineId/desktop` | Redirects to Desktop for remote machines or Terminal for this client's local machine |
 | `/settings/preferences` | Preferences, including launch at startup and the local Agent under This computer |
