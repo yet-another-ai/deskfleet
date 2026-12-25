@@ -2994,6 +2994,7 @@ version = "0.37.0"
 dependencies = [
  "chrono",
  "deskfleet-protocol",
+ "dragonbox_ecma",
  "sea-orm",
  "serde",
  "serde_json",

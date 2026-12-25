@@ -162,10 +162,10 @@ export class AgentElicitations {
 
   async cancel(id?: string, turnId?: string): Promise<void> {
     await this.#journal.serial(this.#sessionId, async () => {
-      const snapshot = await this.#journal.read(this.#sessionId)
-      const elicitations = snapshot.elicitations.filter(row => row.state === "pending" && (!id || row.id === id) && (!turnId || row.turnId === turnId))
+      const snapshot = await this.#journal.pendingRequests(this.#sessionId)
+      const elicitations = snapshot.elicitations.filter(row => (!id || row.id === id) && (!turnId || row.turnId === turnId))
         .map(({ completedAt: _completedAt, ...row }) => ({ ...row, state: "cancelled" as const, response: { action: "cancel" as const }, resolvedAt: timestamp() }))
-      if (elicitations.length) await this.#journal.commit(snapshot, { elicitations,
+      if (elicitations.length) await this.#journal.commit(snapshot.session, { elicitations,
         events: elicitations.map(row => this.#journal.event(this.#sessionId, "elicitation", row)),
       })
       for (const row of elicitations) {

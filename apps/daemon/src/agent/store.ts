@@ -9,8 +9,10 @@ import type {
   AgentPreview, AgentSessionContext, AgentSessionRecord, AgentSnapshot, AgentTurn, SessionOrigin,
 } from "@deskfleet/protocol/agent"
 
-export interface HistoryCursor { afterSeq: string; afterRevision: string }
+export interface HistoryCursor { afterSeq: string; afterRevision: string; snapshotSeq?: string }
 export interface HistoryCapture {
+  /** A proven detail watermark permits a header-only update. */
+  baseSeq?: string
   snapshot: AgentSnapshot
   events: AgentEvent[]
   commands: AgentCommand[]
@@ -25,10 +27,11 @@ export interface AgentPersistence {
   agentList(): Promise<string>
   agentSyncIndex(sessionIds: string[]): Promise<string>
   agentSession(sessionId: string): Promise<string>
+  agentPendingRequests(sessionId: string): Promise<string>
   agentSnapshot(sessionId: string): Promise<string>
   agentSnapshots(sessionIds: string[]): Promise<string>
   agentRecoveryIds(): Promise<string>
-  agentHistory(sessionId: string, afterSeq: string, limit: number): Promise<string>
+  agentHistory(sessionId: string, afterSeq: string, limit: number, pageBytes?: number, tail?: boolean): Promise<string>
   agentCommand(operationId: string): Promise<string>
   agentCommands(sessionId: string): Promise<string>
   agentCommandsSince(sessionId: string, afterRevision: string): Promise<string>
@@ -90,6 +93,12 @@ export class AgentJournal {
     if (!session) throw new AgentSessionNotFoundError()
     return session
   }
+  async pendingRequests(id: string): Promise<Pick<AgentSnapshot, "session" | "permissions" | "elicitations">> {
+    const pending = JSON.parse(await this.native.agentPendingRequests(id))
+    if (!pending) throw new AgentSessionNotFoundError()
+    const [session, permissions, elicitations] = pending
+    return { session, permissions, elicitations }
+  }
   async read(id: string): Promise<AgentSnapshot> {
     const snapshot = JSON.parse(await this.native.agentSnapshot(id)) as AgentSnapshot | null
     if (!snapshot) throw new AgentSessionNotFoundError()
@@ -136,8 +145,12 @@ export class AgentJournal {
   complete(command: AgentCommand, result: unknown): Promise<void> {
     return this.saveCommand({ ...command, status: "completed", result, completedAt: timestamp() })
   }
-  async history(id: string, afterSeq: string, limit = 100, pageBytes = AGENT_MESSAGE_BYTES): Promise<AgentEvent[]> {
+  async history(id: string, afterSeq: string, limit = 100, pageBytes = AGENT_MESSAGE_BYTES, tail = false): Promise<AgentEvent[]> {
     const size = Math.max(1, Math.min(limit, AGENT_HISTORY_MAX_EVENTS))
+    if (tail || pageBytes < AGENT_MESSAGE_BYTES) {
+      const json = await this.native.agentHistory(id, afterSeq, size, Math.min(pageBytes, AGENT_MESSAGE_BYTES), tail)
+      return (JSON.parse(json) as AgentEvent[]).map(compactCommandEvent)
+    }
     const events: AgentEvent[] = []
     let cursor = afterSeq
     let bytes = 0

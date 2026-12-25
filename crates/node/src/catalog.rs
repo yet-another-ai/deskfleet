@@ -626,6 +626,16 @@ impl NativeCatalog {
     }
 
     #[napi]
+    pub async fn agent_pending_requests(&self, session_id: String) -> Result<String> {
+        json(
+            self.catalog
+                .agent_pending_requests(parse_id(session_id)?)
+                .await
+                .map_err(native_error)?,
+        )
+    }
+
+    #[napi]
     pub async fn agent_snapshot(&self, session_id: String) -> Result<String> {
         json(
             self.catalog
@@ -679,10 +689,18 @@ impl NativeCatalog {
         session_id: String,
         after_seq: String,
         limit: u32,
+        page_bytes: Option<u32>,
+        tail: Option<bool>,
     ) -> Result<String> {
         json(
             self.catalog
-                .agent_history(parse_id(session_id)?, parse_id(after_seq)?, limit)
+                .agent_history_page(
+                    parse_id(session_id)?,
+                    parse_id(after_seq)?,
+                    limit,
+                    page_bytes,
+                    tail.unwrap_or(false),
+                )
                 .await
                 .map_err(native_error)?,
         )

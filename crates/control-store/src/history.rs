@@ -7,7 +7,7 @@ use sea_orm::{
     ConnectionTrait, EntityTrait, Set, TransactionTrait,
     sea_query::{
         Alias, BinOper, Expr, ExprTrait, Func, JoinType, OnConflict, Order, Query, SelectStatement,
-        extension::postgres::PgExpr,
+        WindowStatement, extension::postgres::PgExpr,
     },
 };
 
@@ -18,6 +18,7 @@ mod heads;
 mod lifecycle;
 mod purge;
 mod sync;
+mod viewer;
 pub use cleanup::{LegacyHistoryCounts, LegacyHistoryCursor};
 pub use purge::PurgedHistoryCounts;
 use serde_json::{Value, json};
@@ -187,14 +188,51 @@ impl ControlStore {
         Ok(json!({"sessions": rows}))
     }
     pub async fn session_snapshot(&self, machine_id: &str, session_id: &str) -> Result<Value> {
+        self.read_snapshot(
+            machine_id,
+            session_id,
+            Expr::col(sessions::Column::Snapshot),
+        )
+        .await
+    }
+
+    /// A retained viewer gets the same outline as a compact daemon subscription.
+    /// Project before crossing the database connection, including for offline hosts.
+    pub async fn viewer_snapshot(&self, machine_id: &str, session_id: &str) -> Result<Value> {
+        let key = |name: &'static str| Expr::Constant(name.into());
+        let field = |name| Expr::col(sessions::Column::Snapshot).get_json_field(key(name));
+        // SeaQuery lacks WITH ORDINALITY and ordered JSONB aggregation. The
+        // expression takes one JSON array and has no access to other Sessions.
+        let inputs =
+            Expr::cust_with_exprs(include_str!("history/viewer_inputs.sql"), [field("inputs")]);
+        let runs = Func::cust("jsonb_path_query_array")
+            .arg(field("runs"))
+            .arg(key("$[last]"));
+        let mut projection = Func::cust("jsonb_build_object")
+            .arg(key("compact"))
+            .arg(true)
+            .arg(key("inputs"))
+            .arg(inputs)
+            .arg(key("runs"))
+            .arg(Func::coalesce([Expr::from(runs), Expr::val(json!([]))]));
+        for name in ["session", "turns", "permissions", "elicitations"] {
+            projection = projection.arg(key(name)).arg(field(name));
+        }
+        self.read_snapshot(machine_id, session_id, projection.into())
+            .await
+    }
+
+    async fn read_snapshot(
+        &self,
+        machine_id: &str,
+        session_id: &str,
+        projection: Expr,
+    ) -> Result<Value> {
         let row = one_query(
             &self.db,
             Query::select()
-                .columns([
-                    sessions::Column::Snapshot,
-                    sessions::Column::EventSeq,
-                    sessions::Column::ObservedAt,
-                ])
+                .expr_as(projection, sessions::Column::Snapshot)
+                .columns([sessions::Column::EventSeq, sessions::Column::ObservedAt])
                 .from(sessions::Entity)
                 .and_where(Expr::col(sessions::Column::RegistrationId).eq(resource_id(machine_id)?))
                 .and_where(Expr::col(sessions::Column::SessionId).eq(session_id))
@@ -211,6 +249,53 @@ impl ControlStore {
         session_id: &str,
         after: i64,
         limit: u32,
+    ) -> Result<Value> {
+        self.event_page(machine_id, session_id, after, limit, None)
+            .await
+    }
+
+    /// Read only a bounded suffix of the requested range for the temporary
+    /// display while the authoritative daemon subscription is attaching.
+    pub async fn preview_events(
+        &self,
+        machine_id: &str,
+        session_id: &str,
+        after: i64,
+        limit: u32,
+    ) -> Result<Value> {
+        self.event_page(machine_id, session_id, after, limit, Some((true, None)))
+            .await
+    }
+
+    pub async fn viewer_events(
+        &self,
+        machine_id: &str,
+        session_id: &str,
+        after: i64,
+        limit: u32,
+        index: u32,
+        tail: bool,
+    ) -> Result<Value> {
+        if index > 0 && limit != 1 {
+            return Err(Error::Invalid("history content page requires one event"));
+        }
+        self.event_page(
+            machine_id,
+            session_id,
+            after,
+            limit,
+            Some((tail, Some(index))),
+        )
+        .await
+    }
+
+    async fn event_page(
+        &self,
+        machine_id: &str,
+        session_id: &str,
+        after: i64,
+        limit: u32,
+        window: Option<(bool, Option<u32>)>,
     ) -> Result<Value> {
         if after < 0 || limit == 0 || limit > 1000 {
             return Err(Error::Invalid("invalid history cursor or limit"));
@@ -232,20 +317,57 @@ impl ControlStore {
             .order_by(events::Column::Seq, Order::Asc)
             .limit(u64::from(limit))
             .to_owned();
-        let aggregate = Query::select()
-            .expr(Expr::cust_with_exprs(
-                "json_agg($1 ORDER BY $2)",
-                [
-                    Func::coalesce([
-                        Expr::col((Alias::new("page"), events::Column::RecordOriginal)),
-                        Expr::col((Alias::new("page"), events::Column::Record)).cast_as("text"),
-                    ])
-                    .cast_as("json"),
-                    Expr::col((Alias::new("page"), events::Column::Seq)),
-                ],
-            ))
-            .from_subquery(event_page, Alias::new("page"))
-            .to_owned();
+        let mut aggregate = Query::select();
+        aggregate.expr(Expr::cust_with_exprs(
+            "json_agg($1 ORDER BY $2)",
+            [
+                Func::coalesce([
+                    Expr::col((Alias::new("page"), events::Column::RecordOriginal)),
+                    Expr::col((Alias::new("page"), events::Column::Record)).cast_as("text"),
+                ])
+                .cast_as("json"),
+                Expr::col((Alias::new("page"), events::Column::Seq)),
+            ],
+        ));
+        if let Some((tail, part)) = window {
+            // Limit before the window so even a million-event turn sizes at
+            // most one page. A single oversized row defers to the daemon's
+            // paged viewer instead of crossing the preview connection.
+            let body = Func::coalesce([
+                Expr::col(events::Column::RecordOriginal),
+                Expr::col(events::Column::Record).cast_as("text"),
+            ]);
+            let sized = Query::select()
+                .columns([
+                    events::Column::Seq,
+                    events::Column::Record,
+                    events::Column::RecordOriginal,
+                ])
+                .expr_window_as(
+                    Func::sum(Func::cust(Alias::new("octet_length")).arg(body.clone())),
+                    WindowStatement::new()
+                        .order_by(
+                            events::Column::Seq,
+                            if tail { Order::Desc } else { Order::Asc },
+                        )
+                        .to_owned(),
+                    Alias::new("page_bytes"),
+                )
+                .from_subquery(event_page, Alias::new("range"))
+                .to_owned();
+            let bytes = Expr::col(Alias::new("page_bytes"));
+            let mut fits = bytes.clone().lte(256 * 1024);
+            if part.is_some() {
+                // A contiguous viewer must make progress even on a single
+                // oversized event. Project only its requested part below.
+                fits = fits.or(bytes.eq(Func::cust(Alias::new("octet_length")).arg(body)));
+            }
+            aggregate
+                .from_subquery(sized, Alias::new("page"))
+                .and_where(fits);
+        } else {
+            aggregate.from_subquery(event_page, Alias::new("page"));
+        }
         let row = one_query(
             &self.db,
             Query::select()
@@ -264,6 +386,11 @@ impl ControlStore {
         let mut events: Value = row.try_get("", "events")?;
         if let Some(events) = events.as_array_mut() {
             events.iter_mut().for_each(command_storage::compact_event);
+            if let Some((_, Some(index))) = window {
+                for event in events {
+                    viewer::project(event, index)?;
+                }
+            }
         }
         Ok(json!({"events":events,"lastEventSeq":watermark.to_string()}))
     }

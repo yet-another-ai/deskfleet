@@ -6,10 +6,16 @@ export interface AgentSnapshotReference {
   sessionId: string
 }
 
+const updateMethods = new Set([
+  "_deskfleet/session/rename", "_deskfleet/session/read", "_deskfleet/session/unread",
+  "_deskfleet/session/archive", "_deskfleet/session/restore",
+])
+
+export function returnsSessionUpdate(method: string): boolean { return updateMethods.has(method) }
+
 const snapshotMethods = new Set([
-  "_deskfleet/session/create", "_deskfleet/session/fork", "_deskfleet/session/rename", "_deskfleet/session/yolo",
-  "_deskfleet/session/read", "_deskfleet/session/unread", "_deskfleet/session/switch-agent",
-  "_deskfleet/session/resume", "_deskfleet/session/stop", "_deskfleet/session/archive", "_deskfleet/session/restore",
+  ...updateMethods, "_deskfleet/session/create", "_deskfleet/session/fork", "_deskfleet/session/yolo",
+  "_deskfleet/session/switch-agent", "_deskfleet/session/resume", "_deskfleet/session/stop",
 ])
 
 export function isSnapshotReference(value: unknown): value is AgentSnapshotReference {

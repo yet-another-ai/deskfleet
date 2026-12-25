@@ -12,6 +12,6 @@ export interface AgentSignalingApi extends ChannelSignaling {
     liveReady?(): boolean
     list(options?: { background?: boolean; sessionId?: string }): Promise<(AgentSessionRecord & { working?: boolean | "working" | "permission" | "question" })[]>
     snapshot(sessionId: string): Promise<AgentSnapshot>
-    events(sessionId: string, after: string, limit: number): Promise<AgentEvent[]>
+    events(sessionId: string, after: string, limit: number, preview?: boolean, contentPage?: number, tail?: boolean): Promise<AgentEvent[]>
   }
 }

@@ -2,7 +2,8 @@ import type { AgentEvent } from "@deskfleet/protocol/agent"
 import { afterEach, expect, test, vi } from "vitest"
 import { shallowRef } from "vue"
 import { agentEvent, agentInput, agentSnapshot } from "../test/agent.ts"
-import { fitHistoryPage, turnEdges } from "./agent-history-turns.ts"
+import { fetchRange } from "./agent-history.ts"
+import { eventBytes, fitHistoryPage, stagingBytes, turnEdges } from "./agent-history-turns.ts"
 import { useAgentHistoryWindow } from "./agent-history-window.ts"
 import type { AgentSessionView } from "./agent-sessions-shared.ts"
 
@@ -33,6 +34,33 @@ function history(cached = false) {
 }
 
 afterEach(() => { vi.unstubAllGlobals() })
+
+test.each(["head", "tail"] as const)("late small events cannot bridge an evicted %s page boundary", async direction => {
+  const staged = new Map<string, AgentEvent>()
+  const delayed = Promise.withResolvers<void>()
+  // The preferred half alone exceeds 2 MiB. Each individual reply fits
+  // under 256 KiB. The other half has small events that fit the remainder.
+  const largeFirst = direction === "head"
+  const reading = fetchRange({
+    id: "30", active: () => true, committed: new Map(), staged,
+    async page({ afterSeq }) {
+      const after = Number(afterSeq)
+      const large = (after < 1000) === largeFirst
+      if (!large) await delayed.promise
+      return Array.from({ length: 200 }, (_, n) => agentEvent(after + n + 1, "acp", {
+        sessionId: "provider", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "x".repeat(large ? 900 : 10) } },
+      }))
+    },
+  }, "0", "2000", true, direction)
+  await vi.waitFor(() => expect(staged.has(largeFirst ? "1" : "2000")).toBe(true))
+  delayed.resolve()
+  await reading
+  const keys = [...staged.keys()].map(Number).sort((a, b) => a - b)
+  expect(keys.length).toBeLessThan(1000)
+  expect(keys.at(-1)! - keys[0]! + 1).toBe(keys.length)
+  expect(largeFirst ? keys[0] : keys.at(-1)).toBe(largeFirst ? 1 : 2000)
+  expect([...staged.values()].reduce((size, event) => size + eventBytes(event), 0)).toBeLessThanOrEqual(stagingBytes)
+})
 
 function onYield(run: () => void) {
   let now = 0

@@ -625,10 +625,10 @@ export class AgentRuntime {
 
   async cancelPermissions(id?: string, turnId?: string): Promise<void> {
     await this.journal.serial(this.sessionId, async () => {
-      const snapshot = await this.journal.read(this.sessionId)
-      const permissions = snapshot.permissions.filter(permission => permission.state === "pending" && (!id || permission.id === id) && (!turnId || permission.turnId === turnId))
+      const snapshot = await this.journal.pendingRequests(this.sessionId)
+      const permissions = snapshot.permissions.filter(permission => (!id || permission.id === id) && (!turnId || permission.turnId === turnId))
         .map(permission => ({ ...permission, state: "cancelled" as const, resolvedAt: timestamp() }))
-      if (permissions.length) await this.journal.commit(snapshot, { permissions, events: permissions.map(permission => this.journal.event(this.sessionId, "permission", permission)) })
+      if (permissions.length) await this.journal.commit(snapshot.session, { permissions, events: permissions.map(permission => this.journal.event(this.sessionId, "permission", permission)) })
       for (const permission of permissions) {
         this.#permissions.get(permission.id)?.({ outcome: { outcome: "cancelled" } })
         this.#permissions.delete(permission.id)

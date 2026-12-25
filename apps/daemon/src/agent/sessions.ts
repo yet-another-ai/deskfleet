@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto"
 import type { AgentActor, AgentCommand, AgentEvent, AgentMethod, AgentPreview, AgentSnapshot } from "@deskfleet/protocol/agent"
-import { isSnapshotReference } from "@deskfleet/protocol/agent-command-results"
+import { isSnapshotReference, returnsSessionUpdate } from "@deskfleet/protocol/agent-command-results"
 import { validateAgentConfigurationSelection, type AgentConfigurationSelection } from "@deskfleet/protocol/agent-configuration"
 import { auditedElicitationResponse } from "@deskfleet/protocol/agent-elicitation"
 import type { AgentLiveUpdate } from "@deskfleet/protocol/agent-live"
@@ -420,8 +420,9 @@ export class AgentSessions {
       const cursor = requiredString(params.afterSeq, "history cursor")
       if (!/^[0-9]+$/u.test(cursor)) throw new Error("Invalid history cursor")
       if (params.limit !== undefined && (!Number.isSafeInteger(params.limit) || Number(params.limit) <= 0)) throw new Error("Invalid history page size")
+      const bytes = typeof params.pageBytes === "number" ? params.pageBytes : undefined
       return this.journal.history(sessionId, cursor, params.limit as number | undefined,
-        typeof params.pageBytes === "number" ? params.pageBytes : undefined)
+        params.contentPage !== undefined ? Math.min(bytes ?? 256 * 1024, 256 * 1024) : bytes, params.tail === true)
     }
     if (method === "_deskfleet/command/get") {
       return this.journal.command(requiredString(params.operationId, "operation ID"))
@@ -721,7 +722,12 @@ export class AgentSessions {
       })
       throw new Error("Operation ID was reused with different parameters or identity")
     }
-    if (existing.status === "completed") return isSnapshotReference(existing.result) ? this.journal.read(existing.result.sessionId) : existing.result
+    if (existing.status === "completed") {
+      if (!isSnapshotReference(existing.result)) return existing.result
+      return returnsSessionUpdate(method)
+        ? { session: await this.journal.session(existing.result.sessionId) }
+        : this.journal.read(existing.result.sessionId)
+    }
     if (existing.sessionId && (method === "_deskfleet/session/create"
       || method === "_deskfleet/session/fork" && existing.sessionId !== existing.params.sessionId)) return this.journal.read(existing.sessionId)
     if ((method === "_deskfleet/session/archive" || method === "_deskfleet/session/restore") && existing.status === "accepted" && existing.sessionId) return this.#transitions.transition(existing)

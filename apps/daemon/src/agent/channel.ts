@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto"
 import { promisify } from "node:util"
 import { gzip } from "node:zlib"
 import type { AgentLiveUpdate } from "@deskfleet/protocol/agent-live"
+import { historyContentPage } from "@deskfleet/protocol/agent-history-content"
 import {
   AGENT_CHUNK_BYTES, AGENT_MESSAGE_BYTES, compactConversationSnapshot,
   type AgentActor, type AgentEvent, type AgentMethod, type AgentPermission, type AgentPreview, type AgentSnapshot,
@@ -314,15 +315,17 @@ export class AgentChannel {
       }
       let result = await this.#sessions.handle(method as AgentMethod, params, this.#actor)
       if (this.#closed) return
-      // A read receipt or a rename returns another snapshot. Keep the same
-      // representation throughout this viewer's subscription, including mutations.
+      // Keep full-snapshot mutations consistent with this viewer's subscription.
       if (object(result) && object(result.session) && typeof result.session.id === "string"
         && this.#subscriptions.get(result.session.id)?.compact && Array.isArray(result.inputs) && Array.isArray(result.runs)) {
         result = compactConversationSnapshot(result as unknown as AgentSnapshot)
       }
       const compress = object(params) && params.responseEncoding === "gzip"
       if (method === "_deskfleet/session/history" && Array.isArray(result)) {
-        await this.#queueHistory(id, result, compress, pageBytes)
+        const index = object(params) ? params.contentPage : undefined
+        if (index !== undefined && (typeof index !== "number" || !Number.isSafeInteger(index) || index < 0
+          || index > 0 && result.length > 1)) throw new Error("Invalid history content page")
+        await this.#queueHistory(id, result, compress, pageBytes, index, object(params) && params.tail === true)
         return
       }
       if (subscribing && compress) {
@@ -469,7 +472,10 @@ export class AgentChannel {
   }
 
   #forward(event: AgentEvent): void {
-    this.#queue({ jsonrpc: "2.0", method: "_deskfleet/session/event", params: event })
+    // Live control payloads must reach the snapshot reducer intact. Only
+    // immutable transcript bodies can be projected before delivery.
+    const display = this.#subscriptions.get(event.sessionId)?.compact && event.kind === "acp" ? historyContentPage(event) : event
+    this.#queue({ jsonrpc: "2.0", method: "_deskfleet/session/event", params: display })
     if (event.kind !== "permission") return
     const permission = event.payload as AgentPermission
     if (permission.state === "pending") { this.#permission(permission); return }
@@ -530,15 +536,15 @@ export class AgentChannel {
     this.#queue({ jsonrpc: "2.0", id, error: { code, message, ...(data ? { data } : {}) } })
   }
 
-  async #queueHistory(id: RpcId, events: AgentEvent[], compress: boolean, pageBytes = AGENT_MESSAGE_BYTES + 1): Promise<void> {
+  async #queueHistory(id: RpcId, events: AgentEvent[], compress: boolean, pageBytes = AGENT_MESSAGE_BYTES + 1, contentPage?: number, tail = false): Promise<void> {
     const prefix = `{"jsonrpc":"2.0","id":${JSON.stringify(id)},"result":`
     const suffix = "}\n"
     const overhead = Buffer.byteLength(prefix) + suffix.length
     const limit = AGENT_MESSAGE_BYTES + 1 - overhead
     const encoded: string[] = []
     let size = 2 // Array brackets
-    for (const event of events) {
-      const item = JSON.stringify(event)
+    for (const event of tail ? events.toReversed() : events) {
+      const item = JSON.stringify(contentPage === undefined ? event : historyContentPage(event, contentPage))
       const nextSize = size + Buffer.byteLength(item) + (encoded.length ? 1 : 0)
       // The soft target includes the uncompressed NDJSON envelope. A single
       // larger event must still advance the cursor, up to the hard wire cap.
@@ -549,7 +555,8 @@ export class AgentChannel {
       size = nextSize
       encoded.push(item)
     }
-    // Continue with the last event's seq if the byte budget shortened this page.
+    // Reply in sequence order even when the byte budget cuts the prefix.
+    if (tail) encoded.reverse()
     const json = await encodeResult(`[${encoded.join(",")}]`, size, compress)
     this.#queueBytes(Buffer.from(prefix + json + suffix), this.#history)
   }

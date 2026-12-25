@@ -1,4 +1,4 @@
-import type { AgentCommand, AgentSnapshot } from "@deskfleet/protocol/agent"
+import type { AgentCommand, AgentSessionUpdate } from "@deskfleet/protocol/agent"
 import type { WorktreePreferences } from "@deskfleet/protocol/worktree-preferences"
 import type { DaemonCatalog } from "../machine/catalog.ts"
 import type { TerminalSessions } from "../terminals/terminals.ts"
@@ -43,31 +43,31 @@ export class SessionTransitions {
   }
 
   /** Archives or restores the command's Session. */
-  transition(command: AgentCommand): Promise<AgentSnapshot> {
+  transition(command: AgentCommand): Promise<AgentSessionUpdate> {
     const { journal, catalog, admissions } = this.#host
     const sessionId = command.sessionId!
     return this.#after(sessionId, async () => {
       if (command.method === "_deskfleet/session/archive") {
         await this.#archive(sessionId)
-        const snapshot = await journal.read(sessionId)
-        await admissions.synchronize(snapshot.session)
-        await journal.complete(command, snapshot)
-        return snapshot
+        const session = await journal.session(sessionId)
+        await admissions.synchronize(session)
+        await journal.complete(command, { session })
+        return { session }
       }
       await journal.serial(sessionId, async () => {
-        const snapshot = await journal.read(sessionId)
-        if (snapshot.session.archiveState === "archiving") throw new Error("Finish archiving this Session before restoring it")
-        if (snapshot.session.archiveState === "active") return
+        const current = await journal.session(sessionId)
+        if (current.archiveState === "archiving") throw new Error("Finish archiving this Session before restoring it")
+        if (current.archiveState === "active") return
         await admissions.allocate(command, "restore", async admissionGeneration => {
           await catalog.restoreSessionWorktree(sessionId)
-          const session = { ...snapshot.session, admissionGeneration, archiveState: "active" as const, updatedAt: timestamp() }
-          await journal.commit(snapshot, { session, events: [journal.event(sessionId, "session", session)] })
+          const session = { ...current, admissionGeneration, archiveState: "active" as const, updatedAt: timestamp() }
+          await journal.commit(current, { session, events: [journal.event(sessionId, "session", session)] })
           return session
         })
       })
-      const snapshot = await journal.read(sessionId)
-      await journal.complete(command, snapshot)
-      return snapshot
+      const session = await journal.session(sessionId)
+      await journal.complete(command, { session })
+      return { session }
     })
   }
 
@@ -79,8 +79,7 @@ export class SessionTransitions {
       const current = await journal.session(sessionId)
       if (current.archiveState !== "archiving" || !["ready", "provision_failed"].includes(current.lifecycle)) return
       await this.#archive(sessionId)
-      const snapshot = await journal.read(sessionId)
-      await admissions.synchronize(snapshot.session)
+      await admissions.synchronize(await journal.session(sessionId))
     })
   }
 
@@ -116,29 +115,29 @@ export class SessionTransitions {
       return JSON.stringify(preferences.cleanup) === JSON.stringify(settings)
     }
     const alreadyArchived = await journal.serial(sessionId, async () => {
-      const snapshot = await journal.read(sessionId)
+      const current = await journal.session(sessionId)
       if (automatic) {
         if (!await settingsUnchanged(automatic.settings)) return "skip"
-        if (this.#host.closed() || snapshot.session.lastEventSeq !== automatic.sequence || !cleanupSessionIdle(snapshot)
+        if (this.#host.closed() || current.lastEventSeq !== automatic.sequence || !cleanupSessionIdle(await journal.read(sessionId))
           || presence.userIds(sessionId).length) return "skip"
         const worktree = await catalog.sessionWorktree(sessionId)
         if (worktree && terminals?.list().some(terminal => terminal.worktreeId === worktree.id && terminal.status === "running" && terminal.kind !== "acp")) return "skip"
         const inspection = await catalog.inspectSessionWorktreeCleanup(sessionId, automatic.settings.keepLocalChanges)
         if (!inspection?.hasCheckouts || inspection.protected || presence.userIds(sessionId).length) return "skip"
         if (automatic.git !== undefined && worktreeCleanupFingerprint(inspection) !== automatic.git) return "skip"
-        if (snapshot.session.archiveState === "archived") {
+        if (current.archiveState === "archived") {
           if (automatic.settings.archived && await settingsUnchanged(automatic.settings)) {
             await catalog.cleanupSessionWorktree(sessionId, automatic.settings.keepLocalChanges)
           }
           return "skip"
         }
-        if (snapshot.session.archiveState !== "active") return "skip"
+        if (current.archiveState !== "active") return "skip"
       }
-      if (!["ready", "provision_failed"].includes(snapshot.session.lifecycle)) throw new Error("Wait for Session provisioning or deletion before archiving")
-      if (snapshot.session.archiveState === "archived") return true
+      if (!["ready", "provision_failed"].includes(current.lifecycle)) throw new Error("Wait for Session provisioning or deletion before archiving")
+      if (current.archiveState === "archived") return true
       await catalog.prepareSessionWorktreeArchive(sessionId)
-      const session = { ...snapshot.session, archiveState: "archiving" as const, updatedAt: timestamp() }
-      await journal.commit(snapshot, { session, events: [journal.event(sessionId, "session", session)] })
+      const session = { ...current, archiveState: "archiving" as const, updatedAt: timestamp() }
+      await journal.commit(current, { session, events: [journal.event(sessionId, "session", session)] })
       return false
     })
     if (alreadyArchived === "skip") return
@@ -154,13 +153,13 @@ export class SessionTransitions {
     if (errors.length) throw new AggregateError(errors, "Session resources could not all be closed; retry archive")
     if (!automatic) await catalog.archiveSessionWorktree(sessionId)
     await journal.serial(sessionId, async () => {
-      const snapshot = await journal.read(sessionId)
-      if (snapshot.session.lifecycle === "deleting") return
+      const current = await journal.session(sessionId)
+      if (current.lifecycle === "deleting") return
       const removed = !automatic || (!this.#host.closed() && !presence.userIds(sessionId).length
         && await settingsUnchanged(automatic.settings)
         && await catalog.cleanupSessionWorktree(sessionId, automatic.settings.keepLocalChanges, automatic.git))
-      const session = { ...snapshot.session, archiveState: removed ? "archived" as const : "active" as const, updatedAt: timestamp() }
-      await journal.commit(snapshot, { session, events: [journal.event(sessionId, "session", session)] })
+      const session = { ...current, archiveState: removed ? "archived" as const : "active" as const, updatedAt: timestamp() }
+      await journal.commit(current, { session, events: [journal.event(sessionId, "session", session)] })
     })
   }
 
@@ -168,9 +167,9 @@ export class SessionTransitions {
     const { journal, catalog, admissions } = this.#host
     const sessionId = command.sessionId!
     await journal.serial(sessionId, async () => {
-      const snapshot = await journal.read(sessionId)
-      const session = { ...snapshot.session, lifecycle: "deleting" as const, updatedAt: timestamp() }
-      await journal.commit(snapshot, { session, events: [journal.event(sessionId, "session", session)] })
+      const current = await journal.session(sessionId)
+      const session = { ...current, lifecycle: "deleting" as const, updatedAt: timestamp() }
+      await journal.commit(current, { session, events: [journal.event(sessionId, "session", session)] })
     })
     await this.#host.runtime(sessionId).stop()
     const deleted = await journal.session(sessionId)

@@ -1,8 +1,8 @@
+<script setup lang="ts">
 import { ArrowUpRight, Pin } from "@lucide/vue"
-import type { Meta, StoryObj } from "@storybook/vue3-vite"
 import { ref } from "vue"
 import type { AgentEvent, AgentSnapshot } from "@deskfleet/protocol/agent"
-import SessionPeekDialog from "../session/SessionPeekDialog.vue"
+import SessionPeekDialog, { type SessionPeekAction } from "../session/SessionPeekDialog.vue"
 
 const author = { kind: "user" as const, userId: "Lemon", sourceMachine: { originId: "mac", id: "m1" } }
 const turns: readonly [string, string][] = [
@@ -25,38 +25,31 @@ const events: AgentEvent[] = turns.flatMap(([, reply], idx) => [
   { sessionId: "peek-demo-1", seq: String(idx * 2 + 2), kind: "acp", payload: { sessionId: "provider-session", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: reply } } }, createdAt: "2026-12-24T08:01:00Z", runGeneration: 1, turnId: `t${idx + 1}` },
 ])
 
-const meta = {
-  title: "Interactive & Collapsible/Pickers & Menus/SessionPeekDialog",
-  component: SessionPeekDialog,
-  tags: ["autodocs"],
-  args: {
-    sessionId: "peek-demo-1",
-    title: "Implement iOS-style long-press session peek",
-    machineName: "MacBook Pro",
-    context: "worktree",
-    online: true,
-    initialPreview: { snapshot, events, hasEarlier: true },
-  },
-  render: args => ({
-    components: { SessionPeekDialog },
-    setup() {
-      const open = ref(true)
-      const status = ref("Current route: /sessions/current-page")
-      const actions = [
-        { id: "open", label: "Open session", icon: ArrowUpRight, tone: "accent" as const, run: () => { status.value = `Navigated to /sessions/${args.sessionId}` } },
-        { id: "pin", label: "Pin session", icon: Pin, run: () => { status.value = "Pinned session" } },
-      ]
-      return { args, open, status, actions }
-    },
-    template: `
+const open = ref(true)
+const status = ref("Viewing /sessions/current-page")
+const actions: SessionPeekAction[] = [
+  { id: "open", label: "Open session", icon: ArrowUpRight, tone: "accent", run: () => { status.value = `Navigated to /sessions/${snapshot.session.id}` } },
+  { id: "pin", label: "Pin session", icon: Pin, run: () => { status.value = "Pinned session" } },
+]
+</script>
+
+<template>
+  <Story title="Interactive & Collapsible/Pickers & Menus/SessionPeekDialog">
+    <Variant title="Default" auto-props-disabled>
       <div class="flex flex-col items-start gap-3 p-4">
         <p class="m-0 text-sm text-ui-text-muted">{{ status }}</p>
         <button type="button" class="rounded-lg border border-ui-border bg-ui-surface px-3 py-1.5 text-sm hover:bg-ui-hover" @click="open = true">Open Peek Preview</button>
-        <SessionPeekDialog v-if="open" v-bind="args" :actions="actions" @close="open = false" />
+        <SessionPeekDialog
+          v-if="open"
+          :session-id="snapshot.session.id"
+          :title="snapshot.session.title"
+          machine-name="MacBook Pro"
+          context="worktree"
+          :initial-preview="{ snapshot, events, hasEarlier: true }"
+          :actions="actions"
+          @close="open = false"
+        />
       </div>
-    `,
-  }),
-} satisfies Meta<typeof SessionPeekDialog>
-
-export default meta
-export const Default: StoryObj<typeof meta> = {}
+    </Variant>
+  </Story>
+</template>

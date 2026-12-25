@@ -8,6 +8,7 @@ pub struct Model {
     pub lifecycle: String,
     pub archive_state: String,
     pub last_event_seq: i64,
+    pub detail_seq: i64,
     pub record_json: String,
 }
 

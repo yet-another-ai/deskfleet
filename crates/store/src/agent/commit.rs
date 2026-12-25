@@ -272,7 +272,10 @@ impl LocalCatalog {
                 .await?;
                 events.push(event);
             }
-            save_session(&db, current).await?;
+            let detail_changed = !changes.inputs.is_empty()
+                || !changes.permissions.is_empty()
+                || !changes.elicitations.is_empty();
+            save_session(&db, current, detail_changed).await?;
         }
         db.commit().await?;
         Ok(AgentCommitResult { events, session })
@@ -282,24 +285,27 @@ impl LocalCatalog {
 pub(super) async fn save_session(
     db: &impl ConnectionTrait,
     session: &AgentSessionRecord,
+    detail_changed: bool,
 ) -> Result<(), StoreError> {
+    let mut update = OnConflict::column(agent_session::Column::SessionId);
+    update.update_columns([
+        agent_session::Column::Lifecycle,
+        agent_session::Column::ArchiveState,
+        agent_session::Column::LastEventSeq,
+        agent_session::Column::RecordJson,
+    ]);
+    if detail_changed {
+        update.update_column(agent_session::Column::DetailSeq);
+    }
     agent_session::Entity::insert(agent_session::ActiveModel {
         session_id: Set(session.id.as_i64()),
         lifecycle: Set(session.lifecycle.as_str().to_owned()),
         archive_state: Set(session.archive_state.as_str().to_owned()),
         last_event_seq: Set(session.last_event_seq.as_i64()),
+        detail_seq: Set(session.last_event_seq.as_i64()),
         record_json: Set(serde_json::to_string(session)?),
     })
-    .on_conflict(
-        OnConflict::columns([agent_session::Column::SessionId])
-            .update_columns([
-                agent_session::Column::Lifecycle,
-                agent_session::Column::ArchiveState,
-                agent_session::Column::LastEventSeq,
-                agent_session::Column::RecordJson,
-            ])
-            .to_owned(),
-    )
+    .on_conflict(update)
     .exec_without_returning(db)
     .await?;
     Ok(())

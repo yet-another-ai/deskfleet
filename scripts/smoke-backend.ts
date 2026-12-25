@@ -8,7 +8,7 @@ import { promisify } from "node:util"
 import type { CatalogSnapshot, CatalogWorkspace } from "../crates/node/index.ts"
 import { startDaemon } from "../apps/daemon/src/daemon.ts"
 import { DaemonClient } from "../apps/daemon/src/control/client.ts"
-import type { AgentCommand, AgentEvent, AgentSnapshot } from "../packages/protocol/src/agent.ts"
+import type { AgentCommand, AgentEvent, AgentSessionUpdate, AgentSnapshot } from "../packages/protocol/src/agent.ts"
 import type { AgentProviderConfig, ProviderSnapshot } from "../packages/protocol/src/provider.ts"
 import type { TerminalSummary } from "../packages/protocol/src/terminal.ts"
 import { BackendAgent } from "./fixtures/backend-agent.ts"
@@ -71,6 +71,8 @@ try {
     const controlDirectory = join(directory, `daemon-${index}`)
     await mkdir(repository)
     await execute("git", ["init", repository])
+    // Restoring the fixture's LF content must leave a clean checkout on Windows too.
+    await execute("git", ["-C", repository, "config", "--local", "core.autocrlf", "false"])
     await writeFile(join(repository, "README.md"), `machine ${index}\n`)
     await execute("git", ["-C", repository, "add", "."])
     await execute("git", ["-C", repository, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--no-gpg-sign", "-m", "fixture"])
@@ -121,6 +123,12 @@ try {
   const sessionId = sessions[0]!.session.id
   const sessionPath = `/teams/${teamId}/machines/${machines[0]}/sessions/${sessionId}`
   const readCentral = () => member<{ snapshot: AgentSnapshot; lastEventSeq: string }>(sessionPath)
+  const synchronizedSnapshot = async ({ session }: AgentSessionUpdate) => {
+    const { snapshot } = await until(readCentral, value => value.snapshot.session.archiveState === session.archiveState
+      && BigInt(value.lastEventSeq) >= BigInt(session.lastEventSeq)
+      && value.lastEventSeq === value.snapshot.session.lastEventSeq, `synchronized ${session.archiveState} Session journal`)
+    return snapshot
+  }
   await until(() => member<{ sessions: AgentSnapshot[] }>(`/teams/${teamId}/machines/${machines[0]}/sessions`), page => page.sessions.some(row => row.session.id === sessionId), "initial Agent history synchronization")
   const agent = await connectBackendPeer({ backend, token: bob.token, teamId, machineId: machines[0]!, purpose: "agent", request: member })
   closePeers.push(agent.close)
@@ -158,17 +166,18 @@ try {
   const output = () => terminal.messages.flatMap(message => message.event?.kind === "output" ? [Buffer.from(message.event.data, "base64").toString("utf8")] : []).join("")
   await until(output, text => text.includes("deskfleet-retained-terminal"), "native terminal output over WebRTC")
   const archiveId = randomUUID()
-  const archived = await rpc<AgentSnapshot>(machines[0]!, "_deskfleet/session/archive", { sessionId, operationId: archiveId }, member)
+  const archived = await rpc<AgentSessionUpdate>(machines[0]!, "_deskfleet/session/archive", { sessionId, operationId: archiveId }, member)
   assert.equal(archived.session.archiveState, "archived")
-  assert.ok(archived.permissions.every(permission => permission.state !== "pending"))
-  assert.equal(archived.inputs[1]!.state, "pending")
+  const archivedSnapshot = await synchronizedSnapshot(archived)
+  assert.ok(archivedSnapshot.permissions.every(permission => permission.state !== "pending"))
+  assert.equal(archivedSnapshot.inputs[1]!.state, "pending")
   assert.equal((await rpc<TerminalSummary[]>(machines[0]!, "terminalList", {}, member)).find(value => value.id === terminalId)?.status, "interrupted")
   assert.equal(await readFile(join(cwd, "README.md"), "utf8"), "uncommitted smoke changes\n")
   assert.equal(await readFile(join(cwd, "untracked.txt"), "utf8"), "retained untracked smoke file\n")
   await assert.rejects(agent.rpc("_deskfleet/input/submit", { sessionId, operationId: randomUUID(), delivery: "backlog", content: [{ type: "text", text: "blocked" }] }), /Restore this Session/u)
   await assert.rejects(rpc(machines[0]!, "terminalDial", { mode: "create", terminalId: randomUUID(), worktreeId: worktree.id, cols: 80, rows: 24 }), /Restore this Session/u)
   const starts = providers[0]!.managedStarts
-  const restored = await rpc<AgentSnapshot>(machines[0]!, "_deskfleet/session/restore", { sessionId, operationId: randomUUID() }, member)
+  const restored = await rpc<AgentSessionUpdate>(machines[0]!, "_deskfleet/session/restore", { sessionId, operationId: randomUUID() }, member)
   assert.equal(restored.session.archiveState, "active")
   assert.equal(await readFile(join(cwd, "README.md"), "utf8"), "uncommitted smoke changes\n")
   assert.equal(await readFile(join(cwd, "untracked.txt"), "utf8"), "retained untracked smoke file\n")
@@ -185,18 +194,15 @@ try {
   // Default protection retains dirty checkouts, but a clean checkout is reclaimed.
   await writeFile(join(cwd, "README.md"), "machine 0\n")
   await rm(join(cwd, "untracked.txt"))
-  const cleaned = await rpc<AgentSnapshot>(machines[0]!, "_deskfleet/session/archive", { sessionId, operationId: randomUUID() }, member)
+  const cleaned = await rpc<AgentSessionUpdate>(machines[0]!, "_deskfleet/session/archive", { sessionId, operationId: randomUUID() }, member)
   assert.equal(cleaned.session.archiveState, "archived")
   await assert.rejects(readdir(cwd), { code: "ENOENT" })
-  const recreated = await rpc<AgentSnapshot>(machines[0]!, "_deskfleet/session/restore", { sessionId, operationId: randomUUID() }, member)
+  const recreated = await rpc<AgentSessionUpdate>(machines[0]!, "_deskfleet/session/restore", { sessionId, operationId: randomUUID() }, member)
   assert.equal(recreated.session.archiveState, "active")
-  assert.equal(recreated.inputs[1]!.state, "pending")
   assert.equal(await readFile(join(cwd, "README.md"), "utf8"), "machine 0\n")
   await assert.rejects(readFile(join(cwd, "untracked.txt")), { code: "ENOENT" })
   assert.equal(providers[0]!.managedStarts, starts)
-  await until(readCentral, value => value.snapshot.session.archiveState === "active"
-    && BigInt(value.lastEventSeq) >= BigInt(recreated.session.lastEventSeq)
-    && value.lastEventSeq === value.snapshot.session.lastEventSeq, "complete synchronized archive and restore journal")
+  assert.equal((await synchronizedSnapshot(recreated)).inputs[1]!.state, "pending")
   const { commands: audit } = await member<{ commands: AgentCommand[] }>(`${sessionPath}/commands`)
   assert.equal(audit.find(command => command.operationId === archiveId)?.status, "completed")
   assert.ok(audit.find(command => command.operationId === archiveId)?.result)

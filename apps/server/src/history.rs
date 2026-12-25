@@ -61,6 +61,9 @@ pub async fn sync_histories(
         results.push(match ingest(&s, &m, history).await {
             Ok(seq) => json!({"sessionId": id, "lastEventSeq": seq}),
             Err(error) if error.code == "machine_credential_rejected" => return Err(error),
+            Err(error) if error.code == "history_base_missing" => {
+                json!({"sessionId": id, "error": error.message, "code": error.code})
+            }
             Err(error) => json!({"sessionId": id, "error": error.message}),
         });
     }

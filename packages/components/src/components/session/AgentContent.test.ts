@@ -5,6 +5,10 @@ import { computed } from "vue"
 import { afterEach, expect, test, vi } from "vitest"
 import type { FilesApi } from "@deskfleet/client/files"
 import type { AgentInput } from "@deskfleet/protocol/agent"
+import { historyContentPage } from "@deskfleet/protocol/agent-history-content"
+import { agentEvent, agentInput, agentSnapshot } from "../../test/agent.ts"
+import { useAgentSessionsStore } from "../../stores/agent-sessions.ts"
+import { projectConversation } from "../../services/agent-conversation.ts"
 import { i18n } from "../../i18n/index.ts"
 import { router } from "../../router/index.ts"
 import { agentResourceContextKey, type AgentResourceContext } from "../../services/agent-resources.ts"
@@ -33,6 +37,30 @@ function render(content: AgentInput["content"], files: Partial<FilesApi> = {}): 
     },
   })
 }
+
+test("oversized input pages replace the one visible body and retry failed reads in place", async () => {
+  const input = agentInput({ state: "delivered", content: [{ type: "text", text: "a".repeat(70_000) }] })
+  const event = historyContentPage(agentEvent(7, "input", input))
+  const entry = projectConversation([event], { ...agentSnapshot(), inputs: [input] })[0]
+  if (entry?.kind !== "input") throw new Error("Missing projected input")
+  render(entry.input.content)
+  const store = useAgentSessionsStore()
+  const load = vi.spyOn(store, "readHistoryPart").mockRejectedValueOnce(new Error("offline")).mockResolvedValue("second part")
+  const [back, next] = wrapper!.findAll("button")
+  const body = () => wrapper!.get("[data-reading-surface]").text()
+  expect(body()).toHaveLength(32 * 1024)
+  expect(load).not.toHaveBeenCalled()
+  await next!.trigger("click")
+  await flushPromises()
+  expect(wrapper!.get("[role=alert]").text()).toBe("offline")
+  await next!.trigger("click")
+  await flushPromises()
+  expect(load).toHaveBeenLastCalledWith("30", "7", 1)
+  expect(body()).toBe("second part")
+  await back!.trigger("click")
+  expect(body()).toHaveLength(32 * 1024)
+  expect(load).toHaveBeenCalledTimes(2)
+})
 
 test("renders an embedded Markdown resource as an inline document with a source lens", async () => {
   const readResource = vi.fn()

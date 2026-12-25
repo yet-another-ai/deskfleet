@@ -232,6 +232,55 @@ async fn snapshot_pages_and_recovery_filter_keep_session_boundaries() {
 }
 
 #[tokio::test]
+async fn metadata_capture_skips_only_details_covered_by_the_receivers_ack() {
+    use deskfleet_store::HistoryCursor;
+    let local = LocalCatalog::open_in_memory("metadata-capture")
+        .await
+        .unwrap();
+    let session = create(&local).await.session;
+    let submitted = command(&local, Some(session.id)).await;
+    let input = input(&local, &submitted, 2).await;
+    let mut submit = transaction(&session);
+    submit.inputs.push(input.clone());
+    submit.command = Some(submitted);
+    submit.events = vec![
+        event(session.id, EventKind::Session, &session),
+        event(session.id, EventKind::Input, &input),
+    ];
+    let mut current = local.agent_commit(submit).await.unwrap().session.unwrap();
+    let mut rename = transaction(&current);
+    current.title = "After acknowledgement".into();
+    rename.session = Some(current.clone());
+    rename
+        .events
+        .push(event(current.id, EventKind::Session, &current));
+    local.agent_commit(rename).await.unwrap();
+    for (after, snapshot) in [(1, None), (2, None), (1, Some(2)), (2, Some(1))] {
+        let cursor = HistoryCursor {
+            after_seq: after.into(),
+            after_revision: (-1).into(),
+            snapshot_seq: snapshot.map(Into::into),
+        };
+        let capture = local
+            .agent_history_captures([(session.id, cursor)].into())
+            .await
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert_eq!(capture.snapshot.session.title, current.title);
+        assert_eq!(capture.events[0].seq.as_i64(), after + 1);
+        if snapshot.unwrap_or(after) == 1 {
+            assert!(capture.base_seq.is_none());
+            assert_eq!(capture.snapshot.inputs, std::slice::from_ref(&input));
+        } else {
+            assert_eq!(capture.base_seq.unwrap().as_i64(), 2);
+            assert!(capture.snapshot.inputs.is_empty());
+        }
+    }
+    local.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn history_capture_pages_keep_independent_session_and_receipt_cursors() {
     use deskfleet_store::HistoryCursor;
     let local = LocalCatalog::open_in_memory("history-capture")
@@ -253,6 +302,7 @@ async fn history_capture_pages_keep_independent_session_and_receipt_cursors() {
             HistoryCursor {
                 after_seq: after.into(),
                 after_revision: after_revision.into(),
+                snapshot_seq: None,
             },
         );
         sessions.push((session.id, after_revision));

@@ -41,6 +41,18 @@ test("partial durable coverage keeps only the uncovered tail visible until the c
   expect(tails.after("session", "0")).toEqual([])
 })
 
+test("preview overflow waits for durable commits and tracks subsequent offsets", () => {
+  const tails = new AgentPreviews()
+  const burst = Array.from({ length: 20 }, () => draft("x".repeat(20_000)))
+  expect(tails.receive(preview(burst))).toBe(true)
+  expect(JSON.stringify(tails.after("session", "0")).length * 2).toBeLessThan(512 * 1024)
+  expect(tails.receive(preview([draft("more")], { offset: 20 }))).toBe(false)
+  tails.committed("session", "30")
+  expect(tails.has("session")).toBe(true)
+  tails.committed("session", "31")
+  expect(tails.has("session")).toBe(false)
+})
+
 test("display sequence arithmetic preserves durable bases beyond the safe integer limit", () => {
   const tails = new AgentPreviews()
   tails.receive(preview([draft("a"), draft("b")], { baseSeq: "9007199254740992" }))

@@ -348,13 +348,19 @@ async fn postgres_http_permissions_replication_and_signaling() {
     let create = json!({"teamId":team_id,"machineId":machine_id,"purpose":"agent"});
     let batch = json!([
         {"sessionId":"missing", "snapshotSeq":"0", "events":[]},
-        {"sessionId":"1", "snapshotSeq":"3", "events":[]}
+        {"sessionId":"1", "snapshotSeq":"3", "events":[]},
+        {"sessionId":"1", "baseSeq":"4", "snapshot":{"session":{"id":"1","lastEventSeq":"4"},"runs":[],"turns":[]},"events":[]}
     ]);
     let response = call!(post, "/api/daemon/history/batch", machine_token, &batch);
     assert_eq!(response.status(), StatusCode::OK);
     let results: Value = test::read_body_json(response).await;
     assert!(results[0]["error"].is_string());
     assert_eq!(results[1], json!({"sessionId":"1","lastEventSeq":"0"}));
+    assert_eq!(results[2]["code"], "history_base_missing");
+    let response = call!(post, "/api/daemon/history", machine_token, &batch[2]);
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    let result: Value = test::read_body_json(response).await;
+    assert_eq!(result["error"]["code"], "history_base_missing");
     assert_eq!(
         call!(post, "/api/peers", token, &create).status(),
         StatusCode::SERVICE_UNAVAILABLE

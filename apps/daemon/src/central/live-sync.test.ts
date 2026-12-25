@@ -178,7 +178,7 @@ test("restart, a lost receipt ACK and a server rollback use independent durable 
   f.hooks.history = async () => {}
   f.sync.enable()
   await f.sync.flush()
-  assert.deepEqual(f.reads.at(-1), {"1": {afterSeq: "0", afterRevision: "8"}})
+  assert.deepEqual(f.reads.at(-1), {"1": {afterSeq: "0", afterRevision: "8", snapshotSeq: "1"}})
 })
 
 test("a reconnect and live updates do not wait on a timed-out history POST", async t => {
