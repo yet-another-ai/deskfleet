@@ -19,7 +19,9 @@ use deskfleet_input::{Backend, InputError};
 use parking_lot::Mutex;
 use tokio::sync::Notify;
 
-use crate::media::{DesktopConfig, MediaError, Packet, budget::CaptureBudget, pipeline::CaptureBatch};
+use crate::media::{
+    DesktopConfig, MediaError, Packet, budget::CaptureBudget, pipeline::CaptureBatch,
+};
 use crate::rtc::BitrateController;
 
 const MAX_GRPC_FRAME_BYTES: usize = 32 * 1024 * 1024;
@@ -296,8 +298,10 @@ pub async fn send_emulator_action(id: String, action: String) -> Result<(), Stri
     Ok(())
 }
 
+type RawRgbaFrame = (u32, u32, Vec<u8>, u64);
+
 struct FrameSlot {
-    latest: Mutex<Option<(u32, u32, Vec<u8>, u64)>>,
+    latest: Mutex<Option<RawRgbaFrame>>,
     error: Mutex<Option<String>>,
     closed: AtomicBool,
 }
@@ -356,7 +360,11 @@ impl EmulatorCapture {
             closed: AtomicBool::new(false),
         });
         let stop_flag = Arc::new(AtomicBool::new(false));
-        let (slot_bg, stop_bg, key) = (Arc::clone(&slot), Arc::clone(&stop_flag), resolved_id.clone());
+        let (slot_bg, stop_bg, key) = (
+            Arc::clone(&slot),
+            Arc::clone(&stop_flag),
+            resolved_id.clone(),
+        );
 
         let task = runtime.spawn(async move {
             let start = Instant::now();
@@ -384,7 +392,8 @@ impl EmulatorCapture {
                         break;
                     }
                     Err(status) => {
-                        *slot_bg.error.lock() = Some(format!("Android Emulator stream failed: {status}"));
+                        *slot_bg.error.lock() =
+                            Some(format!("Android Emulator stream failed: {status}"));
                         slot_bg.closed.store(true, Ordering::Release);
                         break;
                     }
@@ -431,9 +440,18 @@ impl EmulatorCapture {
         }
     }
 
-    pub(crate) fn poll(&mut self, keyframe: bool, video_paused: bool) -> Result<CaptureBatch, MediaError> {
+    pub(crate) fn poll(
+        &mut self,
+        keyframe: bool,
+        video_paused: bool,
+    ) -> Result<CaptureBatch, MediaError> {
         if self.slot.closed.load(Ordering::Acquire) {
-            let msg = self.slot.error.lock().clone().unwrap_or_else(|| "Android Emulator stream closed".into());
+            let msg = self
+                .slot
+                .error
+                .lock()
+                .clone()
+                .unwrap_or_else(|| "Android Emulator stream closed".into());
             return Err(CaptureError::Platform(msg).into());
         }
         self.pending_keyframe |= keyframe;
@@ -455,13 +473,21 @@ impl EmulatorCapture {
         if let Some(enc) = self.encoder.as_mut() {
             let dur = Duration::from_secs_f64(1.0 / self.fps);
             for pkt in enc.poll_output().map_err(MediaError::VideoEncoder)? {
-                packets.push(Packet::Video(pkt.data.into(), dur, pkt.timestamp_ns, pkt.is_keyframe));
+                packets.push(Packet::Video(
+                    pkt.data.into(),
+                    dur,
+                    pkt.timestamp_ns,
+                    pkt.is_keyframe,
+                ));
             }
         }
         if packets.is_empty() {
             std::thread::sleep(Duration::from_millis(8));
         }
-        Ok(CaptureBatch { packets, encoder_started: self.encoder.is_some() })
+        Ok(CaptureBatch {
+            packets,
+            encoder_started: self.encoder.is_some(),
+        })
     }
 
     fn next_ts(&mut self, suggested: u64) -> u64 {
@@ -498,7 +524,12 @@ impl EmulatorCapture {
         }
         let dur = Duration::from_secs_f64(1.0 / self.fps);
         for pkt in enc.encode(&frame).map_err(MediaError::VideoEncoder)? {
-            packets.push(Packet::Video(pkt.data.into(), dur, pkt.timestamp_ns, pkt.is_keyframe));
+            packets.push(Packet::Video(
+                pkt.data.into(),
+                dur,
+                pkt.timestamp_ns,
+                pkt.is_keyframe,
+            ));
         }
         self.retained = Some(frame);
         Ok(())
@@ -527,17 +558,27 @@ impl Drop for EmulatorCapture {
 fn rgba_to_even_bgra(width: u32, height: u32, mut rgba: Vec<u8>) -> (u32, u32, Vec<u8>) {
     let (ew, eh) = ((width & !1).max(2), (height & !1).max(2));
     if (ew, eh) == (width, height) {
-        rgba.chunks_exact_mut(4).for_each(|px| px.swap(0, 2));
+        rgba.as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .for_each(|px| px.swap(0, 2));
         return (ew, eh, rgba);
     }
     let (src_s, dst_s) = ((width as usize) * 4, (ew as usize) * 4);
     let mut out = vec![0u8; dst_s * (eh as usize)];
     for y in 0..eh as usize {
         for (s, d) in rgba[y * src_s..y * src_s + dst_s]
-            .chunks_exact(4)
-            .zip(out[y * dst_s..(y + 1) * dst_s].chunks_exact_mut(4))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(
+                out[y * dst_s..(y + 1) * dst_s]
+                    .as_chunks_mut::<4>()
+                    .0
+                    .iter_mut(),
+            )
         {
-            d.copy_from_slice(&[s[2], s[1], s[0], s[3]]);
+            *d = [s[2], s[1], s[0], s[3]];
         }
     }
     (ew, eh, out)
@@ -555,7 +596,10 @@ pub(crate) struct EmulatorInput {
 }
 
 impl EmulatorInput {
-    pub(crate) fn open(emulator_id: &str, runtime: tokio::runtime::Handle) -> Result<Self, InputError> {
+    pub(crate) fn open(
+        emulator_id: &str,
+        runtime: tokio::runtime::Handle,
+    ) -> Result<Self, InputError> {
         let (resolved_id, mut client) = runtime
             .block_on(connect_by_id(emulator_id))
             .map_err(InputError::Platform)?;
@@ -630,7 +674,11 @@ impl EmulatorInput {
 impl Backend for EmulatorInput {
     fn move_pointer(&mut self, x: f64, y: f64) -> Result<(), InputError> {
         (self.x, self.y) = (x, y);
-        if self.down { self.send_touch(true) } else { Ok(()) }
+        if self.down {
+            self.send_touch(true)
+        } else {
+            Ok(())
+        }
     }
 
     fn button(&mut self, button: u8, pressed: bool) -> Result<(), InputError> {
@@ -658,7 +706,11 @@ impl Backend for EmulatorInput {
             .block_on(
                 self.client
                     .protocol_mut()
-                    .inject_wheel(tokio_stream::once(WheelEvent { dx: wdx, dy: wdy, display: 0 })),
+                    .inject_wheel(tokio_stream::once(WheelEvent {
+                        dx: wdx,
+                        dy: wdy,
+                        display: 0,
+                    })),
             )
             .map(|_| ())
             .map_err(|e| InputError::Platform(e.to_string()))
@@ -681,7 +733,9 @@ impl Backend for EmulatorInput {
     fn set_clipboard(&mut self, text: &str) -> Result<(), InputError> {
         self.last_clipboard = Some(text.to_owned());
         self.runtime
-            .block_on(self.client.protocol_mut().set_clipboard(ClipData { text: text.to_owned() }))
+            .block_on(self.client.protocol_mut().set_clipboard(ClipData {
+                text: text.to_owned(),
+            }))
             .map(|_| ())
             .map_err(|e| InputError::Platform(e.to_string()))
     }
@@ -711,13 +765,16 @@ mod tests {
     #[test]
     fn converts_rgba_to_even_bgra() {
         let rgba = vec![
-            1, 2, 3, 255, 4, 5, 6, 255, 7, 8, 9, 255,
-            10, 11, 12, 255, 13, 14, 15, 255, 16, 17, 18, 255,
-            19, 20, 21, 255, 22, 23, 24, 255, 25, 26, 27, 255,
+            1, 2, 3, 255, 4, 5, 6, 255, 7, 8, 9, 255, 10, 11, 12, 255, 13, 14, 15, 255, 16, 17, 18,
+            255, 19, 20, 21, 255, 22, 23, 24, 255, 25, 26, 27, 255,
         ];
         assert_eq!(
             rgba_to_even_bgra(3, 3, rgba),
-            (2, 2, vec![3, 2, 1, 255, 6, 5, 4, 255, 12, 11, 10, 255, 15, 14, 13, 255])
+            (
+                2,
+                2,
+                vec![3, 2, 1, 255, 6, 5, 4, 255, 12, 11, 10, 255, 15, 14, 13, 255]
+            )
         );
     }
 
@@ -741,7 +798,8 @@ mod tests {
                 max_width: Some(720),
                 max_height: Some(1280),
             };
-            let mut cap = EmulatorCapture::open(&running.id, cfg, Codec::H264, false, runtime).unwrap();
+            let mut cap =
+                EmulatorCapture::open(&running.id, cfg, Codec::H264, false, runtime).unwrap();
             let deadline = Instant::now() + Duration::from_secs(10);
             let mut total = 0usize;
             while Instant::now() < deadline && total == 0 {

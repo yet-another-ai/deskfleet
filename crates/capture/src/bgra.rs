@@ -82,7 +82,9 @@ impl BgraFrameUploader {
         #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
         {
             let _ = (timestamp_ns, bgra);
-            Err(CaptureError::Unsupported("BGRA frame upload is unsupported on this OS"))
+            Err(CaptureError::Unsupported(
+                "BGRA frame upload is unsupported on this OS",
+            ))
         }
     }
 }
@@ -108,7 +110,8 @@ fn upload_macos(
 
     // An empty IOSurface properties dictionary instructs CoreVideo to back the
     // pixel buffer with an IOSurface so VideoToolbox reads it on the GPU.
-    let empty = CFDictionary::<objc2_core_foundation::CFType, objc2_core_foundation::CFType>::empty();
+    let empty =
+        CFDictionary::<objc2_core_foundation::CFType, objc2_core_foundation::CFType>::empty();
     let attrs = unsafe {
         let key: *const std::ffi::c_void =
             std::ptr::from_ref(kCVPixelBufferIOSurfacePropertiesKey).cast();
@@ -299,14 +302,8 @@ impl BgraFrameUploader {
             .map_err(|e| CaptureError::Platform(format!("cast texture to ID3D11Resource: {e}")))?;
         // SAFETY: `bgra` holds exactly `height * row_bytes` tightly packed BGRA8 bytes.
         unsafe {
-            self.context.UpdateSubresource(
-                &resource,
-                0,
-                None,
-                bgra.as_ptr().cast(),
-                row_bytes,
-                0,
-            );
+            self.context
+                .UpdateSubresource(&resource, 0, None, bgra.as_ptr().cast(), row_bytes, 0);
         }
 
         let native = NativeSurface {
@@ -337,11 +334,14 @@ mod tests {
         let mut uploader = BgraFrameUploader::new().unwrap();
         let (w, h) = (64u32, 64u32);
         let mut pixels = vec![0u8; (w * h * 4) as usize];
-        for chunk in pixels.chunks_exact_mut(4) {
-            chunk.copy_from_slice(&[0x10, 0x20, 0x30, 0xff]);
+        for chunk in pixels.as_chunks_mut::<4>().0 {
+            *chunk = [0x10, 0x20, 0x30, 0xff];
         }
         let frame = uploader.upload(w, h, 123_456, pixels).unwrap();
-        assert_eq!((frame.width, frame.height, frame.timestamp_ns), (w, h, 123_456));
+        assert_eq!(
+            (frame.width, frame.height, frame.timestamp_ns),
+            (w, h, 123_456)
+        );
         assert_eq!(frame.pixel_format, PixelFormat::Bgra8);
         let readback = frame.copy_pixels().unwrap();
         assert_eq!(&readback[..4], &[0x10, 0x20, 0x30, 0xff]);

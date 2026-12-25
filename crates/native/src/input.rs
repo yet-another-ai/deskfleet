@@ -31,7 +31,7 @@ pub(crate) static INPUT_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::
 
 enum Session<B: deskfleet_input::Backend = deskfleet_input::OsBackend> {
     Local(InputSession<B>),
-    Emulator(InputSession<crate::android_emulator::EmulatorInput>),
+    Emulator(Box<InputSession<crate::android_emulator::EmulatorInput>>),
     #[cfg(target_os = "linux")]
     Android(InputSession<crate::android_scrcpy::ScrcpyInput>),
     Bridge(InputSession<crate::screen_bridge::ScreenBridgeInput>),
@@ -44,9 +44,9 @@ enum Session<B: deskfleet_input::Backend = deskfleet_input::OsBackend> {
 
 impl Session {
     fn open_emulator(emulator_id: &str, runtime: tokio::runtime::Handle) -> Result<Self> {
-        Ok(Self::Emulator(InputSession::with_backend(|| {
-            crate::android_emulator::EmulatorInput::open(emulator_id, runtime)
-        })?))
+        Ok(Self::Emulator(Box::new(InputSession::with_backend(
+            || crate::android_emulator::EmulatorInput::open(emulator_id, runtime),
+        )?)))
     }
 
     fn open(display_id: u32) -> Result<Self> {

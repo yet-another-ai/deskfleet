@@ -89,10 +89,9 @@ pub type Result<T> = std::result::Result<T, InputError>;
 
 /// Map a physical W3C DOM `KeyboardEvent.code` to a Linux evdev key code.
 #[cfg(any(
-    target_os = "linux",
+    all(target_os = "linux", not(target_env = "ohos")),
     target_os = "macos",
     target_os = "windows",
-    target_os = "android",
     test
 ))]
 #[must_use]
