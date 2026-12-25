@@ -26,7 +26,7 @@ export async function pruneDshArtifacts(directory: string): Promise<void> {
 
 export async function stageDshHelpers(destination: string): Promise<void> {
   // Node does not strip TypeScript beneath an installed node_modules tree.
-  for (const name of ["helper", "desktop-routes", "desktop-acp"]) {
+  for (const name of ["helper", "desktop-routes", "desktop-acp", "windows-acl"]) {
     const source = await readFile(join(import.meta.dirname, `src/${name}.ts`), "utf8")
     const js = stripTypeScriptTypes(source, { mode: "strip" }).replace(/(from "\.\/[^"]+)\.ts"/g, '$1.js"')
     await writeFile(join(destination, `${name}.js`), js)

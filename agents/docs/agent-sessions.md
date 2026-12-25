@@ -488,6 +488,21 @@ credential setup and have no built-in login action; clear the path to use the bu
 Bundled version detection allows 30 seconds for cold startup. Timeouts and
 launch failures surface as detection errors rather than missing installations.
 
+On Windows the bundled ACP profile checks the session workspace before the
+first `workspace-write` PowerShell call. A user can have Modify access yet lack
+`WRITE_OWNER`, which Windows requires to set the sandbox's Low integrity label.
+The check covers the root and samples up to 64 immediate children because a
+previous setup may have labeled only the root.
+
+For an affected owner-managed local workspace, the provider requests manual
+approval before running the command. Approval lets it temporarily grant the
+owner inheritable `WRITE_OWNER`, apply the normal DSH workspace rules and
+remove the temporary entry. The DSH capability, delete protection and Low
+label remain across sessions. A forced process termination during setup can
+interrupt cleanup. A rejection blocks that shell setup for the live session.
+The agent can still use its file tools. Read-only sessions, custom runners
+and external installations keep their existing behavior.
+
 The Antigravity template runs the native
 [Antigravity CLI ACP server](https://antigravity.google/docs/cli/acp/) as
 `` `<binary> acp` ``, with `agy` as the default executable. Settings installs
@@ -1077,11 +1092,13 @@ are not recorded as making a decision. Standard selected responses are also
 supported and yield `_deskfleet/permission/receipt` notifications.
 
 The composer's YOLO toggle requires confirmation before activation, warning that
-all Agent permission requests in the Session will be approved automatically,
-including requests already pending. Enabling YOLO persists the flag and
+the Session will approve Agent permission requests automatically, including
+requests already pending. Requests marked `_meta["deskfleet/requireManualApproval"]`
+remain pending for an explicit response, including Windows DSH sandbox repair.
+Enabling YOLO persists the flag and
 authorizing actor on the Session via `_deskfleet/session/create` or
 `_deskfleet/session/yolo` so it remains active across connected and
-disconnected clients. The daemon immediately approves any pending requests and
+disconnected clients. The daemon immediately approves eligible pending requests and
 subsequent `session/request_permission` calls by selecting the offered
 `allow_once` option, falling back to `allow_always`, attributed to the
 authorizing actor. Cancelling the confirmation leaves YOLO disabled; turning it

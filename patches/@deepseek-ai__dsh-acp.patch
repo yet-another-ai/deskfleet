@@ -1,0 +1,15 @@
+diff --git a/lib/index.js b/lib/index.js
+--- a/lib/index.js
++++ b/lib/index.js
+@@ -1098,3 +1098,5 @@ function apply(ctx, config) {
+-			const params = {
+-				sessionId: record.agent.session.id,
+-				toolCall: { toolCallId: callId },
++			const repair = request.toolName === "deskfleet-windows-workspace-acl";
++			const params = {
++				sessionId: record.agent.session.id,
++				toolCall: repair ? { toolCallId: callId, title: request.reason, kind: "other" } : { toolCallId: callId },
++				...repair ? { _meta: { "deskfleet/requireManualApproval": true } } : {},
+@@ -1111 +1113 @@ function apply(ctx, config) {
+-			return conn.request(methods.client.session.requestPermission, params);
++			return conn.request(methods.client.session.requestPermission, params, repair ? { cancellationSignal: request.signal } : undefined);
