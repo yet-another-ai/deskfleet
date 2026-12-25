@@ -20,6 +20,7 @@ pub struct Migrator;
 mod m20261119_000001_super_agent;
 mod m20261123_000001_super_agent_follow_up;
 mod m20261224_000001_workspace_trust;
+mod m20261225_000001_session_detail_seq;
 
 #[async_trait::async_trait]
 impl MigratorTrait for Migrator {
@@ -34,6 +35,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261119_000001_super_agent::Migration),
             Box::new(m20261123_000001_super_agent_follow_up::Migration),
             Box::new(m20261224_000001_workspace_trust::Migration),
+            Box::new(m20261225_000001_session_detail_seq::Migration),
         ]
     }
 }

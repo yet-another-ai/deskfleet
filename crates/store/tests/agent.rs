@@ -234,6 +234,22 @@ async fn state_and_ordered_events_commit_atomically_and_replay_after_restart() {
         [1, 2, 3]
     );
     assert_eq!(result.events[2].event.payload["lastEventSeq"], "3");
+    for (tail, expected) in [(false, 0), (true, 2)] {
+        assert_eq!(
+            local
+                .agent_history_page(created.session.id, 0.into(), 3, Some(1), tail)
+                .await
+                .unwrap(),
+            result.events[expected..=expected]
+        );
+    }
+    assert_eq!(
+        local
+            .agent_history_page(created.session.id, 0.into(), 3, Some(100_000), true)
+            .await
+            .unwrap(),
+        result.events
+    );
     assert_eq!(result.events[2].event.payload["lifecycle"], "ready");
     assert_eq!(result.events[2].event.payload["createdBy"], creator);
     assert_eq!(

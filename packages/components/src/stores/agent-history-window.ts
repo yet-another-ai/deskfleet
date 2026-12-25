@@ -2,8 +2,8 @@ import type { AgentEvent, AgentSnapshot } from "@deskfleet/protocol/agent"
 import { markRaw, toRaw, type Ref } from "vue"
 import type { ConversationCache } from "../services/conversation-cache.ts"
 import { mainThreadBudgetMs, yieldToMain } from "../services/yield-to-main.ts"
-import { fetchRange, type HistoryRange } from "./agent-history.ts"
-import { beforeEvent, fitHistoryPage, pageTurns, turnEdges } from "./agent-history-turns.ts"
+import { fetchRange, stageHistory, type HistoryRange } from "./agent-history.ts"
+import { beforeEvent, fitHistoryPage, pageTurns, readerSpan, turnEdges } from "./agent-history-turns.ts"
 import { messageOf, sequenceCompare, type AgentSessionView } from "./agent-sessions-shared.ts"
 import type { useAgentSessionJournal } from "./agent-sessions-journal.ts"
 
@@ -32,7 +32,7 @@ export function useAgentHistoryWindow({ views, journal, cache, anchors, range }:
     return { ...read, active: available }
   }
 
-  async function segment(read: HistoryRange, after: string, through: string): Promise<AgentEvent[]> {
+  async function segment(read: HistoryRange, after: string, through: string, direction: Parameters<typeof stageHistory>[2]): Promise<AgentEvent[]> {
     const { id, active } = read
     // Capture the resident suffix before an asynchronous read can race a trim.
     // A cache hit can only supply the older part of a straddling page.
@@ -44,14 +44,18 @@ export function useAgentHistoryWindow({ views, journal, cache, anchors, range }:
     const end = sequenceCompare(through, floor) > 0 ? floor : through
     const cached = await cache?.readPage?.(id, after, end)
     if (!active()) return []
-    if (!cached) {
-      await fetchRange(read, after, end, true)
+    if (cached) stageHistory(read.staged, cached, direction)
+    else {
+      await fetchRange(read, after, end, true, direction)
       if (!active()) return []
     }
+    const keys = [...read.staged.keys()].sort(sequenceCompare)
+    const start = keys[0] ?? String(BigInt(after) + 1n)
+    const stop = keys.at(-1) ?? end
     const events: AgentEvent[] = []
     let deadline = performance.now() + mainThreadBudgetMs
-    for (let seq = BigInt(after) + 1n, last = BigInt(end); seq <= last; seq++) {
-      const event = cached ? cached[events.length] : read.committed.get(String(seq)) ?? read.staged.get(String(seq))
+    for (let seq = BigInt(start), last = BigInt(stop); seq <= last; seq++) {
+      const event = read.committed.get(String(seq)) ?? read.staged.get(String(seq))
       if (!event) throw new Error("Conversation history is incomplete; reconnect to load missing events")
       events.push(markRaw(event))
       if (seq < last && performance.now() >= deadline) {
@@ -61,7 +65,7 @@ export function useAgentHistoryWindow({ views, journal, cache, anchors, range }:
       }
     }
     if (!cached) await cache?.writePage?.(id, events)
-    return events.concat(live)
+    return stop === end ? events.concat(live) : events
   }
 
   async function scanHistory(id: string, visit: (events: AgentEvent[]) => boolean, active = () => true): Promise<void> {
@@ -71,8 +75,14 @@ export function useAgentHistoryWindow({ views, journal, cache, anchors, range }:
     const valid = () => active() && views.value[id] === current
     // Freeze the end for this scan even when new chunks arrive during a read.
     for (let n = 0; n < edges.length - 1 && valid(); n += pageTurns) {
-      const events = await segment(openRange(id, valid), edges[n]!, edges[Math.min(n + pageTurns, edges.length - 1)]!)
-      if (!valid() || !visit(events)) return
+      let cursor = BigInt(edges[n]!)
+      const end = BigInt(edges[Math.min(n + pageTurns, edges.length - 1)]!)
+      while (cursor < end && valid()) {
+        const through = cursor + readerSpan < end ? cursor + readerSpan : end
+        const events = await segment(openRange(id, valid), String(cursor), String(through), "head")
+        if (!valid() || !events.length || !visit(events)) return
+        cursor = BigInt(events.at(-1)!.seq)
+      }
     }
   }
 
@@ -171,7 +181,16 @@ export function useAgentHistoryWindow({ views, journal, cache, anchors, range }:
         to = edges[Math.min(stop + 1, edges.length - 1)]!
       }
       const read = openRange(id, active)
-      const slice = await segment(read, from, to)
+      if (BigInt(to) - BigInt(from) > readerSpan) {
+        if (target === "earlier") from = String(BigInt(to) - readerSpan)
+        else if (target === "later") to = String(BigInt(from) + readerSpan)
+        else {
+          const center = BigInt(target.seq)
+          if (center - BigInt(from) > readerSpan / 2n) from = String(center - readerSpan / 2n)
+          if (BigInt(to) - center > readerSpan / 2n) to = String(center + readerSpan / 2n)
+        }
+      }
+      const slice = await segment(read, from, to, target === "earlier" ? "tail" : target === "later" ? "head" : target)
       if (!read.active()) return false
       const boundaries = new Set(edges)
       // First bound the incoming turns *toward* the reader. If the nearest
@@ -194,11 +213,10 @@ export function useAgentHistoryWindow({ views, journal, cache, anchors, range }:
         if (!read.active()) return false
         if (fill && next.length <= visible.length) return false
         if (!adjacent && !next.some(event => event.seq === target.seq)) {
-          // An oversized neighbour must neither displace the jump target nor
-          // force the reader to hold several unbounded turns at once.
           const stop = edges.findIndex(seq => sequenceCompare(seq, target.seq) >= 0)
-          const offset = BigInt(from)
-          next = expanded.slice(Number(BigInt(edges[stop - 1]!) - offset), Number(BigInt(edges[stop]!) - offset))
+          const turn = expanded.filter(event => sequenceCompare(event.seq, edges[stop - 1]!) > 0 && sequenceCompare(event.seq, edges[stop]!) <= 0)
+          next = await fitHistoryPage(boundaries, turn, false, read.active, target.seq)
+          if (!read.active() || !next.some(event => event.seq === target.seq)) return false
         }
         if (prepare) await prepare(next, current.snapshot, read.active, next.at(-1)?.seq === end)
         if (!read.active()) return false

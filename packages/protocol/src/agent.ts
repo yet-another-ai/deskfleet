@@ -139,7 +139,7 @@ export interface AgentInput {
   submissionCommandId: string
   author: AgentActor
   content: ContentBlock[]
-  /** Compact viewer snapshots keep an outline label. Input events always carry the original content. */
+  /** Compact viewer snapshots keep an outline label. Input history hydrates the body on demand. */
   contentPreview?: true
   acceptedSeq: string
   state: "pending" | "dispatching" | "delivered" | "failed" | "withdrawn" | "uncertain"
@@ -194,10 +194,14 @@ export interface AgentPermission {
   resolvedAt?: string
 }
 
-export interface AgentSnapshot {
+/** Metadata mutations update the catalog without replacing an open conversation. */
+export interface AgentSessionUpdate {
+  session: AgentSessionRecord
+}
+
+export interface AgentSnapshot extends AgentSessionUpdate {
   /** A compact subscription returns the latest run and previews of older inputs. */
   compact?: true
-  session: AgentSessionRecord
   runs: AgentRun[]
   inputs: AgentInput[]
   turns: AgentTurn[]
@@ -213,8 +217,8 @@ export interface AgentSnapshot {
 export function compactConversationSnapshot(snapshot: AgentSnapshot): AgentSnapshot {
   const latest = snapshot.inputs.findLast(input => input.state !== "withdrawn")
   const inputs = snapshot.inputs.map((input, index): AgentInput => {
-    if (index >= snapshot.inputs.length - 4 || input === latest || input.contentPreview
-      || (input.state !== "delivered" && input.state !== "withdrawn")) return input
+    if (input.contentPreview || (input.state !== "delivered" && input.state !== "withdrawn")) return input
+    if ((index >= snapshot.inputs.length - 4 || input === latest) && JSON.stringify(input.content).length <= 64 * 1024) return input
     const first = input.content[0]
     if (input.content.length === 1 && first?.type === "text" && first.text.length <= 120 && Object.keys(first).length === 2) return input
     let label = ""
@@ -250,6 +254,8 @@ export interface AgentElicitation {
 export interface AgentEvent {
   sessionId: string
   seq: string
+  /** Display-only page of a large event. The journal always keeps the original. */
+  historyPart?: { index: number; count: number; requiresSnapshot?: true }
   kind: "session" | "run" | "input" | "turn" | "permission" | "elicitation" | "acp" | "command"
   payload: AgentSessionRecord | AgentRun | AgentInput | AgentTurn | AgentPermission | AgentElicitation | AgentCommand | SessionNotification
   createdAt: string
@@ -304,10 +310,10 @@ export interface AgentMethods {
   "_deskfleet/session/subscribe": { params: { sessionId: string; responseEncoding?: "gzip"; compact?: boolean }; result: AgentSnapshot }
   /** Release this channel's Session subscription, or stop transcript streaming while keeping control updates. */
   "_deskfleet/session/unsubscribe": { params: { sessionId: string; mode?: "all" | "transcript" }; result: null }
-  "_deskfleet/session/history": { params: { sessionId: string; afterSeq: string; limit?: number; pageBytes?: number; responseEncoding?: "gzip" }; result: AgentEvent[] }
+  "_deskfleet/session/history": { params: { sessionId: string; afterSeq: string; limit?: number; pageBytes?: number; responseEncoding?: "gzip"; contentPage?: number; tail?: boolean }; result: AgentEvent[] }
   "_deskfleet/session/verify-history": { params: { sessionId: string; throughSeq: string; digest: string }; result: boolean }
-  "_deskfleet/session/read": { params: AgentMutation & { throughSeq: string }; result: AgentSnapshot }
-  "_deskfleet/session/unread": { params: AgentMutation; result: AgentSnapshot }
+  "_deskfleet/session/read": { params: AgentMutation & { throughSeq: string }; result: AgentSessionUpdate }
+  "_deskfleet/session/unread": { params: AgentMutation; result: AgentSessionUpdate }
   "_deskfleet/git/branches": { params: { workspaceId: string }; result: GitBranchesSnapshot }
   "_deskfleet/git/prepare": { params: { workspaceId: string; context: AgentSessionContext; confirmationToken?: string }; result: GitPreparationResult }
   "_deskfleet/git/status": { params: { sessionId: string; force?: boolean; mode?: GitChangesMode }; result: GitStatusSnapshot }
@@ -334,9 +340,9 @@ export interface AgentMethods {
   "_deskfleet/elicitation/respond": { params: AgentMutation & { elicitationId: string; response: CreateElicitationResponse }; result: AgentElicitation }
   "_deskfleet/session/resume": { params: AgentMutation; result: AgentSnapshot }
   "_deskfleet/session/stop": { params: AgentMutation; result: AgentSnapshot }
-  "_deskfleet/session/archive": { params: AgentMutation; result: AgentSnapshot }
-  "_deskfleet/session/restore": { params: AgentMutation; result: AgentSnapshot }
-  "_deskfleet/session/rename": { params: AgentMutation & { title: string }; result: AgentSnapshot }
+  "_deskfleet/session/archive": { params: AgentMutation; result: AgentSessionUpdate }
+  "_deskfleet/session/restore": { params: AgentMutation; result: AgentSessionUpdate }
+  "_deskfleet/session/rename": { params: AgentMutation & { title: string }; result: AgentSessionUpdate }
   "_deskfleet/session/yolo": { params: AgentMutation & { enabled: boolean }; result: AgentSnapshot }
   /** Internal maintenance only; not exposed by the client DataChannel facade. */
   "_deskfleet/session/delete": { params: AgentMutation; result: null }

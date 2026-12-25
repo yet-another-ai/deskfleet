@@ -20,6 +20,33 @@ use crate::{
 pub(super) const QUERY_PAGE: usize = 100;
 
 impl LocalCatalog {
+    /// Closing an idle runtime must not hydrate its previous conversation.
+    pub async fn agent_pending_requests(
+        &self,
+        id: AgentSessionId,
+    ) -> Result<
+        Option<(
+            AgentSessionRecord,
+            Vec<AgentPermission>,
+            Vec<AgentElicitation>,
+        )>,
+        StoreError,
+    > {
+        let db = self.catalog.database().begin().await?;
+        let Some(session) = super::scoped_session(&db, self.machine.id.as_i64(), id).await? else {
+            db.commit().await?;
+            return Ok(None);
+        };
+        let mut permissions = queries::permissions(&[id.as_i64()]);
+        permissions.and_where(agent_permission::Column::State.eq("pending"));
+        let mut elicitations = queries::elicitations(&[id.as_i64()]);
+        elicitations.and_where(agent_elicitation::Column::State.eq("pending"));
+        let permissions = queries::records(&db, permissions).await?;
+        let elicitations = queries::records(&db, elicitations).await?;
+        db.commit().await?;
+        Ok(Some((session, permissions, elicitations)))
+    }
+
     /// Return each existing, machine-owned Session once in request order, consistently within each page.
     pub async fn agent_snapshots(
         &self,
@@ -30,7 +57,7 @@ impl LocalCatalog {
         let ids: Vec<_> = ids.iter().copied().filter(|id| seen.insert(*id)).collect();
         for page in ids.chunks(QUERY_PAGE) {
             let db = self.catalog.database().begin().await?;
-            result.extend(snapshots(&db, self.machine.id.as_i64(), page).await?);
+            result.extend(snapshots(&db, self.machine.id.as_i64(), page, &HashSet::new()).await?);
             db.commit().await?;
         }
         Ok(result)
@@ -154,6 +181,7 @@ pub(super) async fn snapshots(
     db: &impl ConnectionTrait,
     machine: i64,
     ids: &[AgentSessionId],
+    omit_details: &HashSet<AgentSessionId>,
 ) -> Result<Vec<AgentSnapshot>, StoreError> {
     let sessions: Vec<AgentSessionRecord> = queries::records(
         db,
@@ -192,25 +220,32 @@ pub(super) async fn snapshots(
                 snapshot.runs.push(run);
             }
         }
-        for input in queries::records::<AgentInput>(db, queries::inputs(&scoped)).await? {
-            if let Some(snapshot) = snapshots.get_mut(&input.session_id) {
-                snapshot.inputs.push(input);
-            }
-        }
         for turn in queries::records::<AgentTurn>(db, queries::turns(&scoped)).await? {
             if let Some(snapshot) = snapshots.get_mut(&turn.session_id) {
                 snapshot.turns.push(turn);
             }
         }
+    }
+    let details: Vec<_> = snapshots
+        .keys()
+        .filter(|id| !omit_details.contains(*id))
+        .map(|id| id.as_i64())
+        .collect();
+    if !details.is_empty() {
+        for input in queries::records::<AgentInput>(db, queries::inputs(&details)).await? {
+            if let Some(snapshot) = snapshots.get_mut(&input.session_id) {
+                snapshot.inputs.push(input);
+            }
+        }
         for permission in
-            queries::records::<AgentPermission>(db, queries::permissions(&scoped)).await?
+            queries::records::<AgentPermission>(db, queries::permissions(&details)).await?
         {
             if let Some(snapshot) = snapshots.get_mut(&permission.session_id) {
                 snapshot.permissions.push(permission);
             }
         }
         for elicitation in
-            queries::records::<AgentElicitation>(db, queries::elicitations(&scoped)).await?
+            queries::records::<AgentElicitation>(db, queries::elicitations(&details)).await?
         {
             if let Some(snapshot) = snapshots.get_mut(&elicitation.session_id) {
                 snapshot.elicitations.push(elicitation);

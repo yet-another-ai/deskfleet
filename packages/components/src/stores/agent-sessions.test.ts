@@ -9,6 +9,7 @@ import { agentElicitation, agentEvent, agentInput, agentPermission, agentSnapsho
 import { catalogFixture } from "../test/catalog.ts"
 import { deferred } from "../test/desktop-media.ts"
 import { useAgentSessionsStore } from "./agent-sessions.ts"
+import { eventBytes, liveBytes, readerBytes } from "./agent-history-turns.ts"
 import { useConversationHistory } from "../composables/useConversationHistory.ts"
 import { useProvidersStore } from "./providers.ts"
 import { client as platformClient } from "@deskfleet/client/platform"
@@ -20,13 +21,16 @@ vi.mock("../services/analytics.ts", () => { const trackEvent = vi.fn(); return {
 const mock = vi.hoisted(() => ({ call: vi.fn(), connect: vi.fn(async () => {}), close: vi.fn(), notification: (_value: { method: string; params: unknown }) => {}, request: (_value: { id: string; method: string; params: unknown }): Promise<unknown> => Promise.resolve(), state: (_state: string, _error?: string, _reason?: RelayDeniedReason) => {} }))
 vi.mock("../services/agent-client.ts", () => ({ AgentClient: class {
   get historyRestore() { return accelerated }
+  get historyRanges() { return ranges }
   constructor(_api: unknown, state: typeof mock.state, notification: typeof mock.notification, request: typeof mock.request) { mock.state = state; mock.notification = notification; mock.request = request }
   connect = mock.connect; call = mock.call; close = mock.close
 } }))
 let accelerated = false
+let ranges = false
 let pinia: ReturnType<typeof createPinia>
 beforeEach(() => {
   accelerated = false
+  ranges = false
   vi.mocked(trackEvent).mockClear()
   pinia = createPinia(); setActivePinia(pinia); mock.call.mockReset(); mock.close.mockClear()
   vi.spyOn(platformClient.catalog, "list").mockResolvedValue({ ...catalogFixture(), workspaces: [], sessions: [], sessionIds: [] })
@@ -123,7 +127,7 @@ test("a delayed read acknowledgement cannot overwrite a newer completion", async
   receive(agentEvent(1, "session", { ...agentSnapshot().session, lastCompletedSeq: "1", lastEventSeq: "1" }))
   const acknowledgement = agentSnapshot()
   acknowledgement.session = { ...acknowledgement.session, lastCompletedSeq: "1", lastReadSeq: "1", lastEventSeq: "2" }
-  const response = deferred<typeof acknowledgement>()
+  const response = deferred<Pick<typeof acknowledgement, "session">>()
   mock.call.mockReturnValueOnce(response.promise)
   const marking = store.markRead("30", "1")
   await flushPromises()
@@ -131,7 +135,7 @@ test("a delayed read acknowledgement cannot overwrite a newer completion", async
   expect(mock.call.mock.calls.filter(([method]) => method === "_deskfleet/session/read")).toHaveLength(1)
   receive(agentEvent(2, "session", acknowledgement.session))
   receive(agentEvent(3, "session", { ...acknowledgement.session, lastCompletedSeq: "3", lastEventSeq: "3" }))
-  response.resolve(acknowledgement)
+  response.resolve({ session: acknowledgement.session })
   await marking
   expect(store.sessions["30"]).toMatchObject({ lastCompletedSeq: "3", lastReadSeq: "1" })
   expect(store.views["30"]?.snapshot?.session).toMatchObject({ lastCompletedSeq: "3", lastReadSeq: "1" })
@@ -146,7 +150,7 @@ test("opening again retries a failed read acknowledgement with the same operatio
   expect(pending.error).toBe("Connection lost")
   const acknowledged = agentSnapshot()
   acknowledged.session = { ...acknowledged.session, lastCompletedSeq: "1", lastReadSeq: "1", lastEventSeq: "2" }
-  mock.call.mockResolvedValueOnce(acknowledged)
+  mock.call.mockResolvedValueOnce({ session: acknowledged.session })
   await store.markRead("30", "1")
   const calls = mock.call.mock.calls.filter(([method]) => method === "_deskfleet/session/read")
   expect(calls).toHaveLength(2)
@@ -163,7 +167,7 @@ test("marking a session unread rewinds the shared watermark and retries a lost r
   await expect(store.markUnread("30")).rejects.toThrow("Connection lost")
   const pending = Object.values(store.operations)[0]!
   expect(pending.method).toBe("_deskfleet/session/unread")
-  mock.call.mockResolvedValueOnce(snapshot)
+  mock.call.mockResolvedValueOnce({ session: snapshot.session })
   await store.markUnread("30")
   const calls = mock.call.mock.calls.filter(([method]) => method === "_deskfleet/session/unread")
   expect(calls).toHaveLength(2)
@@ -269,19 +273,35 @@ test("a rejected input uses the captured context for its failure event", async (
   ])
 })
 
+test("metadata replies for unopened Sessions update the list without creating a reader", async () => {
+  const store = useAgentSessionsStore()
+  await store.refresh()
+  const session = { ...agentSnapshot().session, lastCompletedSeq: "4", lastReadSeq: "3", lastEventSeq: "8" }
+  mock.call.mockResolvedValueOnce({ session })
+  await store.markUnread("30")
+  expect(store.sessions["30"]).toEqual(session)
+  expect(store.views["30"]).toBeUndefined()
+  expect(mock.call.mock.calls.some(([method]) => method === "_deskfleet/session/subscribe")).toBe(false)
+})
+
 test("rename updates the session list and open view without changing its conversation or draft", async () => {
+  const snapshot = agentSnapshot()
+  snapshot.inputs = [agentInput()]
+  const original = mock.call.getMockImplementation()!
+  mock.call.mockImplementation(async (method: string, params: unknown) =>
+    method === "_deskfleet/session/subscribe" ? snapshot : original(method, params))
   const store = useAgentSessionsStore(); await store.open("30")
   store.drafts["30"] = "Unsent follow-up"
-  const snapshot = agentSnapshot()
-  snapshot.session = { ...snapshot.session, title: "Payment investigation", titleCustomized: true, lastEventSeq: "1" }
-  snapshot.inputs = [agentInput()]
-  mock.call.mockResolvedValueOnce(snapshot)
+  const session = { ...snapshot.session, title: "Payment investigation", titleCustomized: true, lastEventSeq: "2" }
+  mock.call.mockResolvedValueOnce({ session })
   await store.rename("30", "Payment investigation")
   expect(mock.call).toHaveBeenLastCalledWith("_deskfleet/session/rename", {
     sessionId: "30", title: "Payment investigation", operationId: expect.any(String),
   })
   expect(store.sessions["30"]?.title).toBe("Payment investigation")
-  expect(store.views["30"]?.snapshot).toEqual(snapshot)
+  expect(store.views["30"]?.snapshot?.inputs).toEqual(snapshot.inputs)
+  expect(store.views["30"]?.snapshot?.session.title).toBe("Payment investigation")
+  expect(store.views["30"]?.snapshotSeq).toBe("0")
   expect(store.drafts["30"]).toBe("Unsent follow-up")
   expect(store.operations).toEqual({})
 })
@@ -290,15 +310,59 @@ test("a rename response cannot replace a newer title received from another viewe
   const store = useAgentSessionsStore(); await store.open("30")
   const snapshot = agentSnapshot()
   snapshot.session = { ...snapshot.session, title: "First rename", titleCustomized: true, lastEventSeq: "1" }
-  const response = deferred<typeof snapshot>()
+  const response = deferred<Pick<typeof snapshot, "session">>()
   mock.call.mockReturnValueOnce(response.promise)
   const renaming = store.rename("30", "First rename")
   await flushPromises()
   receive(agentEvent(1, "session", snapshot.session))
   receive(agentEvent(2, "session", { ...snapshot.session, title: "Newer shared title", lastEventSeq: "2" }))
-  response.resolve(snapshot); await renaming
+  response.resolve({ session: snapshot.session }); await renaming
   expect(store.sessions["30"]?.title).toBe("Newer shared title")
   expect(store.views["30"]?.snapshot?.session.title).toBe("Newer shared title")
+})
+
+test.each(["live", "history"] as const)("a paged %s permission across a gap recovers its actionable checkpoint", async source => {
+  accelerated = ranges = true
+  const store = useAgentSessionsStore()
+  await store.open("30")
+  mock.call.mockClear()
+  const permission = agentPermission()
+  permission.request.toolCall.title = "p".repeat(100_000)
+  const control = agentEvent(source === "live" ? 2 : 1, "permission", permission)
+  const first = source === "live" ? textChunk(1, "earlier") : control
+  const second = source === "live" ? control : agentEvent(2, "input", agentInput())
+  const checkpoint = Promise.withResolvers<ReturnType<typeof agentSnapshot>>()
+  mock.call.mockImplementation(async (method, params) => method === "_deskfleet/session/subscribe" ? checkpoint.promise
+    : params.afterSeq === "0" ? [first, second] : [textChunk(3, "arrived during recovery")])
+  receive(second)
+  await flushPromises()
+  const current = store.views["30"]!
+  expect(current.historySeq).toBe("2")
+  expect(current.snapshotSeq).toBe(source === "live" ? "1" : "0")
+  expect(current.events.find(event => event.seq === control.seq)?.historyPart?.requiresSnapshot).toBe(true)
+  expect(current.snapshot?.permissions).toEqual([])
+  const snapshot = agentSnapshot()
+  snapshot.session.lastEventSeq = "3"
+  snapshot.permissions = [permission]
+  checkpoint.resolve(snapshot)
+  await flushPromises()
+  expect(current).toMatchObject({ error: null, historySeq: "3", snapshotSeq: "3" })
+  expect(current.snapshot?.permissions).toEqual([permission])
+  expect(current.events.map(event => event.seq)).toEqual(["1", "2", "3"])
+  expect(mock.call.mock.calls.filter(([method]) => method === "_deskfleet/session/subscribe")).toHaveLength(1)
+})
+
+test("a contiguous large question folds before paging without another subscription", async () => {
+  const store = useAgentSessionsStore()
+  await store.open("30")
+  mock.call.mockClear()
+  const question = agentElicitation()
+  question.request.message = "q".repeat(100_000)
+  receive(agentEvent(1, "elicitation", question))
+  await flushPromises()
+  expect(store.views["30"]?.snapshot?.elicitations).toEqual([question])
+  expect(store.views["30"]?.events[0]?.historyPart?.requiresSnapshot).toBe(true)
+  expect(mock.call).not.toHaveBeenCalled()
 })
 
 test("history filling an event gap cannot roll back newer session metadata", async () => {
@@ -343,12 +407,13 @@ test.each([false, true])("retrying a lost rename response reuses its operation a
   if (completed) {
     mock.call.mockResolvedValueOnce({ id: "50", operationId: operation.operationId, actor, sessionId: "30",
       method: operation.method, params: operation.params, isCanonical: true, status: "completed", result: { kind: "session_snapshot", sessionId: "30" }, receivedAt: "now" } satisfies AgentCommand)
-      .mockResolvedValueOnce(snapshot)
-  } else mock.call.mockResolvedValueOnce(null).mockResolvedValueOnce(snapshot)
+      .mockResolvedValueOnce({ session: snapshot.session })
+  } else mock.call.mockResolvedValueOnce(null).mockResolvedValueOnce({ session: snapshot.session })
   expect(store.state).toBe("idle")
   await store.rename("30", "Payment investigation")
   expect(mock.call).toHaveBeenCalledWith("_deskfleet/command/get", { operationId: operation.operationId })
-  expect(mock.call.mock.calls.filter(([method]) => method === "_deskfleet/session/rename")).toEqual(completed ? [original] : [original, original])
+  expect(mock.call.mock.calls.filter(([method]) => method === "_deskfleet/session/rename")).toEqual([original, original])
+  expect(mock.call.mock.calls.filter(([method]) => method === "_deskfleet/session/subscribe")).toHaveLength(1)
   expect(store.sessions["30"]?.title).toBe("Payment investigation")
   expect(store.views["30"]?.snapshot?.session.title).toBe("Payment investigation")
   expect(store.operations).toEqual({})
@@ -2054,6 +2119,127 @@ function pagedSession(turns = 48) {
   })
   return { reads, events, load, snapshot }
 }
+
+test("a million-event uninterrupted turn opens from the checkpoint and pages from either edge without a hole", async () => {
+  accelerated = ranges = true
+  const { snapshot } = pagedSession(1)
+  snapshot.session.lastEventSeq = "1000000"
+  snapshot.turns[0]!.endedAt = undefined
+  snapshot.turns[0]!.state = "running"
+  const body = "a".repeat(4096)
+  const requests: { afterSeq: string; limit: number; tail?: boolean }[] = []
+  mock.call.mockImplementation(async (method, params) => {
+    if (method === "_deskfleet/session/subscribe") return snapshot
+    if (method !== "_deskfleet/session/history") return {}
+    requests.push(params)
+    const length = Math.min(50, params.limit)
+    const start = Number(params.afterSeq) + (params.tail ? params.limit - length : 0)
+    return Array.from({ length }, (_, i) => textChunk(start + i + 1, body))
+  })
+  const store = useAgentSessionsStore()
+  await store.open("30")
+  const current = store.views["30"]!
+  const sequence = () => current.events.map(event => Number(event.seq))
+  function check() {
+    expect(current.events.reduce((sum, event) => sum + eventBytes(event), 0)).toBeLessThanOrEqual(readerBytes)
+    const first = sequence()[0]!
+    expect(sequence()).toEqual(Array.from({ length: current.events.length }, (_, i) => first + i))
+    expect(current.historySeq).toBe("1000000")
+  }
+  expect(requests).toEqual([expect.objectContaining({ afterSeq: "999000", limit: 1000, tail: true })])
+  expect(current).toMatchObject({ historyAfter: "999950", hasEarlier: true, hasLater: false, error: null })
+  check()
+  await store.pageHistory("30", "earlier")
+  expect(sequence()).toContain(999950)
+  check()
+  await store.pageHistory("30", { seq: "500000" })
+  expect(sequence()).toContain(500000)
+  check()
+  const next = sequence().at(-1)! + 1
+  await store.pageHistory("30", "later")
+  expect(sequence()).toContain(next)
+  check()
+  await store.pageHistory("30", "latest")
+  expect(sequence().at(-1)).toBe(1_000_000)
+  check()
+})
+
+test("hard byte limits apply inside one turn on open and live append", async () => {
+  accelerated = true
+  const { snapshot, events } = pagedSession(1)
+  const body = "a".repeat(8192)
+  events.splice(0, events.length, ...Array.from({ length: 600 }, (_, i) => textChunk(i + 1, body)))
+  snapshot.session.lastEventSeq = "600"
+  const store = useAgentSessionsStore()
+  await store.open("30")
+  const current = store.views["30"]!
+  const bytes = () => current.events.reduce((sum, event) => sum + eventBytes(event), 0)
+  expect(current.historySeq).toBe("600")
+  expect(bytes()).toBeLessThanOrEqual(liveBytes)
+  expect(current.events[0]!.seq).toBe(String(Number(current.historyAfter) + 1))
+  for (let seq = 601; seq < 1000; seq++) receive(textChunk(seq, body))
+  receive(agentEvent(1000, "permission", agentPermission()))
+  expect(bytes()).toBeLessThanOrEqual(liveBytes)
+  expect(current.historySeq).toBe("1000")
+  expect(current.events[0]!.seq).toBe(String(Number(current.historyAfter) + 1))
+})
+
+test("a byte-limited checkpoint supersedes an attached tail without stitching across a gap", async () => {
+  accelerated = ranges = true
+  const { snapshot, events } = pagedSession(1)
+  const store = useAgentSessionsStore()
+  await store.open("30")
+  snapshot.session.lastEventSeq = "4"
+  events.splice(2, 0, textChunk(3, "discarded"), textChunk(4, "tail"))
+  const current = store.views["30"]!
+  mock.call.mockImplementation(async (method, params) => method === "_deskfleet/session/subscribe" ? snapshot
+    : method === "_deskfleet/session/history" ? params.tail ? events.slice(3) : events.slice(Number(params.afterSeq), Number(params.afterSeq) + params.limit) : {})
+  await store.open("30")
+  expect(current.events.map(event => event.seq)).toEqual(["4"])
+  expect(current).toMatchObject({ historyAfter: "3", historySeq: "4", hasEarlier: true, hasLater: false })
+  expect(await store.pageHistory("30", "earlier")).toBe(true)
+  expect(current.events.map(event => event.seq)).toEqual(["1", "2", "3", "4"])
+})
+
+test("offline restoration requests a bounded suffix and pages a single body by sequence", async () => {
+  const previous = platformClient.agent.history
+  const snapshot = agentSnapshot()
+  snapshot.session.lastEventSeq = "1000000"
+  const events = vi.fn(async (_id: string, _after: string, _limit: number, _preview?: boolean, index = 0) =>
+    [{ ...textChunk(1000000, index ? "next" : "start"), historyPart: { index, count: 2 } }])
+  platformClient.agent.history = { available: () => false, list: async () => [], snapshot: async () => snapshot, events }
+  try {
+    const store = useAgentSessionsStore()
+    mock.state("error")
+    await store.open("30")
+    expect(events).toHaveBeenCalledExactlyOnceWith("30", "999000", 1000, false, 0, true)
+    expect(store.views["30"]).toMatchObject({ historyAfter: "999999", historySeq: "1000000" })
+    expect(await store.readHistoryPart("30", "1000000", 1)).toBe("next")
+    expect(events).toHaveBeenLastCalledWith("30", "999999", 1, false, 1, undefined)
+  } finally { platformClient.agent.history = previous }
+})
+
+test("remote previews retain a bounded suffix without advancing the journal", async () => {
+  const previous = platformClient.agent.history
+  const attached = deferred<ReturnType<typeof agentSnapshot>>()
+  const snapshot = agentSnapshot()
+  snapshot.session.lastEventSeq = "1000000"
+  const events = vi.fn(async () => Array.from({ length: 300 }, (_, n) => textChunk(999701 + n, "a".repeat(8192))))
+  platformClient.agent.history = { parallel: () => true, available: () => true, list: async () => [], snapshot: async () => snapshot, events }
+  mock.call.mockImplementation(async method => method === "_deskfleet/session/subscribe" ? attached.promise : null)
+  try {
+    const store = useAgentSessionsStore()
+    const opening = store.open("30")
+    await flushPromises()
+    const current = store.views["30"]!
+    expect(events).toHaveBeenCalledWith("30", "999000", 1000, true)
+    expect(current.events.at(-1)?.seq).toBe("1000000")
+    expect(current.events.reduce((sum, event) => sum + eventBytes(event), 0)).toBeLessThanOrEqual(liveBytes)
+    expect(current.historySeq).toBe("0")
+    attached.reject(new Error("offline"))
+    await opening
+  } finally { platformClient.agent.history = previous }
+})
 
 test("filling a short viewport never pages the latest turns out of sight and back in", async () => {
   accelerated = true

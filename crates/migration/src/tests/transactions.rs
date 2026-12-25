@@ -91,7 +91,7 @@ async fn failed_query_index_upgrade_rolls_back_schema_and_history() {
     );
     assert_eq!(
         Migrator::get_pending_migrations(&db).await.unwrap().len(),
-        4
+        5
     );
     assert_eq!(
         query(&db, "SELECT record_json FROM agent_commands WHERE id = 1")
@@ -162,7 +162,7 @@ async fn populated_catalog_upgrade_preserves_foreign_keys_and_durability() {
     let db = file.connect().await;
     assert_eq!(
         Migrator::get_applied_migrations(&db).await.unwrap().len(),
-        9
+        10
     );
     assert!(
         Migrator::get_pending_migrations(&db)
@@ -200,6 +200,16 @@ async fn populated_catalog_upgrade_preserves_foreign_keys_and_durability() {
     .await;
     assert_eq!(session.try_get::<i64>("", "machine_id").unwrap(), 1);
     assert_eq!(session.try_get::<i64>("", "workspace_id").unwrap(), 1);
+    assert_eq!(
+        query(
+            &db,
+            "SELECT detail_seq FROM agent_sessions WHERE session_id = 1"
+        )
+        .await
+        .try_get::<i64>("", "detail_seq")
+        .unwrap(),
+        1
+    );
     assert_eq!(count(&db, "SELECT COUNT(*) AS count FROM worktree_directories WHERE (worktree_id = 1 AND path = '/main') OR (worktree_id = 2 AND path = '/session')").await, 2);
     assert_eq!(
         query(

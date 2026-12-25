@@ -72,7 +72,9 @@ export class AgentClient {
     await connection
     if (this.#transport.ready !== connection) throw new Error("Agent connection closed")
     const session = this.#transport.current!
-    const request = method === "_deskfleet/session/subscribe" && session.historyRanges && object(params) ? { compact: true, ...params } : params
+    const request = !session.historyRanges || !object(params) ? params
+      : method === "_deskfleet/session/subscribe" ? { compact: true, ...params }
+      : method === "_deskfleet/session/history" ? { contentPage: 0, ...params } : params
     const compress = (method === "_deskfleet/session/history" || method === "_deskfleet/session/subscribe" && session.historyRestore)
       && object(request) && typeof DecompressionStream !== "undefined"
     const result = await new Promise<unknown>((resolve, reject) => {

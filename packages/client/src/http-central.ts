@@ -524,8 +524,18 @@ export class HttpCentralClient implements CentralApi, SiteAdministrationApi {
       after = page.nextCursor
     }
   }
-  session(teamId: string, machineId: string, sessionId: string) { return this.request<{ snapshot: AgentSnapshot; lastEventSeq: string; lastObservedAt: string }>("GET", `/api/teams/${encodeURIComponent(teamId)}/machines/${encodeURIComponent(machineId)}/sessions/${encodeURIComponent(sessionId)}`) }
-  events(teamId: string, machineId: string, sessionId: string, after: string, limit: number) { return this.request<{ events: AgentEvent[]; lastEventSeq: string }>("GET", `/api/teams/${encodeURIComponent(teamId)}/machines/${encodeURIComponent(machineId)}/sessions/${encodeURIComponent(sessionId)}/events?after=${encodeURIComponent(after)}&limit=${limit}`) }
+  session(teamId: string, machineId: string, sessionId: string, compact = false) {
+    return this.request<{ snapshot: AgentSnapshot; lastEventSeq: string; lastObservedAt: string }>("GET",
+      `/api/teams/${encodeURIComponent(teamId)}/machines/${encodeURIComponent(machineId)}/sessions/${encodeURIComponent(sessionId)}${compact ? "?compact=true" : ""}`)
+  }
+  events(teamId: string, machineId: string, sessionId: string, after: string, limit: number, preview = false, contentPage?: number, tail = false) {
+    const query = new URLSearchParams({ after, limit: String(limit) })
+    if (preview) query.set("preview", "true")
+    if (contentPage !== undefined) query.set("contentPage", String(contentPage))
+    if (tail) query.set("tail", "true")
+    return this.request<{ events: AgentEvent[]; lastEventSeq: string }>("GET",
+      `/api/teams/${encodeURIComponent(teamId)}/machines/${encodeURIComponent(machineId)}/sessions/${encodeURIComponent(sessionId)}/events?${query}`)
+  }
   async rpc<M extends ManagementMethod>(teamId: string, machineId: string, method: M, params: ManagementMethods[M]["params"]) { const beforeFetch = await this.#admitMachine(teamId, machineId); return this.request<ManagementMethods[M]["result"]>("POST", `/api/teams/${encodeURIComponent(teamId)}/machines/${encodeURIComponent(machineId)}/rpc`, { method, params }, undefined, { beforeFetch }) }
   async createPeer(teamId: string, machineId: string, purpose: "agent" | "terminal" | "desktop" | "files" | "ports" | "mux") { const beforeFetch = await this.#admitMachine(teamId, machineId); return this.request<PeerGrant>("POST", "/api/peers", { teamId, machineId, purpose }, undefined, { beforeFetch }) }
   async createLocalPeer(teamId: string, machineId: string, purpose: "agent" | "terminal") { const beforeFetch = await this.#admitMachine(teamId, machineId); return this.request<LocalPeerGrant>("POST", "/api/peers/local", { teamId, machineId, purpose }, undefined, { beforeFetch }) }

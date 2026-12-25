@@ -18,6 +18,7 @@ pub struct Model {
     pub created_at: i64,
     /// Database-generated projection; leave unset in inserts and updates.
     pub summary: Option<Json>,
+    pub sidebar: Option<Json>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

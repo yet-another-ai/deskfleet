@@ -3,7 +3,8 @@ import { isSubagentNotification } from "@deskfleet/protocol/agent-session-scope"
 import { compactConversationSnapshot } from "@deskfleet/protocol/agent"
 import { inactiveSnapshot } from "./agent-history-retention.ts"
 import { createLiveEvents, followsTail } from "./agent-live-events.ts"
-import { beforeEvent, eventBytes, fitHistory, residentBytes, residentTurns } from "./agent-history-turns.ts"
+import { beforeEvent, eventBytes, fitHistory, liveBytes, readerBytes, residentTurns } from "./agent-history-turns.ts"
+import { historyContentPage } from "@deskfleet/protocol/agent-history-content"
 import { useTimeoutFn } from "@vueuse/core"
 import { markRaw, toRaw, type Ref } from "vue"
 import { AgentPreviews } from "../services/agent-preview.ts"
@@ -37,12 +38,13 @@ export function useAgentSessionJournal(options: AgentSessionJournalOptions) {
   const journals = new Map<string, Map<string, AgentEvent>>()
   const journalTails = new Map<string, string>()
   const sizes = new Map<string, number>()
-  const nextTrim = new Map<string, number>()
+  const prefixBytes = new Map<string, number>()
   const previews = new AgentPreviews()
   const tails = createLiveEvents()
   const visiblePreviews = new Map<string, Set<string>>()
   const pendingPreviews = new Set<string>()
   let pendingEvents: AgentEvent[] = []
+  let pendingBytes = 0
   const displayTimer = useTimeoutFn(flushDisplay, 33, { immediate: false })
 
   function journal(id: string): Map<string, AgentEvent> {
@@ -69,9 +71,28 @@ export function useAgentSessionJournal(options: AgentSessionJournalOptions) {
   function showTail(id: string, displayed = readerTail(id, view(id))): void {
     const current = view(id)
     visiblePreviews.delete(id)
+    const end = displayed.at(-1)?.seq
+    if (current.snapshot && displayed.length) displayed = fitHistory(current.snapshot, displayed, false, options.anchors.get(id), readerBytes)
+    let older = 0
+    for (const event of displayed) {
+      if (journal(id).has(event.seq)) break
+      older += eventBytes(event)
+    }
+    prefixBytes.set(id, older)
     current.hasEarlier = !!displayed.length && displayed[0]!.seq !== "1"
-    current.hasLater = false
-    current.events = displayed.concat(takePreview(id, displayed.at(-1)?.seq ?? "0"))
+    current.hasLater = end !== displayed.at(-1)?.seq
+    current.events = current.hasLater ? displayed : displayed.concat(takePreview(id, end ?? "0"))
+  }
+  function dropThrough(id: string, floor: string): void {
+    const live = journal(id)
+    for (const seq of live.keys()) if (sequenceCompare(seq, floor) <= 0) live.delete(seq)
+    sizes.set(id, [...live.values()].reduce((size, event) => size + eventBytes(event), 0))
+    if (sequenceCompare(floor, journalTail(id)) > 0) journalTails.set(id, floor)
+    const current = view(id)
+    // An old attached prefix cannot straddle a skipped checkpoint range.
+    // A detached reader keeps its position and can still page forward.
+    if (!current.hasLater && !current.printing) current.events = []
+    prefixBytes.delete(id)
   }
   function replaceTail(id: string, events: AgentEvent[]): void {
     const current = view(id)
@@ -80,20 +101,17 @@ export function useAgentSessionJournal(options: AgentSessionJournalOptions) {
     for (const seq of live.keys()) if (sequenceCompare(seq, current.historySeq) <= 0) live.delete(seq)
     for (const event of events) live.set(event.seq, markRaw(event))
     sizes.set(id, events.reduce((size, event) => size + eventBytes(event), 0))
-    nextTrim.set(id, Math.max(residentBytes, sizes.get(id)! + 512 * 1024))
   }
   function trim(id: string, current: AgentSessionView, additions: AgentEvent[]): AgentEvent[] | undefined {
     const snapshot = current.snapshot
     if (!snapshot || !additions.length || current.historySeq !== current.snapshotSeq || current.historySeq !== journalTail(id)) return
     const boundary = additions.some(event => event.kind === "turn" || event.kind === "input")
     const bytes = sizes.get(id) ?? 0
-    if (bytes < (nextTrim.get(id) ?? residentBytes) && !(boundary && (snapshot.turns.length > residentTurns || bytes > residentBytes))) return
+    const over = bytes > liveBytes || bytes + (prefixBytes.get(id) ?? 0) > readerBytes
+    if (!over && !(boundary && snapshot.turns.length > residentTurns) && !additions.some(event => event.historyPart)) return
     const events = readerTail(id, current)
-    const limited = fitHistory(snapshot, events, false)
-    if (limited === events) {
-      nextTrim.set(id, Math.max(residentBytes, bytes + 512 * 1024))
-      return
-    }
+    const limited = fitHistory(snapshot, events, false, undefined, over ? liveBytes * 3 / 4 : liveBytes)
+    if (limited === events) return
     const anchor = options.anchors.get(id)
     if (anchor && sequenceCompare(anchor, limited[0]!.seq) < 0) current.hasLater = true
     // Trimming just the reader prefix must not promote it into the live journal.
@@ -119,7 +137,9 @@ export function useAgentSessionJournal(options: AgentSessionJournalOptions) {
     current.historySeq = contiguousThrough(current.historySeq, events)
     if (!current.snapshot) return
     let next = events.get((BigInt(current.snapshotSeq) + 1n).toString())
-    while (next) {
+    // A display page can cover a journal sequence without carrying the
+    // permission, question or other control state that belongs at that point.
+    while (next && !next.historyPart?.requiresSnapshot) {
       apply(next, current.snapshot)
       current.snapshotSeq = next.seq
       next = events.get((BigInt(current.snapshotSeq) + 1n).toString())
@@ -175,6 +195,16 @@ export function useAgentSessionJournal(options: AgentSessionJournalOptions) {
     for (const [id, additions] of changed) {
       const current = view(id)
       advance(id)
+      // Fold original live controls into the authoritative snapshot first.
+      // Only the journal and its rendered transcript keep the display page.
+      if (!history) for (const [index, event] of additions.entries()) {
+        if (event.kind === "acp" || eventBytes(event) <= 128 * 1024) continue
+        const display = historyContentPage(event)
+        if (display === event) continue
+        journal(id).set(event.seq, markRaw(display))
+        sizes.set(id, sizes.get(id)! - eventBytes(event) + eventBytes(display))
+        additions[index] = display
+      }
       previews.committed(id, current.historySeq)
       const trimmed = trim(id, current, additions)
       tails.commit(current, trimmed || history?.id === id ? undefined : additions, () => ordered(id))
@@ -225,13 +255,17 @@ export function useAgentSessionJournal(options: AgentSessionJournalOptions) {
     displayTimer.stop()
     const events = pendingEvents
     pendingEvents = []
+    pendingBytes = 0
     remember(events)
     for (const id of pendingPreviews) appendPreview(id)
     pendingPreviews.clear()
     if (!recoverHistory || options.isDisposed()) return
     for (const id of new Set(events.map(event => event.sessionId))) {
       const current = views.value[id]
-      if (current?.snapshot && sequenceCompare(current.historySeq, journalTails.get(id) ?? "0") < 0 && !current.loading) void options.readHistory(id).catch(() => {})
+      if (!current?.snapshot || current.loading) continue
+      if (sequenceCompare(current.historySeq, journalTail(id)) < 0 || sequenceCompare(current.snapshotSeq, current.historySeq) < 0) {
+        void options.readHistory(id).catch(() => {})
+      }
     }
   }
   function clearPreviews(): void {
@@ -244,7 +278,10 @@ export function useAgentSessionJournal(options: AgentSessionJournalOptions) {
   }
   /** Queue a live event; streamed message chunks are batched, everything else flushes now. */
   function eventReceived(event: AgentEvent): void {
+    if (event.kind === "acp") event = historyContentPage(event)
     pendingEvents.push(event)
+    pendingBytes += eventBytes(event)
+    if (pendingBytes >= 256 * 1024) { flushDisplay(); return }
     if (event.kind === "acp" && "update" in event.payload
       && ["agent_message_chunk", "agent_thought_chunk"].includes(event.payload.update.sessionUpdate)) {
       if (!displayTimer.isPending.value) displayTimer.start()
@@ -260,15 +297,16 @@ export function useAgentSessionJournal(options: AgentSessionJournalOptions) {
   function discardPendingDisplay(): void {
     displayTimer.stop()
     pendingEvents = []
+    pendingBytes = 0
     pendingPreviews.clear()
   }
   function forgetJournal(sessionId: string): void {
     journals.delete(sessionId)
     journalTails.delete(sessionId)
     sizes.delete(sessionId)
-    nextTrim.delete(sessionId)
+    prefixBytes.delete(sessionId)
     previews.delete(sessionId)
     visiblePreviews.delete(sessionId)
   }
-  return { journal, journalTail, ordered, liveEvents, showTail, previewAfter, sizes, advance, remember, flushDisplay, clearPreviews, eventReceived, previewReceived, discardPendingDisplay, forgetJournal }
+  return { journal, journalTail, dropThrough, ordered, liveEvents, showTail, previewAfter, sizes, advance, remember, flushDisplay, clearPreviews, eventReceived, previewReceived, discardPendingDisplay, forgetJournal }
 }

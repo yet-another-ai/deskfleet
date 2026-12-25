@@ -11,6 +11,8 @@ import { markdownPreviewKind, previewKindFromUri, type PreviewKind } from "../..
 import UiScrollArea from "../common/UiScrollArea.vue"
 import { textPageSize, textPrefix, useConversationText } from "../../composables/useConversationText.ts"
 import AgentMarkdown from "./AgentMarkdown.vue"
+import AgentHistoryText from "./AgentHistoryText.vue"
+import { historyBody } from "../../services/history-content.ts"
 import AgentTextWindow from "./AgentTextWindow.vue"
 import AgentResourceLink from "./AgentResourceLink.vue"
 import PreviewViewer from "./PreviewViewer.vue"
@@ -72,7 +74,8 @@ const referencedSessions = computed(() =>
   <div class="flex min-w-0 flex-col gap-3 break-words select-text">
     <template v-for="(block, index) in content" :key="index">
       <template v-if="block.type === 'text'">
-        <AgentMarkdown v-if="markdown" :text="block.text" :final="final" />
+        <AgentHistoryText v-if="historyBody(block)" :key="historyBody(block)!.sessionId + ':' + historyBody(block)!.seq" :source="historyBody(block)!" :text="block.text" />
+        <AgentMarkdown v-else-if="markdown" :text="block.text" :final="final" />
         <div v-else-if="referencedSessions[index]" data-referenced-session class="flex flex-wrap items-center">
           <SessionRefChip :target="referencedSessions[index]!.target" :fallback-title="referencedSessions[index]!.title" />
         </div>

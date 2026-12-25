@@ -1,5 +1,6 @@
 import { hasInjectionContext, inject, toRaw, type InjectionKey } from "vue"
 import type { AgentEvent, AgentSnapshot } from "@deskfleet/protocol/agent"
+import { stagingBytes } from "../stores/agent-history-turns.ts"
 import { maxConversationCacheBytes, serializeConversation } from "./conversation-cache-serializer.ts"
 
 export interface CachedConversation { snapshot: AgentSnapshot; events: AgentEvent[] }
@@ -148,7 +149,7 @@ export function createConversationCache(owner: string, scope: string): Conversat
         const request = store.get(key(id))
         request.onsuccess = () => {
           const row = request.result as Row | undefined
-          if (!row) return
+          if (!row || row.bytes > stagingBytes) return
           try {
             const value = JSON.parse(row.json) as CachedConversation
             if (value.snapshot.session.id !== id || !Array.isArray(value.events)) return
@@ -175,11 +176,14 @@ export function createConversationCache(owner: string, scope: string): Conversat
         keys.onsuccess = () => {
           const events: AgentEvent[] = []
           let cursor = BigInt(afterSeq)
+          let bytes = 0
           const end = BigInt(throughSeq)
           for (const page of coveringPages(keys.result, key(id), cursor, end)) {
             const request = store.get(page)
             request.onsuccess = () => {
               const row = request.result as Row
+              bytes += row.bytes
+              if (bytes > stagingBytes) return
               try {
                 const segment = JSON.parse(row.json) as { events: AgentEvent[] }
                 for (const event of segment.events) {

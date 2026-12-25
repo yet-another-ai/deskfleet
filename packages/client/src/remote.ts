@@ -196,8 +196,9 @@ export function remoteMachineClient(host: HostApi, central: CentralApi, machine:
             : snapshot.elicitations?.some(elicitation => elicitation.state === "pending") ? "question" as const
             : snapshot.turns.some(turn => ["starting", "running", "cancelling"].includes(turn.state)),
         })),
-        snapshot: async sessionId => (await central.session(machine.teamId, machine.id, sessionId)).snapshot,
-        events: async (sessionId, after, limit) => (await central.events(machine.teamId, machine.id, sessionId, after, limit)).events,
+        snapshot: async sessionId => (await central.session(machine.teamId, machine.id, sessionId, true)).snapshot,
+        events: async (sessionId, after, limit, preview, contentPage, tail) =>
+          (await central.events(machine.teamId, machine.id, sessionId, after, limit, preview, contentPage, tail)).events,
       },
     },
     terminal: {

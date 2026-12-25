@@ -76,6 +76,8 @@ pub enum Error {
     Invalid(&'static str),
     #[error("{0}")]
     Conflict(&'static str),
+    #[error("history snapshot is missing")]
+    HistoryBaseMissing,
     #[error("{0}")]
     Limited(&'static str),
     #[error("stored record is invalid")]

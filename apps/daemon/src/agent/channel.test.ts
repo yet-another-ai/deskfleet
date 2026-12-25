@@ -170,6 +170,30 @@ test("compact subscribers receive outline labels on attach and read receipts wit
   assert.equal(full.inputs[0]!.content.length, 2)
 })
 
+test("viewer history returns a bounded checkpoint suffix and retrieves the rest of one body by sequence", async t => {
+  const h = attach()
+  t.after(() => h.channel.close())
+  await h.initialize()
+  const text = "x".repeat(32767) + "🌱" + "y".repeat(32768)
+  const last = { seq: "2", sessionId: "1", kind: "acp", payload: { sessionId: "provider",
+    update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } } }
+  h.sessions.handler = async (_method, params) => params.afterSeq === "0" ? [{ seq: "1" }, last] : [last]
+  let joined = ""
+  for (let index = 0; index < 3; index++) {
+    const id = "part-" + index
+    h.request(id, "_deskfleet/session/history", { sessionId: "1", afterSeq: index ? "1" : "0", tail: true, pageBytes: 1, contentPage: index })
+    const { result } = await h.waitFor(message => message.id === id)
+    assert.equal(result.length, 1)
+    assert.equal(result[0].seq, "2")
+    assert.deepEqual(result[0].historyPart, { index, count: 3 })
+    const part = result[0].payload.update.content.text
+    assert.equal(part.isWellFormed(), true)
+    joined += part
+  }
+  assert.equal(joined, text)
+  assert.equal(last.payload.update.content.text, text)
+})
+
 test("history pages count UTF-8 NDJSON bytes before gzip and still advance across an indivisible event", async t => {
   const h = attach()
   t.after(() => h.channel.close())

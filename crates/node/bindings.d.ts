@@ -31,11 +31,12 @@ export declare class NativeCatalog {
   agentList(): Promise<string>
   agentSyncIndex(sessionIds: Array<string>): Promise<string>
   agentSession(sessionId: string): Promise<string>
+  agentPendingRequests(sessionId: string): Promise<string>
   agentSnapshot(sessionId: string): Promise<string>
   agentSnapshots(sessionIds: Array<string>): Promise<string>
   agentRecoveryIds(): Promise<string>
   agentCreationActors(sessionIds: Array<string>): Promise<string>
-  agentHistory(sessionId: string, afterSeq: string, limit: number): Promise<string>
+  agentHistory(sessionId: string, afterSeq: string, limit: number, pageBytes?: number | undefined | null, tail?: boolean | undefined | null): Promise<string>
   agentCommand(operationId: string): Promise<string>
   agentAdmissionDeleted(operationId: string): Promise<boolean>
   agentCommands(sessionId: string): Promise<string>

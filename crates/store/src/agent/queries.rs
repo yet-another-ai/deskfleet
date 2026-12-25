@@ -1,14 +1,59 @@
 use sea_orm::{
     ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, QueryOrder, QueryResult, QuerySelect,
     QueryTrait,
-    sea_query::{Alias, Expr, ExprTrait, Func, Query, SelectStatement},
+    sea_query::{Alias, Expr, ExprTrait, Func, Order, Query, SelectStatement, WindowStatement},
 };
 use serde::de::DeserializeOwned;
 
 use crate::{
     StoreError,
-    entities::{agent_command, agent_elicitation, agent_input, agent_permission, agent_turn},
+    entities::{
+        agent_command, agent_elicitation, agent_event, agent_input, agent_permission, agent_turn,
+    },
 };
+
+/// Size a bounded, contiguous range in SQLite. Carry only sequence numbers
+/// and integers through the window. Deserialize the selected rows once, in
+/// ascending order. One indivisible row must advance even for a tiny budget.
+pub(super) fn history_sequences(
+    id: i64,
+    after: i64,
+    limit: u32,
+    bytes: u32,
+    tail: bool,
+) -> SelectStatement {
+    use agent_event::Column::{RecordJson, Seq, SessionId};
+    let through = after.saturating_add(i64::from(limit));
+    // SQLite length(TEXT) counts code points; length(BLOB) counts bytes.
+    let length = Func::cust(Alias::new("length")).arg(Expr::col(RecordJson).cast_as("blob"));
+    let sized = Query::select()
+        .column(Seq)
+        .expr_window_as(
+            Func::sum(length),
+            WindowStatement::new()
+                .order_by(Seq, if tail { Order::Desc } else { Order::Asc })
+                .to_owned(),
+            Alias::new("page_bytes"),
+        )
+        .from(agent_event::Entity)
+        .and_where(Expr::col(SessionId).eq(id))
+        .and_where(Expr::col(Seq).gt(after))
+        .and_where(Expr::col(Seq).lte(through))
+        .to_owned();
+    Query::select()
+        .column(Seq)
+        .from_subquery(sized, Alias::new("sized"))
+        .and_where(
+            Expr::col(Alias::new("page_bytes"))
+                .lte(i64::from(bytes))
+                .or(Expr::col(Seq).eq(if tail {
+                    through
+                } else {
+                    after.saturating_add(1)
+                })),
+        )
+        .to_owned()
+}
 
 pub(super) fn inputs(ids: &[i64]) -> SelectStatement {
     agent_input::Entity::find()

@@ -5,8 +5,12 @@ use sea_orm::{
 };
 use serde_json::{Value, json};
 
+#[path = "history_performance/metadata.rs"]
+mod metadata;
 #[path = "history_performance/retention.rs"]
 mod retention;
+#[path = "history_performance/sidebar.rs"]
+mod sidebar;
 
 #[path = "history_performance/cleanup.rs"]
 mod cleanup;
@@ -383,7 +387,7 @@ async fn history_pages_require_the_snapshot_and_commit_ordered_events_atomically
                 vec![]
             )
             .await,
-        Err(Error::Conflict(_))
+        Err(Error::HistoryBaseMissing)
     ));
     for events in [vec![event("3")], vec![event("3"), event("2")]] {
         assert!(matches!(
@@ -476,6 +480,63 @@ async fn history_pages_require_the_snapshot_and_commit_ordered_events_atomically
 
 #[tokio::test]
 #[ignore = "requires a real PostgreSQL TEST_DATABASE_URL"]
+async fn preview_reads_a_bounded_suffix_without_shortening_the_original() {
+    let fixture = Fixture::new().await;
+    let (store, machine) = (&fixture.store, &fixture.machine);
+    let big = terminal_event("2", &"x".repeat(300_000));
+    let last = terminal_event("3", "tail\0");
+    let events = vec![event("1"), big, last.clone()];
+    store
+        .sync_history(
+            machine,
+            "1",
+            snapshot("1", "3", "active"),
+            events.clone(),
+            vec![],
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        store.preview_events(machine, "1", 0, 3).await.unwrap(),
+        json!({"events":[last], "lastEventSeq":"3"})
+    );
+    assert_eq!(
+        store.preview_events(machine, "1", 0, 2).await.unwrap()["events"],
+        json!([])
+    );
+    let prefix = store
+        .viewer_events(machine, "1", 0, 3, 0, false)
+        .await
+        .unwrap();
+    assert_eq!(prefix["events"], json!([events[0]]));
+    let suffix = store
+        .viewer_events(machine, "1", 0, 3, 0, true)
+        .await
+        .unwrap();
+    assert_eq!(suffix["events"], json!([last]));
+    let part = store
+        .viewer_events(machine, "1", 1, 1, 1, false)
+        .await
+        .unwrap();
+    assert_eq!(part["events"][0]["seq"], "2");
+    assert_eq!(
+        part["events"][0]["historyPart"],
+        json!({"index":1,"count":10})
+    );
+    assert!(part.to_string().len() < 34_000);
+    assert_eq!(
+        part["events"][0]["payload"]["update"]["toolCallId"],
+        "terminal-1"
+    );
+    assert_eq!(
+        store.events(machine, "1", 0, 3).await.unwrap()["events"],
+        json!(events)
+    );
+    fixture.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
 async fn nul_terminal_events_round_trip_and_retry_without_stalling_history() {
     let fixture = Fixture::new().await;
     let (store, machine) = (&fixture.store, &fixture.machine);

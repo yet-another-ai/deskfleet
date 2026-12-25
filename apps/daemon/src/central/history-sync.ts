@@ -1,23 +1,26 @@
+import { HttpError } from "@deskfleet/client/request-diagnostics"
 import type { AgentEvent, AgentSessionRecord } from "@deskfleet/protocol/agent"
 import type { AgentJournal, HistoryCapture } from "../agent/store.ts"
 
 type Post = (path: string, body: unknown) => Promise<unknown>
 type Page = { capture: HistoryCapture; events: AgentEvent[]; commandOffset: number; first: boolean }
-type Result = { sessionId: string; lastEventSeq?: string; error?: string }
+type Result = { sessionId: string; lastEventSeq?: string; error?: string; code?: string }
 export interface HistoryProgress { sessionId: string; lastEventSeq: string; snapshotSeq: string; receiptRevision: string | null }
 
 const SESSION_BATCH = 16
 const HISTORY_PAGE = 200
 
 function upload({ capture, events, commandOffset, first }: Page) {
-  const { snapshot } = capture
+  const { snapshot, baseSeq } = capture
+  const { session, runs, turns } = snapshot
+  const state = baseSeq ? { baseSeq, snapshot: { session, runs, turns } } : { snapshot }
   return {
-    sessionId: snapshot.session.id,
+    sessionId: session.id,
     ...(first || commandOffset < capture.commands.length ? {
       receiptRevision: capture.revision,
       ...(commandOffset + HISTORY_PAGE < capture.commands.length ? { moreCommands: true } : {}),
     } : {}),
-    ...(first ? { snapshot } : { snapshotSeq: snapshot.session.lastEventSeq }),
+    ...(first ? state : { snapshotSeq: session.lastEventSeq }),
     events, commands: capture.commands.slice(commandOffset, commandOffset + HISTORY_PAGE),
   }
 }
@@ -52,6 +55,7 @@ export class HistorySync {
   readonly #post: Post
   readonly #enabled: () => boolean
   readonly #events = new Map<string, string>()
+  readonly #snapshots = new Map<string, string>()
   readonly #commands = new Map<string, string>()
   readonly #pending = new Set<string>()
   readonly #retryAfter = new Map<string, number>()
@@ -81,6 +85,7 @@ export class HistorySync {
   resume(rows: { session: AgentSessionRecord; commandRevision: string }[], progress: HistoryProgress[]): string[] {
     const byId = new Map(progress.map(p => [p.sessionId, p]))
     this.#events.clear()
+    this.#snapshots.clear()
     this.#commands.clear()
     const present = new Set(rows.map(row => row.session.id))
     for (const id of this.#pending) if (!present.has(id)) this.#pending.delete(id)
@@ -89,12 +94,16 @@ export class HistorySync {
     const changed = []
     for (const { session, commandRevision } of rows) {
       const p = byId.get(session.id)
-      if (!p || BigInt(p.lastEventSeq) > BigInt(session.lastEventSeq)) {
+      if (!p || BigInt(p.lastEventSeq) > BigInt(session.lastEventSeq) || BigInt(p.snapshotSeq) > BigInt(session.lastEventSeq)) {
         changed.push(session.id)
         continue
       }
       this.#events.set(session.id, p.lastEventSeq)
-      if (p.snapshotSeq !== session.lastEventSeq) changed.push(session.id)
+      this.#snapshots.set(session.id, p.snapshotSeq)
+      if (p.snapshotSeq !== session.lastEventSeq) {
+        this.#pending.add(session.id)
+        changed.push(session.id)
+      }
       if (p.receiptRevision !== null && BigInt(p.receiptRevision) <= BigInt(commandRevision)) {
         this.#commands.set(session.id, p.receiptRevision)
       }
@@ -124,9 +133,10 @@ export class HistorySync {
     if (errors.length) throw errors[0]
   }
 
-  async #capture(ids: string[], errors: unknown[]): Promise<void> {
+  async #capture(ids: string[], errors: unknown[], recover = true): Promise<void> {
     const cursors = Object.fromEntries(ids.map(id => [id, {
       afterSeq: this.#events.get(id) ?? "0", afterRevision: this.#commands.get(id) ?? "-1",
+      ...(this.#snapshots.has(id) && this.#snapshots.get(id) !== this.#events.get(id) && { snapshotSeq: this.#snapshots.get(id) }),
     }]))
     let captures: HistoryCapture[]
     try { captures = await this.#journal.historyCaptures(cursors) }
@@ -134,10 +144,11 @@ export class HistorySync {
       // An unreadable local record must not starve the other Sessions in its page.
       if (ids.length === 1) { this.#failed(ids[0]!); errors.push(error); return }
       const middle = Math.ceil(ids.length / 2)
-      await this.#capture(ids.slice(0, middle), errors)
-      await this.#capture(ids.slice(middle), errors)
+      await this.#capture(ids.slice(0, middle), errors, recover)
+      await this.#capture(ids.slice(middle), errors, recover)
       return
     }
+    const restart: string[] = []
     let pages: Page[] = captures.map(capture => ({ capture, events: capture.events, commandOffset: 0, first: true }))
     while (pages.length && this.#enabled()) {
       const remaining: Page[] = []
@@ -159,8 +170,19 @@ export class HistorySync {
           continue
         }
         for (const [index, page] of group.entries()) {
+          const id = page.capture.snapshot.session.id
+          const result = results[index]
+          if (recover && result?.sessionId === id && result.code === "history_base_missing") {
+            // The server lost its stored snapshot. Drop only this Session's
+            // cursors and retry once from disk after the other pages finish.
+            this.#events.delete(id)
+            this.#snapshots.delete(id)
+            this.#commands.delete(id)
+            restart.push(id)
+            continue
+          }
           try {
-            if (this.#advance(page, results[index])) remaining.push(page)
+            if (this.#advance(page, result)) remaining.push(page)
           } catch (error) {
             this.#failed(page.capture.snapshot.session.id)
             errors.push(error)
@@ -170,6 +192,7 @@ export class HistorySync {
       pages = await this.#nextEvents(remaining, errors)
     }
     for (const page of pages) this.#pending.add(page.capture.snapshot.session.id)
+    if (restart.length && this.#enabled()) await this.#capture(restart, errors, false)
   }
 
   #advance(page: Page, result: Result | undefined): boolean {
@@ -180,6 +203,7 @@ export class HistorySync {
     const next = result.lastEventSeq
     if (typeof next !== "string" || !/^\d+$/u.test(next) || BigInt(next) < BigInt(cursor)) throw new Error("Backend returned an invalid history acknowledgement")
     this.#events.set(session.id, next)
+    if (page.first) this.#snapshots.set(session.id, session.lastEventSeq)
     page.commandOffset += HISTORY_PAGE
     page.first = false
     page.events = []
@@ -221,8 +245,13 @@ export class HistorySync {
   async #send(group: Page[]): Promise<Result[]> {
     if (group.length === 1) {
       const body = upload(group[0]!)
-      const result = await this.#post("/api/daemon/history", body) as { lastEventSeq: string }
-      return [{ sessionId: body.sessionId, lastEventSeq: result.lastEventSeq }]
+      try {
+        const result = await this.#post("/api/daemon/history", body) as { lastEventSeq: string }
+        return [{ sessionId: body.sessionId, lastEventSeq: result.lastEventSeq }]
+      } catch (error) {
+        if (!(error instanceof HttpError && error.status === 409 && error.code === "history_base_missing")) throw error
+        return [{ sessionId: body.sessionId, code: error.code, error: error.message }]
+      }
     }
     const results = await this.#post("/api/daemon/history/batch", group.map(upload))
     if (!Array.isArray(results) || results.length !== group.length) throw new Error("Backend returned an invalid history batch acknowledgement")

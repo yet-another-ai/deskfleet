@@ -1,12 +1,21 @@
 <script setup lang="ts">
 import type { ConversationTool } from "../../services/agent-conversation.ts"
+import { computed } from "vue"
+import { historyBody } from "../../services/history-content.ts"
 import { readableValue } from "../../services/agent-conversation.ts"
 import UiScrollArea from "../common/UiScrollArea.vue"
 import AgentContent from "./AgentContent.vue"
 import AgentTerminal from "./AgentTerminal.vue"
 import AgentTextWindow from "./AgentTextWindow.vue"
 
-defineProps<{ tool: ConversationTool; disclosureId?: string; live?: boolean; rawContent?: boolean }>()
+const props = defineProps<{ tool: ConversationTool; disclosureId?: string; live?: boolean; rawContent?: boolean }>()
+// Remote tools still use plain text. A projected body is already a single
+// inert text block, and needs its pager instead of another JSON wrapper.
+const showRaw = computed(() => {
+  const blocks = props.tool.content
+  const first = blocks?.[0]
+  return props.rawContent && !(blocks?.length === 1 && first?.type === "content" && first.content.type === "text" && historyBody(first.content))
+})
 </script>
 
 <template>
@@ -15,10 +24,10 @@ defineProps<{ tool: ConversationTool; disclosureId?: string; live?: boolean; raw
     <UiScrollArea v-if="tool.rawInput != null" orientation="both" fade-size="sm" class="max-h-64 print:max-h-none">
       <AgentTextWindow section="raw-input" :text="readableValue(tool.rawInput)" class="m-0 whitespace-pre-wrap break-words font-mono select-text" />
     </UiScrollArea>
-    <UiScrollArea v-if="rawContent && tool.content?.length" orientation="both" fade-size="sm" class="max-h-64 print:max-h-none">
+    <UiScrollArea v-if="showRaw && tool.content?.length" orientation="both" fade-size="sm" class="max-h-64 print:max-h-none">
       <AgentTextWindow section="raw-content" :text="readableValue(tool.content)" class="m-0 whitespace-pre-wrap break-words font-mono select-text" />
     </UiScrollArea>
-    <template v-for="(block, index) in rawContent ? [] : tool.content" :key="index">
+    <template v-for="(block, index) in showRaw ? [] : tool.content" :key="index">
       <AgentContent v-if="block.type === 'content'" :content="[block.content]" :disclosure-id="`${disclosureId ?? tool.toolCallId}:${index}`" class="text-xs" />
       <AgentTerminal v-else-if="block.type === 'terminal'" :key="block.terminalId" :terminal-id="block.terminalId" :output="tool.terminals?.[block.terminalId]" :live="live" />
       <div v-else-if="block.type === 'diff'" class="overflow-hidden rounded-md border border-ui-border font-mono select-text">

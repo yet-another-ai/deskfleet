@@ -388,19 +388,27 @@ pub async fn sessions(
             .await?,
     ))
 }
+#[derive(Deserialize)]
+pub struct SnapshotOptions {
+    #[serde(default)]
+    compact: bool,
+}
 pub async fn snapshot(
     req: HttpRequest,
     s: web::Data<AppState>,
     p: web::Path<(String, String, String)>,
+    q: web::Query<SnapshotOptions>,
 ) -> Result<web::Json<Value>> {
     let a = auth::user(&req, &s).await?;
     let registration = s
         .store
         .authorized_registration(&a.user.id, &p.0, &p.1)
         .await?;
-    Ok(web::Json(
-        s.store.session_snapshot(&registration.id, &p.2).await?,
-    ))
+    Ok(web::Json(if q.compact {
+        s.store.viewer_snapshot(&registration.id, &p.2).await?
+    } else {
+        s.store.session_snapshot(&registration.id, &p.2).await?
+    }))
 }
 #[derive(Deserialize)]
 pub struct Page {
@@ -408,6 +416,12 @@ pub struct Page {
     after: i64,
     #[serde(default = "page_size")]
     limit: u32,
+    #[serde(default)]
+    preview: bool,
+    #[serde(rename = "contentPage")]
+    content_page: Option<u32>,
+    #[serde(default)]
+    tail: bool,
 }
 fn page_size() -> u32 {
     200
@@ -423,11 +437,20 @@ pub async fn events(
         .store
         .authorized_registration(&a.user.id, &p.0, &p.1)
         .await?;
-    Ok(web::Json(
+    let page = if q.preview {
+        s.store
+            .preview_events(&registration.id, &p.2, q.after, q.limit)
+            .await?
+    } else if let Some(index) = q.content_page {
+        s.store
+            .viewer_events(&registration.id, &p.2, q.after, q.limit, index, q.tail)
+            .await?
+    } else {
         s.store
             .events(&registration.id, &p.2, q.after, q.limit)
-            .await?,
-    ))
+            .await?
+    };
+    Ok(web::Json(page))
 }
 pub async fn commands(
     req: HttpRequest,

@@ -1,5 +1,5 @@
-import type { AgentCommand, AgentMethods, AgentSnapshot } from "@deskfleet/protocol/agent"
-import { isSnapshotReference } from "@deskfleet/protocol/agent-command-results"
+import type { AgentCommand, AgentMethods, AgentSessionUpdate, AgentSnapshot } from "@deskfleet/protocol/agent"
+import { isSnapshotReference, returnsSessionUpdate } from "@deskfleet/protocol/agent-command-results"
 import { cloneFnJSON } from "@vueuse/core"
 import { markRaw, ref, type Ref } from "vue"
 import { isActiveSessionLimitError } from "../composables/useActiveSessionLimit.ts"
@@ -13,7 +13,7 @@ interface AgentSessionOperationsOptions {
   draftAttachments: Ref<Record<string, ComposerAttachment[]>>
   draftMentions: Ref<Record<string, ComposerMention[]>>
   draftErrors: Ref<Record<string, string>>
-  snapshotReceived(snapshot: AgentSnapshot, method: PendingAgentOperation["method"]): void
+  snapshotReceived(snapshot: AgentSnapshot | AgentSessionUpdate, method: PendingAgentOperation["method"]): void
   open(id: string): Promise<void>
   isConnected(): boolean
 }
@@ -94,13 +94,16 @@ export function useAgentSessionOperations({ call, drafts, draftAttachments, draf
   async function checkOperation(operationId: string, { refreshSession = true } = {}): Promise<unknown> {
     const pending = operations.value[operationId]
     if (!pending) return
+    const updateOnly = returnsSessionUpdate(pending.method)
     const received = async (result: unknown): Promise<unknown> => {
-      const resolved = await resolveCommandResult(result)
       const { method } = pending
-      if (isSnapshotReference(result) || method === "_deskfleet/session/create" || method === "_deskfleet/session/fork"
-        || method === "_deskfleet/session/rename" || method === "_deskfleet/session/yolo"
-        || method === "_deskfleet/session/read" || method === "_deskfleet/session/unread") {
-        snapshotReceived(resolved as AgentSnapshot, method)
+      // Replaying a completed update reads only its Session record, even after a lost reply.
+      const resolved = updateOnly && isSnapshotReference(result)
+        ? await call(method, pending.params as AgentMethods[typeof method]["params"])
+        : await resolveCommandResult(result)
+      if (updateOnly || isSnapshotReference(result) || method === "_deskfleet/session/create"
+        || method === "_deskfleet/session/fork" || method === "_deskfleet/session/yolo") {
+        snapshotReceived(resolved as AgentSnapshot | AgentSessionUpdate, method)
       }
       completeOperation(operationId)
       return resolved
@@ -121,7 +124,7 @@ export function useAgentSessionOperations({ call, drafts, draftAttachments, draf
       const result = await call(pending.method, pending.params as AgentMethods[typeof pending.method]["params"])
       return await received(result)
     } finally {
-      if (refreshSession && pending.sessionId && isConnected()) await open(pending.sessionId)
+      if (!updateOnly && refreshSession && pending.sessionId && isConnected()) await open(pending.sessionId)
     }
   }
   return { operations, completeOperation, commandReceived, mutation, checkOperation, reconcileOperations }

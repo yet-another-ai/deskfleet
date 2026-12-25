@@ -39,6 +39,15 @@ function offerHttpFixture() {
   return { ...f, fetch, bodies }
 }
 
+test("retained viewers request a compact snapshot when the daemon is offline", async () => {
+  const f = fixture()
+  const snapshot = { session: { id: "1" }, compact: true }
+  f.central.session = vi.fn().mockResolvedValue({ snapshot })
+  expect(await f.remote.api.agent.history!.snapshot("1")).toEqual(snapshot)
+  expect(f.central.session).toHaveBeenCalledExactlyOnceWith("team2", "central7", "1", true)
+  expect(f.rpc).not.toHaveBeenCalled()
+})
+
 test("a Session summary hint forwards only the affected ID to the selected registration", async () => {
   const f = fixture()
   await f.remote.api.agent.history!.list({ background: true, sessionId: "1" })

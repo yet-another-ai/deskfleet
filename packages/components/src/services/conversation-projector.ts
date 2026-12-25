@@ -1,6 +1,7 @@
 import type { AgentElicitation, AgentEvent, AgentInput, AgentPermission, AgentSnapshot, AgentTurn } from "@deskfleet/protocol/agent"
 import { isSubagentNotification } from "@deskfleet/protocol/agent-session-scope"
 import { toRaw } from "vue"
+import { historyBody, withHistoryBody } from "./history-content.ts"
 import { mainThreadBudgetMs, yieldToMain } from "./yield-to-main.ts"
 import { createPromotedInputTracker, promotedPendingInputs, type AgentTerminalOutput, type CompactionEntry, type ConversationEntry, type ConversationStep, type ConversationTool, type SessionMessageEntry, type StructuredPlanEntry, type SubagentEntry } from "./agent-conversation.ts"
 
@@ -18,7 +19,7 @@ const scopedId = (generation: number | undefined, sessionId: string, id = "") =>
 /** Append streamed text without changing the persisted content blocks. */
 function appendContent(content: Content, block: Content[number]): void {
   const last = content.at(-1)
-  if (last?.type === "text" && block.type === "text") last.text += block.text
+  if (last?.type === "text" && block.type === "text" && !historyBody(last) && !historyBody(block)) last.text += block.text
   else content.push({ ...block })
 }
 
@@ -158,7 +159,9 @@ function createReduction(snapshot: AgentSnapshot) {
         && input.state === "pending"
       if (((!["delivered", "dispatching", "uncertain"].includes(current.state) || !["delivered", "dispatching"].includes(input.state)) && !promoted) || seenInputs.has(input.id)) return
       // The snapshot decides delivery/steering; the event owns the original message body.
-      const hydrated = current.contentPreview ? { ...current, content: input.content, contentPreview: undefined } : current
+      const hydrated = current.contentPreview || event.historyPart
+        ? { ...current, content: input.content.map(block => withHistoryBody(event, block)), contentPreview: undefined }
+        : current
       add({ id: `input-${input.id}`, kind: "input", input: hydrated })
       seenInputs.add(input.id)
       return
@@ -223,7 +226,7 @@ function createReduction(snapshot: AgentSnapshot) {
         if (key) messages.set(key, entry)
       }
       const content = update.content as Content[number]
-      appendContent(entry.content, content)
+      appendContent(entry.content, withHistoryBody(event, content))
       changed(entry)
     } else if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") {
       if (typeof update.toolCallId !== "string") return
@@ -236,6 +239,10 @@ function createReduction(snapshot: AgentSnapshot) {
       }
       for (const field of ["title", "kind", "status", "content", "rawInput", "rawOutput", "locations"] as const) {
         if (field in update) Object.assign(entry.tool, { [field]: update[field] ?? undefined })
+      }
+      if (event.historyPart && entry.tool.content) {
+        entry.tool.content = entry.tool.content.map(block => block.type === "content"
+          ? { ...block, content: withHistoryBody(event, block.content) } : block)
       }
       let terminalState = terminals.get(entry)
       if (!terminalState) { terminalState = { outputs: new Map(), references: new Set() }; terminals.set(entry, terminalState) }

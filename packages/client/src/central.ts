@@ -179,8 +179,8 @@ export interface CentralApi {
   enrollLocal?(teamId: string, name?: string): Promise<LocalEnrollment>
   catalog(teamId: string, machineId: string): Promise<{ machineId: string; snapshot: CatalogSnapshot; lastObservedAt: string; providers?: ProviderDisplaySnapshot }>
   sessions(teamId: string, machineId: string, sessionId?: string, purpose?: "sidebar" | "notifications"): Promise<AgentSessionSummary[]>
-  session(teamId: string, machineId: string, sessionId: string): Promise<{ snapshot: AgentSnapshot; lastEventSeq: string; lastObservedAt: string }>
-  events(teamId: string, machineId: string, sessionId: string, after: string, limit: number): Promise<{ events: AgentEvent[]; lastEventSeq: string }>
+  session(teamId: string, machineId: string, sessionId: string, compact?: boolean): Promise<{ snapshot: AgentSnapshot; lastEventSeq: string; lastObservedAt: string }>
+  events(teamId: string, machineId: string, sessionId: string, after: string, limit: number, preview?: boolean, contentPage?: number, tail?: boolean): Promise<{ events: AgentEvent[]; lastEventSeq: string }>
   rpc<M extends ManagementMethod>(teamId: string, machineId: string, method: M, params: ManagementMethods[M]["params"]): Promise<ManagementMethods[M]["result"]>
   createPeer(teamId: string, machineId: string, purpose: "agent" | "terminal" | "desktop" | "files" | "ports" | "mux"): Promise<PeerGrant>
   offerPeer(peerId: string, sdp: string, options?: PeerOfferOptions): Promise<{ sdp: string }>
