@@ -1,51 +1,68 @@
 import { HttpError } from "@deskfleet/client/request-diagnostics"
 import type { AgentEvent, AgentSessionRecord } from "@deskfleet/protocol/agent"
-import type { AgentJournal, HistoryCapture } from "../agent/store.ts"
+import type { AgentJournal, HistoryCapture, ReceiptCursor, ReceiptPage } from "../agent/store.ts"
 
 type Post = (path: string, body: unknown) => Promise<unknown>
-type Page = { capture: HistoryCapture; events: AgentEvent[]; commandOffset: number; first: boolean }
 type Result = { sessionId: string; lastEventSeq?: string; error?: string; code?: string }
 export interface HistoryProgress { sessionId: string; lastEventSeq: string; snapshotSeq: string; receiptRevision: string | null }
 
 const SESSION_BATCH = 16
-const HISTORY_PAGE = 200
+const UPLOAD_BYTES = 8 * 1024 * 1024
 
-function upload({ capture, events, commandOffset, first }: Page) {
-  const { snapshot, baseSeq } = capture
-  const { session, runs, turns } = snapshot
-  const state = baseSeq ? { baseSeq, snapshot: { session, runs, turns } } : { snapshot }
-  return {
-    sessionId: session.id,
-    ...(first || commandOffset < capture.commands.length ? {
-      receiptRevision: capture.revision,
-      ...(commandOffset + HISTORY_PAGE < capture.commands.length ? { moreCommands: true } : {}),
-    } : {}),
-    ...(first ? state : { snapshotSeq: session.lastEventSeq }),
-    events, commands: capture.commands.slice(commandOffset, commandOffset + HISTORY_PAGE),
-  }
+// Only cursors survive a round. No snapshot or receipt bodies wait behind
+// another Session's backlog. The snapshot and receipt bounds stay fixed.
+interface Replay {
+  id: string
+  bound: string
+  revision: string
+  cursor?: ReceiptCursor
+  recover: boolean
 }
 
-// Keep aggregate requests well below the backend's 64 MiB single-upload limit.
-// A single large Session retains the same upload allowance as before.
+function prepare(replay: Replay, events: AgentEvent[], receipts?: ReceiptPage, first?: HistoryCapture) {
+  const { id: sessionId, bound: snapshotSeq, revision } = replay
+  const { session, runs, turns } = first?.snapshot ?? {}
+  const state = first
+    ? first.baseSeq ? { baseSeq: first.baseSeq, snapshot: { session, runs, turns } } : { snapshot: first.snapshot }
+    : { snapshotSeq }
+  const upload = () => ({
+    sessionId, ...state, events, commands: receipts?.commands ?? [],
+    ...(receipts && { receiptRevision: revision, ...(receipts.nextReceipt && { moreCommands: true }) }),
+  })
+  const size = () => Buffer.byteLength(JSON.stringify(upload())) + 1
+  let bytes = size()
+  // An indivisible record may use the single-upload allowance. Send it
+  // alone, and re-read deferred lists at their unchanged cursors next round.
+  if (bytes > UPLOAD_BYTES && events.length && (first || receipts?.commands.length)) {
+    events = []
+    bytes = size()
+  }
+  if (bytes > UPLOAD_BYTES && first && receipts?.commands.length) {
+    receipts = undefined
+    bytes = size()
+  }
+  if (bytes - 1 > 64 * 1024 * 1024) throw new Error("An individual history record exceeds the server upload limit")
+  return { replay, body: upload(), bytes, next: receipts ? receipts.nextReceipt : replay.cursor }
+}
+type Page = ReturnType<typeof prepare>
+
 function* groups(pages: Page[], retrySeparately: Set<string>) {
-  if (pages.length === 1) { yield pages; return }
-  let group: Page[] = [], bytes = 0
+  let group: Page[] = [], bytes = 2
   for (const page of pages) {
-    if (retrySeparately.has(page.capture.snapshot.session.id)) {
+    if (retrySeparately.has(page.replay.id)) {
       if (group.length) yield group
       yield [page]
       group = []
-      bytes = 0
+      bytes = 2
       continue
     }
-    const size = Buffer.byteLength(JSON.stringify(upload(page))) + 1
-    if (group.length && bytes + size > 8 * 1024 * 1024) {
+    if (group.length && bytes + page.bytes > UPLOAD_BYTES) {
       yield group
       group = []
-      bytes = 0
+      bytes = 2
     }
     group.push(page)
-    bytes += size
+    bytes += page.bytes
   }
   if (group.length) yield group
 }
@@ -60,6 +77,10 @@ export class HistorySync {
   readonly #pending = new Set<string>()
   readonly #retryAfter = new Map<string, number>()
   readonly #retrySeparately = new Set<string>()
+  #continuations: Replay[] = []
+  #recapture = false
+
+  get hasMore(): boolean { return this.#continuations.length > 0 || this.#recapture }
 
   constructor(journal: AgentJournal, post: Post, enabled: () => boolean) {
     this.#journal = journal
@@ -87,6 +108,8 @@ export class HistorySync {
     this.#events.clear()
     this.#snapshots.clear()
     this.#commands.clear()
+    this.#continuations = []
+    this.#recapture = false
     const present = new Set(rows.map(row => row.session.id))
     for (const id of this.#pending) if (!present.has(id)) this.#pending.delete(id)
     this.#retryAfter.clear()
@@ -114,26 +137,55 @@ export class HistorySync {
 
   async flush(sessions: AgentSessionRecord[], manual = true): Promise<void> {
     const present = new Set(sessions.map(session => session.id))
+    const queued = this.#continuations.filter(item => present.has(item.id))
+    const busy = new Set(queued.map(item => item.id))
+    this.#continuations = []
     for (const id of this.#retryAfter.keys()) if (!present.has(id)) this.#retryAfter.delete(id)
     const ids = sessions.filter(session => {
+      if (busy.has(session.id)) return false
       if (!manual && (this.#retryAfter.get(session.id) ?? 0) > Date.now()) return false
       const seq = this.#events.get(session.id)
       return !seq || BigInt(session.lastEventSeq) > BigInt(seq) || this.#pending.has(session.id)
     }).map(session => session.id)
     const errors: unknown[] = []
+    let remaining: Replay[] = queued
     for (let start = 0; start < ids.length && this.#enabled(); start += SESSION_BATCH) {
       const batch = ids.slice(start, start + SESSION_BATCH)
-      // Changes published after capture must survive the current acknowledgement.
       for (const id of batch) {
         this.#pending.delete(id)
         this.#retryAfter.delete(id)
       }
-      await this.#capture(batch, errors)
+      await this.#capture(batch, remaining, errors)
     }
+    // Give every Session a first upload before any second page. A continuation
+    // with receipts reads just one bounded native page at a time.
+    // Automatic replay yields to newly admitted Sessions between rounds.
+    // A manual drain, including shutdown, finishes all outstanding pages.
+    let rounds = 0
+    while (remaining.length && this.#enabled() && (manual || rounds++ < 1)) {
+      const round = remaining
+      remaining = []
+      for (let i = 0; i < round.length;) {
+        const batch = [round[i++]!]
+        if (!batch[0]!.cursor) {
+          while (i < round.length && !round[i]!.cursor && batch.length < SESSION_BATCH) batch.push(round[i++]!)
+        }
+        await this.#continue(batch, remaining, errors)
+      }
+    }
+    this.#continuations = remaining
+    // A queued Session may have changed after its fixed capture. The lane
+    // consumed that wakeup while finishing the old pages, so schedule it again.
+    for (const { id } of remaining) busy.delete(id)
+    const changed = sessions.filter(session => busy.has(session.id) && !this.#retryAfter.has(session.id)
+      && (this.#pending.has(session.id) || BigInt(session.lastEventSeq) > BigInt(this.#events.get(session.id) ?? "0")))
+    this.#recapture = changed.length > 0
+    if (manual && this.#recapture && this.#enabled()) await this.flush(sessions)
     if (errors.length) throw errors[0]
   }
 
-  async #capture(ids: string[], errors: unknown[], recover = true): Promise<void> {
+  async #capture(ids: string[], remaining: Replay[], errors: unknown[], recover = true): Promise<void> {
+    if (!this.#enabled()) { for (const id of ids) this.#pending.add(id); return }
     const cursors = Object.fromEntries(ids.map(id => [id, {
       afterSeq: this.#events.get(id) ?? "0", afterRevision: this.#commands.get(id) ?? "-1",
       ...(this.#snapshots.has(id) && this.#snapshots.get(id) !== this.#events.get(id) && { snapshotSeq: this.#snapshots.get(id) }),
@@ -141,110 +193,107 @@ export class HistorySync {
     let captures: HistoryCapture[]
     try { captures = await this.#journal.historyCaptures(cursors) }
     catch (error) {
-      // An unreadable local record must not starve the other Sessions in its page.
+      // Oversized groups are split before native serialization. Isolate
+      // unreadable local records with the same bounded subdivision.
       if (ids.length === 1) { this.#failed(ids[0]!); errors.push(error); return }
       const middle = Math.ceil(ids.length / 2)
-      await this.#capture(ids.slice(0, middle), errors, recover)
-      await this.#capture(ids.slice(middle), errors, recover)
+      await this.#capture(ids.slice(0, middle), remaining, errors, recover)
+      await this.#capture(ids.slice(middle), remaining, errors, recover)
       return
     }
-    const restart: string[] = []
-    let pages: Page[] = captures.map(capture => ({ capture, events: capture.events, commandOffset: 0, first: true }))
-    while (pages.length && this.#enabled()) {
-      const remaining: Page[] = []
-      for (const group of groups(pages, this.#retrySeparately)) {
-        if (!this.#enabled()) {
-          for (const page of group) this.#pending.add(page.capture.snapshot.session.id)
-          continue
-        }
-        let results: Result[]
-        try { results = await this.#send(group) }
-        catch (error) {
-          for (const page of group) {
-            const { id } = page.capture.snapshot.session
-            this.#failed(id)
-            // An aggregate can exceed proxy size or time limits even when each upload fits.
-            if (group.length > 1) this.#retrySeparately.add(id)
-          }
-          errors.push(error)
-          continue
-        }
-        for (const [index, page] of group.entries()) {
-          const id = page.capture.snapshot.session.id
-          const result = results[index]
-          if (recover && result?.sessionId === id && result.code === "history_base_missing") {
-            // The server lost its stored snapshot. Drop only this Session's
-            // cursors and retry once from disk after the other pages finish.
-            this.#events.delete(id)
-            this.#snapshots.delete(id)
-            this.#commands.delete(id)
-            restart.push(id)
-            continue
-          }
-          try {
-            if (this.#advance(page, result)) remaining.push(page)
-          } catch (error) {
-            this.#failed(page.capture.snapshot.session.id)
-            errors.push(error)
-          }
-        }
-      }
-      pages = await this.#nextEvents(remaining, errors)
+    const pages: Page[] = []
+    for (const capture of captures) {
+      const { id, lastEventSeq: bound } = capture.snapshot.session
+      const cursor = { afterRevision: cursors[id]!.afterRevision, through: capture.revision }
+      try {
+        const receipts = capture.nextReceipt && !capture.commands.length ? undefined : capture
+        pages.push(prepare({ id, bound, revision: capture.revision, cursor, recover }, capture.events, receipts, capture))
+      } catch (error) { this.#failed(id); errors.push(error) }
     }
-    for (const page of pages) this.#pending.add(page.capture.snapshot.session.id)
-    if (restart.length && this.#enabled()) await this.#capture(restart, errors, false)
+    await this.#publish(pages, remaining, errors)
   }
 
-  #advance(page: Page, result: Result | undefined): boolean {
-    const session = page.capture.snapshot.session
-    if (!result || result.sessionId !== session.id) throw new Error("Backend returned an invalid Session acknowledgement")
-    if (result.error) throw new Error(result.error)
-    const cursor = this.#events.get(session.id) ?? "0"
-    const next = result.lastEventSeq
-    if (typeof next !== "string" || !/^\d+$/u.test(next) || BigInt(next) < BigInt(cursor)) throw new Error("Backend returned an invalid history acknowledgement")
-    this.#events.set(session.id, next)
-    if (page.first) this.#snapshots.set(session.id, session.lastEventSeq)
-    page.commandOffset += HISTORY_PAGE
-    page.first = false
-    page.events = []
-    if (BigInt(next) < BigInt(session.lastEventSeq)) {
-      if (next === cursor) throw new Error("Backend did not acknowledge history progress")
-      return true
-    }
-    if (page.commandOffset < page.capture.commands.length) return true
-    this.#retrySeparately.delete(session.id)
-    this.#commands.set(session.id, page.capture.revision)
-    return false
-  }
-
-  async #nextEvents(pages: Page[], errors: unknown[]): Promise<Page[]> {
-    const unfinished = pages.filter(({ capture: { snapshot: { session } } }) =>
-      BigInt(this.#events.get(session.id)!) < BigInt(session.lastEventSeq))
-    if (!unfinished.length || !this.#enabled()) return pages
-    const cursors = Object.fromEntries(unfinished.map(({ capture: { snapshot: { session } } }) =>
-      [session.id, this.#events.get(session.id)!]))
+  async #continue(batch: Replay[], remaining: Replay[], errors: unknown[]): Promise<void> {
+    if (!this.#enabled()) { remaining.push(...batch); return }
+    const cursors = Object.fromEntries(batch.filter(({ id, bound, cursor }) => !cursor && BigInt(this.#events.get(id)!) < BigInt(bound))
+      .map(({ id }) => [id, this.#events.get(id)!]))
+    let pages: Page[]
     try {
-      const events = await this.#journal.historyPages(cursors)
-      for (const page of unfinished) {
-        const { id, lastEventSeq } = page.capture.snapshot.session
-        page.events = (events[id] ?? []).filter(event => BigInt(event.seq) <= BigInt(lastEventSeq))
-      }
-      return pages
-    } catch {
-      // Isolate a damaged record while preserving successful Sessions' acknowledgements.
-      const failed = new Set<Page>()
-      for (const page of unfinished) {
-        const { id, lastEventSeq } = page.capture.snapshot.session
-        try { page.events = (await this.#journal.history(id, cursors[id]!, HISTORY_PAGE)).filter(event => BigInt(event.seq) <= BigInt(lastEventSeq)) }
-        catch (error) { failed.add(page); this.#failed(id); errors.push(error) }
-      }
-      return pages.filter(page => !failed.has(page))
+      const events = Object.keys(cursors).length ? await this.#journal.historyPages(cursors) : {}
+      const first = batch[0]!
+      const receipts = first.cursor ? await this.#journal.historyReceipts(first.id, first.cursor) : undefined
+      pages = batch.map(item => prepare(item,
+        (events[item.id] ?? []).filter(event => BigInt(event.seq) <= BigInt(item.bound)), receipts))
+    } catch (error) {
+      if (batch.length === 1) { this.#failed(batch[0]!.id); errors.push(error); return }
+      const middle = Math.ceil(batch.length / 2)
+      await this.#continue(batch.slice(0, middle), remaining, errors)
+      await this.#continue(batch.slice(middle), remaining, errors)
+      return
     }
+    await this.#publish(pages, remaining, errors)
+  }
+
+  async #publish(pages: Page[], remaining: Replay[], errors: unknown[]): Promise<void> {
+    const restart: string[] = []
+    for (const group of groups(pages, this.#retrySeparately)) {
+      if (!this.#enabled()) {
+        for (const { replay } of group) this.#pending.add(replay.id)
+        continue
+      }
+      let results: Result[]
+      try { results = await this.#send(group) }
+      catch (error) {
+        for (const { replay: { id } } of group) {
+          this.#failed(id)
+          if (group.length > 1) this.#retrySeparately.add(id)
+        }
+        errors.push(error)
+        continue
+      }
+      for (const [index, page] of group.entries()) {
+        const { id, recover } = page.replay
+        const result = results[index]
+        if (recover && result?.sessionId === id && result.code === "history_base_missing") {
+          this.#events.delete(id)
+          this.#snapshots.delete(id)
+          this.#commands.delete(id)
+          restart.push(id)
+          continue
+        }
+        try {
+          const continuation = this.#advance(page, result)
+          if (continuation) remaining.push(continuation)
+        } catch (error) {
+          this.#failed(id)
+          errors.push(error)
+        }
+      }
+    }
+    if (restart.length) await this.#capture(restart, remaining, errors, false)
+  }
+
+  #advance({ replay, body, next }: Page, result: Result | undefined): Replay | undefined {
+    const { id, bound, revision } = replay
+    if (!result || result.sessionId !== id) throw new Error("Backend returned an invalid Session acknowledgement")
+    if (result.error) throw new Error(result.error)
+    const cursor = this.#events.get(id) ?? "0"
+    const ack = result.lastEventSeq
+    if (typeof ack !== "string" || !/^\d+$/u.test(ack) || BigInt(ack) < BigInt(cursor)) throw new Error("Backend returned an invalid history acknowledgement")
+    this.#events.set(id, ack)
+    if ("snapshot" in body) this.#snapshots.set(id, bound)
+    // The server commits this independently from the event watermark.
+    if (body.receiptRevision !== undefined && !body.moreCommands) this.#commands.set(id, revision)
+    if (BigInt(ack) < BigInt(bound) && ack === cursor && (body.events.length || !("snapshot" in body) && !replay.cursor)) {
+      throw new Error("Backend did not acknowledge history progress")
+    }
+    if (next || BigInt(ack) < BigInt(bound)) return { ...replay, cursor: next }
+    this.#retrySeparately.delete(id)
   }
 
   async #send(group: Page[]): Promise<Result[]> {
     if (group.length === 1) {
-      const body = upload(group[0]!)
+      const body = group[0]!.body
       try {
         const result = await this.#post("/api/daemon/history", body) as { lastEventSeq: string }
         return [{ sessionId: body.sessionId, lastEventSeq: result.lastEventSeq }]
@@ -253,7 +302,7 @@ export class HistorySync {
         return [{ sessionId: body.sessionId, code: error.code, error: error.message }]
       }
     }
-    const results = await this.#post("/api/daemon/history/batch", group.map(upload))
+    const results = await this.#post("/api/daemon/history/batch", group.map(page => page.body))
     if (!Array.isArray(results) || results.length !== group.length) throw new Error("Backend returned an invalid history batch acknowledgement")
     return results as Result[]
   }

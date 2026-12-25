@@ -11,6 +11,8 @@ pub struct Model {
     pub accepted_seq: i64,
     pub dispatch_command_id: Option<i64>,
     pub record_json: String,
+    pub reply_style: Option<bool>,
+    pub ordinary_task: bool,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

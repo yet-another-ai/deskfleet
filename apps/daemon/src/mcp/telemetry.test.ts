@@ -127,6 +127,21 @@ test("summarizeSessionSnapshot and enrichSessionRecords expose live run state, c
   assert.equal(enriched[2]!.runtime?.runState, "archived")
 })
 
+test("telemetry batches active sessions without fetching historical inputs and tolerates a deleted session", async () => {
+  const { operations, sessions, snapshots } = makeOperations()
+  const pages: string[][] = []
+  operations.agents.journal.read = async () => assert.fail("telemetry must not hydrate snapshots")
+  operations.agents.journal.telemetry = async ids => {
+    pages.push(ids)
+    return { "s-busy-dir": summarizeSessionSnapshot(snapshots.get("s-busy-dir")!) }
+  }
+  const records = await enrichSessionRecords(operations, sessions)
+  assert.deepEqual(pages, [["s-busy-dir", "s-idle-wt", "s-super"]])
+  assert.equal(records[0]!.runtime?.activeTurnId, "turn-1")
+  assert.equal(records[1]!.runtime, undefined)
+  assert.equal(records[2]!.runtime?.runState, "archived")
+})
+
 test("collectMachineRuntimeStatus aggregates system metrics, terminals, and busy directory workspaces", async () => {
   const { operations } = makeOperations()
   const status = await collectMachineRuntimeStatus(operations, { includeTerminals: true })
@@ -175,7 +190,7 @@ test("telemetry propagates non-missing journal and catalog read failures instead
     new Error("linked command does not exist"),
     new Error("SQLite table not found: agent_sessions"),
   ]) {
-    operations.agents.journal.read = async () => { throw error }
+    operations.agents.journal.telemetry = async () => { throw error }
     await assert.rejects(enrichSessionRecords(operations, [sessions[0]!]), error)
     await assert.rejects(collectMachineRuntimeStatus(operations), error)
   }

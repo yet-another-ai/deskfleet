@@ -1,3 +1,4 @@
+import { Session as InspectorSession } from "node:inspector/promises"
 import { conversationCacheKey, type ConversationCache } from "../services/conversation-cache.ts"
 import { flushPromises, mount } from "@vue/test-utils"
 import { createPinia, disposePinia, setActivePinia } from "pinia"
@@ -282,6 +283,45 @@ test("metadata replies for unopened Sessions update the list without creating a 
   expect(store.sessions["30"]).toEqual(session)
   expect(store.views["30"]).toBeUndefined()
   expect(mock.call.mock.calls.some(([method]) => method === "_deskfleet/session/subscribe")).toBe(false)
+})
+
+test("sidebar updates retain no old inputs or reader state for 100 unopened Sessions", async () => {
+  const store = useAgentSessionsStore()
+  const bodies: WeakRef<object>[] = []
+  await store.refresh()
+  mock.call.mockImplementation(async (method: string, { sessionId }: { sessionId: string }) => {
+    const snapshot = agentSnapshot()
+    const archived = method === "_deskfleet/session/archive"
+    const renamed = method === "_deskfleet/session/rename"
+    snapshot.session = { ...snapshot.session, id: sessionId, lastCompletedSeq: "4", markedUnreadSeq: "4",
+      lastEventSeq: archived ? "8" : renamed ? "7" : "6", title: archived || renamed ? "Updated" : "Old",
+      archiveState: archived ? "archived" : "active" }
+    // A structurally valid Session update can carry additional receipt fields.
+    const input = agentInput({ sessionId, state: "delivered", content: [{ type: "text", text: sessionId.padEnd(128 * 1024, ".") }] })
+    snapshot.inputs = [input]
+    bodies.push(new WeakRef(input.content))
+    return snapshot
+  })
+  for (let index = 0; index < 100; index++) {
+    const id = String(30 + index)
+    await store.markUnread(id)
+    await store.rename(id, "Updated")
+    await store.archive(id)
+  }
+  expect(Object.values(store.sessions)).toHaveLength(100)
+  expect(Object.values(store.sessions).every(row => row.title === "Updated" && row.archiveState === "archived" && row.markedUnreadSeq === "4")).toBe(true)
+  expect(store.views).toEqual({})
+  expect(store.operations).toEqual({})
+  // Drop the mock's result history and end the WeakRef creation job before
+  // collecting. This works on the ordinary Vitest runner without --expose-gc.
+  mock.call.mockClear()
+  const inspector = new InspectorSession()
+  inspector.connect()
+  try {
+    await flushPromises()
+    await inspector.post("HeapProfiler.collectGarbage")
+    expect(bodies.filter(body => body.deref() !== undefined).length).toBe(0)
+  } finally { inspector.disconnect() }
 })
 
 test("rename updates the session list and open view without changing its conversation or draft", async () => {
@@ -1458,12 +1498,31 @@ test("a Session notification shows central state while a full archive read is st
   } finally { Object.assign(platformClient.agent, { history, control }) }
 })
 
+test("healthy streams survive inventory and scoped hints, but a missing commit repairs the reader", async () => {
+  const store = useAgentSessionsStore()
+  await store.open("30")
+  mock.call.mockClear()
+  await store.refresh()
+  await store.refresh("30")
+  expect(mock.call.mock.calls.map(([method]) => method)).toEqual(["_deskfleet/session/list", "_deskfleet/session/list"])
+
+  const snapshot = agentSnapshot()
+  snapshot.session.lastEventSeq = "1"
+  const event = agentEvent(1, "input", agentInput())
+  mock.call.mockResolvedValueOnce([snapshot.session]).mockResolvedValueOnce(snapshot).mockResolvedValueOnce([event])
+  await store.refresh()
+  expect(store.views["30"]?.historySeq).toBe("1")
+  expect(store.views["30"]?.events).toEqual([event])
+  await store.refresh()
+  expect(mock.call.mock.calls.filter(([method]) => method === "_deskfleet/session/subscribe")).toHaveLength(1)
+})
+
 test.each([
   { first: "99", next: "98", subscriptions: 0 },
   { first: "99", next: "30", subscriptions: 1 },
   { first: "30", next: "99", subscriptions: 1 },
   { first: "99", next: undefined, subscriptions: 1 },
-])("coalesced daemon refreshes for $first then $next reopen only a requested conversation", async ({ first, next, subscriptions }) => {
+])("coalesced daemon refreshes for $first then $next repair a gap only for a requested conversation", async ({ first, next, subscriptions }) => {
   const store = useAgentSessionsStore()
   await store.open("30")
   mock.call.mockClear()
@@ -1471,7 +1530,7 @@ test.each([
   mock.call.mockReturnValueOnce(list.promise)
   const reading = store.refresh(first)
   const queued = store.refresh(next)
-  list.resolve([agentSnapshot().session])
+  list.resolve([{ ...agentSnapshot().session, lastEventSeq: "1" }])
   await Promise.all([reading, queued])
   expect(mock.call.mock.calls.filter(([method]) => method === "_deskfleet/session/list")).toHaveLength(2)
   expect(mock.call.mock.calls.filter(([method]) => method === "_deskfleet/session/subscribe")).toHaveLength(subscriptions)

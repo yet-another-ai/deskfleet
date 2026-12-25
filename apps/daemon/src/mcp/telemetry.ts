@@ -3,15 +3,10 @@ import type { CatalogSnapshot } from "@deskfleet/native"
 import type { SystemStatus } from "@deskfleet/protocol/system"
 import type { TerminalSummary } from "@deskfleet/protocol/terminal"
 import type { MachineOperations } from "../machine/operations.ts"
-import { activeResourceLocks, isMissingSessionError, sessionResourceLocks, type ActiveResourceLock } from "./resource-locks.ts"
+import type { AgentTelemetry } from "../agent/store.ts"
+import { activeResourceLocks, sessionResourceLocks, type ActiveResourceLock } from "./resource-locks.ts"
 
-export interface SessionRuntimeSummary {
-  runState: string
-  busy: boolean
-  activeTurnId?: string
-  pendingInputCount: number
-  pendingPermissionCount: number
-  pendingElicitationCount: number
+export interface SessionRuntimeSummary extends AgentTelemetry {
   worktreePaths?: string[]
   resourceLocks?: string[]
 }
@@ -87,7 +82,9 @@ export async function enrichSessionRecords(
   const paths = options.includeWorktreePaths
     ? worktreePathMap(await operations.catalog.native.snapshot())
     : undefined
-  return Promise.all(sessions.map(async session => {
+  const ids = sessions.filter(session => session.archiveState !== "archived").map(session => session.id)
+  const summaries = ids.length ? await operations.agents.journal.telemetry(ids) : {}
+  return sessions.map(session => {
     if (session.archiveState === "archived") {
       return {
         ...session,
@@ -101,22 +98,18 @@ export async function enrichSessionRecords(
         },
       }
     }
-    let snapshot: AgentSnapshot
-    try {
-      snapshot = await operations.agents.journal.read(session.id)
-    } catch (error) {
-      if (isMissingSessionError(error)) return session
-      throw error
-    }
+    const summary = summaries[session.id]
+    if (!summary) return session
     const locks = sessionResourceLocks(operations.agents, session.id)
     return {
       ...session,
       runtime: {
-        ...summarizeSessionSnapshot(snapshot, paths?.get(session.id)),
+        ...summary,
+        ...(paths?.get(session.id)?.length ? { worktreePaths: paths.get(session.id) } : {}),
         ...(locks.length ? { resourceLocks: locks } : {}),
       },
     }
-  }))
+  })
 }
 
 export async function collectMachineRuntimeStatus(

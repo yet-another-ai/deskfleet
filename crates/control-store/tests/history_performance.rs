@@ -5,6 +5,8 @@ use sea_orm::{
 };
 use serde_json::{Value, json};
 
+#[path = "history_performance/contention.rs"]
+mod contention;
 #[path = "history_performance/metadata.rs"]
 mod metadata;
 #[path = "history_performance/retention.rs"]
@@ -26,6 +28,8 @@ struct Fixture {
     database: DatabaseConnection,
     schema: String,
     machine: String,
+    owner: String,
+    identity: String,
     auth: deskfleet_control_store::MachineAuth,
     catalog_revision: std::sync::atomic::AtomicI64,
 }
@@ -49,6 +53,7 @@ impl Fixture {
             .await
             .unwrap();
         let team = store.create_team(&user.id, "Team").await.unwrap();
+        let identity = deskfleet_control_store::secret();
         let (machine, token) = store
             .enroll(
                 &user.id,
@@ -57,7 +62,7 @@ impl Fixture {
                 &uuid::Uuid::new_v4().to_string(),
                 "1",
                 json!({}),
-                &deskfleet_control_store::secret(),
+                &identity,
             )
             .await
             .unwrap();
@@ -67,6 +72,8 @@ impl Fixture {
             database,
             schema,
             machine: machine.id,
+            owner: user.id,
+            identity,
             auth,
             catalog_revision: std::sync::atomic::AtomicI64::new(1),
         }
@@ -1077,13 +1084,15 @@ async fn deleted_sessions_stay_out_of_catalog_reads_when_old_history_is_uploaded
 #[ignore = "requires a real PostgreSQL TEST_DATABASE_URL"]
 async fn credential_notifications_deduplicate_across_sync_transactions() {
     let f = Fixture::new().await;
+    f.catalog(&["1"]).await;
+    let mut snap = snapshot("1", "3", "active");
+    snap["inputs"] = json!([{"author":{"kind":"user","userId":"1"}}]);
+    let mut first = Some(snap);
     for (seq, request_id, expected) in [
         ("1", "pending-a", 1),
         ("2", "pending-a", 0),
         ("3", "retry-b", 1),
     ] {
-        let mut snap = snapshot("1", seq, "active");
-        snap["inputs"] = json!([{"author":{"kind":"user","userId":"1"}}]);
         let question = json!({"sessionId":"1","seq":seq,"kind":"elicitation","payload":{
             "id":seq, "state":"pending","request":{"_meta":{"deskfleet":{"credentialRequest":{
                 "program":"ssh","requestId":request_id
@@ -1094,14 +1103,17 @@ async fn credential_notifications_deduplicate_across_sync_transactions() {
             .sync_history_batch_with_notifications(
                 &f.machine,
                 "1",
-                Some(snap),
-                None,
+                first.take(),
+                (seq != "1").then(|| "3".to_owned()),
                 vec![question],
                 vec![],
             )
             .await
             .unwrap();
         assert_eq!(notices.len(), expected, "seq {seq}");
+        if let Some(notice) = notices.first() {
+            assert_eq!(notice.user_ids, ["1"]);
+        }
     }
     f.close().await;
 }

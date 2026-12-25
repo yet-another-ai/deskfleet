@@ -277,7 +277,12 @@ test("receipt-only changes paginate independently and survive a lost response af
       historyCaptures: capture, historyPages,
       commandsSince: async (_id: string, after: string) => {
         cursors.push(after)
-        return { commands: Array.from({ length: revision === "1" ? 251 : 1 }, (_, id) => ({ id: String(id + 1), status: revision === "1" ? "accepted" : "completed" })), revision }
+        return { commands: Array.from({ length: revision === "1" ? 200 : 1 }, (_, id) => ({ id: String(id + 1), status: revision === "1" ? "accepted" : "completed" })), revision,
+          ...(revision === "1" && { nextReceipt: { afterRevision: "0", afterId: "200", through: "1" } }) }
+      },
+      historyReceipts: async (_id: string, cursor: unknown) => {
+        assert.deepEqual(cursor, { afterRevision: "0", afterId: "200", through: "1" })
+        return { commands: Array.from({ length: 51 }, (_, id) => ({ id: String(id + 201), status: "accepted" })) }
       },
     },
   } as unknown as AgentSessions

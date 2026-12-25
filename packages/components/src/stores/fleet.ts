@@ -343,16 +343,24 @@ export const useFleetStore = defineStore("fleet", () => {
     await refreshLocalCatalog(options)
   }
   async function waitForCatalogRefresh(): Promise<void> {
-    await Promise.allSettled([refreshingTarget, refreshingCatalog].filter(Boolean))
+    // A roster refresh starts its inventory read only after resolving the target.
+    if (refreshingTarget) await refreshingTarget
+    if (refreshingCatalog) await refreshingCatalog
   }
-  const unsubscribe = platformClient.catalog.onChanged(sessionId => {
-    // A remote machine's presence and renames arrive as catalog changes. Its catalog,
-    // applied after the target, carries the current Team name.
-    if (!sessionId) {
-      void (target ? refreshLocal({ background: true }) : refreshLocalCatalog({ background: true }))
-      void terminals.refresh()
+  const unsubscribe = platformClient.catalog.onChanged((sessionId, source) => {
+    if (sessionId) {
+      void agents.refresh(sessionId, { background: true })
+      return
     }
-    void agents.refresh(sessionId, { background: true })
+    // Only presence, roster recovery and explicit reconciliation need the
+    // target as well. Read the inventory alongside its provider projection.
+    const needTarget = target && (source !== "inventory" || !catalog.value || localDesktopTarget.value.error)
+    const loading = needTarget ? refreshLocal({ background: true }) : refreshLocalCatalog({ background: true })
+    void terminals.refresh()
+    void agents.refresh(undefined, {
+      background: true,
+      ...(platformClient.agent.history && { inventory: loading.then(() => catalogError.value === null ? catalog.value : null) }),
+    })
   })
   onScopeDispose(unsubscribe)
   const writeAvailable = ref(true)

@@ -1,4 +1,5 @@
 import { useConversationCache } from "../services/conversation-cache.ts"
+import type { CatalogSnapshot } from "@deskfleet/client/catalog"
 import { AgentHistoryStream } from "../services/agent-history-stream.ts"
 import { pageBytes, recentHistoryStart, restoreHistory, stageHistory, type HistoryRange } from "./agent-history.ts"
 import { historyContentPage } from "@deskfleet/protocol/agent-history-content"
@@ -37,6 +38,12 @@ import { useAgentSessionOperations } from "./agent-sessions-operations.ts"
 import { useAgentUsageCache } from "./agent-sessions-usage.ts"
 
 export type { AgentSelection, AgentSessionView, PendingAgentOperation, SessionConversationPreview, SubmittedAgentDraft } from "./agent-sessions-shared.ts"
+
+interface SessionRefreshOptions {
+  background?: boolean
+  /** The same hint already requested membership verification from Fleet. */
+  inventory?: Promise<CatalogSnapshot | null>
+}
 
 function viewerSnapshot(snapshot: AgentSnapshot): AgentSnapshot {
   return snapshot.compact || (snapshot.turns.length <= 8 && BigInt(snapshot.session.lastEventSeq) <= AGENT_HISTORY_MAX_EVENTS)
@@ -111,6 +118,7 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
   const refreshes = new Map<string | undefined, {
     pending: boolean
     background: boolean
+    inventory?: SessionRefreshOptions["inventory"]
     targets: Set<string | undefined>
     done: Promise<void>
   }>()
@@ -123,7 +131,7 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
   const isDisposed = () => disposed
 
   const { operations, completeOperation, commandReceived, mutation, checkOperation, reconcileOperations } = useAgentSessionOperations({
-    call, drafts, draftAttachments, draftMentions, draftErrors, snapshotReceived, open, isConnected: () => state.value === "connected",
+    call, drafts, draftAttachments, draftMentions, draftErrors, sessionUpdated, snapshotReceived, open, isConnected: () => state.value === "connected",
   })
   const {
     draftConfiguration, draftYolo, draftYoloOverride, sessionDefaults, sessionDefaultsLoaded,
@@ -238,19 +246,18 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
       if (!disposed) await refresh(undefined, { background: true })
     })().finally(() => { reconcilingList = null })
   }
-  function snapshotReceived(snapshot: AgentSessionUpdate | AgentSnapshot, method?: AgentMethod): void {
-    if (deletedSessions.has(snapshot.session.id)) return
-    if (!("inputs" in snapshot)) {
-      // Only journal events can move an open conversation through this revision.
-      const { session } = snapshot
-      if (sequenceCompare(session.lastEventSeq, sessions.value[session.id]?.lastEventSeq ?? "0") < 0) return
-      updateSession(session)
-      const current = views.value[session.id]
-      if (current?.snapshot && sequenceCompare(session.lastEventSeq, current.snapshotSeq) >= 0) {
-        current.snapshot.session = { ...session, lastEventSeq: current.snapshotSeq }
-      }
-      return
+  // A sidebar operation owns only the record, even when a command receipt
+  // carries additional data. Only the reader can advance its journal cursor.
+  function sessionUpdated({ session }: AgentSessionUpdate): void {
+    if (deletedSessions.has(session.id) || sequenceCompare(session.lastEventSeq, sessions.value[session.id]?.lastEventSeq ?? "0") < 0) return
+    updateSession(session)
+    const current = views.value[session.id]
+    if (current?.snapshot && sequenceCompare(session.lastEventSeq, current.snapshotSeq) >= 0) {
+      current.snapshot.session = { ...session, lastEventSeq: current.snapshotSeq }
     }
+  }
+  function snapshotReceived(snapshot: AgentSnapshot, method?: AgentMethod): void {
+    if (deletedSessions.has(snapshot.session.id)) return
     if (api.history && (method === "_deskfleet/session/create" || method === "_deskfleet/session/fork")) {
       awaitingReplication.add(snapshot.session.id)
     }
@@ -361,7 +368,7 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
     }
     return client.call<AgentMethods[M]["result"]>(method, requestParams)
   }
-  function refresh(sessionId?: string, options?: { background?: boolean }): Promise<void> {
+  function refresh(sessionId?: string, options?: SessionRefreshOptions): Promise<void> {
     // Central reads are scoped. Daemon hints share an inventory read, so keep
     // their original targets to avoid reopening an unrelated conversation.
     const key = api.history ? sessionId : undefined
@@ -369,10 +376,11 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
     if (active) {
       active.pending = true
       active.background &&= options?.background === true
+      active.inventory = options?.inventory
       active.targets.add(sessionId)
       return active.done
     }
-    const entry = { pending: true, background: options?.background === true, targets: new Set([sessionId]), done: Promise.resolve() }
+    const entry = { pending: true, background: options?.background === true, inventory: options?.inventory, targets: new Set([sessionId]), done: Promise.resolve() }
     refreshes.set(key, entry)
     const owned = () => !disposed && refreshes.get(key) === entry
     entry.done = (async () => {
@@ -384,7 +392,7 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
           entry.background = true
           if (!key) updatedDuringInventory = new Set()
           try {
-            await refreshList(key, background, owned)
+            await refreshList(key, background, owned, entry.inventory)
             if (owned() && attempt === latestRefresh && refreshFailed) {
               refreshFailed = false
               error.value = null
@@ -407,14 +415,15 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
       const id = activeSessionId
       if (id && sessions.value[id] && (entry.targets.has(undefined) || entry.targets.has(id))) {
         const current = views.value[id]
-        if (key && subscribed.get(id)?.mode === "full" && current && !current.error &&
-          sequenceCompare(current.snapshotSeq, sessions.value[id].lastEventSeq) >= 0) return
+        if (subscribed.get(id)?.mode === "full" && current?.snapshot && !current.error
+          && current.historySeq === current.snapshotSeq && sequenceCompare(current.snapshotSeq, journalTail(id)) >= 0
+          && sequenceCompare(current.snapshotSeq, sessions.value[id].lastEventSeq) >= 0) return
         await open(id, false)
       }
     })()
     return entry.done
   }
-  async function refreshList(sessionId: string | undefined, background: boolean, owned: () => boolean): Promise<void> {
+  async function refreshList(sessionId: string | undefined, background: boolean, owned: () => boolean, inventory?: SessionRefreshOptions["inventory"]): Promise<void> {
     const before = sessionId ? undefined : new Map(Object.values(sessions.value).map(session => [session.id, session.lastEventSeq]))
     const readOptions = background ? { background: true } : undefined
     const history = api.history
@@ -449,8 +458,8 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
     const missing = [...before.keys()].filter(id => !listed.has(id))
     const catalogSessions = new Set<string>()
     if (missing.length) {
-      const [catalog, daemonStates] = history ? await Promise.all([platformClient.catalog.list(readOptions), daemon]) : []
-      if (!owned()) return
+      const [catalog, daemonStates] = history ? await Promise.all([inventory ?? platformClient.catalog.list(readOptions), daemon]) : []
+      if (!owned() || (history && !catalog)) return
       if (catalog?.sessionArchiveStates) reconcileArchiveStates(catalog.sessionArchiveStates)
       for (const id of catalog?.sessionIds ?? []) {
         awaitingReplication.delete(id)
@@ -914,18 +923,18 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
       if (!pending.error) return
       delete pending.error
       try {
-        snapshotReceived(await call("_deskfleet/session/read", { sessionId, throughSeq, operationId: pending.operationId }))
+        sessionUpdated(await call("_deskfleet/session/read", { sessionId, throughSeq, operationId: pending.operationId }))
         completeOperation(pending.operationId)
       } catch (reason) { pending.error = messageOf(reason); throw reason }
       return
     }
-    snapshotReceived(await mutation("_deskfleet/session/read", { sessionId, throughSeq }))
+    sessionUpdated(await mutation("_deskfleet/session/read", { sessionId, throughSeq }))
   }
   async function markUnread(sessionId: string): Promise<void> {
     const recordManual = (snapshot: AgentSessionUpdate) => {
       const seq = snapshot.session.markedUnreadSeq ?? snapshot.session.lastCompletedSeq
       if (seq) lastMarkedUnread.value[sessionId] = { seq, token: ++unreadToken }
-      snapshotReceived(snapshot)
+      sessionUpdated(snapshot)
     }
     const pending = Object.values(operations.value).find(operation => operation.method === "_deskfleet/session/unread" && operation.sessionId === sessionId)
     if (pending) {
@@ -946,7 +955,7 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
       await checkOperation(pending.operationId)
       return
     }
-    snapshotReceived(await mutation("_deskfleet/session/rename", { sessionId, title }))
+    sessionUpdated(await mutation("_deskfleet/session/rename", { sessionId, title }))
   }
   async function setYolo(sessionId: string, enabled: boolean): Promise<void> {
     const pending = Object.values(operations.value).find(
@@ -963,13 +972,13 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
   }
   async function archive(sessionId: string): Promise<void> {
     const track = captureAnalyticsContext()
-    snapshotReceived(await mutation("_deskfleet/session/archive", { sessionId }))
+    sessionUpdated(await mutation("_deskfleet/session/archive", { sessionId }))
     track("session_action", { action: "archive", outcome: "success" })
   }
   async function restore(sessionId: string): Promise<void> {
     const track = captureAnalyticsContext()
     const session = sessions.value[sessionId]
-    snapshotReceived(await capacityAction("restore", session ? { context: session.context, scope: session.workspaceId ? "workspace" : "machine" } : {}, () => mutation("_deskfleet/session/restore", { sessionId }), track))
+    sessionUpdated(await capacityAction("restore", session ? { context: session.context, scope: session.workspaceId ? "workspace" : "machine" } : {}, () => mutation("_deskfleet/session/restore", { sessionId }), track))
   }
   async function remove(sessionId: string): Promise<void> {
     await mutation("_deskfleet/session/delete", { sessionId })

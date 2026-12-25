@@ -40,7 +40,9 @@ export async function shouldHoldSessionExchange(journal: AgentJournal, snapshot:
     await assignmentStopped(journal, assigned.data.source, command.actor, assigned.data.requestId)) return true
   const continued = continuationMeta.safeParse(metadata?.[marker])
   if (continued.success) {
-    const original = snapshot.inputs.find(i => i.id === continued.data.continueInputId && i.author.userId === command.actor.userId)
+    const inputId = continued.data.continueInputId
+    const { inputs } = await journal.runtime(snapshot.session.id, { inputId })
+    const original = inputs.find(i => i.id === inputId && i.author.userId === command.actor.userId)
     const delegation = original && await trustedDelegation(journal, original)
     if (delegation && await assignmentStopped(journal, delegation.source, original.author, delegation.requestId)) return true
   }

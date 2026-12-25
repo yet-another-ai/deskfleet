@@ -114,8 +114,8 @@ test("saved configuration restores generic selections and ignores child catalogs
   ]
   const events: AgentEvent[] = notifications.map((payload, index) => ({ sessionId: "1", seq: String(index + 1), kind: "acp", payload, createdAt: "2026-11-08T00:00:00Z", runGeneration: 1 }))
   const journal = {
-    async read() { return { session: { lastEventSeq: "4" }, runs: [{ generation: 1 }] } },
-    async history(_id: string, after: string) { return events.filter(event => BigInt(event.seq) > BigInt(after)) },
+    async runtime() { return { session: { lastEventSeq: "4" }, runs: [{ generation: 1 }] } },
+    async configurationEvents(_id: string, through: string) { return events.filter(event => BigInt(event.seq) <= BigInt(through)).reverse() },
   } as unknown as AgentJournal
   const saved = await savedAgentConfiguration(journal, "1")
   assert.deepEqual(saved.options, options)

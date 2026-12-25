@@ -43,13 +43,48 @@ test("snapshot ACKs can lead the journal and a rollback resets only a confirmed 
   await sync.flush([session("1")])
   assert.deepEqual(reads.map(row => row["1"]), [
     { afterSeq: "0", afterRevision: "-1" },
-    { afterSeq: "200", afterRevision: "-1", snapshotSeq: "251" },
+    { afterSeq: "200", afterRevision: "7", snapshotSeq: "251" },
     { afterSeq: "0", afterRevision: "-1" },
   ])
   assert.deepEqual(pages.map(p => [p.baseSeq, p.snapshotSeq, p.events[0]?.seq]), [
     [undefined, undefined, "1"], [undefined, "251", "201"], ["251", undefined, "201"],
     [undefined, undefined, "1"], [undefined, "251", "201"],
   ])
+})
+
+test("automatic replay yields to new Sessions and schedules edits made behind a queued cursor", async () => {
+  const rows = [{ id: "1", lastEventSeq: "3" }]
+  const events = (after: string) => [{ seq: String(Number(after) + 1) }]
+  const journal = {
+    async historyCaptures(cursors: Record<string, HistoryCursor>) {
+      return Object.entries(cursors).map(([id, cursor]) => ({
+        snapshot: { session: { ...rows.find(row => row.id === id) } },
+        events: events(cursor.afterSeq), commands: [], revision: "7",
+      }))
+    },
+    async historyPages(cursors: Record<string, string>) {
+      return Object.fromEntries(Object.entries(cursors).map(([id, after]) => [id, events(after)]))
+    },
+  } as unknown as AgentJournal
+  const sent: string[] = []
+  const sync = new HistorySync(journal, async (_path, body) => {
+    const page = body as { sessionId: string; events: { seq: string }[] }
+    const lastEventSeq = page.events[0]!.seq
+    sent.push(page.sessionId + "/" + lastEventSeq)
+    return { lastEventSeq }
+  }, () => true)
+  const flush = () => sync.flush(rows as AgentSessionRecord[], false)
+  await flush()
+  assert.equal(sync.hasMore, true)
+  rows.push({ id: "2", lastEventSeq: "1" })
+  rows[0]!.lastEventSeq = "4"
+  sync.changed("1")
+  await flush()
+  assert.deepEqual(sent, ["1/1", "1/2", "2/1", "1/3"])
+  assert.equal(sync.hasMore, true)
+  await flush()
+  assert.equal(sent.at(-1), "1/4")
+  assert.equal(sync.hasMore, false)
 })
 
 test("a missing snapshot in a batch only replays the affected Session", async () => {
@@ -67,4 +102,55 @@ test("a missing snapshot in a batch only replays the affected Session", async ()
   await sync.flush(sessions)
   assert.deepEqual(reads.map(row => Object.keys(row)), [["1", "2"], ["1", "2"], ["2"]])
   assert.deepEqual(reads.at(-1), { "2": { afterSeq: "0", afterRevision: "-1" } })
+})
+
+test("an oversized receipt travels alone and a lost middle page cannot starve later batches or commit the cursor", async () => {
+  const sessions = Array.from({ length: 17 }, (_, i) => ({ id: String(i + 1), lastEventSeq: "1" }) as AgentSessionRecord)
+  const large = "界".repeat(2_800_000)
+  const starts: string[] = []
+  const journal = {
+    async historyCaptures(cursors: Record<string, HistoryCursor>) {
+      return Object.entries(cursors).map(([id, cursor]) => {
+        if (id === "1") starts.push(cursor.afterRevision)
+        return {
+          snapshot: { session: sessions[Number(id) - 1] }, revision: "9",
+          events: cursor.afterSeq === "0" ? [{ seq: "1" }] : [],
+          commands: id === "1" ? [{ id: "1" }] : [],
+          ...(id === "1" && { nextReceipt: { afterId: "1", afterRevision: "0", through: "9" } }),
+        }
+      })
+    },
+    async historyReceipts(_id: string, cursor: { afterId: string; through: string }) {
+      assert.equal(cursor.through, "9")
+      return cursor.afterId === "1"
+        ? { commands: [{ id: "2", large }], nextReceipt: { afterId: "2", afterRevision: "0", through: "9" } }
+        : { commands: [{ id: "3" }] }
+    },
+  } as unknown as AgentJournal
+  const sent: string[] = []
+  let lose = true
+  const sync = new HistorySync(journal, async (_path, body) => {
+    const batch = Array.isArray(body) ? body : [body]
+    for (const page of batch) {
+      const key = page.commands[0]?.id
+      sent.push(key ?? `other-${page.sessionId}`)
+      if (key) {
+        assert.equal(page.receiptRevision, "9")
+        assert.equal(!!page.moreCommands, key !== "3")
+      }
+      if (key === "2") {
+        assert.equal(batch.length, 1)
+        assert.equal(page.snapshot, undefined)
+        assert.deepEqual(page.events, [])
+        if (lose) { lose = false; throw new Error("middle page lost") }
+      }
+    }
+    return Array.isArray(body) ? batch.map(({ sessionId }) => ({ sessionId, lastEventSeq: "1" })) : { lastEventSeq: "1" }
+  }, () => true)
+  await assert.rejects(sync.flush(sessions), /middle page lost/)
+  assert.ok(sent.indexOf("other-17") < sent.indexOf("2"))
+  await sync.flush(sessions)
+  await sync.flush(sessions)
+  assert.deepEqual(starts, ["-1", "-1"])
+  assert.deepEqual(sent.filter(key => !key.startsWith("other-")), ["1", "2", "1", "2", "3"])
 })

@@ -176,14 +176,14 @@ for (const running of [false, true]) test(`startup settles its backlog check bef
   const scanning = new Promise<void>(resolve => { entered = resolve })
   const continueScan = new Promise<void>(resolve => { release = resolve })
   let holdRead = false
-  const read = f.service.journal.read.bind(f.service.journal)
-  t.mock.method(f.service.journal, "read", async (sessionId: string) => {
+  const read = f.service.journal.runtime.bind(f.service.journal)
+  t.mock.method(f.service.journal, "runtime", async (sessionId: string, options?: Parameters<typeof read>[1]) => {
     if (holdRead) {
       holdRead = false
       entered()
       await continueScan
     }
-    return read(sessionId)
+    return read(sessionId, options)
   })
   t.mock.method(runtime, "pump", () => { holdRead = true; return pump.call(runtime) })
   let started = false

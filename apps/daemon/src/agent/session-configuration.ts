@@ -49,7 +49,7 @@ export function selectReadOnlyMode(modes: AgentConfigOption | null | undefined):
 export async function savedAgentConfiguration(journal: AgentJournal, sessionId: string): Promise<{
   options: SessionConfigOption[]; selection: AgentConfigurationSelection; commands?: AvailableCommand[]; readOnly?: boolean
 }> {
-  const snapshot = await journal.read(sessionId)
+  const snapshot = await journal.runtime(sessionId)
   // Configuration before a provider switch describes an Agent that no longer owns this Session.
   const since = snapshot.session.configurationSinceSeq === undefined ? 0n : BigInt(snapshot.session.configurationSinceSeq)
   const generation = Math.max(0, ...snapshot.runs.map(run => run.generation))
@@ -58,10 +58,9 @@ export async function savedAgentConfiguration(journal: AgentJournal, sessionId: 
   let commands: AvailableCommand[] | undefined
   let commandsResolved = false
   while (end > 0n) {
-    const start = end > 200n ? end - 200n : 0n
-    const events = await journal.history(sessionId, String(start), 200)
-    for (const event of events.reverse()) {
-      if (BigInt(event.seq) > end) continue
+    const events = await journal.configurationEvents(sessionId, String(end))
+    if (!events.length) break
+    for (const event of events) {
       if (BigInt(event.seq) < since) return { ...(configuration ?? { options: [], selection: {} }), ...(commands ? { commands } : {}) }
       if (event.kind === "acp") {
         const notification = event.payload as SessionNotification
@@ -97,7 +96,7 @@ export async function savedAgentConfiguration(journal: AgentJournal, sessionId: 
       }
       if (configuration && commandsResolved) return { ...configuration, ...(commands ? { commands } : {}) }
     }
-    end = start
+    end = BigInt(events.at(-1)!.seq) - 1n
   }
   return { ...(configuration ?? { options: [], selection: {} }), ...(commands ? { commands } : {}) }
 }

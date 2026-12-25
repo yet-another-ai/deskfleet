@@ -4,6 +4,7 @@ pub(crate) mod cp_ai_turns;
 pub(crate) mod cp_auth_limits;
 pub(crate) mod cp_billing_analytics;
 pub(crate) mod cp_billing_profiles;
+pub(crate) mod cp_catalog_members;
 pub(crate) mod cp_catalogs;
 pub(crate) mod cp_checkout_attempts;
 pub(crate) mod cp_cloud_agent_requests;

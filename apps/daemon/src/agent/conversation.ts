@@ -47,7 +47,7 @@ export class SessionConversation {
     const result = receipt(command, inputId)
     let retained = false
     await journal.serial(sessionId, async () => {
-      const snapshot = await journal.read(sessionId)
+      const snapshot = await journal.runtime(sessionId)
       if (await shouldHoldSessionExchange(journal, snapshot, command)) {
         // Keep the answer in its durable exchange. A stop, archive or replacement
         // before submission wins without reviving the former assignment.
@@ -62,7 +62,7 @@ export class SessionConversation {
       }
       if (!runtime.running && !resumable(snapshot)) throw new Error("This agent cannot resume the saved conversation")
       const adopted = await catalog.attachments.adoptDrafts(sessionId, blocks)
-      if (stillProvisioning && snapshot.inputs.length > 0) provisioning.allowStart(sessionId)
+      if (stillProvisioning && snapshot.provisioningHasInput) provisioning.allowStart(sessionId)
       const input: AgentInput = {
         id: inputId, sessionId, submissionCommandId: command.id, author: command.actor, content: adopted,
         acceptedSeq: String(BigInt(snapshot.session.lastEventSeq) + 1n), state: delivery === "steer" ? "dispatching" : "pending", requestedDelivery: delivery,
@@ -89,7 +89,7 @@ export class SessionConversation {
     const inputId = recordId(command.params.inputId, "Input ID")
     const result = receipt(command, inputId)
     await journal.serial(sessionId, async () => {
-      const snapshot = await journal.read(sessionId)
+      const snapshot = await journal.runtime(sessionId, { inputId })
       requireActiveSession(snapshot.session)
       const previous = snapshot.inputs.find(input => input.id === inputId)
       if (!previous) throw new Error("Input was not found")
@@ -123,7 +123,7 @@ export class SessionConversation {
     const optionId = requiredString(command.params.optionId, "permission option")
     let selected = false
     const result = await journal.serial(sessionId, async () => {
-      const snapshot = await journal.read(sessionId)
+      const snapshot = await journal.runtime(sessionId, { permissionId })
       requireActiveSession(snapshot.session)
       const previous = snapshot.permissions.find(permission => permission.id === permissionId)
       if (!previous) throw new Error("Permission request was not found")
@@ -151,7 +151,7 @@ export class SessionConversation {
 
     const pendingResolutions: { id: string; optionId: string }[] = []
     const snapshot = await journal.serial(sessionId, async () => {
-      const current = await journal.read(sessionId)
+      const current = await journal.pendingRequests(sessionId)
       requireActiveSession(current.session)
 
       const now = timestamp()
@@ -178,7 +178,7 @@ export class SessionConversation {
         ),
       ]
 
-      await journal.commit(current, {
+      await journal.commit(current.session, {
         session,
         ...(resolvedPermissions.length > 0 ? { permissions: resolvedPermissions } : {}),
         events,
@@ -199,7 +199,7 @@ export class SessionConversation {
     const turnId = recordId(command.params.turnId, "Turn ID")
     const result = receipt(command)
     await journal.serial(sessionId, async () => {
-      const snapshot = await journal.read(sessionId)
+      const snapshot = await journal.runtime(sessionId, { turnId, includeSteering: command.params.requireUnshared === true })
       requireActiveSession(snapshot.session)
       const previous = snapshot.turns.find(turn => turn.id === turnId)
       if (!previous) throw new Error("Turn was not found")
@@ -228,7 +228,7 @@ export class SessionConversation {
       try { await this.#host.runtime(command.sessionId!).steer(inputId, dispatch, turnId) }
       catch (error) {
         await journal.serial(command.sessionId!, async () => {
-          const snapshot = await journal.read(command.sessionId!)
+          const snapshot = await journal.runtime(command.sessionId!, { inputId })
           const previous = snapshot.inputs.find(input => input.id === inputId)
           if (!previous || previous.state !== "dispatching" || previous.dispatchCommandId !== command.id) return
           const input = { ...previous, state: "failed" as const, error: errorMessage(error) }

@@ -4,6 +4,7 @@ import type { RouteLocationRaw } from "vue-router"
 import type { AccountState, CentralApi, LocalEnrollment, LocalMachineStatus, Machine, SiteSettings, Team, TeamMember } from "@deskfleet/client/central"
 import { parseSessionWindowHash } from "@deskfleet/client/session-window"
 import { withCentralRequestTrigger } from "@deskfleet/client/reporting-central"
+import type { ReadSidebarSession } from "@deskfleet/client/remote"
 import { workspaceRouteMachine } from "../services/workspace-agent-navigation.ts"
 import { isCompactSettingsViewport } from "../services/navigation-motion.ts"
 import { router } from "../router/index.ts"
@@ -23,6 +24,7 @@ export interface HeadlessMachine { name: string; originId: string; localMachineI
  */
 export interface AccountSession {
   central: CentralApi
+  readSidebarSession: ReadSidebarSession
   /** False until the first account status arrives, so no signed-out flash precedes it. */
   ready: Ref<boolean>
   account: Ref<AccountState>
@@ -121,6 +123,18 @@ export function createAccountSession(central: CentralApi, initialNotice?: string
   let machineDestination: { teamId: string; machineId: string; route: RouteLocationRaw } | undefined
   const beforeSignOutListeners = new Set<(context: { serverUrl?: string; userId?: string; teamId?: string }) => Promise<void> | void>()
   const resourceScope = () => JSON.stringify([account.value.serverUrl, account.value.user?.id, teamId.value])
+  // An account may have several machine surfaces, each with its own pins.
+  // Share the read for one dispatch, never a response from a prior hint.
+  const sidebarReads = new Map<string, ReturnType<ReadSidebarSession>>()
+  const readSidebarSession: ReadSidebarSession = (team, machine, id) => {
+    const key = JSON.stringify([resourceScope(), team, machine, id])
+    const active = sidebarReads.get(key)
+    if (active) return active
+    const read = automatic.sessions(team, machine, id)
+    sidebarReads.set(key, read)
+    queueMicrotask(() => sidebarReads.delete(key))
+    return read
+  }
   const recentMachines = remoteWorkspaceAgent
     ? useLocalStorage<Record<string, string>>("deskfleet.workspace-agent.recent-machines", {}, { writeDefaults: false })
     : undefined
@@ -328,7 +342,7 @@ export function createAccountSession(central: CentralApi, initialNotice?: string
   return {
     central, ready, account, site, teams, teamId, team, members, machines, machineRosterVersion, machineId, machine, searchPath, localStatus, enrollment, localMachineId, canEnrollLocal,
     connected, notice, dialog, reload, superAgentEnabled, refreshSuperAgentAvailability,
-    refreshMachines,
+    refreshMachines, readSidebarSession,
     async signIn() { await user.login(); await reload(user) },
     async signOut() {
       machineDestination = undefined

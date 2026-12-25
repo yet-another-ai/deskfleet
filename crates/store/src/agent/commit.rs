@@ -132,7 +132,11 @@ impl LocalCatalog {
                         "input acceptance exceeds the journal",
                     ));
                 }
+                let (reply_style, ordinary_task) =
+                    deskfleet_model::agent::prompt_flags(&input.content);
                 agent_input::Entity::insert(agent_input::ActiveModel {
+                    reply_style: Set(reply_style),
+                    ordinary_task: Set(ordinary_task),
                     id: Set(input.id.as_i64()),
                     session_id: Set(id.as_i64()),
                     state: Set(input.state.as_str().to_owned()),

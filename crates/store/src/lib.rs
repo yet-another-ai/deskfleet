@@ -1,7 +1,8 @@
 //! Persistent resource catalog, separate from transport and shared domain types.
 
 mod agent;
-pub use agent::sync::{HistoryCapture, HistoryCursor};
+pub use agent::runtime::AgentRuntimeQuery;
+pub use agent::sync::{HistoryCapture, HistoryCursor, ReceiptCursor, ReceiptPage};
 mod catalog;
 pub mod entities;
 mod local;

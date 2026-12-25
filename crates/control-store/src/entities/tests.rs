@@ -40,6 +40,11 @@ async fn entity_mappings_match_migrated_schema() {
         .all(db)
         .await
         .expect("cp_plan_limits mapping");
+    cp_catalog_members::Entity::find()
+        .limit(0)
+        .all(db)
+        .await
+        .expect("cp_catalog_members mapping");
     cp_catalogs::Entity::find()
         .limit(0)
         .all(db)

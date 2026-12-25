@@ -1,6 +1,5 @@
-import { withCentralRequestTrigger } from "@deskfleet/client/reporting-central"
 import { snapshotIsWorking, type SessionActivity } from "../services/agent-conversation.ts"
-import { useLocalStorage } from "@vueuse/core"
+import { useDocumentVisibility, useLocalStorage } from "@vueuse/core"
 import { defineStore } from "pinia"
 import { computed, hasInjectionContext, onScopeDispose, ref, watch } from "vue"
 import type { AgentSessionRecord } from "@deskfleet/protocol/agent"
@@ -29,7 +28,7 @@ const key = (machineId: string, sessionId: string) => JSON.stringify([machineId,
 /** Personal device preferences; central machine IDs qualify machine-local Session IDs. */
 export const usePinnedSessionsStore = defineStore("pinned-sessions", () => {
   const account = hasInjectionContext() ? useAccountSession() : undefined
-  const automatic = account && withCentralRequestTrigger(account.central, "background")
+  const visibility = useDocumentVisibility()
   const fleet = useFleetStore()
   const agents = useAgentSessionsStore()
   const scope = computed(() => {
@@ -88,14 +87,17 @@ export const usePinnedSessionsStore = defineStore("pinned-sessions", () => {
   }
   async function refresh(changed?: { machineId: string; sessionId?: string }): Promise<void> {
     const teamId = account?.teamId.value
-    if (disposed || !automatic || !scope.value || !teamId) return
+    if (disposed || !account || !scope.value || !teamId || visibility.value === "hidden") return
     const remote = items.value.filter(item => !item.loaded && (!changed ||
       (changed.machineId === item.machineId && (!changed.sessionId || changed.sessionId === item.sessionId))))
-    await Promise.all(remote.map(item => refreshes.request(key(item.machineId, item.sessionId), async current => {
+    await Promise.all(remote.map(item => refreshes.request(key(item.machineId, item.sessionId), async (latest, owned) => {
       try {
-        const rows = await automatic.sessions(teamId, item.machineId, item.sessionId)
+        const rows = await account.readSidebarSession(teamId, item.machineId, item.sessionId)
         const snapshot = rows.find(row => row.session.id === item.sessionId)
-        if (!snapshot || !current() || !isPinned(item.machineId, item.sessionId) || fleet.machines.some(machine => machine.id === item.machineId)) return
+        if (!snapshot || !owned() || !isPinned(item.machineId, item.sessionId) || fleet.machines.some(machine => machine.id === item.machineId)) return
+        // Ordinary watermarks can advance during a burst. Removing the pin
+        // itself must wait until no more recent archive hint is pending.
+        if (snapshot.session.archiveState === "archived" && !latest()) return
         const id = key(item.machineId, item.sessionId)
         const previous = metadata.value[id]
         if (previous && BigInt(previous.lastEventSeq) > BigInt(snapshot.session.lastEventSeq)) return
@@ -112,7 +114,7 @@ export const usePinnedSessionsStore = defineStore("pinned-sessions", () => {
   }
 
   watch(scope, () => { refreshes.clear(); metadata.value = {} }, { flush: "sync" })
-  watch(() => JSON.stringify([scope.value, pins.value.map(pin => key(pin.machineId, pin.sessionId)),
+  watch(() => JSON.stringify([scope.value, visibility.value, pins.value.map(pin => key(pin.machineId, pin.sessionId)),
     machines.value.map(machine => machine.id), fleet.machines.map(machine => machine.id)]), () => { void refresh() }, { immediate: true })
   watch(items, values => {
     const current = new Map(values.map(item => [key(item.machineId, item.sessionId), item]))

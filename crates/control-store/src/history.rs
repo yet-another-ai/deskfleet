@@ -4,7 +4,7 @@ use crate::entities::{
 };
 use crate::{ControlStore, Error, Result, json_query, now_ms, one_query, resource_id, timestamp};
 use sea_orm::{
-    ConnectionTrait, EntityTrait, Set, TransactionTrait,
+    EntityTrait, Set, TransactionTrait,
     sea_query::{
         Alias, BinOper, Expr, ExprTrait, Func, JoinType, OnConflict, Order, Query, SelectStatement,
         WindowStatement, extension::postgres::PgExpr,
@@ -64,28 +64,22 @@ impl ControlStore {
     ) -> Result<bool> {
         let registration = resource_id(machine_id)?;
         let revision = resource_id(revision)?;
+        let complete = snapshot.get("sessionIds").map(|ids| {
+            ids.as_array()
+                .is_some_and(|ids| ids.iter().all(Value::is_string))
+        });
         let tx = self.db.begin().await?;
         lifecycle::lock_registration(&tx, registration, token_hash).await?;
-        if let Some(previous) = tx
-            .query_one(
-                Query::select()
-                    .column(catalogs::Column::InventoryRevision)
-                    .from(catalogs::Entity)
-                    .and_where(Expr::col(catalogs::Column::RegistrationId).eq(registration)),
-            )
-            .await?
-            && previous.try_get::<i64>("", "inventory_revision")? >= revision
-        {
-            tx.commit().await?;
-            return Ok(false);
-        }
-        lifecycle::mark_removed(&tx, registration, &snapshot).await?;
-        catalogs::Entity::insert(catalogs::ActiveModel {
+        // Let PostgreSQL check the revision under the catalog row lock,
+        // including competing first inserts. The trigger applies only its
+        // membership delta before we look for newly removed content.
+        let changed = catalogs::Entity::insert(catalogs::ActiveModel {
             registration_id: Set(registration),
             snapshot: Set(snapshot),
             providers: Set(providers),
             observed_at: Set(now_ms()),
             inventory_revision: Set(revision),
+            ..Default::default()
         })
         .on_conflict(
             OnConflict::column(catalogs::Column::RegistrationId)
@@ -95,10 +89,25 @@ impl ControlStore {
                     catalogs::Column::ObservedAt,
                     catalogs::Column::InventoryRevision,
                 ])
+                .action_and_where(
+                    Expr::col((catalogs::Entity, catalogs::Column::InventoryRevision)).lt(
+                        Expr::col((Alias::new("excluded"), catalogs::Column::InventoryRevision)),
+                    ),
+                )
                 .to_owned(),
         )
         .exec_without_returning(&tx)
         .await?;
+        if changed == 0 {
+            tx.commit().await?;
+            return Ok(false);
+        }
+        match complete {
+            Some(true) => lifecycle::mark_removed(&tx, registration).await?,
+            Some(false) => return Err(Error::Invalid("invalid Session inventory")),
+            None => {}
+        }
+        lifecycle::confirm_registration(&tx, registration, token_hash).await?;
         tx.commit().await?;
         Ok(true)
     }
@@ -464,24 +473,15 @@ impl ControlStore {
 }
 
 fn session_summaries(machine: i64) -> SelectStatement {
-    let inventory = Query::select()
-        .expr(
-            Expr::col(catalogs::Column::Snapshot)
-                .get_json_field(Expr::Constant("sessionIds".into())),
-        )
-        .from(catalogs::Entity)
-        .and_where(Expr::col(catalogs::Column::RegistrationId).eq(machine))
-        .to_owned();
     Query::select()
         .expr_as(Expr::col(sessions::Column::Summary), Alias::new("record"))
         .from(sessions::Entity)
         .and_where(Expr::col(sessions::Column::RegistrationId).eq(machine))
         .and_where(Expr::col(sessions::Column::DeletedAt).is_null())
-        // PostgreSQL's JSONB key-existence operator is not exposed by PgBinOper.
-        .and_where(
-            Expr::from(inventory)
-                .binary(BinOper::Custom("?"), Expr::col(sessions::Column::SessionId)),
-        )
+        .and_where(Expr::exists(lifecycle::member(
+            machine,
+            Expr::col((sessions::Entity, sessions::Column::SessionId)),
+        )))
         .to_owned()
 }
 

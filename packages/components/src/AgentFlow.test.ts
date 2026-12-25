@@ -534,10 +534,15 @@ test("returning to cached conversation history stays visible while syncing, whil
   transport.call.mockImplementation(normal)
   const subscribes = transport.call.mock.calls.filter(([method]) => method === "_deskfleet/session/subscribe").length
   await useAgentSessionsStore(pinia).refresh("99")
+  await useAgentSessionsStore(pinia).refresh("30")
   expect(transport.call.mock.calls.filter(([method]) => method === "_deskfleet/session/subscribe")).toHaveLength(subscribes)
+  // A real gap still repairs the checkpoint without losing the scroll position.
+  snapshot.session = { ...snapshot.session, title: "Renamed elsewhere", lastEventSeq: String(events.length + 1) }
+  events.push(agentEvent(events.length + 1, "session", structuredClone(snapshot.session)))
   await useAgentSessionsStore(pinia).refresh("30")
   await flushPromises()
   expect(transport.call.mock.calls.filter(([method]) => method === "_deskfleet/session/subscribe")).toHaveLength(subscribes + 1)
+  expect(useAgentSessionsStore(pinia).views["30"]?.historySeq).toBe(snapshot.session.lastEventSeq)
   emit("acp", { sessionId: "provider", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "More context" } } })
   await vi.waitFor(() => expect(useAgentSessionsStore(pinia).views["30"]!.events).toHaveLength(events.length))
   await flushPromises()

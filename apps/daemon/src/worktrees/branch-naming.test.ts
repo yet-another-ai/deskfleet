@@ -39,7 +39,7 @@ async function setup(t: TestContext) {
 
 test("semantic naming gives the provider the first task and detached roots", async t => {
   const f = await setup(t)
-  const result = await prepareWorktreeBranchPrompt(snapshot(), "1", f.directories, "semantic", origin, prompt)
+  const result = await prepareWorktreeBranchPrompt(snapshot().session, prompt, f.directories, "semantic", origin, prompt)
   assert.equal(result.length, 2)
   assert.equal(result[0], prompt[0])
   const reminder = (result[1] as { text: string }).text
@@ -56,7 +56,7 @@ test("semantic naming gives the provider the first task and detached roots", asy
 
 test("session naming creates a stable registration-qualified branch", async t => {
   const f = await setup(t)
-  const result = await prepareWorktreeBranchPrompt(snapshot(), "1", f.directories, "session", origin, prompt)
+  const result = await prepareWorktreeBranchPrompt(snapshot().session, prompt, f.directories, "session", origin, prompt)
   assert.equal(result, prompt)
   assert.equal(await f.git(f.checkout, "branch", "--show-current"), "deskfleet/session-a1234567-7")
 })
@@ -65,20 +65,17 @@ test("user branches are preserved for both naming modes", async t => {
   const f = await setup(t)
   await f.git(f.checkout, "switch", "-c", "user-chosen")
   for (const mode of ["session", "semantic"] as const) {
-    assert.equal(await prepareWorktreeBranchPrompt(snapshot(), "1", f.directories, mode, origin, prompt), prompt)
+    assert.equal(await prepareWorktreeBranchPrompt(snapshot().session, prompt, f.directories, mode, origin, prompt), prompt)
   }
   assert.equal(await f.git(f.checkout, "branch", "--show-current"), "user-chosen")
 })
 
-test("directory contexts and resumed or forked conversations do not rename branches", async t => {
+test("directory contexts and forked conversations do not rename branches", async t => {
   const f = await setup(t)
   const directory = snapshot(); directory.session.context = "directory"
-  const resumed = snapshot()
-  resumed.turns = [{ id: "1", sessionId: "7", initialInputId: "1", dispatchCommandId: "1", runGeneration: 1,
-    state: "completed", consumed: true, startedAt: "2026-11-12T00:00:00Z" }]
   const forked = snapshot(); forked.session.inheritedTurnCount = 1
-  for (const value of [directory, resumed, forked]) {
-    assert.equal(await prepareWorktreeBranchPrompt(value, "2", f.directories, "session", origin, prompt), prompt)
+  for (const value of [directory, forked]) {
+    assert.equal(await prepareWorktreeBranchPrompt(value.session, prompt, f.directories, "session", origin, prompt), prompt)
   }
   assert.equal(await f.git(f.checkout, "rev-parse", "--abbrev-ref", "HEAD"), "HEAD")
 })
@@ -88,7 +85,7 @@ test("duplicate nested directories create one branch and retain files", async t 
   const nested = join(f.checkout, "nested")
   await mkdir(nested)
   await writeFile(join(nested, "local.txt"), "local edits")
-  await prepareWorktreeBranchPrompt(snapshot(), "1", [...f.directories, { path: nested }], "session", origin, prompt)
+  await prepareWorktreeBranchPrompt(snapshot().session, prompt, [...f.directories, { path: nested }], "session", origin, prompt)
   assert.equal(await f.git(f.checkout, "branch", "--show-current"), "deskfleet/session-a1234567-7")
   assert.match(await f.git(f.checkout, "status", "--porcelain"), /nested/)
 })
@@ -97,7 +94,7 @@ test("distinct checkouts of one repository receive separate session branches", a
   const f = await setup(t)
   const second = join(f.root, "..", "second")
   await f.git(f.root, "worktree", "add", "--detach", second)
-  await prepareWorktreeBranchPrompt(snapshot(), "1", [...f.directories, { path: second }], "session", origin, prompt)
+  await prepareWorktreeBranchPrompt(snapshot().session, prompt, [...f.directories, { path: second }], "session", origin, prompt)
   assert.equal(await f.git(f.checkout, "branch", "--show-current"), "deskfleet/session-a1234567-7")
   assert.equal(await f.git(second, "branch", "--show-current"), "deskfleet/session-a1234567-7-2")
 })

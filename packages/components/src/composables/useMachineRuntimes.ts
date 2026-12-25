@@ -113,7 +113,9 @@ export function createMachineRuntimes(
         if (!enrollment) return previous
         return session.localMachineId.value === machine.id && enrollment.teamId === machine.teamId
       }
-      const remote = remoteMachineClient(host, session.central, machine, { local: isLocal(false), rosterReady: session.machineRosterVersion.value !== undefined })
+      const remote = remoteMachineClient(host, session.central, machine, {
+        local: isLocal(false), rosterReady: session.machineRosterVersion.value !== undefined, readSidebarSession: session.readSidebarSession,
+      })
       const supportsRemoteFrontDesk = ref(machine.capabilities?.superAgent === true)
       const hasFrontDesk = () => !disposed && canUseWorkspaceAgent && (remote.api.target?.local
         ? !!host.localChannels && isLocal(true)

@@ -236,6 +236,9 @@ async fn soft_delete_migration_waits_for_a_versioned_inventory() {
     }
     // Reproduce the old schema with an inventory that no longer includes Session 1.
     let tx = f.store.database().begin().await.unwrap();
+    tx.execute_unprepared(include_str!("../../src/catalog_members_down.sql"))
+        .await
+        .unwrap();
     tx.execute_unprepared(include_str!("../../src/sidebar_summary_down.sql"))
         .await
         .unwrap();
@@ -248,7 +251,7 @@ async fn soft_delete_migration_waits_for_a_versioned_inventory() {
     tx.execute_unprepared(include_str!("../../src/history_retention_down.sql"))
         .await
         .unwrap();
-    tx.execute_unprepared("DELETE FROM cp_migrations WHERE version IN (28,31,50,51)")
+    tx.execute_unprepared("DELETE FROM cp_migrations WHERE version IN (28,31,50,51,52)")
         .await
         .unwrap();
     tx.execute_raw(Statement::from_sql_and_values(DbBackend::Postgres,
@@ -269,6 +272,28 @@ async fn soft_delete_migration_waits_for_a_versioned_inventory() {
         .try_get("", "flags")
         .unwrap();
     assert_eq!(rows, json!({"1":false,"2":false}));
+    assert!(matches!(
+        f.store
+            .sync_history(
+                &f.machine,
+                "1",
+                snapshot("1", "0", "active"),
+                vec![],
+                vec![]
+            )
+            .await,
+        Err(Error::NotFound)
+    ));
+    f.store
+        .sync_history(
+            &f.machine,
+            "2",
+            snapshot("2", "0", "active"),
+            vec![],
+            vec![],
+        )
+        .await
+        .unwrap();
     f.catalog(&["2"]).await;
     assert!(matches!(
         f.store.session_snapshot(&f.machine, "1").await,
@@ -311,29 +336,7 @@ async fn older_catalog_replays_cannot_delete_later_sessions() {
 #[tokio::test]
 #[ignore = "requires a real PostgreSQL TEST_DATABASE_URL"]
 async fn history_waiting_on_catalog_removal_cannot_recreate_the_session() {
-    use std::time::Duration;
-
-    async fn waiting_on(store: &deskfleet_control_store::ControlStore, blocker: i32) -> i32 {
-        tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                if let Some(row) = store
-                    .database()
-                    .query_one_raw(Statement::from_sql_and_values(
-                        DbBackend::Postgres,
-                        "SELECT pid FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid))",
-                        vec![blocker.into()],
-                    ))
-                    .await
-                    .unwrap()
-                {
-                    return row.try_get("", "pid").unwrap();
-                }
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        })
-        .await
-        .expect("operation reached the expected database lock")
-    }
+    use super::contention::waiting_on;
 
     let f = Fixture::new().await;
     f.catalog(&["1"]).await;
@@ -348,8 +351,8 @@ async fn history_waiting_on_catalog_removal_cannot_recreate_the_session() {
         .await
         .unwrap();
 
-    // Hold the Session row so catalog removal pauses after it owns the
-    // registration lock, but before its deletion marker becomes visible.
+    // Pause removal after the membership key is deleted but before the
+    // Session tombstone becomes visible.
     let blocker = f.store.database().begin().await.unwrap();
     let blocker_pid: i32 = blocker
         .query_one_raw(Statement::from_string(

@@ -250,11 +250,9 @@ export class AgentSessions {
   /** Resumes active Sessions queued with a system auto-continue backlog input before a previous exit. */
   resumeSystemBacklogs(): Promise<void> {
     return this.#track((async () => {
-      for (const session of await this.journal.list()) {
-        if (this.#closed || session.archiveState !== "active" || session.lifecycle !== "ready" || session.turnLimitReason) continue
+      for (const session of await this.journal.systemBacklogs()) {
+        if (this.#closed || session.turnLimitReason) continue
         if (session.providerSessionId && !session.capabilities?.resume) continue
-        const snapshot = await this.journal.read(session.id)
-        if (!snapshot.inputs.some(input => input.state === "pending" && !input.error && input.author.kind === "system")) continue
         const runtime = this.#runtime(session.id)
         if (runtime.running) runtime.resumeBacklog()
         else await runtime.start().catch(error => console.error(`Could not auto-continue Session ${session.id}`, error))
@@ -413,7 +411,10 @@ export class AgentSessions {
     }
     if (method === "_deskfleet/composer/references" || method === "_deskfleet/composer/resolve") return this.#composer(method, params, actor)
     if (method === "_deskfleet/session/list") return this.journal.list()
-    if (method === "_deskfleet/session/subscribe") return this.journal.read(recordId(params.sessionId, "Session ID"))
+    if (method === "_deskfleet/session/subscribe") {
+      const id = recordId(params.sessionId, "Session ID")
+      return params.compact === true ? this.journal.viewerSnapshot(id) : this.journal.read(id)
+    }
     if (method === "_deskfleet/session/verify-history") return this.#track(verifySessionHistory(this.journal, params, this.#closing.signal))
     if (method === "_deskfleet/session/history") {
       const sessionId = recordId(params.sessionId, "Session ID")
@@ -620,7 +621,7 @@ export class AgentSessions {
     const sessionId = typeof params.sessionId === "string" ? params.sessionId : undefined
     const elicitationId = typeof params.elicitationId === "string" ? params.elicitationId : undefined
     const request = sessionId && elicitationId
-      ? await this.journal.read(sessionId)
+      ? await this.journal.runtime(sessionId, { elicitationId })
         .then(snapshot => snapshot.elicitations.find(entry => entry.id === elicitationId)?.request)
         // An unreadable Session must not downgrade into fingerprinting a secret.
         .catch(() => undefined)

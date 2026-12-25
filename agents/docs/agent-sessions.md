@@ -688,14 +688,37 @@ ownership, lookup, and active-resource constraints.
 | `agent_events` | `(session_id, seq)` | Ordered domain transitions and original ACP notifications |
 
 Session metadata reads and journal-watermark checks use the Session row directly.
+The daemon reads a working set for dispatch, approval and cancellation. It
+includes the latest run, active turn, first queued input, dispatching inputs,
+pending actions and any explicitly requested records. Quota checks aggregate
+consumed turns. SQLite indexes immutable input classifications for reply style
+and first-task branch naming, and selects provider configuration events in
+reverse sequence order. Telemetry batches state counts by Session. Compact
+subscriptions project the viewer state in SQLite with a 64 KiB recent input
+budget measured in UTF-8 JSON bytes. The full text remains in history.
+
+Reconnect queries pending system inputs and outstanding delegation results by
+index. A result candidate identifies its turn and relevant participants,
+including any continuation and original assignment. The daemon verifies the
+delegation and deduplicates delivery using the canonical result receipt. It
+can retry when an early completion precedes its creation receipt.
+
 Full snapshots load child records through Session/order indexes when a caller
 needs conversation state. Each command receipt write also advances a durable
 revision in the same transaction, including changes that emit no Session event.
 Replication reads changed receipts by Session and revision; migrated receipts
 start at revision zero and the first read starts at minus one.
 
-Central history uploads carry at most 200 events and 200 changed receipts per
-request. The first page carries the captured snapshot. SQLite tracks the last
+Each Session upload carries at most 200 events and 200 changed receipts.
+SQLite sizes the indexed ranges before loading JSON, with separate 2 MiB
+budgets for snapshots, events and receipts across up to 16 Sessions. Large
+groups split. A single larger snapshot, event or receipt can travel on its
+own within the 64 MiB server limit. The daemon targets 8 MiB per grouped
+request and retains only cursors between rounds. It schedules new Sessions
+before draining older continuations. The receipt cursor uses revision and
+command ID within a frozen upper bound so migrated rows with equal revisions
+can span multiple pages. The first page carries the captured snapshot.
+SQLite tracks the last
 transaction that changed inputs, permissions or elicitations in
 `agent_sessions.detail_seq`. When an acknowledged snapshot covers those
 changes, SQLite skips all three detail queries. The first page then carries
@@ -705,10 +728,11 @@ existing snapshot under the Session lock. Later pages carry the captured
 `snapshotSeq` watermark. A snapshot can lead the contiguous event cursor.
 Each cursor advances independently. If the server reports
 `history_base_missing`, the daemon retries only that Session from its local
-journal. PostgreSQL locks the registration and Session rows,
-compares existing events in one query, rejects gaps or conflicting duplicates, and inserts the new
-events and receipts in batches. The daemon advances its receipt cursor only after
-all pages succeed, so a lost response replays unacknowledged changes. Identical
+journal. PostgreSQL checks indexed registration membership and locks the
+Session watermarks. It compares existing events in one query, rejects gaps
+or conflicting duplicates, and inserts new events and receipts in batches.
+The receipt cursor advances on the final receipt page acknowledgement, even
+when more event pages remain. A lost response replays unacknowledged changes. Identical
 replays do not rewrite the stored snapshot or command JSON.
 
 Catalog uploads carry a `revision` allocated by the durable local ID allocator
@@ -717,6 +741,14 @@ snapshots. A newer complete Session inventory marks absent central Sessions with
 timestamp. Those tombstones survive stale history and catalog replay; physical
 history cleanup is deferred. Session creation can retry history synchronization
 after its ID has reached the central catalog.
+
+The catalog transaction maintains `cp_catalog_members` per registration.
+Before the first complete inventory, uploads serialize with catalog writes.
+Afterward, a key-share lock preserves registration identity while the Session
+membership lock orders same-Session deletion and ingestion. The transaction
+checks the registration credential again before commit. Search, notifications
+and usage share its outcome. A receipt-only continuation reads neither the
+catalog document nor the prior snapshot.
 
 Central sidebar lists read persisted Session metadata, the last message
 timestamp, active work and pending request markers. Notification reads keep

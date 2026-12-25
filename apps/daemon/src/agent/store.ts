@@ -10,25 +10,55 @@ import type {
 } from "@deskfleet/protocol/agent"
 
 export interface HistoryCursor { afterSeq: string; afterRevision: string; snapshotSeq?: string }
-export interface HistoryCapture {
+export interface ReceiptCursor { afterRevision: string; afterId?: string | null; through: string }
+export interface ReceiptPage { commands: AgentCommand[]; nextReceipt?: ReceiptCursor }
+export interface HistoryCapture extends ReceiptPage {
   /** A proven detail watermark permits a header-only update. */
   baseSeq?: string
   snapshot: AgentSnapshot
   events: AgentEvent[]
-  commands: AgentCommand[]
   revision: string
+}
+
+interface RuntimeQuery {
+  inputId?: string
+  turnId?: string
+  permissionId?: string
+  elicitationId?: string
+  generation?: number
+  includeSteering?: boolean
+  includeLatestTurn?: boolean
+  includeCounts?: boolean
+}
+
+export interface AgentTelemetry {
+  runState: string
+  busy: boolean
+  activeTurnId?: string
+  pendingInputCount: number
+  pendingPermissionCount: number
+  pendingElicitationCount: number
 }
 
 export interface AgentPersistence {
   agentHistoryPages(cursors: string): Promise<string>
   agentHistoryCaptures(cursors: string): Promise<string>
+  agentHistoryReceipts(sessionId: string, cursor: string): Promise<string>
   agentIdentity(): Promise<string>
   agentAllocateId(): Promise<string>
   agentList(): Promise<string>
   agentSyncIndex(sessionIds: string[]): Promise<string>
   agentSession(sessionId: string): Promise<string>
+  agentRuntime(sessionId: string, options: string): Promise<string>
+  agentViewerSnapshot(sessionId: string): Promise<string>
+  agentTelemetry(sessionIds: string[]): Promise<string>
+  agentSystemBacklogs(): Promise<string>
+  agentResultCandidates(): Promise<string>
+  agentResultEvidence(sessionId: string): Promise<string>
   agentPendingRequests(sessionId: string): Promise<string>
   agentSnapshot(sessionId: string): Promise<string>
+  agentPromptContext(sessionId: string): Promise<string>
+  agentConfigurationEvents(sessionId: string, through: string): Promise<string>
   agentSnapshots(sessionIds: string[]): Promise<string>
   agentRecoveryIds(): Promise<string>
   agentHistory(sessionId: string, afterSeq: string, limit: number, pageBytes?: number, tail?: boolean): Promise<string>
@@ -93,11 +123,37 @@ export class AgentJournal {
     if (!session) throw new AgentSessionNotFoundError()
     return session
   }
+  /** Working set only. Never expose this as a complete conversation. */
+  runtime(id: string, options: RuntimeQuery & { includeCounts: true }): Promise<AgentSnapshot & { turnCount: number; consumedTurnCount: number }>
+  runtime(id: string, options?: RuntimeQuery): Promise<AgentSnapshot & { provisioningHasInput?: boolean }>
+  async runtime(id: string, options: RuntimeQuery = {}): Promise<AgentSnapshot> {
+    const snapshot = JSON.parse(await this.native.agentRuntime(id, JSON.stringify(options)))
+    if (!snapshot) throw new AgentSessionNotFoundError()
+    return snapshot
+  }
+  async viewerSnapshot(id: string): Promise<AgentSnapshot> {
+    const snapshot = JSON.parse(await this.native.agentViewerSnapshot(id))
+    if (!snapshot) throw new AgentSessionNotFoundError()
+    return snapshot
+  }
+  async telemetry(ids: string[]): Promise<Record<string, AgentTelemetry>> {
+    return JSON.parse(await this.native.agentTelemetry(ids))
+  }
+  async systemBacklogs(): Promise<AgentSessionRecord[]> { return JSON.parse(await this.native.agentSystemBacklogs()) }
+  async resultCandidates(): Promise<string[]> { return JSON.parse(await this.native.agentResultCandidates()) }
+  async resultEvidence(id: string): Promise<AgentSnapshot | null> { return JSON.parse(await this.native.agentResultEvidence(id)) }
   async pendingRequests(id: string): Promise<Pick<AgentSnapshot, "session" | "permissions" | "elicitations">> {
     const pending = JSON.parse(await this.native.agentPendingRequests(id))
     if (!pending) throw new AgentSessionNotFoundError()
     const [session, permissions, elicitations] = pending
     return { session, permissions, elicitations }
+  }
+  async promptContext(id: string): Promise<{ adhd: boolean; hasTask: boolean }> {
+    const [adhd, hasTask] = JSON.parse(await this.native.agentPromptContext(id))
+    return { adhd, hasTask }
+  }
+  async configurationEvents(id: string, through: string): Promise<AgentEvent[]> {
+    return JSON.parse(await this.native.agentConfigurationEvents(id, through))
   }
   async read(id: string): Promise<AgentSnapshot> {
     const snapshot = JSON.parse(await this.native.agentSnapshot(id)) as AgentSnapshot | null
@@ -119,6 +175,10 @@ export class AgentJournal {
     const pages = JSON.parse(await this.native.agentHistoryPages(JSON.stringify(cursors))) as Record<string, AgentEvent[]>
     for (const id of Object.keys(pages)) pages[id] = pages[id]!.map(compactCommandEvent)
     return pages
+  }
+  async historyReceipts(id: string, cursor: ReceiptCursor): Promise<ReceiptPage> {
+    const page = JSON.parse(await this.native.agentHistoryReceipts(id, JSON.stringify(cursor))) as ReceiptPage
+    return { ...page, commands: page.commands.map(compactCommandResult) }
   }
   async historyCaptures(cursors: Record<string, HistoryCursor>): Promise<HistoryCapture[]> {
     const captures = JSON.parse(await this.native.agentHistoryCaptures(JSON.stringify(cursors))) as HistoryCapture[]
