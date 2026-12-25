@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { vSpringEnter } from "../../directives/spring.ts"
-import { CircleAlert, ChevronRight } from "@lucide/vue"
+import { CircleAlert, ChevronRight, X } from "@lucide/vue"
 import { computed } from "vue"
 import { useI18n } from "vue-i18n"
 import type { RelayDeniedReason } from "@deskfleet/client/relay"
@@ -10,7 +10,8 @@ import { errorPresentation } from "../../services/error-presentation.ts"
 import UiButton from "./UiButton.vue"
 import UiScrollArea from "./UiScrollArea.vue"
 
-const props = defineProps<{ error?: unknown; title?: string; description?: string; relayDeniedReason?: RelayDeniedReason }>()
+const props = defineProps<{ error?: unknown; title?: string; description?: string; relayDeniedReason?: RelayDeniedReason; detailsOpen?: boolean; dismissible?: boolean }>()
+const emit = defineEmits<{ close: [] }>()
 const { t } = useI18n()
 const account = useAccountSession()
 const client = usePlatformClient()
@@ -37,7 +38,7 @@ const detail = computed(() => presentation.value.detail !== title.value && prese
           <UiButton v-if="showBilling" size="sm" @click="account!.openSettings('plans')">{{ t("errors.viewBilling") }}</UiButton>
           <slot />
         </div>
-        <details v-if="detail" :key="detail" class="group mt-3 text-xs text-ui-text-muted">
+        <details v-if="detail" :key="detail" :open="detailsOpen || undefined" class="group mt-3 text-xs text-ui-text-muted">
           <summary class="flex w-fit cursor-pointer list-none items-center gap-1 rounded-sm outline-offset-2 ui-motion hover:text-ui-text focus-visible:outline focus-visible:outline-2 focus-visible:outline-ui-accent">
             <ChevronRight :size="13" class="shrink-0 ui-motion duration-[var(--ui-duration-base)] group-open:rotate-90" aria-hidden="true" />{{ t("errors.details") }}
           </summary>
@@ -46,6 +47,16 @@ const detail = computed(() => presentation.value.detail !== title.value && prese
           </UiScrollArea>
         </details>
       </div>
+      <button
+        v-if="dismissible"
+        type="button"
+        data-error-notice-close
+        class="-mr-1 -mt-1 inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-ui-text-muted outline-offset-2 ui-motion hover:bg-ui-hover hover:text-ui-text focus-visible:outline focus-visible:outline-2 focus-visible:outline-ui-accent"
+        :aria-label="t('common.close')"
+        @click="emit('close')"
+      >
+        <X :size="14" :stroke-width="2" aria-hidden="true" />
+      </button>
     </div>
   </div>
 </template>

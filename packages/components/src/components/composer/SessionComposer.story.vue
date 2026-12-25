@@ -168,6 +168,7 @@ const SessionComposerHarness = defineComponent({
     initialBaseBranch: { type: String, default: "main" },
     initialCwd: { type: String as PropType<string | undefined>, default: undefined },
     usage: { type: Object as PropType<AgentUsage | undefined>, default: undefined },
+    connectionStatus: { type: String as PropType<"connected" | "connecting" | "offline" | "error" | undefined>, default: undefined },
   },
   setup(props) {
     const location = ref<SessionTarget | null>(props.initialLocation)
@@ -177,6 +178,7 @@ const SessionComposerHarness = defineComponent({
     const context = ref<AgentSessionContext>(props.initialContext)
     const baseBranch = ref<string | undefined>(props.initialBaseBranch)
     const cwd = ref<string | undefined>(props.initialCwd)
+    const connectionErrorOpen = ref(false)
 
     function selectMachine(machineId: string): void {
       const machine = sampleMachines.find(item => item.id === machineId)
@@ -209,6 +211,11 @@ const SessionComposerHarness = defineComponent({
         canSteer: props.canSteer,
         canCancel: props.canCancel,
         usage: props.usage,
+        connectionStatus: props.connectionStatus,
+        connectionErrorOpen: connectionErrorOpen.value,
+        onToggleConnectionError: () => {
+          connectionErrorOpen.value = !connectionErrorOpen.value
+        },
         modelValue: draft.value,
         "onUpdate:modelValue": (value: string) => {
           draft.value = value
@@ -342,6 +349,33 @@ const VoiceInputHarness = defineComponent({
 
     <Variant title="Voice Input">
       <VoiceInputHarness />
+    </Variant>
+
+    <Variant title="Connection Connecting">
+      <SessionComposerHarness
+        :initial-location="existingSessionTarget"
+        :show-target="false"
+        disabled
+        connection-status="connecting"
+      />
+    </Variant>
+
+    <Variant title="Connection Offline">
+      <SessionComposerHarness
+        :initial-location="{ ...existingSessionTarget, machine: { ...sampleMachine, online: false, lastSeen: '2026-10-28T09:15:00Z' } }"
+        :show-target="false"
+        disabled
+        connection-status="offline"
+      />
+    </Variant>
+
+    <Variant title="Connection Error">
+      <SessionComposerHarness
+        :initial-location="existingSessionTarget"
+        :show-target="false"
+        disabled
+        connection-status="error"
+      />
     </Variant>
   </Story>
 </template>

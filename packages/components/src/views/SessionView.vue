@@ -136,11 +136,31 @@ const activeTurn = computed(() => snapshot.value?.turns.find(turn => liveTurnSta
 const archiveState = computed(() => snapshot.value?.session.archiveState ?? location.value?.session?.archiveState)
 const active = computed(() => !archiveState.value || archiveState.value === "active")
 const connected = computed(() => agents.state === "connected")
-useAgentSessionRecovery(() => props.sessionId, () => {
+const machineOnline = computed(() => {
   // The machine target can recover before the account roster catches up.
   if (fleet.localDesktopTarget.online) return true
   return account?.machines.value.find(machine => machine.id === fleet.targetId)?.online ?? location.value?.machine.online
 })
+useAgentSessionRecovery(() => props.sessionId, () => machineOnline.value)
+const connectionStatus = computed<"connected" | "connecting" | "offline" | "error">(() => {
+  if (machineOnline.value === false) return "offline"
+  if (!props.sessionId) return "connected"
+  if (view.value?.loading || view.value?.syncing || agents.state === "connecting") return "connecting"
+  if (!connected.value || view.value?.error) return "error"
+  return "connected"
+})
+const connectionErrorOpen = ref(false)
+watch(connectionStatus, status => {
+  if (status === "connected" || status === "offline") connectionErrorOpen.value = false
+})
+const hasConnectionErrorIcon = computed(() => active.value && !!location.value)
+const showConnectionError = computed(() =>
+  connectionStatus.value === "error" && (!hasConnectionErrorIcon.value || connectionErrorOpen.value),
+)
+function closeConnectionError(): void {
+  connectionErrorOpen.value = false
+  composer.value?.focusMachineStatus()
+}
 const canResume = computed(() => !snapshot.value?.session.providerSessionId || !!snapshot.value.session.capabilities?.resume)
 const canSteer = computed(() => !!snapshot.value?.session.capabilities?.steering && activeTurn.value?.state === "running")
 const runActive = computed(() => !!run.value && ["starting", "running"].includes(run.value.state))
@@ -210,6 +230,7 @@ watchImmediate(() => props.sessionId, (id, _, onCleanup) => {
   confirmingAction.value = null
   sessionLimitOpen.value = false
   actionError.value = null
+  connectionErrorOpen.value = false
   if (id) {
     baseRevisions.value = undefined
     onCleanup(() => agents.releaseHistory(id))
@@ -487,7 +508,16 @@ function restoreSessionMenuFocus(event: Event): void { event.preventDefault(); s
       <AgentOutline v-if="sessionId && snapshot" :paged="view?.hasEarlier || view?.hasLater" :events="view!.events" :snapshot="snapshot" :projection="projection" :active="activeEntry" class="absolute left-1 top-1/2 z-20 max-h-[calc(100%-2rem)] -translate-y-1/2" @select="locateEntry" />
     </template>
     <template #notices>
-      <ErrorNotice v-if="sessionId && !view?.syncing && !view?.loading && (!connected || view?.error)" :title="t('agent.disconnected')" :description="view?.error || agents.error ? undefined : ''" :error="view?.error || agents.error" :relay-denied-reason="view?.error ? view.relayDeniedReason : agents.error ? agents.relayDeniedReason : undefined">
+      <ErrorNotice
+        v-if="showConnectionError"
+        :title="t('agent.disconnected')"
+        :description="view?.error || agents.error ? undefined : ''"
+        :error="view?.error || agents.error"
+        :relay-denied-reason="view?.error ? view.relayDeniedReason : agents.error ? agents.relayDeniedReason : undefined"
+        details-open
+        :dismissible="hasConnectionErrorIcon"
+        @close="closeConnectionError"
+      >
         <UiButton type="button" :disabled="agents.state === 'connecting'" @click="action(() => agents.open(sessionId!))">{{ t('agent.reconnect') }}</UiButton>
       </ErrorNotice>
       <ErrorNotice v-for="operation in pending" :key="operation.operationId" :title="t('agent.operationPending')" description="" :error="operation.error">
@@ -514,7 +544,7 @@ function restoreSessionMenuFocus(event: Event): void { event.preventDefault(); s
       </template>
     </template>
     <template #composer>
-      <SessionComposer v-if="active" ref="composer" v-model="draft" v-model:attachments="attachments" v-model:mentions="mentions" v-model:context="sessionContext" v-model:base-branch="baseBranch" v-model:base-revisions="baseRevisions" v-model:cwd="workingDirectory" :location="location" :usage="sessionId ? usage : undefined" :disabled="composerDisabled" :submitting="busy || (!!sessionId && !!agents.preparingDrafts[sessionId])" :show-target="!sessionId" :active-turn="!!activeTurn" :can-steer="canSteer" :can-cancel="!!sessionId && !!activeTurn && activeTurn.state !== 'cancelling' && connected && !busy && !view?.syncing && !view?.error" @submit="submit" @cancel="sessionId && activeTurn && action(() => agents.cancel(sessionId!, activeTurn!.id))" />
+      <SessionComposer v-if="active" ref="composer" v-model="draft" v-model:attachments="attachments" v-model:mentions="mentions" v-model:context="sessionContext" v-model:base-branch="baseBranch" v-model:base-revisions="baseRevisions" v-model:cwd="workingDirectory" :location="location" :connection-status="connectionStatus" :connection-error-open="connectionErrorOpen" :usage="sessionId ? usage : undefined" :disabled="composerDisabled" :submitting="busy || (!!sessionId && !!agents.preparingDrafts[sessionId])" :show-target="!sessionId" :active-turn="!!activeTurn" :can-steer="canSteer" :can-cancel="!!sessionId && !!activeTurn && activeTurn.state !== 'cancelling' && connected && !busy && !view?.syncing && !view?.error" @submit="submit" @cancel="sessionId && activeTurn && action(() => agents.cancel(sessionId!, activeTurn!.id))" @toggle-connection-error="connectionErrorOpen = !connectionErrorOpen" />
     </template>
   </SessionConversationPane>
   <RenameSessionDialog v-if="sessionId && renameOpen && snapshot" :key="sessionId" :title="snapshot.session.title" :disabled="!location?.machine.online" :confirm="title => agents.rename(sessionId!, title)" @close="renameOpen = false" />

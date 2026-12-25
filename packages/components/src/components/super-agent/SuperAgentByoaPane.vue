@@ -112,6 +112,25 @@ watch([archiveState, () => props.sessionMeta], ([state, session]) => {
   if (!!session.archived !== archived) props.onSessionChange({ ...session, archived }, false)
 })
 const connected = computed(() => agents.state === "connected")
+const connectionStatus = computed<"connected" | "connecting" | "offline" | "error">(() => {
+  if (!props.machine.online) return "offline"
+  if (!props.sessionId) return "connected"
+  if (view.value?.loading || view.value?.syncing || agents.state === "connecting") return "connecting"
+  if (!connected.value || view.value?.error) return "error"
+  return "connected"
+})
+const connectionErrorOpen = ref(false)
+watch(connectionStatus, status => {
+  if (status === "connected" || status === "offline") connectionErrorOpen.value = false
+})
+const hasConnectionErrorIcon = computed(() => active.value && !!location.value)
+const showConnectionError = computed(() =>
+  connectionStatus.value === "error" && (!hasConnectionErrorIcon.value || connectionErrorOpen.value),
+)
+function closeConnectionError(): void {
+  connectionErrorOpen.value = false
+  composer.value?.focusMachineStatus()
+}
 const canSteer = computed(() => !!snapshot.value?.session.capabilities?.steering && !!activeTurn.value && activeTurn.value.state !== "cancelling")
 const promotedInputIds = computed(() => promotedPendingInputs(snapshot.value, view.value?.events).map(input => input.id))
 const readingId = computed(() => JSON.stringify(["super-agent-byoa", props.teamId, props.machine.id, props.sessionId ?? "new"]))
@@ -136,6 +155,7 @@ watch(() => props.target?.yolo, value => {
 
 watchImmediate(() => props.sessionId, id => {
   actionError.value = undefined
+  connectionErrorOpen.value = false
   if (id) {
     pendingCreation.value = undefined
     byoaDraftYolo.value = !!props.target?.yolo
@@ -297,7 +317,16 @@ defineExpose({
         <UiButton v-if="canConfigure && hostedConfigured" size="sm" @click="onSwitchToCloud">{{ t("superAgent.switchToCloud") }}</UiButton>
       </AgentNotice>
       <ErrorNotice v-if="draftError" :error="draftError" />
-      <ErrorNotice v-if="sessionId && !view?.syncing && !view?.loading && machine.online && (!connected || view?.error)" :title="t('agent.disconnected')" :error="view?.error || agents.error" :relay-denied-reason="view?.error ? view.relayDeniedReason : agents.error ? agents.relayDeniedReason : undefined">
+      <ErrorNotice
+        v-if="showConnectionError"
+        :title="t('agent.disconnected')"
+        :description="view?.error || agents.error ? undefined : ''"
+        :error="view?.error || agents.error"
+        :relay-denied-reason="view?.error ? view.relayDeniedReason : agents.error ? agents.relayDeniedReason : undefined"
+        details-open
+        :dismissible="hasConnectionErrorIcon"
+        @close="closeConnectionError"
+      >
         <UiButton type="button" size="sm" :disabled="agents.state === 'connecting'" @click="runAction(() => agents.open(sessionId!))">{{ t("agent.reconnect") }}</UiButton>
       </ErrorNotice>
       <template v-if="sessionId && snapshot">
@@ -320,6 +349,8 @@ defineExpose({
         v-model:mentions="mentions"
         v-model:draft-yolo="byoaDraftYolo"
         :location="location"
+        :connection-status="connectionStatus"
+        :connection-error-open="connectionErrorOpen"
         :usage="sessionId ? usage : undefined"
         :disabled="composerDisabled"
         :submitting="busy || (!!sessionId && !!agents.preparingDrafts[sessionId])"
@@ -328,6 +359,7 @@ defineExpose({
         :can-cancel="!!sessionId && !!activeTurn && activeTurn.state !== 'cancelling' && connected && !busy && !view?.syncing && !view?.error"
         @submit="submit"
         @cancel="sessionId && activeTurn && runAction(() => agents.cancel(sessionId!, activeTurn!.id))"
+        @toggle-connection-error="connectionErrorOpen = !connectionErrorOpen"
       >
         <template #context>
           <div class="flex min-w-0 items-center gap-2 text-xs text-ui-text-muted">

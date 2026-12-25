@@ -93,6 +93,11 @@ export default defineConfig({
     browser: "histoire/setup.browser.ts",
     server: "histoire/bootstrap-platform.ts",
   },
+  defaultStoryProps: {
+    layout: {
+      type: "single",
+    },
+  },
   theme: {
     title: "DeskFleet Components",
     defaultColorScheme: "auto",

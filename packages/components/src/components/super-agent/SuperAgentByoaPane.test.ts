@@ -393,3 +393,26 @@ test("marks automatic on-mount machine refreshes as background requests", async 
   expect(agents.refresh).toHaveBeenCalledWith(undefined, { background: true })
   expect(providers.refresh).toHaveBeenCalledWith({ background: true })
 })
+
+test("keeps BYOA connection errors collapsed behind the machine status icon until clicked", async () => {
+  const { agents, wrapper } = await setup({ online: true })
+  await wrapper.setProps({ sessionId: "byoa-session" })
+  agents.state = "connecting"
+  await flushPromises()
+  expect(wrapper.find("[data-error-notice]").exists()).toBe(false)
+  expect(wrapper.find('[data-composer-machine-status="connecting"]').exists()).toBe(true)
+
+  agents.state = "error"
+  agents.error = "Agent DataChannel failed"
+  await flushPromises()
+  expect(wrapper.find("[data-error-notice]").exists()).toBe(false)
+
+  await wrapper.get('button[data-composer-machine-status="error"]').trigger("click")
+  await flushPromises()
+  expect(wrapper.get<HTMLDetailsElement>("[data-error-notice] details").element.open).toBe(true)
+  expect(wrapper.get("[data-error-notice] pre").text()).toBe("Agent DataChannel failed")
+
+  await wrapper.get("[data-error-notice-close]").trigger("click")
+  await flushPromises()
+  expect(wrapper.find("[data-error-notice]").exists()).toBe(false)
+})

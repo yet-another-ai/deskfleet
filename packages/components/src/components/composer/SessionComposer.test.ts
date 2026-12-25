@@ -684,3 +684,46 @@ test("mobile session composer lets Enter insert a newline instead of submitting"
     wrapper.unmount()
   }
 })
+
+test("renders machine connection states on the bottom context bar and toggles error details on click", async () => {
+  pinia = createPinia()
+  const location: WorkspaceLocation = {
+    machine: { id: "local-daemon", name: "Studio Mac", local: true, online: true, desktop: true, workspaces: [], sessions: [], terminals: [] },
+    workspace: { id: workspaceId, name: "DeskFleet", directories: [{ path: "/repo", git: undefined }], sessions: [], terminals: [] },
+  }
+  const wrapper = mount(SessionComposer, {
+    props: { location, connectionStatus: "connected" },
+    global: { plugins: [pinia, router, i18n], stubs: { AgentConfigurationSelector: true } },
+  })
+  try {
+    expect(wrapper.get("[data-composer-machine-status]").attributes("data-composer-machine-status")).toBe("connected")
+    expect(wrapper.get("[data-composer-machine-status]").element.tagName).toBe("SPAN")
+
+    await wrapper.setProps({ connectionStatus: "connecting" })
+    expect(wrapper.get("[data-composer-machine-status]").attributes("data-composer-machine-status")).toBe("connecting")
+    expect(wrapper.get("[data-composer-machine-status] svg").classes()).toContain("animate-spin")
+
+    await wrapper.setProps({ connectionStatus: "offline" })
+    expect(wrapper.get("[data-composer-machine-status]").attributes("data-composer-machine-status")).toBe("offline")
+    expect(wrapper.get("[data-composer-machine-status]").attributes("title")).toBe(i18n.global.t("machine.offline"))
+    expect(wrapper.get("[data-composer-machine-status] svg").classes()).toContain("text-ui-warning")
+
+    await wrapper.setProps({
+      location: { ...location, machine: { ...location.machine, online: false, lastSeen: "2026-10-28T09:15:00Z" } },
+      connectionStatus: "offline",
+    })
+    expect(wrapper.get("[data-composer-machine-status]").attributes("title")).toContain("Last seen")
+
+    await wrapper.setProps({ connectionStatus: "error", connectionErrorOpen: false })
+    const button = wrapper.get('button[data-composer-machine-status="error"]')
+    expect(button.attributes("aria-expanded")).toBe("false")
+    expect(button.get("svg").classes()).toContain("text-ui-danger")
+    await button.trigger("click")
+    expect(wrapper.emitted("toggleConnectionError")).toHaveLength(1)
+
+    await wrapper.setProps({ connectionErrorOpen: true })
+    expect(wrapper.get('button[data-composer-machine-status="error"]').attributes("aria-expanded")).toBe("true")
+  } finally {
+    wrapper.unmount()
+  }
+})
