@@ -365,7 +365,7 @@ test("keeps archived lists and their Conversations return path scoped to the sel
 
   // Returning from the archive on the same machine can open its Session directly from the Conversations sidebar panel.
   await router.push("/sessions/30")
-  await settled(() => expect(fake.central.session).toHaveBeenCalledWith("team-1", "m1", "30"))
+  await settled(() => expect(fake.central.session).toHaveBeenCalledWith("team-1", "m1", "30", true))
   await router.push("/sessions/archived")
   await flushPromises()
   expect(page().get('button[role="tab"][aria-label="Conversations"]').attributes("aria-selected")).toBe("true")
@@ -384,7 +384,8 @@ test("keeps archived lists and their Conversations return path scoped to the sel
   // machine's selection when leaving this management list.
   await page().get('aside a[href="#/"]').trigger("click"); await flushPromises()
   expect(router.currentRoute.value.path).toBe("/")
-  expect(fake.central.session).not.toHaveBeenCalledWith("team-1", "m2", "30")
+  const requestedSessions = vi.mocked(fake.central.session).mock.calls.map(([team, machine, id]) => [team, machine, id])
+  expect(requestedSessions).not.toContainEqual(["team-1", "m2", "30"])
 })
 
 test("a user without a Team creates one from onboarding and is asked to add a machine", async () => {
