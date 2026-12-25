@@ -78,6 +78,29 @@ A Team coordinator tracks assignments in its own conversation and addresses
 target Sessions through authorized MCP. Each target registration continues to
 own its worker Session and execution journal.
 
+For hosted `deskfleet_team_objective` calls, the gateway binds `create` and
+`revise` to the authenticated human delivery. It resolves the Session receipt,
+checks the sender and message digest against Eve's transcript, and verifies
+each quoted constraint. A worker notification carries no human delivery proof.
+For BYOA, the daemon checks the supplied `userRequest` against the human input
+in the current turn.
+
+The conversation's task list projects both Team objectives and independent
+assignments for the current user. The hosted coordinator reads the same view
+through the authenticated `deskfleet/work` method. A completed coordinator turn
+does not close a task. Direct assignments need a delivered result, and an
+objective stays in review until its owner accepts it. A BYOA assignment sent
+locally without an objective becomes visible after its first exchange with the
+server.
+
+The target daemon maps each request ID back to the original submission and
+its verified continuations. Only the current worker turn's pending permission
+or question triggers **Needs you**. The task list links to the worker Session
+while its registration confirms access. The client treats a hosted callback
+as automated input only when Eve records the `deskfleet-worker` issuer on the
+admitted delivery. Pasting identical JSON in a human message preserves the
+sender and the literal content.
+
 For an implementation and an independent review, the implementer returns a
 specific artifact revision. That enables the reviewer to inspect that revision.
 A rejection with findings returns the work to the implementer. A new revision
@@ -147,6 +170,13 @@ target registration owns its Session, input and command receipts. The caller
 recovers the original receipt or shows the outcome as uncertain while evidence
 is unavailable. A repeated ID with changed input or destination must surface a
 conflict. A deliberately new instruction with identical text gets a new ID.
+
+Hosted coordinators invoke `deskfleet_team_objective` with `action=dispatch`,
+`objectiveId` and the ready command's `arguments.requestId`. The server uses
+the stored command, rechecks access and returns the Machine, Session and input
+receipt. Repeat this call after a lost response. Use `action=retry` to replace
+an attempt, optionally with a new Machine and Workspace. Stopped or superseded
+commands cannot be dispatched again.
 
 Distinguish a transport retry from an intentional reassignment. On reassignment
 record which attempt may satisfy the assignment. Keep late reports attributable

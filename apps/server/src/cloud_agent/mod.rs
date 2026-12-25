@@ -3,9 +3,11 @@ mod client;
 mod conclusions;
 mod config;
 mod content;
+mod human_input;
 pub(crate) use content::human_request_hash;
 mod lifecycle;
 mod mcp;
+mod memory;
 mod rollout;
 
 use crate::{
@@ -30,6 +32,7 @@ use std::time::Duration;
 
 pub(crate) fn configure(cfg: &mut web::ServiceConfig) {
     cfg.route("/super-agent/mcp", web::post().to(mcp::handle));
+    cfg.route("/super-agent/memory", web::post().to(memory::handle));
     cfg.service(
         web::scope("/teams/{teamId}/super-agent")
             .wrap(DefaultHeaders::new().add(("Cache-Control", "no-store")))
@@ -55,6 +58,10 @@ pub(crate) fn configure(cfg: &mut web::ServiceConfig) {
             .route(
                 "/sessions/{sessionId}/conclusions",
                 web::get().to(conclusions::list),
+            )
+            .route(
+                "/sessions/{sessionId}/work",
+                web::get().to(conclusions::work),
             )
             .route("/sessions/{sessionId}/cancel", web::post().to(cancel_turn))
             .route("/sessions/{sessionId}/stream", web::get().to(stream))
@@ -480,6 +487,10 @@ async fn dispatch_message_with_origin(
                 } else {
                     String::new()
                 },
+            )
+            .header(
+                "x-deskfleet-user-request-key",
+                if exchange.is_none() { key } else { "" },
             )
             .header(SENDER_HEADER, URL_SAFE_NO_PAD.encode(sender.to_string()))
             .header("x-deskfleet-team-id", team)

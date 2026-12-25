@@ -2,6 +2,7 @@ mod exchanges;
 mod image;
 mod lifecycle;
 mod mcp;
+mod memory;
 mod objective_flow;
 mod rich_messages;
 

@@ -754,6 +754,7 @@ export function createStoryCentral(): CentralApi & SiteAdministrationApi {
     }),
     superAgentSessions: async () => [],
     superAgentConclusions: async () => [],
+    superAgentWork: async () => [],
     archiveSuperAgentSession: async () => {},
     restoreSuperAgentSession: async () => {},
     deleteSuperAgentSession: async () => {},

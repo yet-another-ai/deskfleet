@@ -17,6 +17,7 @@ import SessionConversationPane from "../components/session/SessionConversationPa
 import SessionHeader from "../components/session/SessionHeader.vue"
 import SessionWelcome from "../components/session/SessionWelcome.vue"
 import SuperAgentConclusions from "../components/super-agent/SuperAgentConclusions.vue"
+import SuperAgentWork from "../components/super-agent/SuperAgentWork.vue"
 import { useSuperAgentConclusions } from "../composables/useSuperAgentConclusions.ts"
 import SuperAgentByoaHost from "../components/super-agent/SuperAgentByoaHost.vue"
 import SuperAgentConfigDialog from "../components/super-agent/SuperAgentConfigDialog.vue"
@@ -43,10 +44,14 @@ const byoaHost = useTemplateRef<InstanceType<typeof SuperAgentByoaHost>>("byoaHo
 const configOpen = ref(false)
 const switchingCloud = ref(false)
 
-const projection = computed(() => projectSuperAgentConversation(messages.value, pending.value, turns.value, previews.value))
+const transcript = computed(() => messages.value.map(message => message.worker?.turnState
+  ? { ...message, text: `${t(`superAgent.work.receipt.${message.worker.turnState}`)}\n\n${message.text}` }
+  : message))
+const projection = computed(() => projectSuperAgentConversation(transcript.value, pending.value, turns.value, previews.value))
+const activity = computed(() => JSON.stringify([status.value, turns.value.at(-1)?.id, turns.value.at(-1)?.state]))
 const { conclusions, error: conclusionError, refresh: refreshConclusions } = useSuperAgentConclusions(
   () => account?.teamId.value, () => activeEngine.value === "hosted" ? selected.value : undefined, () => undefined,
-  () => JSON.stringify([status.value, turns.value.at(-1)?.id, turns.value.at(-1)?.state]),
+  () => activity.value,
 )
 const readingRevision = computed(() => [projection.value, conclusions.value])
 const readingId = computed(() => JSON.stringify(["super-agent", account?.account.value.serverUrl, account?.account.value.user?.id, account?.teamId.value, selectedKey.value]))
@@ -205,6 +210,15 @@ async function switchToCloud(): Promise<void> {
       </div>
     </template>
   </SessionHeader>
+
+  <SuperAgentWork
+    v-if="activeEngine === 'hosted' && selected"
+    :team-id="account?.teamId.value"
+    :session-id="selected"
+    :activity="activity"
+    :running="status === 'working'"
+    :archived="selectedSession?.archived"
+  />
 
   <template v-if="activeEngine === 'byoa'">
     <SuperAgentByoaHost

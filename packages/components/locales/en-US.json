@@ -1,5 +1,37 @@
 {
   "superAgent": {
+    "work": {
+      "tasks": "Tasks ({n})",
+      "workers": "Workers",
+      "open": "Open on {machine}",
+      "readError": "Could not load tasks",
+      "status": {
+        "planned": "Planned",
+        "working": "Working",
+        "reviewing": "In review",
+        "waiting": "Waiting for worker",
+        "needs_you": "Needs you",
+        "blocked": "Blocked",
+        "stopped": "Stopped",
+        "completed": "Completed"
+      },
+      "input": {
+        "permission": "Permission requested",
+        "question": "Awaiting an answer"
+      },
+      "receipt": {
+        "completed": "Worker reported back",
+        "failed": "Worker turn failed",
+        "cancelled": "Worker turn cancelled",
+        "interrupted": "Worker turn interrupted",
+        "unverified": "Worker result unverified"
+      },
+      "role": {
+        "work": "Worker",
+        "implement": "Implementation",
+        "verify": "Verification"
+      }
+    },
     "acceptedOutcome": "Accepted outcome",
     "objectiveRevision": "Revision {n}",
     "acceptedEvidence": "Evidence ({n})",

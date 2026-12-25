@@ -1,8 +1,9 @@
 //! Durable planning for a hosted or machine-backed Team coordinator. Workers
 //! remain registration-owned and are reached through existing Session MCP tools.
+mod dispatch;
 mod model;
 mod published;
-pub(crate) use published::published_conclusions;
+pub(crate) use published::{published_conclusions, published_work};
 mod sources;
 #[cfg(test)]
 mod tests;
@@ -395,7 +396,7 @@ fn report_view(reports: &[Value], args: &Value) -> Result<Value> {
 }
 
 pub(super) async fn handle(
-    state: &AppState,
+    state: &actix_web::web::Data<AppState>,
     src: &Source<'_>,
     actor: &PeerActor,
     args: &Value,
@@ -469,6 +470,9 @@ pub(super) async fn handle(
     let mut published = false;
     match action {
         "create" | "advance" => {}
+        // Only use commands from the durable revision. Scheduling here could
+        // create a new attempt that the coordinator has never seen.
+        "dispatch" => return dispatch::stored_command(state, src, actor, &owner, &obj, args).await,
         "revise" => revise(&mut obj, args)?,
         "retry" => {
             let mut retry_args = args.clone();

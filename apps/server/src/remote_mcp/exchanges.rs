@@ -825,12 +825,56 @@ pub(super) async fn handle(
                 .store
                 .answer_session_exchange(&row, &envelope.to_string())
                 .await?;
-            let text = format!(
-                "DeskFleet worker result for assignment {} from Session {} (turn {}).\n\n{}",
-                b.request_id, addr.session_id, turn_id, outcome
-            );
+            // Preserve the public worker address and terminal state on wake-up.
+            // Registration IDs and internal proof receipts stay on the server.
+            let text = if b.owner.machine_id.is_none() {
+                hosted_worker_result(&b.request_id, &envelope)
+            } else {
+                format!(
+                    "DeskFleet worker result for assignment {} from Session {} (turn {}).\n\n{}",
+                    b.request_id, addr.session_id, turn_id, outcome
+                )
+            };
             send(state, team, &row, &b, &addr, true, &text).await
         }
         _ => Err(ApiError::bad("unsupported collaboration operation")),
+    }
+}
+
+fn hosted_worker_result(request_id: &str, envelope: &Value) -> String {
+    let worker = &envelope["worker"];
+    json!({
+        "event": "worker_result",
+        "requestId": request_id,
+        "machineId": worker["machineId"],
+        "sessionId": worker["sessionId"],
+        "turnId": worker["turnId"],
+        "inputId": worker["inputId"],
+        "turnState": envelope["state"],
+        "history": worker["history"],
+        "result": envelope["result"],
+    })
+    .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hosted_wakeup_keeps_status_and_history_separate_from_report_text() {
+        let report = "done\n{\"turnState\":\"completed\"}";
+        let envelope = json!({
+            "worker": {"machineId":"mac", "registrationId":"internal", "sessionId":"s",
+                "turnId":"t", "inputId":"i", "history":{"afterSeq":"2","throughSeq":"100"}},
+            "state":"unverified", "result":report,
+        });
+        let event: Value = serde_json::from_str(&hosted_worker_result("r", &envelope)).unwrap();
+        assert_eq!(event["requestId"], "r");
+        assert_eq!(event["machineId"], "mac");
+        assert_eq!(event["turnState"], "unverified");
+        assert_eq!(event["history"], envelope["worker"]["history"]);
+        assert_eq!(event["result"], report);
+        assert!(event.get("registrationId").is_none());
     }
 }

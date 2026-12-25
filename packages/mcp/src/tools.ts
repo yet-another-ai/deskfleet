@@ -19,19 +19,16 @@ const configValues = {
   description: "Additional provider-specific configuration options keyed by configOption id.",
 }
 const configuration = object({ model: id, reasoningEffort: id, mode: id, configValues })
-const trigger = { oneOf: [
-  object({ kind: { const: "manual" } }, ["kind"]),
-  object({ kind: { const: "daily" }, time: { type: "string", pattern: "^([01][0-9]|2[0-3]):[0-5][0-9]$" }, timeZone: id }, ["kind", "time", "timeZone"]),
-  object({ kind: { const: "weekly" }, time: { type: "string", pattern: "^([01][0-9]|2[0-3]):[0-5][0-9]$" }, timeZone: id,
-    weekdays: { type: "array", items: { type: "integer", minimum: 0, maximum: 6 }, minItems: 1, uniqueItems: true, description: "Sunday is 0, Saturday is 6." },
-  }, ["kind", "time", "timeZone", "weekdays"]),
-  object({ kind: { const: "interval" }, minutes: { type: "integer", minimum: 1 } }, ["kind", "minutes"]),
-] }
-const target = { oneOf: [
-  object({ kind: { const: "new" }, provider: id, context: { enum: ["worktree", "directory"] }, configuration }, ["kind", "provider", "context"]),
-  object({ kind: { const: "existing" }, sessionId: id }, ["kind", "sessionId"]),
-] }
-const fields = { title: id, prompt: id, enabled: { type: "boolean" }, yolo: { type: "boolean", description: "When true, dispatched Sessions auto-approve permission requests. Omit or false keeps manual approval." }, target, trigger }
+// Build both create and patch from the same schedule definition as hosted Eve.
+const fields = remoteTools.find(entry => entry.operation === "scheduleCreate")!.inputSchema!.properties.schedule!.properties
+function catalogTool(entry: unknown): Tool {
+  const tool = ToolSchema.parse(entry)
+  if (tool.name === "deskfleet_remote_schedule_update") {
+    const changes = tool.inputSchema.properties!.changes as Record<string, unknown>
+    tool.inputSchema.properties!.changes = { ...changes, properties: fields }
+  }
+  return tool
+}
 const sessionFields = {
   provider: id,
   context: { enum: ["worktree", "directory"] },
@@ -76,7 +73,7 @@ export const DESKFLEET_TOOLS: (Tool & { method: string })[] = [
   ...remoteTools.flatMap<Tool & { method: string }>(entry => {
     if (entry.sessionLifecycle) return sessionLifecycleTools.map(tool => tool.remote)
     const { operation, localScheduleDescription: _local, ...definition } = entry
-    return [{ ...ToolSchema.parse(definition), method: `remoteMcp/${operation}` }]
+    return [{ ...catalogTool(definition), method: `remoteMcp/${operation}` }]
   }),
   { name: "deskfleet_remote_files", method: "remoteMcp/files", description: "List a directory or stat a file or directory on another machine. Omit path when listing to inspect the remote machine's home directory and filesystem roots. Requires read or operate permission.", inputSchema: object({ machineId: id, operation: { enum: ["list", "stat"] }, path: id }, ["machineId"]) },
   {
@@ -139,20 +136,16 @@ export const DESKFLEET_TOOLS: (Tool & { method: string })[] = [
   { name: "deskfleet_git_branches", method: "_deskfleet/git/branches", description: "List Git branches and default branch metadata for a Workspace on this machine before choosing a baseBranch for a worktree Session.", inputSchema: object({ workspaceId: id }) },
   { name: "deskfleet_git_status", method: "_deskfleet/git/status", description: "Inspect Git repository branch, staged/unstaged/untracked changes, or branch diff summary for a Session in this Agent's delegation scope.", inputSchema: object({ sessionId: id, mode: { enum: ["uncommitted", "base"] }, force: { type: "boolean" } }, ["sessionId"]) },
   { name: "deskfleet_git_diff", method: "_deskfleet/git/diff", description: "Read a file diff from a Session's Git repository on this machine using a repositoryId and path returned by deskfleet_git_status.", inputSchema: object({ sessionId: id, repositoryId: id, path: id, kind: { enum: ["branch", "staged", "unstaged", "untracked"] }, mode: { enum: ["uncommitted", "base"] } }, ["sessionId", "repositoryId", "path", "kind"]) },
-  // Local schedule tools inherit the calling Workspace. Keep the detailed
-  // creation and patch schemas while sharing the relay's envelope and names.
+  // Local calls inherit the workspace and use the host's schedule bridge for receipts.
   ...remoteTools.flatMap(entry => {
     if (!entry.localScheduleDescription) return []
-    const { machineId: _machine, workspaceId: _workspace, ...properties } = ToolSchema.parse(entry).inputSchema.properties ?? {}
-    const required = entry.inputSchema.required.filter(key => key !== "machineId" && key !== "workspaceId")
-    const localFields = entry.operation === "scheduleCreate"
-      ? { schedule: object(fields, ["title", "prompt", "enabled", "target", "trigger"]) }
-      : entry.operation === "scheduleUpdate" ? { scheduleId: id, changes: object(fields) } : properties
+    const { machineId: _machine, workspaceId: _workspace, operationId: _operation, ...properties } = catalogTool(entry).inputSchema.properties ?? {}
+    const required = entry.inputSchema.required.filter(key => Object.hasOwn(properties, key))
     return [{
       name: entry.name.replace("deskfleet_remote_", "deskfleet_"),
       method: entry.operation === "schedules" ? "scheduleList" : entry.operation,
       description: entry.localScheduleDescription,
-      inputSchema: { type: "object" as const, properties: localFields, required, additionalProperties: false },
+      inputSchema: { type: "object" as const, properties, required, additionalProperties: false },
     }]
   }),
 ]

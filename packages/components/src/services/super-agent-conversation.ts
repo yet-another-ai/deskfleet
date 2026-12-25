@@ -14,7 +14,7 @@ function inputEntry(message: SuperAgentMessage, state: "delivered" | "pending"):
     kind: "input", id: `input-${message.id}`,
     input: {
       id: message.id, content, state, turnId: message.turnId, createdAt: message.at,
-      author: { kind: "user", userId: message.senderId },
+      author: { kind: "user", userId: message.senderId, ...(message.worker && { via: "mcp" }) },
     },
   }
 }

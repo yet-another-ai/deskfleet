@@ -3,6 +3,9 @@ use crate::error::ApiError;
 use deskfleet_control_store::Error as StoreError;
 use serde_json::{Value, json};
 
+mod work;
+pub(crate) use work::published_work;
+
 /// Acceptance is the publication. The normal conversation can reconstruct the
 /// user's conclusion from its durable owner state on any device.
 pub(crate) async fn published_conclusions(

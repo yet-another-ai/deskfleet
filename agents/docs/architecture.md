@@ -193,6 +193,22 @@ change. [Super Agent setup](../../apps/super-agent/README.md) describes
 runtime configuration and the API, and [billing](identity-billing.md#monthly-credits)
 defines the allowance.
 
+The hosted coordinator uses the same authenticated relay for its direct tools
+and its searchable MCP connection. It loads the sender's current task summary
+at turn start. `deskfleet/work` and the Team work endpoint share a projection of
+objective revisions, assignment receipts and live Worker status. The target
+registration verifies the original submission before returning a Worker link
+or a pending input type. The conversation retains the final decision. See
+[Super Agent delegation](super-agent-delegation.md) for the ownership rules.
+
+Eve's notes provider calls the private memory endpoint using the same current
+sender. The control store scopes notes and edit receipts to Team membership,
+and deletes them with that membership. Automated Worker deliveries have a
+distinct issuer and no human request proof. They can reconcile an existing
+objective but cannot edit or recall notes, supply new criteria or create,
+modify, delete or run a schedule. A shared conversation can contain facts
+already disclosed in replies even after the sender forgets them.
+
 The Team conversation list includes active and archived Super Agent Sessions.
 For hosted conversations, the Team binding records the archive flag. Archive
 requests cancellation in Eve and preserves read access. Restore reopens the
@@ -1841,9 +1857,11 @@ machines; DeskFleet does not create a global Project or synchronize repository
 contents automatically.
 
 [Schedule tool definitions](../../packages/mcp/src/remote-tools.json) supply both
-remote and local MCP tools. Local tools inherit their Workspace and expose the
-detailed schedule fields. Both daemons validate the relay request, and the
-destination checks the caller's permissions before operating on its schedules.
+remote and local MCP tools. Both expose the full trigger and target fields.
+Local tools inherit their Workspace. Remote mutations carry a caller-supplied
+operation UUID through to the scheduler for receipt replay. Both daemons
+validate the relay request. The destination checks the caller's permissions
+before operating on its schedules.
 
 The independent `@deskfleet/mcp` stdio server is injected into managed ACP
 Sessions. Its built-in tools share the same operations as human clients, with a

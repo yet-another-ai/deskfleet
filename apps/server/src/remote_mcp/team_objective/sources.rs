@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 /// Resolve against the same authenticated conversation, then reauthorize the
 /// source worker. A report ID from another owner cannot grant access.
-async fn excerpt(
+pub(super) async fn excerpt(
     state: &AppState,
     src: &Source<'_>,
     actor: &PeerActor,

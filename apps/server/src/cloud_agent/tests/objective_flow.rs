@@ -2,6 +2,8 @@ use super::*;
 use deskfleet_control_store::{MachineRegistration, secret};
 use deskfleet_protocol::control::{ControlMessage, RemoteMcpOperation as Op};
 use std::{collections::HashMap, sync::Mutex};
+mod input;
+mod work;
 
 /// Records the effect before returning its receipt, like the target daemon journal.
 /// The first implementation receipt for each request is deliberately lost.
@@ -51,11 +53,20 @@ async fn target(
                         Err(ApiError::bad(
                             "test transport dropped the committed receipt",
                         ))
+                    } else if params["operation"] == "sessionSend" {
+                        Ok(json!({"sessionId":args["sessionId"],"inputId":"103"}))
                     } else {
                         Ok(
                             json!({"session":{"id":"worker"},"delegationReceipt":{"sessionId":"worker","inputId":"101"}}),
                         )
                     }
+                }
+                Some("sessionAssignmentStatus") => {
+                    let journal = journal.lock().unwrap();
+                    Ok(Value::Array(args["requestIds"].as_array().unwrap().iter()
+                        .filter(|request| journal.contains_key(request.as_str().unwrap()))
+                        .map(|request| json!({"requestId":request,"sessionId":"worker","status":"needs_you","inputKind":"permission"}))
+                        .collect()))
                 }
                 Some("sessionAssignmentStop") => Ok(
                     json!({"status": if journal.lock().unwrap().contains_key(args["requestId"].as_str().unwrap()) { "stopped" } else { "not_dispatched" }}),
@@ -104,7 +115,18 @@ async fn visible_conclusions(
     session: &str,
     machine: Option<&str>,
 ) -> (u16, Value) {
-    let mut path = format!("/api/teams/{team}/super-agent/sessions/{session}/conclusions");
+    visible_resource(state, token, team, session, machine, "conclusions").await
+}
+
+async fn visible_resource(
+    state: &web::Data<AppState>,
+    token: &str,
+    team: &str,
+    session: &str,
+    machine: Option<&str>,
+    resource: &str,
+) -> (u16, Value) {
+    let mut path = format!("/api/teams/{team}/super-agent/sessions/{session}/{resource}");
     if let Some(machine) = machine {
         path.push_str(&format!("?machineId={machine}"));
     }
@@ -217,6 +239,18 @@ impl Conversation<'_> {
             args,
         )
         .await
+    }
+
+    async fn dispatch(&self, id: &str, command: &Value) -> std::result::Result<Value, String> {
+        if self.machine.is_some() {
+            return self.assign(command).await;
+        }
+        self.call(
+            "deskfleet_team_objective",
+            Op::TeamObjective,
+            None,
+            json!({"action":"dispatch","objectiveId":id,"requestId":command["arguments"]["requestId"]}),
+        ).await
     }
 
     async fn report(&self, owner: &Conversation<'_>, request: &Value, verdict: &str) -> Value {
@@ -376,13 +410,61 @@ async fn postgres_objective_cross_machine_review_survives_disconnect_and_replay(
                 .unwrap()
                 .contains(constraint)
         );
-        assert!(owner.assign(fix).await.unwrap_err().contains("dropped"));
-        let (one, two) = tokio::join!(owner.assign(fix), owner.assign(fix));
-        assert_eq!(one.unwrap(), two.unwrap());
+        if owner.machine.is_none() {
+            let invalid = json!({"action":"dispatch","objectiveId":id,
+                "requestId":fix["arguments"]["requestId"],"machineId":review.machine_id});
+            assert!(
+                owner
+                    .call("deskfleet_team_objective", Op::TeamObjective, None, invalid)
+                    .await
+                    .is_err()
+            );
+            assert!(imp_journal.lock().unwrap().is_empty());
+            assert!(rev_journal.lock().unwrap().is_empty());
+        }
+        assert!(
+            owner
+                .dispatch(&id, fix)
+                .await
+                .unwrap_err()
+                .contains("dropped")
+        );
+        let (one, two) = tokio::join!(owner.dispatch(&id, fix), owner.dispatch(&id, fix));
+        let receipt = one.unwrap();
+        assert_eq!(receipt, two.unwrap());
+        if owner.machine.is_none() {
+            assert_eq!(
+                receipt,
+                json!({"status":"dispatched","machineId":implementation.machine_id,
+                "sessionId":"worker","inputId":"101","objectiveId":id,"requestId":fix["arguments"]["requestId"]})
+            );
+        }
         assert_eq!(imp_journal.lock().unwrap().len(), index + 1);
+        let token = raw["token"].as_str().unwrap();
+        let machine = owner.machine.map(|(machine, _)| machine);
+        let (status, work) =
+            visible_resource(&state, token, &team.id, owner.session, machine, "work").await;
+        assert_eq!(status, 200);
+        assert_eq!(work.as_array().unwrap().len(), 1, "{work}");
+        assert_eq!(work[0]["objectiveId"], id);
+        assert_eq!(work[0]["status"], "needs_you", "{work}");
+        assert_eq!(
+            work[0]["workers"][0]["machineId"],
+            implementation.machine_id
+        );
+        assert_eq!(work[0]["workers"][0]["sessionId"], "worker");
+        assert_eq!(work[0]["workers"][0]["inputKind"], "permission");
+        assert_eq!(work[0]["workers"][1]["status"], "planned");
+        assert!(!work.to_string().contains(constraint));
         coder
             .report(owner, &fix["arguments"]["requestId"], "delivered")
             .await;
+        if owner.machine.is_none() {
+            assert_eq!(
+                owner.dispatch(&id, fix).await.unwrap()["status"],
+                "reported"
+            );
+        }
         let ready = owner.objective(&id, "advance", json!({})).await;
         let verify = &ready["commands"][0];
         let text = verify["arguments"]["prompt"].as_str().unwrap();
@@ -390,7 +472,7 @@ async fn postgres_objective_cross_machine_review_survives_disconnect_and_replay(
             text.contains("commit-a01") && text.contains(constraint),
             "{text}"
         );
-        owner.assign(verify).await.unwrap();
+        owner.dispatch(&id, verify).await.unwrap();
         let question = reviewer.call("deskfleet_session_ask",Op::SessionAsk,Some(&implementation.machine_id),
             json!({"requestId":uuid::Uuid::new_v4(),"sessionId":"worker","question":"Which fixture line shows the repaired record?",
                 "waitContext":{"inputId":"101","turnId":"1"}})).await.unwrap();
@@ -427,8 +509,9 @@ async fn postgres_objective_cross_machine_review_survives_disconnect_and_replay(
         owner.objective(&id, "advance", json!({})).await;
         let conclusion = "The delivered parser revision passes independent verification.";
         let accept = json!({"expectedRevision":1,"conclusion":conclusion});
-        let token = raw["token"].as_str().unwrap();
-        let machine = owner.machine.map(|(machine, _)| machine);
+        let (_, work) =
+            visible_resource(&state, token, &team.id, owner.session, machine, "work").await;
+        assert_eq!(work[0]["status"], "reviewing");
         assert_eq!(
             visible_conclusions(&state, token, &team.id, owner.session, machine).await,
             (200, json!([]))
@@ -440,6 +523,9 @@ async fn postgres_objective_cross_machine_review_survives_disconnect_and_replay(
             visible_conclusions(&state, token, &team.id, owner.session, machine).await;
         assert_eq!(status, 200);
         assert_eq!(results.as_array().unwrap().len(), 1);
+        let (_, work) =
+            visible_resource(&state, token, &team.id, owner.session, machine, "work").await;
+        assert_eq!(work[0]["status"], "completed");
         let accepted = &results[0];
         assert_eq!(accepted["objectiveId"], id);
         assert_eq!(accepted["conclusion"], conclusion);
@@ -645,6 +731,7 @@ async fn postgres_objective_cross_machine_review_survives_disconnect_and_replay(
     // Match the archived/readable conversation scope, including a second
     // registration of the same physical Machine in a different Team.
     let token = raw["token"].as_str().unwrap();
+    work::check_direct_assignment(&cloud, &reviewer, token).await;
     let other = store.create_team(&user.id, "Other team").await.unwrap();
     sdk.override_gate(rollout::GATE, true, Some(&other.id));
     let (same_machine, _) = store
@@ -704,6 +791,18 @@ async fn postgres_objective_cross_machine_review_survives_disconnect_and_replay(
     let member_login = store.new_session(&member.id).await.unwrap();
     for owner in [&cloud, &own] {
         assert_eq!(
+            visible_resource(
+                &state,
+                member_login["token"].as_str().unwrap(),
+                &team.id,
+                owner.session,
+                owner.machine.map(|(machine, _)| machine),
+                "work"
+            )
+            .await,
+            (200, json!([]))
+        );
+        assert_eq!(
             visible_conclusions(
                 &state,
                 member_login["token"].as_str().unwrap(),
@@ -761,6 +860,16 @@ async fn postgres_objective_cross_machine_review_survives_disconnect_and_replay(
         1
     );
     store.revoke_machine(&user.id, &review.id).await.unwrap();
+    let (status, work) = visible_resource(&state, token, &team.id, "cloud", None, "work").await;
+    assert_eq!(status, 200);
+    let direct = work
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|task| task["title"] == "Check release notes")
+        .unwrap();
+    assert!(direct["workers"][0].get("sessionId").is_none());
+    assert!(direct["workers"][0].get("machineId").is_none());
     let (status, remaining) =
         visible_conclusions(&state, token, &team.id, "903", Some(&byoa.machine_id)).await;
     assert_eq!(status, 200);

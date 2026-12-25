@@ -23,6 +23,7 @@ import SessionComposer from "../composer/SessionComposer.vue"
 import AgentAuthStatus from "../session/AgentAuthStatus.vue"
 import AgentBacklog from "../session/AgentBacklog.vue"
 import SuperAgentConclusions from "./SuperAgentConclusions.vue"
+import SuperAgentWork from "./SuperAgentWork.vue"
 import { useSuperAgentConclusions } from "../../composables/useSuperAgentConclusions.ts"
 import AgentConversation from "../session/AgentConversation.vue"
 import AgentNotice from "../session/AgentNotice.vue"
@@ -96,9 +97,10 @@ const resourceTarget = useFileTarget(() => props.machine.id)
 const view = computed(() => props.sessionId ? agents.views[props.sessionId] : undefined)
 const snapshot = computed(() => view.value?.snapshot ?? null)
 const projection = useConversationProjection(() => view.value?.events ?? [], snapshot)
+const activity = computed(() => JSON.stringify([props.machine.online, snapshot.value?.session.lastCompletedSeq, snapshot.value?.turns.at(-1)?.state]))
 const { conclusions, error: conclusionError, refresh: refreshConclusions } = useSuperAgentConclusions(
   () => props.teamId, () => props.sessionId, () => props.machine.id,
-  () => JSON.stringify([props.machine.online, snapshot.value?.session.lastCompletedSeq, snapshot.value?.turns.at(-1)?.state]),
+  () => activity.value,
 )
 const readingRevision = computed(() => [projection.value, conclusions.value])
 const usage = computed(() => selectUsage(view.value?.events ?? []))
@@ -263,6 +265,15 @@ defineExpose({
 </script>
 
 <template>
+  <SuperAgentWork
+    v-if="sessionId"
+    :team-id="teamId"
+    :machine-id="machine.id"
+    :session-id="sessionId"
+    :activity="activity"
+    :running="!!activeTurn"
+    :archived="!active"
+  />
   <SessionConversationPane
     ref="conversationPane"
     :reading-id="readingId"

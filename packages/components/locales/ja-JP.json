@@ -1,5 +1,37 @@
 {
   "superAgent": {
+    "work": {
+      "tasks": "タスク（{n}）",
+      "workers": "ワーカー",
+      "open": "{machine} で開く",
+      "readError": "タスクを読み込めませんでした",
+      "status": {
+        "planned": "計画済み",
+        "working": "実行中",
+        "reviewing": "レビュー中",
+        "waiting": "ワーカー待ち",
+        "needs_you": "要対応",
+        "blocked": "ブロック中",
+        "stopped": "停止済み",
+        "completed": "完了"
+      },
+      "input": {
+        "permission": "許可待ち",
+        "question": "回答待ち"
+      },
+      "receipt": {
+        "completed": "ワーカーからの報告",
+        "failed": "ワーカーのターンが失敗しました",
+        "cancelled": "ワーカーのターンがキャンセルされました",
+        "interrupted": "ワーカーのターンが中断されました",
+        "unverified": "ワーカーの結果は未確認です"
+      },
+      "role": {
+        "work": "ワーカー",
+        "implement": "実装",
+        "verify": "検証"
+      }
+    },
     "acceptedOutcome": "受け入れ済みの結果",
     "objectiveRevision": "第 {n} 版",
     "acceptedEvidence": "根拠（{n} 件）",

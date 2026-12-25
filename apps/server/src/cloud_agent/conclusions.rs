@@ -17,6 +17,25 @@ pub(super) async fn list(
     path: web::Path<(String, String)>,
     query: web::Query<Query>,
 ) -> Result<HttpResponse> {
+    conversation(request, state, path, query, false).await
+}
+
+pub(super) async fn work(
+    request: HttpRequest,
+    state: web::Data<AppState>,
+    path: web::Path<(String, String)>,
+    query: web::Query<Query>,
+) -> Result<HttpResponse> {
+    conversation(request, state, path, query, true).await
+}
+
+async fn conversation(
+    request: HttpRequest,
+    state: web::Data<AppState>,
+    path: web::Path<(String, String)>,
+    query: web::Query<Query>,
+    active_work: bool,
+) -> Result<HttpResponse> {
     let (team, session) = path.into_inner();
     let login = authorize(&request, &state, &team, TeamAction::Read).await?;
     let registration = match &query.machine_id {
@@ -45,13 +64,13 @@ pub(super) async fn list(
             None
         }
     };
-    let rows = crate::remote_mcp::published_conclusions(
-        &state,
-        &team,
-        &crate::api::actor(&login),
-        registration.as_deref(),
-        &session,
-    )
-    .await?;
+    let actor = crate::api::actor(&login);
+    let registration = registration.as_deref();
+    let rows = if active_work {
+        crate::remote_mcp::published_work(&state, &team, &actor, registration, &session).await?
+    } else {
+        crate::remote_mcp::published_conclusions(&state, &team, &actor, registration, &session)
+            .await?
+    };
     Ok(HttpResponse::Ok().json(rows))
 }

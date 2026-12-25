@@ -70,7 +70,7 @@ fn scheduling_summary(status: &Value) -> Value {
 
 mod exchanges;
 mod team_objective;
-pub(crate) use team_objective::published_conclusions;
+pub(crate) use team_objective::{published_conclusions, published_work};
 
 #[cfg(test)]
 mod tests;
@@ -112,6 +112,7 @@ pub async fn call(
     .await
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct Source<'a> {
     pub login_id: Option<&'a str>,
     pub team_id: &'a str,
@@ -149,6 +150,17 @@ pub(crate) async fn dispatch(
             .await
             .map(web::Json);
     }
+    dispatch_machine(state, source, actor, operation, machine_id, arguments).await
+}
+
+async fn dispatch_machine(
+    state: &web::Data<AppState>,
+    source: Source<'_>,
+    actor: PeerActor,
+    operation: RemoteMcpOperation,
+    machine_id: Option<&str>,
+    arguments: &Value,
+) -> Result<web::Json<Value>> {
     let source_context = match source.machine_id {
         Some(id) if source.super_agent => {
             json!({"teamId": source.team_id, "machineId": id, "kind": "superAgent", "sessionId": source.session_id})

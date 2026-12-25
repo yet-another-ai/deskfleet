@@ -11,7 +11,7 @@ use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
-// Keep the cloud and stdio tool names, descriptions and schemas in sync.
+// Start with the shared stdio catalog, then apply hosted-only capabilities.
 static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
     let entries: Vec<CatalogEntry> = serde_json::from_str(include_str!(
         "../../../../packages/mcp/src/remote-tools.json"
@@ -34,6 +34,46 @@ static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
             }
         }
     }
+    // Hosted callers can bind the current human delivery and dispatch a stored
+    // command by reference. A BYOA coordinator still runs its local commands.
+    let objective = tools
+        .iter_mut()
+        .find(|tool| tool.operation == RemoteMcpOperation::TeamObjective)
+        .expect("Team objective tool");
+    objective.description = concat!(
+        "Manage a Team objective. Create with objectiveId UUID, criteria, verbatim sharedConstraints ",
+        "and ordered assignments. Each verify assignment depends on one implement assignment. ",
+        "Use worktree for isolated Git work. Create and revise use the authenticated human message automatically. ",
+        "Dispatch each ready command using only action=dispatch, objectiveId and the returned arguments.requestId. ",
+        "Retry a lost receipt with the same dispatch. Advance on worker reports or reconnect. ",
+        "Use report to inspect evidence, retry to reassign a blocked or failed branch by assignmentKey, ",
+        "revise with expectedRevision and updated criteria and sharedConstraints, stop to cancel, ",
+        "list to find previous objectives. At awaiting_owner, accept with expectedRevision and conclusion. ",
+        "Acceptance publishes the final answer directly in the conversation.",
+    ).into();
+    let properties = &mut objective.input_schema["properties"];
+    properties
+        .as_object_mut()
+        .expect("objective properties")
+        .remove("userRequest");
+    properties["action"]["enum"]
+        .as_array_mut()
+        .expect("objective actions")
+        .push(json!("dispatch"));
+    properties["requestId"] = json!({"type":"string","format":"uuid","description":"For dispatch, use commands[i].arguments.requestId verbatim. Never invent one."});
+    // Patch accepts a subset of the same fields as create. Keep one definition
+    // in the catalog shared with the stdio server.
+    let fields = tools
+        .iter()
+        .find(|t| t.operation == RemoteMcpOperation::ScheduleCreate)
+        .expect("schedule create")
+        .input_schema["properties"]["schedule"]["properties"]
+        .clone();
+    let update = tools
+        .iter_mut()
+        .find(|t| t.operation == RemoteMcpOperation::ScheduleUpdate)
+        .expect("schedule update");
+    update.input_schema["properties"]["changes"]["properties"] = fields;
     tools
 });
 
@@ -80,12 +120,14 @@ struct Principal {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Delegation {
+pub(super) struct Delegation {
     #[serde(default)]
-    user_request_hash: Option<String>,
-    login_id: String,
-    team_id: String,
-    session_id: String,
+    pub(super) user_request_hash: Option<String>,
+    #[serde(default)]
+    pub(super) user_request_key: Option<String>,
+    pub(super) login_id: String,
+    pub(super) team_id: String,
+    pub(super) session_id: String,
 }
 
 fn current_caller(req: &HttpRequest) -> Result<Principal> {
@@ -136,6 +178,18 @@ pub(super) async fn handle(
                 "serverInfo":{"name":"deskfleet","version":env!("CARGO_PKG_VERSION")}})
         }
         "ping" => json!({}),
+        "deskfleet/work" => {
+            let (login, scope) = authorize_principal(current_caller(&req)?, &state).await?;
+            let work = remote_mcp::published_work(
+                &state,
+                &scope.team_id,
+                &api::actor(&login),
+                None,
+                &scope.session_id,
+            )
+            .await?;
+            json!({ "work": work })
+        }
         "tools/list" => json!({"tools":&*TOOLS}),
         "tools/call" => return call_tool(&state, current_caller(&req)?, id, &body["params"]).await,
         _ => return Ok(rpc_error(id, -32601, "Method not found")),
@@ -143,12 +197,18 @@ pub(super) async fn handle(
     Ok(HttpResponse::Ok().json(json!({"jsonrpc":"2.0","id":id,"result":result})))
 }
 
-async fn call_tool(
-    state: &web::Data<AppState>,
+pub(super) async fn authorize_caller(
+    req: &HttpRequest,
+    state: &AppState,
+) -> Result<(super::AuthSession, Delegation)> {
+    runtime(state)?.authenticate_service(req)?;
+    authorize_principal(current_caller(req)?, state).await
+}
+
+async fn authorize_principal(
     caller: Principal,
-    id: &Value,
-    params: &Value,
-) -> Result<HttpResponse> {
+    state: &AppState,
+) -> Result<(super::AuthSession, Delegation)> {
     let scope = caller.attributes;
     let login = state.store.delegated_login(&scope.login_id).await?;
     if login.user.id != caller.principal_id {
@@ -158,24 +218,54 @@ async fn call_tool(
         rollout_for_member(&login, state, &scope.team_id, TeamAction::UseSuperAgent).await?,
     )?;
     require_active_session(state, &scope.team_id, &scope.session_id).await?;
+    Ok((login, scope))
+}
 
+fn authorize_origin(operation: RemoteMcpOperation, human_proof: Option<&str>) -> Result<()> {
+    // An automatic worker notification carries the original user's login.
+    // Only the gateway can attest that the current delivery came from a person.
+    if matches!(
+        operation,
+        RemoteMcpOperation::ScheduleCreate
+            | RemoteMcpOperation::ScheduleUpdate
+            | RemoteMcpOperation::ScheduleDelete
+            | RemoteMcpOperation::ScheduleRun
+    ) && human_proof.is_none_or(|proof| proof.trim().is_empty())
+    {
+        return Err(ApiError::forbidden());
+    }
+    Ok(())
+}
+
+async fn call_tool(
+    state: &web::Data<AppState>,
+    caller: Principal,
+    id: &Value,
+    params: &Value,
+) -> Result<HttpResponse> {
+    let (login, scope) = authorize_principal(caller, state).await?;
     let Ok(mut call) = Call::deserialize(params) else {
         return Ok(rpc_error(id, -32602, "Invalid tool parameters"));
     };
     let Some(tool) = TOOLS.iter().find(|tool| tool.name == call.name) else {
         return Ok(rpc_error(id, -32602, "Unknown DeskFleet tool"));
     };
-    if tool.operation == RemoteMcpOperation::TeamObjective {
-        call.arguments.remove("trustedUserRequestHash");
-        if let Some(proof) = scope.user_request_hash {
-            call.arguments
-                .insert("trustedUserRequestHash".into(), Value::String(proof));
+    authorize_origin(tool.operation, scope.user_request_hash.as_deref())?;
+    let target = if tool.operation == RemoteMcpOperation::TeamObjective {
+        // The retry machine is part of the plan, not an MCP relay address.
+        if let Err(error) =
+            super::human_input::bind(state, &login.user.id, &scope, &mut call.arguments).await
+        {
+            return Ok(HttpResponse::Ok().json(json!({"jsonrpc":"2.0","id":id,
+                "result":{"isError":true,"content":[{"type":"text","text":error.message}]}})));
         }
-    }
-    let target = match call.arguments.remove("machineId") {
-        Some(Value::String(machine_id)) => Some(machine_id),
-        None => None,
-        _ => return Ok(rpc_error(id, -32602, "Invalid machineId")),
+        None
+    } else {
+        match call.arguments.remove("machineId") {
+            Some(Value::String(machine_id)) => Some(machine_id),
+            None => None,
+            _ => return Ok(rpc_error(id, -32602, "Invalid machineId")),
+        }
     };
     let source = remote_mcp::Source {
         login_id: Some(&login.id),
@@ -206,7 +296,62 @@ mod tests {
     use super::*;
 
     #[test]
+    fn worker_notifications_can_list_schedules_but_cannot_change_or_run_them() {
+        for operation in [
+            RemoteMcpOperation::ScheduleCreate,
+            RemoteMcpOperation::ScheduleUpdate,
+            RemoteMcpOperation::ScheduleDelete,
+            RemoteMcpOperation::ScheduleRun,
+        ] {
+            for proof in [None, Some(""), Some("  ")] {
+                assert_eq!(authorize_origin(operation, proof).unwrap_err().status, 403);
+            }
+            assert!(authorize_origin(operation, Some("human-message-hash")).is_ok());
+        }
+        assert!(authorize_origin(RemoteMcpOperation::Schedules, None).is_ok());
+        assert!(authorize_origin(RemoteMcpOperation::TeamObjective, None).is_ok());
+    }
+
+    #[test]
+    fn hosted_objectives_bind_human_input_and_dispatch_by_request_id() {
+        let tool = TOOLS
+            .iter()
+            .find(|tool| tool.operation == RemoteMcpOperation::TeamObjective)
+            .unwrap();
+        let fields = &tool.input_schema["properties"];
+        assert!(fields.get("userRequest").is_none());
+        assert!(fields.get("trustedUserRequestHash").is_none());
+        assert_eq!(fields["requestId"]["format"], "uuid");
+        assert!(
+            fields["action"]["enum"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("dispatch"))
+        );
+        assert_eq!(fields["machineId"]["type"], "string");
+    }
+
+    #[test]
     fn bundled_remote_tools_parse_and_include_provider_configuration() {
+        for (operation, key) in [
+            (RemoteMcpOperation::ScheduleCreate, "schedule"),
+            (RemoteMcpOperation::ScheduleUpdate, "changes"),
+        ] {
+            let schema = &TOOLS
+                .iter()
+                .find(|tool| tool.operation == operation)
+                .unwrap()
+                .input_schema;
+            let fields = &schema["properties"][key]["properties"];
+            assert!(fields["target"]["oneOf"].is_array());
+            assert!(fields["trigger"]["oneOf"].is_array());
+            assert!(
+                schema["required"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!("operationId"))
+            );
+        }
         let provider_config = TOOLS
             .iter()
             .find(|tool| tool.name == "deskfleet_remote_provider_configuration")

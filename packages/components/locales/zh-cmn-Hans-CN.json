@@ -1,5 +1,37 @@
 {
   "superAgent": {
+    "work": {
+      "tasks": "任务（{n}）",
+      "workers": "执行 Agent",
+      "open": "在 {machine} 上打开",
+      "readError": "无法加载任务",
+      "status": {
+        "planned": "待派发",
+        "working": "执行中",
+        "reviewing": "验收中",
+        "waiting": "等待执行 Agent",
+        "needs_you": "需要你处理",
+        "blocked": "受阻",
+        "stopped": "已停止",
+        "completed": "已完成"
+      },
+      "input": {
+        "permission": "等待授权",
+        "question": "等待回答"
+      },
+      "receipt": {
+        "completed": "执行 Agent 已回报",
+        "failed": "执行回合失败",
+        "cancelled": "执行回合已取消",
+        "interrupted": "执行回合已中断",
+        "unverified": "执行结果待核实"
+      },
+      "role": {
+        "work": "执行",
+        "implement": "实现",
+        "verify": "验证"
+      }
+    },
     "acceptedOutcome": "已验收的结果",
     "objectiveRevision": "第 {n} 版",
     "acceptedEvidence": "证据（{n}）",

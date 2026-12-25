@@ -10,9 +10,19 @@ pub(super) const WORKER_DELIVERED: &str =
 pub(super) const COMPLETED: &str = "The smoke worker accepted the task.";
 pub(super) const FOLLOW_UP: &str = "Send the follow-up to the same worker.";
 pub(super) const CONTINUED: &str = "The worker accepted the follow-up.";
+pub(super) const PLAN: &str = "Plan the fixture review. Keep it read-only.";
+pub(super) const PLANNED: &str = "Review planned and preference saved.";
+const NOTE: &str = "Prefer bullet points for fixture summaries.";
+const OBJECTIVE: &str = "efa92a9b-a071-4fbf-a216-c2eaf3b52d0c";
 
 pub(super) async fn chat(body: web::Json<Value>, machine_id: web::Data<String>) -> HttpResponse {
     let messages = body["messages"].as_array().unwrap();
+    let user = messages
+        .iter()
+        .rev()
+        .find(|m| m["role"] == "user")
+        .map(|m| m["content"].to_string())
+        .unwrap_or_default();
     let follow_up = messages
         .iter()
         .any(|m| m["role"] == "user" && m["content"].to_string().contains(FOLLOW_UP));
@@ -21,13 +31,24 @@ pub(super) async fn chat(body: web::Json<Value>, machine_id: web::Data<String>) 
         .rev()
         .find(|item| item["role"] == "tool")
         .map(|item| item["content"].to_string());
-    let worker_delivered = messages
-        .iter()
-        .rev()
-        .find(|m| m["role"] == "user")
-        .is_some_and(|m| m["content"].to_string().contains(WORKER_FINDING));
     let (delta, reason) = match result {
-        _ if worker_delivered => (json!({"content": WORKER_DELIVERED}), "stop"),
+        result if user.contains(PLAN) => plan(result, machine_id.get_ref()),
+        _ if user.contains(WORKER_FINDING) => {
+            let context = body["messages"].to_string();
+            let content = if context.contains("Conversation work at the start of this turn")
+                && user.contains("worker_result")
+                && user.contains(DISPATCH_ID)
+            {
+                WORKER_DELIVERED
+            } else {
+                "Missing worker delivery or task context."
+            };
+            (json!({"content":content}), "stop")
+        }
+        None if !body["messages"].to_string().contains(NOTE) => (
+            json!({"content": "No memory in the new conversation."}),
+            "stop",
+        ),
         None => call(
             "search",
             "eve__search",
@@ -44,17 +65,16 @@ pub(super) async fn chat(body: web::Json<Value>, machine_id: web::Data<String>) 
                 "machineId": machine_id.get_ref(), "provider": "codex", "prompt": "Run the fixture task"
             }}),
         ),
-        Some(result) if result.contains("accepted-fixture-session") && follow_up => call(
-            "send",
-            "eve__tool",
-            json!({"name":"deskfleet__deskfleet_remote_session_send","input":{
-                "requestId":"66371740-817d-4d24-b6eb-612cf99ba047",
-                "machineId":machine_id.get_ref(),"sessionId":"accepted-fixture-session","prompt":"Continue the fixture task"
-            }}),
-        ),
-        Some(result) if result.contains("continued-fixture-session") => {
+        Some(result) if result.contains("submitted") && follow_up => {
             (json!({"content": CONTINUED}), "stop")
         }
+        Some(result) if result.contains("accepted-fixture-session") && follow_up => call(
+            "send",
+            "delegate",
+            json!({
+                "machineId":machine_id.get_ref(),"sessionId":"accepted-fixture-session","prompt":"Continue the fixture task"
+            }),
+        ),
         Some(result) if result.contains("accepted-fixture-session") => {
             (json!({"content": COMPLETED}), "stop")
         }
@@ -76,6 +96,35 @@ pub(super) async fn chat(body: web::Json<Value>, machine_id: web::Data<String>) 
             chunk(delta, None),
             chunk(json!({}), Some(reason))
         ))
+}
+
+// Exercise the compiled skill, authorized source-text lookup, and memory
+// provider without letting the model set the original message or sender scope.
+fn plan(result: Option<String>, machine: &str) -> (Value, &'static str) {
+    match result {
+        None => call("load", "eve__skill", json!({"name":"objectives"})),
+        Some(text) if text.contains("advance_objective") => call(
+            "create",
+            "eve__tool",
+            json!({"name":"deskfleet__deskfleet_team_objective","input":{
+                "action":"create","objectiveId":OBJECTIVE,"criteria":"Review the fixture",
+                "sharedConstraints":["Keep it read-only."],
+                "assignments":[{"key":"review","role":"work","scope":"Read the fixture",
+                    "machineId":machine,"workspaceId":"fixture","provider":"codex",
+                    "dependsOn":[],"required":true,"context":"worktree"}]
+            }}),
+        ),
+        Some(text) if text.contains(OBJECTIVE) && text.contains("commands") => call(
+            "remember",
+            "notes__remember",
+            json!({"key":"summary","fact":NOTE}),
+        ),
+        Some(text) if text.contains("ok") => (json!({"content":PLANNED}), "stop"),
+        Some(text) => (
+            json!({"content":format!("Unexpected planning result: {text}")}),
+            "stop",
+        ),
+    }
 }
 
 fn call(id: &str, name: &str, input: Value) -> (Value, &'static str) {

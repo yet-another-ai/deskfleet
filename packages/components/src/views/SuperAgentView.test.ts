@@ -441,6 +441,50 @@ test("deletes an archived BYOA deep link only on its owning machine when other c
   expect(central.deleteSuperAgentSession).not.toHaveBeenCalled()
 })
 
+test("automated reports show the worker turn outcome and keep questions separate from human input", async () => {
+  const { wrapper } = await setup(central => {
+    central.superAgentSessions.mockResolvedValue([{ sessionId: "release", title: "Release", lastActiveAt: Date.parse(at) }])
+    central.superAgentHistory.mockResolvedValue({ nextIndex: 2, status: "idle", messages: [
+      { id: "report", at, role: "user", text: "Report text", senderId: "user-1", worker: { turnState: "unverified" } },
+      { id: "ask", at, role: "user", text: "Which file?", senderId: "user-1", worker: {} },
+    ] })
+  }, { route: "/super-agent?session=hosted:release" })
+  expect(wrapper.text()).toContain("Worker result unverified")
+  expect(wrapper.text()).toContain("Report text")
+  expect(wrapper.text()).toContain("Which file?")
+  expect(wrapper.get("[data-user-message-meta]").text()).toContain("AI")
+  expect(wrapper.get("[data-user-message-meta]").text()).not.toContain("Ada")
+})
+
+test("idle conversations show live worker waits and drop worker access on refresh or navigation", async () => {
+  const task = { title: "Run the checks", status: "needs_you" as const, updatedAt: 42,
+    workers: [{ requestId: "assignment", key: "codex", role: "work" as const, status: "needs_you" as const,
+      machineId: "m1", sessionId: "worker-7", inputKind: "permission" as const }] }
+  const { wrapper, central, account, router } = await setup((central, state) => {
+    state.machines.push(machineFixture("m1", "alpha", "Mac"))
+    central.superAgentSessions.mockResolvedValue([{ sessionId: "release", title: "Release", lastActiveAt: Date.parse(at) }])
+    central.superAgentHistory.mockResolvedValue({ nextIndex: 0, messages: [], status: "idle" })
+    central.superAgentWork.mockResolvedValue([task])
+  }, { route: "/super-agent?session=hosted:release" })
+  expect(central.superAgentWork).toHaveBeenCalledWith("alpha", "release")
+  const open = vi.spyOn(account, "openSession").mockImplementation(() => undefined)
+  const work = wrapper.get("[data-super-agent-work]")
+  expect(work.get("summary").text()).toContain("Needs you")
+  expect(work.text()).toContain(task.title)
+  expect(work.text()).toContain("Permission requested")
+  expect(work.get("button").text()).toContain("Mac")
+  await work.get("button").trigger("click")
+  expect(open).toHaveBeenCalledWith("m1", "worker-7")
+  central.superAgentWork.mockResolvedValue([{ ...task, status: "waiting", workers: [{ key: "codex", role: "work", status: "waiting" }] }])
+  await vi.advanceTimersByTimeAsync(6100)
+  await flushPromises()
+  expect(work.get("summary").text()).toContain("Waiting for worker")
+  expect(work.find("button").exists()).toBe(false)
+  await router.push({ name: "super-agent", query: { new: "1" } })
+  await flushPromises()
+  expect(wrapper.find("[data-super-agent-work]").exists()).toBe(false)
+})
+
 test("reopening a hosted conversation restores a lost acceptance and preserves one evidence entry when the assistant later echoes it", async () => {
   const outcome = { objectiveId: "orders", revision: 2, acceptedAt: Date.parse(at),
     conclusion: "The parser preserves every order.", evidence: [

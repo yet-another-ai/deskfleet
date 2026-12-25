@@ -120,6 +120,17 @@ test("reads published conclusions from the addressed hosted or BYOA conversation
   await expectRequest(f.fetch, 2, url + "?machineId=machine%2F7", { method: "GET" })
 })
 
+test("reads work separately from the selected conversation's history", async () => {
+  const f = setup()
+  const url = "https://fleet.example/api/teams/team%2F1/super-agent/sessions/session%2F1/work"
+  const rows = [{ title: "Check build", status: "working", updatedAt: 123, workers: [] }]
+  f.responses.push(rows, rows)
+  expect(await f.client.superAgentWork("team/1", "session/1")).toEqual(rows)
+  expect(await f.client.superAgentWork("team/1", "session/1", "machine/7")).toEqual(rows)
+  await expectRequest(f.fetch, 1, url, { method: "GET" })
+  await expectRequest(f.fetch, 2, url + "?machineId=machine%2F7", { method: "GET" })
+})
+
 test("routes hosted lifecycle commands to the selected Team and Session", async () => {
   const f = setup()
   f.fetch.mockImplementation(async input => {
@@ -242,6 +253,26 @@ test("joins sender principals to consumed messages across history reads", async 
     nextIndex: 3, status: "working",
     messages: [{ id: "a", at, role: "user", text: "Plan our release", senderId: "ada" }],
   })
+})
+
+test("only a trusted worker issuer projects a result, including across page boundaries", async () => {
+  const f = setup()
+  const at = "2026-11-21T10:00:00Z"
+  const page = (tail: number, facts: unknown[]) => new Response(JSON.stringify({ at, facts }), {
+    headers: { "x-eve-stream-version": "27", "x-eve-stream-tail-index": String(tail) },
+  })
+  const admitted = (deliveryId: string, issuer?: string) => ({ type: "delivery.admitted", data: { deliveryId, principal: { id: "ada", type: "user", issuer } } })
+  const consumed = (deliveryId: string, text: string) => ({ type: "delivery.consumed", data: { deliveryId, parts: [{ kind: "text", text }] } })
+  const text = JSON.stringify({ event: "worker_result", requestId: "request", turnState: "unverified", result: "Partial report" })
+  f.fetch.mockResolvedValueOnce(page(0, [admitted("a", "deskfleet-worker"), admitted("b"), admitted("c", "deskfleet-worker")]))
+  const first = await f.client.superAgentHistory("team", "s", 0)
+  f.fetch.mockResolvedValueOnce(page(1, [consumed("a", text), consumed("b", text), consumed("c", "Which file?")]))
+  const second = await f.client.superAgentHistory("team", "s", first.nextIndex, first.pendingSenders)
+  expect(second.messages).toEqual([
+    { id: "a", at, role: "user", text: "Partial report", worker: { turnState: "unverified" }, senderId: "ada" },
+    { id: "b", at, role: "user", text, senderId: "ada" },
+    { id: "c", at, role: "user", text: "Which file?", worker: {}, senderId: "ada" },
+  ])
 })
 
 test("projects hosted turn lifecycles and ordered rich input across history pages", async () => {

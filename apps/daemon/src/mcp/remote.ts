@@ -1,5 +1,6 @@
 import { sessionLifecycleTools } from "@deskfleet/mcp/session-lifecycle"
 import { stopSessionAssignment } from "./assignment-stop.ts"
+import { sessionAssignmentStatus } from "./assignment-status.ts"
 import { deliverSessionExchange } from "./exchanges.ts"
 import { invokeMcp, type McpConnection, type McpInvocation } from "@deskfleet/mcp/client"
 import { z } from "zod"
@@ -54,9 +55,10 @@ export class RemoteMcp {
     if (!source || source.teamId !== target.teamId || actor?.kind !== "user" || !actor.userId || !actor.deviceId)
       throw new Error("Remote MCP requires a delegated user in this Team")
     const stopping = method === "remoteMcp" && envelope.operation === "sessionAssignmentStop"
+    const tracking = method === "remoteMcp" && envelope.operation === "sessionAssignmentStatus"
     const exchange = method === "remoteMcp" && envelope.operation === "sessionExchangeDelivery"
     if ("machineId" in source
-      ? (!exchange && !stopping && source.machineId === target.machineId) || source.machineId !== actor.sourceMachine?.id || !actor.sourceMachine?.originId
+      ? (!exchange && !stopping && !tracking && source.machineId === target.machineId) || source.machineId !== actor.sourceMachine?.id || !actor.sourceMachine?.originId
       : actor.sourceMachine !== undefined)
       throw new Error("Remote MCP source does not match the delegated user")
     const readAccess = async () => {
@@ -82,9 +84,10 @@ export class RemoteMcp {
       const status = await collectMachineRuntimeStatus(this.#operations, { includeTerminals: false })
       return { ...discovered, status }
     }
-    if (stopping || exchange) {
+    if (stopping || exchange || tracking) {
       const sameMachine = "machineId" in source && source.machineId === target.machineId
       if (!sameMachine && !(await readAccess()).allowSessions) throw new Error("Session collaboration access was withdrawn")
+      if (tracking) return sessionAssignmentStatus(this.#operations.agents.journal, source, sameMachine, actor, envelope.arguments)
       if (stopping) return stopSessionAssignment(this.#operations.agents, source, sameMachine, actor, envelope.arguments)
       return deliverSessionExchange(this.#operations.agents, source, sameMachine,
         (await readRemoteAgentSettings(this.#directory)).allowLocalCrossWorkspace, envelope.arguments, actor)
@@ -182,13 +185,10 @@ export class RemoteMcp {
         return workspaceId === undefined ? tasks : tasks.filter(task => task.workspaceId === workspaceId)
       }
       case "scheduleCreate": {
-        const { workspaceId, schedule } = remoteSchedules[operation].parse(params)
-        return this.#operations.handle("scheduleCreate", { schedule: { ...schedule, workspaceId } }, actor)
+        const { workspaceId, schedule, operationId } = remoteSchedules[operation].parse(params)
+        return this.#operations.handle("scheduleCreate", { operationId, schedule: { ...schedule, workspaceId } }, actor)
       }
-      case "scheduleUpdate": {
-        const { scheduleId, changes } = remoteSchedules[operation].parse(params)
-        return this.#operations.handle("scheduleUpdate", { scheduleId, changes }, actor)
-      }
+      case "scheduleUpdate":
       case "scheduleDelete":
       case "scheduleRun":
         return this.#operations.handle(operation, remoteSchedules[operation].parse(params), actor)

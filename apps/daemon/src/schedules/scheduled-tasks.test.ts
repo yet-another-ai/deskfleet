@@ -98,6 +98,30 @@ async function fixture(t: { after(action: () => unknown): void }) {
     emit: (sessionId: string) => { for (const listener of listeners) listener({ sessionId, kind: "turn" } as AgentEvent) } }
 }
 
+test("a retried remote schedule command replays one receipt, including across restart", async t => {
+  const f = await fixture(t)
+  const create = { operationId: crypto.randomUUID(), schedule: input }
+  const submit = () => f.scheduler.handle("scheduleCreate", create, actor) as Promise<ScheduledTask>
+  const [first, retry] = await Promise.all([submit(), submit()])
+  assert.equal(first.id, retry.id)
+  assert.equal((await f.list()).length, 1)
+  await assert.rejects(f.scheduler.handle("scheduleCreate", {
+    ...create, schedule: { ...input, prompt: "Different" },
+  }, actor), /different parameters/)
+  const run = { scheduleId: first.id, operationId: crypto.randomUUID() }
+  const start = () => f.scheduler.handle("scheduleRun", run, actor) as Promise<ScheduleRun>
+  const [a, b] = await Promise.all([start(), start()])
+  assert.equal(a.id, b.id)
+  assert.equal(f.calls.filter(call => call.method === "_deskfleet/input/submit").length, 1)
+  await f.scheduler.close()
+  const reopened = new ScheduledTasks(f.directory, f.dependencies)
+  t.after(() => reopened.close())
+  await reopened.init()
+  const replay = await reopened.handle("scheduleRun", run, actor) as ScheduleRun
+  assert.equal(replay.id, a.id)
+  assert.equal(f.calls.filter(call => call.method === "_deskfleet/input/submit").length, 1)
+})
+
 test("scheduled dispatch persists configuration, queues the prompt, and records actual completion", async t => {
   const f = await fixture(t)
   const task = await f.create()
