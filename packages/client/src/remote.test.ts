@@ -39,6 +39,13 @@ function offerHttpFixture() {
   return { ...f, fetch, bodies }
 }
 
+test("a Session summary hint forwards only the affected ID to the selected registration", async () => {
+  const f = fixture()
+  await f.remote.api.agent.history!.list({ background: true, sessionId: "1" })
+  expect(f.central.sessions).toHaveBeenCalledExactlyOnceWith("team2", "central7", "1")
+  expect(f.rpc).not.toHaveBeenCalled()
+})
+
 test("automatic read acknowledgements and explicit mutations retain their triggers", async () => {
   const f = fixture()
   const failure = () => centralRequestFailure(new TypeError("fetch failed"), { method: "POST", path: "/api/teams/team2/machines/central7/rpc", elapsedMs: 10 })

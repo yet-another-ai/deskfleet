@@ -21,6 +21,9 @@ pub struct HistoryUpload {
     pub session_id: String,
     snapshot: Option<Value>,
     snapshot_seq: Option<String>,
+    receipt_revision: Option<String>,
+    #[serde(default)]
+    more_commands: bool,
     events: Vec<Value>,
     #[serde(default)]
     commands: Vec<Value>,
@@ -92,6 +95,8 @@ impl ControlStore {
             None,
             HistoryUpload {
                 session_id: session_id.to_owned(),
+                receipt_revision: None,
+                more_commands: false,
                 snapshot,
                 snapshot_seq,
                 events,
@@ -120,10 +125,23 @@ impl ControlStore {
             session_id,
             snapshot,
             snapshot_seq,
+            receipt_revision,
+            more_commands,
             events,
             commands,
         } = upload;
         let session_id = session_id.as_str();
+        let revision = receipt_revision
+            .map(|s| {
+                s.parse::<i64>()
+                    .ok()
+                    .filter(|n| *n >= -1)
+                    .ok_or(Error::Invalid("invalid command receipt revision"))
+            })
+            .transpose()?;
+        if more_commands && (revision.is_none() || commands.is_empty()) {
+            return Err(Error::Invalid("invalid command receipt page"));
+        }
         resource_id(session_id)?;
         let bound = if let Some(snapshot) = &snapshot {
             if snapshot.pointer("/session/id").and_then(Value::as_str) != Some(session_id) {
@@ -177,6 +195,7 @@ impl ControlStore {
                 .columns([
                     sessions::Column::EventSeq,
                     sessions::Column::SnapshotSeq,
+                    sessions::Column::ReceiptCapture,
                     sessions::Column::Snapshot,
                 ])
                 .from(sessions::Entity)
@@ -339,7 +358,11 @@ impl ControlStore {
             )
             .await?;
         }
-        if bound >= current_snapshot_seq && !commands.is_empty() {
+        // Two captures may have the same event bound. A delayed page from
+        // an older capture cannot overwrite even a partially replayed result.
+        let latest = row.try_get::<Option<i64>>("", "receipt_capture")?;
+        let current_receipts = bound >= current_snapshot_seq && revision >= latest;
+        if current_receipts && !commands.is_empty() {
             let mut unique = BTreeMap::new();
             for mut command in commands {
                 command_storage::compact(&mut command);
@@ -436,6 +459,27 @@ impl ControlStore {
                     .and_where(Expr::col(sessions::Column::EventSeq).ne(watermark)),
             )
             .await?;
+        }
+        // Only the last receipt page can commit this cursor. It is independent
+        // of both the snapshot watermark and the contiguous event ACK.
+        if let Some(revision) = revision
+            && current_receipts
+        {
+            let mut update = Query::update();
+            update
+                .table(sessions::Entity)
+                .value(sessions::Column::ReceiptCapture, revision)
+                .and_where(Expr::col(sessions::Column::RegistrationId).eq(machine))
+                .and_where(Expr::col(sessions::Column::SessionId).eq(session_id))
+                .cond_where(
+                    Cond::any()
+                        .add(Expr::col(sessions::Column::ReceiptRevision).is_null())
+                        .add(Expr::col(sessions::Column::ReceiptRevision).lt(revision)),
+                );
+            if !more_commands {
+                update.value(sessions::Column::ReceiptRevision, revision);
+            }
+            tx.execute(&update).await?;
         }
         tx.commit().await?;
         Ok((watermark.to_string(), notifications))

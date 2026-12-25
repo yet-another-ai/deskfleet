@@ -23,7 +23,7 @@ export interface PinnedSessionItem extends PinnedSession, Pick<AgentSessionRecor
   working: SessionActivity | false
   loaded: boolean
 }
-type Metadata = Pick<AgentSessionRecord, "title" | "archiveState" | "context" | "lastCompletedSeq" | "lastReadSeq" | "markedUnreadSeq"> & { working: SessionActivity | false }
+type Metadata = Pick<AgentSessionRecord, "title" | "archiveState" | "context" | "lastEventSeq" | "lastCompletedSeq" | "lastReadSeq" | "markedUnreadSeq"> & { working: SessionActivity | false }
 const key = (machineId: string, sessionId: string) => JSON.stringify([machineId, sessionId])
 
 /** Personal device preferences; central machine IDs qualify machine-local Session IDs. */
@@ -93,9 +93,14 @@ export const usePinnedSessionsStore = defineStore("pinned-sessions", () => {
       (changed.machineId === item.machineId && (!changed.sessionId || changed.sessionId === item.sessionId))))
     await Promise.all(remote.map(item => refreshes.request(key(item.machineId, item.sessionId), async current => {
       try {
-        const { snapshot } = await automatic.session(teamId, item.machineId, item.sessionId)
-        if (!current() || !isPinned(item.machineId, item.sessionId) || fleet.machines.some(machine => machine.id === item.machineId)) return
-        metadata.value[key(item.machineId, item.sessionId)] = {
+        const rows = await automatic.sessions(teamId, item.machineId, item.sessionId)
+        const snapshot = rows.find(row => row.session.id === item.sessionId)
+        if (!snapshot || !current() || !isPinned(item.machineId, item.sessionId) || fleet.machines.some(machine => machine.id === item.machineId)) return
+        const id = key(item.machineId, item.sessionId)
+        const previous = metadata.value[id]
+        if (previous && BigInt(previous.lastEventSeq) > BigInt(snapshot.session.lastEventSeq)) return
+        metadata.value[id] = {
+          lastEventSeq: snapshot.session.lastEventSeq,
           working: snapshotIsWorking(snapshot), title: snapshot.session.title, archiveState: snapshot.session.archiveState, context: snapshot.session.context,
           lastCompletedSeq: snapshot.session.lastCompletedSeq, lastReadSeq: snapshot.session.lastReadSeq, markedUnreadSeq: snapshot.session.markedUnreadSeq,
         }

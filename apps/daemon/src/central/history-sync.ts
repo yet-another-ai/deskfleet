@@ -4,6 +4,7 @@ import type { AgentJournal, HistoryCapture } from "../agent/store.ts"
 type Post = (path: string, body: unknown) => Promise<unknown>
 type Page = { capture: HistoryCapture; events: AgentEvent[]; commandOffset: number; first: boolean }
 type Result = { sessionId: string; lastEventSeq?: string; error?: string }
+export interface HistoryProgress { sessionId: string; lastEventSeq: string; snapshotSeq: string; receiptRevision: string | null }
 
 const SESSION_BATCH = 16
 const HISTORY_PAGE = 200
@@ -12,6 +13,10 @@ function upload({ capture, events, commandOffset, first }: Page) {
   const { snapshot } = capture
   return {
     sessionId: snapshot.session.id,
+    ...(first || commandOffset < capture.commands.length ? {
+      receiptRevision: capture.revision,
+      ...(commandOffset + HISTORY_PAGE < capture.commands.length ? { moreCommands: true } : {}),
+    } : {}),
     ...(first ? { snapshot } : { snapshotSeq: snapshot.session.lastEventSeq }),
     events, commands: capture.commands.slice(commandOffset, commandOffset + HISTORY_PAGE),
   }
@@ -49,6 +54,7 @@ export class HistorySync {
   readonly #events = new Map<string, string>()
   readonly #commands = new Map<string, string>()
   readonly #pending = new Set<string>()
+  readonly #retryAfter = new Map<string, number>()
   readonly #retrySeparately = new Set<string>()
 
   constructor(journal: AgentJournal, post: Post, enabled: () => boolean) {
@@ -59,8 +65,49 @@ export class HistorySync {
 
   changed(id: string): void { this.#pending.add(id) }
 
-  async flush(sessions: AgentSessionRecord[]): Promise<void> {
+  #failed(id: string): void {
+    this.#pending.add(id)
+    this.#retryAfter.set(id, Date.now() + 5_000)
+  }
+
+  get retryDelay(): number | undefined {
+    let due = Infinity
+    for (const time of this.#retryAfter.values()) due = Math.min(due, time)
+    if (Number.isFinite(due)) return Math.max(0, due - Date.now())
+  }
+
+  // Use the authenticated registration's durable server cursors. A snapshot
+  // can lead the contiguous journal and must never stand in for its ACK.
+  resume(rows: { session: AgentSessionRecord; commandRevision: string }[], progress: HistoryProgress[]): string[] {
+    const byId = new Map(progress.map(p => [p.sessionId, p]))
+    this.#events.clear()
+    this.#commands.clear()
+    const present = new Set(rows.map(row => row.session.id))
+    for (const id of this.#pending) if (!present.has(id)) this.#pending.delete(id)
+    this.#retryAfter.clear()
+    this.#retrySeparately.clear()
+    const changed = []
+    for (const { session, commandRevision } of rows) {
+      const p = byId.get(session.id)
+      if (!p || BigInt(p.lastEventSeq) > BigInt(session.lastEventSeq)) {
+        changed.push(session.id)
+        continue
+      }
+      this.#events.set(session.id, p.lastEventSeq)
+      if (p.snapshotSeq !== session.lastEventSeq) changed.push(session.id)
+      if (p.receiptRevision !== null && BigInt(p.receiptRevision) <= BigInt(commandRevision)) {
+        this.#commands.set(session.id, p.receiptRevision)
+      }
+      if (this.#commands.get(session.id) !== commandRevision) this.#pending.add(session.id)
+    }
+    return changed
+  }
+
+  async flush(sessions: AgentSessionRecord[], manual = true): Promise<void> {
+    const present = new Set(sessions.map(session => session.id))
+    for (const id of this.#retryAfter.keys()) if (!present.has(id)) this.#retryAfter.delete(id)
     const ids = sessions.filter(session => {
+      if (!manual && (this.#retryAfter.get(session.id) ?? 0) > Date.now()) return false
       const seq = this.#events.get(session.id)
       return !seq || BigInt(session.lastEventSeq) > BigInt(seq) || this.#pending.has(session.id)
     }).map(session => session.id)
@@ -68,7 +115,10 @@ export class HistorySync {
     for (let start = 0; start < ids.length && this.#enabled(); start += SESSION_BATCH) {
       const batch = ids.slice(start, start + SESSION_BATCH)
       // Changes published after capture must survive the current acknowledgement.
-      for (const id of batch) this.#pending.delete(id)
+      for (const id of batch) {
+        this.#pending.delete(id)
+        this.#retryAfter.delete(id)
+      }
       await this.#capture(batch, errors)
     }
     if (errors.length) throw errors[0]
@@ -82,7 +132,7 @@ export class HistorySync {
     try { captures = await this.#journal.historyCaptures(cursors) }
     catch (error) {
       // An unreadable local record must not starve the other Sessions in its page.
-      if (ids.length === 1) { this.#pending.add(ids[0]!); errors.push(error); return }
+      if (ids.length === 1) { this.#failed(ids[0]!); errors.push(error); return }
       const middle = Math.ceil(ids.length / 2)
       await this.#capture(ids.slice(0, middle), errors)
       await this.#capture(ids.slice(middle), errors)
@@ -101,7 +151,7 @@ export class HistorySync {
         catch (error) {
           for (const page of group) {
             const { id } = page.capture.snapshot.session
-            this.#pending.add(id)
+            this.#failed(id)
             // An aggregate can exceed proxy size or time limits even when each upload fits.
             if (group.length > 1) this.#retrySeparately.add(id)
           }
@@ -112,7 +162,7 @@ export class HistorySync {
           try {
             if (this.#advance(page, results[index])) remaining.push(page)
           } catch (error) {
-            this.#pending.add(page.capture.snapshot.session.id)
+            this.#failed(page.capture.snapshot.session.id)
             errors.push(error)
           }
         }
@@ -162,7 +212,7 @@ export class HistorySync {
       for (const page of unfinished) {
         const { id, lastEventSeq } = page.capture.snapshot.session
         try { page.events = (await this.#journal.history(id, cursors[id]!, HISTORY_PAGE)).filter(event => BigInt(event.seq) <= BigInt(lastEventSeq)) }
-        catch (error) { failed.add(page); this.#pending.add(id); errors.push(error) }
+        catch (error) { failed.add(page); this.#failed(id); errors.push(error) }
       }
       return pages.filter(page => !failed.has(page))
     }

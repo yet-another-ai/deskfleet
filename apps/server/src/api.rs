@@ -342,6 +342,8 @@ pub async fn catalog(
 pub struct SessionPage {
     session_id: Option<String>,
     #[serde(default)]
+    sidebar: bool,
+    #[serde(default)]
     after: i64,
     #[serde(default = "page_size")]
     limit: u32,
@@ -362,6 +364,19 @@ pub async fn sessions(
         .store
         .authorized_registration(&a.user.id, &p.0, &p.1)
         .await?;
+    if q.sidebar {
+        return Ok(web::Json(
+            s.store
+                .sidebar_sessions(
+                    &registration.id,
+                    q.session_id.as_deref(),
+                    q.after,
+                    q.limit,
+                    &q.archive_state,
+                )
+                .await?,
+        ));
+    }
     if let Some(id) = &q.session_id {
         return Ok(web::Json(
             s.store.session_summary(&registration.id, id).await?,
@@ -475,6 +490,8 @@ pub async fn authorize_delegation(
 #[serde(deny_unknown_fields)]
 pub struct Catalog {
     revision: String,
+    #[serde(rename = "progressOrigin")]
+    progress_origin: Option<String>,
     snapshot: Value,
     capabilities: Option<Value>,
     #[serde(default)]
@@ -490,14 +507,20 @@ pub async fn sync_catalog(
         return Err(ApiError::bad("catalog belongs to another local machine"));
     }
     let b = b.into_inner();
-    s.store
-        .save_catalog(
-            &m.machine.id,
-            &b.revision,
-            b.snapshot,
-            safe_providers(&b.providers),
-        )
-        .await?;
+    if b.progress_origin
+        .as_ref()
+        .is_some_and(|origin| origin != &m.machine.origin_id)
+    {
+        return Err(ApiError::bad("catalog origin mismatch"));
+    }
+    if !s
+        .store
+        .save_machine_catalog(&m, &b.revision, b.snapshot, safe_providers(&b.providers))
+        .await
+        .map_err(auth::machine_auth_error)?
+    {
+        return Ok(web::Json(json!({"superseded": true})));
+    }
     if let Some(capabilities) = b.capabilities {
         s.store
             .set_machine_capabilities(&m.machine.id, capabilities)
@@ -508,11 +531,16 @@ pub async fn sync_catalog(
         &m.machine.team_id,
         ControlMessage::CatalogChanged {
             team_id: m.machine.team_id.clone(),
-            machine_id: m.machine.machine_id,
+            machine_id: m.machine.machine_id.clone(),
             session_id: None,
         },
     )
     .await?;
+    if b.progress_origin.is_some() {
+        return Ok(web::Json(
+            json!({"progress":s.store.history_progress(&m).await?}),
+        ));
+    }
     Ok(web::Json(json!({})))
 }
 fn safe_providers(value: &Value) -> Value {

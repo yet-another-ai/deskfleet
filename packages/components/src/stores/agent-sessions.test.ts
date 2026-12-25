@@ -1365,6 +1365,73 @@ test("catalog activity updates unopened sessions and yields only to newer live s
   } finally { platformClient.agent.history = previous }
 })
 
+test("a Session notification shows central state while a full archive read is still pending", async () => {
+  vi.useFakeTimers()
+  const { history, control } = platformClient.agent
+  const gate = Promise.withResolvers<never>()
+  const { session } = agentSnapshot()
+  const daemonList = vi.fn(() => gate.promise)
+  const list = vi.fn().mockResolvedValueOnce([session]).mockResolvedValueOnce([
+    { ...session, lastEventSeq: "2", title: "Changed", working: true },
+  ])
+  platformClient.agent.history = { available: () => true, list, snapshot: async () => agentSnapshot(), events: async () => [] }
+  platformClient.agent.control = method => method === "_deskfleet/session/list" ? daemonList() : undefined
+  try {
+    const store = useAgentSessionsStore()
+    await store.refresh()
+    expect(store.sessions[session.id]?.title).toBe(session.title)
+    await store.refresh(session.id, { background: true })
+    expect(list).toHaveBeenLastCalledWith({ background: true, sessionId: session.id })
+    expect(daemonList).toHaveBeenCalledOnce()
+    expect(store.isWorking(session.id)).toBe("working")
+    expect(store.sessions[session.id]?.title).toBe("Changed")
+    await vi.advanceTimersByTimeAsync(12_000)
+    gate.reject(new Error("Archive service timeout"))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(store.sessions[session.id]?.title).toBe("Changed")
+    expect(store.error).toBeNull()
+  } finally { Object.assign(platformClient.agent, { history, control }) }
+})
+
+test("concurrent targeted reads are scoped and preserve newer records without sweeping other IDs", async () => {
+  const previous = platformClient.agent.history
+  const oldest = Promise.withResolvers<ReturnType<typeof agentSnapshot>["session"][]>()
+  const { session } = agentSnapshot()
+  const list = vi.fn().mockReturnValueOnce(oldest.promise).mockResolvedValueOnce([{ ...session, id: "31" }])
+    .mockResolvedValueOnce([{ ...session, title: "Updated", lastEventSeq: "3" }])
+  platformClient.agent.history = { available: () => true, list, snapshot: async () => agentSnapshot(), events: async () => [] }
+  try {
+    const store = useAgentSessionsStore()
+    const slow = store.refresh("30")
+    const next = store.refresh("30")
+    await store.refresh("31")
+    expect(store.sessions["31"]).toBeDefined()
+    oldest.resolve([{ ...session, title: "Old", lastEventSeq: "2" }])
+    await Promise.all([slow, next])
+    expect(store.sessions["30"]?.title).toBe("Updated")
+    expect(store.sessions["31"]).toBeDefined()
+    expect(platformClient.catalog.list).not.toHaveBeenCalled()
+  } finally { platformClient.agent.history = previous }
+})
+
+test.each(["absent", "unchanged"] as const)("an older inventory with a Session %s cannot undo a targeted record at the same sequence", async result => {
+  const previous = platformClient.agent.history
+  const { session } = agentSnapshot()
+  const pending = Promise.withResolvers<typeof session[]>()
+  const list = vi.fn().mockReturnValueOnce(pending.promise).mockResolvedValueOnce([{ ...session, title: "Updated", working: true }])
+  platformClient.agent.history = { available: () => true, list, snapshot: async () => agentSnapshot(), events: async () => [] }
+  try {
+    const store = useAgentSessionsStore()
+    store.sessions[session.id] = session
+    const inventory = store.refresh()
+    await store.refresh(session.id)
+    pending.resolve(result === "absent" ? [] : [agentSnapshot().session])
+    await inventory
+    expect(store.sessions[session.id]?.title).toBe("Updated")
+    expect(store.isWorking(session.id)).toBe("working")
+  } finally { platformClient.agent.history = previous }
+})
+
 test("a catalog notification during a pending read triggers a trailing refresh", async () => {
   const previous = platformClient.agent.history
   const first = deferred<ReturnType<typeof agentSnapshot>["session"][]>()
@@ -1546,7 +1613,7 @@ test.each(["history", "event", "snapshot"] as const)("a session missing from all
   } finally { Object.assign(platformClient.agent, { history, control }) }
 })
 
-test("catalog removal drops an opened session without reopening its cached snapshot", async () => {
+test("a filtered miss retains an opened Session until a full catalog confirms removal", async () => {
   const previous = platformClient.agent.history
   const list = vi.fn().mockResolvedValueOnce([{ ...agentSnapshot().session, working: true }]).mockResolvedValue([])
   platformClient.agent.history = { available: () => true, list, snapshot: async () => agentSnapshot(), events: async () => [] }
@@ -1557,6 +1624,9 @@ test("catalog removal drops an opened session without reopening its cached snaps
     expect(store.views["30"]?.snapshot).not.toBeNull()
     mock.call.mockClear()
     await store.refresh("30")
+    expect(store.sessions["30"]).toBeDefined()
+    expect(persistence.remove).not.toHaveBeenCalled()
+    await store.refresh()
     expect(store.sessions["30"]).toBeUndefined()
     expect(store.views["30"]).toBeUndefined()
     expect(persistence.remove).toHaveBeenCalledWith("30")

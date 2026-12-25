@@ -164,6 +164,7 @@ test("read and signaling RPCs do not republish catalogs; resource events still s
       journal: {
         id: journalIds(),
         identity: { originId: "origin", machineId: "local" },
+        native: { agentSyncIndex: async () => "[]" },
         list: async () => hasSession ? [snapshot().session] : [], read: async () => snapshot(),
         historyCaptures: async () => [{ snapshot: snapshot(), commands: [], revision: "-1", events: [{ sessionId: "session", seq: "1" }] }],
         history: async () => [{ sessionId: "session", seq: "1" }],
@@ -509,18 +510,37 @@ function linkOperations(): MachineOperations {
   } as unknown as MachineOperations
 }
 
-async function linkClient(context: import("node:test").TestContext, directory: string) {
+async function linkClient(context: import("node:test").TestContext, directory: string, operations = linkOperations()) {
   await writeFile(join(directory, "central.json"), JSON.stringify({
     serverUrl: "http://127.0.0.1:8080", serverId: "server", teamId: "team", machineId: "machine", token: "secret",
   }))
   context.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"] })
   context.mock.method(globalThis, "fetch", async () => Response.json({ lastEventSeq: "1" }))
   const { sockets } = silentSockets(context)
-  const central = new CentralClient(directory, linkOperations(), {} as ControlPeers)
+  const central = new CentralClient(directory, operations, {} as ControlPeers)
   context.after(() => central.close())
   await central.init()
   return { central, sockets }
 }
+
+test("workspace RPCs return the durable inventory lower bound for each successful write", async context => {
+  const directory = await mkdtemp(join(tmpdir(), "df-catalog-receipts-"))
+  context.after(() => rm(directory, { recursive: true, force: true }))
+  const operations = linkOperations()
+  context.mock.method(operations, "handle", async (method: string) => method === "workspaceDelete" ? null : { id: "20" })
+  const { sockets } = await linkClient(context, directory, operations)
+  const socket = sockets[0]!
+  socket.receive({ type: "ready", serverId: "server", machineId: "machine", teamId: "team" })
+  for (const method of ["workspaceCreate", "workspaceUpdate", "workspaceDelete"]) {
+    socket.receive({ type: "request", id: method, method, params: {} })
+  }
+  await setImmediate()
+  assert.deepEqual(socket.sent, [
+    { type: "response", id: "workspaceCreate", result: { id: "20", inventoryRevision: "1" } },
+    { type: "response", id: "workspaceUpdate", result: { id: "20", inventoryRevision: "2" } },
+    { type: "response", id: "workspaceDelete", result: { inventoryRevision: "3" } },
+  ])
+})
 
 test("remote MCP allows the full server budget plus network latency and never retries a timed-out write", async context => {
   const directory = await mkdtemp(join(tmpdir(), "df-remote-mcp-timeout-"))

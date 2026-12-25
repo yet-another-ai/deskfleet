@@ -145,6 +145,13 @@ async fn command_revision_tracks_receipt_only_changes_and_survives_restart() {
     local.close().await.unwrap();
     let local = LocalCatalog::open(&file.0, "revisions").await.unwrap();
     let (commands, completed) = local.agent_commands_since(id, accepted).await.unwrap();
+    let index = local.agent_sync_index(&[]).await.unwrap();
+    assert_eq!(index.len(), 2);
+    let index = local.agent_sync_index(&[id]).await.unwrap();
+    assert_eq!(index.len(), 1);
+    assert_eq!(index[0]["commandRevision"], completed.to_string());
+    assert_eq!(index[0]["session"]["id"], id.to_string());
+    assert!(index[0].get("inputs").is_none());
     assert_eq!(commands, vec![receipt]);
     assert!(completed > accepted);
     assert_eq!(

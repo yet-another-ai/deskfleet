@@ -225,6 +225,7 @@ export function createWorkspaceAgentSummary(options: {
   const refreshes = createRefreshQueue()
   const observerCleanups = new Set<() => void>()
   let disposed = false
+  let scopeGeneration = 0
 
   function currentIdentity(): UnreadScopeIdentity {
     if (options.identity) return options.identity.value
@@ -309,7 +310,6 @@ export function createWorkspaceAgentSummary(options: {
   function applyMachineSummary(
     machineId: string,
     summary: SuperMachineSummary,
-    unopenedSessions?: MachineSaSummaryRecord["unopenedSessions"],
     identity = currentIdentity(),
   ): void {
     const store = readPersistedStore()
@@ -337,7 +337,7 @@ export function createWorkspaceAgentSummary(options: {
       workspaces: nextWorkspaces,
       privateWorkspaceId: summary.privateWorkspaceId ?? previous?.privateWorkspaceId,
       ...(nextArchiveStates !== undefined ? { sessionArchiveStates: nextArchiveStates } : {}),
-      ...(unopenedSessions !== undefined ? { unopenedSessions } : previous?.unopenedSessions ? { unopenedSessions: previous.unopenedSessions } : {}),
+      ...(previous?.unopenedSessions ? { unopenedSessions: previous.unopenedSessions } : {}),
       loadedAt: Date.now(),
       saLoaded: true,
     })
@@ -422,7 +422,7 @@ export function createWorkspaceAgentSummary(options: {
     }
   }
 
-  async function refreshMachine(machineId: string, opts: ObserveMachineOptions): Promise<void> {
+  async function refreshMachine(machineId: string, opts: ObserveMachineOptions, includeSessions = true): Promise<void> {
     const wantSa = workspaceMode.value
     if (disposed || (!wantSa && !opts.unopened)) return
     const identity = currentIdentity()
@@ -445,11 +445,11 @@ export function createWorkspaceAgentSummary(options: {
 
     return refreshes.request(machineId, async current => {
       const isCurrent = () => current() && workspaceMode.value === wantSa && identityKey() === scopeKey
-      if (isCurrent()) await readSummary(machineId, opts, wantSa, identity, isCurrent)
+      if (isCurrent()) await readSummary(machineId, opts, wantSa, identity, isCurrent, includeSessions)
     })
   }
 
-  async function readSummary(machineId: string, opts: ObserveMachineOptions, wantSa: boolean, identity: UnreadScopeIdentity, isCurrent: () => boolean) {
+  async function readSummary(machineId: string, opts: ObserveMachineOptions, wantSa: boolean, identity: UnreadScopeIdentity, isCurrent: () => boolean, includeSessions: boolean) {
     const existing = wantSa ? ensureRecord(machineId) : machines.get(machineId)
     if (!opts.unopened) {
       if (!opts.api) {
@@ -461,7 +461,7 @@ export function createWorkspaceAgentSummary(options: {
       try {
         const summary = await opts.api.summary({})
         if (!isCurrent()) return
-        applyMachineSummary(machineId, summary, undefined, identity)
+        applyMachineSummary(machineId, summary, identity)
       } catch {
         if (!isCurrent()) return
         const current = ensureRecord(machineId)
@@ -478,15 +478,25 @@ export function createWorkspaceAgentSummary(options: {
     const machine = opts.machine ?? session?.machines.value.find(item => item.id === machineId)
     if (!session || !machine || machine.id !== machineId || machine.teamId !== identity.teamId) return
 
-    let unopenedSessions: MachineSaSummaryRecord["unopenedSessions"]
     let saSummary: SuperMachineSummary | undefined
     let sessionsOk = false
     let saOk = false
 
-    const sessionsPromise = session.central.sessions(machine.teamId, machine.id)
+    const sessionsPromise = !includeSessions ? Promise.resolve() : session.central.sessions(machine.teamId, machine.id)
       .then(list => {
+        if (!isCurrent()) return
+        const current: MachineSaSummaryRecord = machines.get(machineId) ?? { status: "unknown", workspaces: {} }
+        const merged = new Map(list.map(row => [row.session.id, summarizeUnopenedCentralSession(row)]))
+        // A scoped hint can finish while this inventory is still paging.
+        const before = new Set(existing?.unopenedSessions)
+        for (const row of current.unopenedSessions ?? []) {
+          const incoming = merged.get(row.id)
+          const priorSeq = BigInt(row.lastEventSeq ?? "0")
+          const incomingSeq = BigInt(incoming?.lastEventSeq ?? "0")
+          if (incoming && priorSeq > incomingSeq || !before.has(row) && priorSeq >= incomingSeq) merged.set(row.id, row)
+        }
+        machines.set(machineId, { ...current, unopenedSessions: [...merged.values()] })
         sessionsOk = true
-        unopenedSessions = list.map(summarizeUnopenedCentralSession)
       })
       .catch(() => { /* preserve unknown if failed */ })
 
@@ -518,18 +528,38 @@ export function createWorkspaceAgentSummary(options: {
     if (!isCurrent()) return
 
     if (saSummary) {
-      applyMachineSummary(machineId, saSummary, unopenedSessions, identity)
+      applyMachineSummary(machineId, saSummary, identity)
+    } else if (!includeSessions) {
+      return
     } else if (sessionsOk) {
       const current = wantSa ? ensureRecord(machineId) : (machines.get(machineId) ?? { status: "unknown" as const, workspaces: {} })
       machines.set(machineId, {
         ...current,
         status: saOk ? "ready" : current.status === "unknown" ? "error" : current.status,
-        ...(unopenedSessions !== undefined ? { unopenedSessions } : {}),
         ...(saOk ? { loadedAt: Date.now(), saLoaded: wantSa } : {}),
       })
     } else if (!existing || existing.status === "unknown") {
-      machines.set(machineId, { ...(existing ?? { workspaces: {} }), status: "error" })
+      machines.set(machineId, { ...(machines.get(machineId) ?? { workspaces: {} }), status: "error" })
     }
+  }
+
+  // Unopened machines have no Fleet store. Keep their activity current
+  // independently of the full inventory and Workspace Agent RPC.
+  async function readUnopenedSession(teamId: string, id: string, sessionId: string, current: () => boolean) {
+    const account = options.session
+    const valid = () => current() && !disposed && account?.machines.value.some(machine => machine.id === id && machine.teamId === teamId)
+    if (!account || !valid()) return
+    try {
+      const list = await account.central.sessions(teamId, id, sessionId)
+      const row = list.find(item => item.session.id === sessionId)
+      if (!row || !valid()) return
+      const state: MachineSaSummaryRecord = machines.get(id) ?? { status: "unknown", workspaces: {} }
+      const values = [...(state.unopenedSessions ?? [])]
+      const index = values.findIndex(item => item.id === sessionId)
+      if (BigInt(values[index]?.lastEventSeq ?? "0") > BigInt(row.session.lastEventSeq)) return
+      values[index < 0 ? values.length : index] = summarizeUnopenedCentralSession(row)
+      machines.set(id, { ...state, unopenedSessions: values })
+    } catch { /* Keep the last known summary until the next hint or poll. */ }
   }
 
   function observeMachine(machineId: () => string, getOpts: () => ObserveMachineOptions): () => void {
@@ -545,18 +575,27 @@ export function createWorkspaceAgentSummary(options: {
         if ((!enabled && !unopened) || !id) return
         refresh()
         let unsubscribe: (() => void) | undefined
+        const scoped = createRefreshQueue()
         if (online && visibility !== "hidden") {
           // An opened machine's catalog already forwards Central presence and catalog events.
           const catalog = getOpts().catalogOnChanged
           unsubscribe = !unopened && catalog ? catalog(refresh) : options.session?.central.onEvent(event => {
-            if ((event.type === "catalogChanged" || event.type === "presence") &&
-              event.teamId === currentIdentity().teamId && event.machineId === id) refresh()
+            if ((event.type !== "catalogChanged" && event.type !== "presence") ||
+              event.teamId !== currentIdentity().teamId || event.machineId !== id) return
+            const sessionId = event.type === "catalogChanged" && event.sessionId
+            if (!unopened || !sessionId) { refresh(); return }
+            const scope = identityKey()
+            const generation = scopeGeneration
+            void scoped.request(sessionId, current => readUnopenedSession(event.teamId, id, sessionId, () =>
+              current() && generation === scopeGeneration && scope === identityKey() && getOpts().online && getOpts().unopened))
+            if (enabled && !refreshes.pending(id)) void refreshMachine(id, getOpts(), false)
           })
           poll.resume()
         }
         onCleanup(() => {
           poll.pause()
           unsubscribe?.()
+          scoped.clear()
           refreshes.cancel(id)
         })
       },
@@ -636,6 +675,7 @@ export function createWorkspaceAgentSummary(options: {
   }
 
   function resetScope(): void {
+    scopeGeneration++
     refreshes.clear()
     machines.clear()
   }

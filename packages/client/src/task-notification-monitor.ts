@@ -173,8 +173,9 @@ export class TaskNotificationMonitor {
     const full = sessions === null || !seen.initialized || seen.refreshAll
     let snapshots: AgentSessionSummary[]
     try {
-      snapshots = full ? await this.#source.sessions(seen.teamId, seen.machineId)
-        : (await Promise.all([...sessions!].map(id => this.#source.sessions(seen.teamId, seen.machineId, id)))).flat()
+      // Live sidebar heads can precede their committed notification details.
+      snapshots = full ? await this.#source.sessions(seen.teamId, seen.machineId, undefined, "notifications")
+        : (await Promise.all([...sessions!].map(id => this.#source.sessions(seen.teamId, seen.machineId, id, "notifications")))).flat()
     } catch (error) {
       const current = this.#machines.get(machineId)
       if (this.#current(epoch) && current) {

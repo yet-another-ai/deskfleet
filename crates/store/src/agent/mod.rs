@@ -1,6 +1,7 @@
 //! Durable Agent Session records and an atomically sequenced journal.
 
 mod commit;
+mod index;
 mod queries;
 mod snapshots;
 pub(crate) mod sync;

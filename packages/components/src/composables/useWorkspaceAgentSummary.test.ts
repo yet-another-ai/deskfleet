@@ -6,6 +6,7 @@ import { effectScope } from "vue"
 import { afterEach, expect, test, vi } from "vitest"
 import { useWorkspaceAgentMode } from "../services/workspace-agent-navigation.ts"
 import { fakeCentral, machineFixture } from "../test/central.ts"
+import { agentPermission, agentSnapshot } from "../test/agent.ts"
 import { deferred } from "../test/desktop-media.ts"
 import { mockSuperAgentApi } from "../test/super-agent.ts"
 import { createAccountSession } from "./useAccountSession.ts"
@@ -85,6 +86,31 @@ test("unopened machines listen only for hints in their own Team", async () => {
   emit(hint)
   await flushPromises()
   expect(central.sessions).toHaveBeenCalledTimes(2)
+})
+
+test("unopened Session hints read one summary while the full inventory is pending", async () => {
+  const { central, emit, scope, store } = await fixture()
+  const fresh = agentSnapshot()
+  fresh.session.lastEventSeq = "8"
+  fresh.permissions = [agentPermission()]
+  const other = agentSnapshot()
+  other.session.id = "31"
+  const full = Promise.withResolvers<typeof other[]>()
+  const read = vi.fn().mockReturnValueOnce(full.promise).mockResolvedValueOnce([fresh]).mockResolvedValue([])
+  central.sessions = read
+  scope.run(() => store.observeMachine(() => machine.id, () => ({ online: true, unopened: true, machine })))
+  await flushPromises()
+  for (let i = 0; i < 12; i++) emit({ ...hint, sessionId: "30" })
+  await flushPromises()
+  expect(read).toHaveBeenCalledTimes(2)
+  expect(read).toHaveBeenLastCalledWith(machine.teamId, machine.id, "30")
+  expect(store.machineState(machine.id)?.unopenedSessions).toMatchObject([{ id: "30", working: "permission" }])
+  full.resolve([other])
+  await flushPromises()
+  emit({ ...hint, sessionId: "30" })
+  await flushPromises()
+  expect(read).toHaveBeenCalledTimes(3)
+  expect(store.machineState(machine.id)?.unopenedSessions).toMatchObject([{ id: "31" }, { id: "30", working: "permission" }])
 })
 
 test("drops malformed persisted archive states and non-decimal delegated seqs instead of persisting them", async () => {

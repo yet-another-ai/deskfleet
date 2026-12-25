@@ -250,6 +250,7 @@ pub fn configure(config: &mut ServiceConfig) {
                 web::post().to(api::authorize_delegation),
             )
             .route("/daemon/catalog", web::post().to(api::sync_catalog))
+            .route("/daemon/session-heads", web::post().to(history::sync_heads))
             .route(
                 "/daemon/history/batch",
                 web::post().to(history::sync_histories),

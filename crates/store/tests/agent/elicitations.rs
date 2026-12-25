@@ -38,6 +38,11 @@ async fn pending_questions_survive_restart_and_recovery_cancellation_is_durable(
     let local = LocalCatalog::open(&file.0, "host").await.unwrap();
     let snapshot = local.agent_snapshot(session.id).await.unwrap().unwrap();
     assert_eq!(snapshot.elicitations, std::slice::from_ref(&pending));
+    let index = local.agent_sync_index(&[session.id]).await.unwrap();
+    assert_eq!(
+        index[0]["elicitations"],
+        json!([{"id":pending.id, "state":"pending","createdAt":TIME}])
+    );
     let cancelled = AgentElicitation {
         state: ElicitationState::Cancelled,
         response: Some(json!({"action": "cancel"})),

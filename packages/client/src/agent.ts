@@ -10,7 +10,7 @@ export interface AgentSignalingApi extends ChannelSignaling {
     available(): boolean
     /** True when the machine is online and its authoritative roster has settled. */
     liveReady?(): boolean
-    list(options?: { background?: boolean }): Promise<(AgentSessionRecord & { working?: boolean | "working" | "permission" | "question" })[]>
+    list(options?: { background?: boolean; sessionId?: string }): Promise<(AgentSessionRecord & { working?: boolean | "working" | "permission" | "question" })[]>
     snapshot(sessionId: string): Promise<AgentSnapshot>
     events(sessionId: string, after: string, limit: number): Promise<AgentEvent[]>
   }

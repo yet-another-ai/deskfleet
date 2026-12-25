@@ -30,8 +30,8 @@ async function accountFixture() {
   })
   const snapshot = agentSnapshot()
   snapshot.session = { ...snapshot.session, title: "Remote investigation", archiveState: "active" }
-  const session = vi.fn(async () => ({ snapshot: structuredClone(snapshot), lastEventSeq: "0", lastObservedAt: "now" }))
-  fake.central.session = session
+  const session = vi.fn(async () => [structuredClone(snapshot)])
+  fake.central.sessions = session
   const account = createAccountSession(fake.central)
   accounts.push(account)
   await flushPromises()
@@ -204,7 +204,7 @@ test("previously saved pins are pruned when retained remote history reveals an a
   const first = fixture(account)
   expect(first.store.isPinned("m2", "30")).toBe(true)
   expect(first.store.items[0]?.archiveState).toBeUndefined()
-  response.resolve({ snapshot, lastEventSeq: "0", lastObservedAt: "now" })
+  response.resolve([snapshot])
   await flushPromises()
   expect(first.store.pins).toEqual([])
   disposePinia(first.pinia)
@@ -229,6 +229,20 @@ test("catalog notifications refresh pinned remote history and removed machines l
   account.machines.value = account.machines.value.filter(machine => machine.id !== "m2")
   expect(store.items).toEqual([])
   expect(store.isPinned("m2", "30")).toBe(true)
+})
+
+test("a filtered miss or older archive summary cannot drop a newer remote pin", async () => {
+  const { account, session, snapshot } = await accountFixture()
+  snapshot.session.lastEventSeq = "7"
+  const { store } = fixture(account)
+  store.pin("m2", "30", "First")
+  await flushPromises()
+  session.mockResolvedValueOnce([])
+  await store.refresh()
+  snapshot.session.lastEventSeq = "6"
+  snapshot.session.archiveState = "archived"
+  await store.refresh()
+  expect(store.items[0]).toMatchObject({ title: "Remote investigation", archiveState: "active" })
 })
 
 test("a burst of catalog hints only refreshes the affected remote pin once", async () => {
@@ -308,7 +322,7 @@ test("a late remote title cannot overwrite pins after switching away and back to
   await account.selectTeam("team-1")
   await flushPromises()
   expect(store.items[0]?.title).toBe("Remote investigation")
-  response.resolve({ snapshot: { ...snapshot, session: { ...snapshot.session, title: "Stale title" } }, lastEventSeq: "0", lastObservedAt: "earlier" })
+  response.resolve([{ ...snapshot, session: { ...snapshot.session, title: "Stale title" } }])
   await flushPromises()
   expect(store.pins[0]?.title).toBe("Remote investigation")
 })

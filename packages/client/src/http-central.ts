@@ -513,9 +513,9 @@ export class HttpCentralClient implements CentralApi, SiteAdministrationApi {
   async renameMachine(teamId: string, machineId: string, name: string) { return machineFromWire(await this.request<WireMachine>("PATCH", `/api/teams/${encodeURIComponent(teamId)}/machines/${encodeURIComponent(machineId)}`, { name })) }
   async removeMachine(teamId: string, machineId: string) { await this.request("DELETE", `/api/teams/${encodeURIComponent(teamId)}/machines/${encodeURIComponent(machineId)}`) }
   catalog(teamId: string, machineId: string) { return this.request<{ machineId: string; snapshot: CatalogSnapshot; lastObservedAt: string; providers?: ProviderDisplaySnapshot }>("GET", `/api/teams/${encodeURIComponent(teamId)}/machines/${encodeURIComponent(machineId)}/catalog`) }
-  async sessions(teamId: string, machineId: string, sessionId?: string): Promise<AgentSessionSummary[]> {
+  async sessions(teamId: string, machineId: string, sessionId?: string, purpose: "sidebar" | "notifications" = "sidebar"): Promise<AgentSessionSummary[]> {
     const sessions: AgentSessionSummary[] = []
-    const filter = sessionId === undefined ? "" : `&sessionId=${encodeURIComponent(sessionId)}`
+    const filter = (purpose === "sidebar" ? "&sidebar=true" : "") + (sessionId === undefined ? "" : `&sessionId=${encodeURIComponent(sessionId)}`)
     let after = "0"
     for (;;) {
       const page = await this.request<{ sessions: AgentSessionSummary[]; nextCursor?: string }>("GET", `/api/teams/${encodeURIComponent(teamId)}/machines/${encodeURIComponent(machineId)}/sessions?after=${encodeURIComponent(after)}&limit=200${filter}`)

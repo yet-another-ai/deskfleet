@@ -29,6 +29,7 @@ export declare class NativeCatalog {
   agentIdentity(): Promise<string>
   agentAllocateId(): Promise<string>
   agentList(): Promise<string>
+  agentSyncIndex(sessionIds: Array<string>): Promise<string>
   agentSession(sessionId: string): Promise<string>
   agentSnapshot(sessionId: string): Promise<string>
   agentSnapshots(sessionIds: Array<string>): Promise<string>

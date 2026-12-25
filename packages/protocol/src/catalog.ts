@@ -43,6 +43,8 @@ export interface CatalogSessionArchiveState {
   lastEventSeq: string
 }
 export interface CatalogSnapshot extends NativeCatalogSnapshot {
+  /** The committed server inventory version. Direct daemon reads omit this. */
+  inventoryRevision?: string
   /** All journal Sessions, including archived and unprovisioned records. */
   sessionIds: string[]
   /** Authoritative daemon session archive states keyed by session ID. */
@@ -55,11 +57,14 @@ export interface ManagedWorkspaceSession extends CatalogWorkspaceSession {
   worktree: CatalogWorktree
 }
 
+/** Remote workspace writes reserve a lower bound for the next inventory publication. */
+export interface CatalogWriteReceipt { inventoryRevision?: string }
+
 export interface CatalogMethods {
   catalogList: { params: Record<string, never>; result: CatalogSnapshot }
-  workspaceCreate: { params: { name: string; directories: CatalogDirectory[]; trusted?: boolean }; result: CatalogWorkspace }
-  workspaceUpdate: { params: { workspaceId: string; name: string; directories: CatalogDirectory[]; trusted?: boolean }; result: CatalogWorkspace }
-  workspaceDelete: { params: { workspaceId: string }; result: null }
+  workspaceCreate: { params: { name: string; directories: CatalogDirectory[]; trusted?: boolean }; result: CatalogWorkspace & CatalogWriteReceipt }
+  workspaceUpdate: { params: { workspaceId: string; name: string; directories: CatalogDirectory[]; trusted?: boolean }; result: CatalogWorkspace & CatalogWriteReceipt }
+  workspaceDelete: { params: { workspaceId: string }; result: CatalogWriteReceipt | null }
   workspaceSessionCreate: { params: { workspaceId: string }; result: ManagedWorkspaceSession }
   workspaceSessionDestroy: { params: { sessionId: string }; result: null }
 }

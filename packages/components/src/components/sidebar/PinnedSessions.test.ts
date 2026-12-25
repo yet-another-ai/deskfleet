@@ -39,9 +39,7 @@ async function render(withAccount = false, options: { remoteOnline?: boolean } =
   remoteSnapshot.session = { ...remoteSnapshot.session, title: "Remote investigation", archiveState: "active" }
   if (withAccount) {
     const fake = fakeCentral({ machines: [machineFixture("first", "team-1", "Laptop"), machineFixture("second", "team-1", "Build server", options.remoteOnline ?? false)] })
-    fake.central.session = vi.fn(async () => {
-      return { snapshot: structuredClone(remoteSnapshot), lastEventSeq: "0", lastObservedAt: "2026-10-28T00:00:00Z" }
-    })
+    fake.central.sessions = vi.fn(async () => [structuredClone(remoteSnapshot)])
     account = createAccountSession(fake.central)
     await flushPromises()
     configureClient({ ...host, target: { id: "first", local: false } })

@@ -1,6 +1,7 @@
 import { client as platformClient, configureClient, getClient } from "@deskfleet/client/platform"
 import type { CatalogSnapshot } from "@deskfleet/client/catalog"
 import type { LocalEnrollment } from "@deskfleet/client/central"
+import { remoteMachineClient } from "@deskfleet/client/remote"
 import { createPinia, getActivePinia, setActivePinia } from "pinia"
 import { createApp } from "vue"
 import { afterEach, beforeEach, expect, test, vi } from "vitest"
@@ -13,7 +14,7 @@ import { useProvidersStore } from "./providers.ts"
 import { useTerminalsStore } from "./terminals.ts"
 import { agentSnapshot } from "../test/agent.ts"
 import { mockSuperAgentApi } from "../test/super-agent.ts"
-import { fakeCentral } from "../test/central.ts"
+import { fakeCentral, machineFixture } from "../test/central.ts"
 import { accountSessionKey, createAccountSession, type AccountSession } from "../composables/useAccountSession.ts"
 import { captureAnalyticsContext, trackEvent } from "../services/analytics.ts"
 
@@ -34,6 +35,7 @@ afterEach(() => {
   for (const account of accounts.splice(0)) account.dispose()
   configureClient(originalClient)
   vi.restoreAllMocks()
+  vi.useRealTimers()
 })
 function setup() { const store = useFleetStore(); stores.push(store); return store }
 
@@ -468,6 +470,104 @@ function pendingCatalog() {
   return { promise, resolve }
 }
 
+function remoteFleet() {
+  const machine = machineFixture("remote", "team-1", "Remote")
+  const { central, state, emit } = fakeCentral({ machines: [machine] })
+  const read = vi.fn(async (): Promise<CatalogSnapshot> => ({ ...catalogFixture(), inventoryRevision: "10" }))
+  central.catalog = async () => ({ snapshot: await read(), machineId: machine.id, lastObservedAt: "now" })
+  central.sessions = vi.fn(async () => [])
+  const remote = remoteMachineClient(getClient(), central, machine)
+  configureClient(remote.api)
+  return { store: setup(), read, remote, machine, state, emit, rpc: vi.mocked(central.rpc), sessions: vi.mocked(central.sessions) }
+}
+
+test("a single Session notification through the machine adapter skips catalog, terminal and archive reads", async ({ onTestFinished }) => {
+  const { store, read, remote, machine, emit, rpc, sessions } = remoteFleet()
+  onTestFinished(remote.dispose)
+  const snapshot = agentSnapshot()
+  sessions.mockResolvedValue([snapshot])
+  emit({ type: "catalogChanged", teamId: machine.teamId, machineId: machine.id, sessionId: snapshot.session.id })
+  await vi.waitFor(() => expect(useAgentSessionsStore().sessions[snapshot.session.id]?.title).toBe(snapshot.session.title))
+  expect(sessions).toHaveBeenCalledExactlyOnceWith(machine.teamId, machine.id, snapshot.session.id)
+  expect(rpc).not.toHaveBeenCalled()
+  expect(read).not.toHaveBeenCalled()
+  expect(store.catalog).toBeNull()
+})
+
+test("late catalog responses cannot undo confirmed remote creation, rename or deletion", async ({ onTestFinished }) => {
+  const { store, read, rpc, remote } = remoteFleet()
+  onTestFinished(remote.dispose)
+  await store.refreshLocal()
+  const old = pendingCatalog()
+  read.mockReturnValueOnce(old.promise)
+  const loading = store.refreshLocalCatalog()
+  const rename = { ...catalogFixture().workspaces[0]!, name: "Renamed", inventoryRevision: "11" }
+  const created = { id: "20", name: "Created", worktrees: [], inventoryRevision: "12" }
+  rpc.mockResolvedValueOnce(rename).mockResolvedValueOnce(created)
+  await store.updateWorkspace(workspaceId, rename.name, [{ path: "/code/web" }])
+  await store.createWorkspace(created.name, [{ path: "/code/new" }])
+  old.resolve({ ...catalogFixture(), inventoryRevision: "10" })
+  await loading
+  expect(store.findWorkspace(workspaceId)?.workspace.name).toBe(rename.name)
+  expect(store.newSessionTarget?.workspace?.id).toBe(created.id)
+
+  const beforeDelete = pendingCatalog()
+  read.mockReturnValueOnce(beforeDelete.promise)
+  const deleting = store.refreshLocalCatalog()
+  rpc.mockResolvedValueOnce({ inventoryRevision: "14" })
+  await store.deleteWorkspace(created.id)
+  beforeDelete.resolve({ ...catalogFixture(), inventoryRevision: "13", workspaces: [rename, created] })
+  await deleting
+  expect(store.findWorkspace(created.id)).toBeNull()
+
+  // Newer inventories remain authoritative, and an older replica cannot undo them.
+  read.mockResolvedValueOnce({ ...catalogFixture(), inventoryRevision: "15" })
+  await store.refreshLocalCatalog()
+  expect(store.findWorkspace(workspaceId)?.workspace.name).toBe("storefront")
+  read.mockResolvedValueOnce({ ...catalogFixture(), inventoryRevision: "13", workspaces: [rename, created] })
+  await store.refreshLocalCatalog()
+  expect(store.findWorkspace(created.id)).toBeNull()
+  expect(store.catalog?.inventoryRevision).toBe("15")
+})
+
+test("a delayed write reply cannot replace a newer confirmed write to the same Workspace", async () => {
+  const store = setup()
+  await store.refreshLocalCatalog()
+  const original = catalogFixture().workspaces[0]!
+  const old = Promise.withResolvers<typeof original & { inventoryRevision: string }>()
+  vi.spyOn(platformClient.catalog, "updateWorkspace").mockReturnValueOnce(old.promise)
+    .mockResolvedValueOnce({ ...original, name: "Latest", inventoryRevision: "9007199254740993" })
+  const first = store.updateWorkspace(workspaceId, "First", [{ path: "/code/web" }])
+  await store.updateWorkspace(workspaceId, "Latest", [{ path: "/code/web" }])
+  old.resolve({ ...original, name: "First", inventoryRevision: "9007199254740992" })
+  await first
+  expect(store.findWorkspace(workspaceId)?.workspace.name).toBe("Latest")
+})
+
+test("each completed catalog read advances the visible inventory during a continuous burst", async () => {
+  const store = setup()
+  const reads = Array.from({ length: 6 }, pendingCatalog)
+  for (const read of reads) vi.mocked(platformClient.catalog.list).mockReturnValueOnce(read.promise)
+  const loading = store.refreshLocalCatalog()
+  for (const [index, read] of reads.entries()) {
+    if (index < reads.length - 1) changed()
+    const snapshot = catalogFixture()
+    snapshot.workspaces[0]!.name = String(index)
+    read.resolve({ ...snapshot, inventoryRevision: String(index + 1) })
+    await read.promise
+    expect(store.findWorkspace(workspaceId)?.workspace.name).toBe(String(index))
+  }
+  await loading
+  expect(platformClient.catalog.list).toHaveBeenCalledTimes(6)
+})
+
+test("the first inventory remains readable before a migrated registration republishes", async () => {
+  const store = setup()
+  vi.mocked(platformClient.catalog.list).mockResolvedValueOnce({ ...catalogFixture(), inventoryRevision: "-1" })
+  await store.refreshLocalCatalog()
+  expect(store.findWorkspace(workspaceId)?.workspace.name).toBe("storefront")
+})
+
 test("a catalog notification during a failed read still refreshes the inventory", async () => {
   const store = setup()
   const pending = Promise.withResolvers<CatalogSnapshot>()
@@ -482,13 +582,59 @@ test("a catalog notification during a failed read still refreshes the inventory"
   expect(store.catalogReady).toBe(true)
 })
 
-test("a failed catalog read without another notification does not retry", async () => {
+test("a transient catalog read failure recovers without a presence or catalog notification", async ({ onTestFinished }) => {
+  vi.useFakeTimers()
+  const { store, remote, read, emit, machine, state } = remoteFleet()
+  onTestFinished(remote.dispose)
+  await store.refreshLocal()
+  expect(store.canManageCatalog).toBe(true)
+  read.mockRejectedValueOnce(new Error("Read timed out"))
+  await store.refreshLocalCatalog({ background: true })
+  expect(store.catalogError).toBe("Read timed out")
+  expect(store.localDesktopTarget.online).toBe(true)
+  expect(store.findWorkspace(workspaceId)?.workspace.name).toBe("storefront")
+  expect(store.canManageCatalog).toBe(false)
+  await vi.advanceTimersByTimeAsync(500)
+  expect(read).toHaveBeenCalledTimes(3)
+  expect(store.catalogError).toBeNull()
+  expect(store.canManageCatalog).toBe(true)
+
+  emit({ type: "connection", connected: false })
+  expect(store.canManageCatalog).toBe(false)
+  await store.refreshLocalCatalog()
+  expect(store.canManageCatalog).toBe(false)
+  remote.updateMachine(machine, true)
+  expect(store.canManageCatalog).toBe(false)
+  await store.waitForCatalogRefresh()
+  expect(store.canManageCatalog).toBe(true)
+  emit({ type: "presence", teamId: machine.teamId, machineId: machine.id, online: false })
+  expect(store.canManageCatalog).toBe(false)
+  await store.refreshLocal()
+  expect(store.localDesktopTarget.online).toBe(false)
+  expect(store.canManageCatalog).toBe(false)
+  state.machines.length = 0
+  remote.updateMachine(machine)
+  await store.refreshLocal()
+  expect(store.localDesktopTarget.error).toMatch(/no longer available/u)
+  await expect(store.deleteWorkspace(workspaceId)).rejects.toThrow()
+})
+
+test("catalog retries are bounded and stop on disposal", async () => {
+  vi.useFakeTimers()
   const store = setup()
   const list = vi.mocked(platformClient.catalog.list).mockRejectedValue(new Error("Catalog temporarily unavailable"))
   await store.refreshLocalCatalog()
   expect(list).toHaveBeenCalledOnce()
   expect(store.catalogError).toBe("Catalog temporarily unavailable")
   expect(store.catalogReady).toBe(false)
+  await vi.advanceTimersByTimeAsync(30_000)
+  expect(list).toHaveBeenCalledTimes(5)
+  list.mockResolvedValueOnce(catalogFixture())
+  await store.refreshLocalCatalog()
+  await store.refreshLocalCatalog()
+  store.$dispose()
+  await vi.advanceTimersByTimeAsync(30_000)
+  expect(list).toHaveBeenCalledTimes(7)
 })
 
 test("a recovered pending refresh keeps a remote machine online", async () => {
