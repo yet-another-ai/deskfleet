@@ -1,6 +1,7 @@
 import { expect, test, vi } from "vitest"
 import type { HostApi } from "./desktop-api.ts"
 import {
+  desktopDevicePermissionKinds,
   devicePermissionFromNotification,
   devicePermissionKinds,
   hasPermissionsSettings,
@@ -79,4 +80,11 @@ test("hasPermissionsSettings covers desktop and capable mobile hosts while hidin
 test("devicePermissionFromNotification preserves status and optional settings link", () => {
   expect(devicePermissionFromNotification("denied", true)).toEqual({ status: "denied", canOpenSettings: true })
   expect(devicePermissionFromNotification("granted", false)).toEqual({ status: "granted" })
+})
+
+test("desktopDevicePermissionKinds matches native desktop capabilities per platform", () => {
+  expect(desktopDevicePermissionKinds("darwin")).toEqual(["microphone", "speechRecognition", "screenCapture"])
+  expect(desktopDevicePermissionKinds("win32")).toEqual(["microphone"])
+  expect(desktopDevicePermissionKinds("linux")).toEqual([])
+  expect(desktopDevicePermissionKinds("web")).toEqual([])
 })

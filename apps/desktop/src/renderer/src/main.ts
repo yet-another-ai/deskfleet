@@ -1,6 +1,11 @@
 import { createClientContainer } from "@deskfleet/client/core/container"
+import { desktopDevicePermissionKinds } from "@deskfleet/client/permissions"
 import { configureClient } from "@deskfleet/client/platform"
-import { builtinClientPlugins, createStaticIncomingShareClientPlugin } from "@deskfleet/client/plugins/index"
+import {
+  builtinClientPlugins,
+  createDesktopDevicePermissionsClientPlugin,
+  createStaticIncomingShareClientPlugin,
+} from "@deskfleet/client/plugins/index"
 import { setGoogleTagTransport } from "@deskfleet/client/google-tag"
 import { captureCentralRequestError, initializeErrorReporting } from "@deskfleet/components/services/error-reporting.ts"
 import { desktopInterfaceTextScaleHandler } from "../../shared/interface-text-scale.ts"
@@ -18,9 +23,13 @@ const api = {
 window.deskfleet = api
 setGoogleTagTransport(message => { void client.sendGoogleTag(message).catch(() => {}) })
 initializeErrorReporting("desktop", await client.errorReportingContext())
-const clientPlugins = client.incomingShare
-  ? [...builtinClientPlugins, createStaticIncomingShareClientPlugin(client.incomingShare)]
-  : builtinClientPlugins
+const clientPlugins = [
+  ...builtinClientPlugins,
+  ...(desktopDevicePermissionKinds(api.platform).length
+    ? [createDesktopDevicePermissionsClientPlugin(api.platform)]
+    : []),
+  ...(client.incomingShare ? [createStaticIncomingShareClientPlugin(client.incomingShare)] : []),
+]
 const clientContainer = createClientContainer({ api, eventaContext: client.mainEventaContext, plugins: clientPlugins })
 await clientContainer.start()
 configureClient(api, clientContainer)

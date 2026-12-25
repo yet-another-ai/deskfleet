@@ -31,7 +31,10 @@ host = [
     "windows/Win32_Media_Speech",
     "windows/Win32_Media_Audio",
     "windows/Win32_Globalization",
+    "windows/Win32_System_Registry",
     "windows/Win32_System_WinRT",
+    "windows/Win32_UI_Shell",
+    "windows/Win32_UI_WindowsAndMessaging",
 ]
 git = [
     "dep:dunce",

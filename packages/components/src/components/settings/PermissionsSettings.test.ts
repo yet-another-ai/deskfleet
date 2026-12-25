@@ -621,4 +621,39 @@ test("desktop deduplicates device permissions already covered by onboarding step
     "Screen & system audio recording",
   ])
   expect(deviceApi.check).toHaveBeenCalledWith("screenCapture")
+  expect(card("microphone").get("button").text()).toBe("Request access")
+  expect(card("screenCapture").get("button").text()).toBe("Enable access")
+  expect(card("screenCapture").text()).toContain("Privacy & Security → Screen & System Audio Recording")
+  expect(card("screenCapture").text()).toContain("fully quit and reopen DeskFleet")
+})
+
+test("Windows desktop shows microphone privacy permission and opens Windows settings when denied", async () => {
+  const app = setup("win32", false)
+  const openSettings = vi.fn(async () => {})
+  const deviceApi: DevicePermissionsApi = {
+    supported: () => ["microphone"],
+    check: vi.fn(async () => ({ status: "denied" as const, canOpenSettings: true })),
+    request: vi.fn(async () => ({ status: "denied" as const, canOpenSettings: true })),
+    openSettings,
+  }
+  uiShell = await createTestUiShell({
+    api: app.host,
+    clientPlugins: [createStaticDevicePermissionsClientPlugin(deviceApi)],
+  })
+  view = mount(PermissionsSettings, {
+    global: {
+      plugins: [i18n],
+      provide: {
+        ...uiShell.provide,
+        [platformClientKey as symbol]: app.host,
+      },
+    },
+  })
+  await flushPromises()
+  expect(view.findAll("h2").map(title => title.text())).toEqual(["Microphone"])
+  expect(card("microphone").get('[role="status"]').text()).toContain("blocked")
+  expect(card("microphone").get("button").text()).toBe("Open System Settings")
+  await card("microphone").get("button").trigger("click")
+  await flushPromises()
+  expect(openSettings).toHaveBeenCalledExactlyOnceWith("microphone")
 })

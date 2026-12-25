@@ -123,6 +123,13 @@ function canOpenDeviceSettings(kind: DevicePermissionKind): boolean {
   return state.status === "denied"
 }
 
+function deviceRequestButtonLabel(kind: DevicePermissionKind): string {
+  if (kind === "notifications") return t("settings.enableBrowserNotifications")
+  if (deviceState(kind).status === "error") return t("welcome.retry")
+  if (kind === "screenCapture") return t("welcome.openSettings")
+  return t("welcome.permissions.localNetwork.request")
+}
+
 function accept(value: OnboardingPermissionsState, requestedRevision: number): void {
   // Local network attempts and AUV grants belong to the host; daemon events never carry them.
   if (value.localNetwork !== undefined) permissions.value.localNetwork = value.localNetwork
@@ -368,13 +375,17 @@ onBeforeUnmount(() => { unsubscribe?.() })
           <h2 :id="`permission-${kind}`" class="m-0 text-sm font-medium">{{ t(`permissionsSettings.device.${kind}.title`) }}</h2>
         </div>
         <p class="m-0 mt-2 text-[13px] leading-relaxed text-ui-text-muted">{{ deviceDescription(kind) }}</p>
+        <template v-if="kind === 'screenCapture' && client.platform === 'darwin'">
+          <p class="m-0 mt-3 text-xs leading-relaxed text-ui-text-muted">{{ t("welcome.permissions.screenCapture.path") }}</p>
+          <p class="m-0 mt-2 text-xs leading-relaxed text-ui-text-muted">{{ t("permissionsSettings.device.screenCapture.restart") }}</p>
+        </template>
         <div class="mt-4 flex flex-wrap items-center justify-between gap-3">
           <p role="status" class="m-0 text-[13px]" :class="deviceGranted(kind) ? 'text-ui-success' : 'text-ui-text-muted'">
             {{ deviceStatusText(kind) }}
           </p>
           <div class="flex flex-wrap gap-2">
             <UiButton v-if="canRequestDevice(kind)" type="button" :disabled="busy" @click="requestDevicePermission(kind)">
-              {{ t(kind === "localNetwork" ? "welcome.permissions.localNetwork.request" : kind === "notifications" ? "settings.enableBrowserNotifications" : deviceState(kind).status === "error" ? "welcome.retry" : "welcome.openSettings") }}
+              {{ deviceRequestButtonLabel(kind) }}
             </UiButton>
             <UiButton v-if="canOpenDeviceSettings(kind)" type="button" :disabled="busy" @click="openDevicePermissionSettings(kind)">
               {{ t("welcome.permissions.localNetwork.openSettings") }}

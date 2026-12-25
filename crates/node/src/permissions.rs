@@ -1,12 +1,94 @@
 //! Thin system permission adapters for the calling daemon or desktop client.
 
 use deskfleet_native::{
-    filesystem_permissions, input, local_network, media, notification_permissions,
+    device_permissions, filesystem_permissions, input, local_network, media,
+    notification_permissions,
 };
 use napi::Result;
 use napi_derive::napi;
 
 use crate::rtc::native_error;
+
+#[napi(string_enum = "kebab-case")]
+pub enum DevicePermissionStatus {
+    Default,
+    Granted,
+    Denied,
+    Unsupported,
+}
+
+fn map_device_permission(
+    status: device_permissions::DevicePermissionStatus,
+) -> DevicePermissionStatus {
+    match status {
+        device_permissions::DevicePermissionStatus::Default => DevicePermissionStatus::Default,
+        device_permissions::DevicePermissionStatus::Granted => DevicePermissionStatus::Granted,
+        device_permissions::DevicePermissionStatus::Denied => DevicePermissionStatus::Denied,
+        device_permissions::DevicePermissionStatus::Unsupported => {
+            DevicePermissionStatus::Unsupported
+        }
+    }
+}
+
+/// Check microphone authorization without prompting; null on unsupported platforms.
+#[napi]
+pub async fn check_microphone_access() -> Result<Option<DevicePermissionStatus>> {
+    Ok(device_permissions::check_microphone_access()
+        .await
+        .map_err(native_error)?
+        .map(map_device_permission))
+}
+
+/// Request microphone authorization in the calling process; null elsewhere.
+#[napi]
+pub async fn request_microphone_access() -> Result<Option<DevicePermissionStatus>> {
+    Ok(device_permissions::request_microphone_access()
+        .await
+        .map_err(native_error)?
+        .map(map_device_permission))
+}
+
+/// Open OS microphone privacy settings; a no-op on unsupported platforms.
+#[napi]
+pub async fn open_microphone_settings() -> Result<()> {
+    device_permissions::open_microphone_settings()
+        .await
+        .map_err(native_error)
+}
+
+/// Check speech recognition authorization without prompting; null outside macOS.
+#[napi]
+pub async fn check_speech_recognition_access() -> Result<Option<DevicePermissionStatus>> {
+    Ok(device_permissions::check_speech_recognition_access()
+        .await
+        .map_err(native_error)?
+        .map(map_device_permission))
+}
+
+/// Request speech recognition authorization in the calling process; null outside macOS.
+#[napi]
+pub async fn request_speech_recognition_access() -> Result<Option<DevicePermissionStatus>> {
+    Ok(device_permissions::request_speech_recognition_access()
+        .await
+        .map_err(native_error)?
+        .map(map_device_permission))
+}
+
+/// Open macOS Speech Recognition settings; a no-op elsewhere.
+#[napi]
+pub async fn open_speech_recognition_settings() -> Result<()> {
+    device_permissions::open_speech_recognition_settings()
+        .await
+        .map_err(native_error)
+}
+
+/// Open macOS Screen & System Audio Recording settings; a no-op elsewhere.
+#[napi]
+pub async fn open_screen_capture_settings() -> Result<()> {
+    device_permissions::open_screen_capture_settings()
+        .await
+        .map_err(native_error)
+}
 
 #[napi(string_enum = "kebab-case")]
 pub enum NotificationPermission {

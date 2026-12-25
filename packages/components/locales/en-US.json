@@ -579,7 +579,8 @@
       },
       "screenCapture": {
         "title": "Screen & system audio recording",
-        "description": "Allow DeskFleet to capture system audio for the audio-reactive outline and share your screen when remote desktop is enabled."
+        "description": "Allow DeskFleet to capture system audio for the audio-reactive outline and share your screen when remote desktop is enabled.",
+        "restart": "After changing this permission, fully quit and reopen DeskFleet so it can use the new access."
       },
       "status": {
         "checking": "Checking access…",
@@ -2737,7 +2738,7 @@
         "skip": "You can continue with limited file access and enable this permission later in System Settings."
       },
       "screenCapture": {
-        "description": "Allow DeskFleet to share this computer’s screen and system audio during remote desktop sessions.",
+        "description": "Allow DeskFleet to capture this computer’s screen and system audio for remote desktop sessions and the audio-reactive outline.",
         "path": "Privacy & Security → Screen & System Audio Recording",
         "skip": "Remote screen sharing will be unavailable until you enable this permission in System Settings."
       },

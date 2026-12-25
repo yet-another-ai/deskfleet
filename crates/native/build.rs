@@ -35,12 +35,18 @@ fn main() {
     }
     if target_os == "macos" {
         println!("cargo:rerun-if-changed=src/speech/macos.m");
+        println!("cargo:rerun-if-changed=src/device_permissions/macos.m");
         println!("cargo:rerun-if-changed=src/notification_permissions/macos.m");
         cc::Build::new()
             .file("src/speech/macos.m")
             .flag("-fobjc-arc")
             .flag("-fblocks")
             .compile("deskfleet_speech");
+        cc::Build::new()
+            .file("src/device_permissions/macos.m")
+            .flag("-fobjc-arc")
+            .flag("-fblocks")
+            .compile("deskfleet_device_permissions");
         println!("cargo:rustc-link-lib=framework=AVFoundation");
         println!("cargo:rustc-link-lib=framework=Speech");
         cc::Build::new()

@@ -160,6 +160,9 @@ export declare function checkFullDiskAccess(): Promise<boolean | null>
 /** Check Linux desktop access without prompting or starting capture. */
 export declare function checkLinuxDesktopAccess(): Promise<LinuxDesktopAccess>
 
+/** Check microphone authorization without prompting; null on unsupported platforms. */
+export declare function checkMicrophoneAccess(): Promise<DevicePermissionStatus | null>
+
 /** Check system notification authorization without prompting; null elsewhere. */
 export declare function checkNotificationAccess(): Promise<NotificationPermission | null>
 
@@ -168,6 +171,9 @@ export declare function checkNotificationAccess(): Promise<NotificationPermissio
  * Resolves with null on platforms without an upfront permission request.
  */
 export declare function checkScreenCaptureAccess(): Promise<boolean | null>
+
+/** Check speech recognition authorization without prompting; null outside macOS. */
+export declare function checkSpeechRecognitionAccess(): Promise<DevicePermissionStatus | null>
 
 /** Cancel pending Linux authorization and close shared resources on daemon shutdown. */
 export declare function closeLinuxDesktopAccess(): Promise<void>
@@ -200,6 +206,8 @@ export interface DesktopConfig {
 
 /** Probe native desktop support without opening an authorization dialog. */
 export declare function desktopSupported(): Promise<boolean>
+
+export type DevicePermissionStatus = 'default' | 'granted' | 'denied' | 'unsupported'
 
 export interface DisplayInfo {
   id: number
@@ -345,6 +353,15 @@ export declare function openLocalApplication(applicationId: string, directory: s
 /** Open macOS Local Network settings for the calling app; a no-op elsewhere. */
 export declare function openLocalNetworkSettings(): Promise<void>
 
+/** Open OS microphone privacy settings; a no-op on unsupported platforms. */
+export declare function openMicrophoneSettings(): Promise<void>
+
+/** Open macOS Screen & System Audio Recording settings; a no-op elsewhere. */
+export declare function openScreenCaptureSettings(): Promise<void>
+
+/** Open macOS Speech Recognition settings; a no-op elsewhere. */
+export declare function openSpeechRecognitionSettings(): Promise<void>
+
 export interface PeerConfig {
   iceServers?: Array<IceServer>
   relayOnly?: boolean
@@ -386,6 +403,9 @@ export declare function requestLinuxDesktopAccess(directory: string, reselectSou
 /** Try to trigger macOS local-network consent; never reports a permission grant. */
 export declare function requestLocalNetworkAccess(): Promise<LocalNetworkAccessRequest>
 
+/** Request microphone authorization in the calling process; null elsewhere. */
+export declare function requestMicrophoneAccess(): Promise<DevicePermissionStatus | null>
+
 /** Request system notification authorization in the calling process; null elsewhere. */
 export declare function requestNotificationAccess(): Promise<NotificationPermission | null>
 
@@ -394,6 +414,9 @@ export declare function requestNotificationAccess(): Promise<NotificationPermiss
  * Resolves with null on platforms without an upfront permission request.
  */
 export declare function requestScreenCaptureAccess(): Promise<boolean | null>
+
+/** Request speech recognition authorization in the calling process; null outside macOS. */
+export declare function requestSpeechRecognitionAccess(): Promise<DevicePermissionStatus | null>
 
 export declare function scanLocalApplications(): Promise<Array<LocalApplication>>
 

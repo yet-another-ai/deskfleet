@@ -106,3 +106,12 @@ export function devicePermissionFromNotification(
     ...(canOpenSettings ? { canOpenSettings: true } : {}),
   }
 }
+
+/** Device permission kinds natively managed by the Electron desktop host. */
+export function desktopDevicePermissionKinds(
+  platform: HostApi["platform"],
+): readonly DevicePermissionKind[] {
+  if (platform === "darwin") return ["microphone", "speechRecognition", "screenCapture"]
+  if (platform === "win32") return ["microphone"]
+  return []
+}
