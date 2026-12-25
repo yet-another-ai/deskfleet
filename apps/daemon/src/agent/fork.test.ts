@@ -56,7 +56,7 @@ async function setup(t: { after(action: () => Promise<void>): void }, supported 
   await execute("git", ["init", repository])
   await writeFile(join(repository, "README.md"), "committed\n")
   await execute("git", ["-C", repository, "add", "."])
-  await execute("git", ["-C", repository, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "initial"])
+  await execute("git", ["-C", repository, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--no-gpg-sign", "-m", "initial"])
   const catalog = new DaemonCatalog(directory)
   await catalog.init((_path, name) => openInMemoryCatalog(name))
   const workspace = await catalog.native.createWorkspace("Fork", [{ path: repository }])

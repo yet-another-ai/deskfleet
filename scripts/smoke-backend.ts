@@ -73,7 +73,7 @@ try {
     await execute("git", ["init", repository])
     await writeFile(join(repository, "README.md"), `machine ${index}\n`)
     await execute("git", ["-C", repository, "add", "."])
-    await execute("git", ["-C", repository, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-m", "fixture"])
+    await execute("git", ["-C", repository, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--no-gpg-sign", "-m", "fixture"])
     const provider = new BackendAgent()
     providers.push(provider)
     const daemon = await startDaemon(0, { controlDirectory, agentProvider: provider, requestScreenCaptureAccess: async () => false, requestAccessibilityAccess: async () => null, requestFullDiskAccess: async () => null })

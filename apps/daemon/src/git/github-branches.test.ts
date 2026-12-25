@@ -29,7 +29,7 @@ async function fixture(context: TestContext, hooks?: ConstructorParameters<typeo
   const root = join(directory, "repo")
   await mkdir(root)
   await git(root, "init", "--initial-branch=main")
-  await git(root, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-m", "initial")
+  await git(root, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--no-gpg-sign", "--allow-empty", "-m", "initial")
   let notifications = 0
   const observer = new GitHubBranches(() => { notifications++ }, hooks)
   context.after(async () => {
@@ -173,7 +173,7 @@ test("a tag with the same name does not change the branch locator", async contex
   const f = await fixture(context)
   await git(f.root, "remote", "add", "origin", "git@github.com:owner/repo.git")
   await git(f.root, "switch", "-c", "feature")
-  await git(f.root, "tag", "feature")
+  await git(f.root, "-c", "tag.gpgsign=false", "tag", "feature")
   assert.deepEqual((await f.initial()).githubBranches[0]?.repositories, [
     { repository: "owner/repo", headRepository: "owner/repo", branch: "feature" },
   ])
@@ -217,7 +217,7 @@ test("reftable repositories project GitHub branches and remotes", async context 
   await mkdir(reftable)
   await git(reftable, "init", "--ref-format=reftable", "--initial-branch=main")
   await git(reftable, "remote", "add", "origin", "git@github.com:acme/reftable.git")
-  await git(reftable, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-m", "initial")
+  await git(reftable, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--no-gpg-sign", "--allow-empty", "-m", "initial")
   f.catalog.workspaces[0]!.worktrees[0]!.directories = [{ path: reftable }]
   assert.deepEqual((await f.initial()).githubBranches, [
     { sessionId: "3", repositories: [{ repository: "acme/reftable", headRepository: "acme/reftable", branch: "main" }] },
