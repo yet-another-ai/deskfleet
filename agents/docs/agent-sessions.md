@@ -266,10 +266,10 @@ Reading an archived Session cannot trigger implicit resume or terminal creation.
 Archive state must be durable and synchronized, distinct from provider process
 state. Archived Sessions retain their Workspace ownership and Worktree records.
 
-The active Session quota counts every non-deleted Session, including archived
-Sessions. Archive retains its slot, restore does not require another slot, and
-deletion releases the slot. Archive and restore preserve consumed turns and
-inherited usage.
+The active Session quota counts every unarchived, non-deleted Session. Archive
+and deletion release the slot while archived Sessions remain readable and
+searchable; restore reserves a new slot and requires available capacity.
+Archive and restore preserve consumed turns and inherited usage.
 
 Archive cannot reuse Session destruction or terminal hangup, both of which delete
 retained records and history. See [terminal archive behavior](terminals.md#ownership-and-lifecycle)
@@ -614,7 +614,7 @@ Leaving and rejoining the same Team retains the catalog origin, Session IDs,
 conversation history, and admission generations. The backend reactivates the
 existing registration and rotates its execution credential. Retained admissions
 stop counting while the registration is revoked; rejoining checks retained
-non-deleted Sessions and live admissions against current Team capacity and can
+unarchived Sessions and live admissions against current Team capacity and can
 fail with `active_session_limit`. After reconnection,
 the daemon reconciles those same receipts against durable Session outcomes.
 
@@ -735,8 +735,16 @@ through `_deskfleet/session/read`. The daemon advances `lastReadSeq` monotonical
 and rejects watermarks beyond its journal, so a delayed acknowledgement cannot
 hide a newer completion. `_deskfleet/session/unread` lets a person mark that
 latest completion unread again by rewinding `lastReadSeq` to the sequence
-immediately before it. A conversation that already displayed the completion
-does not acknowledge it again. Leaving that conversation starts a new visit
+immediately before it and recording `markedUnreadSeq` equal to
+`lastCompletedSeq`. The UI renders a manual unread mark differently from a newly
+completed result (hollow ring vs. solid dot) while keeping both in the unread
+filter and counts; acknowledging the completion through `_deskfleet/session/read`
+or finishing a newer turn clears `markedUnreadSeq` so new completions always
+take precedence. A conversation that already displayed the completion
+does not acknowledge it again, and marking the currently open Session unread
+suppresses auto-acknowledgement for the rest of that visit even if history is
+still syncing or scrolled to an earlier page. Leaving that conversation starts a
+new visit
 even when the next Session is still loading or has no completion, and opening
 it again acknowledges the mark. A newer completion displayed during the same
 visit is acknowledged too. The acknowledgement and unread

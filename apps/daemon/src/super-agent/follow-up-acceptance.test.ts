@@ -34,7 +34,7 @@ async function initGitRepo(dir: string) {
   await exec("git", ["-C", dir, "init"])
   await writeFile(join(dir, "README.md"), "initial commit\n")
   await exec("git", ["-C", dir, "add", "README.md"])
-  await exec("git", ["-C", dir, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "initial"])
+  await exec("git", ["-C", dir, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--no-gpg-sign", "-m", "initial"])
 }
 
 function scheduleBridge({ frontDesk, followUp, schedules }: FollowUpHarness) {

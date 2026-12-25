@@ -475,6 +475,11 @@
     "metering_unavailable": {
       "title": "リレー接続は一時的に利用できません",
       "description": "リレー通信量を確認できませんでした。後でもう一度試すか、直接接続に対応したネットワークをご利用ください。"
+    },
+    "active_session_limit": {
+      "title": "アクティブなセッションの上限に達しました",
+      "description": "現在のチームプランの未アーカイブセッション上限に達しました。別のセッションをアーカイブするか、プランをアップグレードしてください。",
+      "mobileDescription": "現在のチームプランの未アーカイブセッション上限に達しました。別のセッションをアーカイブしてから続行してください。"
     }
   },
   "pullRequest": {
@@ -2178,6 +2183,7 @@
     "copyFailed": "メッセージをコピーできませんでした。もう一度お試しください。",
     "working": "作業中",
     "unread": "未読の結果",
+    "markedUnread": "未読としてマーク済み",
     "markUnread": "未読にする",
     "workingFor": "{duration} 作業中",
     "worked": "作業完了",
@@ -2412,7 +2418,7 @@
     "turnRemoveTitle": "独自の TURN サーバーを削除しますか？",
     "turnRemoveDescription": "URL と共有シークレットが削除されます。新しい接続にはプランに応じてサイトの中継が使われます。",
     "activeSessions": "アクティブなセッション",
-    "activeSessionsHint": "アーカイブ済みを含む、削除されていないセッション。",
+    "activeSessionsHint": "登録済みマシン上のアーカイブされていないセッション。アーカイブすると履歴を保持したまま枠を解放できます。",
     "usageMembers": "チームメンバー",
     "usageMembersHint": "オーナー、管理者、メンバーの合計。招待中のユーザーは含みません。",
     "unlimited": "無制限",

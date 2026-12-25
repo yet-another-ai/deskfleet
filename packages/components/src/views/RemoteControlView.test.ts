@@ -9,13 +9,11 @@ import type { FilesApi } from "@deskfleet/client/files"
 import type { PortsApi } from "@deskfleet/client/ports"
 import type { TerminalSummary } from "@deskfleet/client/terminal"
 import { i18n } from "../i18n/index.ts"
-import { selectOption } from "../test/controls.ts"
 import { useRouteWorktree } from "../composables/useRouteWorktree.ts"
 import { accountSessionKey } from "../composables/account-session-context.ts"
 import { useFleetStore } from "../stores/fleet.ts"
 import { useLayoutStore } from "../stores/layout.ts"
 import { useTerminalsStore } from "../stores/terminals.ts"
-import { deferred, mockDesktopApi, stubWebRtc, TestPeer } from "../test/desktop-media.ts"
 import { createTestUiShell } from "../test/ui-shell.ts"
 import RemoteControlView from "./RemoteControlView.vue"
 
@@ -24,10 +22,10 @@ const LiveTerminalStub = defineComponent({
   props: ["terminalId", "readOnly"],
   template: '<div data-tool="terminal" :data-terminal-id="terminalId" />',
 })
-const DesktopStub = defineComponent({
-  name: "DesktopView",
-  props: ["machineId", "visible", "initialDisplayId", "autoConnect"],
-  template: '<div data-tool="desktop" :data-visible="String(visible)" />',
+const DesktopOverviewStub = defineComponent({
+  name: "SessionDesktopPanel",
+  props: ["machineId", "active"],
+  template: '<div data-tool="desktop" :data-machine-id="machineId" :data-active="String(active)" />',
 })
 const FilesStub = defineComponent({ name: "FileTransferPanel", props: ["api", "target", "machineName"], template: '<div data-tool="files" />' })
 const SystemStub = defineComponent({ name: "SystemStatusPanel", props: ["machineId", "machineName", "online", "active"], template: '<div data-tool="system" />' })
@@ -41,7 +39,6 @@ const WebPreviewStub = defineComponent({
 const shell: TerminalSummary = { id: "shell", title: "zsh", cwd: "/workspace", cols: 80, rows: 24, status: "running" }
 
 const originalFiles = platformClient.files
-const originalDesktop = platformClient.desktop
 const originalTarget = platformClient.target
 const originalPlatform = platformClient.platform
 const originalMobile = platformClient.mobile
@@ -51,7 +48,6 @@ afterEach(async () => {
   for (const stop of cleanup.splice(0)) await stop()
   window.localStorage.clear()
   platformClient.files = originalFiles
-  platformClient.desktop = originalDesktop
   platformClient.target = originalTarget
   platformClient.platform = originalPlatform
   platformClient.mobile = originalMobile
@@ -65,8 +61,6 @@ interface SetupOptions {
   machineId?: string
   query?: LocationQueryRaw
   sessions?: TerminalSummary[]
-  realDesktop?: boolean
-  legacyDesktop?: boolean
   ports?: boolean
   platform?: typeof platformClient.platform
   mobile?: boolean
@@ -77,7 +71,6 @@ interface SetupOptions {
 async function setup(options: SetupOptions = {}) {
   // Preload async chunks so ready assertions settle deterministically.
   await import("../components/terminal/TerminalShellWindow.vue")
-  if (options.realDesktop) await import("./DesktopView.vue")
 
   if (options.compact) {
     vi.spyOn(window, "matchMedia").mockImplementation(query => Object.assign(new EventTarget(), {
@@ -117,11 +110,8 @@ async function setup(options: SetupOptions = {}) {
   const create = vi.spyOn(terminals, "create")
   const router = createRouter({ history: createMemoryHistory(), routes: [{
     path: "/machines/:machineId/control", name: "machine-control", component: RemoteControlView, props: true,
-  }, {
-    path: "/machines/:machineId/desktop", name: "machine-desktop",
-    redirect: to => ({ name: "machine-control", params: { machineId: to.params.machineId }, query: { tab: "desktop" } }),
   }] })
-  await router.push({ name: options.legacyDesktop ? "machine-desktop" : "machine-control", params: { machineId: options.machineId ?? fleet.targetId }, query: options.query })
+  await router.push({ name: "machine-control", params: { machineId: options.machineId ?? fleet.targetId }, query: options.query })
   const host = defineComponent({ setup: () => ({ worktree: useRouteWorktree() }), template: "<main class='flex h-full flex-col'><RouterView /></main>" })
   const wrapper = mount(host, {
     attachTo: document.body,
@@ -133,7 +123,7 @@ async function setup(options: SetupOptions = {}) {
       },
       stubs: {
         LiveTerminal: LiveTerminalStub,
-        DesktopView: options.realDesktop ? false : DesktopStub,
+        SessionDesktopPanel: DesktopOverviewStub,
         FileTransferPanel: FilesStub,
         SystemStatusPanel: SystemStub,
         PortForwardPanel: PortsStub,
@@ -162,25 +152,6 @@ async function selectPanel(wrapper: VueWrapper, id: string): Promise<void> {
   await flushPromises()
 }
 
-function mockDesktop() {
-  stubWebRtc()
-  const mock = mockDesktopApi()
-  platformClient.desktop = mock.api
-  vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue()
-  const sources = new WeakMap<HTMLMediaElement, MediaProvider | null>()
-  vi.spyOn(HTMLMediaElement.prototype, "srcObject", "set").mockImplementation(function (this: HTMLMediaElement, value) {
-    sources.set(this, value)
-  })
-  vi.spyOn(HTMLMediaElement.prototype, "srcObject", "get").mockImplementation(function (this: HTMLMediaElement) {
-    return sources.get(this) ?? null
-  })
-  return mock
-}
-
-function connectButton(wrapper: VueWrapper) {
-  return wrapper.findAll("[data-desktop-stage] button").find(button => button.text() === "Connect")!
-}
-
 test("a headless machine seeds permanent unclosable tools and defaults to its machine shell without mounting other tools", async () => {
   const { wrapper, fleet, create } = await setup()
   const api = dockApi(wrapper)
@@ -192,33 +163,40 @@ test("a headless machine seeds permanent unclosable tools and defaults to its ma
   }
   expect(wrapper.get(`[data-window-tab-id="terminal:${shell.id}"]`).find('button[aria-label="Close Shell 1"]').exists()).toBe(true)
   expect(wrapper.findComponent(LiveTerminalStub).props("terminalId")).toBe(shell.id)
-  expect(wrapper.findComponent(DesktopStub).exists()).toBe(false)
+  expect(wrapper.findComponent(DesktopOverviewStub).exists()).toBe(false)
   expect(wrapper.findComponent(FilesStub).exists()).toBe(false)
   expect(wrapper.findComponent(SystemStub).exists()).toBe(false)
   expect(create).not.toHaveBeenCalled()
 })
 
-test.each([
-  { name: "the default route" },
-  { name: "a desktop query", query: { tab: "desktop" } },
-  { name: "the legacy desktop route", legacyDesktop: true },
-])("the local machine hides Desktop and opens the machine shell through $name", async options => {
-  const { api } = mockDesktop()
-  const { wrapper } = await setup({ ...options, local: true, desktop: true, realDesktop: true })
-  expect(wrapper.get("[data-machine-control-header]").text()).toContain("Local control")
-  expect(tabIds(wrapper)).toEqual(["files", "system", `terminal:${shell.id}`])
-  expect(dockApi(wrapper).activePanel?.id).toBe(`terminal:${shell.id}`)
-  expect(wrapper.getComponent(LiveTerminalStub).props("terminalId")).toBe(shell.id)
-  expect(wrapper.find("[data-desktop-stage]").exists()).toBe(false)
-  expect(api.target).not.toHaveBeenCalled()
-  expect(api.capabilities).not.toHaveBeenCalled()
-  expect(api.offer).not.toHaveBeenCalled()
+test("a remote machine with desktop capability defaults to the reused SessionDesktopPanel overview and pauses it when switching tabs", async () => {
+  const { wrapper, fleet } = await setup({ desktop: true })
+  expect(tabIds(wrapper)).toEqual(["desktop", "files", "system", `terminal:${shell.id}`])
+  expect(dockApi(wrapper).activePanel?.id).toBe("desktop")
+  const overview = wrapper.getComponent(DesktopOverviewStub)
+  expect(overview.props()).toEqual({ machineId: fleet.targetId, active: true })
+  await selectPanel(wrapper, "files")
+  expect(overview.props("active")).toBe(false)
+  await selectPanel(wrapper, "desktop")
+  expect(overview.props("active")).toBe(true)
 })
 
-test("the local machine retains File transfer, System status, and machine shell windows", async () => {
-  const { wrapper, fleet } = await setup({ local: true, desktop: true, query: { tab: "terminal", terminal: shell.id } })
+test("a headless machine with no shells defaults to System status", async () => {
+  const { wrapper } = await setup({ desktop: false, sessions: [] })
+  expect(tabIds(wrapper)).toEqual(["desktop", "files", "system"])
+  expect(dockApi(wrapper).activePanel?.id).toBe("system")
+  expect(wrapper.getComponent(SystemStub).props("active")).toBe(true)
+  expect(wrapper.findComponent(DesktopOverviewStub).exists()).toBe(false)
+  expect(wrapper.findComponent(FilesStub).exists()).toBe(false)
+})
+
+test("the local machine hides Desktop overview and retains File transfer, System status, and machine shell windows", async () => {
+  const { wrapper, fleet } = await setup({ local: true, desktop: true, query: { tab: "desktop" } })
+  expect(wrapper.get("[data-machine-control-header]").text()).toContain("Local control")
+  expect(tabIds(wrapper)).toEqual(["files", "system", `terminal:${shell.id}`])
   const terminal = wrapper.getComponent(LiveTerminalStub)
   expect(terminal.props("terminalId")).toBe(shell.id)
+  expect(wrapper.findComponent(DesktopOverviewStub).exists()).toBe(false)
   await selectPanel(wrapper, "files")
   expect(wrapper.getComponent(FilesStub).isVisible()).toBe(true)
   await selectPanel(wrapper, "system")
@@ -226,28 +204,26 @@ test("the local machine retains File transfer, System status, and machine shell 
   await selectPanel(wrapper, `terminal:${shell.id}`)
   expect(wrapper.getComponent(LiveTerminalStub).vm).toBe(terminal.vm)
   expect(terminal.isVisible()).toBe(true)
-  expect(wrapper.findComponent(DesktopStub).exists()).toBe(false)
 })
 
-test("recognizing the current target as local removes its visited Desktop and selects the machine shell", async () => {
+test("recognizing the current target as local removes its visited Desktop overview and selects the machine shell", async () => {
   const { wrapper } = await setup({ desktop: true, query: { tab: "desktop" } })
-  expect(wrapper.findComponent(DesktopStub).exists()).toBe(true)
+  expect(wrapper.findComponent(DesktopOverviewStub).exists()).toBe(true)
   platformClient.target!.local = true
   await flushPromises()
-  expect(wrapper.findComponent(DesktopStub).exists()).toBe(false)
+  expect(wrapper.findComponent(DesktopOverviewStub).exists()).toBe(false)
   expect(tabIds(wrapper)).toEqual(["files", "system", `terminal:${shell.id}`])
   expect(dockApi(wrapper).activePanel?.id).toBe(`terminal:${shell.id}`)
-  await vi.waitFor(() => expect(wrapper.getComponent(LiveTerminalStub).isVisible()).toBe(true))
 })
 
 test("tools mount only when first visited and keep the same instances across window tab switches", async () => {
   const { wrapper, files } = await setup({ desktop: true })
-  const desktop = wrapper.getComponent(DesktopStub).vm
+  const overview = wrapper.getComponent(DesktopOverviewStub).vm
   expect(wrapper.findComponent(LiveTerminalStub).exists()).toBe(false)
   expect(wrapper.findComponent(FilesStub).exists()).toBe(false)
   await selectPanel(wrapper, `terminal:${shell.id}`)
   const terminal = wrapper.getComponent(LiveTerminalStub).vm
-  expect(wrapper.getComponent(DesktopStub).isVisible()).toBe(false)
+  expect(wrapper.getComponent(DesktopOverviewStub).isVisible()).toBe(false)
   expect(wrapper.findComponent(FilesStub).exists()).toBe(false)
   await selectPanel(wrapper, "files")
   const filePanel = wrapper.getComponent(FilesStub)
@@ -255,8 +231,8 @@ test("tools mount only when first visited and keep the same instances across win
   expect(filePanel.props("api")).toBe(files)
   expect(filePanel.props("target")).toEqual({ kind: "local" })
   await selectPanel(wrapper, "desktop")
-  expect(wrapper.getComponent(DesktopStub).vm).toBe(desktop)
-  expect(wrapper.getComponent(DesktopStub).isVisible()).toBe(true)
+  expect(wrapper.getComponent(DesktopOverviewStub).vm).toBe(overview)
+  expect(wrapper.getComponent(DesktopOverviewStub).isVisible()).toBe(true)
   await selectPanel(wrapper, `terminal:${shell.id}`)
   expect(wrapper.getComponent(LiveTerminalStub).vm).toBe(terminal)
   await selectPanel(wrapper, "files")
@@ -264,64 +240,7 @@ test("tools mount only when first visited and keep the same instances across win
   expect(wrapper.getComponent(FilesStub).isVisible()).toBe(true)
 })
 
-test.each([
-  { panel: `terminal:${shell.id}`, name: "Terminal" },
-  { panel: "files", name: "Files" },
-  { panel: "system", name: "System status" },
-])(
-  "switching to $name in the same group disconnects Desktop and returning preserves settings until manually reconnecting",
-  async ({ panel }) => {
-    const { api, listeners } = mockDesktop()
-    const { wrapper } = await setup({ desktop: true, realDesktop: true })
-    await vi.waitFor(() => expect(wrapper.find("[data-desktop-stage]").exists()).toBe(true))
-    await flushPromises()
-    await wrapper.get('[aria-label="Stream settings"]').trigger("click"); await flushPromises()
-    await selectOption(wrapper, '[role="combobox"][aria-label="Display"]', "Display 2 · 2560 × 1440")
-    await wrapper.get('[aria-label="Stream settings"]').trigger("click"); await flushPromises()
-    await connectButton(wrapper).trigger("click")
-    await flushPromises()
-    const peer = TestPeer.instances[0]!
-    const track = { stop: vi.fn() } as unknown as MediaStreamTrack
-    peer.ontrack?.({ track })
-    peer.changeState("connected")
-    peer.input.ready()
-    await flushPromises()
-    const video = wrapper.get("video")
-    const element = video.element as HTMLVideoElement
-    expect(element.srcObject).not.toBeNull()
-    await video.trigger("keydown", { code: "ControlLeft" })
-    expect(JSON.parse(peer.input.send.mock.lastCall![0])).toEqual({
-      type: "input", epoch: 1, event: { type: "key", code: "ControlLeft", pressed: true, repeat: false },
-    })
-
-    await selectPanel(wrapper, panel)
-    expect(api.close).toHaveBeenCalledExactlyOnceWith(api.offer.mock.calls[0]![0].sessionId)
-    expect(peer.close).toHaveBeenCalledOnce()
-    expect(track.stop).toHaveBeenCalledOnce()
-    expect(JSON.parse(peer.input.send.mock.lastCall![0])).toEqual({ type: "input", epoch: 2, event: { type: "releaseAll" } })
-    expect(peer.input.close).toHaveBeenCalledOnce()
-    expect(listeners.size).toBe(0)
-    expect(element.srcObject).toBeNull()
-    expect(video.isVisible()).toBe(false)
-
-    await selectPanel(wrapper, "desktop")
-    expect(wrapper.get("video").element).toBe(element)
-    await wrapper.get('[aria-label="Stream settings"]').trigger("click"); await flushPromises()
-    expect(wrapper.get('[role="combobox"][aria-label="Display"]').text()).toContain("Display 2")
-    expect(wrapper.get('[role="checkbox"]').attributes("aria-checked")).toBe("true")
-    expect(wrapper.get("[data-desktop-control]").attributes("aria-checked")).toBe("true")
-    await wrapper.get('[aria-label="Stream settings"]').trigger("click"); await flushPromises()
-    expect(connectButton(wrapper).attributes("disabled")).toBeUndefined()
-    expect(api.offer).toHaveBeenCalledOnce()
-    expect(api.start).toHaveBeenCalledOnce()
-    await connectButton(wrapper).trigger("click")
-    await flushPromises()
-    expect(api.offer).toHaveBeenCalledTimes(2)
-    expect(api.offer).toHaveBeenLastCalledWith(expect.objectContaining({ audio: true }))
-  },
-)
-
-test("splitting System status beside Desktop keeps both panels visible and active simultaneously", async () => {
+test("splitting System status beside Desktop overview keeps both panels visible and active simultaneously", async () => {
   const { wrapper } = await setup({ desktop: true })
   const api = dockApi(wrapper)
   const desktopPanel = api.getPanel("desktop")!
@@ -329,40 +248,13 @@ test("splitting System status beside Desktop keeps both panels visible and activ
   systemPanel.api.moveTo({ group: desktopPanel.api.group, position: "right" })
   await flushPromises()
 
-  expect(wrapper.getComponent(DesktopStub).props("visible")).toBe(true)
+  expect(wrapper.getComponent(DesktopOverviewStub).props("active")).toBe(true)
   expect(wrapper.getComponent(SystemStub).props("active")).toBe(true)
 
-  // Focusing Desktop in the left group keeps System status active in the right group.
   desktopPanel.api.setActive()
   await flushPromises()
-  expect(wrapper.getComponent(DesktopStub).props("visible")).toBe(true)
+  expect(wrapper.getComponent(DesktopOverviewStub).props("active")).toBe(true)
   expect(wrapper.getComponent(SystemStub).props("active")).toBe(true)
-})
-
-test("leaving Desktop during negotiation closes the peer and ignores a late answer", async () => {
-  const { api } = mockDesktop()
-  const answer = deferred<{ sdp: string }>()
-  api.offer.mockReturnValueOnce(answer.promise)
-  const { wrapper } = await setup({ desktop: true, realDesktop: true })
-  await vi.waitFor(() => expect(wrapper.find("[data-desktop-stage]").exists()).toBe(true))
-  await flushPromises()
-  await connectButton(wrapper).trigger("click")
-  await flushPromises()
-  const peer = TestPeer.instances[0]!
-  const sessionId = api.offer.mock.calls[0]![0].sessionId
-  await selectPanel(wrapper, "files")
-  expect(peer.close).toHaveBeenCalledOnce()
-  expect(api.close).toHaveBeenCalledExactlyOnceWith(sessionId)
-
-  answer.resolve({ sdp: "late-answer" })
-  await flushPromises()
-  expect(api.close).toHaveBeenCalledTimes(2)
-  expect(api.close).toHaveBeenLastCalledWith(sessionId)
-  expect(peer.setRemoteDescription).not.toHaveBeenCalled()
-  expect(api.start).not.toHaveBeenCalled()
-  await selectPanel(wrapper, "desktop")
-  expect(api.offer).toHaveBeenCalledOnce()
-  expect(connectButton(wrapper).attributes("disabled")).toBeUndefined()
 })
 
 test("reconciles only machine-owned shells, rejects a Session shell in the query, and creates or hangs up shells", async () => {
@@ -375,7 +267,7 @@ test("reconciles only machine-owned shells, rejects a Session shell in the query
 
   expect(tabIds(wrapper)).toEqual(["desktop", "files", "system", `terminal:${shell.id}`])
   expect(dockApi(wrapper).activePanel?.id).toBe(`terminal:${shell.id}`)
-  expect(wrapper.findComponent(DesktopStub).exists()).toBe(false)
+  expect(wrapper.findComponent(DesktopOverviewStub).exists()).toBe(false)
 
   await router.replace({ query: { tab: "terminal", terminal: shell.id } })
   await flushPromises()
@@ -458,7 +350,6 @@ test("an unknown machine mounts no tools or window manager tabs", async () => {
   expect(wrapper.find(".deskfleet-windows").exists()).toBe(false)
   expect(tabIds(wrapper)).toHaveLength(0)
   expect(wrapper.findComponent(LiveTerminalStub).exists()).toBe(false)
-  expect(wrapper.findComponent(DesktopStub).exists()).toBe(false)
   expect(wrapper.findComponent(FilesStub).exists()).toBe(false)
   expect(wrapper.findComponent(SystemStub).exists()).toBe(false)
   expect(create).not.toHaveBeenCalled()
@@ -466,23 +357,15 @@ test("an unknown machine mounts no tools or window manager tabs", async () => {
 })
 
 test("a machine outside the current adapter cannot start tools or create shells against the current machine", async () => {
-  const target = vi.spyOn(platformClient.desktop, "target")
-  const capabilities = vi.spyOn(platformClient.desktop, "capabilities")
-  const offer = vi.spyOn(platformClient.desktop, "offer")
-  const { wrapper, create, files } = await setup({ machineId: "other", realDesktop: true })
+  const { wrapper, create, files } = await setup({ machineId: "other" })
   expect(wrapper.findComponent(LiveTerminalStub).exists()).toBe(false)
   await selectPanel(wrapper, "files")
   expect(wrapper.findComponent(FilesStub).exists()).toBe(false)
   await selectPanel(wrapper, "system")
   expect(wrapper.findComponent(SystemStub).exists()).toBe(false)
-  await selectPanel(wrapper, "desktop")
-  await vi.waitFor(() => expect(wrapper.find("[data-desktop-stage]").exists()).toBe(true))
   await wrapper.get('[aria-label="Add window"]').trigger("click")
   await flushPromises()
   expect(new DOMWrapper(document.body).get('[data-window-type="terminal"]').attributes("data-disabled")).toBeDefined()
-  expect(target).not.toHaveBeenCalled()
-  expect(capabilities).not.toHaveBeenCalled()
-  expect(offer).not.toHaveBeenCalled()
   expect(create).not.toHaveBeenCalled()
   expect(files.list).not.toHaveBeenCalled()
 })
@@ -490,21 +373,18 @@ test("a machine outside the current adapter cannot start tools or create shells 
 test("changing the machine clears previously visited panels and restores the saved active window with a fresh instance", async () => {
   const { wrapper, router, fleet } = await setup()
   const terminal = wrapper.getComponent(LiveTerminalStub).vm
-  await selectPanel(wrapper, "desktop")
   await selectPanel(wrapper, "files")
   await selectPanel(wrapper, "system")
   const system = wrapper.getComponent(SystemStub).vm
   await router.push({ name: "machine-control", params: { machineId: "other" } })
   await flushPromises()
   expect(wrapper.findComponent(LiveTerminalStub).exists()).toBe(false)
-  expect(wrapper.findComponent(DesktopStub).exists()).toBe(false)
   expect(wrapper.findComponent(FilesStub).exists()).toBe(false)
   expect(wrapper.findComponent(SystemStub).exists()).toBe(false)
   await router.push({ name: "machine-control", params: { machineId: fleet.targetId } })
   await flushPromises()
   expect(wrapper.getComponent(SystemStub).vm).not.toBe(system)
   expect(wrapper.findComponent(LiveTerminalStub).exists()).toBe(false)
-  expect(wrapper.findComponent(DesktopStub).exists()).toBe(false)
   expect(wrapper.findComponent(FilesStub).exists()).toBe(false)
   await selectPanel(wrapper, `terminal:${shell.id}`)
   expect(wrapper.getComponent(LiveTerminalStub).vm).not.toBe(terminal)
@@ -535,7 +415,6 @@ test("the system query opens System status directly without mounting other tools
   const { wrapper } = await setup({ query: { tab: "system" } })
   expect(wrapper.getComponent(SystemStub).props("active")).toBe(true)
   expect(wrapper.findComponent(LiveTerminalStub).exists()).toBe(false)
-  expect(wrapper.findComponent(DesktopStub).exists()).toBe(false)
   expect(wrapper.findComponent(FilesStub).exists()).toBe(false)
 })
 
@@ -570,7 +449,7 @@ test.each([
 ])("the ports query opens only Port forwarding when portsApiKey is provided: %j", async options => {
   const { wrapper } = await setup({ ports: true, ...options, query: { tab: "ports" } })
   expect(wrapper.getComponent(PortsStub).props("active")).toBe(true)
-  for (const component of [LiveTerminalStub, DesktopStub, FilesStub, SystemStub]) expect(wrapper.findComponent(component).exists()).toBe(false)
+  for (const component of [LiveTerminalStub, FilesStub, SystemStub]) expect(wrapper.findComponent(component).exists()).toBe(false)
 })
 
 test.each([
@@ -600,14 +479,14 @@ test("compact viewports use MobileWindowManager with top-left machine prefix, la
   expect(wrapper.findAll("main")).toHaveLength(1)
   expect(wrapper.find("[data-mobile-windows]").exists()).toBe(true)
   expect(wrapper.get("[data-machine-control-header]").text()).toContain(fleet.localDesktopTarget.name)
-  expect(wrapper.getComponent(DesktopStub).props("visible")).toBe(true)
+  expect(wrapper.getComponent(DesktopOverviewStub).props("active")).toBe(true)
   expect(wrapper.findComponent(FilesStub).exists()).toBe(false)
   expect(wrapper.findComponent(SystemStub).exists()).toBe(false)
 
-  // Opening the overview pauses Desktop without eagerly mounting lazy siblings.
+  // Opening the overview pauses Desktop overview without eagerly mounting lazy siblings.
   await wrapper.get("[data-open-overview]").trigger("click")
   await flushPromises()
-  expect(wrapper.getComponent(DesktopStub).props("visible")).toBe(false)
+  expect(wrapper.getComponent(DesktopOverviewStub).props("active")).toBe(false)
   expect(wrapper.findComponent(FilesStub).exists()).toBe(false)
   expect(wrapper.find("[data-unopened-files]").exists()).toBe(true)
   expect(wrapper.find("[data-unopened-system]").exists()).toBe(true)

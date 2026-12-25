@@ -7,6 +7,7 @@ import {
   type AgentActor, type AgentEvent, type AgentMethod, type AgentPermission, type AgentPreview, type AgentSnapshot,
 } from "@deskfleet/protocol/agent"
 import { parseSuperFeedbackUnsubscribe, type SuperFeedbackPush, type SuperFeedbackSubscribeResult } from "@deskfleet/protocol/super-agent-feedback"
+import { errorMessage } from "./store.ts"
 
 export type SuperHandler = (method: string, params: unknown, actor: AgentActor) => Promise<unknown>
 export type SuperFeedbackSubscribeHandler = (
@@ -71,7 +72,6 @@ function object(value: unknown): value is JsonObject {
 function rpcId(value: unknown): value is RpcId {
   return value === null || typeof value === "string" || typeof value === "number" && Number.isFinite(value)
 }
-function errorMessage(error: unknown): string { return error instanceof Error ? error.message : String(error) }
 
 async function encodeResult(json: string, size: number, compress: boolean): Promise<string> {
   if (!compress || size < 4096) return json
@@ -379,7 +379,8 @@ export class AgentChannel {
         this.#sessions.unsubscribed?.(subscribing.sessionId, this.#connectionId)
         for (const item of subscribing.subscription.events) this.#queuedBytes -= item.bytes
       }
-      this.#error(id, -32000, errorMessage(error))
+      const errorCode = error && typeof error === "object" && "code" in error && typeof error.code === "string" ? error.code : undefined
+      this.#error(id, -32000, errorMessage(error), errorCode === "active_session_limit" ? { code: errorCode } : undefined)
     }
   }
 
@@ -525,8 +526,8 @@ export class AgentChannel {
     })
   }
 
-  #error(id: RpcId, code: number, message: string): void {
-    this.#queue({ jsonrpc: "2.0", id, error: { code, message } })
+  #error(id: RpcId, code: number, message: string, data?: Record<string, unknown>): void {
+    this.#queue({ jsonrpc: "2.0", id, error: { code, message, ...(data ? { data } : {}) } })
   }
 
   async #queueHistory(id: RpcId, events: AgentEvent[], compress: boolean, pageBytes = AGENT_MESSAGE_BYTES + 1): Promise<void> {

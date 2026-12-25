@@ -93,23 +93,6 @@
           "split",
           "floating"
         ]
-      },
-      {
-        "name": "RemoteDesktopAbility",
-        "srcEntry": "./ets/entryability/RemoteDesktopAbility.ets",
-        "description": "$string:EntryAbility_desc",
-        "icon": "$media:layered_image",
-        "label": "$string:EntryAbility_label",
-        "startWindowIcon": "$media:startIcon",
-        "startWindowBackground": "$color:start_window_background",
-        "exported": false,
-        "launchType": "singleton",
-        "orientation": "auto_rotation_restricted",
-        "supportWindowMode": [
-          "fullscreen",
-          "split",
-          "floating"
-        ]
       }
     ]
   }

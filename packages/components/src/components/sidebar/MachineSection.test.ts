@@ -354,8 +354,16 @@ test.each(["machine", "workspace"])("%s session rows show unread results after w
   })
   const indicator = wrapper.get("[data-session-unread]")
   expect(indicator.attributes("role")).toBe("status")
+  expect(indicator.attributes("data-session-unread")).toBe("completed")
   expect(indicator.attributes("title")).toBe("Unread result")
   expect(indicator.text()).toBe("Unread result")
+
+  sessions[0]!.markedUnreadSeq = "6"
+  await flushPromises()
+  const manual = wrapper.get("[data-session-unread]")
+  expect(manual.attributes("data-session-unread")).toBe("manual")
+  expect(manual.attributes("title")).toBe("Marked as unread")
+  expect(manual.text()).toBe("Marked as unread")
 
   const agents = useAgentSessionsStore()
   const live = agentSnapshot()
@@ -368,9 +376,10 @@ test.each(["machine", "workspace"])("%s session rows show unread results after w
 
   agents.views["session"]!.snapshot!.turns[0]!.state = "completed"
   sessions[0]!.lastCompletedSeq = "9"
+  delete sessions[0]!.markedUnreadSeq
   await flushPromises()
   expect(wrapper.find("[data-session-working]").exists()).toBe(false)
-  expect(wrapper.find("[data-session-unread]").exists()).toBe(true)
+  expect(wrapper.get("[data-session-unread]").attributes("data-session-unread")).toBe("completed")
   sessions[0]!.lastReadSeq = "9"
   await flushPromises()
   expect(wrapper.find("[data-session-unread]").exists()).toBe(false)

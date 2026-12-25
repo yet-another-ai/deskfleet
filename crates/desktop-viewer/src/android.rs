@@ -58,37 +58,40 @@ pub(crate) fn send_pointer(
 }
 
 #[cfg(target_env = "ohos")]
-pub(crate) fn attach_surface(window: NativeWindow, width: u32, height: u32) {
+pub(crate) fn attach_surface(
+    session_id: &str,
+    window: NativeWindow,
+    width: u32,
+    height: u32,
+    surface_id: u64,
+) {
     send_render(
-        DEFAULT_SESSION_ID,
+        session_id,
         RenderCommand::SurfaceAttached {
             window,
             width,
             height,
-            surface_id: 0,
+            surface_id,
         },
     );
 }
 
 #[cfg(target_env = "ohos")]
-pub(crate) fn resize_surface(width: u32, height: u32) {
+pub(crate) fn resize_surface(session_id: &str, width: u32, height: u32) {
+    send_render(session_id, RenderCommand::SurfaceResized { width, height });
+}
+
+#[cfg(target_env = "ohos")]
+pub(crate) fn destroy_surface(session_id: &str, surface_id: u64) {
     send_render(
-        DEFAULT_SESSION_ID,
-        RenderCommand::SurfaceResized { width, height },
+        session_id,
+        RenderCommand::SurfaceDestroyed(Some(surface_id)),
     );
 }
 
 #[cfg(target_env = "ohos")]
-pub(crate) fn destroy_surface() {
-    send_render(DEFAULT_SESSION_ID, RenderCommand::SurfaceDestroyed(None));
-}
-
-#[cfg(target_env = "ohos")]
-pub(crate) fn send_touch(kind: i32, x: f64, y: f64, dx: f64, dy: f64) {
-    send_render(
-        DEFAULT_SESSION_ID,
-        RenderCommand::Touch { kind, x, y, dx, dy },
-    );
+pub(crate) fn send_touch(session_id: &str, kind: i32, x: f64, y: f64, dx: f64, dy: f64) {
+    send_render(session_id, RenderCommand::Touch { kind, x, y, dx, dy });
 }
 
 pub(crate) fn set_rotation(session_id: &str, rotation: VideoRotation) {

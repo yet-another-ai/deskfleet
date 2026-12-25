@@ -48,7 +48,7 @@ export async function mountProductDemoApp(target: HTMLElement, options: ProductD
     { path: "/sessions/:sessionId", name: "session", component: () => import("@deskfleet/components/views/SessionView.vue"), props: true },
     { path: "/worktrees/:worktreeId", name: "worktree", component: () => import("@deskfleet/components/views/WorktreeView.vue"), props: true },
     { path: "/machines/:machineId/control", name: "machine-control", component: () => import("@deskfleet/components/views/RemoteControlView.vue"), props: true },
-    { path: "/machines/:machineId/desktop", name: "machine-desktop", redirect: to => ({ name: "machine-control", params: { machineId: to.params.machineId }, query: { tab: "desktop" } }) },
+    { path: "/machines/:machineId/desktop", name: "machine-desktop", component: () => import("@deskfleet/components/views/MachineDesktopView.vue"), props: true },
     { path: "/machines/:machineId/terminals", name: "machine-terminals", redirect: to => ({ name: "machine-control", params: { machineId: to.params.machineId }, query: { tab: "terminal" } }) },
     { path: "/terminals/:terminalId", name: "terminal", component: () => import("@deskfleet/components/views/TerminalView.vue"), props: true },
     { path: "/settings", component: () => import("@deskfleet/components/views/SettingsView.vue"), meta: { fullWindow: true }, children: [
@@ -195,8 +195,14 @@ export async function mountProductDemoApp(target: HTMLElement, options: ProductD
   agents.attend = async () => true
   agents.leave = async () => {}
   agents.markRead = async (id, throughSeq) => {
-    if (agents.sessions[id]) agents.sessions[id].lastReadSeq = throughSeq
-    if (agents.views[id]?.snapshot) agents.views[id].snapshot.session.lastReadSeq = throughSeq
+    if (agents.sessions[id]) {
+      agents.sessions[id].lastReadSeq = throughSeq
+      delete agents.sessions[id].markedUnreadSeq
+    }
+    if (agents.views[id]?.snapshot) {
+      agents.views[id].snapshot.session.lastReadSeq = throughSeq
+      delete agents.views[id].snapshot.session.markedUnreadSeq
+    }
   }
   agents.markUnread = async id => {
     const session = agents.sessions[id]
@@ -204,7 +210,11 @@ export async function mountProductDemoApp(target: HTMLElement, options: ProductD
     if (!session || !completed || BigInt(completed) === 0n || BigInt(completed) > BigInt(session.lastReadSeq ?? "0")) return
     const lastReadSeq = String(BigInt(completed) - 1n)
     session.lastReadSeq = lastReadSeq
-    if (agents.views[id]?.snapshot) agents.views[id].snapshot.session.lastReadSeq = lastReadSeq
+    session.markedUnreadSeq = completed
+    if (agents.views[id]?.snapshot) {
+      agents.views[id].snapshot.session.lastReadSeq = lastReadSeq
+      agents.views[id].snapshot.session.markedUnreadSeq = completed
+    }
   }
   agents.checkOperation = async () => undefined
   agents.agentConfiguration = async params => configuration(locale, params.provider, params.model, params.reasoningEffort)
@@ -318,7 +328,7 @@ export async function mountProductDemoApp(target: HTMLElement, options: ProductD
     fleet.targetWorkspaceId = id
     return { id, name, worktrees: [{ id: `main-${id}`, workspaceId: id, directories }] }
   }
-  const routes = { agents: "/", team: "/sessions/303", remote: "/machines/demo-machine/control?tab=desktop", session: "/sessions/301" }
+  const routes = { agents: "/", team: "/sessions/303", remote: "/machines/demo-machine/desktop", session: "/sessions/301" }
   await router.replace(options.initialRoute ?? routes[options.kind])
   await router.isReady()
   app.mount(target)

@@ -1,21 +1,27 @@
 import { randomUUID } from "node:crypto"
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises"
+import { constants } from "node:fs"
+import { access, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import type { McpServer } from "@agentclientprotocol/sdk/unstable"
+import { formatErrorMessage, redactSensitiveErrorText } from "@deskfleet/protocol/error-message"
 import { adapterProcess, AUV_MCP_ARGUMENT } from "../acp/adapter-host.ts"
 import { detectedHttpProtocol, mcpServerInput, validateMcpServerId } from "./server-input.ts"
 import type { McpConnection } from "@deskfleet/mcp/client"
-import type { McpDetectedHttpProtocol, McpServerConfig, McpServerInput, McpServerSnapshot } from "@deskfleet/protocol/mcp-servers"
+import type { McpDetectedHttpProtocol, McpHttpProtocol, McpServerConfig, McpServerInput, McpServerSnapshot } from "@deskfleet/protocol/mcp-servers"
 
 const BUILTIN_AUV_ID = "builtin-auv"
-const DEFAULT_PROBE_TIMEOUT_MS = 5_000
+const DEFAULT_PROBE_TIMEOUT_MS = 3_000
+const DEFAULT_AVAILABILITY_TTL_MS = 15_000
 
 export type McpHttpProtocolProbe = (
-  target: { url: string; headers: Record<string, string> },
+  target: { url: string; headers: Record<string, string>; protocol?: McpHttpProtocol; detectedProtocol?: McpDetectedHttpProtocol },
   signal: AbortSignal,
 ) => Promise<McpDetectedHttpProtocol>
 
 type HttpMcpServerConfig = Extract<McpServerConfig, { transport: "http" }>
+type HttpProbeOutcome = { available: boolean; protocol?: McpDetectedHttpProtocol; error?: string; abortedByWaiters?: boolean }
+type AvailabilityEntry = { available: boolean; protocol?: McpDetectedHttpProtocol; error?: string; expiresAt: number }
+type InFlightProbe = { controller: AbortController; waiters: number; cache: boolean; invalidated: boolean; promise: Promise<HttpProbeOutcome> }
 
 function sameHeaders(left: Record<string, string>, right: Record<string, string>): boolean {
   const leftKeys = Object.keys(left)
@@ -24,8 +30,8 @@ function sameHeaders(left: Record<string, string>, right: Record<string, string>
   return leftKeys.every(key => Object.hasOwn(right, key) && left[key] === right[key])
 }
 
-function httpTargetFingerprint(url: string, headers: Record<string, string>): string {
-  return JSON.stringify([url, Object.entries(headers).sort(([a], [b]) => a.localeCompare(b))])
+function httpTargetFingerprint(url: string, headers: Record<string, string>, protocol: McpHttpProtocol = "auto"): string {
+  return JSON.stringify([protocol, url, Object.entries(headers).sort(([a], [b]) => a.localeCompare(b))])
 }
 
 function acpHttpType(server: HttpMcpServerConfig): "http" | "sse" {
@@ -35,6 +41,16 @@ function acpHttpType(server: HttpMcpServerConfig): "http" | "sse" {
   return effective === "sse" ? "sse" : "http"
 }
 
+async function isExecutableStdioCommand(command: string): Promise<string | undefined> {
+  try {
+    if (!(await stat(command)).isFile()) return "MCP executable path is not a file"
+    await access(command, process.platform === "win32" ? constants.F_OK : constants.X_OK)
+    return undefined
+  } catch (error) {
+    return redactSensitiveErrorText(formatErrorMessage(error))
+  }
+}
+
 /** Additional MCP settings are machine-local; credentials never enter catalog or conversation replication. */
 export class McpServers {
   readonly #directory: string
@@ -42,18 +58,29 @@ export class McpServers {
   readonly #auvPath?: string
   readonly #probe?: McpHttpProtocolProbe
   readonly #probeTimeoutMs: number
+  readonly #availabilityTtlMs: number
+  readonly #now: () => number
   readonly #listeners = new Set<() => void>()
-  readonly #inFlightProbes = new Map<string, { controller: AbortController; waiters: number; promise: Promise<McpDetectedHttpProtocol | undefined> }>()
+  readonly #inFlightProbes = new Map<string, InFlightProbe>()
+  readonly #availabilityCache = new Map<string, AvailabilityEntry>()
   #servers: McpServerConfig[] = []
   #revision = randomUUID()
   #queue: Promise<unknown> = Promise.resolve()
 
-  constructor(directory: string, auvPath?: string, probe?: McpHttpProtocolProbe, probeTimeoutMs = DEFAULT_PROBE_TIMEOUT_MS) {
+  constructor(
+    directory: string,
+    auvPath?: string,
+    probe?: McpHttpProtocolProbe,
+    probeTimeoutMs = DEFAULT_PROBE_TIMEOUT_MS,
+    options: { availabilityTtlMs?: number; now?: () => number } = {},
+  ) {
     this.#directory = directory
     this.#path = join(directory, "mcp-servers.json")
     this.#auvPath = auvPath
     this.#probe = probe
     this.#probeTimeoutMs = probeTimeoutMs
+    this.#availabilityTtlMs = options.availabilityTtlMs ?? DEFAULT_AVAILABILITY_TTL_MS
+    this.#now = options.now ?? (() => Date.now())
   }
 
   #builtInAuv(enabled = true): McpServerConfig {
@@ -76,6 +103,7 @@ export class McpServers {
     catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error
       this.#servers = this.#auvPath ? [this.#builtInAuv()] : []
+      this.invalidateAvailabilityCache()
       await this.#save(this.#servers)
       return
     }
@@ -117,9 +145,24 @@ export class McpServers {
     if (migrated) await this.#save(loaded)
     this.#servers = loaded
     this.#revision = randomUUID()
+    this.invalidateAvailabilityCache()
   }
 
   snapshot(): McpServerSnapshot { return { revision: this.#revision, servers: structuredClone(this.#servers) } }
+
+  invalidateAvailabilityCache(serverId?: string): void {
+    if (!serverId) {
+      this.#availabilityCache.clear()
+      for (const entry of this.#inFlightProbes.values()) entry.invalidated = true
+      return
+    }
+    const server = this.#servers.find(item => item.id === serverId)
+    if (!server || server.transport !== "http") return
+    const key = httpTargetFingerprint(server.url, server.headers, server.protocol ?? "auto")
+    this.#availabilityCache.delete(key)
+    const inFlight = this.#inFlightProbes.get(key)
+    if (inFlight) inFlight.invalidated = true
+  }
 
   #stdioProcess(server: Extract<McpServerConfig, { transport: "stdio" }>): { command: string; args: string[]; env: { name: string; value: string }[] } {
     if (server.builtIn && this.#auvPath) {
@@ -135,18 +178,20 @@ export class McpServers {
     }
   }
 
-  resolve(): McpServer[] {
-    return this.#servers.filter(server => server.enabled).map(server => {
-      if (server.transport !== "stdio") {
-        return {
-          name: server.name,
-          type: acpHttpType(server),
-          url: server.url,
-          headers: Object.entries(server.headers).map(([name, value]) => ({ name, value })),
-        }
+  #toAcpServer(server: McpServerConfig): McpServer {
+    if (server.transport !== "stdio") {
+      return {
+        name: server.name,
+        type: acpHttpType(server),
+        url: server.url,
+        headers: Object.entries(server.headers).map(([name, value]) => ({ name, value })),
       }
-      return { name: server.name, ...this.#stdioProcess(server) }
-    })
+    }
+    return { name: server.name, ...this.#stdioProcess(server) }
+  }
+
+  resolve(): McpServer[] {
+    return this.#servers.filter(server => server.enabled).map(server => this.#toAcpServer(server))
   }
 
   /** Build a live client connection for settings checks without exposing stored credentials to clients. */
@@ -170,22 +215,42 @@ export class McpServers {
     }
   }
 
+  /** Resolve enabled MCP servers for a session, skipping temporarily unavailable external servers without mutating settings. */
   async resolveAsync(signal?: AbortSignal): Promise<McpServer[]> {
     signal?.throwIfAborted()
-    if (this.#probe) {
-      const pending = this.#servers.filter(
-        (server): server is HttpMcpServerConfig => server.enabled && server.transport === "http" && !server.protocol && !server.detectedProtocol,
-      )
-      if (pending.length) {
-        await Promise.all(pending.map(async server => {
-          const target = { url: server.url, headers: { ...server.headers } }
-          const detected = await this.#probeTarget(target, signal)
-          if (detected) await this.recordDetectedProtocol(server.id, target, detected)
-        }))
+    const skippedIds = new Set<string>()
+    await Promise.all(this.#servers.filter(server => server.enabled && !server.builtIn).map(async server => {
+      if (server.transport === "stdio") {
+        const error = await isExecutableStdioCommand(server.command)
+        signal?.throwIfAborted()
+        if (error) {
+          skippedIds.add(server.id)
+          console.warn(`Skipping unavailable MCP server "${server.name}" (stdio): ${error}`)
+        }
+        return
       }
-    }
+      if (!this.#probe) return
+      const target = {
+        url: server.url,
+        headers: { ...server.headers },
+        ...(server.protocol ? { protocol: server.protocol } : {}),
+        ...(server.detectedProtocol ? { detectedProtocol: server.detectedProtocol } : {}),
+      }
+      const outcome = await this.#checkHttpAvailability(target, signal)
+      signal?.throwIfAborted()
+      if (outcome.available) {
+        if (!server.protocol && outcome.protocol && outcome.protocol !== server.detectedProtocol) {
+          await this.recordDetectedProtocol(server.id, { url: server.url, headers: target.headers }, outcome.protocol)
+        }
+      } else {
+        skippedIds.add(server.id)
+        console.warn(`Skipping unavailable MCP server "${server.name}" (http): ${outcome.error ?? "unreachable"}`)
+      }
+    }))
     signal?.throwIfAborted()
-    return this.resolve()
+    return this.#servers
+      .filter(server => server.enabled && !skippedIds.has(server.id))
+      .map(server => this.#toAcpServer(server))
   }
 
   onChanged(listener: () => void): () => void { this.#listeners.add(listener); return () => this.#listeners.delete(listener) }
@@ -195,7 +260,7 @@ export class McpServers {
     return (async () => {
       this.#uniqueName(input.name)
       const detected = input.transport === "http" && input.enabled && !input.protocol
-        ? await this.#probeTarget({ url: input.url, headers: input.headers })
+        ? (await this.#probeTarget({ url: input.url, headers: input.headers })).protocol
         : undefined
       return this.#mutate(async () => {
         this.#uniqueName(input.name)
@@ -220,7 +285,7 @@ export class McpServers {
           && current.url === input.url
           && sameHeaders(current.headers, input.headers)
         if (!unchangedTarget || !current.detectedProtocol) {
-          probed = await this.#probeTarget({ url: input.url, headers: input.headers })
+          probed = (await this.#probeTarget({ url: input.url, headers: input.headers })).protocol
         }
       }
       return this.#mutate(async () => {
@@ -276,32 +341,63 @@ export class McpServers {
     })
   }
 
-  async #probeTarget(
-    target: { url: string; headers: Record<string, string> },
+  async #checkHttpAvailability(
+    target: Parameters<McpHttpProtocolProbe>[0],
     signal?: AbortSignal,
-  ): Promise<McpDetectedHttpProtocol | undefined> {
-    const probe = this.#probe
-    if (!probe) return undefined
+  ): Promise<HttpProbeOutcome> {
     signal?.throwIfAborted()
-    const key = httpTargetFingerprint(target.url, target.headers)
+    const key = httpTargetFingerprint(target.url, target.headers, target.protocol ?? "auto")
+    const cached = this.#availabilityCache.get(key)
+    if (cached && this.#now() < cached.expiresAt) return cached
+    if (cached) this.#availabilityCache.delete(key)
+    return this.#probeTarget(target, signal, true)
+  }
+
+  async #probeTarget(
+    target: Parameters<McpHttpProtocolProbe>[0],
+    signal?: AbortSignal,
+    cache = false,
+  ): Promise<HttpProbeOutcome> {
+    const probe = this.#probe
+    if (!probe) return { available: true }
+    signal?.throwIfAborted()
+    const key = httpTargetFingerprint(target.url, target.headers, target.protocol ?? "auto")
     let entry = this.#inFlightProbes.get(key)
     if (!entry) {
       const controller = new AbortController()
       const probeSignal = AbortSignal.any([controller.signal, AbortSignal.timeout(this.#probeTimeoutMs)])
+      const created: InFlightProbe = { controller, waiters: 0, cache, invalidated: false, promise: Promise.resolve({ available: false }) }
       const promise = probe(target, probeSignal)
-        .catch(() => undefined)
+        .then(
+          (protocol): HttpProbeOutcome => ({ available: true, protocol }),
+          (error): HttpProbeOutcome => ({ available: false, abortedByWaiters: controller.signal.aborted, error: redactSensitiveErrorText(formatErrorMessage(error)) }),
+        )
+        .then(outcome => {
+          if (created.cache && !created.invalidated && !outcome.abortedByWaiters && this.#availabilityTtlMs > 0) {
+            this.#availabilityCache.set(key, {
+              available: outcome.available,
+              ...(outcome.protocol ? { protocol: outcome.protocol } : {}),
+              ...(outcome.error ? { error: outcome.error } : {}),
+              expiresAt: this.#now() + this.#availabilityTtlMs,
+            })
+          }
+          return outcome
+        })
         .finally(() => {
           if (this.#inFlightProbes.get(key)?.promise === promise) this.#inFlightProbes.delete(key)
         })
-      entry = { controller, waiters: 0, promise }
+      created.promise = promise
+      entry = created
       this.#inFlightProbes.set(key, entry)
+    } else if (cache) {
+      entry.cache = true
     }
     entry.waiters++
     if (!signal) {
       try { return await entry.promise }
       finally { entry.waiters-- }
     }
-    return new Promise<McpDetectedHttpProtocol | undefined>((resolve, reject) => {
+    return new Promise<HttpProbeOutcome>((resolve, reject) => {
       let settled = false
       const release = (abortReason?: unknown) => {
         if (settled) return
@@ -313,10 +409,7 @@ export class McpServers {
           if (this.#inFlightProbes.get(key) === entry) this.#inFlightProbes.delete(key)
         }
       }
-      const onAbort = () => {
-        release(signal.reason)
-        reject(signal.reason)
-      }
+      const onAbort = () => { release(signal.reason); reject(signal.reason) }
       if (signal.aborted) { onAbort(); return }
       signal.addEventListener("abort", onAbort, { once: true })
       entry.promise.then(
@@ -344,6 +437,7 @@ export class McpServers {
     await this.#save(servers)
     this.#servers = servers
     this.#revision = randomUUID()
+    this.invalidateAvailabilityCache()
     for (const listener of this.#listeners) listener()
   }
   async #save(servers: McpServerConfig[]): Promise<void> {

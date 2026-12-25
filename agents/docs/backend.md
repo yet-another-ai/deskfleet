@@ -93,7 +93,7 @@ ownership and explicit Site Admin boundary.
   release does not need a legacy resource/history import flow.
 - Re-enrollment after administrator removal reactivates the same Team association,
   catalog origin, and directory while rotating its execution token. It retains
-  Workspaces, Sessions, and history. Reactivation checks retained non-deleted
+  Workspaces, Sessions, and history. Reactivation checks retained unarchived
   Sessions and live admissions against the Team's current capacity and can fail
   with `active_session_limit`. Another Team receives a separate catalog and runtime
   under the same public Machine ID; its existing work remains running.

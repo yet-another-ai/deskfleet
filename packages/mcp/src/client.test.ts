@@ -273,3 +273,48 @@ for (const cleanup of ["acknowledge", "hang"] as const) test(`aborted HTTP calls
   assert.deepEqual(deleted, [{ sessionId, authorization: "Bearer saved-secret" }])
   assert.equal(cleanupErrors.mock.callCount(), cleanup === "hang" ? 1 : 0)
 })
+
+test("probeMcpHttpProtocol respects explicit protocol overrides and cached detectedProtocol hints", async t => {
+  const httpFixture = await startNetworkFixture(t, "http")
+  const sseFixture = await startNetworkFixture(t, "sse")
+
+  assert.equal(
+    await probeMcpHttpProtocol(
+      { url: httpFixture.url, headers: { Authorization: "Bearer saved-secret" }, protocol: "streamable-http" },
+      AbortSignal.timeout(5_000),
+    ),
+    "streamable-http",
+  )
+  await assert.rejects(
+    probeMcpHttpProtocol(
+      { url: sseFixture.url, headers: { Authorization: "Bearer saved-secret" }, protocol: "streamable-http" },
+      AbortSignal.timeout(5_000),
+    ),
+  )
+
+  assert.equal(
+    await probeMcpHttpProtocol(
+      { url: sseFixture.url, headers: { Authorization: "Bearer saved-secret" }, protocol: "sse" },
+      AbortSignal.timeout(5_000),
+    ),
+    "sse",
+  )
+  await assert.rejects(
+    probeMcpHttpProtocol(
+      { url: httpFixture.url, headers: { Authorization: "Bearer saved-secret" }, protocol: "sse" },
+      AbortSignal.timeout(5_000),
+    ),
+  )
+
+  // Auto mode with a stale SSE hint tries GET first and upgrades to Streamable HTTP.
+  httpFixture.requests.length = 0
+  assert.equal(
+    await probeMcpHttpProtocol(
+      { url: httpFixture.url, headers: { Authorization: "Bearer saved-secret" }, detectedProtocol: "sse" },
+      AbortSignal.timeout(5_000),
+    ),
+    "streamable-http",
+  )
+  assert.equal(httpFixture.requests[0]?.method, "GET")
+  assert.equal(httpFixture.requests[1]?.method, "POST")
+})

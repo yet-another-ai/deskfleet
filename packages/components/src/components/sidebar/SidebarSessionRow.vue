@@ -4,7 +4,7 @@ import { computed, type HTMLAttributes } from "vue"
 import { useI18n } from "vue-i18n"
 import type { RouteLocationRaw } from "vue-router"
 import { useSessionLabel } from "../../composables/useSessionLabel.ts"
-import { sessionIsUnread, type SessionActivity } from "../../services/agent-conversation.ts"
+import { sessionUnreadKind, type SessionActivity, type SessionUnreadKind } from "../../services/agent-conversation.ts"
 import { resolveSessionIndicator } from "../../services/workspace-agent-sidebar.ts"
 import { useAgentSessionsStore } from "../../stores/agent-sessions.ts"
 import type { AgentSessionSummary } from "../../stores/fleet-types.ts"
@@ -25,7 +25,7 @@ const props = withDefaults(defineProps<{
   depth?: 0 | 1 | 2
   to: RouteLocationRaw
   dragSource?: HTMLAttributes
-  unreadOverride?: boolean
+  unreadOverride?: SessionUnreadKind | boolean
   workingOverride?: SessionActivity | "archiving" | false
 }>(), {
   depth: 2,
@@ -39,7 +39,11 @@ const label = computed(() => sessionLabel(props.session))
 const indicator = computed(() => props.workingOverride !== undefined
   ? props.workingOverride
   : resolveSessionIndicator(props.session, agents.isWorking))
-const unread = computed(() => props.unreadOverride !== undefined ? props.unreadOverride : sessionIsUnread(props.session))
+const unreadKind = computed<SessionUnreadKind | false>(() => {
+  if (props.unreadOverride === undefined) return sessionUnreadKind(props.session)
+  if (props.unreadOverride === true) return sessionUnreadKind(props.session) || "completed"
+  return props.unreadOverride
+})
 </script>
 
 <template>
@@ -72,7 +76,7 @@ const unread = computed(() => props.unreadOverride !== undefined ? props.unreadO
         <template #trailing>
           <SessionPullRequestIndicators :machine-id="machineId" :session-id="session.id" />
           <SessionWorkingIndicator v-if="indicator" :state="indicator" />
-          <SessionUnreadIndicator v-else-if="unread" />
+          <SessionUnreadIndicator v-else-if="unreadKind" :kind="unreadKind" />
         </template>
         <template v-if="session.archiveState === 'active' || session.archiveState === 'archiving'" #actions>
           <UiButton

@@ -1,3 +1,5 @@
+export type ViewerPresentation = 'fullscreen' | 'drawer' | 'hidden';
+
 export interface ViewerUiEnvelope {
   rawJson: string;
   status: string;
@@ -9,6 +11,17 @@ export interface ViewerUiEnvelope {
   dark: boolean;
 }
 
+export interface ViewerPresentationSnapshot {
+  sessionId: string | null;
+  inDrawer: boolean;
+}
+
+export interface ViewerHostActions {
+  toggleDrawer(sessionId: string, inDrawer: boolean): void;
+  hideToBackground(sessionId: string): void;
+  closeSession(sessionId: string): void;
+}
+
 export interface ParsedNatResponse {
   resultJson: string | null;
   error: string | null;
@@ -17,6 +30,13 @@ export interface ParsedNatResponse {
 export interface ParsedPortMeta {
   op: string;
   peerId: string;
+}
+
+export const DEFAULT_VIEWER_SESSION_ID: string = 'default';
+
+export function normalizeSessionId(raw: string | null | undefined): string {
+  const trimmed = typeof raw === 'string' ? raw.trim() : '';
+  return trimmed.length > 0 ? trimmed : DEFAULT_VIEWER_SESSION_ID;
 }
 
 export function createDefaultViewerUiEnvelope(): ViewerUiEnvelope {
@@ -32,67 +52,185 @@ export function createDefaultViewerUiEnvelope(): ViewerUiEnvelope {
   };
 }
 
-let currentUiEnvelope: ViewerUiEnvelope = createDefaultViewerUiEnvelope();
-const uiListeners: Set<(envelope: ViewerUiEnvelope) => void> = new Set<(envelope: ViewerUiEnvelope) => void>();
-let viewerEventEmitter: ((payloadJson: string) => void) | null = null;
-let abilityCloseHandler: (() => void) | null = null;
-let abilityBackHandler: (() => boolean) | null = null;
-let clipboardSharingEnabled: boolean = true;
-
-export function isClipboardSharingEnabled(): boolean {
-  return clipboardSharingEnabled;
+export function serializePresentationChangedEvent(presentation: ViewerPresentation): string {
+  return JSON.stringify({ type: 'presentationChanged', presentation });
 }
 
-export function setClipboardSharingEnabled(enabled: boolean): void {
-  clipboardSharingEnabled = enabled;
+const sessionUiEnvelopes: Map<string, ViewerUiEnvelope> = new Map<string, ViewerUiEnvelope>();
+const sessionUiListeners: Map<string, Set<(envelope: ViewerUiEnvelope) => void>> = new Map<
+  string,
+  Set<(envelope: ViewerUiEnvelope) => void>
+>();
+const sessionEventEmitters: Map<string, (payloadJson: string) => void> = new Map<
+  string,
+  (payloadJson: string) => void
+>();
+const sessionClipboardSharing: Map<string, boolean> = new Map<string, boolean>();
+
+const bridgePresentations: Map<string, ViewerPresentationSnapshot> = new Map<string, ViewerPresentationSnapshot>();
+const bridgePresentationListeners: Map<string, Set<(snapshot: ViewerPresentationSnapshot) => void>> = new Map<
+  string,
+  Set<(snapshot: ViewerPresentationSnapshot) => void>
+>();
+const bridgeHostActions: Map<string, ViewerHostActions> = new Map<string, ViewerHostActions>();
+const bridgeBackHandlers: Map<string, () => boolean> = new Map<string, () => boolean>();
+
+export function isSessionClipboardSharingEnabled(sessionId: string): boolean {
+  const value = sessionClipboardSharing.get(sessionId);
+  return value === undefined ? true : value;
 }
 
-export function setViewerUiEnvelope(next: ViewerUiEnvelope): void {
-  currentUiEnvelope = next;
-  uiListeners.forEach((fn: (envelope: ViewerUiEnvelope) => void): void => {
-    fn(next);
-  });
+export function setSessionClipboardSharingEnabled(sessionId: string, enabled: boolean): void {
+  sessionClipboardSharing.set(sessionId, enabled);
 }
 
-export function subscribeViewerUiEnvelope(fn: (envelope: ViewerUiEnvelope) => void): () => void {
-  uiListeners.add(fn);
-  fn(currentUiEnvelope);
+export function setSessionUiEnvelope(sessionId: string, next: ViewerUiEnvelope): void {
+  sessionUiEnvelopes.set(sessionId, next);
+  const listeners = sessionUiListeners.get(sessionId);
+  if (listeners) {
+    listeners.forEach((fn: (envelope: ViewerUiEnvelope) => void): void => {
+      fn(next);
+    });
+  }
+}
+
+export function subscribeSessionUiEnvelope(
+  sessionId: string,
+  fn: (envelope: ViewerUiEnvelope) => void,
+): () => void {
+  let listeners = sessionUiListeners.get(sessionId);
+  if (!listeners) {
+    listeners = new Set<(envelope: ViewerUiEnvelope) => void>();
+    sessionUiListeners.set(sessionId, listeners);
+  }
+  listeners.add(fn);
+  fn(sessionUiEnvelopes.get(sessionId) ?? createDefaultViewerUiEnvelope());
   return (): void => {
-    uiListeners.delete(fn);
+    const current = sessionUiListeners.get(sessionId);
+    if (current) {
+      current.delete(fn);
+      if (current.size === 0) {
+        sessionUiListeners.delete(sessionId);
+      }
+    }
   };
 }
 
-export function setViewerEventEmitter(emitter: ((payloadJson: string) => void) | null): void {
-  viewerEventEmitter = emitter;
-}
-
-export function emitViewerJsonEvent(payloadJson: string): void {
-  if (viewerEventEmitter) {
-    viewerEventEmitter(payloadJson);
+export function setSessionEventEmitter(
+  sessionId: string,
+  emitter: ((payloadJson: string) => void) | null,
+): void {
+  if (emitter === null) {
+    sessionEventEmitters.delete(sessionId);
+  } else {
+    sessionEventEmitters.set(sessionId, emitter);
   }
 }
 
-export function setRemoteDesktopCloseHandler(handler: (() => void) | null): void {
-  abilityCloseHandler = handler;
-}
-
-export function requestCloseRemoteDesktopAbility(): void {
-  if (abilityCloseHandler) {
-    const fn = abilityCloseHandler;
-    abilityCloseHandler = null;
-    fn();
+export function emitSessionJsonEvent(sessionId: string, payloadJson: string): void {
+  const emitter = sessionEventEmitters.get(sessionId);
+  if (emitter) {
+    emitter(payloadJson);
   }
 }
 
-export function setRemoteDesktopBackHandler(handler: (() => boolean) | null): void {
-  abilityBackHandler = handler;
+export function clearSessionState(sessionId: string): void {
+  sessionUiEnvelopes.delete(sessionId);
+  sessionUiListeners.delete(sessionId);
+  sessionEventEmitters.delete(sessionId);
+  sessionClipboardSharing.delete(sessionId);
 }
 
-export function dispatchRemoteDesktopBackPress(): boolean {
-  if (abilityBackHandler) {
-    return abilityBackHandler();
+export function setBridgeViewerPresentation(bridgeId: string, snapshot: ViewerPresentationSnapshot): void {
+  bridgePresentations.set(bridgeId, snapshot);
+  const listeners = bridgePresentationListeners.get(bridgeId);
+  if (listeners) {
+    listeners.forEach((fn: (next: ViewerPresentationSnapshot) => void): void => {
+      fn(snapshot);
+    });
   }
-  return false;
+}
+
+export function subscribeBridgeViewerPresentation(
+  bridgeId: string,
+  fn: (snapshot: ViewerPresentationSnapshot) => void,
+): () => void {
+  let listeners = bridgePresentationListeners.get(bridgeId);
+  if (!listeners) {
+    listeners = new Set<(snapshot: ViewerPresentationSnapshot) => void>();
+    bridgePresentationListeners.set(bridgeId, listeners);
+  }
+  listeners.add(fn);
+  fn(bridgePresentations.get(bridgeId) ?? { sessionId: null, inDrawer: false });
+  return (): void => {
+    const current = bridgePresentationListeners.get(bridgeId);
+    if (current) {
+      current.delete(fn);
+      if (current.size === 0) {
+        bridgePresentationListeners.delete(bridgeId);
+      }
+    }
+  };
+}
+
+export function setBridgeHostActions(bridgeId: string, actions: ViewerHostActions | null): void {
+  if (actions === null) {
+    bridgeHostActions.delete(bridgeId);
+  } else {
+    bridgeHostActions.set(bridgeId, actions);
+  }
+}
+
+export function toggleBridgeSessionDrawer(bridgeId: string, sessionId: string, inDrawer: boolean): void {
+  const actions = bridgeHostActions.get(bridgeId);
+  if (actions) {
+    actions.toggleDrawer(sessionId, inDrawer);
+  }
+}
+
+export function hideBridgeSessionToBackground(bridgeId: string, sessionId: string): void {
+  const actions = bridgeHostActions.get(bridgeId);
+  if (actions) {
+    actions.hideToBackground(sessionId);
+  }
+}
+
+export function closeBridgeSession(bridgeId: string, sessionId: string): void {
+  const actions = bridgeHostActions.get(bridgeId);
+  if (actions) {
+    actions.closeSession(sessionId);
+  }
+}
+
+export function isBridgeFullscreenPresented(bridgeId: string): boolean {
+  const snapshot = bridgePresentations.get(bridgeId);
+  return snapshot !== undefined && snapshot.sessionId !== null && !snapshot.inDrawer;
+}
+
+export function setBridgeBackHandler(bridgeId: string, handler: (() => boolean) | null): void {
+  if (handler === null) {
+    bridgeBackHandlers.delete(bridgeId);
+  } else {
+    bridgeBackHandlers.set(bridgeId, handler);
+  }
+}
+
+export function clearBridgeBackHandler(bridgeId: string, handler: () => boolean): void {
+  if (bridgeBackHandlers.get(bridgeId) === handler) {
+    bridgeBackHandlers.delete(bridgeId);
+  }
+}
+
+export function dispatchBridgeBackPress(bridgeId: string): boolean {
+  const handler = bridgeBackHandlers.get(bridgeId);
+  return handler ? handler() : false;
+}
+
+export function clearBridgeViewerHost(bridgeId: string): void {
+  bridgePresentations.delete(bridgeId);
+  bridgePresentationListeners.delete(bridgeId);
+  bridgeHostActions.delete(bridgeId);
+  bridgeBackHandlers.delete(bridgeId);
 }
 
 export function parseNatResponse(rawJson: string): ParsedNatResponse {

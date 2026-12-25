@@ -9,7 +9,7 @@ import { useSessionLabel } from "../../composables/useSessionLabel.ts"
 import { useSidebarFilter } from "../../composables/useSidebarFilter.ts"
 import { pinnedSessionOrderGroup, useSidebarOrder } from "../../composables/useSidebarOrder.ts"
 import { useWorkspaceAgentSummary } from "../../composables/useWorkspaceAgentSummary.ts"
-import { sessionIsUnread } from "../../services/agent-conversation.ts"
+import { sessionUnreadKind, type SessionUnreadKind } from "../../services/agent-conversation.ts"
 import { usePinnedSessionsStore, type PinnedSessionItem } from "../../stores/pinned-sessions.ts"
 import SessionContextMenu from "../session/SessionContextMenu.vue"
 import SessionHoverTooltip from "./SessionHoverTooltip.vue"
@@ -45,8 +45,11 @@ function pinWorking(item: PinnedSessionItem) {
   if (!item.online) return false
   return item.archiveState === "archiving" ? "archiving" : item.working
 }
-function pinUnread(item: PinnedSessionItem) {
-  return sessionIsUnread(item) && !saSummary.isDelegatedWorkerSuperseded(item.machineId, item.sessionId, item.lastCompletedSeq)
+function pinUnread(item: PinnedSessionItem): SessionUnreadKind | false {
+  const kind = sessionUnreadKind(item)
+  if (!kind) return false
+  if (kind === "manual") return kind
+  return saSummary.isDelegatedWorkerSuperseded(item.machineId, item.sessionId, item.lastCompletedSeq) ? false : kind
 }
 
 function active(machineId: string, sessionId: string): boolean {
@@ -83,7 +86,7 @@ function open(machineId: string, sessionId: string): void {
               <span class="min-w-0 flex-1 truncate">{{ pinLabel(item) }}</span>
               <SessionPullRequestIndicators :machine-id="item.machineId" :session-id="item.sessionId" />
               <SessionWorkingIndicator v-if="pinWorking(item)" :state="pinWorking(item)" />
-              <SessionUnreadIndicator v-else-if="pinUnread(item)" />
+              <SessionUnreadIndicator v-else-if="pinUnread(item)" :kind="pinUnread(item) || 'completed'" />
               <span v-if="!item.online" class="inline-flex shrink-0 items-center text-ui-warning" :title="t('machine.offline')">
                 <Unplug :size="14" :stroke-width="1.75" aria-hidden="true" />
                 <span class="sr-only">{{ t('machine.offline') }}</span>

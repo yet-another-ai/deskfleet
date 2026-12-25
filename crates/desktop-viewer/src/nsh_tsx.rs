@@ -58,7 +58,7 @@ pub(crate) struct ControlsSlot {
 }
 
 impl ControlsSlot {
-    #[cfg(any(target_env = "ohos", test))]
+    #[cfg(test)]
     pub(crate) fn new(
         initial: ToolbarState,
         on_action: impl Fn(ToolbarAction) + Send + Sync + 'static,
@@ -66,7 +66,7 @@ impl ControlsSlot {
         Self::create(initial, on_action, None, None)
     }
 
-    #[cfg(any(target_os = "android", target_os = "ios"))]
+    #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
     pub(crate) fn for_session(
         session_id: Option<String>,
         initial: ToolbarState,

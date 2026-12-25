@@ -215,7 +215,7 @@ try {
   await execute("git", ["init", repository])
   await writeFile(join(repository, "README.md"), "isolated Agent smoke repository\n")
   await execute("git", ["-C", repository, "add", "."])
-  await execute("git", ["-C", repository, "-c", "user.name=Smoke", "-c", "user.email=smoke@example.invalid", "commit", "-m", "fixture"])
+  await execute("git", ["-C", repository, "-c", "user.name=Smoke", "-c", "user.email=smoke@example.invalid", "commit", "--no-gpg-sign", "-m", "fixture"])
   await build({ entryPoints: [join(import.meta.dirname, "fixtures/agent-main.ts")], outfile: join(directory, "main.mjs"), bundle: true, platform: "node", format: "esm", external: ["electron"], target: "node24" })
   daemon = await startDaemon(0, { controlDirectory, requestScreenCaptureAccess: async () => null, requestAccessibilityAccess: async () => null, requestFullDiskAccess: async () => null, agentProvider: provider, agentQuotas })
   const first = await launchClient("create")

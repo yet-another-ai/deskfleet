@@ -136,7 +136,7 @@ try {
     const repository = join(directory, `repo-${index}`); await mkdir(repository)
     await execute("git", ["init", repository]); await writeFile(join(repository, "README.md"), "client smoke\n")
     await execute("git", ["-C", repository, "add", "."])
-    await execute("git", ["-C", repository, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-m", "fixture"])
+    await execute("git", ["-C", repository, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--no-gpg-sign", "-m", "fixture"])
     const provider = new BackendAgent(); providers.push(provider)
     const daemon = await startDaemon(0, { controlDirectory: index === 0 ? localDaemonDirectory : join(directory, `daemon-${index}`), agentProvider: provider, requestScreenCaptureAccess: async () => false, requestAccessibilityAccess: async () => false, requestFullDiskAccess: async () => null }); daemons.push(daemon)
     const { identity, identityToken } = await daemon.registrations.prepareEnrollment(registrationTarget)

@@ -475,6 +475,11 @@
     "metering_unavailable": {
       "title": "Relay connections are temporarily unavailable",
       "description": "Relay usage could not be checked. Try again later, or use a network that supports direct connections."
+    },
+    "active_session_limit": {
+      "title": "Active session limit reached",
+      "description": "Your Team’s current plan has reached its limit of unarchived sessions. Archive another session, or upgrade your plan for unlimited sessions.",
+      "mobileDescription": "Your Team’s current plan has reached its limit of unarchived sessions. Archive another session to continue."
     }
   },
   "pullRequest": {
@@ -2178,6 +2183,7 @@
     "copyFailed": "Could not copy the message. Try again.",
     "working": "Working",
     "unread": "Unread result",
+    "markedUnread": "Marked as unread",
     "markUnread": "Mark as unread",
     "workingFor": "Working for {duration}",
     "worked": "Worked",
@@ -2412,7 +2418,7 @@
     "turnRemoveDescription": "The URLs and shared secret are deleted. New connections use the site’s relay, subject to your plan.",
     "relayedTraffic": "Relayed traffic",
     "activeSessions": "Active Sessions",
-    "activeSessionsHint": "Sessions that have not been deleted, including archived sessions.",
+    "activeSessionsHint": "Unarchived sessions across enrolled machines. Archive a session to free capacity while keeping its history.",
     "usageMembers": "Team members",
     "usageMembersHint": "Owner, admins, and members, excluding pending invitations.",
     "unlimited": "Unlimited",

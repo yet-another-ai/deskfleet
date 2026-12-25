@@ -1,4 +1,5 @@
 import { listMcpTools } from "@deskfleet/mcp/client"
+import { formatErrorMessage } from "@deskfleet/protocol/error-message"
 import type { McpServerStatus } from "@deskfleet/protocol/mcp-servers"
 import { validateMcpServerId } from "./server-input.ts"
 import type { McpServers } from "./servers.ts"
@@ -38,6 +39,7 @@ export class McpServerInspector implements McpServerStatusSource {
     const snapshot = this.#servers.snapshot()
     const config = snapshot.servers.find(server => server.id === serverId)
     if (!config) throw new Error("MCP server was not found")
+    this.#servers.invalidateAvailabilityCache(serverId)
     if (!config.enabled) return { status: "disconnected", tools: [] }
     const target = config.transport === "http" ? { url: config.url, headers: { ...config.headers } } : undefined
     const signal = AbortSignal.any([this.#closing.signal, AbortSignal.timeout(this.#timeoutMs)])
@@ -58,7 +60,9 @@ export class McpServerInspector implements McpServerStatusSource {
       return { status: "connected", tools }
     } catch (error) {
       if (this.#closing.signal.aborted) throw error
-      return { status: "disconnected", tools: [], error: error instanceof Error ? error.message : String(error) }
+      return { status: "disconnected", tools: [], error: formatErrorMessage(error) }
+    } finally {
+      this.#servers.invalidateAvailabilityCache(serverId)
     }
   }
 }

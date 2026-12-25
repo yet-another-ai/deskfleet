@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process"
 import { Readable, Writable } from "node:stream"
 import * as acp from "@agentclientprotocol/sdk/unstable"
+import { formatErrorMessage } from "@deskfleet/protocol/error-message"
 import { agentAuthStatus, AUTH_STATUS_UPDATE_METHOD } from "./auth-status.ts"
 import { createAcpFilesystem } from "./filesystem.ts"
 import { launchProviderCommand } from "./process.ts"
@@ -288,7 +289,7 @@ export async function connectAcpProcess(launch: AgentProcess, client: AgentClien
     sessionScope.clear()
     const reason: unknown = connection.signal.reason
     try {
-      client.onClose?.(reason instanceof Error ? reason : new Error("ACP connection closed", { cause: reason }))
+      client.onClose?.(reason instanceof Error ? reason : new Error(reason != null ? formatErrorMessage(reason) : "ACP connection closed", { cause: reason }))
     } finally {
       await close()
     }

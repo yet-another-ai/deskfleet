@@ -74,3 +74,19 @@ test("localizes the summary and details control", () => {
   expect(view.text()).toContain("无法连接到服务器")
   expect(view.get("summary").text()).toBe("技术详情")
 })
+
+test("displays detailed JSON-RPC error diagnostics and redacts sensitive tokens", () => {
+  const view = render({
+    error: {
+      code: -32603,
+      message: "Internal error",
+      data: {
+        details: "mcp-client(HomeAssistant): failed with Authorization: Bearer secret-ha-token",
+      },
+    },
+  })
+  expect(view.get("details").element.open).toBe(false)
+  const detailsText = view.get("pre").text()
+  expect(detailsText).toContain("Internal error: mcp-client(HomeAssistant): failed with Authorization: [REDACTED]")
+  expect(detailsText).not.toContain("secret-ha-token")
+})

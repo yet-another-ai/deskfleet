@@ -2,7 +2,7 @@
 
 import type { AgentSessionContext, AgentSessionRecord } from "@deskfleet/protocol/agent"
 
-export interface AgentSessionSummary extends Pick<AgentSessionRecord, "lastCompletedSeq" | "lastReadSeq" | "lastMessageAt"> {
+export interface AgentSessionSummary extends Pick<AgentSessionRecord, "lastCompletedSeq" | "lastReadSeq" | "markedUnreadSeq" | "lastMessageAt"> {
   id: string
   title?: string
   /** The agent provider's user-facing name. */

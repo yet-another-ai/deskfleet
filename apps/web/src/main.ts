@@ -93,7 +93,7 @@ if (Capacitor.isNativePlatform() && adapter.central) {
   const platform = Capacitor.getPlatform()
   clientPlugins.push(createStaticPortsClientPlugin(createCapacitorPortsApi(adapter.central)))
   adapter.nativeDesktop = createCapacitorNativeDesktopApi(adapter.central, DeskFleetBridge, {
-    multiSession: platform === "ios" || platform === "android",
+    multiSession: platform === "ios" || platform === "android" || platform === "ohos",
   })
   adapter.networkDiagnostics = createCapacitorNetworkDiagnosticsApi(
     adapter.central as HttpCentralClient,

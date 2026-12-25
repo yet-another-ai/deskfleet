@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto"
+import { formatErrorMessage } from "@deskfleet/protocol/error-message"
 import { isSubagentNotification } from "@deskfleet/protocol/agent-session-scope"
 import { compactCommandEvent, compactCommandResult } from "@deskfleet/protocol/agent-command-results"
 import { AgentLiveState } from "./live.ts"
@@ -36,7 +37,7 @@ export interface AgentPersistence {
 }
 
 export const timestamp = () => new Date().toISOString()
-export const errorMessage = (error: unknown) => error instanceof Error ? error.message : String(error)
+export const errorMessage = (error: unknown): string => formatErrorMessage(error)
 
 /** Bound SQLite parameters and the number of full snapshots crossing the native bridge at once. */
 export function* sessionIdPages(ids: string[]) {
@@ -229,7 +230,8 @@ export class AgentJournal {
         const index = events.findLastIndex(event => event.kind === "turn"
           && finished.has((event.payload as AgentTurn).id) && terminal(event.payload as AgentTurn))
         if (index < 0) throw new Error("Finishing a turn requires its journal event")
-        const completed = { ...changes.session ?? session,
+        const { markedUnreadSeq: _cleared, ...baseSession } = changes.session ?? session
+        const completed = { ...baseSession,
           lastCompletedSeq: String(BigInt(session.lastEventSeq) + BigInt(index) + 1n) }
         if (!events.some(event => event.kind === "session")) events.push(this.event(session.id, "session", completed))
         changes = { ...changes, session: completed, events }

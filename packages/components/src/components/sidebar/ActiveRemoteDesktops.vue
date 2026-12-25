@@ -75,7 +75,7 @@ function disconnect(sessionId: string): void {
         >
           <MonitorPlay :size="15" :stroke-width="1.75" class="shrink-0 text-ui-text-muted" aria-hidden="true" />
           <span class="min-w-0 flex-1 truncate font-medium">{{ row.label }}</span>
-          <span class="ui-status-dot shrink-0" :class="row.dotClass" aria-hidden="true" />
+          <span class="inline-block size-2 shrink-0 rounded-full bg-current" :class="row.dotClass" aria-hidden="true" />
           <span class="sr-only">{{ row.statusText }}</span>
         </button>
         <UiButton

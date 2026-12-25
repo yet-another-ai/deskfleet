@@ -32,6 +32,7 @@ import AgentPermissions from "../components/session/AgentPermissions.vue"
 import RenameSessionDialog from "../components/session/RenameSessionDialog.vue"
 import ForkSessionDialog from "../components/session/ForkSessionDialog.vue"
 import SessionConfirmDialog from "../components/session/SessionConfirmDialog.vue"
+import SessionLimitDialog from "../components/session/SessionLimitDialog.vue"
 import SessionUnreadIndicator from "../components/sidebar/SessionUnreadIndicator.vue"
 import SessionWorkingIndicator from "../components/sidebar/SessionWorkingIndicator.vue"
 import { useFleetStore } from "../stores/fleet.ts"
@@ -41,6 +42,7 @@ import { useProvidersStore } from "../stores/providers.ts"
 import { canOpenSessionInNewWindow, openSessionInNewWindow } from "@deskfleet/client/session-window"
 import { useAgentSessionRecovery } from "../composables/useAgentSessionRecovery.ts"
 import { useAccountSession } from "../composables/useAccountSession.ts"
+import { isActiveSessionLimitError, useActiveSessionLimit } from "../composables/useActiveSessionLimit.ts"
 import { useFileTarget } from "../composables/useFileTarget.ts"
 import { useSessionDraft } from "../composables/useSessionDraft.ts"
 import { useSessionLabel } from "../composables/useSessionLabel.ts"
@@ -69,6 +71,7 @@ let disposed = false
 onScopeDispose(() => { disposed = true })
 const sessionLabel = useSessionLabel()
 const account = useAccountSession()
+const sessionLimit = useActiveSessionLimit(account)
 const fleet = useFleetStore()
 const agents = useAgentSessionsStore()
 const providers = useProvidersStore()
@@ -184,6 +187,7 @@ const forkOpen = ref(false)
 const expectedForkTurn = ref<string>()
 const renameOpen = ref(false)
 const confirmingAction = ref<"stop" | "archive" | "restore" | null>(null)
+const sessionLimitOpen = ref(false)
 const actionError = shallowRef<unknown>(null)
 const draftError = computed(() => actionError.value ?? openWithMenu.value?.launchError ?? (props.sessionId ? agents.draftErrors[props.sessionId] : undefined))
 const draftErrorMessage = computed(() => draftError.value instanceof Error ? draftError.value.message : draftError.value ? String(draftError.value) : undefined)
@@ -204,6 +208,7 @@ watchImmediate(() => props.sessionId, (id, _, onCleanup) => {
   expectedForkTurn.value = undefined
   renameOpen.value = false
   confirmingAction.value = null
+  sessionLimitOpen.value = false
   actionError.value = null
   if (id) {
     baseRevisions.value = undefined
@@ -224,8 +229,22 @@ async function action(operation: () => Promise<unknown>): Promise<void> {
   const sessionId = props.sessionId
   busy.value = true
   actionError.value = null
-  try { await operation() } catch (reason) { if (props.sessionId === sessionId) actionError.value = reason }
+  try { await operation() } catch (reason) {
+    if (props.sessionId === sessionId) {
+      if (isActiveSessionLimitError(reason)) sessionLimitOpen.value = true
+      else actionError.value = reason
+    }
+  }
   finally { if (props.sessionId === sessionId) busy.value = false }
+}
+async function requestHeaderRestore(): Promise<void> {
+  if (await sessionLimit.isReached()) sessionLimitOpen.value = true
+  else confirmingAction.value = "restore"
+}
+async function restoreInlineSession(): Promise<void> {
+  if (!props.sessionId || busy.value) return
+  if (await sessionLimit.isReached()) sessionLimitOpen.value = true
+  else await action(() => agents.restore(props.sessionId!))
 }
 function submit(delivery: "backlog" | "steer"): void {
   if (props.sessionId) {
@@ -408,7 +427,7 @@ function restoreSessionMenuFocus(event: Event): void { event.preventDefault(); s
               <UiMenuItem :icon="Pencil" :disabled="sessionActionsDisabled" opens-dialog @select="renameOpen = true">{{ t("agent.rename") }}</UiMenuItem>
               <UiMenuItem v-if="canFork" :icon="GitFork" :disabled="sessionActionsDisabled || forkDisabled" opens-dialog @select="forkOpen = true">{{ t("agent.fork") }}</UiMenuItem>
               <UiMenuItem v-if="canStop" :icon="Square" :disabled="sessionActionsDisabled" @select="confirmingAction = 'stop'">{{ t("agent.stop") }}</UiMenuItem>
-              <UiMenuItem v-if="snapshot.session.archiveState === 'archived'" :icon="ArchiveRestore" :disabled="sessionActionsDisabled" @select="confirmingAction = 'restore'">{{ t("agent.restore") }}</UiMenuItem>
+              <UiMenuItem v-if="snapshot.session.archiveState === 'archived'" :icon="ArchiveRestore" :disabled="sessionActionsDisabled" @select="requestHeaderRestore">{{ t("agent.restore") }}</UiMenuItem>
               <UiMenuItem v-else :icon="Archive" :disabled="sessionActionsDisabled" @select="confirmingAction = 'archive'">{{ t(snapshot.session.archiveState === "archiving" ? "agent.retryArchive" : "agent.archive") }}</UiMenuItem>
               <template v-if="sessionOrigin">
                 <UiMenuSeparator />
@@ -423,7 +442,7 @@ function restoreSessionMenuFocus(event: Event): void { event.preventDefault(); s
                       </span>
                       <span v-if="originHasStatus" class="inline-flex shrink-0 items-center gap-1">
                         <SessionWorkingIndicator v-if="originState.working" :state="originState.working" />
-                        <SessionUnreadIndicator v-else-if="originState.unread" />
+                        <SessionUnreadIndicator v-else-if="originState.unread" :kind="originState.unreadKind || 'completed'" />
                         <Archive v-else-if="originState.archiveState === 'archived'" :size="12" :stroke-width="1.9" class="shrink-0 text-ui-text-muted" :aria-label="t('agent.archivedBadge')" />
                         <Unplug v-if="originState.offline" :size="12" :stroke-width="1.9" class="shrink-0 text-ui-warning" :aria-label="t('machine.offline')" />
                       </span>
@@ -481,7 +500,7 @@ function restoreSessionMenuFocus(event: Event): void { event.preventDefault(); s
           <UiButton type="button" size="sm" class="shrink-0" @click="dismissFirstTaskHandoff">{{ t('firstTask.handoff.dismiss') }}</UiButton>
         </AgentNotice>
         <AgentNotice v-if="!active" :text="t(archiveState === 'archived' ? 'agent.archived' : 'agent.archiving')">
-          <UiButton v-if="archiveState === 'archived'" size="sm" type="button" class="shrink-0" :disabled="!location?.machine.online || busy" @click="action(() => agents.restore(sessionId!))">{{ t('agent.restore') }}</UiButton>
+          <UiButton v-if="archiveState === 'archived'" size="sm" type="button" class="shrink-0" :disabled="!location?.machine.online || busy" @click="restoreInlineSession">{{ t('agent.restore') }}</UiButton>
         </AgentNotice>
         <ErrorNotice v-if="snapshot.session.lifecycle === 'provision_failed'" :title="t('agent.lifecycle.provision_failed')" :error="snapshot.session.error" />
         <AgentNotice v-else-if="snapshot.session.lifecycle === 'deleting'" tone="progress" :text="t(`agent.lifecycle.${snapshot.session.lifecycle}`)" :detail="snapshot.session.error" />
@@ -500,4 +519,5 @@ function restoreSessionMenuFocus(event: Event): void { event.preventDefault(); s
   </SessionConversationPane>
   <RenameSessionDialog v-if="sessionId && renameOpen && snapshot" :key="sessionId" :title="snapshot.session.title" :disabled="!location?.machine.online" :confirm="title => agents.rename(sessionId!, title)" @close="renameOpen = false" />
   <ForkSessionDialog v-if="sessionId && forkOpen && snapshot" :key="sessionId" :context="forkContext" :allow-worktree="!!forkWorkspaceId" :retrying="!!pendingFork" :disabled="(!pendingFork && !canFork) || forkDisabled || !location?.machine.online || busy" :confirm="fork" @close="closeFork" />
+  <SessionLimitDialog v-if="sessionLimitOpen" @close="sessionLimitOpen = false" />
 </template>

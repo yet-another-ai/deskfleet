@@ -96,7 +96,7 @@ installations retain unrestricted product quotas.
 
 | Allowance | Free | Solo | Go | Pro | Enterprise | Self-hosted |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Non-deleted Agent Sessions per Team | 3 | Unlimited | Unlimited | Unlimited | Unlimited | Unlimited |
+| Unarchived Agent Sessions per Team | 3 | Unlimited | Unlimited | Unlimited | Unlimited | Unlimited |
 | Consumed turns per Agent Session, including inherited usage | 30 | Unlimited | Unlimited | Unlimited | Unlimited | Unlimited |
 | Joined Team members, including administrators | 3 | 1 | Unlimited | Unlimited | Unlimited | Unlimited |
 | TURN relay allowance | Unavailable | 1 GiB/month | 2 GiB/month | 20 GiB/month | Unlimited | Unlimited on operator-configured TURN |
@@ -322,8 +322,9 @@ A replacement subscription adopts its own anchor.
 **Over-limit fallback:** preserve existing members, Sessions, files, and
 history after a smaller allowance takes effect. Block growth while the relevant
 count is at or above its limit, and apply the new per-Session turn limit to subsequent starts.
-Allow reading, archiving, restoring, Session deletion, member removal, and billing
-recovery. Do not remove members or archive Sessions automatically.
+Allow reading, archiving, Session deletion, member removal, and billing
+recovery; restoring an archived Session requires available unarchived capacity.
+Do not remove members or archive Sessions automatically.
 
 ### Manual plan grants
 
@@ -355,28 +356,32 @@ second seat for an existing member.
 
 ### Active Sessions
 
-The active Session count includes every non-deleted Agent Session across enrolled
-Team Machines, independently of archive state, provider execution, or connected
-clients. Archived and idle Sessions and offline Machines still count. Deleted
-Sessions and Sessions on removed Machines do not count. TerminalSessions are not
-Agent Sessions.
+The active Session count includes every unarchived, non-deleted Agent Session
+across enrolled Team Machines, independently of provider execution or connected
+clients. Idle Sessions and offline Machines still count. Archived Sessions,
+deleted Sessions, and Sessions on removed Machines do not count.
+TerminalSessions are not Agent Sessions.
 
-Create and fork require capacity. Archive retains the Session's capacity, and
-restore does not consume another slot. An `archiving` or retained
-`provision_failed` Session still occupies capacity. Deletion releases capacity
-after the daemon durably removes the Session and synchronizes that removal.
-Archive and restore preserve consumed-turn history.
+Create, fork, and restore require capacity. Archive and deletion release
+capacity after the daemon durably commits the transition and synchronizes that
+release. An `archiving` or retained `provision_failed` Session still occupies
+capacity until archived or deleted. Restoring an archived Session reserves a
+new admission generation and fails with `active_session_limit` when the Team is
+at or above its limit, prompting the user to archive another Session or upgrade
+their plan. Archive and restore preserve consumed-turn history, and archived
+Sessions remain readable and searchable.
 
-Central PostgreSQL owns atomic Team capacity admission. Every Session creation
-entry point, including scheduled creation, uses that admission. Capacity counts
-retained non-deleted Sessions plus live admissions not yet represented by
-synchronized history, without counting a Session twice. This also includes
-archived Sessions whose admissions were released under the previous archive
-policy. Admissions bind Machine, operation, and target and are idempotent.
-Unknown outcomes retain capacity until the daemon confirms the outcome; timeout
-alone cannot release a possibly committed Session. Release acknowledgements must
-not apply to a later lifecycle generation. Deletion releases the admission and
-removes the Session from the complete catalog inventory.
+Central PostgreSQL owns atomic Team capacity admission. Every Session creation,
+fork, and restore entry point, including scheduled creation, uses that
+admission. Capacity counts retained unarchived Sessions (excluding generations
+whose release was already recorded) plus live admissions not yet represented by
+synchronized history, without counting a Session twice. Admissions bind
+Machine, operation, and target and are idempotent. Unknown outcomes retain
+capacity until the daemon confirms the outcome; timeout alone cannot release a
+possibly committed Session. Release acknowledgements must not apply to a later
+lifecycle generation. Archiving releases the admission while retaining readable
+and searchable history; deletion releases the admission and removes the Session
+from the complete catalog inventory.
 
 ### Per-Session turns and fork inheritance
 

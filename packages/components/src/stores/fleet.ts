@@ -168,7 +168,7 @@ export const useFleetStore = defineStore("fleet", () => {
         providerTemplate: provider?.template, providerUnavailable: providers.loaded && !provider,
         context: metadata.context, archiveState: metadata.archiveState,
         lastMessageAt: metadata.lastMessageAt, createdAt: metadata.createdAt,
-        lastCompletedSeq: metadata.lastCompletedSeq, lastReadSeq: metadata.lastReadSeq,
+        lastCompletedSeq: metadata.lastCompletedSeq, lastReadSeq: metadata.lastReadSeq, markedUnreadSeq: metadata.markedUnreadSeq,
       })
     }
     workspace.sessions = [...summaries.values()]
@@ -191,7 +191,7 @@ export const useFleetStore = defineStore("fleet", () => {
         providerTemplate: provider?.template, providerUnavailable: providers.loaded && !provider,
         context: metadata.context, archiveState: metadata.archiveState,
         lastMessageAt: metadata.lastMessageAt, createdAt: metadata.createdAt,
-        lastCompletedSeq: metadata.lastCompletedSeq, lastReadSeq: metadata.lastReadSeq,
+        lastCompletedSeq: metadata.lastCompletedSeq, lastReadSeq: metadata.lastReadSeq, markedUnreadSeq: metadata.markedUnreadSeq,
       })
     }
     const values = [...summaries.values()]

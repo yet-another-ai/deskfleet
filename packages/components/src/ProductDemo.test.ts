@@ -14,6 +14,7 @@ beforeAll(async () => {
     import("./App.vue"),
     import("./views/SessionView.vue"),
     import("./views/RemoteControlView.vue"),
+    import("./views/MachineDesktopView.vue"),
     import("./views/DesktopView.vue"),
     import("./views/SettingsView.vue"),
     import("./components/settings/AgentsSettings.vue"),
@@ -39,7 +40,7 @@ test.each([
   { kind: "session" as const, initialRoute: "/sessions/301" },
   { kind: "team" as const, initialRoute: "/sessions/303" },
   { kind: "agents" as const, initialRoute: "/settings/agents" },
-  { kind: "remote" as const, initialRoute: "/machines/demo-machine/control?tab=desktop" },
+  { kind: "remote" as const, initialRoute: "/machines/demo-machine/desktop" },
 ])("product demo route $initialRoute renders without download prompts or connection errors", async ({ kind, initialRoute }) => {
   const container = document.createElement("div")
   Object.defineProperty(container, "clientWidth", { value: 1280 })

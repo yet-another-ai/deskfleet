@@ -15,7 +15,7 @@ export interface PinnedSession {
   /** Retained on this device while another machine's history is unavailable. */
   title: string
 }
-export interface PinnedSessionItem extends PinnedSession, Pick<AgentSessionRecord, "lastCompletedSeq" | "lastReadSeq"> {
+export interface PinnedSessionItem extends PinnedSession, Pick<AgentSessionRecord, "lastCompletedSeq" | "lastReadSeq" | "markedUnreadSeq"> {
   machineName: string
   online: boolean
   archiveState?: AgentSessionRecord["archiveState"]
@@ -23,7 +23,7 @@ export interface PinnedSessionItem extends PinnedSession, Pick<AgentSessionRecor
   working: SessionActivity | false
   loaded: boolean
 }
-type Metadata = Pick<AgentSessionRecord, "title" | "archiveState" | "context" | "lastCompletedSeq" | "lastReadSeq"> & { working: SessionActivity | false }
+type Metadata = Pick<AgentSessionRecord, "title" | "archiveState" | "context" | "lastCompletedSeq" | "lastReadSeq" | "markedUnreadSeq"> & { working: SessionActivity | false }
 const key = (machineId: string, sessionId: string) => JSON.stringify([machineId, sessionId])
 
 /** Personal device preferences; central machine IDs qualify machine-local Session IDs. */
@@ -57,7 +57,7 @@ export const usePinnedSessionsStore = defineStore("pinned-sessions", () => {
     return { working: machineId === fleet.targetId ? agents.isWorking(sessionId) : remote?.working, title: local?.title ?? summary?.title ?? remote?.title,
       archiveState: local?.archiveState ?? summary?.archiveState ?? remote?.archiveState,
       context: local?.context ?? summary?.context ?? remote?.context,
-      lastCompletedSeq: current?.lastCompletedSeq, lastReadSeq: current?.lastReadSeq,
+      lastCompletedSeq: current?.lastCompletedSeq, lastReadSeq: current?.lastReadSeq, markedUnreadSeq: current?.markedUnreadSeq,
     }
   }
   const items = computed<PinnedSessionItem[]>(() => pins.value.flatMap(pin => {
@@ -65,7 +65,7 @@ export const usePinnedSessionsStore = defineStore("pinned-sessions", () => {
     if (!machine) return []
     const current = sessionMetadata(pin.machineId, pin.sessionId)
     return [{ ...pin, working: current.working ?? false, title: current.title ?? pin.title, archiveState: current.archiveState, context: current.context,
-      lastCompletedSeq: current.lastCompletedSeq, lastReadSeq: current.lastReadSeq,
+      lastCompletedSeq: current.lastCompletedSeq, lastReadSeq: current.lastReadSeq, markedUnreadSeq: current.markedUnreadSeq,
       machineName: machine.name, online: machine.online, loaded: fleet.machines.some(machine => machine.id === pin.machineId) }]
   }))
 
@@ -97,7 +97,7 @@ export const usePinnedSessionsStore = defineStore("pinned-sessions", () => {
         if (!current() || !isPinned(item.machineId, item.sessionId) || fleet.machines.some(machine => machine.id === item.machineId)) return
         metadata.value[key(item.machineId, item.sessionId)] = {
           working: snapshotIsWorking(snapshot), title: snapshot.session.title, archiveState: snapshot.session.archiveState, context: snapshot.session.context,
-          lastCompletedSeq: snapshot.session.lastCompletedSeq, lastReadSeq: snapshot.session.lastReadSeq,
+          lastCompletedSeq: snapshot.session.lastCompletedSeq, lastReadSeq: snapshot.session.lastReadSeq, markedUnreadSeq: snapshot.session.markedUnreadSeq,
         }
         if (snapshot.session.archiveState === "archived") {
           save(pins.value.filter(pin => pin.machineId !== item.machineId || pin.sessionId !== item.sessionId))

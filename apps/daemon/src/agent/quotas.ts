@@ -9,7 +9,20 @@ export interface SessionAdmission {
 }
 export interface AdmissionRequest {
   operationId: string
-  kind: "create" | "fork"
+  kind: "create" | "fork" | "restore"
+  sessionId?: string
+}
+
+export class SessionLimitReachedError extends Error {
+  readonly code = "active_session_limit"
+  constructor(message = "Team Session allowance reached") { super(message) }
+}
+
+function isSessionLimitError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false
+  const record = error as { status?: unknown; code?: unknown; message?: unknown }
+  return record.code === "active_session_limit"
+    || (record.status === 409 && record.code === "conflict" && record.message === "active_session_limit")
 }
 export interface AgentQuotaAuthority {
   turnLimit(): Promise<number | null>
@@ -39,7 +52,12 @@ export class CentralAgentQuotas implements AgentQuotaAuthority {
     return limit as number | null
   }
   async reserve(request: AdmissionRequest): Promise<SessionAdmission> {
-    return admission(await this.#request("POST", "/api/daemon/session-admissions", request))
+    try {
+      return admission(await this.#request("POST", "/api/daemon/session-admissions", request))
+    } catch (error) {
+      if (isSessionLimitError(error)) throw new SessionLimitReachedError()
+      throw error
+    }
   }
   async list(): Promise<SessionAdmission[]> {
     const value = await this.#request("GET", "/api/daemon/session-admissions") as { admissions?: unknown }
@@ -141,7 +159,11 @@ export class SessionAdmissions {
     this.#active.add(command.operationId)
     try {
       await this.reconcile()
-      const receipt = await this.#authority.reserve({ operationId: command.operationId, kind })
+      const receipt = await this.#authority.reserve({
+        operationId: command.operationId,
+        kind,
+        ...(kind === "restore" ? { sessionId: command.sessionId } : {}),
+      })
       if (receipt.generation !== command.operationId || receipt.status === "released") throw new Error("This Session admission is no longer available")
       let session: AgentSessionRecord
       try { session = await allocate(receipt.generation) }
@@ -173,6 +195,7 @@ export class SessionAdmissions {
     const generation = session.admissionGeneration
     if (!generation) return
     await this.#authority.confirm(generation, session.id)
+    if (session.archiveState === "archived") await this.#authority.release(generation, session.id)
   }
 
   reconcile(): Promise<void> {
@@ -189,6 +212,13 @@ export class SessionAdmissions {
         if (active.has(receipt.generation) || this.#active.has(receipt.generation) || receipt.status === "released") continue
         const current = generations.get(receipt.generation)
         if (current) {
+          if (current.archiveState === "archived") {
+            if (receipt.status !== "committed" || receipt.sessionId !== current.id) {
+              await this.#authority.confirm(receipt.generation, current.id)
+            }
+            await this.#authority.release(receipt.generation, current.id)
+            continue
+          }
           if (receipt.status === "committed" && receipt.sessionId === current.id) continue
           await this.synchronize(current)
         } else if (receipt.status === "reserved") await this.#authority.cancel(receipt.generation)
