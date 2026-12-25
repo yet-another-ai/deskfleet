@@ -11,7 +11,11 @@ if (process.platform === "linux" || process.platform === "win32" || process.plat
     : execFileSync("rustc", ["--print", "host-tuple"], { cwd: root, encoding: "utf8" }).trim()
   // CI's workspace release build already produced this executable.
   if (process.env.DESKFLEET_NATIVE_PREBUILT !== "1") {
-    execFileSync("cargo", ["build", "-p", "deskfleet-native-ui", "--bin", "deskfleet-native-ui", "--release", "--locked", "--target", target], { cwd: root, stdio: "inherit" })
+    execFileSync("cargo", ["build", "-p", "deskfleet-native-ui", "--bin", "deskfleet-native-ui", "--release", "--locked", "--target", target], {
+      cwd: root, stdio: "inherit",
+      // Keep local cross-builds on the same CoreMedia ABI as build:macos-x64.
+      env: macIntel ? { ...process.env, MACOSX_DEPLOYMENT_TARGET: "11.0" } : process.env,
+    })
   }
   const output = resolve(import.meta.dirname, "../out/native")
   await mkdir(output, { recursive: true })

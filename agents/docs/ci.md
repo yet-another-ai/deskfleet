@@ -202,15 +202,19 @@ source maps and updater metadata. The Intel job retains a 90-minute budget.
 
 For `macos-x64`, the workspace install includes arm64 tooling and x64 optional
 dependencies. `mise run build:macos-x64` compiles the server, Node addon and
-native UI for `x86_64-apple-darwin`. A headless invocation without the desktop
-target still builds just the server and daemon. Bun embeds the target addon,
-and Electron's main bundle includes the same file. The Intel job skips Web
-compilation because Linux x64 supplies the published Web bundle.
+native UI for `x86_64-apple-darwin`. The Rust build targets macOS 11 to match
+arm64 and avoid the older CoreMedia redirect to `@rpath/libswiftCoreMedia.dylib`.
+Without `DESKFLEET_BUILD_PLATFORM`, the task still builds just the server
+and daemon. Bun embeds the target addon, and Electron's main bundle includes
+the same file. The Intel job skips Web compilation because Linux x64 supplies
+the published Web bundle.
 
 Use a clean checkout for the Intel job. The first Electron install selects
-x64 for the pre-package DSH smoke test. The offline DSH deploy selects x64
-prebuilds and restores the PTY helper's executable bit without running host
-install scripts. Both unsigned and signed packaging target x64 explicitly.
+x64 for the pre-package DSH smoke test. Under Rosetta, the DSH command probes
+allow 90 seconds each and the full ACP session check allows 180 seconds.
+The offline DSH deploy selects x64 prebuilds and restores the PTY helper's
+executable bit without running host install scripts. Both unsigned and
+signed packaging target x64 explicitly.
 Before upload, `lipo` checks the server, daemon, Electron executable, addon,
 AUV, native UI and Share Extension. Rosetta runs the server help, standalone
 daemon smoke test, packaged addon and packaged DSH checks.

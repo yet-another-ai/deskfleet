@@ -151,6 +151,9 @@ run = "node scripts/build-daemon.ts"
 
 [tasks."build:macos-x64"]
 description = "Cross-compile the Intel macOS server and standalone daemon on Apple Silicon"
+# Match the arm64 deployment floor. With rustc's Intel default (10.12), Xcode 27
+# redirects CoreMedia to @rpath/libswiftCoreMedia.dylib, which Bun cannot load.
+env = { MACOSX_DEPLOYMENT_TARGET = "11.0" }
 depends = ["install"]
 run = [
   'test "$(uname -sm)" = "Darwin arm64"',

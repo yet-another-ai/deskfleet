@@ -45,10 +45,10 @@ for (const stage of stages) {
         import { writeFileSync } from "node:fs"
         import { syncBuiltinESMExports } from "node:module"
         Object.defineProperty(process, "platform", { value: ${JSON.stringify(stage.platform)} })
-        childProcess.execFileSync = (command, args) => {
+        childProcess.execFileSync = (command, args, options) => {
           if (command === "rustc") return "fixture-target\\n"
           if (command !== "cargo") throw new Error("Unexpected command: " + command)
-          writeFileSync(${JSON.stringify(calls)}, JSON.stringify(args))
+          writeFileSync(${JSON.stringify(calls)}, JSON.stringify({ args, minOS: options.env?.MACOSX_DEPLOYMENT_TARGET }))
           for (const binary of ${JSON.stringify(binaries)}) writeFileSync(binary, "freshly compiled binary")
         }
         syncBuiltinESMExports()
@@ -74,7 +74,9 @@ for (const stage of stages) {
       }
       assert.equal(existsSync(calls), mode === "local")
       if (cross && mode === "local") {
-        assert.deepEqual(JSON.parse(readFileSync(calls, "utf8")).slice(-2), ["--target", "x86_64-apple-darwin"])
+        const cargo = JSON.parse(readFileSync(calls, "utf8"))
+        assert.deepEqual(cargo.args.slice(-2), ["--target", "x86_64-apple-darwin"])
+        assert.equal(cargo.minOS, "11.0")
       }
     })
   }
