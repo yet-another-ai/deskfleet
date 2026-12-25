@@ -152,12 +152,14 @@ scheduled-task refreshes opt into `user`. Calls that can serve both automatic
 and interactive reads keep `unknown`; a GET or RPC name alone does not establish
 that a request runs in the background.
 
-A background `terminalList`, `systemStatus`, or `providerList` HTTP 503 with
-the application code `machine_offline` is a normal refresh outcome when the
-control route disappears. It produces no Sentry event. HTTP 503 without that
-code, `machine_busy`, non-background failures, and HTTP 504 follow normal
-reporting. The caller still receives the failure and retains its cached data
-until the next successful refresh.
+Any HTTP 503 with the structured application code `machine_offline` is a normal
+offline or disconnected-route outcome across machine RPC and peer routes,
+regardless of trigger (`background`, `user`, or `unknown`). It produces no
+Sentry event on either handled or unhandled paths. HTTP 503 without that code,
+`machine_busy`, `turn_service_unavailable`, and HTTP 504 follow normal
+reporting. The caller still receives the rejected failure with
+`apiErrorCode: "machine_offline"` so UI offline handling and cached-data
+fallback remain unchanged.
 
 Only handled background network/timeouts, HTTP 429, and HTTP 5xx are collapsed.
 The first error is sent immediately. Matching failures within the next minute

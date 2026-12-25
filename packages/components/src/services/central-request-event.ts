@@ -11,17 +11,15 @@ export function centralRequestFingerprint(diagnostics: CentralRequestDiagnostics
   return ["central-request", transport, method, route, rpcMethod ?? "", kind, phase, failureIdentity(diagnostics).failure]
 }
 
-const backgroundOfflineRpcMethods = new Set(["terminalList", "systemStatus", "providerList"])
-
-export function isBackgroundMachineOffline({ trigger, rpcMethod, kind, status, apiErrorCode }: CentralRequestDiagnostics): boolean {
-  return trigger === "background" && rpcMethod !== undefined && backgroundOfflineRpcMethods.has(rpcMethod) && kind === "http" && status === 503 && apiErrorCode === "machine_offline"
+export function isMachineOffline({ kind, status, apiErrorCode }: CentralRequestDiagnostics): boolean {
+  return kind === "http" && status === 503 && apiErrorCode === "machine_offline"
 }
 
 export function prepareCentralRequest(event: Event, hint: EventHint): Event | null {
   const error = hint.originalException
   if (!(error instanceof CentralRequestError)) return event
   const { method, route, rpcMethod, elapsedMs, causes, kind, phase, status, apiErrorCode, requestId, spannedSuspend, transport, trigger = "unknown", online, visibility } = error.diagnostics
-  if (kind === "cancelled" || isBackgroundMachineOffline(error.diagnostics)) return null
+  if (kind === "cancelled" || isMachineOffline(error.diagnostics)) return null
   const { codes, failure } = failureIdentity(error.diagnostics)
   const exception = event.exception?.values?.at(-1)
   if (exception) {
