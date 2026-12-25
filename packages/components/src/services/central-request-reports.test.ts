@@ -69,7 +69,7 @@ test("background summaries keep API-coded failures separate from unclassified HT
   vi.useFakeTimers()
   const emit = vi.fn()
   const reports = new CentralRequestReports(emit)
-  for (const code of ["machine_offline", undefined, "machine_offline", undefined, undefined]) {
+  for (const code of ["machine_busy", undefined, "machine_busy", undefined, undefined]) {
     const error = new HttpError(503, "request failed", undefined, code)
     error.diagnostics.trigger = "background"
     reports.capture(error)
@@ -78,6 +78,6 @@ test("background summaries keep API-coded failures separate from unclassified HT
   reports.flush()
   const summaries = emit.mock.calls.filter(([, repetition]) => repetition.summary)
   expect(summaries.map(([error, repetition]) => [error.diagnostics.apiErrorCode, repetition.occurrences])).toEqual([
-    ["machine_offline", 1], [undefined, 2],
+    ["machine_busy", 1], [undefined, 2],
   ])
 })

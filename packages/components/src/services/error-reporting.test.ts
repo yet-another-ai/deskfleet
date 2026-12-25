@@ -288,86 +288,71 @@ test("desktop HTTP error codes survive IPC into Sentry without changing issue gr
     context: vi.fn(), onEvent: () => () => {},
   }, captureCentralRequestError)
   try {
-    for (const code of ["machine_offline", "machine_busy", "private-code", undefined]) {
+    fetch.mockResolvedValueOnce(new Response(JSON.stringify({ error: { code: "machine_offline", message: "private-response" } }), { status: 503 }))
+    const offline = await central.rpc("private-team", "private-machine", "terminalList", {}).catch(error => error)
+    expect(offline).toMatchObject({ diagnostics: { status: 503, apiErrorCode: "machine_offline" } })
+    for (const code of ["machine_busy", "turn_service_unavailable", "private-code", undefined]) {
       fetch.mockResolvedValueOnce(new Response(JSON.stringify({ error: { code, message: "private-response" } }), { status: 503 }))
       await central.rpc("private-team", "private-machine", "terminalList", {}).catch(() => {})
     }
     await flushSdk()
     expect(events()).toHaveLength(4)
-    expect(events().map(event => event.tags?.["central.api_error_code"])).toEqual(["machine_offline", "machine_busy", undefined, undefined])
-    expect(events().map(event => event.contexts?.central_request?.api_error_code)).toEqual(["machine_offline", "machine_busy", undefined, undefined])
+    expect(events().map(event => event.tags?.["central.api_error_code"])).toEqual(["machine_busy", "turn_service_unavailable", undefined, undefined])
+    expect(events().map(event => event.contexts?.central_request?.api_error_code)).toEqual(["machine_busy", "turn_service_unavailable", undefined, undefined])
     const fingerprint = ["central-request", "node_fetch", "POST", "/api/teams/:teamId/machines/:machineId/rpc", "terminalList", "http", "response_body", "HTTP 503"]
     expect(events().map(event => event.fingerprint)).toEqual([fingerprint, fingerprint, fingerprint, fingerprint])
     for (const secret of ["private", "fleet.example"]) expect(JSON.stringify(events())).not.toContain(secret)
   } finally { http.dispose() }
 })
 
-test("background terminal lists suppress only the structured offline response in Sentry", async () => {
-  initializeErrorReporting("web")
-  const fetch = vi.fn<typeof globalThis.fetch>()
-  vi.stubGlobal("fetch", fetch)
-  const adapter = await browserClient("https://fleet.example", captureCentralRequestError, { cookieAuth: false })
-  const central = adapter.central as HttpCentralClient
-  const target = { id: "machine", teamId: "team", name: "Machine", originId: "origin", localMachineId: "local", capabilities: {}, online: true }
-  const remote = remoteMachineClient(adapter, central, target)
-  const failure = (status: number, code?: string) => Response.json({ error: { code, message: "Machine request failed" } }, { status })
-  try {
-    fetch.mockResolvedValueOnce(failure(503, "machine_offline"))
-    const offline = await remote.api.terminal.list().catch(error => error)
-    expect(offline).toMatchObject({ message: "Machine request failed", diagnostics: { status: 503, apiErrorCode: "machine_offline", trigger: "background" } })
-    dispatchUnhandledRejection(offline)
-    await flushSdk()
-    expect(events()).toHaveLength(0)
-
-    fetch.mockResolvedValueOnce(failure(503, "machine_busy"))
-      .mockResolvedValueOnce(failure(503))
-      .mockResolvedValueOnce(failure(504, "daemon_timeout"))
-      .mockResolvedValueOnce(failure(503, "machine_offline"))
-    for (const status of [503, 503, 504]) await expect(remote.api.terminal.list()).rejects.toMatchObject({ status })
-    await expect(remote.api.terminal.dial({ mode: "resume", terminalId: "shell" })).rejects.toMatchObject({ status: 503 })
-    await flushSdk()
-    expect(events().map(event => [event.tags?.["central.rpc_method"], event.tags?.["central.status"], event.tags?.["central.api_error_code"], event.tags?.["central.trigger"]])).toEqual([
-      ["terminalList", "503", "machine_busy", "background"],
-      ["terminalList", "503", undefined, "background"],
-      ["terminalList", "504", "daemon_timeout", "background"],
-      ["terminalDial", "503", "machine_offline", "user"],
-    ])
-  } finally {
-    remote.dispose()
-    central.dispose()
-  }
-})
-
-test("background systemStatus polling suppresses only structured machine_offline 503 responses", async () => {
+test("structured machine_offline 503 responses are suppressed in Sentry across triggers and routes while other server failures still report", async () => {
   initializeErrorReporting("web")
   const fetch = vi.fn<typeof globalThis.fetch>()
   vi.stubGlobal("fetch", fetch)
   const adapter = await browserClient("https://fleet.example", captureCentralRequestError, { cookieAuth: false })
   const central = adapter.central as HttpCentralClient
   const automatic = withCentralRequestTrigger(central, "background")
+  const user = withCentralRequestTrigger(central, "user")
   const target = { id: "machine", teamId: "team", name: "Machine", originId: "origin", localMachineId: "local", capabilities: {}, online: true }
   const remote = remoteMachineClient(adapter, central, target)
   const failure = (status: number, code?: string) => Response.json({ error: { code, message: "Machine request failed" } }, { status })
   try {
-    fetch.mockResolvedValueOnce(failure(503, "machine_offline"))
-    const offline = await automatic.rpc("team", "machine", "systemStatus", {}).catch(error => error)
-    expect(offline).toMatchObject({ message: "Machine request failed", diagnostics: { status: 503, apiErrorCode: "machine_offline", trigger: "background" } })
-    dispatchUnhandledRejection(offline)
+    const offlineCalls = [
+      () => remote.api.terminal.list(),
+      () => remote.api.terminal.dial({ mode: "resume", terminalId: "shell" }),
+      () => automatic.rpc("team", "machine", "systemStatus", {}),
+      () => remote.api.system!.status(),
+      () => remote.api.providers.list({ background: true }),
+      () => remote.api.providers.list(),
+      () => user.rpc("team", "machine", "providerProbe", { provider: { template: "codex", name: "Codex", env: {} } }),
+      () => automatic.rpc("team", "machine", "_deskfleet/agent/configuration", { provider: "codex" }),
+      () => central.rpc("team", "machine", "_deskfleet/command/get", { operationId: "op-1" }),
+      () => automatic.rpc("team", "machine", "_deskfleet/session/list", {}),
+      () => central.closePeer("peer-1"),
+    ]
+    for (const call of offlineCalls) {
+      fetch.mockResolvedValueOnce(failure(503, "machine_offline"))
+      const offline = await call().catch(error => error)
+      expect(offline).toMatchObject({ message: "Machine request failed", diagnostics: { status: 503, apiErrorCode: "machine_offline" } })
+      dispatchUnhandledRejection(offline)
+    }
     await flushSdk()
     expect(events()).toHaveLength(0)
 
     fetch.mockResolvedValueOnce(failure(503, "machine_busy"))
       .mockResolvedValueOnce(failure(503))
       .mockResolvedValueOnce(failure(504, "daemon_timeout"))
-      .mockResolvedValueOnce(failure(503, "machine_offline"))
-    for (const status of [503, 503, 504]) await expect(automatic.rpc("team", "machine", "systemStatus", {})).rejects.toMatchObject({ status })
-    await expect(remote.api.system!.status()).rejects.toMatchObject({ status: 503 })
+      .mockResolvedValueOnce(failure(500, "machine_offline"))
+    await expect(remote.api.terminal.list()).rejects.toMatchObject({ status: 503 })
+    await expect(automatic.rpc("team", "machine", "systemStatus", {})).rejects.toMatchObject({ status: 503 })
+    await expect(user.rpc("team", "machine", "providerProbe", { provider: { template: "codex", name: "Codex", env: {} } })).rejects.toMatchObject({ status: 504 })
+    await expect(central.rpc("team", "machine", "_deskfleet/command/get", { operationId: "op-1" })).rejects.toMatchObject({ status: 500 })
     await flushSdk()
     expect(events().map(event => [event.tags?.["central.rpc_method"], event.tags?.["central.status"], event.tags?.["central.api_error_code"], event.tags?.["central.trigger"]])).toEqual([
-      ["systemStatus", "503", "machine_busy", "background"],
+      ["terminalList", "503", "machine_busy", "background"],
       ["systemStatus", "503", undefined, "background"],
-      ["systemStatus", "504", "daemon_timeout", "background"],
-      ["systemStatus", "503", "machine_offline", "unknown"],
+      ["providerProbe", "504", "daemon_timeout", "user"],
+      ["_deskfleet/command/get", "500", "machine_offline", "unknown"],
     ])
   } finally {
     remote.dispose()
@@ -387,38 +372,6 @@ test("caller cancellation is ignored while deadlines still report a timeout", as
   await flushSdk()
   expect(events()).toHaveLength(1)
   expect(events()[0]?.tags?.["central.failure_kind"]).toBe("timeout")
-})
-
-test("background providerList suppresses only structured machine_offline 503 responses", async () => {
-  initializeErrorReporting("web")
-  const fetch = vi.fn<typeof globalThis.fetch>()
-  vi.stubGlobal("fetch", fetch)
-  const adapter = await browserClient("https://fleet.example", captureCentralRequestError, { cookieAuth: false })
-  const central = adapter.central as HttpCentralClient
-  const target = { id: "machine", teamId: "team", name: "Machine", originId: "origin", localMachineId: "local", capabilities: {}, online: true }
-  const remote = remoteMachineClient(adapter, central, target)
-  const failure = (status: number, code?: string) => Response.json({ error: { code, message: "Machine request failed" } }, { status })
-  try {
-    fetch.mockResolvedValueOnce(failure(503, "machine_offline"))
-    const offline = await remote.api.providers.list({ background: true }).catch(error => error)
-    expect(offline).toMatchObject({ diagnostics: { status: 503, apiErrorCode: "machine_offline", trigger: "background" } })
-    dispatchUnhandledRejection(offline)
-    await flushSdk()
-    expect(events()).toHaveLength(0)
-
-    fetch.mockResolvedValueOnce(failure(503, "machine_busy"))
-      .mockResolvedValueOnce(failure(503, "machine_offline"))
-    await expect(remote.api.providers.list({ background: true })).rejects.toMatchObject({ status: 503 })
-    await expect(remote.api.providers.list()).rejects.toMatchObject({ status: 503 })
-    await flushSdk()
-    expect(events().map(event => [event.tags?.["central.rpc_method"], event.tags?.["central.api_error_code"], event.tags?.["central.trigger"]])).toEqual([
-      ["providerList", "machine_busy", "background"],
-      ["providerList", "machine_offline", "unknown"],
-    ])
-  } finally {
-    remote.dispose()
-    central.dispose()
-  }
 })
 
 test("remoteMachineClient attributes explicit background reads without reclassifying default reads", async () => {
