@@ -52,7 +52,8 @@ pub(super) struct PlatformInput {
     scroll_gesture: ScrollGesture,
     clicks: [Option<Click>; 5],
     clipboard: crate::macos_clipboard::MacOsClipboard,
-    focus: crate::macos_focus::MacOsFocusMonitor,
+    focus: crate::focus::FocusProbe<CGRect>,
+    _observers: crate::background_poll::ObserverRuntime,
     user_activity: UserActivity,
 }
 
@@ -162,6 +163,7 @@ impl PlatformInput {
             .contains(CGEventFlags::MaskAlphaShift);
         let mut user_activity = UserActivity::new();
         user_activity.declare();
+        let observers = crate::background_poll::ObserverRuntime::new()?;
         Ok(Self {
             display_id,
             source,
@@ -172,8 +174,9 @@ impl PlatformInput {
             scroll_remainder: [0.0; 2],
             scroll_gesture: ScrollGesture::default(),
             clicks: [None; 5],
-            clipboard: crate::macos_clipboard::MacOsClipboard::new(),
-            focus: crate::macos_focus::MacOsFocusMonitor::new(),
+            clipboard: crate::macos_clipboard::MacOsClipboard::new(&observers),
+            focus: crate::macos_focus::probe(&observers),
+            _observers: observers,
             user_activity,
         })
     }
@@ -188,6 +191,10 @@ impl PlatformInput {
 
     pub(super) fn set_clipboard(&mut self, text: &str) -> Result<()> {
         self.clipboard.set_text(text)
+    }
+
+    pub(super) fn clipboard_unchanged(&self) -> bool {
+        self.clipboard.unchanged()
     }
 
     pub(super) fn poll_clipboard(&mut self) -> Result<Option<String>> {
@@ -248,6 +255,9 @@ impl PlatformInput {
         let flags = self.flags();
         self.post(&event, flags)?;
         self.buttons[usize::from(button)] = pressed;
+        if button == 0 && !pressed {
+            self.focus.invalidate();
+        }
         self.clicks[usize::from(button)] = Some(click);
         Ok(())
     }

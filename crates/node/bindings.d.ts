@@ -312,7 +312,7 @@ export type LocalApplicationKind = 'editor' | 'terminal' | 'fileManager'
 export type LocalNetworkAccessRequest = 'attempted' | 'unavailable' | 'not-required'
 
 /** Lock the current interactive OS session for the privacy screen emergency action. */
-export declare function lockScreen(): void
+export declare function lockScreen(): Promise<void>
 
 /** The capture worker's latest media failure, if `startDesktop` observed it first. */
 export interface MediaFailure {

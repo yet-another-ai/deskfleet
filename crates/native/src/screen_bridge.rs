@@ -5,7 +5,7 @@
 //! bridge self-describes its `scope` (`"self"` or `"external"`), displays,
 //! codecs (`h264`, `h265`, `av1`), and input capability over `INFO`.
 
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::time::{Duration, Instant};
 
@@ -16,6 +16,7 @@ use deskfleet_input::{Backend, InputError};
 use serde::Deserialize;
 
 use crate::desktop_access::DesktopAccess;
+use crate::input::socket::{ClipboardSink, InputSocket};
 use crate::media::{
     DesktopConfig, MediaError, Packet, budget::CaptureBudget, pipeline::CaptureBatch,
 };
@@ -577,8 +578,7 @@ impl ScreenBridgeCapture {
 }
 
 pub(crate) struct ScreenBridgeInput {
-    writer: TcpStream,
-    reader: BufReader<TcpStream>,
+    socket: InputSocket,
 }
 
 #[derive(Deserialize)]
@@ -622,15 +622,9 @@ impl ScreenBridgeInput {
             let reason = reply.strip_prefix("ERR ").unwrap_or(&reply);
             return Err(InputError::Platform(reason.to_owned()));
         }
-        let reader_stream = stream
-            .try_clone()
-            .map_err(|e| InputError::Platform(e.to_string()))?;
-        reader_stream
-            .set_read_timeout(Some(POLL_TIMEOUT))
-            .map_err(|e| InputError::Platform(e.to_string()))?;
+
         Ok(Self {
-            writer: stream,
-            reader: BufReader::new(reader_stream),
+            socket: InputSocket::tcp(stream, read_host_clipboard)?,
         })
     }
 
@@ -638,9 +632,7 @@ impl ScreenBridgeInput {
         let mut line =
             serde_json::to_string(&value).map_err(|e| InputError::Platform(e.to_string()))?;
         line.push('\n');
-        self.writer
-            .write_all(line.as_bytes())
-            .map_err(|e| InputError::Platform(e.to_string()))
+        self.socket.write(line.as_bytes())
     }
 }
 
@@ -662,43 +654,60 @@ impl Backend for ScreenBridgeInput {
     }
 
     fn set_clipboard(&mut self, text: &str) -> Result<(), InputError> {
+        self.socket.begin_clipboard_write();
         self.send_json(serde_json::json!({ "t": "clip", "s": text }))
     }
 
+    fn clipboard_unchanged(&self) -> bool {
+        self.socket.clipboard_unchanged()
+    }
+
     fn poll_clipboard(&mut self) -> Result<Option<String>, InputError> {
-        let mut latest = None;
+        self.socket.poll_clipboard()
+    }
+}
+
+async fn read_host_clipboard(
+    mut reader: impl tokio::io::AsyncBufRead + Unpin,
+    sink: ClipboardSink,
+) -> io::Result<()> {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt};
+
+    // An escaped JSON character can occupy six bytes. Drain oversized lines
+    // in bounded chunks so a subsequent event still starts at its own delimiter.
+    const LIMIT: u64 = (6 * deskfleet_input::MAX_CLIPBOARD_BYTES + 128) as u64;
+    let mut line = Vec::new();
+    while !reader.fill_buf().await?.is_empty() {
+        let revision = sink.revision();
+        let mut oversized = false;
         loop {
-            let mut line = String::new();
-            match self.reader.read_line(&mut line) {
-                Ok(0) => return Ok(latest),
-                Ok(_) => {
-                    if let Ok(event) = serde_json::from_str::<HostInputEvent>(line.trim())
-                        && event.t == "clip"
-                        && !event.s.is_empty()
-                        && event.s.len() <= deskfleet_input::MAX_CLIPBOARD_BYTES
-                    {
-                        latest = Some(event.s);
-                    }
-                }
-                Err(e)
-                    if matches!(
-                        e.kind(),
-                        io::ErrorKind::WouldBlock
-                            | io::ErrorKind::TimedOut
-                            | io::ErrorKind::Interrupted
-                    ) =>
-                {
-                    return Ok(latest);
-                }
-                Err(e) => return Err(InputError::Platform(e.to_string())),
+            line.clear();
+            if (&mut reader)
+                .take(LIMIT)
+                .read_until(b'\n', &mut line)
+                .await?
+                == 0
+            {
+                return Ok(());
             }
+            if line.ends_with(b"\n") {
+                break;
+            }
+            oversized = true;
+        }
+        if !oversized
+            && let Ok(event) = serde_json::from_slice::<HostInputEvent>(&line)
+            && event.t == "clip"
+        {
+            sink.publish(revision, event.s);
         }
     }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use std::io::Cursor;
+    use std::io::{BufRead, BufReader, Cursor};
     use std::net::TcpListener;
 
     use super::*;
@@ -862,11 +871,11 @@ mod tests {
 
     #[test]
     fn forwards_input_events_and_receives_clipboard() {
+        let runtime = crate::input::socket::test_runtime();
+        let _context = runtime.enter();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap().to_string();
-        // Rendezvous so poll_clipboard runs only after host clips are on the wire.
-        // A single 15ms poll can otherwise return None when the server thread is delayed.
-        let (clips_sent, clips_ready) = std::sync::mpsc::sync_channel::<()>(0);
+        let (prefix_sent, prefix_ready) = tokio::sync::oneshot::channel();
         let server = std::thread::spawn(move || {
             let (mut s, _) = listener.accept().unwrap();
             let mut reader = BufReader::new(s.try_clone().unwrap());
@@ -878,14 +887,20 @@ mod tests {
             reader.read_line(&mut line).unwrap();
             assert_eq!(line.trim(), "INPUT");
             s.write_all(b"OK\n").unwrap();
+            let mut received = Vec::new();
+            for _ in 0..5 {
+                line.clear();
+                reader.read_line(&mut line).unwrap();
+                received.push(line.trim().to_owned());
+            }
             s.write_all(br#"{"t":"clip","s":""}"#).unwrap();
             s.write_all(b"\n").unwrap();
-            s.write_all(br#"{"t":"clip","s":"from-host"}"#).unwrap();
-            s.write_all(b"\n").unwrap();
-            s.flush().unwrap();
-            clips_sent.send(()).unwrap();
-
-            let mut received = Vec::new();
+            s.write_all(br#"{"t":"clip","s":"from-"#).unwrap();
+            prefix_sent.send(()).unwrap();
+            line.clear();
+            reader.read_line(&mut line).unwrap();
+            received.push(line.trim().to_owned());
+            s.write_all(b"host\"}\n").unwrap();
             loop {
                 line.clear();
                 if reader.read_line(&mut line).unwrap() == 0 {
@@ -902,15 +917,14 @@ mod tests {
         input.wheel(1.5, -12.0).unwrap();
         input.key("KeyA", true, false).unwrap();
         input.set_clipboard("to-host").unwrap();
-        clips_ready.recv().unwrap();
-        // poll_clipboard drains until the 15ms socket timeout; a single call can
-        // still return None after only the empty host clip (or on Interrupted).
-        let deadline = Instant::now() + Duration::from_secs(2);
-        let mut received = None;
-        while Instant::now() < deadline && received.is_none() {
-            received = input.poll_clipboard().unwrap();
-        }
-        assert_eq!(received.as_deref(), Some("from-host"));
+        prefix_ready.blocking_recv().unwrap();
+        assert_eq!(input.poll_clipboard().unwrap(), None);
+        input.button(0, false).unwrap();
+        input.socket.wait_for_clipboard();
+        assert_eq!(
+            input.poll_clipboard().unwrap().as_deref(),
+            Some("from-host")
+        );
         drop(input);
 
         let lines = server.join().unwrap();

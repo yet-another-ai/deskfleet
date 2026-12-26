@@ -206,7 +206,7 @@ impl Decoder {
                 buffers::check(result.status, "VideoToolbox output")?;
                 match result.image? {
                     Some(image) if !demand.skip_readback(&self.assembler) => {
-                        Some(buffers::rgba(&image)?)
+                        Some(buffers::bgra(&image)?)
                     }
                     _ => None,
                 }

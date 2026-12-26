@@ -9,10 +9,10 @@ use std::sync::Arc;
 #[cfg(windows)]
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
-#[cfg(windows)]
-use std::sync::mpsc as sync_mpsc;
 #[cfg(any(windows, test))]
 use std::time::Duration;
+#[cfg(windows)]
+use tokio::sync::oneshot;
 
 #[cfg(windows)]
 use portable_pty::{Child, MasterPty};
@@ -150,6 +150,7 @@ impl Handles {
 
 /// Keep this object in the daemon's session registry, independently of peers.
 pub struct Terminal {
+    runtime: Handle,
     handles: Arc<Handles>,
     events: AsyncMutex<mpsc::Receiver<TerminalEvent>>,
     shutdown: watch::Sender<bool>,
@@ -225,11 +226,12 @@ impl Terminal {
                 });
                 let (events, receiver) = mpsc::channel(OUTPUT_QUEUE_CHUNKS);
                 let terminal = Self {
+                    runtime: runtime.clone(),
                     handles: Arc::clone(&handles),
                     events: AsyncMutex::new(receiver),
                     shutdown,
                 };
-                let (read_done, read_finished) = sync_mpsc::channel();
+                let (read_done, read_finished) = oneshot::channel();
                 let reader_events = events.clone();
                 let mut reader_cancelled = cancelled.clone();
                 let reader_runtime = runtime.clone();
@@ -257,12 +259,7 @@ impl Terminal {
                         let _ = read_done.send(());
                     })
                     .map_err(|error| backend("start reader", error))?;
-                std::thread::Builder::new()
-                    .name("deskfleet-pty-wait".into())
-                    .spawn(move || {
-                        wait_for_exit(&handles, read_finished, &events, cancelled, &runtime);
-                    })
-                    .map_err(|error| backend("start reaper", error))?;
+                runtime.spawn(wait_for_exit(handles, read_finished, events, cancelled));
                 Ok(terminal)
             }
         })
@@ -350,13 +347,11 @@ impl Drop for Terminal {
             let handles = Arc::clone(&self.handles);
             // Finalization may run on Node's event loop, where kill/wait must
             // never block. Explicit close remains the normal shutdown path.
-            let _ = std::thread::Builder::new()
-                .name("deskfleet-pty-close".into())
-                .spawn(move || {
-                    if let Err(error) = handles.close() {
-                        tracing::warn!(%error, "terminal cleanup failed");
-                    }
-                });
+            self.runtime.spawn_blocking(move || {
+                if let Err(error) = handles.close() {
+                    tracing::warn!(%error, "terminal cleanup failed");
+                }
+            });
         }
     }
 }
@@ -447,58 +442,59 @@ fn read_output(
 }
 
 #[cfg(windows)]
-fn wait_for_exit(
-    handles: &Handles,
-    read_finished: sync_mpsc::Receiver<()>,
-    events: &mpsc::Sender<TerminalEvent>,
+async fn wait_for_exit(
+    handles: Arc<Handles>,
+    read_finished: oneshot::Receiver<()>,
+    events: mpsc::Sender<TerminalEvent>,
     mut cancelled: watch::Receiver<bool>,
-    runtime: &Handle,
 ) {
+    // try_wait is nonblocking. Never wait for the mutex held by close(),
+    // which may be waiting for process termination on the blocking pool.
+    let mut check = tokio::time::interval(Duration::from_millis(25));
+    check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let status = loop {
-        if *cancelled.borrow() {
-            return;
+        tokio::select! {
+            biased;
+            _ = cancelled.wait_for(|stop| *stop) => return,
+            _ = check.tick() => {}
         }
-        let result = lock(&handles.child).try_wait();
+        let Some(result) = handles.child.try_lock().map(|mut child| child.try_wait()) else {
+            continue;
+        };
         match result {
             Ok(Some(status)) => break status,
-            Ok(None) => std::thread::sleep(Duration::from_millis(25)),
+            Ok(None) => continue,
             Err(error) => {
-                send_event(
-                    events,
-                    TerminalEvent::Error(backend("wait", error).to_string()),
-                    &mut cancelled,
-                    runtime,
-                );
+                let event = TerminalEvent::Error(backend("wait", error).to_string());
+                tokio::select! {
+                    _ = cancelled.wait_for(|stop| *stop) => {},
+                    _ = events.send(event) => {},
+                }
                 return;
             }
         }
     };
     handles.closed.store(true, Ordering::Release);
-    #[cfg(windows)]
-    {
-        // Closing ConPTY terminates its client side and lets the active reader
-        // finish draining output even if a child inherited a console handle.
+    // Closing ConPTY may block while its reader drains inherited output.
+    let closing = tokio::task::spawn_blocking(move || {
         lock(&handles.writer).take();
         lock(&handles.master).take();
-    }
-    // Preserve output-before-exit ordering even if the bounded queue is full.
-    loop {
-        match read_finished.recv_timeout(Duration::from_millis(25)) {
-            Ok(()) | Err(sync_mpsc::RecvTimeoutError::Disconnected) => break,
-            Err(sync_mpsc::RecvTimeoutError::Timeout) if *cancelled.borrow() => return,
-            Err(sync_mpsc::RecvTimeoutError::Timeout) => {}
+    });
+    let drain = async {
+        if let Err(error) = closing.await {
+            tracing::warn!(%error, "terminal handle cleanup failed");
         }
+        let _ = read_finished.await;
+        let _ = events
+            .send(TerminalEvent::Exit {
+                exit_code: status.exit_code(),
+            })
+            .await;
+    };
+    tokio::select! {
+        _ = cancelled.wait_for(|stop| *stop) => {},
+        _ = drain => {},
     }
-    lock(&handles.writer).take();
-    lock(&handles.master).take();
-    send_event(
-        events,
-        TerminalEvent::Exit {
-            exit_code: status.exit_code(),
-        },
-        &mut cancelled,
-        runtime,
-    );
 }
 
 #[cfg(test)]

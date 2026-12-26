@@ -4,6 +4,69 @@ use deskfleet_input::Backend;
 
 use super::*;
 
+struct BlockedPointer {
+    started: Option<oneshot::Sender<()>>,
+    resume: Option<oneshot::Receiver<()>>,
+}
+
+impl Backend for BlockedPointer {
+    fn move_pointer(&mut self, _: f64, _: f64) -> Result<()> {
+        self.started.take().unwrap().send(()).unwrap();
+        self.resume.take().unwrap().blocking_recv().unwrap();
+        Ok(())
+    }
+
+    fn button(&mut self, _: u8, _: bool) -> Result<()> {
+        unreachable!()
+    }
+
+    fn wheel(&mut self, _: f64, _: f64) -> Result<()> {
+        unreachable!()
+    }
+
+    fn key(&mut self, _: &str, _: bool, _: bool) -> Result<()> {
+        unreachable!()
+    }
+}
+
+#[tokio::test]
+async fn revocation_cancels_waiters_but_keeps_exclusive_control_until_cleanup() {
+    let _control = INPUT_TEST_LOCK.lock().await;
+    let (started, entered) = oneshot::channel();
+    let (resume, gate) = oneshot::channel();
+    let worker = InputWorker::start_with(
+        move || {
+            InputSession::with_backend(|| {
+                Ok(BlockedPointer {
+                    started: Some(started),
+                    resume: Some(gate),
+                })
+            })
+            .map(Session::Local)
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    let event = InputEvent::PointerMove { x: 0.25, y: 0.75 };
+    let in_flight = tokio::spawn(worker.handle(event.clone()));
+    entered.await.unwrap();
+    let queued = tokio::spawn(worker.handle(event.clone()));
+    let late = worker.handle(event);
+    let cleanup = tokio::spawn(worker.stop());
+    timeout(Duration::from_secs(1), async {
+        assert!(in_flight.await.unwrap().is_err());
+        assert!(queued.await.unwrap().is_err());
+        assert!(late.await.is_err());
+    })
+    .await
+    .unwrap();
+    assert!(deskfleet_input::ControlLease::acquire().is_err());
+    resume.send(()).unwrap();
+    cleanup.await.unwrap().unwrap();
+    assert!(deskfleet_input::ControlLease::acquire().is_ok());
+}
+
 struct TestBackend(Arc<Mutex<Vec<String>>>);
 
 impl Backend for TestBackend {

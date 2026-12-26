@@ -68,7 +68,10 @@ async fn video_receiver_negotiates_receives_and_requests_refresh_without_a_sendi
     let mut feedback = sender.events.subscribe();
     receiver.request_keyframe().await.unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
-        while !matches!(feedback.recv().await.unwrap(), PeerEvent::KeyframeRequested) {}
+        while !matches!(
+            feedback.recv().await.unwrap().event,
+            PeerEvent::KeyframeRequested
+        ) {}
     })
     .await
     .expect("receive-only track must deliver PLI to the sender");
@@ -219,7 +222,10 @@ async fn video_receiver_works_without_a_data_channel() {
     let mut feedback = sender.events.subscribe();
     receiver.request_keyframe().await.unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
-        while !matches!(feedback.recv().await.unwrap(), PeerEvent::KeyframeRequested) {}
+        while !matches!(
+            feedback.recv().await.unwrap().event,
+            PeerEvent::KeyframeRequested
+        ) {}
     })
     .await
     .expect("video-only peer should carry PLI");
@@ -555,7 +561,10 @@ async fn media_tracks_send_h265_and_opus_without_capture() {
             .await
             .unwrap();
         tokio::time::timeout(Duration::from_secs(5), async {
-            while !matches!(feedback.recv().await.unwrap(), PeerEvent::KeyframeRequested) {}
+            while !matches!(
+                feedback.recv().await.unwrap().event,
+                PeerEvent::KeyframeRequested
+            ) {}
         })
         .await
         .expect("PLI and FIR should request an encoder keyframe");

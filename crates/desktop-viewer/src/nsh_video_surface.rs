@@ -45,7 +45,11 @@ impl Canvas {
         })
     }
 
-    pub(super) fn update(&mut self, device: &wgpu::Device, planes: &[wgpu::Texture; 3]) {
+    pub(super) fn update(
+        &mut self,
+        device: &wgpu::Device,
+        planes: &crate::yuv_pipeline::YuvPlanes,
+    ) {
         self.planes = Some(self.pipeline.bind(device, planes));
         self.dirty = true;
     }

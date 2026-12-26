@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use bytes::{Bytes, BytesMut};
-use tokio::sync::{Mutex, Semaphore, broadcast};
+use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 use webrtc::data_channel::{DataChannel, DataChannelEvent, RTCDataChannelState};
 
@@ -31,8 +31,7 @@ pub(super) type Channels = Arc<Mutex<HashMap<String, Channel>>>;
 pub(super) async fn register(
     channel: Arc<dyn DataChannel>,
     channels: &Channels,
-    events: &broadcast::Sender<PeerEvent>,
-    data_permits: Arc<Semaphore>,
+    events: &super::events::EventSender,
 ) -> Result<()> {
     let label = channel.label().await?;
     let mut map = channels.lock().await;
@@ -63,19 +62,11 @@ pub(super) async fn register(
                     if message.data.len() > MAX_DATA_MESSAGE_SIZE {
                         PeerEvent::error(PeerError::MessageTooLarge.to_string())
                     } else {
-                        let Ok(permit) = data_permits.acquire().await else {
-                            break;
-                        };
-                        permit.forget();
                         if events
-                            .send(PeerEvent::Data {
-                                label: reader_label.clone(),
-                                data: message.data.freeze(),
-                                is_string: message.is_string,
-                            })
+                            .send_data(&reader_label, message.data.freeze(), message.is_string)
+                            .await
                             .is_err()
                         {
-                            data_permits.add_permits(1);
                             break;
                         }
                         continue;

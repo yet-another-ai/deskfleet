@@ -1,7 +1,7 @@
 //! Electron owns authorization and signaling. This pipe carries no video pixels.
 #![cfg_attr(target_env = "ohos", allow(dead_code))]
 
-use std::io::{self, Write};
+use std::io;
 
 use deskfleet_native::rtc::{IceCandidate, IceServer, VideoCodec};
 use serde::{Deserialize, Serialize};
@@ -214,29 +214,24 @@ use std::sync::Arc;
 
 pub(crate) type Emitter = Box<dyn Fn(String) -> io::Result<()> + Send + Sync>;
 
-#[derive(Clone, Default)]
-pub(crate) struct Sink(Option<Arc<Emitter>>);
+#[derive(Clone)]
+pub(crate) struct Sink(Arc<Emitter>);
 
 impl Sink {
-    #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
     pub(crate) fn callback(emitter: Emitter) -> Self {
-        Self(Some(Arc::new(emitter)))
+        Self(Arc::new(emitter))
     }
 
     pub(crate) fn emit(&self, event: impl Serialize) -> io::Result<()> {
-        if let Some(emitter) = &self.0 {
-            let payload = serde_json::to_string(&event)
-                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-            return emitter(payload);
-        }
-        let mut out = io::stdout().lock();
-        serde_json::to_writer(&mut out, &event)?;
-        out.write_all(b"\n")?;
-        out.flush()
+        let payload = serde_json::to_string(&event)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        (self.0)(payload)
     }
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
-pub(crate) fn emit(event: impl Serialize) -> io::Result<()> {
-    Sink::default().emit(event)
+#[cfg(test)]
+impl Default for Sink {
+    fn default() -> Self {
+        Self::callback(Box::new(|_| Ok(())))
+    }
 }

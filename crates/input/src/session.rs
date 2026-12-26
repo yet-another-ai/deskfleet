@@ -72,8 +72,9 @@ impl<B: Backend> Controller<B> {
     }
 
     pub(super) fn poll_text_input_focus(&mut self) -> Option<TextInputFocus> {
-        let clicked = std::mem::take(&mut self.primary_click_pending);
         let focus = self.backend.poll_text_input_focus()?;
+        // A pending background sample hasn't observed the click yet.
+        let clicked = std::mem::take(&mut self.primary_click_pending);
         let state = TextInputFocus {
             focused: focus.focused,
             secure: focus.secure,
@@ -158,7 +159,9 @@ impl<B: Backend> Controller<B> {
                 self.backend.secure_attention()
             }
             InputEvent::Clipboard { text } => {
-                if self.last_clipboard.as_deref() == Some(text.as_str()) {
+                if self.last_clipboard.as_deref() == Some(text.as_str())
+                    && self.backend.clipboard_unchanged()
+                {
                     return Ok(());
                 }
                 match self.backend.set_clipboard(&text) {
@@ -180,6 +183,7 @@ impl<B: Backend> Controller<B> {
     }
 
     pub(super) fn release_all(&mut self) -> Result<()> {
+        self.primary_click_pending = false;
         let prepared = self.prepare_desktop();
         // A failed rebind leaves the previous desktop selected. Still attempt
         // every release there, including during disconnect and Drop cleanup.
@@ -225,5 +229,7 @@ impl<B: Backend> Drop for Controller<B> {
     }
 }
 
+#[cfg(test)]
+mod observers;
 #[cfg(test)]
 mod tests;

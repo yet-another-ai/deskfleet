@@ -57,6 +57,9 @@ raw-window-handle = { version = "0.6", features = ["std"] }
 [target.'cfg(any(target_os = "android", target_os = "ios", target_env = "ohos", target_os = "macos", target_os = "windows"))'.dependencies]
 pollster = "1.0"
 
+[target.'cfg(all(target_os = "linux", not(target_env = "ohos")))'.dev-dependencies]
+pollster = "1.0"
+
 [target.'cfg(target_os = "android")'.dependencies]
 nsh_android_platform = { package = "nsh-platform-android", version = "=0.10.1", default-features = false, features = ["js", "svg"] }
 jni = "0.22.4"
@@ -118,7 +121,7 @@ windows = { workspace = true, features = [
 [target.'cfg(all(target_os = "linux", not(target_env = "ohos")))'.dependencies]
 gpui_wgpu = { package = "gpui-fast-wgpu", version = "=0.1.24", default-features = false }
 deskfleet-gstreamer-media.workspace = true
-nix = { workspace = true, features = ["poll"] }
+nix = { workspace = true, features = ["poll", "socket"] }
 wayland-backend = { version = "0.3", features = ["client_system", "dlopen"] }
 wayland-client = "0.31"
 x11rb.workspace = true

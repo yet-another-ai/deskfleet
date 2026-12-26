@@ -196,7 +196,7 @@ fn launch_rechecks_installation_and_rejects_unknown_ids_and_invalid_directories(
 }
 
 #[tokio::test]
-async fn reports_spawn_failure_from_launcher_thread() {
+async fn reports_spawn_failure_before_returning() {
     let fixture = Fixture::new("linux");
     let launcher = Launcher::new(
         fixture.root.join("not installed"),

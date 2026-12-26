@@ -9,6 +9,7 @@ use ndk::media::media_codec::{
     MediaFormat,
 };
 
+use crate::frame::yuv420::{Chroma, Layout as OutputLayout};
 use crate::rtp_video::{AccessUnit, Assembler, OutputDemand};
 use crate::{Error, Frame};
 
@@ -40,19 +41,6 @@ struct Decoder {
     format: OutputLayout,
     ticks: u64,
     last_timestamp: Option<u32>,
-}
-
-#[derive(Clone, Copy)]
-struct OutputLayout {
-    width: u32,
-    height: u32,
-    stride: usize,
-    slice_height: usize,
-    crop_left: usize,
-    crop_top: usize,
-    color_format: i32,
-    bt709: bool,
-    full_range: bool,
 }
 
 impl RtpVideoDecoder {
@@ -162,9 +150,15 @@ impl OutputLayout {
                 .max(raw_h),
             crop_left,
             crop_top,
-            color_format: format
+            chroma: if format
                 .i32("color-format")
-                .unwrap_or(COLOR_FORMAT_YUV420_SEMIPLANAR),
+                .unwrap_or(COLOR_FORMAT_YUV420_SEMIPLANAR)
+                == COLOR_FORMAT_YUV420_PLANAR
+            {
+                Chroma::I420
+            } else {
+                Chroma::Nv12
+            },
             bt709: format.i32("color-standard") == Some(1),
             full_range: format.i32("color-range") == Some(1),
         }
@@ -227,7 +221,7 @@ impl Decoder {
                                 .buffer()
                                 .get(offset..offset.saturating_add(size))
                                 .ok_or("MediaCodec output buffer slice out of bounds")?;
-                            decode_yuv_to_rgba(slice, self.format)
+                            self.format.frame(slice, demand.target.as_deref())
                         })
                         .transpose();
                     self.codec.release_output_buffer(output, false)?;
@@ -239,70 +233,4 @@ impl Decoder {
         }
         Ok(None)
     }
-}
-
-fn decode_yuv_to_rgba(data: &[u8], layout: OutputLayout) -> Result<Frame, Error> {
-    let (width, height) = (layout.width as usize, layout.height as usize);
-    if width == 0 || height == 0 {
-        return Err("invalid decoded frame dimensions".into());
-    }
-    let stride = layout.stride.max(layout.crop_left + width);
-    let slice_height = layout.slice_height.max(layout.crop_top + height);
-    let y_plane_size = stride * slice_height;
-    let chroma_rows = (layout.crop_top + height).div_ceil(2);
-    let planar = layout.color_format == COLOR_FORMAT_YUV420_PLANAR;
-    let uv_stride = stride / 2;
-    let u_plane_size = uv_stride * (slice_height / 2);
-    let needed = if planar {
-        y_plane_size + u_plane_size + uv_stride * chroma_rows
-    } else {
-        y_plane_size + stride * chroma_rows
-    };
-    if data.len() < needed {
-        return Err("truncated YUV buffer from MediaCodec".into());
-    }
-    let (scale, red, green_u, green_v, blue) = match (layout.bt709, layout.full_range) {
-        (true, false) => (298, 459, 55, 136, 541),
-        (false, false) => (298, 409, 100, 208, 516),
-        (true, true) => (256, 403, 48, 120, 475),
-        (false, true) => (256, 359, 88, 183, 454),
-    };
-    let luma_offset = if layout.full_range { 0 } else { 16 };
-    let mut pixels = vec![0_u8; width * height * 4];
-    let chroma_data = &data[y_plane_size..];
-
-    for y in 0..height {
-        let src_y = layout.crop_top + y;
-        let luma_row = &data[src_y * stride..];
-        let cy = src_y / 2;
-        for x in 0..width {
-            let src_x = layout.crop_left + x;
-            let luma = i32::from(luma_row[src_x]) - luma_offset;
-            let (u, v) = if planar {
-                let cx = cy * uv_stride + src_x / 2;
-                (
-                    i32::from(chroma_data[cx]) - 128,
-                    i32::from(chroma_data[u_plane_size + cx]) - 128,
-                )
-            } else {
-                let cx = cy * stride + (src_x & !1);
-                (
-                    i32::from(chroma_data[cx]) - 128,
-                    i32::from(chroma_data[cx + 1]) - 128,
-                )
-            };
-            let dst = &mut pixels[(y * width + x) * 4..][..4];
-            dst[0] = ((scale * luma + red * v + 128) >> 8).clamp(0, 255) as u8;
-            dst[1] = ((scale * luma - green_u * u - green_v * v + 128) >> 8).clamp(0, 255) as u8;
-            dst[2] = ((scale * luma + blue * u + 128) >> 8).clamp(0, 255) as u8;
-            dst[3] = 255;
-        }
-    }
-
-    Ok(Frame {
-        width: layout.width,
-        height: layout.height,
-        pixels: crate::FramePixels::Rgba(pixels),
-        ready_at: Instant::now(),
-    })
 }

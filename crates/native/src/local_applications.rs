@@ -36,8 +36,6 @@ pub enum LocalApplicationError {
     InvalidDirectory,
     #[error("failed to start local application: {0}")]
     Launch(#[source] std::io::Error),
-    #[error("local application launcher stopped before reporting its result")]
-    LauncherStopped,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -161,30 +159,23 @@ pub async fn open_local_application(
 }
 
 async fn launch(launcher: Launcher, directory: PathBuf) -> Result<(), LocalApplicationError> {
-    let (sender, receiver) = tokio::sync::oneshot::channel();
-    // Start and reap on the same dedicated thread. A long-lived editor must not
-    // occupy a Tokio blocking worker or delay the Node runtime's shutdown.
-    std::thread::Builder::new()
-        .name("local-application".to_owned())
-        .spawn(move || match launcher.command(&directory).spawn() {
-            Ok(mut child) => {
-                let _ = sender.send(Ok(()));
-                match child.wait() {
-                    Ok(status) if !status.success() => {
-                        tracing::warn!(?status, "local application exited unsuccessfully");
-                    }
-                    Err(error) => {
-                        tracing::warn!(%error, "failed to wait for local application");
-                    }
-                    Ok(_) => {}
-                }
+    // Spawning can touch slow filesystems. Waiting for an editor to exit must
+    // occupy neither a dedicated thread nor a Tokio blocking worker.
+    let mut child = tokio::task::spawn_blocking(move || {
+        tokio::process::Command::from(launcher.command(&directory))
+            .kill_on_drop(false)
+            .spawn()
+    })
+    .await?
+    .map_err(LocalApplicationError::Launch)?;
+    tokio::spawn(async move {
+        match child.wait().await {
+            Ok(status) if !status.success() => {
+                tracing::warn!(?status, "local application exited unsuccessfully");
             }
-            Err(error) => {
-                let _ = sender.send(Err(LocalApplicationError::Launch(error)));
-            }
-        })
-        .map_err(LocalApplicationError::Launch)?;
-    receiver
-        .await
-        .map_err(|_| LocalApplicationError::LauncherStopped)?
+            Err(error) => tracing::warn!(%error, "failed to wait for local application"),
+            Ok(_) => {}
+        }
+    });
+    Ok(())
 }

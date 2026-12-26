@@ -1,5 +1,3 @@
-use std::time::{Duration, Instant};
-
 use x11rb::CURRENT_TIME;
 use x11rb::connection::Connection as _;
 use x11rb::protocol::Event;
@@ -14,7 +12,6 @@ use x11rb::wrapper::ConnectionExt as _;
 use crate::{Result, platform};
 
 const MAX_CLIPBOARD_BYTES: usize = 32 * 1024;
-const CONVERT_TIMEOUT: Duration = Duration::from_millis(40);
 
 pub(crate) struct Clipboard {
     window: Window,
@@ -111,17 +108,8 @@ impl Clipboard {
     pub(crate) fn poll_text(&mut self, connection: &RustConnection) -> Result<Option<String>> {
         let mut received = None;
         self.process_pending_events(connection, &mut received)?;
-        if self.pending_conversion && received.is_none() {
-            let deadline = Instant::now() + CONVERT_TIMEOUT;
-            while self.pending_conversion && Instant::now() < deadline {
-                self.process_pending_events(connection, &mut received)?;
-                if received.is_some() || !self.pending_conversion {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(2));
-            }
-            self.pending_conversion = false;
-        }
+        // An owner responds asynchronously. Leave conversion pending for the
+        // next refresh instead of sleeping on the ordered injection thread.
         Ok(received)
     }
 
@@ -156,7 +144,8 @@ impl Clipboard {
                     }
                 }
                 Event::SelectionNotify(notify)
-                    if notify.requestor == self.window
+                    if self.pending_conversion
+                        && notify.requestor == self.window
                         && notify.selection == self.clipboard_atom =>
                 {
                     self.handle_selection_notify(connection, notify, received)?;

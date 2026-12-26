@@ -3,13 +3,13 @@
 use parking_lot::{Mutex, MutexGuard};
 use std::collections::hash_map::{Entry, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, LazyLock, OnceLock};
+use std::sync::{Arc, LazyLock};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::runtime::{Builder, Runtime};
+use tokio::runtime::Runtime;
 
-use super::{IceCandidate, IceServer, Peer, PeerConfig, PeerEvent, PeerState};
+use super::{IceCandidate, IceServer, Peer, PeerConfig, PeerEvent, PeerState, mobile_runtime};
 
 /// Callback invoked with serialized JSON signaling and lifecycle events.
 pub type EventEmitter = Arc<dyn Fn(String) + Send + Sync>;
@@ -47,23 +47,9 @@ enum PortCommand {
     Close { peer_id: String },
 }
 
-static RUNTIME: OnceLock<Result<Runtime, String>> = OnceLock::new();
 static PEERS: LazyLock<Mutex<HashMap<String, Arc<MobilePortPeer>>>> =
     LazyLock::new(Default::default);
 static EMITTER: Mutex<Option<EventEmitter>> = Mutex::new(None);
-
-fn runtime() -> Result<&'static Runtime, String> {
-    RUNTIME
-        .get_or_init(|| {
-            Builder::new_multi_thread()
-                .worker_threads(2)
-                .enable_all()
-                .build()
-                .map_err(|error| format!("failed to start port forwarding runtime: {error}"))
-        })
-        .as_ref()
-        .map_err(Clone::clone)
-}
 
 fn lock_peers() -> MutexGuard<'static, HashMap<String, Arc<MobilePortPeer>>> {
     PEERS.lock()
@@ -243,7 +229,7 @@ pub fn handle_command(raw_json: &str) -> String {
     let result = (|| -> Result<Value, String> {
         let command = serde_json::from_str::<PortCommand>(raw_json)
             .map_err(|error| format!("invalid port forwarding command: {error}"))?;
-        let rt = runtime()?;
+        let rt = mobile_runtime()?;
         rt.block_on(execute_command(rt, command))
     })();
     match result {
@@ -258,7 +244,7 @@ pub fn close_all() {
     if drained.is_empty() {
         return;
     }
-    if let Ok(rt) = runtime() {
+    if let Ok(rt) = mobile_runtime() {
         rt.block_on(async {
             for entry in drained {
                 entry.closing.store(true, Ordering::Release);

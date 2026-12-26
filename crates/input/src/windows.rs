@@ -24,7 +24,8 @@ pub(super) struct PlatformInput {
     pressed_buttons: [Option<u8>; 5],
     desktop_generation: u64,
     clipboard: super::windows_clipboard::WindowsClipboard,
-    focus: super::windows_focus::WindowsFocusMonitor,
+    focus: crate::focus::FocusProbe<RECT>,
+    _observers: crate::background_poll::ObserverRuntime,
 }
 
 impl PlatformInput {
@@ -33,14 +34,16 @@ impl PlatformInput {
             .map_err(|error| InputError::Platform(format!("bind input desktop: {error}")))?;
         let _dpi = DpiScope::enter()?;
         display_bounds(display_id)?;
+        let observers = crate::background_poll::ObserverRuntime::new()?;
         Ok(Self {
             display_id,
             wheel_x: 0.0,
             wheel_y: 0.0,
             pressed_buttons: [None; 5],
             desktop_generation,
-            clipboard: super::windows_clipboard::WindowsClipboard::new(),
-            focus: super::windows_focus::WindowsFocusMonitor::new(),
+            clipboard: super::windows_clipboard::WindowsClipboard::new(&observers),
+            focus: super::windows_focus::probe(&observers),
+            _observers: observers,
         })
     }
 
@@ -54,13 +57,17 @@ impl PlatformInput {
         self.wheel_x = 0.0;
         self.wheel_y = 0.0;
         self.clipboard.reset_sequence();
-        self.focus.reset();
+        self.focus.invalidate();
         // Keep physical button mappings until Controller releases old presses.
         Ok(true)
     }
 
     pub(super) fn set_clipboard(&mut self, text: &str) -> Result<()> {
         self.clipboard.set_text(text)
+    }
+
+    pub(super) fn clipboard_unchanged(&self) -> bool {
+        self.clipboard.unchanged()
     }
 
     pub(super) fn poll_clipboard(&mut self) -> Result<Option<String>> {
@@ -118,6 +125,9 @@ impl PlatformInput {
             _ => return Err(InputError::InvalidEvent("unknown mouse button")),
         };
         send(&[mouse_input(if pressed { down } else { up }, 0, 0, data)])?;
+        if button == 0 && !pressed {
+            self.focus.invalidate();
+        }
         self.pressed_buttons[usize::from(button)] = pressed.then_some(physical);
         Ok(())
     }

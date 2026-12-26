@@ -1034,6 +1034,9 @@ the video pipeline or the receiving peer.
 Electron's main process owns Team authorization, capability discovery, peer
 grants, signaling, and remote capture startup. It exchanges only control,
 SDP/ICE, and status messages with the child through private stdin/stdout pipes.
+One Tokio task writes these messages in order. Its queue holds 128 messages.
+A blocked write or flush times out after two seconds and ends the viewer.
+The UI and peer tasks never wait for space in the output queue.
 The viewer never receives the account credential and pixels never pass through
 JavaScript. It uses the grant's STUN/TURN configuration and the existing
 `desktop:stream`/`desktop:control` authorization and input DataChannel contracts.
@@ -1169,15 +1172,20 @@ The viewer gives the initial keyframe at least 700 ms from the
 first packet. It suppresses requests superseded by decoding progress and
 backs off repeated PLIs from a minimum 250 ms to at most two seconds.
 Media Foundation output is polled while idle, without EOS flushing or a PTS
-playback scheduler. Output type changes renegotiate NV12; owned RGBA pixels
-honor the output color matrix and nominal range. Hardware mode requires DXGI
+playback scheduler. Output type changes renegotiate NV12. The viewer uploads
+system-memory NV12, NV21 and I420 planes to the active wgpu device on Windows,
+Android and HarmonyOS as supported by the decoder. The final video draw uses
+the negotiated BT.601 or BT.709 matrix, nominal range and chroma order. Odd
+crops, incompatible layouts and missing GPU targets use the same coefficients
+in the packed CPU fallback. Hardware mode on Windows requires DXGI
 output surfaces and fails visibly if acceleration cannot start. The explicit
 `DESKFLEET_VIEWER_DECODER=software` diagnostic uses the same system decoder
 without a D3D11 manager. Windows requires the Media Foundation components
 (including the Media Feature Pack on Windows N editions), not GStreamer.
 
-On macOS, VideoToolbox decodes the same bounded RTP assembly into BGRA
-pixel buffers, copied row by row into owned RGBA. The default decoder requires
+On macOS and iOS, VideoToolbox decodes the same bounded RTP assembly into BGRA
+pixel buffers, copied row by row without swapping channels. Linux GStreamer
+negotiates BGRA directly for GPUI. The default Apple decoder requires
 hardware acceleration; `DESKFLEET_VIEWER_DECODER=software` explicitly disables
 hardware decoding for diagnostics. No additional media runtime is installed.
 Capability discovery uses `VTIsHardwareDecodeSupported`. HEVC format descriptions
@@ -1199,7 +1207,7 @@ DirectComposition visual backed by shared DX12 resources. GPUI draws the
 controls above the video. The mobile renderer samples the planes directly
 into the surface.
 Texture sharing requires compatible devices and drivers. If import fails,
-the decode worker switches to packed BGRA on desktop or RGBA on mobile for
+the decode worker switches to packed BGRA on desktop and iOS or RGBA on Android and HarmonyOS for
 that presentation device. Replacing the device allows a fresh import attempt.
 If desktop GPU presentation fails during setup, update, or paint, the viewer
 continues with packed frames and retries setup on the first render at least
@@ -1612,8 +1620,25 @@ DataChannel contract.
 backend interface. Windows uses SendInput scan codes and physical virtual-desktop
 coordinates; macOS uses CoreGraphics events and display bounds in points, including
 Retina and displays with negative origins. Linux uses Wayland EIS or X11 XTEST
-with shared capture-source coordinates. Native platform state lives on one
-dedicated input thread; napi only forwards bounded messages asynchronously.
+with shared capture-source coordinates. A dedicated input thread owns injection,
+held controls and clipboard writes. napi forwards bounded messages asynchronously.
+Revoking control cancels queued requests immediately. A three-second input
+timeout revokes the controller without replaying events. The exclusive lease
+stays with the old session until the input thread releases its held controls
+and drops the session. Tokio sends at most one batch of clipboard and focus
+replies at a time so WebRTC contention cannot block injection.
+On macOS and Windows, each controller owns a Tokio runtime limited to two
+blocking workers, one for clipboard reads and one for text-input focus.
+This isolates thread-local desktop bindings from the daemon pool and works
+in the synchronous Windows service. Closing control drops pending replies and
+shuts down the pool without waiting for a blocked OS call to return.
+A process-wide limit of eight outstanding queries covers reconnects. When
+all slots are busy, the next refresh retries without holding up input.
+Each worker handles one request at a time. The next refresh collects completed
+results without waiting. A primary click invalidates earlier focus samples,
+a clipboard write invalidates earlier reads, and a desktop switch invalidates
+both. Windows observers bind their own threads to the input desktop. macOS
+still dispatches accessibility queries for the host app to the main thread.
 Loading the addon and viewing a desktop do not initialize input. One controller
 per daemon process is allowed; additional peers may continue viewing.
 

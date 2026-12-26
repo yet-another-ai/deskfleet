@@ -19,7 +19,8 @@ use objc2::{
 use objc2_core_foundation::{CFBoolean, CFRetained, CFString, CFType, CGPoint, CGRect, CGSize};
 
 use crate::focus::{
-    FocusSample, MacOsElementInfo, SelfFocusDispatcher, TextInputFocus, classify_macos_element,
+    FocusProbe, FocusSample, MacOsElementInfo, SelfFocusDispatcher, TextInputFocus,
+    classify_macos_element,
 };
 
 type AXUIElementRef = *const c_void;
@@ -68,29 +69,23 @@ enum ExternalFocus {
     SelfProcess(i32),
 }
 
-pub(super) struct MacOsFocusMonitor {
-    system_wide: Option<CFRetained<CFType>>,
-    nudged_pids: HashSet<i32>,
-    last_focused_rect: Option<CGRect>,
-    self_probe: SelfFocusDispatcher<CGRect>,
-    self_nudged: Arc<AtomicBool>,
+pub(super) fn probe(runtime: &crate::background_poll::ObserverRuntime) -> FocusProbe<CGRect> {
+    FocusProbe::new(runtime, || {
+        let mut monitor = MacOsFocusMonitor::new();
+        let mut previous = 0;
+        move |revision| {
+            if previous != revision {
+                monitor.self_probe.enter_external();
+                previous = revision;
+            }
+            monitor.poll()
+        }
+    })
 }
 
-impl MacOsFocusMonitor {
-    pub(super) fn new() -> Self {
-        // SAFETY: `AXUIElementCreateSystemWide` returns a +1 retained CF object (or null).
-        let system_wide = unsafe { wrap_ax_element(AXUIElementCreateSystemWide()) };
-        Self {
-            system_wide,
-            nudged_pids: HashSet::new(),
-            last_focused_rect: None,
-            self_probe: SelfFocusDispatcher::new(),
-            self_nudged: Arc::new(AtomicBool::new(false)),
-        }
-    }
-
+impl FocusProbe<CGRect> {
     pub(super) fn contains_point(&self, point: CGPoint) -> Option<bool> {
-        let rect = self.last_focused_rect?;
+        let rect = self.rect?;
         if rect.size.width <= 0.0 || rect.size.height <= 0.0 {
             return None;
         }
@@ -101,8 +96,28 @@ impl MacOsFocusMonitor {
                 && point.y <= rect.origin.y + rect.size.height,
         )
     }
+}
 
-    pub(super) fn poll(&mut self) -> Option<TextInputFocus> {
+struct MacOsFocusMonitor {
+    system_wide: Option<CFRetained<CFType>>,
+    nudged_pids: HashSet<i32>,
+    self_probe: SelfFocusDispatcher<CGRect>,
+    self_nudged: Arc<AtomicBool>,
+}
+
+impl MacOsFocusMonitor {
+    fn new() -> Self {
+        // SAFETY: `AXUIElementCreateSystemWide` returns a +1 retained CF object (or null).
+        let system_wide = unsafe { wrap_ax_element(AXUIElementCreateSystemWide()) };
+        Self {
+            system_wide,
+            nudged_pids: HashSet::new(),
+            self_probe: SelfFocusDispatcher::new(),
+            self_nudged: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    fn poll(&mut self) -> FocusSample<CGRect> {
         let self_pid = current_pid();
         let front_pid = frontmost_application_pid();
         if let Some(self_pid) = self_pid
@@ -113,47 +128,37 @@ impl MacOsFocusMonitor {
 
         self.self_probe.enter_external();
         match self.copy_focused_element_external(front_pid, self_pid) {
-            ExternalFocus::Focused(element) => {
-                let sample = sample_focused_element(&element);
-                self.last_focused_rect = sample.rect;
-                sample.focus
-            }
-            ExternalFocus::Empty => {
-                self.last_focused_rect = None;
-                Some(TextInputFocus::default())
-            }
-            ExternalFocus::Unavailable => {
-                self.last_focused_rect = None;
-                None
-            }
+            ExternalFocus::Focused(element) => sample_focused_element(&element),
+            ExternalFocus::Empty => FocusSample {
+                focus: Some(TextInputFocus::default()),
+                rect: None,
+            },
+            ExternalFocus::Unavailable => FocusSample {
+                focus: None,
+                rect: None,
+            },
             ExternalFocus::SelfProcess(pid) => self.poll_self(pid),
         }
     }
 
-    fn poll_self(&mut self, self_pid: i32) -> Option<TextInputFocus> {
+    fn poll_self(&mut self, self_pid: i32) -> FocusSample<CGRect> {
         // HIServices short-circuits AX calls targeting the current PID into direct
         // in-process AppKit/Electron `NSAccessibility` callbacks. Those must run on
-        // the main thread (`CrBrowserMain`), never on the `desktop-input` worker.
+        // the main thread (`CrBrowserMain`), never on the focus worker.
         if MainThreadMarker::new().is_some() {
-            let sample = sample_self_focus_on_main_thread(self_pid, &self.self_nudged);
-            self.last_focused_rect = sample.rect;
-            return sample.focus;
+            return sample_self_focus_on_main_thread(self_pid, &self.self_nudged);
         }
 
         let self_nudged = Arc::clone(&self.self_nudged);
-        match self.self_probe.poll_self(
-            |job| DispatchQueue::main().exec_async(move || job()),
-            move || sample_self_focus_on_main_thread(self_pid, &self_nudged),
-        ) {
-            Some(sample) => {
-                self.last_focused_rect = sample.rect;
-                sample.focus
-            }
-            None => {
-                self.last_focused_rect = None;
-                None
-            }
-        }
+        self.self_probe
+            .poll_self(
+                |job| DispatchQueue::main().exec_async(job),
+                move || sample_self_focus_on_main_thread(self_pid, &self_nudged),
+            )
+            .unwrap_or(FocusSample {
+                focus: None,
+                rect: None,
+            })
     }
 
     fn copy_focused_element_external(

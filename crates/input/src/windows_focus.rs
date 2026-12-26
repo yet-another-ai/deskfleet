@@ -19,8 +19,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::Interface;
 
 use crate::focus::{
-    TextInputFocus, WindowsUiaControlType, WindowsUiaElementInfo, classify_windows_focus,
-    classify_windows_uia_element,
+    FocusProbe, FocusSample, TextInputFocus, WindowsUiaControlType, WindowsUiaElementInfo,
+    classify_windows_focus, classify_windows_uia_element,
 };
 
 const UIA_TIMEOUT_MS: u32 = 50;
@@ -134,29 +134,35 @@ fn map_control_type(id: UIA_CONTROLTYPE_ID) -> WindowsUiaControlType {
     }
 }
 
-pub(super) struct WindowsFocusMonitor {
-    uia: Option<UiaClient>,
-    uia_unavailable: bool,
-    last_focused_rect: Option<RECT>,
+pub(super) fn probe(runtime: &crate::background_poll::ObserverRuntime) -> FocusProbe<RECT> {
+    FocusProbe::new(runtime, || {
+        let mut monitor = WindowsFocusMonitor::new();
+        // Desktop handles and binding generations are thread-local. Bind this
+        // observer independently before querying COM, including in the service.
+        let mut desktop = None;
+        move |_| {
+            let Ok(generation) = deskfleet_windows_desktop::desktop::bind_input_desktop() else {
+                return FocusSample {
+                    focus: None,
+                    rect: None,
+                };
+            };
+            if desktop.replace(generation) != Some(generation) {
+                monitor.reset();
+            }
+            monitor.poll()
+        }
+    })
 }
 
-impl WindowsFocusMonitor {
-    pub(super) fn new() -> Self {
-        Self {
-            uia: None,
-            uia_unavailable: false,
-            last_focused_rect: None,
-        }
-    }
+struct WindowsFocusMonitor {
+    uia: Option<UiaClient>,
+    uia_unavailable: bool,
+}
 
-    pub(super) fn reset(&mut self) {
-        self.uia = None;
-        self.uia_unavailable = false;
-        self.last_focused_rect = None;
-    }
-
+impl FocusProbe<RECT> {
     pub(super) fn contains_cursor(&self) -> Option<bool> {
-        let rect = self.last_focused_rect?;
+        let rect = self.rect?;
         if rect.right <= rect.left || rect.bottom <= rect.top {
             return None;
         }
@@ -170,8 +176,21 @@ impl WindowsFocusMonitor {
                 && cursor.y <= rect.bottom,
         )
     }
+}
 
-    pub(super) fn poll(&mut self) -> Option<TextInputFocus> {
+impl WindowsFocusMonitor {
+    fn new() -> Self {
+        Self {
+            uia: None,
+            uia_unavailable: false,
+        }
+    }
+
+    fn reset(&mut self) {
+        *self = Self::new();
+    }
+
+    fn poll(&mut self) -> FocusSample<RECT> {
         let mut info = GUITHREADINFO {
             cbSize: size_of::<GUITHREADINFO>() as u32,
             ..Default::default()
@@ -182,21 +201,27 @@ impl WindowsFocusMonitor {
             gui_ok && (!info.hwndCaret.0.is_null() || info.flags.contains(GUI_CARETBLINKING));
 
         if let Some((focus, rect)) = self.poll_uia(has_caret) {
-            self.last_focused_rect = rect;
-            return Some(focus);
+            return FocusSample {
+                focus: Some(focus),
+                rect,
+            };
         }
 
         if !gui_ok {
-            self.last_focused_rect = None;
-            return None;
+            return FocusSample {
+                focus: None,
+                rect: None,
+            };
         }
         if info.hwndFocus.0.is_null() {
-            self.last_focused_rect = None;
-            return Some(TextInputFocus {
-                focused: has_caret,
-                secure: false,
-                activated: false,
-            });
+            return FocusSample {
+                focus: Some(TextInputFocus {
+                    focused: has_caret,
+                    secure: false,
+                    activated: false,
+                }),
+                rect: None,
+            };
         }
         let mut buffer = [0u16; 128];
         // SAFETY: `info.hwndFocus` is a window handle from `GetGUIThreadInfo`; buffer length is in UTF-16 code units.
@@ -205,7 +230,7 @@ impl WindowsFocusMonitor {
         // SAFETY: Reading GWL_STYLE on a window handle returns 0 if the window disappeared.
         let style = unsafe { GetWindowLongW(info.hwndFocus, GWL_STYLE) } as u32;
         let focus = classify_windows_focus(class_name.as_deref(), style, has_caret);
-        self.last_focused_rect = if focus.focused {
+        let rect = if focus.focused {
             let mut rect = RECT::default();
             // SAFETY: `info.hwndFocus` is a valid handle from `GetGUIThreadInfo` and `rect` is writable.
             unsafe { GetWindowRect(info.hwndFocus, &mut rect) }
@@ -214,7 +239,10 @@ impl WindowsFocusMonitor {
         } else {
             None
         };
-        Some(focus)
+        FocusSample {
+            focus: Some(focus),
+            rect,
+        }
     }
 
     fn poll_uia(&mut self, has_caret: bool) -> Option<(TextInputFocus, Option<RECT>)> {

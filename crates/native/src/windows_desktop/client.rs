@@ -11,6 +11,10 @@ pub(crate) struct Client {
 }
 
 impl Client {
+    pub(crate) fn cancel_handle(&self) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+        self.pipe.cancel_handle()
+    }
+
     pub(crate) fn connect() -> Result<Option<Self>, MediaError> {
         deskfleet_windows_desktop::connect()
             .map(|pipe| pipe.map(|pipe| Self { pipe }))

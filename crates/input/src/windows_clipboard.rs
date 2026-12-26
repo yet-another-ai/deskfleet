@@ -16,27 +16,31 @@ use windows::Win32::System::Memory::{
 };
 use windows::Win32::System::Ole::CF_UNICODETEXT;
 
-use crate::{InputError, MAX_CLIPBOARD_BYTES, Result};
+use crate::{InputError, MAX_CLIPBOARD_BYTES, Result, background_poll::ClipboardReader};
 
 const UNICODE_FORMAT: u32 = CF_UNICODETEXT.0 as u32;
 const OPEN_ATTEMPTS: usize = 10;
 const OPEN_RETRY_DELAY: Duration = Duration::from_millis(5);
 
 pub(super) struct WindowsClipboard {
-    sequence: u32,
+    reader: ClipboardReader<u32>,
 }
 
 impl WindowsClipboard {
-    pub(super) fn new() -> Self {
+    pub(super) fn new(runtime: &crate::background_poll::ObserverRuntime) -> Self {
         Self {
             // SAFETY: Reads the current window station's clipboard sequence counter.
-            sequence: unsafe { GetClipboardSequenceNumber() },
+            reader: ClipboardReader::new(
+                runtime,
+                unsafe { GetClipboardSequenceNumber() },
+                Self::read_text,
+            ),
         }
     }
 
     pub(super) fn reset_sequence(&mut self) {
         // SAFETY: Reads the current window station's clipboard sequence counter.
-        self.sequence = unsafe { GetClipboardSequenceNumber() };
+        self.reader.reset(unsafe { GetClipboardSequenceNumber() });
     }
 
     pub(super) fn set_text(&mut self, text: &str) -> Result<()> {
@@ -72,15 +76,27 @@ impl WindowsClipboard {
         Ok(())
     }
 
-    pub(super) fn poll_text(&mut self) -> Result<Option<String>> {
+    pub(super) fn unchanged(&self) -> bool {
         // SAFETY: Reads the current window station's clipboard sequence counter.
         let current = unsafe { GetClipboardSequenceNumber() };
-        if current == 0 || current == self.sequence {
+        current != 0 && self.reader.unchanged(current)
+    }
+
+    pub(super) fn poll_text(&mut self) -> Result<Option<String>> {
+        self.reader.poll()
+    }
+
+    fn read_text(sequence: &mut u32) -> Result<Option<String>> {
+        deskfleet_windows_desktop::desktop::bind_input_desktop()
+            .map_err(|error| InputError::Platform(format!("bind clipboard desktop: {error}")))?;
+        // SAFETY: Reads the current window station's clipboard sequence counter.
+        let current = unsafe { GetClipboardSequenceNumber() };
+        if current == 0 || current == *sequence {
             return Ok(None);
         }
         // SAFETY: Checks whether the clipboard currently offers UTF-16 text.
         if unsafe { IsClipboardFormatAvailable(UNICODE_FORMAT) }.is_err() {
-            self.sequence = current;
+            *sequence = current;
             return Ok(None);
         }
         let Ok(_guard) = ClipboardGuard::open() else {
@@ -88,7 +104,7 @@ impl WindowsClipboard {
             return Ok(None);
         };
         // SAFETY: Reads the sequence number while holding the clipboard lock.
-        self.sequence = unsafe { GetClipboardSequenceNumber() };
+        *sequence = unsafe { GetClipboardSequenceNumber() };
         // SAFETY: The clipboard is open on this thread and format availability was checked.
         let Ok(handle) = (unsafe { GetClipboardData(UNICODE_FORMAT) }) else {
             return Ok(None);

@@ -2,15 +2,15 @@
 
 #![allow(unsafe_code)]
 
-use parking_lot::Mutex;
-use std::collections::HashMap;
+#[cfg(target_os = "android")]
 use std::io;
-use std::sync::mpsc as std_mpsc;
-use std::sync::{Arc, OnceLock};
-use std::thread::JoinHandle;
+#[cfg(any(target_os = "android", target_os = "ios"))]
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use deskfleet_input::InputEvent;
+#[cfg(any(target_os = "android", target_os = "ios"))]
+use deskfleet_native::rtc::mobile_runtime;
 #[cfg(target_os = "android")]
 use jni::objects::{JClass, JObject, JString, JValue};
 #[cfg(target_os = "android")]
@@ -20,32 +20,45 @@ use jni::{EnvUnowned, jni_sig, jni_str};
 #[cfg(target_os = "android")]
 use ndk::native_window::NativeWindow;
 use serde_json::json;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::watch;
 
 use crate::input::TouchInput;
-use crate::input_queue;
-use crate::protocol::{self, Command};
+use crate::mobile_session::RenderEvents;
 #[cfg(any(target_os = "ios", target_env = "ohos"))]
 use crate::renderer::NativeWindow;
 use crate::renderer::{PhysicalSize, Renderer};
 use crate::rotation::{VideoRotation, forward_point, rotated_dimensions};
-use crate::session::{self, Frames};
+use crate::session::Frames;
 use crate::touch_gesture::{GestureAction, TouchConfig, TouchContact, TouchGesture};
 use crate::zoom::{self, Zoom};
 use crate::{Error, WindowEvent};
+use crate::{input_queue, mobile_render};
 #[cfg(any(target_os = "android", target_os = "ios"))]
 use deskfleet_native::rtc::mobile_ports;
 
+mod lifecycle;
+#[cfg(target_os = "ios")]
+pub(crate) use lifecycle::clipboard_target_for;
+#[cfg(target_os = "android")]
+use lifecycle::emit_error;
+pub(crate) use lifecycle::{
+    send_command, send_render, send_view_input, start_session, stop_session,
+};
+
 #[derive(Clone)]
 pub(crate) struct AndroidNotifier {
-    tx: std_mpsc::Sender<RenderCommand>,
+    tx: mobile_render::Sender<NativeWindow>,
+    shutdown: watch::Sender<bool>,
 }
 
 impl AndroidNotifier {
     pub(crate) fn send_event(&self, event: WindowEvent) -> Result<(), Error> {
         self.tx
             .send(RenderCommand::Window(event))
-            .map_err(|_| "Android render worker closed".into())
+            .map_err(|message| {
+                self.shutdown.send_replace(true);
+                message.into()
+            })
     }
 }
 
@@ -124,81 +137,13 @@ pub(crate) fn set_rotation(session_id: &str, rotation: VideoRotation) {
     send_render(session_id, RenderCommand::SetRotation(rotation));
 }
 
-pub(crate) enum RenderCommand {
-    Pointer {
-        phase: crate::input::PointerPhase,
-        position: (f64, f64),
-    },
-    Window(WindowEvent),
-    SurfaceAttached {
-        window: NativeWindow,
-        width: u32,
-        height: u32,
-        surface_id: u64,
-    },
-    SurfaceResized {
-        width: u32,
-        height: u32,
-    },
-    SurfaceDestroyed(Option<u64>),
-    ViewInput(Vec<InputEvent>),
-    Touch {
-        kind: i32,
-        x: f64,
-        y: f64,
-        dx: f64,
-        dy: f64,
-    },
-    TouchFrame {
-        contacts: [TouchContact; 3],
-        count: u8,
-        cancelled: bool,
-        density: f64,
-        flags: u32,
-    },
-    TouchReset,
-    SetRotation(VideoRotation),
-    Stop,
-}
-
-struct ActiveSession {
-    commands_tx: mpsc::Sender<Command>,
-    render_tx: std_mpsc::Sender<RenderCommand>,
-    shutdown: watch::Sender<bool>,
-    sink: protocol::Sink,
-    render_thread: Option<JoinHandle<()>>,
-    runtime_thread: Option<JoinHandle<()>>,
-    #[cfg(target_os = "ios")]
-    clipboard: crate::ios_clipboard_delivery::Target,
-}
-
-static SESSIONS: OnceLock<Mutex<HashMap<String, ActiveSession>>> = OnceLock::new();
-
-fn sessions() -> &'static Mutex<HashMap<String, ActiveSession>> {
-    SESSIONS.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-impl ActiveSession {
-    fn stop(&mut self) {
-        #[cfg(target_os = "ios")]
-        self.clipboard.close();
-        self.shutdown.send_replace(true);
-        let _ = self.commands_tx.try_send(Command::Close);
-        let _ = self.render_tx.send(RenderCommand::Stop);
-        if let Some(handle) = self.render_thread.take() {
-            let _ = handle.join();
-        }
-        if let Some(handle) = self.runtime_thread.take() {
-            let _ = handle.join();
-        }
-    }
-}
+pub(crate) type RenderCommand = mobile_render::Command<NativeWindow>;
 
 struct AndroidViewer {
     frames: Frames,
     input: input_queue::Sender,
     shutdown: watch::Sender<bool>,
-    sink: protocol::Sink,
+    events: RenderEvents,
     renderer: Option<Renderer>,
     active_surface_id: u64,
     control: bool,
@@ -217,19 +162,26 @@ struct AndroidViewer {
     clipboard: crate::ios_clipboard_delivery::Target,
 }
 
+impl Drop for AndroidViewer {
+    fn drop(&mut self) {
+        // Also wake an idle peer if the render thread unwinds before another frame.
+        self.shutdown.send_replace(true);
+    }
+}
+
 impl AndroidViewer {
     fn new(
         frames: Frames,
         input: input_queue::Sender,
         shutdown: watch::Sender<bool>,
-        sink: protocol::Sink,
+        events: RenderEvents,
         #[cfg(target_os = "ios")] clipboard: crate::ios_clipboard_delivery::Target,
     ) -> Self {
         Self {
             frames,
             input,
             shutdown,
-            sink,
+            events,
             renderer: None,
             active_surface_id: 0,
             control: false,
@@ -248,40 +200,17 @@ impl AndroidViewer {
         }
     }
 
-    fn run(mut self, rx: std_mpsc::Receiver<RenderCommand>) {
-        loop {
-            let cmd = if self.needs_render() {
-                match rx.try_recv() {
-                    Ok(cmd) => Some(cmd),
-                    Err(std_mpsc::TryRecvError::Empty) => None,
-                    Err(std_mpsc::TryRecvError::Disconnected) => break,
-                }
-            } else if let Some(deadline) = self.gestures.next_deadline() {
-                let wait = deadline.saturating_duration_since(Instant::now());
-                match rx.recv_timeout(wait) {
-                    Ok(cmd) => Some(cmd),
-                    Err(std_mpsc::RecvTimeoutError::Timeout) => {
-                        if let Err(error) = self.tick_gestures() {
-                            let _ = self
-                                .sink
-                                .emit(json!({"type":"error", "error":error.to_string()}));
-                            self.shutdown.send_replace(true);
-                            break;
-                        }
-                        continue;
-                    }
-                    Err(std_mpsc::RecvTimeoutError::Disconnected) => break,
-                }
-            } else {
-                match rx.recv() {
-                    Ok(cmd) => Some(cmd),
-                    Err(_) => break,
-                }
-            };
-
-            let res = match cmd {
-                Some(cmd) => self.handle(cmd),
-                None => self.render().map(|()| false),
+    async fn run(
+        mut self,
+        mut rx: mobile_render::Receiver<NativeWindow>,
+        mut shutdown: watch::Receiver<bool>,
+    ) {
+        while !*shutdown.borrow() {
+            let res = tokio::select! {
+                // Teardown can interrupt a pending GPU request or retry timer.
+                biased;
+                _ = shutdown.changed() => break,
+                result = self.step(&mut rx) => result,
             };
             let res = res.and_then(|stop| {
                 if !stop
@@ -298,13 +227,35 @@ impl AndroidViewer {
                 Ok(true) => break,
                 Ok(false) => {}
                 Err(error) => {
-                    let _ = self
-                        .sink
-                        .emit(json!({"type":"error", "error":error.to_string()}));
-                    self.shutdown.send_replace(true);
+                    self.events
+                        .finish(json!({"type":"error", "error":error.to_string()}));
                     break;
                 }
             }
+        }
+    }
+
+    async fn step(
+        &mut self,
+        rx: &mut mobile_render::Receiver<NativeWindow>,
+    ) -> Result<bool, Error> {
+        let deadline = self.gestures.next_deadline();
+        let timer = async {
+            if let Some(deadline) = deadline {
+                tokio::time::sleep_until(deadline.into()).await;
+            } else {
+                std::future::pending::<()>().await;
+            }
+        };
+        tokio::select! {
+            // Apply pending surface changes before drawing another frame.
+            biased;
+            command = rx.recv() => match command {
+                Some(command) => self.handle(command).await,
+                None => Ok(true),
+            },
+            _ = timer => Ok(false),
+            () = std::future::ready(()), if self.needs_render() => self.render().await.map(|()| false),
         }
     }
 
@@ -313,7 +264,7 @@ impl AndroidViewer {
             && (self.redraw || !self.frames.lock().is_empty())
     }
 
-    fn handle(&mut self, cmd: RenderCommand) -> Result<bool, Error> {
+    async fn handle(&mut self, cmd: RenderCommand) -> Result<bool, Error> {
         match cmd {
             RenderCommand::Window(WindowEvent::Start { title, control, .. }) => {
                 tracing::info!(%title, control, "Android viewer started");
@@ -346,7 +297,7 @@ impl AndroidViewer {
                 if let Some(renderer) = &mut self.renderer {
                     renderer.attach_surface(window, size)?;
                 } else {
-                    let renderer = pollster::block_on(Renderer::new(window, size))?;
+                    let renderer = Renderer::new(window, size).await?;
                     self.frames.set_gpu_target(Some(renderer.gpu_target()));
                     self.renderer = Some(renderer);
                 }
@@ -392,9 +343,8 @@ impl AndroidViewer {
                 }
             }
             RenderCommand::Touch { kind: 7, .. } => {
-                let _ = self.sink.emit(json!({"type":"closeRequested"}));
+                self.events.finish(json!({"type":"closeRequested"}));
                 let _ = self.input.send(InputEvent::ReleaseAll);
-                self.shutdown.send_replace(true);
                 return Ok(true);
             }
             // Zoom is local presentation, so it works without input control.
@@ -444,7 +394,11 @@ impl AndroidViewer {
                     self.redraw = true;
                 }
             }
-            RenderCommand::Stop => return Ok(true),
+            RenderCommand::ResetInput => {
+                self.touch.clear_pointer_buttons();
+                self.gestures = TouchGesture::default();
+                self.input.send(InputEvent::ReleaseAll)?;
+            }
         }
         Ok(false)
     }
@@ -543,7 +497,7 @@ impl AndroidViewer {
         Ok(())
     }
 
-    fn render(&mut self) -> Result<(), Error> {
+    async fn render(&mut self) -> Result<(), Error> {
         let Some(renderer) = &mut self.renderer else {
             return Ok(());
         };
@@ -551,7 +505,7 @@ impl AndroidViewer {
             return Ok(());
         }
         let Some(output) = renderer.acquire()? else {
-            std::thread::sleep(Duration::from_millis(2));
+            tokio::time::sleep(Duration::from_millis(2)).await;
             return Ok(());
         };
         let frame = self.frames.lock().pop();
@@ -582,7 +536,7 @@ impl AndroidViewer {
         if self.last_stats.elapsed() >= Duration::from_secs(1) {
             let frames = self.frames.lock();
             let (width, height) = renderer.video_size;
-            self.sink.emit(json!({
+            self.events.stats(json!({
                 "type":"stats",
                 "decodedFrames":frames.received + frames.coalesced,
                 "coalescedFrames":frames.coalesced,
@@ -594,233 +548,10 @@ impl AndroidViewer {
                 "maxCandidates":frames.max_candidates,
                 "readyToSubmitMs":self.last_ready_age_ms,
                 "presentationMode":"fifo-hint",
-            }))?;
+            }));
             self.last_stats = Instant::now();
         }
         Ok(())
-    }
-}
-
-pub(crate) fn send_render(session_id: &str, cmd: RenderCommand) {
-    let map = sessions().lock();
-    if let Some(active) = map.get(session_id)
-        && active.render_tx.send(cmd).is_err()
-    {
-        tracing::warn!("failed to deliver render command: render worker closed");
-    }
-}
-
-#[cfg(target_os = "android")]
-fn emit_error(session_id: &str, message: &str) {
-    let sink = sessions().lock().get(session_id).map(|s| s.sink.clone());
-    if let Some(sink) = sink {
-        let _ = sink.emit(json!({ "type": "error", "error": message }));
-    }
-}
-
-pub(crate) fn start_session(
-    session_id: String,
-    emitter: Box<dyn Fn(String) -> io::Result<()> + Send + Sync>,
-) {
-    let previous = sessions().lock().remove(&session_id);
-    if let Some(mut previous) = previous {
-        previous.stop();
-    }
-    let sink = protocol::Sink::callback(emitter);
-
-    let frames = Frames::default();
-    frames.set_surface_attached(false);
-    let (commands_tx, commands) = mpsc::channel(32);
-    let (input, inputs) = input_queue::channel();
-    let (shutdown, shutdown_rx) = watch::channel(false);
-    let (render_tx, render_rx) = std_mpsc::channel();
-    #[cfg(target_os = "ios")]
-    let clipboard = crate::ios_clipboard_delivery::Target::default();
-    let notifier = AndroidNotifier {
-        tx: render_tx.clone(),
-    };
-
-    let render_frames = Arc::clone(&frames);
-    let render_shutdown = shutdown.clone();
-    let render_sink = sink.clone();
-    #[cfg(target_os = "ios")]
-    let render_clipboard = clipboard.clone();
-    let render_thread = match std::thread::Builder::new()
-        .name("android viewer render".into())
-        .spawn(move || {
-            AndroidViewer::new(
-                render_frames,
-                input,
-                render_shutdown,
-                render_sink,
-                #[cfg(target_os = "ios")]
-                render_clipboard,
-            )
-            .run(render_rx)
-        }) {
-        Ok(thread) => thread,
-        Err(error) => {
-            #[cfg(target_os = "ios")]
-            clipboard.close();
-            let _ = sink.emit(json!({
-                "type": "error",
-                "error": format!("failed to spawn render thread: {error}"),
-            }));
-            return;
-        }
-    };
-
-    let runtime_shutdown = shutdown.clone();
-    let runtime_render_tx = render_tx.clone();
-    let runtime_sink = sink.clone();
-    #[cfg(target_os = "ios")]
-    let runtime_clipboard = clipboard.clone();
-    let runtime_thread = match std::thread::Builder::new()
-        .name("android viewer session".into())
-        .spawn(move || {
-            let Ok(runtime) = tokio::runtime::Builder::new_multi_thread()
-                .enable_all()
-                .build()
-            else {
-                #[cfg(target_os = "ios")]
-                runtime_clipboard.close();
-                let _ = runtime_sink
-                    .emit(json!({"type":"error", "error":"failed to create Tokio runtime"}));
-                return;
-            };
-            if let Err(error) = runtime.block_on(session::run(
-                commands,
-                inputs,
-                frames,
-                notifier,
-                shutdown_rx,
-                runtime_sink.clone(),
-            )) {
-                let _ = runtime_sink.emit(json!({"type":"error", "error":error.to_string()}));
-            }
-            #[cfg(target_os = "ios")]
-            runtime_clipboard.close();
-            runtime_shutdown.send_replace(true);
-            let _ = runtime_render_tx.send(RenderCommand::Stop);
-            runtime.shutdown_timeout(Duration::from_secs(2));
-            let _ = runtime_sink.emit(json!({"type":"closed"}));
-        }) {
-        Ok(thread) => thread,
-        Err(error) => {
-            #[cfg(target_os = "ios")]
-            clipboard.close();
-            shutdown.send_replace(true);
-            let _ = render_tx.send(RenderCommand::Stop);
-            let _ = render_thread.join();
-            let _ = sink.emit(json!({
-                "type": "error",
-                "error": format!("failed to spawn session thread: {error}"),
-            }));
-            return;
-        }
-    };
-
-    sessions().lock().insert(
-        session_id,
-        ActiveSession {
-            commands_tx,
-            render_tx,
-            shutdown,
-            sink,
-            render_thread: Some(render_thread),
-            runtime_thread: Some(runtime_thread),
-            #[cfg(target_os = "ios")]
-            clipboard,
-        },
-    );
-}
-
-pub(crate) fn send_view_input(session_id: &str, events: Vec<InputEvent>) {
-    // Use the same ordered queue as the pointer, including modifier + click.
-    send_render(session_id, RenderCommand::ViewInput(events));
-}
-
-pub(crate) fn send_command(session_id: &str, raw: &str) {
-    match serde_json::from_str::<Command>(raw) {
-        #[cfg(any(target_os = "android", target_env = "ohos"))]
-        Ok(Command::Input {
-            event: InputEvent::ReleaseAll,
-        }) => {
-            send_render(
-                session_id,
-                RenderCommand::Touch {
-                    kind: 6,
-                    x: 0.,
-                    y: 0.,
-                    dx: 0.,
-                    dy: 0.,
-                },
-            );
-        }
-        Ok(Command::Input { event }) => send_view_input(session_id, vec![event]),
-        // The mobile host submits its pasteboard read just before the key or
-        // button. Both must reach the same render FIFO in that order.
-        Ok(Command::Clipboard { text }) => {
-            if let Some(text) = crate::clipboard::sanitize(&text) {
-                send_view_input(session_id, vec![InputEvent::Clipboard { text }]);
-            }
-        }
-        Ok(Command::Text {
-            text,
-            paste_code,
-            paste_shift,
-            secure,
-        }) => {
-            send_view_input(
-                session_id,
-                crate::input_text::mobile_commit_events(text, paste_code, paste_shift, secure),
-            );
-        }
-        Ok(command) => {
-            #[cfg(target_os = "ios")]
-            let mut command = command;
-            let target = {
-                let map = sessions().lock();
-                map.get(session_id).map(|s| {
-                    #[cfg(target_os = "ios")]
-                    match &mut command {
-                        Command::Start { clipboard, .. } => {
-                            *clipboard = Some(s.clipboard.start_peer());
-                        }
-                        Command::Stop => s.clipboard.stop_peer(),
-                        Command::Close => s.clipboard.close(),
-                        _ => {}
-                    }
-                    (s.commands_tx.clone(), *s.shutdown.borrow(), s.sink.clone())
-                })
-            };
-            if let Some((tx, shutting_down, sink)) = target {
-                let is_teardown =
-                    shutting_down || matches!(command, Command::Stop | Command::Close);
-                if tx.blocking_send(command).is_err() {
-                    tracing::warn!("failed to deliver viewer command: session worker closed");
-                    if !is_teardown {
-                        let _ = sink.emit(json!({
-                            "type": "error",
-                            "error": "viewer session worker closed",
-                        }));
-                    }
-                }
-            }
-        }
-        Err(error) => {
-            let sink = sessions().lock().get(session_id).map(|s| s.sink.clone());
-            if let Some(sink) = sink {
-                let _ = sink.emit(json!({"type":"error", "error":error.to_string()}));
-            }
-        }
-    }
-}
-
-pub(crate) fn stop_session(session_id: &str) {
-    let session = sessions().lock().remove(session_id);
-    if let Some(mut session) = session {
-        session.stop();
     }
 }
 
@@ -1083,7 +814,9 @@ pub extern "system" fn Java_io_github_yet_1another_1ai_deskfleet_nativedesktop_D
         .resolve::<jni::errors::ThrowRuntimeExAndDefault>();
 }
 
-fn format_nat_response(result: Result<deskfleet_native::nat::NatTestResult, String>) -> String {
+pub(crate) fn format_nat_response(
+    result: Result<deskfleet_native::nat::NatTestResult, String>,
+) -> String {
     match result {
         Ok(res) => json!({
             "result": {
@@ -1101,16 +834,13 @@ fn format_nat_response(result: Result<deskfleet_native::nat::NatTestResult, Stri
     }
 }
 
-pub(crate) fn test_nat_json(server: &str) -> String {
-    let result = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|error| error.to_string())
-        .and_then(|runtime| {
-            runtime
-                .block_on(deskfleet_native::nat::test_nat(server))
-                .map_err(|error| error.to_string())
-        });
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn test_nat_json(server: &str) -> String {
+    let result = mobile_runtime().and_then(|runtime| {
+        runtime
+            .block_on(deskfleet_native::nat::test_nat(server))
+            .map_err(|error| error.to_string())
+    });
     format_nat_response(result)
 }
 
@@ -1255,17 +985,6 @@ pub unsafe extern "C" fn deskfleet_ios_stop(session_id: *const std::ffi::c_char)
     if let Some(id) = unsafe { cstr_arg(session_id) } {
         stop_session(id);
     }
-}
-
-/// Capture once when creating a VideoView; old views retain their original scope.
-#[cfg(target_os = "ios")]
-pub(crate) fn clipboard_target_for(
-    session_id: &str,
-) -> Option<crate::ios_clipboard_delivery::Target> {
-    sessions()
-        .lock()
-        .get(session_id)
-        .map(|session| session.clipboard.clone())
 }
 
 #[cfg(target_os = "ios")]

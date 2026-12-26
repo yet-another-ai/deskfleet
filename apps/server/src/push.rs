@@ -1,4 +1,7 @@
 //! Mobile push notification configuration, endpoints, and APNs/FCM dispatch.
+mod queue;
+pub(crate) use queue::Queue;
+
 use std::{collections::HashMap, env, fs, io, sync::Arc};
 
 use actix_web::{HttpRequest, web, web::ServiceConfig};

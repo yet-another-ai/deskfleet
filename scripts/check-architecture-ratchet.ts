@@ -226,10 +226,50 @@ function checkDaemonOpenMachine(file: SourceFile, errors: string[]): void {
   }
 }
 
+// Each adapter may own one explicit thread entry point. Use Tokio for async
+// work and blocking calls, Rayon for CPU work, and wgpu for pixel conversion.
+const RUST_THREAD_OWNERS = new Set([
+  // OS thread affinity, non-Send state, or a native event loop.
+  "crates/capture/src/windows/audio.rs",
+  "crates/capture/src/windows/mod.rs",
+  "crates/desktop-viewer/src/android/lifecycle.rs",
+  "crates/native/src/input.rs",
+  "crates/native/src/rtc/googcc.rs",
+  "crates/native/src/speech/windows.rs",
+  "crates/wayland/src/runtime.rs",
+  // Interruptible display connections joined before their owners disappear.
+  "crates/desktop-viewer/src/physical_input/wayland.rs",
+  "crates/desktop-viewer/src/physical_input/x11.rs",
+  "crates/x11/src/capture.rs",
+  // Non-cancellable stdin, ConPTY reads and waitid(WNOWAIT).
+  "crates/desktop-viewer/src/host.rs",
+  "crates/native-ui/src/exit_prompt.rs",
+  "crates/native/src/terminal.rs",
+  "crates/native/src/terminal/unix/process.rs",
+])
+
+function checkRustConcurrency(file: SourceFile, errors: string[]) {
+  if (/(?:^|\/)(?:tests?|examples|benches)\/|(?:^|\/|_)tests?\.rs$/u.test(file.path)) return
+
+  // Match common call sites in rustfmt output, skipping inline unit tests.
+  const source = file.content.replace(/^mod tests \{[\s\S]*?^\}/gmu, "").replace(/\/\/[^\n]*/gu, "")
+  const threads = source.match(/\bthread::(?:spawn|Builder::new)\s*\(/gu) ?? []
+  if (threads.length > (RUST_THREAD_OWNERS.has(file.path) ? 1 : 0)) {
+    errors.push(file.path + ": new OS thread entry point requires a documented platform constraint. Use Tokio or Rayon for ordinary work")
+  }
+  if (/\b(?:unbounded_channel|async_channel::unbounded|mpsc::unbounded)\s*(?:::[^(\n]+)?\(/u.test(source)) {
+    errors.push(file.path + ": use a bounded channel with explicit backpressure or coalescing")
+  }
+}
+
 export function checkArchitectureRatchet(files: readonly SourceFile[]): string[] {
   const errors: string[] = []
 
   for (const file of files) {
+    if (file.path.endsWith(".rs")) {
+      checkRustConcurrency(file, errors)
+      continue
+    }
     const shipped = !SUPPORT_FILE.test(file.path)
     const specifiers = importSpecifiers(file.content)
 
@@ -353,7 +393,7 @@ export function checkArchitectureRatchet(files: readonly SourceFile[]): string[]
 export function loadTrackedSourceFiles(directory: string): SourceFile[] {
   const tracked = execFileSync(
     "git",
-    ["ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", "*.ts", "*.mts", "*.vue"],
+    ["ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", "*.ts", "*.mts", "*.vue", "apps/*/src/*.rs", "crates/*/src/*.rs"],
     { cwd: directory, encoding: "utf8" },
   )
     .split("\0")

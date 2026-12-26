@@ -311,7 +311,7 @@ impl Renderer {
             &shader,
             "fragment",
             config.format,
-            &[0],
+            crate::yuv_pipeline::Source::Packed,
             "desktop video",
         );
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -435,10 +435,13 @@ impl Renderer {
                 self.video_size = (width, height);
                 return Ok(true);
             }
+            #[cfg(not(target_os = "ios"))]
             FramePixels::Rgba(bytes) => bytes,
+            #[cfg(target_os = "ios")]
+            FramePixels::Bgra(bytes) => bytes,
         };
         if u64::from(width) * u64::from(height) * 4 != bytes.len() as u64 {
-            return Err("invalid RGBA buffer length".into());
+            return Err("invalid packed buffer length".into());
         }
         if self.video_size != (width, height) || !matches!(self.image, Some(Image::Packed(..))) {
             let texture = self.device.create_texture(&wgpu::TextureDescriptor {
@@ -451,7 +454,11 @@ impl Renderer {
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8UnormSrgb,
+                format: if cfg!(target_os = "ios") {
+                    wgpu::TextureFormat::Bgra8UnormSrgb
+                } else {
+                    wgpu::TextureFormat::Rgba8UnormSrgb
+                },
                 usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
                 texture_binding_view_dimension: None,
