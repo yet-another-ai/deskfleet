@@ -371,7 +371,7 @@ if (import.meta.main) {
     res.docsOnly
       ? "Documentation change: static checks remain required."
       : res.specsOnly
-        ? "Spec change: preflight runs spec:test and skips static checks, runtime suites, and packaging."
+        ? "Spec change: preflight runs spec:test and spec:replay and skips static checks, runtime suites, and packaging."
         : [
             `Running CI:`,
             `platforms=${res.allPlatforms ? "all (Linux, Windows, macOS)" : "Linux only"}`,

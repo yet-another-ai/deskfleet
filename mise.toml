@@ -565,9 +565,9 @@ description = "Typecheck and simulate every Quint model"
 run = "node scripts/check-specs.ts"
 
 [tasks."spec:replay"]
-description = "Replay Quint Session history traces against the renderer store"
+description = "Replay Quint sync traces against the renderer stores and daemon"
 depends = ["install"]
-run = "node scripts/replay-session-history.ts"
+run = "node scripts/replay-specs.ts"
 
 [tasks."spec:verify"]
 description = "Symbolically check each Quint model to its recorded step bound"

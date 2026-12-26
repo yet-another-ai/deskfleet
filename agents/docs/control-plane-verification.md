@@ -31,8 +31,8 @@ satisfies its invariants. The TypeScript and Rust tests remain the evidence
 for the implementation. A counterexample becomes a named `run` in the model.
 It becomes an implementation test only when that trace can occur in the
 running code. The repository does not generate TypeScript or Rust from Quint.
-The Session history reader also runs a [trace replay](#session-history-replay)
-against the renderer. Other models rely on independent implementation tests.
+The [sync replay](#sync-replay) also checks five models against the renderer
+and daemon. Other models rely on independent implementation tests.
 
 ## Toolchain
 
@@ -89,6 +89,10 @@ identical.
 | `specs/peer_creation_failure.qnt` | 1 grant, 1 primary failure, independent revoke/notice failures | 4 steps |
 | `specs/client_message_channel.qnt` | 1 client channel, 2 successive attempts with distinct grant IDs | 8 steps |
 | `specs/client_session_history.qnt` | 1 Session, 1 reader, 5 or 30 events, a partial replica and a disk preview | 6 steps |
+| `specs/client_session_inventory.qnt` | 2 Sessions, a full read and a filtered read, 3 versions of one row | 6 steps |
+| `specs/client_workspace_catalog.qnt` | 2 Workspaces, 1 pending creation and 1 pending read | 6 steps |
+| `specs/client_remote_pin.qnt` | 1 saved pin, 1 outstanding read and a Machine leaving and rejoining | 6 steps |
+| `specs/daemon_central_sync.qnt` | 1 catalog, 1 admitted Session, 1 new Session, a pending metadata POST and a stalled history POST | 6 steps |
 
 Deadlines are actions (`reservation_due`, `authorization_due`, `setup_due`,
 `link_dead`), not counters. Changing a duration in the prose leaves the model
@@ -154,31 +158,38 @@ steps, the length of an early notice repeated after the answer and applied by
 the daemon; it takes under a minute. Record such a bound with the trace that
 sets it.
 
-## Session history replay
+## Sync replay
 
-Run `mise run spec:replay` to check the [history model](../../specs/client_session_history.qnt)
-against the Pinia Session store. Change the model and its replay together
-when changing the reader's acknowledgement, attachment or paging rules.
-For example, a snapshot can announce five events while Central has only
+Run `mise run spec:replay` when changing any transition below. Change the
+model and its replay together. The [runner](../../scripts/replay-specs.ts)
+exports each named run and 200 samples of up to 20 steps per model with seed 1 in
+Informal Trace Format. The [loader](../../scripts/quint-traces.ts) reads
+the state record after each operation. The adapters supply synthetic I/O
+and compare visible results with that record before advancing. Missing
+traces, unknown actions and any difference between the exported cases
+and passing test names fail preflight.
+
+| Model and implementation test | Observations |
+| --- | --- |
+| [Workspace catalog](../../packages/components/src/stores/fleet.test.ts) | Directory paths, names, selection and write availability after overlapping reads, writes and a peer rename. |
+| [Session inventory](../../packages/components/src/test/session-inventory-replay.ts) | Membership, title, event sequence, activity and archive state when filtered and full lists arrive in either order. |
+| [Remote pin](../../packages/components/src/stores/pinned-sessions.test.ts) | Saved title, visible item and read count across removal, re-registration, archive and further hints. |
+| [Central sync](../../apps/daemon/src/central/sync.quint.test.ts) | Catalog acknowledgement before a new Session head, published versions, outstanding sends and history attempts under a simulated clock. The [scheduler tests](../../apps/daemon/src/central/sync.test.ts) also check repeated failures. |
+| [Session history](../../packages/components/src/test/session-history-replay.ts) | Outstanding read, snapshot and history cursors, attachment, errors, event continuity and projected reply order. |
+
+### Session history replay
+
+A snapshot can announce five events while Central has only
 three. The reader can acknowledge three, page back to the input, and follow
 the daemon through event five after reconnecting. An empty first suffix
 leaves the cursor unchanged until a forward read supplies the missing events.
 
-The [runner](../../scripts/replay-session-history.ts) exports each named run
-and 20 six-step traces with seed 1 in Informal Trace Format. The
-[adapter](../../packages/components/src/test/session-history-replay.ts)
-drives the real store and projector using synthetic transport replies and
-disk data. It compares the outstanding read, snapshot and history cursors,
-attachment and error states, then checks event continuity and reply order.
 The long-turn fixture checks the adjacent event in both directions and
 allows the reader to retain extra context within its byte budget.
-Missing traces, unknown actions and a mismatch between the exported and
-passing test counts fail preflight.
 
-The replay covers these finite traces. The model abstracts the long turn as
-two overlapping windows. It does not simulate SQL row sizing, network timing,
-DOM layout or all possible page cuts. Keep the corresponding implementation
-and integration tests.
+The history model abstracts the long turn as two overlapping windows.
+The replays cover finite traces. SQL row sizing, real network timing, DOM
+layout and arbitrary page cuts still need integration tests.
 
 ## Shared fault model
 

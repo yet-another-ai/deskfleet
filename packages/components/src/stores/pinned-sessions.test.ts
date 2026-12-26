@@ -12,6 +12,7 @@ import { useAgentSessionsStore } from "./agent-sessions.ts"
 import { useFleetStore } from "./fleet.ts"
 import type { MachineSummary } from "./fleet-types.ts"
 import { usePinnedSessionsStore } from "./pinned-sessions.ts"
+import { quintTraces } from "../../../../scripts/quint-traces.ts"
 
 const originalClient = getClient()
 const piniaScopes: Pinia[] = []
@@ -47,6 +48,63 @@ function fixture(account?: AccountSession, target = "m1") {
   if (account) app.provide(accountSessionKey, account)
   const store = app.runWithContext(() => usePinnedSessionsStore(pinia))
   return { store, pinia, fleet: useFleetStore(pinia), agents: useAgentSessionsStore(pinia) }
+}
+
+interface PinStep {
+  op: string
+  revision: number
+  title: number
+  archive: boolean
+  pinned: boolean
+  listed: boolean
+  reads: number
+}
+
+for (const { file, steps } of quintTraces<PinStep>("client_remote_pin")) {
+  test(`Quint remote pin ${file}`, async () => {
+    const { account, fake, session, snapshot } = await accountFixture()
+    const { store } = fixture(account)
+    const roster = account.machines.value
+    const notify = () => fake.emit({ type: "catalogChanged", teamId: "team-1", machineId: "m2", sessionId: "30" })
+    const title = (n: number) => `Revision ${n}`
+    const update = (n: number) => {
+      snapshot.session.title = title(n)
+      snapshot.session.lastEventSeq = String(n)
+    }
+    update(1)
+    store.pin("m2", "30", "Cached")
+    await flushPromises()
+    let deliver: (() => void) | undefined
+    try {
+      for (const step of steps) {
+        update(step.revision)
+        switch (step.op) {
+          case "hold": {
+            const reply = Promise.withResolvers<typeof snapshot[]>()
+            const captured = structuredClone(snapshot)
+            if (step.archive) captured.session.archiveState = "archived"
+            session.mockReturnValueOnce(reply.promise)
+            deliver = () => reply.resolve([captured])
+            notify()
+            break
+          }
+          case "settle": deliver!(); deliver = undefined; break
+          case "hint": notify(); break
+          case "leave": account.machines.value = roster.filter(machine => machine.id !== "m2"); break
+          case "rejoin": account.machines.value = roster; break
+          default: throw new Error(`Unknown pin operation ${step.op}`)
+        }
+        await flushPromises()
+        expect(session, step.op).toHaveBeenCalledTimes(step.reads)
+        expect(store.isPinned("m2", "30"), step.op).toBe(step.pinned)
+        expect(store.pins[0]?.title, step.op).toBe(step.pinned ? title(step.title) : undefined)
+        expect(store.items[0]?.title, step.op).toBe(step.pinned && step.listed ? title(step.title) : undefined)
+      }
+    } finally {
+      deliver?.()
+      await flushPromises()
+    }
+  })
 }
 
 test("pins distinguish equal Session IDs on different machines, persist across machine scopes, and unpin independently", async () => {

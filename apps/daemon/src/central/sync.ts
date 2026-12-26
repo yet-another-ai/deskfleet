@@ -63,11 +63,11 @@ export class CentralSync {
       if (event.kind === "session") {
         const record = event.payload as AgentSessionRecord
         if (!this.#index || !this.#members?.has(id) || record.lifecycle === "deleting"
-          || record.archiveState !== this.#archives[id]?.archiveState) this.#directory.request()
+          || record.archiveState !== this.#archives[id]?.archiveState) this.#directory.changed()
       }
       if (["session", "turn", "permission", "elicitation", "input"].includes(event.kind)) {
         this.#heads.add(id)
-        this.#live.request()
+        this.#live.changed()
       }
       this.changed(id)
     }), catalog.onChange(() => this.changed()), providers.onChanged(() => this.changed())]
@@ -100,7 +100,7 @@ export class CentralSync {
   }
 
   changed(sessionId?: string): void {
-    if (!sessionId) this.#directory.request()
+    if (!sessionId) this.#directory.changed()
     else {
       this.#history.changed(sessionId)
       this.#replay.request()

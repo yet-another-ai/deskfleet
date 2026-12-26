@@ -111,6 +111,7 @@ export const useFleetStore = defineStore("fleet", () => {
   const catalogReady = ref(false)
   const targetWorkspaceId = ref<string | null>(null)
   let noWorkspaceSelected = false
+  let targetGeneration = 0
   const collapsedMachineIds = ref(new Set<string>())
   const expandedHiddenFolders = ref(new Set<string>())
   const expandedGroups = ref(new Set<string>())
@@ -216,7 +217,8 @@ export const useFleetStore = defineStore("fleet", () => {
   let refreshRequested = false
   let refreshBackground = true
   let disposed = false
-  let directWriteGeneration = 0
+  let writeGeneration = 0
+  let lastDirectWrite = 0
   const pendingWrites = new Map<string, bigint>()
   let retries = 0
   const retry = useTimeoutFn(() => {
@@ -261,7 +263,9 @@ export const useFleetStore = defineStore("fleet", () => {
       if (version <= BigInt(catalog.value?.inventoryRevision ?? "0") || version <= (pendingWrites.get(id) ?? 0n)) return false
       pendingWrites.set(id, version)
       retryCatalog()
-    } else directWriteGeneration++
+    }
+    writeGeneration++
+    if (!revision) lastDirectWrite = writeGeneration
     return true
   }
   function applySnapshot(snapshot: CatalogSnapshot, generation: number): void {
@@ -273,7 +277,7 @@ export const useFleetStore = defineStore("fleet", () => {
     }
     // Direct reads have no durable revision. Discard only those that
     // crossed a successful write, never a read invalidated by a hint alone.
-    if (generation !== directWriteGeneration) {
+    if (generation < lastDirectWrite) {
       refreshRequested = true
       return
     }
@@ -316,14 +320,16 @@ export const useFleetStore = defineStore("fleet", () => {
       try {
         do {
           const background = refreshBackground
+          const generation = writeGeneration
           refreshRequested = false
           refreshBackground = true
           try {
-            const generation = directWriteGeneration
             const snapshot = await platformClient.catalog.list(background ? { background: true } : undefined)
             if (!disposed) applySnapshot(snapshot, generation)
           } catch (error) {
-            // A newer notification still needs a read when this request fails.
+            // A failure has no revision. Recheck a read overtaken by a
+            // confirmed write before marking the entire catalog read-only.
+            if (generation !== writeGeneration) refreshRequested = true
             if (!disposed && !refreshRequested) {
               catalogError.value = error instanceof Error ? error.message : String(error)
               catalogReady.value = false
@@ -381,6 +387,7 @@ export const useFleetStore = defineStore("fleet", () => {
   }
   async function createWorkspace(name: string, directories: CatalogDirectory[], trusted?: boolean): Promise<CatalogWorkspace> {
     requireLocalCatalog()
+    const selection = ++targetGeneration
     const track = captureAnalyticsContext()
     const value = trusted === undefined
       ? await platformClient.catalog.createWorkspace(name, directories)
@@ -391,7 +398,7 @@ export const useFleetStore = defineStore("fleet", () => {
       if (index === -1) workspaces.push(value)
       else workspaces[index] = value
     }
-    if (findWorkspace(value.id)) {
+    if (selection === targetGeneration && findWorkspace(value.id)) {
       noWorkspaceSelected = false
       targetWorkspaceId.value = value.id
     }
@@ -451,6 +458,7 @@ export const useFleetStore = defineStore("fleet", () => {
   function isCollapsed(id: string): boolean { return collapsedMachineIds.value.has(id) }
   function toggleMachine(id: string): void { if (!collapsedMachineIds.value.delete(id)) collapsedMachineIds.value.add(id) }
   function targetWorkspace(id: string | null): void {
+    targetGeneration++
     noWorkspaceSelected = id === null
     targetWorkspaceId.value = id
   }

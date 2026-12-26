@@ -10,6 +10,8 @@ import { agentElicitation, agentEvent, agentInput, agentPermission, agentSnapsho
 import { catalogFixture } from "../test/catalog.ts"
 import { deferred } from "../test/desktop-media.ts"
 import { historyPeer, historyTraces } from "../test/session-history-replay.ts"
+import { quintTraces } from "../../../../scripts/quint-traces.ts"
+import { replayInventory, type InventoryStep } from "../test/session-inventory-replay.ts"
 import { useAgentSessionsStore } from "./agent-sessions.ts"
 import { eventBytes, liveBytes, readerBytes } from "./agent-history-turns.ts"
 import { useConversationHistory } from "../composables/useConversationHistory.ts"
@@ -1470,6 +1472,10 @@ test("catalog activity updates unopened sessions and yields only to newer live s
     expect(store.isWorking("30")).toBe(false)
   } finally { platformClient.agent.history = previous }
 })
+
+for (const { file, steps } of quintTraces<InventoryStep>("client_session_inventory")) {
+  test(`Quint Session inventory ${file}`, () => replayInventory(steps))
+}
 
 test("a Session notification shows central state while a full archive read is still pending", async () => {
   vi.useFakeTimers()

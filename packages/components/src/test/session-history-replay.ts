@@ -1,5 +1,4 @@
-import { readdirSync, readFileSync } from "node:fs"
-import { join } from "node:path"
+import { quintTraces } from "../../../../scripts/quint-traces.ts"
 import type { AgentEvent } from "@deskfleet/protocol/agent"
 import { expect } from "vitest"
 import { flushPromises } from "@vue/test-utils"
@@ -16,18 +15,7 @@ interface Step {
   detached: boolean
 }
 
-// Normal renderer tests need no Quint installation. Preflight generates a
-// fresh directory and checks its contents before starting this suite.
-export function historyTraces(directory = process.env.DESKFLEET_HISTORY_TRACES) {
-  if (!directory) return []
-  return readdirSync(directory).filter(file => file.endsWith(".itf.json")).map(file => {
-    const { states } = JSON.parse(readFileSync(join(directory, file), "utf8"), (_, value) =>
-      value?.["#bigint"] === undefined ? value : Number(value["#bigint"]))
-    const steps = states.map((state: { r: Step }) => state.r) as Step[]
-    if (steps.length < 2 || steps[0]?.op !== "init") throw new Error(`Invalid history trace ${file}`)
-    return { file, steps: steps.slice(1) }
-  })
-}
+export const historyTraces = () => quintTraces<Step>("client_session_history")
 
 // Only transport and persisted data are fixtures. Each pending page is
 // delivered at the corresponding model transition, including empty replies.

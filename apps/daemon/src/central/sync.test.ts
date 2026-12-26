@@ -6,6 +6,39 @@ import type { AgentProviders } from "../providers/providers.ts"
 import type { DaemonCatalog } from "../machine/catalog.ts"
 import type { ScheduledTask } from "@deskfleet/protocol/schedule"
 import { CentralSync } from "./sync.ts"
+import { SyncLane } from "./sync-lane.ts"
+
+test("only a new change can expedite the first retry, even during a sustained outage", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] })
+  const tick = async (ms: number) => { t.mock.timers.tick(ms); await new Promise<void>(resolve => setImmediate(resolve)) }
+  let attempts = 0
+  const lane = new SyncLane(async () => {
+    attempts++
+    if (attempts < 3 || attempts === 4) throw new Error("Offline")
+  })
+  t.after(() => lane.disable())
+  lane.enable()
+  lane.request()
+  await tick(40)
+  lane.request() // An internal wakeup does not imply a new revision.
+  await tick(40)
+  assert.equal(attempts, 1)
+  lane.changed()
+  lane.changed()
+  await tick(40)
+  assert.equal(attempts, 2)
+  lane.changed()
+  await tick(4_999)
+  assert.equal(attempts, 2)
+  await tick(1)
+  assert.equal(attempts, 3)
+  lane.changed()
+  await tick(40)
+  await tick(4_999)
+  lane.changed() // Keep an earlier retry instead of starting a fresh window.
+  await tick(1)
+  assert.equal(attempts, 5)
+})
 
 function journalIds() {
   let id = 0n

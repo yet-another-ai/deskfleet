@@ -122,7 +122,9 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
     targets: Set<string | undefined>
     done: Promise<void>
   }>()
-  let updatedDuringInventory: Set<string> | undefined
+  // A full list and a scoped read can finish in either order. Only keep
+  // the request order for IDs shared by overlapping reads.
+  const appliedRefresh = new Map<string, number>()
   let refreshFailed = false
   let latestRefresh = 0
   let reconcilingList: Promise<void> | null = null
@@ -390,9 +392,8 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
           const background = entry.background
           entry.pending = false
           entry.background = true
-          if (!key) updatedDuringInventory = new Set()
           try {
-            await refreshList(key, background, owned, entry.inventory)
+            await refreshList(key, attempt, background, owned, entry.inventory)
             if (owned() && attempt === latestRefresh && refreshFailed) {
               refreshFailed = false
               error.value = null
@@ -404,13 +405,16 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
               error.value = messageOf(reason)
               relayDeniedReason.value = reason instanceof RelayConnectionError ? reason.relayDeniedReason : undefined
             }
-          } finally {
-            if (!key) updatedDuringInventory = undefined
           }
         }
         if (!owned()) return
       } finally {
         if (refreshes.get(key) === entry) refreshes.delete(key)
+        // Other Sessions can be continuously busy. Release ordering state
+        // as soon as neither of the two overlapping readers needs it.
+        if (key === undefined) {
+          for (const id of appliedRefresh.keys()) if (!refreshes.has(id)) appliedRefresh.delete(id)
+        } else if (!refreshes.has(undefined)) appliedRefresh.delete(key)
       }
       const id = activeSessionId
       if (id && sessions.value[id] && (entry.targets.has(undefined) || entry.targets.has(id))) {
@@ -423,7 +427,7 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
     })()
     return entry.done
   }
-  async function refreshList(sessionId: string | undefined, background: boolean, owned: () => boolean, inventory?: SessionRefreshOptions["inventory"]): Promise<void> {
+  async function refreshList(sessionId: string | undefined, attempt: number, background: boolean, owned: () => boolean, inventory?: SessionRefreshOptions["inventory"]): Promise<void> {
     const before = sessionId ? undefined : new Map(Object.values(sessions.value).map(session => [session.id, session.lastEventSeq]))
     const readOptions = background ? { background: true } : undefined
     const history = api.history
@@ -440,11 +444,9 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
       if ((sessionId && sessionId !== id) || deletedSessions.has(id)) continue
       awaitingReplication.delete(id)
       const current = sessions.value[id]
-      if (current) {
-        const order = sequenceCompare(current.lastEventSeq, lastEventSeq)
-        if (order > 0 || (order === 0 && !sessionId && updatedDuringInventory?.has(id))) continue
-      }
-      if (sessionId) updatedDuringInventory?.add(id)
+      const order = current ? sequenceCompare(current.lastEventSeq, lastEventSeq) : 0
+      if (order > 0 || (order === 0 && (appliedRefresh.get(id) ?? 0) > attempt)) continue
+      if (refreshes.has(sessionId ? undefined : id)) appliedRefresh.set(id, attempt)
       updateSession(record)
       if (effectiveArchiveState(record) === "archived") continue
       const previous = activity.value[id]
@@ -466,11 +468,14 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
         catalogSessions.add(id)
       }
       for (const id of missing) {
-        if (catalogSessions.has(id) || updatedDuringInventory?.has(id) || sessions.value[id]?.lastEventSeq !== before.get(id)) continue
+        if (catalogSessions.has(id) || (appliedRefresh.get(id) ?? 0) > attempt || sessions.value[id]?.lastEventSeq !== before.get(id)) continue
         // Only a confirmed absence can drop a newly created or forked Session.
         if (daemonStates ? Object.hasOwn(daemonStates, id) : awaitingReplication.has(id)) continue
-        if (history) forgetSession(id)
-        else { delete sessions.value[id]; delete activity.value[id] }
+        if (history) {
+          // Reject an older in-flight reply without cancelling a newer hint.
+          if (refreshes.has(id)) appliedRefresh.set(id, attempt)
+          forgetSession(id)
+        } else { delete sessions.value[id]; delete activity.value[id] }
       }
     }
     if (cache) void cache.retain([...Object.keys(sessions.value), ...catalogSessions])
@@ -994,10 +999,10 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
     await mutation("_deskfleet/session/delete", { sessionId })
     // Only an acknowledged deletion can exclude future snapshots and events.
     deletedSessions.add(sessionId)
+    refreshes.delete(sessionId)
     forgetSession(sessionId)
   }
   function forgetSession(sessionId: string): void {
-    refreshes.delete(sessionId)
     unsubscribe(sessionId, "all")
     cancelPages(sessionId)
     forget(sessionId)

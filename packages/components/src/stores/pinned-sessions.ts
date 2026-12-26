@@ -114,6 +114,17 @@ export const usePinnedSessionsStore = defineStore("pinned-sessions", () => {
   }
 
   watch(scope, () => { refreshes.clear(); metadata.value = {} }, { flush: "sync" })
+  // A saved pin survives roster removal. Retire both the current read and
+  // its queued refresh before the same Machine ID can appear again.
+  if (account) watch(() => account.machines.value.map(machine => machine.id), ids => {
+    const listed = new Set(ids)
+    for (const pin of pins.value) {
+      if (listed.has(pin.machineId)) continue
+      const id = key(pin.machineId, pin.sessionId)
+      refreshes.cancel(id)
+      delete metadata.value[id]
+    }
+  }, { flush: "sync" })
   watch(() => JSON.stringify([scope.value, visibility.value, pins.value.map(pin => key(pin.machineId, pin.sessionId)),
     machines.value.map(machine => machine.id), fleet.machines.map(machine => machine.id)]), () => { void refresh() }, { immediate: true })
   watch(items, values => {

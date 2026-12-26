@@ -45,7 +45,7 @@ DEB/RPM validation also runs after packaging builds in `ci.yml`.
   rustfmt, cargo-shear, script tests, the Rust skills harness check, the pnpm
   patch/Renovate contract check, the workspace package boundary check, the
   `injeca` architecture ratchet (`check:architecture-ratchet`), the Quint
-  simulator (`spec:test`), [Session history replay](control-plane-verification.md#session-history-replay)
+  simulator (`spec:test`), [renderer and daemon sync replay](control-plane-verification.md#sync-replay)
   (`spec:replay`), and the Web and website type checks.
   It also runs `mise run check:desktop-input` in a full checkout. This builds
   the Protobuf generator and a small isolated Rust probe, compares the generated
