@@ -14,6 +14,8 @@ mod h265_payloader;
 mod input_channels;
 mod lan;
 pub mod mobile_ports;
+mod mobile_runtime;
+pub use mobile_runtime::mobile_runtime;
 mod pacing;
 mod ports;
 mod pyrowave_payloader;
