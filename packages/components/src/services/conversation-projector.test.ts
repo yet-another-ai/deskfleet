@@ -162,6 +162,40 @@ test("snapshot decisions and restored questions reconcile even without another j
   expect(project(restored, snapshot).map(entry => entry.kind)).toEqual(["input", "elicitation", "tool"])
 })
 
+test("a truncated reply stays together when the turn-start delivery receipt arrives before its earlier dispatch page", async () => {
+  const input = agentInput({ state: "delivered", turnId: "70", actualDelivery: "turn_start" })
+  const turn: AgentTurn = { id: "70", sessionId: "30", initialInputId: input.id, dispatchCommandId: "50", runGeneration: 1, state: "completed", startedAt: "start", endedAt: "end" }
+  const snapshot = { ...agentSnapshot(), inputs: [input], turns: [turn] }
+  const dispatch = agentEvent(1, "input", { ...input, state: "dispatching" })
+  const output = [update(2, { sessionUpdate: "tool_call", toolCallId: "t", title: "Read" }), text(3, "Answer")]
+  const receipt = [agentEvent(4, "input", input), agentEvent(5, "turn", turn)]
+  const project = createConversationProjector()
+  const events = [...output]
+  project(events, snapshot)
+  events.push(...receipt)
+  const tail = projectConversation(events, snapshot)
+  expect(groupTranscript(tail, snapshot)).toMatchObject([
+    { kind: "response", last: true, steps: [{ kind: "tool" }, { kind: "message" }] },
+  ])
+  expect(project(events, snapshot)).toEqual(tail)
+
+  // The receipt by itself is still a valid first delivery until a preceding page reveals the response.
+  expect(project(receipt, snapshot)[0]).toMatchObject({ kind: "input", input })
+  await project.prepare(events, snapshot, () => true)
+  expect(project(events, snapshot)).toEqual(tail)
+  const complete = [dispatch, ...events]
+  await project.prepare(complete, snapshot, () => true)
+  expect(project(complete, snapshot)).toEqual(projectConversation(complete, snapshot))
+  expect(groupTranscript(project(complete, snapshot), snapshot).map(row => row.kind)).toEqual(["input", "response"])
+})
+
+test("a queued input first delivered for another turn still follows the previous answer", () => {
+  const input = agentInput({ state: "delivered", turnId: "71", actualDelivery: "turn_start" })
+  const snapshot = { ...agentSnapshot(), inputs: [input] }
+  const events = [text(1, "Previous answer"), agentEvent(2, "input", input)]
+  expect(projectConversation(events, snapshot)).toMatchObject([{ kind: "message" }, { kind: "input", input }])
+})
+
 test("unchanged transcript responses retain identity while steering and turn completion update bounds", () => {
   const input = agentInput({ state: "delivered", turnId: "70", deliveredAt: "start" })
   const steer = agentInput({ id: "41", state: "delivered", turnId: "70", actualDelivery: "steer", deliveredAt: "steer" })

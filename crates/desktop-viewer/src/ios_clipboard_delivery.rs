@@ -184,6 +184,25 @@ mod platform {
     }
 
     impl Target {
+        /// Request a main-thread paste-intent clipboard sync on the mounted video view.
+        pub(crate) fn request_paste_clipboard(&self) {
+            let target = self.clone();
+            DispatchQueue::main().exec_async(move || {
+                let _mtm = MainThreadMarker::new().expect("main dispatch queue");
+                let view = MOUNTED.with(|slot| {
+                    let slot = slot.borrow();
+                    let mounted = slot.as_ref()?;
+                    mounted
+                        .is_target(&target)
+                        .then(|| mounted.view.load())
+                        .flatten()
+                });
+                if let Some(view) = view {
+                    view.sync_clipboard(crate::clipboard::ClipboardIntent::Paste);
+                }
+            });
+        }
+
         /// Replace the mounted view and cancel work queued for its predecessor.
         pub(crate) fn mount(&self, view: &VideoView) {
             if !self.state.lock().mount() {

@@ -1,7 +1,7 @@
 import { useConversationCache } from "../services/conversation-cache.ts"
 import type { CatalogSnapshot } from "@deskfleet/client/catalog"
 import { AgentHistoryStream } from "../services/agent-history-stream.ts"
-import { pageBytes, recentHistoryStart, restoreHistory, stageHistory, type HistoryRange } from "./agent-history.ts"
+import { pageBytes, previewTail, recentHistoryStart, restoreHistory, stageHistory, type HistoryRange } from "./agent-history.ts"
 import { historyContentPage } from "@deskfleet/protocol/agent-history-content"
 import { useAgentHistoryWindow } from "./agent-history-window.ts"
 import { hasActiveSessionState, inactiveSnapshot, useHistoryRetention } from "./agent-history-retention.ts"
@@ -28,7 +28,7 @@ import { useProvidersStore } from "./providers.ts"
 import { AgentClient, type AgentConnectionState, type AgentNotification } from "../services/agent-client.ts"
 import { captureAnalyticsContext } from "../services/analytics.ts"
 import type { SessionCapacityDetails } from "../services/entitlement-events.ts"
-import { contiguousThrough, messageOf, replace, sequenceCompare, type AgentSessionView, type SessionConversationPreview, type SubmittedAgentDraft } from "./agent-sessions-shared.ts"
+import { contiguousThrough, maxSequence, messageOf, replace, sequenceCompare, type AgentSessionView, type SessionConversationPreview, type SubmittedAgentDraft } from "./agent-sessions-shared.ts"
 import { useAgentSessionArchive } from "./agent-sessions-archive.ts"
 import { useAgentSessionConfiguration } from "./agent-sessions-configuration.ts"
 import { useAgentDraftConfiguration } from "./agent-sessions-draft-configuration.ts"
@@ -122,7 +122,9 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
     targets: Set<string | undefined>
     done: Promise<void>
   }>()
-  let updatedDuringInventory: Set<string> | undefined
+  // A full list and a scoped read can finish in either order. Only keep
+  // the request order for IDs shared by overlapping reads.
+  const appliedRefresh = new Map<string, number>()
   let refreshFailed = false
   let latestRefresh = 0
   let reconcilingList: Promise<void> | null = null
@@ -335,7 +337,7 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
     initialized ??= (async () => {
       await client.connect()
       await client.call("initialize", {
-        protocolVersion: 1, clientInfo: { name: "deskfleet", title: "DeskFleet", version: "0.38.0" }, clientCapabilities: {},
+        protocolVersion: 1, clientInfo: { name: "deskfleet", title: "DeskFleet", version: "0.38.1" }, clientCapabilities: {},
       })
     })().catch(reason => { initialized = null; throw reason })
     return initialized
@@ -390,9 +392,8 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
           const background = entry.background
           entry.pending = false
           entry.background = true
-          if (!key) updatedDuringInventory = new Set()
           try {
-            await refreshList(key, background, owned, entry.inventory)
+            await refreshList(key, attempt, background, owned, entry.inventory)
             if (owned() && attempt === latestRefresh && refreshFailed) {
               refreshFailed = false
               error.value = null
@@ -404,13 +405,16 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
               error.value = messageOf(reason)
               relayDeniedReason.value = reason instanceof RelayConnectionError ? reason.relayDeniedReason : undefined
             }
-          } finally {
-            if (!key) updatedDuringInventory = undefined
           }
         }
         if (!owned()) return
       } finally {
         if (refreshes.get(key) === entry) refreshes.delete(key)
+        // Other Sessions can be continuously busy. Release ordering state
+        // as soon as neither of the two overlapping readers needs it.
+        if (key === undefined) {
+          for (const id of appliedRefresh.keys()) if (!refreshes.has(id)) appliedRefresh.delete(id)
+        } else if (!refreshes.has(undefined)) appliedRefresh.delete(key)
       }
       const id = activeSessionId
       if (id && sessions.value[id] && (entry.targets.has(undefined) || entry.targets.has(id))) {
@@ -423,7 +427,7 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
     })()
     return entry.done
   }
-  async function refreshList(sessionId: string | undefined, background: boolean, owned: () => boolean, inventory?: SessionRefreshOptions["inventory"]): Promise<void> {
+  async function refreshList(sessionId: string | undefined, attempt: number, background: boolean, owned: () => boolean, inventory?: SessionRefreshOptions["inventory"]): Promise<void> {
     const before = sessionId ? undefined : new Map(Object.values(sessions.value).map(session => [session.id, session.lastEventSeq]))
     const readOptions = background ? { background: true } : undefined
     const history = api.history
@@ -440,11 +444,9 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
       if ((sessionId && sessionId !== id) || deletedSessions.has(id)) continue
       awaitingReplication.delete(id)
       const current = sessions.value[id]
-      if (current) {
-        const order = sequenceCompare(current.lastEventSeq, lastEventSeq)
-        if (order > 0 || (order === 0 && !sessionId && updatedDuringInventory?.has(id))) continue
-      }
-      if (sessionId) updatedDuringInventory?.add(id)
+      const order = current ? sequenceCompare(current.lastEventSeq, lastEventSeq) : 0
+      if (order > 0 || (order === 0 && (appliedRefresh.get(id) ?? 0) > attempt)) continue
+      if (refreshes.has(sessionId ? undefined : id)) appliedRefresh.set(id, attempt)
       updateSession(record)
       if (effectiveArchiveState(record) === "archived") continue
       const previous = activity.value[id]
@@ -466,11 +468,14 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
         catalogSessions.add(id)
       }
       for (const id of missing) {
-        if (catalogSessions.has(id) || updatedDuringInventory?.has(id) || sessions.value[id]?.lastEventSeq !== before.get(id)) continue
+        if (catalogSessions.has(id) || (appliedRefresh.get(id) ?? 0) > attempt || sessions.value[id]?.lastEventSeq !== before.get(id)) continue
         // Only a confirmed absence can drop a newly created or forked Session.
         if (daemonStates ? Object.hasOwn(daemonStates, id) : awaitingReplication.has(id)) continue
-        if (history) forgetSession(id)
-        else { delete sessions.value[id]; delete activity.value[id] }
+        if (history) {
+          // Reject an older in-flight reply without cancelling a newer hint.
+          if (refreshes.has(id)) appliedRefresh.set(id, attempt)
+          forgetSession(id)
+        } else { delete sessions.value[id]; delete activity.value[id] }
       }
     }
     if (cache) void cache.retain([...Object.keys(sessions.value), ...catalogSessions])
@@ -499,24 +504,35 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
   const { pageHistory, finishPrint, cancelPages, scanHistory, setHistoryAnchor } = useAgentHistoryWindow({
     views, journal: historyJournal, cache, anchors, range: historyRange,
   })
-  function readHistory(id: string): Promise<void> {
+  async function checkpoint(id: string, history?: typeof api.history) {
+    if (!history) return { snapshot: await call("_deskfleet/session/subscribe", { sessionId: id }) }
+    if (!history.snapshotWithProgress) return { snapshot: await history.snapshot(id) }
+    const { snapshot, lastEventSeq } = await history.snapshotWithProgress(id)
+    const through = sequenceCompare(lastEventSeq, snapshot.session.lastEventSeq) < 0 ? lastEventSeq : snapshot.session.lastEventSeq
+    return { snapshot, through }
+  }
+  function readHistory(id: string, availableThrough?: string): Promise<void> {
     const existing = reads.get(id)
     if (existing) return existing
     const current = view(id)
     const read = historyRange(id, () => views.value[id] === current)
     const { staged, active } = read
     const ordered = () => [...staged.values()].sort((a, b) => sequenceCompare(a.seq, b.seq))
+    // The Central snapshot can lead its contiguous event acknowledgement.
+    // Keep the real snapshot sequence for reconciliation with the daemon.
+    const through = availableThrough ?? current.snapshotSeq
     let start = current.historySeq
     if (current.snapshot && current.snapshot.session.lastEventSeq === current.snapshotSeq
-      && (start === "0" || BigInt(current.snapshotSeq) - BigInt(start) > BigInt(AGENT_HISTORY_MAX_EVENTS))) {
-      start = recentHistoryStart(current.snapshot)
+      && (start === "0" || BigInt(through) - BigInt(start) > BigInt(AGENT_HISTORY_MAX_EVENTS))) {
+      start = recentHistoryStart(current.snapshot, through)
     }
     const reading: Promise<void> = (async () => {
       const offline = api.history && !api.history.available() && state.value !== "connected"
       if (current.snapshot && current.snapshot.session.lastEventSeq === current.snapshotSeq && (offline || client.historyRestore || start !== current.historySeq)) {
         start = await restoreHistory({
-          ...read, snapshot: current.snapshot, after: start, tail: offline || client.historyRanges,
-          target: () => sequenceCompare(current.snapshotSeq, journalTail(id)) >= 0 ? current.snapshotSeq : journalTail(id),
+          ...read, snapshot: current.snapshot, after: start, through, tail: offline || client.historyRanges,
+          target: () => availableThrough !== undefined ? through
+            : sequenceCompare(current.snapshotSeq, journalTail(id)) >= 0 ? current.snapshotSeq : journalTail(id),
         })
         if (!active()) throw new Error("Agent connection closed")
       } else {
@@ -551,6 +567,7 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
         current.historySeq = start
         current.hasEarlier = true
       }
+      current.retainedThrough = through !== current.snapshotSeq ? availableThrough : undefined
       remember(ordered(), { id, complete: true })
       // Out-of-order live controls and gap pages keep only a display projection.
       // Recover the actual pending requests before folding later events.
@@ -601,6 +618,15 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
     }
     throw new Error("History content page unavailable")
   }
+  function previewReader(id: string, snapshot: AgentSnapshot) {
+    const history = api.history
+    return {
+      id, snapshot, active: () => !disposed && !deletedSessions.has(id),
+      page: (afterSeq: string, limit: number) => history
+        ? history.events(id, afterSeq, limit, false, 0, true)
+        : call("_deskfleet/session/history", { sessionId: id, afterSeq, limit, ...(client.historyRanges && { pageBytes, tail: true }) }),
+    }
+  }
   async function readPreview(id: string): Promise<SessionMessagePreview | null> {
     if (deletedSessions.has(id)) return null
     const loaded = views.value[id]
@@ -611,15 +637,14 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
     const cached = previewCache.get(id)
     if (cached && (!seq || cached.seq === seq)) return cached.preview
     const task = previewLoads.get(id) ?? (async () => {
-      const snapshot = api.history ? await api.history.snapshot(id) : await call("_deskfleet/session/subscribe", { sessionId: id })
-      const input = !disposed && !deletedSessions.has(id) ? latestSessionInput(snapshot.inputs) : undefined
-      const tail = input && sequenceCompare(snapshot.session.lastEventSeq, input.acceptedSeq) > 0
-        ? await (api.history ? api.history.events(id, input.acceptedSeq, 200, false, 0) : call("_deskfleet/session/history", { sessionId: id, afterSeq: input.acceptedSeq, limit: 200 }))
-        : []
+      const { snapshot, through = snapshot.session.lastEventSeq } = await checkpoint(id, api.history)
+      const input = latestSessionInput(snapshot.inputs)
+      const after = input && maxSequence(input.acceptedSeq, String(BigInt(through) - 200n))
+      const tail = after ? await previewTail(previewReader(id, snapshot), through, after) : []
       if (disposed || deletedSessions.has(id)) return null
       if (!api.history && !views.value[id] && !loads.has(id)) unsubscribe(id, "all")
       const preview = extractSessionPreview(snapshot, tail)
-      previewCache.set(id, { seq: snapshot.session.lastEventSeq, preview })
+      if (through === snapshot.session.lastEventSeq) previewCache.set(id, { seq: through, preview })
       return preview
     })().finally(() => { previewLoads.delete(id) })
     previewLoads.set(id, task)
@@ -635,26 +660,13 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
     if (existing) return existing
     const history = api.history
     const task = (async (): Promise<SessionConversationPreview | null> => {
-      const snapshot = history ? await history.snapshot(id) : await call("_deskfleet/session/subscribe", { sessionId: id })
-      if (disposed || deletedSessions.has(id)) return null
+      const { snapshot, through = snapshot.session.lastEventSeq } = await checkpoint(id, history)
       // A peek is independent of the active reader. Ask for the newest
       // display page through this snapshot, even if the journal has advanced.
-      const start = recentHistoryStart(snapshot)
-      const staged = new Map<string, AgentEvent>()
-      let after = start
-      for (let pageIndex = 0; pageIndex < 2 && sequenceCompare(after, snapshot.session.lastEventSeq) < 0; pageIndex++) {
-        const limit = Number(BigInt(snapshot.session.lastEventSeq) - BigInt(after))
-        const page = await (history
-          ? history.events(id, after, limit, false, 0, true)
-          : call("_deskfleet/session/history", { sessionId: id, afterSeq: after, limit, ...(client.historyRanges && { pageBytes, tail: true }) }))
-        if (disposed || deletedSessions.has(id)) return null
-        stageHistory(staged, page, "tail")
-        const next = page.at(-1)?.seq
-        if (!next || sequenceCompare(next, after) <= 0 || sequenceCompare(next, snapshot.session.lastEventSeq) >= 0) break
-        after = next
-      }
-      const events = [...staged.values()].map(event => markRaw(event))
-      return { snapshot: viewerSnapshot(snapshot), events, hasEarlier: start !== "0" || (events.length > 0 && events[0]!.seq !== "1") }
+      const reader = previewReader(id, snapshot)
+      const events = await previewTail(reader, through)
+      if (!reader.active()) return null
+      return { snapshot: viewerSnapshot(snapshot), events: events.map(event => markRaw(event)), hasEarlier: events.length > 0 && events[0]!.seq !== "1" }
     })().finally(() => {
       conversationPreviewLoads.delete(id)
       if (!history && !loads.has(id)) {
@@ -699,24 +711,20 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
     // Retained data is a display projection only: it must not advance the
     // daemon cursor or win duplicate sequence numbers against its journal.
     const retained = !current.snapshot && history?.parallel?.() && history.available() ? (async () => {
-      const snapshot = await history.snapshot(id)
-      const events = new Map<string, AgentEvent>()
-      let after = recentHistoryStart(snapshot)
-      while (canPreview() && !cachedShown && current.loading && sequenceCompare(after, snapshot.session.lastEventSeq) < 0) {
-        const remaining = Number(BigInt(snapshot.session.lastEventSeq) - BigInt(after))
-        const page = await history.events(id, after, Math.min(remaining, AGENT_HISTORY_MAX_EVENTS), true).catch(reason => {
-          if (!events.size) throw reason
-          return []
-        })
-        if (!canPreview() || cachedShown || !current.loading) return
-        stageHistory(events, page, "tail")
-        const next = page.at(-1)?.seq
-        if (!next || sequenceCompare(next, after) <= 0 || sequenceCompare(next, snapshot.session.lastEventSeq) >= 0) break
-        after = next
-      }
-      if (!canPreview() || cachedShown || !current.loading || !events.size) return
+      const { snapshot, through = snapshot.session.lastEventSeq } = await checkpoint(id, history)
+      const active = () => canPreview() && !cachedShown && current.loading
+      const events = await previewTail({
+        id, snapshot, active,
+        page: async (afterSeq, limit) => {
+          const page = await history.events(id, afterSeq, limit, true)
+          // The lightweight preview omits even a single oversized row.
+          if (page.length || !active()) return page
+          return history.events(id, afterSeq, limit, false, 0, true)
+        },
+      }, through)
+      if (!active() || !events.length) return
       current.snapshot ??= viewerSnapshot(snapshot)
-      current.events = [...events.values()].map(event => markRaw(event))
+      current.events = events.map(event => markRaw(event))
       current.hasEarlier = current.events[0]!.seq !== "1"
       retainedDisplays.add(id)
       current.loading = false
@@ -726,14 +734,21 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
       // A previous visit may finish decoding after this view reopens. Its
       // completion can only clear its own gap-repair guard.
       subscribing.add(current)
-      const snapshot = await call("_deskfleet/session/subscribe", { sessionId: id }).finally(() => subscribing.delete(current))
+      const offline = history && !history.available() && state.value !== "connected"
+      const { snapshot, through } = await checkpoint(id, offline ? history : undefined).finally(() => subscribing.delete(current))
       if (disposed || views.value[id] !== current) {
         if (!disposed) reconcileColdSubscription(id)
         return
       }
       if (generation !== connectionGeneration) throw new Error("Agent connection closed")
       snapshotReceived(snapshot)
-      await readHistory(id)
+      // Central can have the checkpoint before the first event arrives.
+      // An empty replica must not erase a readable disk preview.
+      if (through === "0" && current.snapshotSeq !== "0") {
+        await cached
+        return
+      }
+      await readHistory(id, through)
       restored = true
       if (disposed || views.value[id] !== current) return
       current.loading = false
@@ -984,10 +999,10 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
     await mutation("_deskfleet/session/delete", { sessionId })
     // Only an acknowledged deletion can exclude future snapshots and events.
     deletedSessions.add(sessionId)
+    refreshes.delete(sessionId)
     forgetSession(sessionId)
   }
   function forgetSession(sessionId: string): void {
-    refreshes.delete(sessionId)
     unsubscribe(sessionId, "all")
     cancelPages(sessionId)
     forget(sessionId)

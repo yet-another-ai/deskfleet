@@ -131,6 +131,7 @@ export function useAgentHistoryWindow({ views, journal, cache, anchors, range }:
     requests.set(id, token)
     const active = () => views.value[id] === current && requests.get(id) === token
     const end = current.historySeq
+    const initialAnchor = anchors.get(id)
     const snapshot = current.snapshot
     current.paging = true
     current.pageError = undefined
@@ -165,6 +166,8 @@ export function useAgentHistoryWindow({ views, journal, cache, anchors, range }:
       const edges = turnEdges(snapshot, end)
       const displayed = toRaw(current.events)
       const visible = displayed.slice(0, displayed.findLastIndex(event => sequenceCompare(event.seq, end) <= 0) + 1)
+      // A disk preview can be entirely ahead of the replica's first event.
+      if (adjacent && !visible.length) return false
       let from: string, to: string
       if (target === "earlier") {
         to = beforeEvent(visible[0]!)
@@ -205,13 +208,21 @@ export function useAgentHistoryWindow({ views, journal, cache, anchors, range }:
       // the incoming turns. Evicting the opposite edge would trigger a reverse
       // page on the next render, even if the reader never moved.
       const fromStart = fill ? target === "later" : target === "earlier"
+      const adjacentEvent = destination === "earlier" ? slice.at(-1) : destination === "later" ? slice[0] : undefined
       // An anchor moved by the user during preparation must survive a cut.
-      let next: AgentEvent[], anchor: string | undefined
+      let next: AgentEvent[], anchor: string | undefined, releaseAnchor: boolean
       do {
         anchor = adjacent ? anchors.get(id) : undefined
         next = await fitHistoryPage(boundaries, expanded, fromStart, read.active, anchor)
         if (!read.active()) return false
         if (fill && next.length <= visible.length) return false
+        // A turn boundary or an input anchor can cut away the entire
+        // adjacent part of a long response. Keep the nearest unseen event.
+        releaseAnchor = !!adjacentEvent && anchor === initialAnchor && !next.includes(adjacentEvent)
+        if (releaseAnchor) {
+          next = await fitHistoryPage(boundaries, expanded, fromStart, read.active, adjacentEvent!.seq)
+          if (!read.active()) return false
+        }
         if (!adjacent && !next.some(event => event.seq === target.seq)) {
           const stop = edges.findIndex(seq => sequenceCompare(seq, target.seq) >= 0)
           const turn = expanded.filter(event => sequenceCompare(event.seq, edges[stop - 1]!) > 0 && sequenceCompare(event.seq, edges[stop]!) <= 0)
@@ -223,8 +234,10 @@ export function useAgentHistoryWindow({ views, journal, cache, anchors, range }:
       } while (adjacent && next !== expanded && anchor !== anchors.get(id))
       const last = next.at(-1)?.seq
       if (!last) return false
+      if (releaseAnchor && anchor === anchors.get(id)) anchors.delete(id)
       if (last === end && sequenceCompare(current.historyAfter ?? "0", end) <= 0
-        && current.historySeq === current.snapshotSeq && current.historySeq === journal.journalTail(id)) {
+        && (current.historySeq === current.snapshotSeq || current.historySeq === current.retainedThrough)
+        && current.historySeq === journal.journalTail(id)) {
         // Never drop commits or previews that arrived while awaiting a page.
         const newer = current.historySeq === end ? [] : journal.ordered(id).filter(event => sequenceCompare(event.seq, end) > 0)
         journal.showTail(id, newer.length ? next.concat(newer) : next)

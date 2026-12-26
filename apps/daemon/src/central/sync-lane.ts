@@ -1,9 +1,15 @@
+const retryDelay = 5_000
+
 /** A failure delays only this resource. Explicit drains also work under a fake clock. */
 export class SyncLane {
   readonly #task: (manual: boolean) => Promise<void>
   readonly #delay: number
   #enabled = false
+  #epoch = 0
   #dirty = false
+  #changed = false
+  #failures = 0
+  #firstRetryAt = 0
   #immediate = false
   #timer?: ReturnType<typeof setTimeout>
   #running?: Promise<void>
@@ -14,8 +20,26 @@ export class SyncLane {
   }
 
   enable(): void { this.#enabled = true; this.#schedule() }
-  disable(): void { this.#enabled = false; clearTimeout(this.#timer); this.#timer = undefined }
+  disable(): void {
+    this.#enabled = false
+    this.#epoch++
+    this.#failures = 0
+    clearTimeout(this.#timer)
+    this.#timer = undefined
+    this.#firstRetryAt = 0
+  }
   request(): void { this.#dirty = true; this.#schedule() }
+  /** A new revision may overtake the first retry. Internal wakeups and
+   * further failures keep the backoff even if changes keep arriving. */
+  changed(): void {
+    this.#changed = true
+    if (this.#timer && this.#firstRetryAt > Date.now() + this.#delay) {
+      clearTimeout(this.#timer)
+      this.#timer = undefined
+      this.#firstRetryAt = 0
+    }
+    this.request()
+  }
   /** A bounded task yielded with more work already available. */
   continueSoon(): void { this.#immediate = true; this.request() }
   async idle(): Promise<void> { await this.#running?.catch(() => {}) }
@@ -36,7 +60,10 @@ export class SyncLane {
     clearTimeout(this.#timer)
     this.#timer = undefined
     this.#dirty = false
+    this.#changed = false
+    this.#firstRetryAt = 0
     this.#immediate = false
+    const epoch = this.#epoch
     let retry = false
     this.#running = this.#task(manual).catch(error => {
       this.#dirty = true
@@ -44,7 +71,15 @@ export class SyncLane {
       throw error
     }).finally(() => {
       this.#running = undefined
-      this.#schedule(retry ? 5_000 : undefined)
+      // Retain pending work, but a late failure belongs to the old connection.
+      if (epoch !== this.#epoch) {
+        this.#schedule()
+        return
+      }
+      this.#failures = retry ? this.#failures + 1 : 0
+      const backoff = retry && (!this.#changed || this.#failures > 1)
+      if (backoff && this.#failures === 1) this.#firstRetryAt = Date.now() + retryDelay
+      this.#schedule(backoff ? retryDelay : undefined)
     })
     return this.#running
   }

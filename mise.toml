@@ -565,6 +565,11 @@ depends = ["rust:test"]
 description = "Typecheck and simulate every Quint model"
 run = "node scripts/check-specs.ts"
 
+[tasks."spec:replay"]
+description = "Replay Quint sync traces against the renderer stores and daemon"
+depends = ["install"]
+run = "node scripts/replay-specs.ts"
+
 [tasks."spec:verify"]
 description = "Symbolically check each Quint model to its recorded step bound"
 run = "node scripts/check-specs.ts --verify"
@@ -580,6 +585,7 @@ depends = [
     "rust:shear",
     "check:scripts",
     "spec:test",
+    "spec:replay",
     "web:typecheck",
     "docs:typecheck",
 ]

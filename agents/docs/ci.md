@@ -45,7 +45,8 @@ DEB/RPM validation also runs after packaging builds in `ci.yml`.
   rustfmt, cargo-shear, script tests, the Rust skills harness check, the pnpm
   patch/Renovate contract check, the workspace package boundary check, the
   `injeca` architecture ratchet (`check:architecture-ratchet`), the Quint
-  simulator (`spec:test`), and the Web and website type checks.
+  simulator (`spec:test`), [renderer and daemon sync replay](control-plane-verification.md#sync-replay)
+  (`spec:replay`), and the Web and website type checks.
   It also runs `mise run check:desktop-input` in a full checkout. This builds
   the Protobuf generator and a small isolated Rust probe, compares the generated
   bindings and shared byte fixtures, and replays pinned 0.33 and 0.34 release
@@ -631,9 +632,12 @@ and package must be verified on Arch before publication.
 `.github/workflows/aur-publish.yml` reconciles GitHub's latest published stable
 release on release publication or manual dispatch. It uses the current default
 branch packaging implementation and the selected release version, downloads
-both desktop archives, computes their checksums, builds the x86_64 package in
-Arch, and uploads the recipe as an Actions artifact. Drafts and prereleases do
-not advance AUR. A release without both desktop archives cannot be synchronized.
+both desktop archives, computes their checksums, and builds the x86_64 package in
+Arch. The check compares the local sources in `.SRCINFO` with the checksummed
+helpers and stages them alongside `PKGBUILD` and `.SRCINFO`. The review artifact
+and AUR push use this same directory, excluding cached archives and build logs.
+Drafts and prereleases do not advance AUR. A release without both desktop
+archives cannot be synchronized.
 
 Stable release publication automatically synchronizes AUR after package
 validation. The synchronization job uses the `production` environment. Prepare
@@ -866,7 +870,7 @@ documentation under the classifier's explicit allowlist.
 Files under `specs/` are executable models, not documentation. A change that is
 only those models, or those models plus repository documentation outside
 `docs/`, is `specs_only`.
-`scripts/ci-docs-only.ts` sets that class, preflight runs `spec:test`, and
+`scripts/ci-docs-only.ts` sets that class, preflight runs `spec:test` and `spec:replay`, and
 static checks, runtime suites, and packaging are skipped. `Gate` accepts the
 packaging skip because `run_build` is false. Website deployment also skips this
 class because no artifact was built. Any website edit under `docs/` retains

@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process"
 import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
+import { stageAurRecipe } from "./package-aur-release.ts"
 
 // Build from the generated, checksummed sources as an ordinary makepkg user.
 // All package installation/removal happens inside the disposable Arch container.
@@ -61,6 +62,7 @@ try {
       test ! -e /usr/share/kio/servicemenus/io.github.yet_another_ai.deskfleet.share.desktop
     `,
   ], { stdio: "inherit" })
+  stageAurRecipe(directory)
 } finally {
   rmSync(staging, { recursive: true, force: true })
 }

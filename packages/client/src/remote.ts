@@ -24,6 +24,7 @@ export type ReadSidebarSession = (teamId: string, machineId: string, sessionId: 
 export function remoteMachineClient(host: HostApi, central: CentralApi, machine: Machine, options: { local?: boolean; rosterReady?: boolean; readSidebarSession?: ReadSidebarSession } = {}): { api: DeskfleetDesktopApi; refreshCatalog(): void; updateMachine(value: Machine, rosterRefreshed?: boolean): void; setLocal(local: boolean): void; dispose(): void } {
   const user = withCentralRequestTrigger(central, "user")
   const automatic = withCentralRequestTrigger(central, "background")
+  const snapshotWithProgress = (sessionId: string) => central.session(machine.teamId, machine.id, sessionId, true)
   const listSessions = (opts?: { background?: boolean; sessionId?: string }) => {
     if (opts?.background && opts.sessionId && options.readSidebarSession) {
       return options.readSidebarSession(machine.teamId, machine.id, opts.sessionId)
@@ -223,7 +224,8 @@ export function remoteMachineClient(host: HostApi, central: CentralApi, machine:
             : snapshot.elicitations?.some(elicitation => elicitation.state === "pending") ? "question" as const
             : snapshot.turns.some(turn => ["starting", "running", "cancelling"].includes(turn.state)),
         })),
-        snapshot: async sessionId => (await central.session(machine.teamId, machine.id, sessionId, true)).snapshot,
+        snapshot: async sessionId => (await snapshotWithProgress(sessionId)).snapshot,
+        snapshotWithProgress,
         events: async (sessionId, after, limit, preview, contentPage, tail) =>
           (await central.events(machine.teamId, machine.id, sessionId, after, limit, preview, contentPage, tail)).events,
       },

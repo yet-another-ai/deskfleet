@@ -89,6 +89,20 @@ impl Zoom {
         self.focal = None;
     }
 
+    /// Pans the zoomed viewport by a surface-pixel delta without changing scale.
+    pub(crate) fn pan(&mut self, delta: (f64, f64), surface: (f64, f64), fit: Rect) {
+        if self.scale <= 1.
+            || fit.2 <= 0.
+            || fit.3 <= 0.
+            || !delta.0.is_finite()
+            || !delta.1.is_finite()
+        {
+            return;
+        }
+        let (left, top, ..) = self.rect(surface, fit);
+        self.settle(surface, fit, (left + delta.0, top + delta.1));
+    }
+
     pub(crate) fn reset(&mut self) {
         *self = Self::default();
     }
@@ -221,5 +235,21 @@ mod tests {
         let unchanged = zoom;
         zoom.reveal((0.9, 0.5), SURFACE, FIT);
         assert_eq!(zoom, unchanged);
+    }
+
+    #[test]
+    fn pan_moves_zoomed_viewport_and_ignores_unzoomed_state() {
+        let mut zoom = Zoom::default();
+        zoom.pan((100., 50.), SURFACE, FIT);
+        assert_eq!(zoom, Zoom::default());
+
+        zoom.pinch((400., 300.), 2., SURFACE, FIT, 8192.);
+        let before = zoom.rect(SURFACE, FIT);
+        zoom.pan((80., -40.), SURFACE, FIT);
+        let after = zoom.rect(SURFACE, FIT);
+        close(after.0, before.0 + 80.);
+        close(after.1, before.1 - 40.);
+        close(after.2, before.2);
+        close(after.3, before.3);
     }
 }

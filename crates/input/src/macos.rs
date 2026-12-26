@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 use objc2_core_foundation::{CFRetained, CFString, CGPoint, CGRect};
 use objc2_core_graphics::{
     CGDisplayBounds, CGDisplayIsOnline, CGEvent, CGEventField, CGEventFlags, CGEventSource,
-    CGEventSourceStateID, CGEventTapLocation, CGEventType, CGMouseButton,
-    CGPreflightPostEventAccess, CGScrollEventUnit,
+    CGEventSourceStateID, CGEventTapLocation, CGEventType, CGMomentumScrollPhase, CGMouseButton,
+    CGPreflightPostEventAccess, CGScrollEventUnit, CGScrollPhase,
 };
 use objc2_io_kit::{
     IOPMAssertionDeclareUserActivity, IOPMAssertionID, IOPMUserActiveType, IOReturn,
@@ -29,6 +29,9 @@ use crate::macos_keys as keys;
 /// is arriving. Short enough to recover well inside `loginwindow`'s 5-second
 /// unlock activity wait without spamming `powerd` on high-rate pointer motion.
 const USER_ACTIVITY_INTERVAL: Duration = Duration::from_secs(2);
+
+/// Idle gap after which a continuous macOS scroll gesture closes with `Ended`.
+const SCROLL_END_TIMEOUT: Duration = Duration::from_millis(150);
 
 /// Assertion name reported to IOKit Power Management (`<= 128` characters).
 const USER_ACTIVITY_NAME: &str = "DeskFleet remote desktop input";
@@ -46,10 +49,43 @@ pub(super) struct PlatformInput {
     modifiers: [bool; 9],
     caps_lock: bool,
     scroll_remainder: [f64; 2],
+    scroll_gesture: ScrollGesture,
     clicks: [Option<Click>; 5],
     clipboard: crate::macos_clipboard::MacOsClipboard,
     focus: crate::macos_focus::MacOsFocusMonitor,
     user_activity: UserActivity,
+}
+
+/// Tracks continuous pixel-scroll phase transitions (`Began` -> `Changed` -> `Ended`)
+/// so AppKit/SwiftUI `NSScrollView` containers (such as System Settings) recognize
+/// synthetic Quartz pixel scroll events.
+#[derive(Default)]
+struct ScrollGesture {
+    last_event: Option<Instant>,
+}
+
+impl ScrollGesture {
+    fn begin_or_continue(&mut self, now: Instant) -> bool {
+        let began = self.last_event.is_none();
+        self.last_event = Some(now);
+        began
+    }
+
+    fn take_expired(&mut self, now: Instant) -> bool {
+        if self
+            .last_event
+            .is_some_and(|last| now.saturating_duration_since(last) >= SCROLL_END_TIMEOUT)
+        {
+            self.last_event = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn take_active(&mut self) -> bool {
+        self.last_event.take().is_some()
+    }
 }
 
 struct UserActivity {
@@ -134,11 +170,20 @@ impl PlatformInput {
             modifiers: [false; 9],
             caps_lock,
             scroll_remainder: [0.0; 2],
+            scroll_gesture: ScrollGesture::default(),
             clicks: [None; 5],
             clipboard: crate::macos_clipboard::MacOsClipboard::new(),
             focus: crate::macos_focus::MacOsFocusMonitor::new(),
             user_activity,
         })
+    }
+
+    pub(super) fn prepare(&mut self) -> Result<bool> {
+        if self.scroll_gesture.take_expired(Instant::now()) {
+            self.scroll_remainder = [0.0; 2];
+            let _ = self.post_scroll(0, 0, CGScrollPhase::Ended);
+        }
+        Ok(false)
     }
 
     pub(super) fn set_clipboard(&mut self, text: &str) -> Result<()> {
@@ -180,6 +225,7 @@ impl PlatformInput {
     }
 
     pub(super) fn button(&mut self, button: u8, pressed: bool) -> Result<()> {
+        self.end_active_scroll()?;
         let (kind, quartz_button) = button_kind(button, pressed)?;
         let event =
             CGEvent::new_mouse_event(Some(&self.source), kind, self.position, quartz_button)
@@ -210,19 +256,11 @@ impl PlatformInput {
         let totals = [self.scroll_remainder[0] + dx, self.scroll_remainder[1] + dy];
         let pixels = [totals[0].trunc() as i32, totals[1].trunc() as i32];
         if pixels != [0, 0] {
+            if self.scroll_gesture.begin_or_continue(Instant::now()) {
+                self.post_scroll(0, 0, CGScrollPhase::Began)?;
+            }
             // Quartz's positive axes are up/left; the wire follows DOM down/right.
-            let event = CGEvent::new_scroll_wheel_event2(
-                Some(&self.source),
-                CGScrollEventUnit::Pixel,
-                2,
-                -pixels[1],
-                -pixels[0],
-                0,
-            )
-            .ok_or_else(event_creation_error)?;
-            CGEvent::set_location(Some(&event), self.position);
-            let flags = self.flags();
-            self.post(&event, flags)?;
+            self.post_scroll(-pixels[1], -pixels[0], CGScrollPhase::Changed)?;
         }
         self.scroll_remainder = [
             totals[0] - f64::from(pixels[0]),
@@ -231,7 +269,46 @@ impl PlatformInput {
         Ok(())
     }
 
+    fn end_active_scroll(&mut self) -> Result<()> {
+        if self.scroll_gesture.take_active() {
+            self.scroll_remainder = [0.0; 2];
+            self.post_scroll(0, 0, CGScrollPhase::Ended)?;
+        }
+        Ok(())
+    }
+
+    fn post_scroll(&mut self, dy: i32, dx: i32, phase: CGScrollPhase) -> Result<()> {
+        let event = CGEvent::new_scroll_wheel_event2(
+            Some(&self.source),
+            CGScrollEventUnit::Pixel,
+            2,
+            dy,
+            dx,
+            0,
+        )
+        .ok_or_else(event_creation_error)?;
+        CGEvent::set_integer_value_field(
+            Some(&event),
+            CGEventField::ScrollWheelEventIsContinuous,
+            1,
+        );
+        CGEvent::set_integer_value_field(
+            Some(&event),
+            CGEventField::ScrollWheelEventScrollPhase,
+            i64::from(phase.0),
+        );
+        CGEvent::set_integer_value_field(
+            Some(&event),
+            CGEventField::ScrollWheelEventMomentumPhase,
+            i64::from(CGMomentumScrollPhase::None.0),
+        );
+        CGEvent::set_location(Some(&event), self.position);
+        let flags = self.flags();
+        self.post(&event, flags)
+    }
+
     pub(super) fn key(&mut self, code: &str, pressed: bool, repeat: bool) -> Result<()> {
+        self.end_active_scroll()?;
         let keycode = keys::keycode(code).ok_or(InputError::UnsupportedKey)?;
         let event = CGEvent::new_keyboard_event(Some(&self.source), keycode, pressed)
             .ok_or_else(event_creation_error)?;
@@ -273,6 +350,12 @@ impl PlatformInput {
         CGEvent::set_flags(Some(event), flags);
         CGEvent::post(CGEventTapLocation::HIDEventTap, Some(event));
         Ok(())
+    }
+}
+
+impl Drop for PlatformInput {
+    fn drop(&mut self) {
+        let _ = self.end_active_scroll();
     }
 }
 
@@ -504,5 +587,22 @@ mod tests {
         );
         assert_eq!(assertion_id, 88);
         assert_eq!(seen, [kIOPMNullAssertionID, 42, kIOPMNullAssertionID]);
+    }
+
+    #[test]
+    fn scroll_gesture_emits_began_once_and_expires_after_idle_timeout() {
+        let mut gesture = ScrollGesture::default();
+        let t0 = Instant::now();
+        assert!(!gesture.take_expired(t0));
+        assert!(gesture.begin_or_continue(t0));
+        assert!(!gesture.begin_or_continue(t0 + Duration::from_millis(20)));
+        assert!(!gesture.take_expired(t0 + Duration::from_millis(100)));
+        assert!(gesture.take_expired(t0 + Duration::from_millis(20) + SCROLL_END_TIMEOUT));
+        assert!(!gesture.take_expired(t0 + Duration::from_secs(1)));
+
+        // Active gesture can also be terminated immediately (e.g. before click/key).
+        assert!(gesture.begin_or_continue(t0 + Duration::from_secs(2)));
+        assert!(gesture.take_active());
+        assert!(!gesture.take_active());
     }
 }

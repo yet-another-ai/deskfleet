@@ -185,17 +185,19 @@ test("reconnect refreshes every retained catalog and conversation when roster me
       sessions: [],
     },
   }))
-  Object.assign(f.central, {
-    sessions: vi.fn(async (_teamId: string, machineId: string) => [snapshot(machineId)]),
-    session: vi.fn(async (_teamId: string, machineId: string) => ({ snapshot: snapshot(machineId) })),
-    events: vi.fn(async () => ({ events: [] })),
-  })
+  f.central.sessions = async (_teamId, machineId) => [snapshot(machineId)]
+  f.central.session = async (_teamId, machineId) => {
+    const value = snapshot(machineId)
+    return { snapshot: value, lastEventSeq: value.session.lastEventSeq, lastObservedAt: "2026-10-29T00:00:00Z" }
+  }
+  f.central.events = async () => ({ events: [], lastEventSeq: "0" })
   const first = f.runtimes.open(f.first)
   const firstView = mountFleet(first)
   const firstAgents = useAgentSessionsStore(first.state)
   await firstView.fleet.refreshLocal()
   await firstAgents.refresh()
   await firstAgents.open("30")
+  expect(firstAgents.views["30"]?.snapshot?.session.title).toBe("Conversation m1 revision 0")
   firstAgents.drafts["30"] = "Keep this draft"
   await first.api.agent.prepare!("retained-peer")
   firstView.unmount()
@@ -206,6 +208,7 @@ test("reconnect refreshes every retained catalog and conversation when roster me
   await secondView.fleet.refreshLocal()
   await secondAgents.refresh()
   await secondAgents.open("30")
+  expect(secondAgents.views["30"]?.snapshot?.session.title).toBe("Conversation m2 revision 0")
   await second.api.agent.prepare!("retained-peer")
 
   f.emit({ type: "connection", connected: false })

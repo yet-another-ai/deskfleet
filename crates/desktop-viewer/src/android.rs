@@ -5,6 +5,7 @@
 use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::io;
+use std::sync::mpsc as std_mpsc;
 use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -13,7 +14,7 @@ use deskfleet_input::InputEvent;
 #[cfg(target_os = "android")]
 use jni::objects::{JClass, JObject, JString, JValue};
 #[cfg(target_os = "android")]
-use jni::sys::{jdouble, jint, jlong, jstring};
+use jni::sys::{jboolean, jdouble, jint, jlong, jstring};
 #[cfg(target_os = "android")]
 use jni::{EnvUnowned, jni_sig, jni_str};
 #[cfg(target_os = "android")]
@@ -29,6 +30,7 @@ use crate::renderer::NativeWindow;
 use crate::renderer::{PhysicalSize, Renderer};
 use crate::rotation::{VideoRotation, forward_point, rotated_dimensions};
 use crate::session::{self, Frames};
+use crate::touch_gesture::{GestureAction, TouchConfig, TouchContact, TouchGesture};
 use crate::zoom::{self, Zoom};
 use crate::{Error, WindowEvent};
 #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -36,7 +38,7 @@ use deskfleet_native::rtc::mobile_ports;
 
 #[derive(Clone)]
 pub(crate) struct AndroidNotifier {
-    tx: mpsc::UnboundedSender<RenderCommand>,
+    tx: std_mpsc::Sender<RenderCommand>,
 }
 
 impl AndroidNotifier {
@@ -94,6 +96,30 @@ pub(crate) fn send_touch(session_id: &str, kind: i32, x: f64, y: f64, dx: f64, d
     send_render(session_id, RenderCommand::Touch { kind, x, y, dx, dy });
 }
 
+pub(crate) fn send_touch_frame(
+    session_id: &str,
+    cancelled: bool,
+    flags: u32,
+    density: f64,
+    contacts: [TouchContact; 3],
+    count: u8,
+) {
+    send_render(
+        session_id,
+        RenderCommand::TouchFrame {
+            contacts,
+            count: count.min(3),
+            cancelled,
+            density,
+            flags,
+        },
+    );
+}
+
+pub(crate) fn reset_touch_gestures(session_id: &str) {
+    send_render(session_id, RenderCommand::TouchReset);
+}
+
 pub(crate) fn set_rotation(session_id: &str, rotation: VideoRotation) {
     send_render(session_id, RenderCommand::SetRotation(rotation));
 }
@@ -123,13 +149,21 @@ pub(crate) enum RenderCommand {
         dx: f64,
         dy: f64,
     },
+    TouchFrame {
+        contacts: [TouchContact; 3],
+        count: u8,
+        cancelled: bool,
+        density: f64,
+        flags: u32,
+    },
+    TouchReset,
     SetRotation(VideoRotation),
     Stop,
 }
 
 struct ActiveSession {
     commands_tx: mpsc::Sender<Command>,
-    render_tx: mpsc::UnboundedSender<RenderCommand>,
+    render_tx: std_mpsc::Sender<RenderCommand>,
     shutdown: watch::Sender<bool>,
     sink: protocol::Sink,
     render_thread: Option<JoinHandle<()>>,
@@ -169,6 +203,7 @@ struct AndroidViewer {
     active_surface_id: u64,
     control: bool,
     touch: TouchInput,
+    gestures: TouchGesture,
     zoom: Zoom,
     rotation: VideoRotation,
     /// The rotated display size the zoom applies to; a new size starts unzoomed.
@@ -178,6 +213,8 @@ struct AndroidViewer {
     gpu_submitted: u64,
     last_stats: Instant,
     last_ready_age_ms: f64,
+    #[cfg(target_os = "ios")]
+    clipboard: crate::ios_clipboard_delivery::Target,
 }
 
 impl AndroidViewer {
@@ -186,6 +223,7 @@ impl AndroidViewer {
         input: input_queue::Sender,
         shutdown: watch::Sender<bool>,
         sink: protocol::Sink,
+        #[cfg(target_os = "ios")] clipboard: crate::ios_clipboard_delivery::Target,
     ) -> Self {
         Self {
             frames,
@@ -196,6 +234,7 @@ impl AndroidViewer {
             active_surface_id: 0,
             control: false,
             touch: TouchInput::default(),
+            gestures: TouchGesture::default(),
             zoom: Zoom::default(),
             rotation: VideoRotation::Deg0,
             zoom_video: (0, 0),
@@ -204,25 +243,57 @@ impl AndroidViewer {
             gpu_submitted: 0,
             last_stats: Instant::now(),
             last_ready_age_ms: 0.,
+            #[cfg(target_os = "ios")]
+            clipboard,
         }
     }
 
-    fn run(mut self, mut rx: mpsc::UnboundedReceiver<RenderCommand>) {
+    fn run(mut self, rx: std_mpsc::Receiver<RenderCommand>) {
         loop {
             let cmd = if self.needs_render() {
                 match rx.try_recv() {
                     Ok(cmd) => Some(cmd),
-                    Err(mpsc::error::TryRecvError::Empty) => None,
-                    Err(mpsc::error::TryRecvError::Disconnected) => break,
+                    Err(std_mpsc::TryRecvError::Empty) => None,
+                    Err(std_mpsc::TryRecvError::Disconnected) => break,
+                }
+            } else if let Some(deadline) = self.gestures.next_deadline() {
+                let wait = deadline.saturating_duration_since(Instant::now());
+                match rx.recv_timeout(wait) {
+                    Ok(cmd) => Some(cmd),
+                    Err(std_mpsc::RecvTimeoutError::Timeout) => {
+                        if let Err(error) = self.tick_gestures() {
+                            let _ = self
+                                .sink
+                                .emit(json!({"type":"error", "error":error.to_string()}));
+                            self.shutdown.send_replace(true);
+                            break;
+                        }
+                        continue;
+                    }
+                    Err(std_mpsc::RecvTimeoutError::Disconnected) => break,
                 }
             } else {
-                rx.blocking_recv()
+                match rx.recv() {
+                    Ok(cmd) => Some(cmd),
+                    Err(_) => break,
+                }
             };
 
             let res = match cmd {
                 Some(cmd) => self.handle(cmd),
                 None => self.render().map(|()| false),
             };
+            let res = res.and_then(|stop| {
+                if !stop
+                    && self
+                        .gestures
+                        .next_deadline()
+                        .is_some_and(|deadline| Instant::now() >= deadline)
+                {
+                    self.tick_gestures()?;
+                }
+                Ok(stop)
+            });
             match res {
                 Ok(true) => break,
                 Ok(false) => {}
@@ -249,6 +320,7 @@ impl AndroidViewer {
                 self.control = false;
                 self.touch = TouchInput::default();
                 self.touch.set_rotation(self.rotation);
+                self.gestures = TouchGesture::default();
                 self.submitted = 0;
                 self.gpu_submitted = 0;
                 self.last_ready_age_ms = 0.;
@@ -258,6 +330,8 @@ impl AndroidViewer {
             RenderCommand::Window(WindowEvent::InputEnabled(enabled)) => {
                 if !enabled {
                     self.touch.clear_pointer_buttons();
+                    let actions = self.gestures.reset();
+                    self.apply_gesture_actions(actions)?;
                 }
                 self.control = enabled;
             }
@@ -300,6 +374,7 @@ impl AndroidViewer {
             RenderCommand::SurfaceDestroyed(expected_id) => {
                 if expected_id.is_none_or(|id| id == self.active_surface_id) {
                     self.touch.clear_pointer_buttons();
+                    self.gestures = TouchGesture::default();
                     let _ = self.input.send(InputEvent::ReleaseAll);
                     self.frames.set_surface_attached(false);
                     if let Some(renderer) = &mut self.renderer {
@@ -333,9 +408,34 @@ impl AndroidViewer {
             RenderCommand::Touch { kind, x, y, dx, dy }
                 if self.control || kind == 6 || kind == 14 =>
             {
+                if kind == 6 || kind == 14 {
+                    self.gestures = TouchGesture::default();
+                }
                 self.handle_touch(kind, (x, y), (dx, dy))?;
             }
             RenderCommand::Touch { .. } => {}
+            RenderCommand::TouchFrame {
+                contacts,
+                count,
+                cancelled,
+                density,
+                flags,
+            } => {
+                let slice = &contacts[..usize::from(count.min(3))];
+                let actions = self.gestures.update(
+                    slice,
+                    cancelled,
+                    density,
+                    TouchConfig::from_flags(flags),
+                    self.control,
+                    Instant::now(),
+                );
+                self.apply_gesture_actions(actions)?;
+            }
+            RenderCommand::TouchReset => {
+                let actions = self.gestures.reset();
+                self.apply_gesture_actions(actions)?;
+            }
             RenderCommand::SetRotation(rotation) => {
                 if self.rotation != rotation {
                     self.rotation = rotation;
@@ -384,6 +484,42 @@ impl AndroidViewer {
             _ => zoom.reset(),
         }
         self.set_zoom(zoom);
+    }
+
+    fn handle_pan(&mut self, delta: (f64, f64)) {
+        if let Some((surface, fit, _)) = self.layout() {
+            let mut zoom = self.zoom;
+            zoom.pan(delta, surface, fit);
+            self.set_zoom(zoom);
+        }
+    }
+
+    fn tick_gestures(&mut self) -> Result<(), Error> {
+        let actions = self.gestures.tick(Instant::now(), self.control);
+        self.apply_gesture_actions(actions)
+    }
+
+    fn apply_gesture_actions(&mut self, actions: Vec<GestureAction>) -> Result<(), Error> {
+        for action in actions {
+            match action {
+                GestureAction::Input { kind, pos, delta } => {
+                    if self.control {
+                        self.handle_touch(kind, pos, delta)?;
+                    }
+                }
+                GestureAction::RightClick { kind, pos } => {
+                    if self.control {
+                        #[cfg(target_os = "ios")]
+                        self.clipboard.request_paste_clipboard();
+                        self.handle_touch(kind, pos, (0., 0.))?;
+                    }
+                }
+                GestureAction::Pinch { focal, ratio } => self.handle_zoom(15, focal, ratio),
+                GestureAction::PinchEnd => self.handle_zoom(16, (0., 0.), 0.),
+                GestureAction::Pan { delta } => self.handle_pan(delta),
+            }
+        }
+        Ok(())
     }
 
     fn handle_touch(&mut self, kind: i32, pos: (f64, f64), delta: (f64, f64)) -> Result<(), Error> {
@@ -497,7 +633,7 @@ pub(crate) fn start_session(
     let (commands_tx, commands) = mpsc::channel(32);
     let (input, inputs) = input_queue::channel();
     let (shutdown, shutdown_rx) = watch::channel(false);
-    let (render_tx, render_rx) = mpsc::unbounded_channel();
+    let (render_tx, render_rx) = std_mpsc::channel();
     #[cfg(target_os = "ios")]
     let clipboard = crate::ios_clipboard_delivery::Target::default();
     let notifier = AndroidNotifier {
@@ -507,10 +643,20 @@ pub(crate) fn start_session(
     let render_frames = Arc::clone(&frames);
     let render_shutdown = shutdown.clone();
     let render_sink = sink.clone();
+    #[cfg(target_os = "ios")]
+    let render_clipboard = clipboard.clone();
     let render_thread = match std::thread::Builder::new()
         .name("android viewer render".into())
         .spawn(move || {
-            AndroidViewer::new(render_frames, input, render_shutdown, render_sink).run(render_rx)
+            AndroidViewer::new(
+                render_frames,
+                input,
+                render_shutdown,
+                render_sink,
+                #[cfg(target_os = "ios")]
+                render_clipboard,
+            )
+            .run(render_rx)
         }) {
         Ok(thread) => thread,
         Err(error) => {
@@ -861,6 +1007,77 @@ pub extern "system" fn Java_io_github_yet_1another_1ai_deskfleet_nativedesktop_D
                 &session_id.to_string(),
                 RenderCommand::Touch { kind, x, y, dx, dy },
             );
+            Ok(())
+        })
+        .resolve::<jni::errors::ThrowRuntimeExAndDefault>();
+}
+
+#[cfg(target_os = "android")]
+#[allow(clippy::too_many_arguments)]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_yet_1another_1ai_deskfleet_nativedesktop_DeskFleetBridge_nativeTouchFrame<
+    'local,
+>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    session_id: JString<'local>,
+    cancelled: jboolean,
+    flags: jint,
+    density: jdouble,
+    count: jint,
+    id0: jlong,
+    x0: jdouble,
+    y0: jdouble,
+    id1: jlong,
+    x1: jdouble,
+    y1: jdouble,
+    id2: jlong,
+    x2: jdouble,
+    y2: jdouble,
+) {
+    unowned_env
+        .with_env(|_env| -> Result<(), jni::errors::Error> {
+            send_touch_frame(
+                &session_id.to_string(),
+                cancelled,
+                flags as u32,
+                density,
+                [
+                    TouchContact {
+                        id: id0,
+                        x: x0,
+                        y: y0,
+                    },
+                    TouchContact {
+                        id: id1,
+                        x: x1,
+                        y: y1,
+                    },
+                    TouchContact {
+                        id: id2,
+                        x: x2,
+                        y: y2,
+                    },
+                ],
+                u8::try_from(count.clamp(0, 3)).unwrap_or(0),
+            );
+            Ok(())
+        })
+        .resolve::<jni::errors::ThrowRuntimeExAndDefault>();
+}
+
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_yet_1another_1ai_deskfleet_nativedesktop_DeskFleetBridge_nativeTouchReset<
+    'local,
+>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    session_id: JString<'local>,
+) {
+    unowned_env
+        .with_env(|_env| -> Result<(), jni::errors::Error> {
+            reset_touch_gestures(&session_id.to_string());
             Ok(())
         })
         .resolve::<jni::errors::ThrowRuntimeExAndDefault>();

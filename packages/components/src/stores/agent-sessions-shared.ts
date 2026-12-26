@@ -27,6 +27,8 @@ export interface AgentSessionView {
   paging?: boolean
   printing?: boolean
   pageError?: string
+  /** Last contiguous event available while reading a lagging Central replica. */
+  retainedThrough?: string
   snapshotSeq: string
 }
 

@@ -353,3 +353,64 @@ unsafe extern "C" fn deskfleet_ios_touch(
         );
     }
 }
+
+/// # Safety
+/// Swift supplies its mounted video view, if present, on the main thread.
+#[allow(clippy::too_many_arguments)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn deskfleet_ios_touch_frame(
+    view: Option<&VideoView>,
+    cancelled: bool,
+    flags: u32,
+    density: f64,
+    count: u8,
+    id0: i64,
+    x0: f64,
+    y0: f64,
+    id1: i64,
+    x1: f64,
+    y1: f64,
+    id2: i64,
+    x2: f64,
+    y2: f64,
+) {
+    let Some(view) = view else { return };
+    if view.stopped() {
+        return;
+    }
+    android::send_touch_frame(
+        view.session_id(),
+        cancelled,
+        flags,
+        density,
+        [
+            crate::touch_gesture::TouchContact {
+                id: id0,
+                x: x0,
+                y: y0,
+            },
+            crate::touch_gesture::TouchContact {
+                id: id1,
+                x: x1,
+                y: y1,
+            },
+            crate::touch_gesture::TouchContact {
+                id: id2,
+                x: x2,
+                y: y2,
+            },
+        ],
+        count,
+    );
+}
+
+/// # Safety
+/// Swift supplies its mounted video view, if present, on the main thread.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn deskfleet_ios_touch_reset(view: Option<&VideoView>) {
+    let Some(view) = view else { return };
+    if view.stopped() {
+        return;
+    }
+    android::reset_touch_gestures(view.session_id());
+}
