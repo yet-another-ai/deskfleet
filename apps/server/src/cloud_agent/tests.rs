@@ -2,8 +2,10 @@ mod exchanges;
 mod image;
 mod lifecycle;
 mod mcp;
+mod memory;
 mod objective_flow;
 mod rich_messages;
+mod schedule_reports;
 
 use super::*;
 use actix_web::{App, HttpServer, test};

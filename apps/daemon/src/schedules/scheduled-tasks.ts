@@ -10,11 +10,23 @@ import {
   type ScheduleCommandReceipt, type ScheduleInput, type SchedulePrivateEvent, type ScheduleRun, type ScheduledTask,
 } from "@deskfleet/protocol/schedule"
 import { nextScheduleTime } from "./time.ts"
+import { resolveWorktreeSources } from "../worktrees/session-worktrees.ts"
+import { buildHostedReport, hostedSubscription, notificationPolicy, reportInstructions, type HostedReport } from "./hosted-reports.ts"
 
-interface StoredRun extends ScheduleRun { createOperationId: string; inputOperationId: string; ownerUserId?: string; manualRunByUserId?: string; scheduleVersion?: number }
+interface StoredRun extends ScheduleRun {
+  createOperationId: string
+  inputOperationId: string
+  ownerUserId?: string
+  manualRunByUserId?: string
+  scheduleVersion?: number
+  notifyOn?: ScheduledTask["notifyOn"]
+  pendingReport?: HostedReport
+  reportOnly?: true
+}
 interface StoredTask extends Omit<ScheduledTask, "lastRun" | "runs"> {
   actor: AgentActor
   createdByActor?: AgentActor
+  subscription?: string
   version?: number
   targetVersion?: number
   runs: StoredRun[]
@@ -25,6 +37,7 @@ interface Dependencies {
   providers: Pick<AgentProviders, "get">
   /** Revalidate durable user delegation against current Team membership. */
   authorize: (actor: AgentActor) => Promise<AgentActor>
+  allowHostedReports?: () => Promise<boolean>
   /** Optional predicate identifying schedules with private SA follow-up subscribers. */
   isSubscribed?: (scheduleId: string, ownerUserId?: string) => boolean
   /** Optional predicate identifying owners with global schedule takeover enabled so new creates emit a private event. */
@@ -33,6 +46,7 @@ interface Dependencies {
 }
 const MAX_RECEIPTS = 500
 const MAX_PENDING_EVENTS = 2000
+const RUN_HISTORY_LIMIT = 50
 const message = (error: unknown) => error instanceof Error ? error.message : String(error)
 const activeTurn = (state: string) => ["starting", "running", "cancelling"].includes(state)
 const pendingInput = (state: string) => state === "pending" || state === "dispatching"
@@ -54,13 +68,16 @@ function publicRun(run: StoredRun): ScheduleRun {
     ...(run.inputId !== undefined ? { inputId: run.inputId } : {}),
     ...(run.turnId !== undefined ? { turnId: run.turnId } : {}),
     ...(run.error !== undefined ? { error: run.error } : {}),
+    ...(run.state === "completed" && run.reportDelivery && { outcome: run.outcome ?? "unverified" }),
+    ...(run.reportDelivery && { reportDelivery: run.reportDelivery }),
   }
 }
 
 function publicTask(task: StoredTask): ScheduledTask {
-  const runs = task.runs.map(publicRun)
+  const runs = task.runs.filter(run => !run.reportOnly).map(publicRun)
   return {
     id: task.id,
+    ...(task.subscription && { reportsToChat: true, notifyOn: task.notifyOn }),
     title: task.title,
     prompt: task.prompt,
     workspaceId: task.workspaceId,
@@ -182,7 +199,13 @@ export class ScheduledTasks {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error
     }
     // Agent initialization recovers lost runs before scheduler initialization.
-    for (const task of this.#tasks) for (const run of task.runs.filter(run => run.state === "running")) await this.#reconcile(task.id, run.id)
+    for (const task of this.#tasks) for (const run of task.runs) {
+      // An input can be retried before shutdown without its event reaching
+      // the scheduler. Reconcile before flushing the previous turn's report.
+      if (run.state === "running" || (task.subscription && run.inputId && ["failed", "interrupted"].includes(run.state))) {
+        await this.#reconcile(task.id, run.id)
+      }
+    }
     this.#unsubscribe = this.#dependencies.agents.onEvent(event => this.#event(event))
   }
 
@@ -190,6 +213,73 @@ export class ScheduledTasks {
   onPrivateEvent(listener: () => void): () => void { this.#privateListeners.add(listener); return () => this.#privateListeners.delete(listener) }
   /** Committed public state for central replication; delegation and operation IDs stay local. */
   snapshot(): ScheduledTask[] { return this.#tasks.map(publicTask) }
+
+  /** Independent of public schedule replication. Keep the exact first payload
+   * until acknowledged, so retries after a lost response use one receipt. */
+  async flushHostedReports(post: (path: string, value: unknown) => Promise<unknown>): Promise<void> {
+    let failed = false
+    for (const task of this.#tasks) {
+      const { subscription } = task
+      if (!subscription) continue
+      for (const run of task.runs.slice().reverse()) {
+        if (this.#closed) return
+        if (run.reportDelivery !== "pending" || !run.ownerUserId || !run.finishedAt) continue
+        const userId = run.ownerUserId
+        // An explicit input retry retains the schedule run ID. A late
+        // acknowledgement must only settle the turn we actually posted.
+        const findPending = (tasks: StoredTask[]) =>
+          tasks.find(t => t.id === task.id && t.subscription === subscription)?.runs.find(candidate =>
+            candidate.id === run.id && candidate.turnId === run.turnId && candidate.state === run.state
+            && candidate.finishedAt === run.finishedAt && candidate.reportDelivery === "pending")
+        const update = (change: (value: StoredRun) => void) => this.#serial(async () => {
+          const tasks = structuredClone(this.#tasks)
+          const current = findPending(tasks)
+          if (this.#closed || !current) return false
+          change(current)
+          await this.#save(tasks, this.#receipts, this.#pendingEvents, { publicChanged: !current.pendingReport })
+          return true
+        })
+        try {
+          if (!await this.#dependencies.allowHostedReports?.()) {
+            await update(value => {
+              value.reportDelivery = "unavailable"
+              delete value.pendingReport
+            })
+            continue
+          }
+          const facts = run.pendingReport ?? await buildHostedReport(this.#dependencies.agents.journal, run, task.title, userId)
+          // Skip the entire Eve turn only for an explicit success from this
+          // run. Missing evidence and skipped runs still need attention.
+          if (run.notifyOn === "exceptions_only" && facts.outcome === "reported_success") {
+            await update(value => {
+              value.outcome = facts.outcome
+              value.reportDelivery = "not_requested"
+              delete value.pendingReport
+            })
+            continue
+          }
+          if (!run.pendingReport && !await update(value => {
+            value.pendingReport = facts
+            value.outcome = facts.outcome
+          })) continue
+          let delivered = false
+          if (await this.#dependencies.allowHostedReports?.()) {
+            if (this.#closed || !findPending(this.#tasks)) continue
+            const receipt = scheduleObject(await post("/api/daemon/schedule-report", {
+              userId, subscription, scheduleId: task.id, runId: run.id, facts,
+            }))
+            if (typeof receipt.delivered !== "boolean") throw new Error("Missing schedule report receipt")
+            delivered = receipt.delivered
+          }
+          await update(value => {
+            value.reportDelivery = delivered ? "delivered" : "unavailable"
+            delete value.pendingReport
+          })
+        } catch { failed = true }
+      }
+    }
+    if (failed) throw new Error("Scheduled run reports pending retry")
+  }
   /** Internal daemon-only metadata for ownership verification and follow-up reconciliation. */
   inspectTask(scheduleId: string): {
     task: ScheduledTask
@@ -202,6 +292,7 @@ export class ScheduledTasks {
     if (!task) return undefined
     const runMeta: Record<string, { ownerUserId: string; manualRunByUserId?: string; scheduleVersion: number }> = {}
     for (const run of task.runs) {
+      if (run.reportOnly) continue
       runMeta[run.id] = {
         ownerUserId: run.ownerUserId ?? task.actor.userId!,
         ...(run.manualRunByUserId ? { manualRunByUserId: run.manualRunByUserId } : {}),
@@ -269,6 +360,14 @@ export class ScheduledTasks {
     options: { publicChanged?: boolean; notifyPrivate?: boolean } = {},
   ): Promise<void> {
     const boundedReceipts = receipts.slice(-MAX_RECEIPTS)
+    for (const task of tasks) {
+      if (!task.subscription) continue
+      for (const run of task.runs) {
+        if (run.finishedAt && task.actor.userId === run.ownerUserId && (!run.manualRunByUserId || run.manualRunByUserId === run.ownerUserId)) {
+          run.reportDelivery ??= "pending"
+        }
+      }
+    }
     const boundedEvents = pendingEvents.slice(-MAX_PENDING_EVENTS)
     const addedPrivate = boundedEvents.length > this.#pendingEvents.length
     const payload: Record<string, unknown> = { tasks }
@@ -324,7 +423,13 @@ export class ScheduledTasks {
   async #validateTarget(input: ScheduleInput): Promise<void> {
     const workspace = (await this.#dependencies.catalog.native.snapshot()).workspaces.find(workspace => workspace.id === input.workspaceId)
     if (!workspace) throw new Error("Scheduled task Workspace was not found")
-    if (input.target.kind === "new") this.#dependencies.providers.get(input.target.provider)
+    if (input.target.kind === "new") {
+      this.#dependencies.providers.get(input.target.provider)
+      if (input.target.context === "worktree") {
+        const main = workspace.worktrees.find(tree => !tree.sessionId)
+        await resolveWorktreeSources(main?.directories ?? [], input.target.baseBranch)
+      }
+    }
     else {
       const { session } = await this.#dependencies.agents.journal.read(input.target.sessionId)
       if (session.workspaceId !== input.workspaceId) throw new Error("Scheduled Session must belong to the selected Workspace")
@@ -366,8 +471,13 @@ export class ScheduledTasks {
       if (method === "scheduleCreate") {
         const input = scheduleInput(params.schedule)
         const plannedId = schedulePlannedId(params.scheduleId)
+        const subscription = (params as { [hostedSubscription]?: string })[hostedSubscription]
+        if (subscription && (!plannedId || input.target.kind !== "new" || input.target.context !== "worktree")) {
+          throw new Error("Schedule reports require a new worktree")
+        }
         if (plannedId && !operationId) throw new Error("A planned schedule ID requires an operation ID")
-        const paramsHash = hashParams("scheduleCreate", { schedule: input, ...(plannedId ? { scheduleId: plannedId } : {}) })
+        const notifyOn = notificationPolicy(subscription, scheduleObject(params.schedule).notifyOn)
+        const paramsHash = hashParams("scheduleCreate", { schedule: input, ...(plannedId ? { scheduleId: plannedId } : {}), ...(subscription && { subscription, notifyOn }) })
         const existing = this.#checkReceipt(operationId, "scheduleCreate", owner, paramsHash)
         if (existing) {
           const live = tasks.find(item => item.id === existing.scheduleId)
@@ -379,7 +489,7 @@ export class ScheduledTasks {
         await this.#validateTarget(input)
         const id = plannedId ?? randomUUID()
         const task: StoredTask = {
-          ...input, id, actor: owner, createdByActor: owner, version: 1, createdAt: now, updatedAt: now, runs: [],
+          ...input, id, actor: owner, createdByActor: owner, version: 1, createdAt: now, updatedAt: now, runs: [], subscription, notifyOn,
           nextRunAt: input.enabled ? nextScheduleTime(input.trigger, this.#now()) : undefined,
         }
         tasks.push(task)
@@ -455,6 +565,15 @@ export class ScheduledTasks {
       const reschedule = JSON.stringify(input.trigger) !== JSON.stringify(task.trigger) || input.enabled !== task.enabled
       const nextVersion = (task.version ?? 1) + 1
       Object.assign(task, input, { actor: owner, version: nextVersion, updatedAt: now })
+      if (task.subscription && (previousOwnerUserId !== owner.userId || task.target.kind !== "new" || task.target.context !== "worktree")) {
+        delete task.subscription
+        delete task.notifyOn
+        for (const run of task.runs) {
+          if (run.reportDelivery === "pending") run.reportDelivery = "unavailable"
+          delete run.pendingReport
+        }
+      }
+      if (changes.notifyOn !== undefined) task.notifyOn = notificationPolicy(task.subscription, changes.notifyOn)
       if (targetChanged) task.targetVersion = nextVersion
       // scheduleInput omits false YOLO; drop a previously saved flag when disabled.
       if (!input.yolo) delete task.yolo
@@ -598,12 +717,25 @@ export class ScheduledTasks {
         id: randomUUID(), createOperationId: randomUUID(), inputOperationId: randomUUID(),
         ownerUserId: task.actor.userId!, ...(manualActor ? { manualRunByUserId: manualActor.userId! } : {}),
         scheduleVersion: task.version ?? 1,
+        notifyOn: task.notifyOn,
         state: blocking ? "skipped" : "claimed",
         scheduledFor: scheduledFor ?? now, startedAt: now,
         ...(blocking ? { finishedAt: now, error: "The previous scheduled input is still active" } : {}),
       }
-      task.runs = [run, ...task.runs].slice(0, 50)
-      for (const anchor of retained) if (!task.runs.some(value => value.id === anchor.id)) task.runs.push(anchor)
+      const history = [run, ...task.runs]
+      // Preserve the private report outbox across history rotation. Bound a
+      // prolonged outage independently of the normal 50-run history.
+      task.runs = history.slice(0, RUN_HISTORY_LIMIT)
+      for (const anchor of retained) {
+        delete anchor.reportOnly
+        if (!task.runs.includes(anchor)) task.runs.push(anchor)
+      }
+      const visible = new Set(task.runs)
+      const delayed = history.slice(RUN_HISTORY_LIMIT).filter(r => r.reportDelivery === "pending" && !visible.has(r))
+      for (const item of delayed.slice(0, MAX_PENDING_EVENTS)) {
+        item.reportOnly = true
+        task.runs.push(item)
+      }
       if (scheduledFor) task.nextRunAt = nextScheduleTime(task.trigger, this.#now())
       if (this.#subscribed(task.id, run.ownerUserId ?? task.actor.userId)) {
         pendingEvents.push(this.#runEvent(blocking ? "run_skipped" : "run_started", task, run))
@@ -636,6 +768,7 @@ export class ScheduledTasks {
         // Pass explicit yolo boolean so manual/legacy schedules never inherit interactive auto-approval defaults.
         const snapshot = await this.#dependencies.agents.handle("_deskfleet/session/create", {
           workspaceId: task.workspaceId, operationId: run.createOperationId, title: task.title, provider: task.target.provider,
+          ...(task.target.baseBranch && { baseBranch: task.target.baseBranch }),
           context: task.target.context, ...task.target.configuration, yolo: task.yolo === true,
         }, actor) as AgentSnapshot
         sessionId = snapshot.session.id
@@ -646,7 +779,8 @@ export class ScheduledTasks {
       run.sessionId = sessionId
       if (this.#closed) throw new Error("Scheduler stopped before input submission")
       const receipt = await this.#dependencies.agents.handle("_deskfleet/input/submit", {
-        sessionId, operationId: run.inputOperationId, content: [{ type: "text", text: task.prompt }], delivery: "backlog",
+        sessionId, operationId: run.inputOperationId, delivery: "backlog",
+        content: [{ type: "text", text: task.subscription ? task.prompt + "\n\n" + reportInstructions : task.prompt }],
       }, actor) as AgentReceipt
       run.inputId = receipt.inputId
       run.state = "running"
@@ -707,6 +841,7 @@ export class ScheduledTasks {
       if (!task || !run || !["running", "failed", "interrupted"].includes(run.state) || !run.sessionId || !run.inputId) return
       const previous = JSON.stringify(run)
       const previousState = run.state
+      const previousTurnId = run.turnId
       let snapshot: AgentSnapshot
       try { snapshot = await this.#dependencies.agents.journal.read(run.sessionId) }
       catch {
@@ -719,7 +854,8 @@ export class ScheduledTasks {
         return
       }
       const input = snapshot.inputs.find(input => input.id === run.inputId)
-      const turn = snapshot.turns.find(turn => turn.id === input?.turnId || turn.id === input?.requestedTurnId)
+      const turn = snapshot.turns.find(turn => turn.id === input?.turnId)
+        ?? snapshot.turns.find(turn => turn.id === input?.requestedTurnId)
         ?? snapshot.turns.findLast(turn => turn.initialInputId === run.inputId)
       if (turn) run.turnId = turn.id
       else delete run.turnId
@@ -739,6 +875,12 @@ export class ScheduledTasks {
           run.state = providerRun.state; run.error = providerRun.error ?? "The Agent could not run the scheduled input"
         } else { run.state = "running"; run.error = undefined; run.finishedAt = undefined }
       } else return
+      if (run.state === "running" || previousTurnId !== run.turnId) {
+        delete run.reportDelivery
+        delete run.pendingReport
+        delete run.outcome
+        delete run.finishedAt
+      }
       if (run.state !== "running") run.finishedAt = turn?.endedAt ?? run.finishedAt ?? this.#now().toISOString()
       if (JSON.stringify(run) === previous) return
       if (this.#subscribed(task.id, run.ownerUserId ?? task.actor.userId) && run.state !== "running" && previousState !== run.state) {

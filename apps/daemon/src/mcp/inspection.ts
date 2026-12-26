@@ -33,11 +33,11 @@ const fileReadTextSchema = z.strictObject({
   maxLines: z.number().int().min(1).max(MAX_LINES_LIMIT).default(DEFAULT_MAX_LINES),
 })
 
-const scheduleId = z.strictObject({ scheduleId: nonEmpty })
+const scheduleId = z.strictObject({ scheduleId: nonEmpty, operationId: z.uuid() })
 export const remoteSchedules = {
   schedules: z.strictObject({ workspaceId: nonEmpty.optional() }),
-  scheduleCreate: z.strictObject({ workspaceId: nonEmpty, schedule: z.record(z.string(), z.unknown()) }),
-  scheduleUpdate: z.strictObject({ scheduleId: nonEmpty, changes: z.record(z.string(), z.unknown()) }),
+  scheduleCreate: z.strictObject({ workspaceId: nonEmpty, operationId: z.uuid(), schedule: z.record(z.string(), z.unknown()) }),
+  scheduleUpdate: scheduleId.extend({ changes: z.record(z.string(), z.unknown()) }),
   scheduleDelete: scheduleId,
   scheduleRun: scheduleId,
 }

@@ -1,8 +1,13 @@
 //! Durable planning for a hosted or machine-backed Team coordinator. Workers
 //! remain registration-owned and are reached through existing Session MCP tools.
+mod dispatch;
+mod follow_up;
+pub(super) use follow_up::start_review;
 mod model;
 mod published;
-pub(crate) use published::published_conclusions;
+mod stop;
+pub(crate) use published::{published_conclusions, published_work};
+pub(crate) use stop::{StopWork, stop_work};
 mod sources;
 #[cfg(test)]
 mod tests;
@@ -395,7 +400,7 @@ fn report_view(reports: &[Value], args: &Value) -> Result<Value> {
 }
 
 pub(super) async fn handle(
-    state: &AppState,
+    state: &actix_web::web::Data<AppState>,
     src: &Source<'_>,
     actor: &PeerActor,
     args: &Value,
@@ -469,6 +474,11 @@ pub(super) async fn handle(
     let mut published = false;
     match action {
         "create" | "advance" => {}
+        // Only use commands from the durable revision. Scheduling here could
+        // create a new attempt that the coordinator has never seen.
+        "dispatch" => {
+            return dispatch::stored_command(state, src, actor, &owner, &obj, args, &row.id).await;
+        }
         "revise" => revise(&mut obj, args)?,
         "retry" => {
             let mut retry_args = args.clone();
@@ -479,7 +489,19 @@ pub(super) async fn handle(
             let retry: RetryBranch = read(&retry_args)?;
             obj.retry(retry)?;
         }
-        "stop" => obj.stop(args["assignmentKey"].as_str())?,
+        "stop" => {
+            if args
+                .get("expectedRevision")
+                .is_some_and(|v| v.as_u64() != Some(u64::from(obj.revision)))
+            {
+                return Err(changed());
+            }
+            // A passive reconnect may retry only the already-fenced attempts
+            // below. Calling stop(None) here would cancel unrelated branches.
+            if args["resumeOnly"] != true {
+                obj.stop(args["assignmentKey"].as_str())?;
+            }
+        }
         "accept" => {
             if args["expectedRevision"].as_u64() != Some(u64::from(obj.revision)) {
                 return Err(changed());
@@ -507,8 +529,10 @@ pub(super) async fn handle(
         }
         _ => return Err(ApiError::bad("Unknown objective action")),
     }
-    obj.schedule();
-    obj.bind_commands(src.machine_id);
+    if action != "stop" || args["resumeOnly"] != true {
+        obj.schedule();
+        obj.bind_commands(src.machine_id);
+    }
     if action != "stop" {
         sources::attach(state, src, actor, &owner, &mut obj).await?;
     }

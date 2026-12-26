@@ -72,10 +72,21 @@ test("remote read-only file list/read, schedules, workspace update/delete, and p
 
   // Remote schedules
   assert.deepEqual(await call("schedules", { workspaceId: "10" }), [{ id: "sch-1", workspaceId: "10", title: "Nightly" }])
-  await call("scheduleCreate", { workspaceId: "10", schedule: { title: "Check", prompt: "Run", enabled: true, target: { kind: "new" }, trigger: { kind: "manual" } } })
-  await call("scheduleUpdate", { scheduleId: "sch-1", changes: { enabled: false } })
-  await call("scheduleRun", { scheduleId: "sch-1" })
-  await call("scheduleDelete", { scheduleId: "sch-1" })
+  const schedule = {
+    title: "Check", prompt: "Run", enabled: true, target: { kind: "new", provider: "codex", context: "worktree" },
+    trigger: { kind: "weekly", time: "09:00", timeZone: "Asia/Shanghai", weekdays: [1, 2, 3, 4, 5] },
+  }
+  const operationId = crypto.randomUUID()
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await call("scheduleCreate", { workspaceId: "10", schedule, operationId })
+    assert.deepEqual(calls.at(-1), ["scheduleCreate", { schedule: { ...schedule, workspaceId: "10" }, operationId }])
+  }
+  for (const operation of ["scheduleUpdate", "scheduleRun", "scheduleDelete"]) {
+    const input = { operationId: crypto.randomUUID(), scheduleId: "sch-1", ...(operation === "scheduleUpdate" && { changes: { enabled: false } }) }
+    await call(operation, input)
+    assert.deepEqual(calls.at(-1), [operation, input])
+  }
+  await assert.rejects(call("scheduleRun", { scheduleId: "sch-1" }), /operationId/)
 
   // Workspace update/delete
   assert.deepEqual(await call("workspaceUpdate", { workspaceId: "10", name: "Renamed", directories: [{ path: "/repo" }] }), { updated: true })

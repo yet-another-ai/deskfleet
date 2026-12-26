@@ -20,7 +20,11 @@ chat streaming does not repeatedly publish unchanged schedules.
 
 A task contains a title, prompt, enabled state, optional YOLO flag, Workspace,
 execution target, and trigger. A new-Session target captures the provider ID,
-model/reasoning/mode selection, and directory or generated-worktree context. An
+model/reasoning/mode selection, and directory or generated-worktree context.
+Worktree targets accept an optional `baseBranch`. Saving validates the Workspace's
+Git sources and the selected branch before scheduling. Each run resolves that
+branch again using the Machine's local or remote-tracking refs. There is no
+implicit fetch. An empty selection uses the current checkout's HEAD. An
 existing-Session target retains that Session's provider and execution context.
 Workspace is required, and cannot change after task creation. Removing a
 Workspace requires removing its scheduled tasks first. Deleting a task retains
@@ -83,6 +87,37 @@ journal. It never automatically repeats an uncertain prompt submission.
 Pending or uncertain inputs remain subject to the existing Session recovery
 workflow. A failed authorization or dispatch advances the automatic schedule;
 there is no hidden retry loop.
+
+### Hosted Super Agent run reports
+
+When a hosted Super Agent creates a new-worktree schedule, the authenticated
+gateway binds the original conversation, login, user, target registration and
+schedule ID. The scheduler receives an opaque subscription through the private
+control socket. The public schedule exposes `reportsToChat`, the `notifyOn`
+policy, the run's delivery status and its reported outcome. The private
+binding and report text stay out of schedule snapshots.
+
+By default (`every_run`), each eligible terminal run reports to that
+conversation. With `exceptions_only`, a worker's explicit success is recorded
+as `not_requested` without starting a hosted chat turn. Failures, blockers,
+interruptions, skipped runs and unverified results still reach the chat.
+Changing the policy only affects future runs. A worker may report
+success, failure or a blocker in its final answer. Missing evidence leaves the
+result unverified. A completed turn alone does not establish successful work.
+Only a single-owner scheduled input can contribute final text. An unrelated
+manual runner cannot send a report. Changing owners or moving to an existing
+Session or shared directory disconnects the subscription.
+
+The daemon freezes a bounded report before delivery and retries transient
+failures on a separate sync lane, including after reconnect or restart. One
+receipt per subscription, run and worker turn prevents duplicate delivery.
+Explicitly retrying the input in a new turn supersedes the previous turn's
+pending notification and can produce a new report. At most 2,000
+pending reports per schedule can outlive the normal history window. Deleting
+the schedule drops pending reports. Delivery requires current host consent,
+registration access, the original active login and conversation, rollout and
+credit allowance. A refused delivery is marked unavailable. Reports use the
+automated worker channel and convey no new user instructions or permission.
 
 ## Authorization
 

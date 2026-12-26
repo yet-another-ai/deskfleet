@@ -139,6 +139,35 @@ test("cancelling a new task returns to the root without saving", async () => {
   expect(rpc.mock.calls.filter(([, , method]) => method === "scheduleCreate")).toHaveLength(0)
 })
 
+test("a successful run under exceptions-only reports shows why there was no chat notification", async () => {
+  const { wrapper, router } = await setup([task({
+    reportsToChat: true, notifyOn: "exceptions_only",
+    runs: [{ id: "run", state: "completed", startedAt: "2026-10-26T00:00:00Z", scheduledFor: "2026-10-26T00:00:00Z",
+      outcome: "reported_success", reportDelivery: "not_requested" }],
+  })])
+  await open(router)
+  expect(wrapper.text()).toContain(i18n.global.t("schedules.reportExceptionsToChat"))
+  expect(wrapper.text()).toContain(i18n.global.t("schedules.delivery.not_requested"))
+  expect(wrapper.text()).not.toContain(i18n.global.t("schedules.delivery.unavailable"))
+})
+
+test("a hosted run shows its failed checks and delivery even though the turn completed, and editing preserves its branch", async () => {
+  const { wrapper, rpc, router } = await setup([task({
+    reportsToChat: true, target: { kind: "new", provider: "codex", context: "worktree", baseBranch: "main" },
+    runs: [{ id: "run", state: "completed", startedAt: "2026-10-26T00:00:00Z", scheduledFor: "2026-10-26T00:00:00Z",
+      outcome: "reported_failure", reportDelivery: "delivered" }],
+  })])
+  await open(router)
+  expect(wrapper.text()).toContain(i18n.global.t("schedules.outcome.reported_failure"))
+  expect(wrapper.text()).toContain(i18n.global.t("schedules.delivery.delivered"))
+  expect(wrapper.get<HTMLInputElement>('[name="schedule-base-branch"]').element.value).toBe("main")
+  await wrapper.get("form").trigger("submit")
+  await flushPromises()
+  expect(rpc).toHaveBeenCalledWith("team-1", "machine-1", "scheduleUpdate", {
+    scheduleId: "schedule-1", changes: expect.objectContaining({ target: expect.objectContaining({ baseBranch: "main" }) }),
+  })
+})
+
 test("opening and editing a scheduled task keeps composer defaults unchanged and saves local agent choices", async () => {
   const { wrapper, rpc, router, agents } = await setup([task()])
   const defaults = clone(agents.draftConfiguration)

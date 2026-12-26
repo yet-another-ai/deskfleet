@@ -1,5 +1,86 @@
 {
   "superAgent": {
+    "memory": {
+      "title": "Memory",
+      "description": "These notes carry across hosted chats. Save only details you can share with this Team.",
+      "empty": "No notes yet. Add a preference or ask Super Agent to remember one.",
+      "suggestions": "Suggested · waiting for your approval",
+      "accept": "Remember",
+      "dismiss": "Dismiss",
+      "saved": "Saved notes",
+      "changed": "Changes saved",
+      "forget": "Forget",
+      "forgetTitle": "Forget “{key}” and its history?",
+      "forgetDetail": "This can’t be undone. Previous chat messages stay in the conversation.",
+      "undo": "Undo last edit",
+      "edit": "Edit",
+      "add": "Add note",
+      "save": "Save",
+      "close": "Close",
+      "key": "Topic",
+      "fact": "Note",
+      "kind": "Category",
+      "history": "Edit history",
+      "source": "From a conversation",
+      "manual": "Manual edit",
+      "missing": "This note has changed. Check the refreshed list.",
+      "kinds": {
+        "role": "Role",
+        "preference": "Preference",
+        "decision": "Decision",
+        "lesson": "Lesson",
+        "fact": "Fact"
+      }
+    },
+    "work": {
+      "follow": "Follow up",
+      "followPrompt": "Continue the same task ({id}). ",
+      "stop": "Stop task",
+      "stopDescription": "Stop “{title}” and its pending work? You can still read past results.",
+      "refresh": "Check again",
+      "stopError": "Could not confirm the stop",
+      "hint": {
+        "unverified": "The worker ended without a verified result. Check the session before following up.",
+        "reported": "Check the worker’s report to verify the outcome.",
+        "unavailable": "Unable to reach the worker or confirm access. Checking again automatically.",
+        "stopping": "The worker may still be running. Checking for confirmation.",
+        "blocked": "Check the worker’s last result before retrying."
+      },
+      "tasks": "Tasks ({n})",
+      "workers": "Workers",
+      "open": "Open on {machine}",
+      "readError": "Could not load tasks",
+      "status": {
+        "unverified": "Result unverified",
+        "reported": "Worker replied",
+        "unavailable": "Status unknown",
+        "stopping": "Awaiting stop confirmation",
+        "planned": "Planned",
+        "working": "Working",
+        "reviewing": "In review",
+        "waiting": "Waiting for worker",
+        "needs_you": "Needs you",
+        "blocked": "Blocked",
+        "stopped": "Stopped",
+        "completed": "Completed"
+      },
+      "input": {
+        "permission": "Permission requested",
+        "question": "Awaiting an answer"
+      },
+      "receipt": {
+        "completed": "Worker reported back",
+        "failed": "Worker turn failed",
+        "cancelled": "Worker turn cancelled",
+        "interrupted": "Worker turn interrupted",
+        "unverified": "Worker result unverified"
+      },
+      "role": {
+        "work": "Worker",
+        "implement": "Implementation",
+        "verify": "Verification"
+      }
+    },
     "acceptedOutcome": "Accepted outcome",
     "objectiveRevision": "Revision {n}",
     "acceptedEvidence": "Evidence ({n})",
@@ -938,6 +1019,22 @@
     "busy": "Wait for the current MCP server operation to finish."
   },
   "schedules": {
+    "baseBranch": "Base branch (optional)",
+    "baseBranchHint": "Each run uses the local copy of this branch. Leave blank to use the current checkout.",
+    "reportsToChat": "Reports go to the original Super Agent chat.",
+    "reportExceptionsToChat": "Only failures, blockers, skipped runs and unverified results go to the original Super Agent chat.",
+    "outcome": {
+      "reported_success": "Worker reported success",
+      "reported_failure": "Worker reported failure",
+      "reported_blocked": "Worker reported a blocker",
+      "unverified": "Result unverified"
+    },
+    "delivery": {
+      "pending": "Sending report…",
+      "delivered": "Report delivered",
+      "not_requested": "Success notifications are off",
+      "unavailable": "Report not delivered"
+    },
     "title": "Schedules",
     "description": "Agent tasks that run on {machine} at set times or on demand.",
     "create": "New task",

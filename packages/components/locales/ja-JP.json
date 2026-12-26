@@ -1,5 +1,86 @@
 {
   "superAgent": {
+    "memory": {
+      "title": "メモリ",
+      "description": "クラウドの会話で参照します。チームに共有できる内容だけ保存してください。",
+      "empty": "まだメモリがありません。ここで追加するか、会話で記憶するよう頼めます。",
+      "suggestions": "提案 · 承認待ち",
+      "accept": "記憶する",
+      "dismiss": "却下",
+      "saved": "保存済み",
+      "changed": "変更を保存しました",
+      "forget": "忘れる",
+      "forgetTitle": "「{key}」と履歴を消去しますか？",
+      "forgetDetail": "元に戻せません。過去の会話は残ります。",
+      "undo": "前の内容に戻す",
+      "edit": "編集",
+      "add": "追加",
+      "save": "保存",
+      "close": "閉じる",
+      "key": "トピック",
+      "fact": "内容",
+      "kind": "種類",
+      "history": "変更履歴",
+      "source": "会話から",
+      "manual": "手動編集",
+      "missing": "内容が変わりました。更新された一覧を確認してください。",
+      "kinds": {
+        "role": "役割",
+        "preference": "好み",
+        "decision": "決定",
+        "lesson": "教訓",
+        "fact": "事実"
+      }
+    },
+    "work": {
+      "follow": "追加の依頼",
+      "followPrompt": "同じタスク（{id}）を続けてください。",
+      "stop": "タスクを停止",
+      "stopDescription": "「{title}」と保留中の作業を停止しますか？過去の結果は残ります。",
+      "refresh": "再確認",
+      "stopError": "停止を確認できませんでした",
+      "hint": {
+        "unverified": "実行は終了しました。再開前にセッションの結果を確認してください。",
+        "reported": "報告を確認し、目的を達成したか確かめてください。",
+        "unavailable": "接続またはアクセス権を確認できません。自動で再確認します。",
+        "stopping": "まだ実行中の可能性があります。停止を確認しています。",
+        "blocked": "再試行の前に直近の実行結果を確認してください。"
+      },
+      "tasks": "タスク（{n}）",
+      "workers": "ワーカー",
+      "open": "{machine} で開く",
+      "readError": "タスクを読み込めませんでした",
+      "status": {
+        "unverified": "結果未確認",
+        "reported": "報告あり",
+        "unavailable": "状態不明",
+        "stopping": "停止確認待ち",
+        "planned": "計画済み",
+        "working": "実行中",
+        "reviewing": "レビュー中",
+        "waiting": "ワーカー待ち",
+        "needs_you": "要対応",
+        "blocked": "ブロック中",
+        "stopped": "停止済み",
+        "completed": "完了"
+      },
+      "input": {
+        "permission": "許可待ち",
+        "question": "回答待ち"
+      },
+      "receipt": {
+        "completed": "ワーカーからの報告",
+        "failed": "ワーカーのターンが失敗しました",
+        "cancelled": "ワーカーのターンがキャンセルされました",
+        "interrupted": "ワーカーのターンが中断されました",
+        "unverified": "ワーカーの結果は未確認です"
+      },
+      "role": {
+        "work": "ワーカー",
+        "implement": "実装",
+        "verify": "検証"
+      }
+    },
     "acceptedOutcome": "受け入れ済みの結果",
     "objectiveRevision": "第 {n} 版",
     "acceptedEvidence": "根拠（{n} 件）",
@@ -938,6 +1019,22 @@
     "busy": "現在の MCP サーバー操作が完了するまでお待ちください。"
   },
   "schedules": {
+    "baseBranch": "開始ブランチ（任意）",
+    "baseBranchHint": "実行時にこのブランチのローカルコピーを使用します。空欄の場合は現在のチェックアウトを使用します。",
+    "reportsToChat": "レポートは元の Super Agent チャットに届きます。",
+    "reportExceptionsToChat": "元の Super Agent チャットには、失敗、対応待ち、スキップ、結果未確認の場合のみ通知します。",
+    "outcome": {
+      "reported_success": "実行エージェントが成功を報告",
+      "reported_failure": "実行エージェントが失敗を報告",
+      "reported_blocked": "実行エージェントが問題を報告",
+      "unverified": "結果未確認"
+    },
+    "delivery": {
+      "pending": "レポートを送信中…",
+      "delivered": "レポート配信済み",
+      "not_requested": "成功時の通知はオフです",
+      "unavailable": "レポート未配信"
+    },
     "title": "スケジュール",
     "description": "{machine} で指定時刻または手動で実行するエージェントのタスクです。",
     "create": "新規タスク",

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Archive, ArchiveRestore, Cloud, Cpu, History, Layers3, ListTree, LoaderCircle, Search, Settings2, SquarePen, Trash2, UsersRound } from "@lucide/vue"
+import { Archive, ArchiveRestore, NotebookText, Cloud, Cpu, History, Layers3, ListTree, LoaderCircle, Search, Settings2, SquarePen, Trash2, UsersRound } from "@lucide/vue"
 import { computed, nextTick, ref, shallowRef, useTemplateRef, watch } from "vue"
 import { useI18n } from "vue-i18n"
 import { useRoute, useRouter } from "vue-router"
@@ -17,6 +17,8 @@ import SessionConversationPane from "../components/session/SessionConversationPa
 import SessionHeader from "../components/session/SessionHeader.vue"
 import SessionWelcome from "../components/session/SessionWelcome.vue"
 import SuperAgentConclusions from "../components/super-agent/SuperAgentConclusions.vue"
+import SuperAgentMemoryDialog from "../components/super-agent/SuperAgentMemoryDialog.vue"
+import SuperAgentWork from "../components/super-agent/SuperAgentWork.vue"
 import { useSuperAgentConclusions } from "../composables/useSuperAgentConclusions.ts"
 import SuperAgentByoaHost from "../components/super-agent/SuperAgentByoaHost.vue"
 import SuperAgentConfigDialog from "../components/super-agent/SuperAgentConfigDialog.vue"
@@ -41,12 +43,20 @@ const composer = useTemplateRef<InstanceType<typeof SessionComposer>>("composer"
 const conversationPane = useTemplateRef<InstanceType<typeof SessionConversationPane>>("conversationPane")
 const byoaHost = useTemplateRef<InstanceType<typeof SuperAgentByoaHost>>("byoaHost")
 const configOpen = ref(false)
+const memoryOpen = ref(false)
+watch(() => [account?.teamId.value, account?.account.value.user?.id, account?.account.value.serverUrl, activeEngine.value], () => {
+  memoryOpen.value = false
+})
 const switchingCloud = ref(false)
 
-const projection = computed(() => projectSuperAgentConversation(messages.value, pending.value, turns.value, previews.value))
+const transcript = computed(() => messages.value.map(message => message.worker?.turnState
+  ? { ...message, text: `${t(`superAgent.work.receipt.${message.worker.turnState}`)}\n\n${message.text}` }
+  : message))
+const projection = computed(() => projectSuperAgentConversation(transcript.value, pending.value, turns.value, previews.value))
+const activity = computed(() => JSON.stringify([status.value, turns.value.at(-1)?.id, turns.value.at(-1)?.state]))
 const { conclusions, error: conclusionError, refresh: refreshConclusions } = useSuperAgentConclusions(
   () => account?.teamId.value, () => activeEngine.value === "hosted" ? selected.value : undefined, () => undefined,
-  () => JSON.stringify([status.value, turns.value.at(-1)?.id, turns.value.at(-1)?.state]),
+  () => activity.value,
 )
 const readingRevision = computed(() => [projection.value, conclusions.value])
 const readingId = computed(() => JSON.stringify(["super-agent", account?.account.value.serverUrl, account?.account.value.user?.id, account?.teamId.value, selectedKey.value]))
@@ -188,6 +198,10 @@ async function switchToCloud(): Promise<void> {
           <span class="hidden max-w-28 truncate sm:inline">{{ config.mode === "byoa" ? (config.byoa?.machineName || t("superAgent.byoaBadge")) : t("superAgent.cloudBadge") }}</span>
           <Settings2 :size="13" aria-hidden="true" />
         </UiButton>
+        <UiButton v-if="activeEngine === 'hosted' && account?.teamId.value" variant="ghost" size="icon"
+          data-memory-trigger :label="t('superAgent.memory.title')" @click="memoryOpen = true">
+          <NotebookText :size="16" aria-hidden="true" />
+        </UiButton>
         <UiDropdownMenu v-if="historyGroups.length" :key="selectedKey" :label="t(includeActiveHistory ? 'superAgent.history' : 'archivedSessions.title')" trigger-variant="icon" align="end" menu-class="w-60" scrollable :disabled="sending">
           <template #trigger><History :size="16" aria-hidden="true" /></template>
           <template v-for="group in historyGroups" :key="group.label">
@@ -205,6 +219,16 @@ async function switchToCloud(): Promise<void> {
       </div>
     </template>
   </SessionHeader>
+
+  <SuperAgentWork
+    @follow="prompt => suggest(prompt + draft)"
+    v-if="activeEngine === 'hosted' && selected"
+    :team-id="account?.teamId.value"
+    :session-id="selected"
+    :activity="activity"
+    :running="status === 'working'"
+    :archived="selectedSession?.archived"
+  />
 
   <template v-if="activeEngine === 'byoa'">
     <SuperAgentByoaHost
@@ -280,6 +304,8 @@ async function switchToCloud(): Promise<void> {
     </template>
   </SessionConversationPane>
 
+  <SuperAgentMemoryDialog v-if="memoryOpen && account?.teamId.value" :team-id="account.teamId.value"
+    :api="account.central" @close="memoryOpen = false" />
   <SuperAgentConfigDialog
     v-if="configOpen && config && account?.teamId.value"
     :team-id="account.teamId.value"

@@ -82,6 +82,26 @@ async fn dispatch_session() {
         "http://{address}/api/teams/{}/super-agent/sessions",
         team.id
     );
+    let planning: Value = client
+        .post(&sessions)
+        .header("Authorization", &auth)
+        .json(&json!({"operationId":uuid::Uuid::new_v4(), "message":[
+            {"type":"text","text":model::PLAN},
+            {"type":"text","text":"Remember my preference for bullet points in fixture summaries."}
+        ]}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let plan_url = format!(
+        "{sessions}/{}/stream",
+        planning["sessionId"].as_str().unwrap()
+    );
+    wait_for_reply(&client, &plan_url, &auth, model::PLANNED).await;
     let response = client.post(&sessions).header("Authorization", &auth)
         .json(&json!({"operationId": uuid::Uuid::new_v4(), "message": "Find the worker and dispatch the fixture task"}))
         .send().await.unwrap();
@@ -198,6 +218,17 @@ async fn dispatch_session() {
         }) = inbox.recv().await
         {
             assert_eq!(method, "remoteMcp");
+            if params["operation"] == "sessionAssignmentStatus" {
+                assert_eq!(
+                    params["arguments"]["requestIds"],
+                    json!([model::DISPATCH_ID])
+                );
+                hub.response(&proof_registration, "fixture", &id, Ok(json!([{
+                    "requestId": model::DISPATCH_ID, "sessionId":"accepted-fixture-session","status":"waiting"
+                }])))
+                .await;
+                continue;
+            }
             assert_eq!(params["operation"], "sessionExchangeDelivery");
             assert_eq!(params["arguments"]["sessionId"], "accepted-fixture-session");
             hub.response(
@@ -228,6 +259,7 @@ async fn dispatch_session() {
             .unwrap();
     }
     let resumed = wait_for_reply(&client, &stream_url, &auth, model::WORKER_DELIVERED).await;
+    assert!(resumed.contains("deskfleet-worker"));
     assert_eq!(
         admitted_deliveries(&resumed),
         admitted_deliveries(&stream) + 1
@@ -258,6 +290,13 @@ async fn wait_for_reply(
             let stream = stream.text().await.unwrap();
             if stream.contains(message) {
                 break stream;
+            }
+            for failure in [
+                "Unexpected planning result:",
+                "No memory in the new conversation.",
+                "Missing worker delivery or task context.",
+            ] {
+                assert!(!stream.contains(failure), "{failure}");
             }
             tokio::time::sleep(Duration::from_millis(250)).await;
         }

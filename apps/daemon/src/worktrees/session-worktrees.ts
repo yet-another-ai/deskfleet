@@ -100,6 +100,16 @@ async function sourceDirectory(path: string, baseBranch?: string, primaryReposit
   return { repository, revision, relativePath }
 }
 
+/** Resolve sources without allocating a Session, for both provisioning and saved schedules. */
+export async function resolveWorktreeSources(directories: CatalogDirectory[], baseBranch?: string, baseRevisions?: GitPreparedRevision[]) {
+  if (!directories.length) throw new Error("Workspace has no main directories")
+  const sources: SourceDirectory[] = []
+  for (const [index, directory] of directories.entries()) {
+    sources.push(await sourceDirectory(directory.path, baseBranch, sources[0]?.repository, baseRevisions?.[index]?.revision))
+  }
+  return sources
+}
+
 /** Temporary Git checkouts belong to a workspace Session, independently of clients. */
 export class ManagedSessionWorktrees {
   readonly #catalog: ManagedSessionCatalog
@@ -123,10 +133,7 @@ export class ManagedSessionWorktrees {
     }
     // Resolve all sources before allocating anything; non-Git workspaces remain
     // usable for terminals but cannot supply isolated agent sessions.
-    const sources: SourceDirectory[] = []
-    for (const [index, directory] of main.directories.entries()) {
-      sources.push(await sourceDirectory(directory.path, baseBranch, sources[0]?.repository, baseRevisions?.[index]?.revision))
-    }
+    const sources = await resolveWorktreeSources(main.directories, baseBranch, baseRevisions)
     // A settings change affects the next Session, never an in-flight creation.
     const root = await this.#storage?.root()
     const physicalRoot = root ? await realpath(root) : undefined

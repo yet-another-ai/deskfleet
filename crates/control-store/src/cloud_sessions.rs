@@ -231,7 +231,7 @@ impl ControlStore {
 /// the guard on an upstream error rolls back the local lifecycle transition.
 pub struct CloudSessionGuard {
     pub(crate) tx: DatabaseTransaction,
-    session_id: String,
+    pub(crate) session_id: String,
     pub archived: bool,
 }
 

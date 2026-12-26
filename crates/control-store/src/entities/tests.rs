@@ -65,6 +65,11 @@ async fn entity_mappings_match_migrated_schema() {
         .all(db)
         .await
         .expect("cp_cloud_token_usage mapping");
+    cp_cloud_agent_memory::Entity::find()
+        .limit(0)
+        .all(db)
+        .await
+        .expect("cp_cloud_agent_memory mapping");
     cp_cloud_agent_requests::Entity::find()
         .limit(0)
         .all(db)

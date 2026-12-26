@@ -257,6 +257,10 @@ pub fn configure(config: &mut ServiceConfig) {
             )
             .route("/daemon/history", web::post().to(history::sync_history))
             .route("/daemon/schedules", web::post().to(search::sync_schedules))
+            .route(
+                "/daemon/schedule-report",
+                web::post().to(remote_mcp::scheduled_reports::receive),
+            )
             .route("/daemon/ws", web::get().to(websocket::daemon))
             .route("/client/ws", web::get().to(websocket::client))
             .route("/peers", web::post().to(peers::create))

@@ -56,6 +56,33 @@ export interface SuperAgentSession {
   providerName?: string | null
 }
 
+/** Scoped to the assigning user and conversation. Worker links are issued only
+ * while the recipient registration confirms access to the assignment. */
+export type SuperAgentWorkStatus = "planned" | "working" | "reviewing" | "waiting" | "needs_you" | "blocked" | "stopped" | "completed" | "reported" | "unverified" | "unavailable" | "stopping"
+
+export type StopSuperAgentWork = { resumeOnly?: boolean } & (
+  | { kind: "assignment"; requestId: string }
+  | { kind: "objective"; objectiveId: string; revision: number }
+)
+
+export interface SuperAgentWork {
+  objectiveId?: string
+  revision?: number
+  blocker?: string
+  title: string
+  status: SuperAgentWorkStatus
+  updatedAt: number
+  workers: {
+    key: string
+    role: "implement" | "verify" | "work"
+    requestId?: string
+    status: SuperAgentWorkStatus
+    inputKind?: "permission" | "question"
+    machineId?: string
+    sessionId?: string
+  }[]
+}
+
 export interface SuperAgentConclusion {
   objectiveId: string
   revision: number
@@ -98,12 +125,15 @@ export type SuperAgentTranscriptPart =
   | { kind: "text"; text: string }
   | { kind: "file"; mediaType: string; filename?: string; url?: string }
 
+export type WorkerTurnState = "completed" | "failed" | "cancelled" | "interrupted" | "unverified"
+
 export interface SuperAgentMessage {
   id: string
   role: "user" | "assistant"
   text: string
   at: string
   senderId?: string
+  worker?: { turnState?: WorkerTurnState }
   turnId?: string
   parts?: SuperAgentTranscriptPart[]
 }
@@ -129,7 +159,7 @@ export interface SuperAgentHistory {
   /** Announced text parts that have not yet been committed. */
   previews?: SuperAgentTextPreview[]
   /** Authenticated senders whose deliveries have been admitted but not consumed or settled. */
-  pendingSenders?: readonly (readonly [deliveryId: string, senderId: string])[]
+  pendingSenders?: readonly PendingSender[]
   /** An accepted delivery can settle without ever producing a user message. */
   undeliveredIds?: string[]
   /** Omitted if this read contains no lifecycle transition. */
@@ -140,13 +170,15 @@ export function superAgentPath(teamId: string) {
   return `/api/teams/${encodeURIComponent(teamId)}/super-agent`
 }
 
+type PendingSender = readonly [deliveryId: string, senderId: string, origin?: "worker"]
+
 interface EveFact {
   type: string
   scope?: { turnId?: string }
   data: {
     deliveryId?: string
     turnId?: string
-    principal?: { id?: string; type?: string }
+    principal?: { id?: string; type?: string; issuer?: string }
     source?: { control?: string }
     parts?: SuperAgentTranscriptPart[]
     partId?: string
@@ -158,13 +190,27 @@ interface EveFact {
   }
 }
 
+/** Only the gateway-issued principal distinguishes worker receipts. A human
+ * posting an identical JSON example must retain the original text and author. */
+function workerMessage(text: string): Pick<SuperAgentMessage, "text" | "worker"> {
+  try {
+    const event = JSON.parse(text)
+    if (event?.event === "worker_result" && typeof event.requestId === "string" &&
+        typeof event.result === "string" && ["completed", "failed", "cancelled", "interrupted", "unverified"].includes(event.turnState)) {
+      return { text: event.result, worker: { turnState: event.turnState } }
+    }
+  } catch { /* Worker questions and replies are plain text. */ }
+  return { text, worker: {} }
+}
+
 /** Project consumed inputs and published text from Eve's committed stream. */
-function applyFact(history: SuperAgentHistory, senders: Map<string, string>, previews: Map<string, SuperAgentTextPreview>, at: string, { type, scope, data }: EveFact) {
+function applyFact(history: SuperAgentHistory, senders: Map<string, PendingSender>, previews: Map<string, SuperAgentTextPreview>, at: string, { type, scope, data }: EveFact) {
   const turnId = data.turnId ?? scope?.turnId
   switch (type) {
     case "delivery.admitted":
       if (data.deliveryId && data.principal?.type === "user" && typeof data.principal.id === "string" && data.principal.id) {
-        senders.set(data.deliveryId, data.principal.id)
+        senders.set(data.deliveryId, data.principal.issuer === "deskfleet-worker"
+          ? [data.deliveryId, data.principal.id, "worker"] : [data.deliveryId, data.principal.id])
       }
       history.status = "working"
       break
@@ -180,10 +226,10 @@ function applyFact(history: SuperAgentHistory, senders: Map<string, string>, pre
       })
       const text = parts?.flatMap(part => part.kind === "text" ? [part.text] : []).join("\n") ?? ""
       if (data.deliveryId) {
-        const senderId = senders.get(data.deliveryId)
+        const [, senderId, origin] = senders.get(data.deliveryId) ?? []
         const hasFiles = parts?.some(part => part.kind === "file")
         if (text || hasFiles) history.messages.push({
-          id: data.deliveryId, at, role: "user", text, ...(senderId && { senderId }), ...(turnId && { turnId }), ...(hasFiles && { parts }),
+          id: data.deliveryId, at, role: "user", ...(origin === "worker" ? workerMessage(text) : { text }), ...(senderId && { senderId }), ...(turnId && { turnId }), ...(hasFiles && { parts }),
         })
         senders.delete(data.deliveryId)
       }
@@ -248,7 +294,7 @@ export function readSuperAgentHistory(
     throw new SyntaxError("Invalid Super Agent history headers")
   }
   const history: SuperAgentHistory = { nextIndex: startIndex, messages: [] }
-  const senders = new Map(pendingSenders)
+  const senders = new Map(pendingSenders?.map(sender => [sender[0], sender]))
   const previews = new Map(previousPreviews?.map(preview => [preview.id, preview]))
   let terminated = false
   for (const line of text.split("\n")) {
@@ -282,7 +328,7 @@ export function readSuperAgentHistory(
   // consumed records so messages appended between snapshots remain readable.
   const end = Math.max(startIndex, Number(tail) + 1)
   if (history.nextIndex > end || (history.nextIndex < end && !terminated)) throw new SyntaxError("Incomplete Super Agent history")
-  if (senders.size) history.pendingSenders = [...senders]
+  if (senders.size) history.pendingSenders = [...senders.values()]
   if (previews.size) history.previews = [...previews.values()]
   return history
 }

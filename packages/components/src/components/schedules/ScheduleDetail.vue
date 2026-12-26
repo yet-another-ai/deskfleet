@@ -57,17 +57,25 @@ const summary = computed(() => {
       <ScheduleEditor :initial="task" :disabled="disabled" :follow-up="followUp" :save="save" />
       <section class="flex flex-col gap-3 xl:sticky xl:top-0" :aria-label="t('schedules.recentRuns')">
         <h2 class="ui-section-title">{{ t('schedules.recentRuns') }}</h2>
+        <p v-if="task.reportsToChat" class="m-0 text-[13px] leading-5 text-ui-text-muted">
+          {{ t(task.notifyOn === "exceptions_only" ? "schedules.reportExceptionsToChat" : "schedules.reportsToChat") }}
+        </p>
         <p v-if="!task.runs.length" class="m-0 text-[13px] leading-5 text-ui-text-muted">{{ t('schedules.noRuns') }}</p>
         <ol v-else class="m-0 flex list-none flex-col p-0">
           <li v-for="(run, index) in task.runs.slice(0, 10)" :key="run.id" class="relative flex gap-3 pb-4">
             <span v-if="index < Math.min(task.runs.length, 10) - 1" class="absolute bottom-0 left-[3.5px] top-4 w-px bg-ui-border" aria-hidden="true" />
-            <ScheduleRunDot :state="run.state" class="relative mt-1.5 h-2 w-2" />
+            <ScheduleRunDot :state="run.state" :outcome="run.outcome" class="relative mt-1.5 h-2 w-2" />
             <div class="min-w-0 flex-1">
               <div class="flex items-baseline justify-between gap-2 text-[13px]">
-                <span class="font-medium">{{ t(`schedules.runState.${run.state}`) }}</span>
+                <span class="font-medium" :class="{ 'text-ui-danger': run.outcome === 'reported_failure' }">
+                  {{ run.outcome ? t(`schedules.outcome.${run.outcome}`) : t(`schedules.runState.${run.state}`) }}
+                </span>
                 <RouterLink v-if="run.sessionId" :to="{ name: 'session', params: { sessionId: run.sessionId } }" class="shrink-0 text-xs text-ui-accent no-underline hover:underline">{{ t('schedules.openSession') }}</RouterLink>
               </div>
               <time class="text-xs text-ui-text-muted" :datetime="run.startedAt" :title="absoluteTime(run.startedAt, locale, zone)">{{ relativeTime(run.startedAt, now, locale) }}</time>
+              <p v-if="run.reportDelivery" class="m-0 mt-1 text-xs leading-4.5" :class="run.reportDelivery === 'unavailable' ? 'text-ui-warning' : 'text-ui-text-muted'">
+                {{ t(`schedules.delivery.${run.reportDelivery}`) }}
+              </p>
               <p v-if="run.error" class="m-0 mt-1 break-words text-xs leading-4.5 text-ui-danger">{{ run.error }}</p>
             </div>
           </li>

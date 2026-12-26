@@ -1,7 +1,13 @@
 <script setup lang="ts">
 import type { ScheduleRun } from "@deskfleet/client/schedules"
 
-defineProps<{ state: ScheduleRun["state"] }>()
+defineProps<{ state: ScheduleRun["state"]; outcome?: ScheduleRun["outcome"] }>()
+const OUTCOME: Record<NonNullable<ScheduleRun["outcome"]>, string> = {
+  reported_success: "bg-ui-success",
+  reported_failure: "bg-ui-danger",
+  reported_blocked: "bg-ui-warning",
+  unverified: "bg-ui-text-faint",
+}
 const TONE: Record<ScheduleRun["state"], string> = {
   claimed: "bg-ui-accent",
   running: "bg-ui-accent",
@@ -13,5 +19,5 @@ const TONE: Record<ScheduleRun["state"], string> = {
 </script>
 
 <template>
-  <span class="shrink-0 rounded-full" :class="TONE[state]" aria-hidden="true" />
+  <span class="shrink-0 rounded-full" :class="outcome ? OUTCOME[outcome] : TONE[state]" aria-hidden="true" />
 </template>
