@@ -9,6 +9,7 @@ import { promisify } from "node:util"
 import { openInMemoryCatalog } from "@deskfleet/native"
 import type { AgentActor, AgentInput } from "@deskfleet/protocol/agent"
 import type { GitPreparedRevision } from "@deskfleet/protocol/git"
+import { GitTimeoutError } from "../git/execution.ts"
 import { DaemonCatalog } from "../machine/catalog.ts"
 import { ManagedSessionWorktrees } from "../worktrees/session-worktrees.ts"
 import { createMcpSession } from "./dispatch.ts"
@@ -93,6 +94,10 @@ test("independent review provisions the delivered commit and only attests its cl
   assert.equal(await git(a.path, "rev-parse", "HEAD"), first)
   assert.equal(await git(b.path, "rev-parse", "HEAD"), second)
   await assert.rejects(b.proof("unrelated"), /do not match/)
+  // A failed inspection must leave the callback eligible for delivery.
+  // The server persists the first successful proof, even a negative one.
+  t.mock.method(catalog, "sessionWorktree", async () => { throw new GitTimeoutError() }, { times: 1 })
+  await assert.rejects(a.proof(), GitTimeoutError)
   assert.deepEqual(await a.proof(), { authorized: true, checkoutRevision: first })
   assert.deepEqual(await b.proof(), { authorized: true, checkoutRevision: second })
   await writeFile(join(b.path, "untracked"), "dirty")

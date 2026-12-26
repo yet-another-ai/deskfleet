@@ -88,7 +88,9 @@ export async function deliverSessionExchange(agents: AgentSessions, from: Delega
     return { found: true, text: chars.slice(start, end).join(""), offset: start, nextOffset: end < chars.length ? end : null }
   }
   if (message.text === null && message.proof?.checkCheckout && catalog) {
-    const revision = await checkoutRevision(catalog, snapshot, message.proof.turnId).catch(() => undefined)
+    // The server freezes the first successful observation. Let failed reads
+    // reject delivery so SessionResultDelivery can retry this same turn.
+    const revision = await checkoutRevision(catalog, snapshot, message.proof.turnId)
     // A next turn may have started while Git was reading the worktree.
     if (revision && (await agents.journal.read(message.sessionId)).turns.at(-1)?.id === message.proof.turnId) {
       return { authorized: true, checkoutRevision: revision }
