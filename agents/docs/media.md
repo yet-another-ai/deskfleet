@@ -1034,6 +1034,9 @@ the video pipeline or the receiving peer.
 Electron's main process owns Team authorization, capability discovery, peer
 grants, signaling, and remote capture startup. It exchanges only control,
 SDP/ICE, and status messages with the child through private stdin/stdout pipes.
+One Tokio task writes these messages in order. Its queue holds 128 messages.
+A blocked write or flush times out after two seconds and ends the viewer.
+The UI and peer tasks never wait for space in the output queue.
 The viewer never receives the account credential and pixels never pass through
 JavaScript. It uses the grant's STUN/TURN configuration and the existing
 `desktop:stream`/`desktop:control` authorization and input DataChannel contracts.

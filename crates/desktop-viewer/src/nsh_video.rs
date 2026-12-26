@@ -30,6 +30,7 @@ mod nsh_video_surface;
 const GPU_RETRY_DELAY: Duration = Duration::from_secs(1);
 
 pub(crate) struct Video {
+    sink: protocol::Sink,
     frames: Frames,
     image: Option<Arc<RenderImage>>,
     gpu: Option<gpu::Renderer>,
@@ -47,8 +48,9 @@ pub(crate) struct Video {
 }
 
 impl Video {
-    pub(crate) fn new(frames: Frames) -> Self {
+    pub(crate) fn new(frames: Frames, sink: protocol::Sink) -> Self {
         Self {
+            sink,
             frames,
             image: None,
             gpu: None,
@@ -232,7 +234,7 @@ impl Video {
             return Ok(());
         }
         let frames = self.frames.lock();
-        protocol::emit(json!({
+        self.sink.emit(json!({
             "type": "stats", "decodedFrames": frames.received + frames.coalesced,
             "coalescedFrames": frames.coalesced,
             "submittedFrames": self.submitted, "gpuSubmittedFrames": self.gpu_submitted, "droppedFrames": frames.dropped,
@@ -292,7 +294,7 @@ mod tests {
 
     #[test]
     fn gpu_failure_preserves_pending_packed_video_and_allows_a_later_retry() {
-        let mut video = Video::new(Frames::default());
+        let mut video = Video::new(Frames::default(), protocol::Sink::default());
         let now = Instant::now();
         assert!(!video.gpu_sync_due(now));
         video.gpu_sync_after = Some(now);
@@ -310,7 +312,7 @@ mod tests {
 
     #[test]
     fn repainting_the_same_image_does_not_inflate_submission_rate() {
-        let mut video = Video::new(Frames::default());
+        let mut video = Video::new(Frames::default(), protocol::Sink::default());
         let now = Instant::now();
         video.frames.submissions.lock().begin_peer(now);
         video.pending_ready_at = Some(now);

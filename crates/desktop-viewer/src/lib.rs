@@ -161,7 +161,14 @@ pub(crate) struct WindowNotifier(async_channel::Sender<WindowEvent>);
 #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
 impl WindowNotifier {
     pub(crate) fn send_event(&self, event: WindowEvent) -> Result<(), Error> {
-        self.0.try_send(event).map_err(|_| "viewer closed".into())
+        self.0.try_send(event).map_err(|error| {
+            // Never discard a control transition and keep running with stale
+            // state. The window drains its bounded queue and closes on error.
+            if error.is_full() {
+                self.0.close();
+            }
+            "viewer closed".into()
+        })
     }
 }
 #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
