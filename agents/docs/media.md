@@ -1632,6 +1632,8 @@ blocking workers, one for clipboard reads and one for text-input focus.
 This isolates thread-local desktop bindings from the daemon pool and works
 in the synchronous Windows service. Closing control drops pending replies and
 shuts down the pool without waiting for a blocked OS call to return.
+A process-wide limit of eight outstanding queries covers reconnects. When
+all slots are busy, the next refresh retries without holding up input.
 Each worker handles one request at a time. The next refresh collects completed
 results without waiting. A primary click invalidates earlier focus samples,
 a clipboard write invalidates earlier reads, and a desktop switch invalidates

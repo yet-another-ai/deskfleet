@@ -1,7 +1,7 @@
 //! Best-effort OS queries must never hold up pointer injection or held-key cleanup.
 
 use tokio::runtime::{Builder, Handle, Runtime};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{Semaphore, SemaphorePermit, mpsc, oneshot};
 use tokio::task::JoinSet;
 
 use crate::{InputError, Result};
@@ -40,10 +40,12 @@ impl Drop for ObserverRuntime {
     }
 }
 
+type Request<K, T> = (K, oneshot::Sender<T>, SemaphorePermit<'static>);
+
 /// One outstanding query, including any completed result awaiting collection.
 /// The caller supplies the context that must still match when consuming it.
 pub(super) struct BackgroundPoll<K, T> {
-    requests: mpsc::Sender<(K, oneshot::Sender<T>)>,
+    requests: mpsc::Sender<Request<K, T>>,
     pending: Option<(K, oneshot::Receiver<T>)>,
     task: JoinSet<()>,
 }
@@ -110,13 +112,13 @@ impl<K: Copy + Eq + Send + 'static, T: Send + 'static> BackgroundPoll<K, T> {
         runtime: &ObserverRuntime,
         init: impl FnOnce() -> F + Send + 'static,
     ) -> Self {
-        let (requests, mut incoming) = mpsc::channel::<(K, oneshot::Sender<T>)>(1);
+        let (requests, mut incoming) = mpsc::channel::<Request<K, T>>(1);
         // One task per observer keeps AX and COM objects on their owning thread.
         let mut task = JoinSet::new();
         task.spawn_blocking_on(
             move || {
-                let mut sample = init();
-                while let Some((key, reply)) = incoming.blocking_recv() {
+                let mut sample = std::cell::LazyCell::new(init);
+                while let Some((key, reply, _permit)) = incoming.blocking_recv() {
                     if reply.is_closed() || reply.send(sample(key)).is_err() {
                         break;
                     }
@@ -132,6 +134,13 @@ impl<K: Copy + Eq + Send + 'static, T: Send + 'static> BackgroundPoll<K, T> {
     }
 
     pub(super) fn poll(&mut self, key: K) -> Option<T> {
+        // An OS query can outlive its controller. Bound these calls across
+        // reconnects without reserving capacity for idle or queued workers.
+        static SLOTS: Semaphore = Semaphore::const_new(8);
+        self.poll_with_slots(key, &SLOTS)
+    }
+
+    fn poll_with_slots(&mut self, key: K, slots: &'static Semaphore) -> Option<T> {
         if let Some(Err(error)) = self.task.try_join_next() {
             tracing::warn!(%error, "desktop observer failed");
         }
@@ -144,12 +153,52 @@ impl<K: Copy + Eq + Send + 'static, T: Send + 'static> BackgroundPoll<K, T> {
         } else {
             None
         };
-        let (reply, response) = oneshot::channel();
-        self.pending = self
-            .requests
-            .try_send((key, reply))
-            .ok()
-            .map(|()| (key, response));
+        self.pending = slots.try_acquire().ok().and_then(|permit| {
+            let (reply, response) = oneshot::channel();
+            self.requests.try_send((key, reply, permit)).ok()?;
+            Some((key, response))
+        });
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+    use tokio::time::timeout;
+
+    #[tokio::test]
+    async fn reconnect_skips_queries_until_the_abandoned_os_call_returns() {
+        static SLOT: Semaphore = Semaphore::const_new(1);
+        let limit = Duration::from_secs(5);
+        let (entered, running) = oneshot::channel();
+        let (resume, gate) = oneshot::channel();
+        let old = ObserverRuntime::new().unwrap();
+        let mut first = BackgroundPoll::new(&old, move || {
+            let mut once = Some((entered, gate));
+            move |()| {
+                let (entered, gate) = once.take().unwrap();
+                entered.send(()).unwrap();
+                gate.blocking_recv().unwrap();
+            }
+        });
+        first.poll_with_slots((), &SLOT);
+        timeout(limit, running).await.unwrap().unwrap();
+        drop(first);
+        drop(old);
+
+        let new = ObserverRuntime::new().unwrap();
+        let mut second = BackgroundPoll::new(&new, || |key: u32| key);
+        assert_eq!(second.poll_with_slots(1, &SLOT), None);
+        assert!(second.pending.is_none());
+        resume.send(()).unwrap();
+        timeout(limit, async {
+            while second.poll_with_slots(2, &SLOT) != Some(2) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
     }
 }
