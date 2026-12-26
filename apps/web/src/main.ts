@@ -26,7 +26,7 @@ import { createClientContainer } from "@deskfleet/client/core/container"
 import { configureClient } from "@deskfleet/client/platform"
 import { createStaticIncomingShareClientPlugin, createStaticPortsClientPlugin } from "@deskfleet/client/plugins/index"
 import { appIconApiKey, provideClientStaticApi, type PluginDefinition } from "@deskfleet/client/sdk/index"
-import { sessionWindowHash } from "@deskfleet/client/session-window"
+import { buildRendererWindowHash } from "@deskfleet/client/session-window"
 import { useFeatureGate } from "@deskfleet/components/services/analytics.ts"
 import { captureCentralRequestError, initializeErrorReporting } from "@deskfleet/components/services/error-reporting.ts"
 import { installVitePreloadRecovery } from "@deskfleet/components/services/module-recovery.ts"
@@ -62,7 +62,12 @@ if (Capacitor.isNativePlatform()) {
   )
   if (windowBootstrap.supportsMultipleWindows) {
     if (windowBootstrap.initialSession) {
-      location.hash = sessionWindowHash(windowBootstrap.initialSession)
+      const { sessionId, teamId, machineId } = windowBootstrap.initialSession
+      location.hash = buildRendererWindowHash(`/sessions/${encodeURIComponent(sessionId)}`, {
+        mode: "chromeless",
+        teamId,
+        machineId,
+      })
     }
     adapter.openSessionWindow = target => DeskFleetBridge.openSessionWindow(target)
   }

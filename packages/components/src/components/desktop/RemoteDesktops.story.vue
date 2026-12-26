@@ -39,7 +39,6 @@ const RemoteDesktopsHarness = defineComponent({
       teamId: ref("team-1"),
       localMachineId: computed(() => undefined),
       refreshMachines: async () => {},
-      openMachineRoute: () => {},
     })
     onMounted(() => {
       void router.replace({ name: "remote-desktops" })

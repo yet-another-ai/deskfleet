@@ -2,8 +2,9 @@
 import { createReusableTemplate, useMediaQuery } from "@vueuse/core"
 import { ArrowLeft, Check, ChevronRight, Files, HardDrive, MessageSquare, Monitor, Unplug } from "@lucide/vue"
 import { DialogTitle } from "reka-ui"
-import { computed, onBeforeUnmount, ref, shallowRef, useTemplateRef, watch } from "vue"
+import { computed, inject, onBeforeUnmount, ref, shallowRef, useTemplateRef, watch } from "vue"
 import { useI18n } from "vue-i18n"
+import { routerKey } from "vue-router"
 import type { Machine } from "@deskfleet/client/central"
 import type { FileConflict, FileTarget, FileTransfer } from "@deskfleet/client/files"
 import type { IncomingShare } from "@deskfleet/client/incoming-share"
@@ -18,7 +19,9 @@ import { UiMenuLabel, UiMenuRadioGroup, UiMenuRadioItem } from "../common/ui-men
 import FileTransferRow from "../files/FileTransferRow.vue"
 import { useAccountSession } from "../../composables/useAccountSession.ts"
 import { usePlatformClient } from "../../composables/usePlatformClient.ts"
+import { router as appRouter } from "../../router/index.ts"
 import { incomingShareApiKey, useOptionalPluginService } from "../../sdk/index.ts"
+import { pushMachineRoute } from "../../services/workspace-agent-navigation.ts"
 import { fileSize } from "../../services/file-format.ts"
 import { TERMINAL_FILE_TRANSFER_STATES } from "../../services/file-transfer.ts"
 import {
@@ -34,6 +37,7 @@ type Screen = "landing" | "machine" | "session" | "sending"
 const props = defineProps<{ share: IncomingShare }>()
 const emit = defineEmits<{ close: [] }>()
 const { t } = useI18n()
+const activeRouter = inject(routerKey, undefined) ?? appRouter
 const dialog = useTemplateRef<InstanceType<typeof UiDialog>>("dialog")
 const account = useAccountSession()!
 const client = usePlatformClient()
@@ -328,7 +332,7 @@ async function sendSession(): Promise<void> {
       message: message.value.trim() || fallbackMessage,
     })
     settled = true
-    account.openSession(selected.machineId, selected.id)
+    pushMachineRoute(activeRouter, account, selected.machineId, { name: "session", params: { sessionId: selected.id } })
     dismiss()
   } catch (reason) {
     if (!disposed) error.value = reason

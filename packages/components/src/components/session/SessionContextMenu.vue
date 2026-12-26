@@ -6,9 +6,9 @@ import { formatWorkerReference } from "@deskfleet/client/worker-reference"
 import { DialogTitle } from "reka-ui"
 import { computed, ref, useTemplateRef } from "vue"
 import { useI18n } from "vue-i18n"
-import { canOpenSessionInNewWindow, openSessionInNewWindow } from "@deskfleet/client/session-window"
 import { useAccountSession } from "../../composables/useAccountSession.ts"
 import { useActiveSessionLimit } from "../../composables/useActiveSessionLimit.ts"
+import { useOpenInNewWindow } from "../../composables/useOpenInNewWindow.ts"
 import { usePlatformClient } from "../../composables/usePlatformClient.ts"
 import { sessionCanMarkUnread } from "../../services/agent-conversation.ts"
 import { useAgentSessionsStore } from "../../stores/agent-sessions.ts"
@@ -48,7 +48,13 @@ const workerRegistration = computed(() => {
 })
 const copyFeedback = ref<"copied" | "failed">()
 const { start: resetCopyFeedback, stop: cancelCopyReset } = useTimeoutFn(() => { copyFeedback.value = undefined }, 2200, { immediate: false })
-const canOpenInNewWindow = computed(() => !layout.standaloneSession && canOpenSessionInNewWindow(client))
+const newWindow = useOpenInNewWindow()
+const canOpenInNewWindow = computed(() =>
+  !layout.shellScope.chromeless && newWindow.canOpen({
+    mode: "chromeless",
+    path: `/sessions/${encodeURIComponent(props.sessionId)}`,
+  }),
+)
 const pinned = computed(() => pins.isPinned(machineId.value, props.sessionId))
 const canMarkUnread = computed(() => sessionCanMarkUnread(agents.sessions[props.sessionId]))
 const menu = useTemplateRef<InstanceType<typeof UiContextMenu>>("menu")
@@ -98,11 +104,10 @@ async function copyWorkerId(): Promise<void> {
   resetCopyFeedback()
 }
 function openInNewWindow(): void {
-  openSessionInNewWindow({
-    sessionId: props.sessionId,
-    ...(account?.teamId.value ? { teamId: account.teamId.value } : {}),
-    ...(machineId.value ? { machineId: machineId.value } : {}),
-  }, client)
+  newWindow.openRoute(
+    { name: "session", params: { sessionId: props.sessionId } },
+    { mode: "chromeless", ...(machineId.value ? { machineId: machineId.value } : {}) },
+  )
 }
 function confirmArchive(): void {
   if (props.disabled || !props.context) return

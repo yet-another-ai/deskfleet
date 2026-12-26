@@ -140,7 +140,7 @@ const activeRequest = computed<WindowActiveRequest | undefined>(() => {
         :title="`${t(controlLabel)} — ${machine.name}`"
         :class="compact
           ? 'flex max-w-32 min-w-0 shrink-0 items-center gap-1 text-xs text-ui-text-muted'
-          : 'flex max-w-44 min-w-0 items-center gap-1.5 px-1.5 text-[13px] font-medium text-ui-text'"
+          : 'flex max-w-52 min-w-0 items-center gap-1.5 px-1.5 text-[13px] font-medium text-ui-text'"
       >
         <component :is="machine.local ? SquareTerminal : MonitorPlay" :size="14" :stroke-width="1.75" :class="compact ? 'shrink-0' : 'shrink-0 text-ui-text-muted'" aria-hidden="true" />
         <span class="truncate">{{ machine.name }}</span>

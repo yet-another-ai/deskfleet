@@ -16,6 +16,7 @@ import {
   superAgentSessionKey,
   upsertSharedSuperAgentSession,
 } from "../../composables/useSuperAgentSessionsList.ts"
+import { pushMachineRoute } from "../../services/workspace-agent-navigation.ts"
 import ConfirmDialog from "../common/ConfirmDialog.vue"
 import UiButton from "../common/UiButton.vue"
 import UiContextMenu from "../common/UiContextMenu.vue"
@@ -182,7 +183,7 @@ useSidebarReveal(target => {
           </RouterLink>
           <template #menu>
             <UiMenuItem :icon="Orbit" data-super-agent-session-action="open" @select="openSession(session)">{{ t("contextMenu.open") }}</UiMenuItem>
-            <UiMenuItem v-if="session.engine === 'byoa' && session.machineId" :icon="ExternalLink" data-super-agent-session-action="open-in-session" @select="account?.openSession(session.machineId, session.sessionId)">{{ t("superAgent.openInSession") }}</UiMenuItem>
+            <UiMenuItem v-if="session.engine === 'byoa' && session.machineId" :icon="ExternalLink" data-super-agent-session-action="open-in-session" @select="pushMachineRoute(router, account, session.machineId, { name: 'session', params: { sessionId: session.sessionId } })">{{ t("superAgent.openInSession") }}</UiMenuItem>
             <UiMenuItem :icon="Copy" data-super-agent-session-action="copy-title" @select="copyClipboardText(session.title || t('superAgent.untitled'))">{{ t("contextMenu.copyTitle") }}</UiMenuItem>
             <UiMenuSeparator />
             <UiMenuItem :icon="Archive" :disabled="!canArchiveSession(session)" data-super-agent-session-action="archive" opens-dialog @select="archivingSession = session">{{ t("agent.archive") }}</UiMenuItem>

@@ -7,7 +7,7 @@ import { appearanceChangedEvent, appearanceEvents } from "../../shared/ipc-event
 import { AppearanceSettingsController } from "./appearance-settings.ts"
 import { setMainLocale } from "./i18n.ts"
 import { handleApi } from "./ipc.ts"
-import { windowIpcCoreKey } from "./keys.ts"
+import { mainIpcCoreKey } from "./keys.ts"
 import { applyDesktopThemeIcons, onDesktopThemeChanged } from "./seasonal-icon.ts"
 import { refreshTrayIcon, refreshTrayMenu } from "./tray.ts"
 
@@ -23,7 +23,7 @@ export function provideAppearance(container: Container, userData: string, onRead
   const controller = provide(container, "deskfleet:desktop-main:core:appearance-controller", () =>
     new AppearanceSettingsController(join(userData, "appearance.json")))
   const ipc = provide(container, "deskfleet:desktop-main:core:appearance", {
-    dependsOn: { controller, ctx: windowIpcCoreKey },
+    dependsOn: { controller, ctx: mainIpcCoreKey },
     build({ dependsOn: { controller: ctrl, ctx }, effect }) {
       // Load native colors and language before constructing windows or the tray.
       try { applyAppearance(ctrl.get()) } catch (error) {

@@ -4,9 +4,9 @@ import { providerActions } from "@deskfleet/client/providers"
 import { isAgentManagementMethod } from "@deskfleet/protocol/management"
 import type { DesktopMediaApi } from "@deskfleet/client/desktop-media"
 import type { MachineFixtureEvent } from "../../../daemon/src/fixtures/machine-caller.ts"
-import { isMainRendererUrl, MAIN_IPC_CHANNEL, MAIN_IPC_ERROR_CHANNEL, WINDOW_IPC_CHANNEL, WINDOW_IPC_ERROR_CHANNEL, type DesktopIpcBridge } from "../../src/shared/renderer-security.ts"
+import { isMainRendererUrl, MAIN_IPC_CHANNEL, MAIN_IPC_ERROR_CHANNEL, type DesktopIpcBridge } from "../../src/shared/renderer-security.ts"
 
-const ALLOWED = new Set([MAIN_IPC_CHANNEL, MAIN_IPC_ERROR_CHANNEL, WINDOW_IPC_CHANNEL, WINDOW_IPC_ERROR_CHANNEL])
+const ALLOWED = new Set([MAIN_IPC_CHANNEL, MAIN_IPC_ERROR_CHANNEL])
 const localeArg = process.argv.find(a => a.startsWith(LOCALE_ARGUMENT_PREFIX))?.slice(LOCALE_ARGUMENT_PREFIX.length)
 
 /** The offline smoke shell supplies one explicit registration. Only its preload knows this IPC channel. */

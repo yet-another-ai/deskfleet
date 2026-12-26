@@ -35,6 +35,7 @@ export {
 } from "./comments.ts"
 export {
   previewSdkKey,
+  type OpenPreviewWindowOptions,
   type PreviewCommentNormalizationContext,
   type PreviewCommentSpec,
   type PreviewContribution,
@@ -42,6 +43,8 @@ export {
   type PreviewMarkdownSpec,
   type PreviewSdk,
   type PreviewViewerPluginProps,
+  type PreviewWindowPayload,
+  type ResourceWindowItem,
 } from "./preview.ts"
 export {
   themeSdkKey,

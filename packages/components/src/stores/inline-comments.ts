@@ -1,6 +1,6 @@
 import { defineStore } from "pinia"
 import { ref, shallowRef } from "vue"
-import { getActiveCommentsSdk } from "../core/container.ts"
+import { getActiveCommentsSdk, getActivePreviewSdk } from "../core/container.ts"
 import { pendingCommentLocate, pulseComment, type CommentLocateRequest } from "../composables/useInlineComments.ts"
 import {
   hasCommentBody,
@@ -165,7 +165,13 @@ export const useInlineCommentsStore = defineStore("inline-comments", () => {
     const thread = findThread(sessionId, threadId)
     if (!thread) return false
     const origin = thread.anchor.origin
-    if (origin?.kind === "preview") layout?.requestSessionWindow({ ...origin.window, reuseExisting: true })
+    if (origin?.kind === "preview") {
+      const { window } = origin
+      const sdk = getActivePreviewSdk()
+      const target = sessionId ? { sessionId } : undefined
+      if (window.kind === "preview") sdk?.openPreview(window.item, { reuseExisting: true, target })
+      else sdk?.openResource(window.item, { reuseExisting: true, target })
+    }
     else if (origin?.kind === "git-diff") layout?.requestDetailsOpen()
     else if (origin?.kind === "plugin") {
       getActiveCommentsSdk()?.resolveOrigin(origin.originId)?.locate?.({ sessionId, attachmentId: thread.id, comment: thread.anchor, params: origin.params ?? {} })

@@ -1,3 +1,4 @@
+import { parseRendererWindowHash } from "@deskfleet/client/session-window"
 import { getClient } from "@deskfleet/client/platform"
 import { flushPromises, mount } from "@vue/test-utils"
 import { computed } from "vue"
@@ -6,7 +7,6 @@ import type { FileResourceRequest, FilesApi } from "@deskfleet/client/files"
 import { i18n } from "../../i18n/index.ts"
 import { platformClientKey } from "../../composables/usePlatformClient.ts"
 import { agentResourceContextKey } from "../../services/agent-resources.ts"
-import { previewResourceRequestFromQuery } from "../../services/preview.ts"
 import AgentMarkdown from "./AgentMarkdown.vue"
 import AgentResourceViewer from "./AgentResourceViewer.vue"
 import OfficePreview from "./OfficePreview.vue"
@@ -51,11 +51,10 @@ test.each(["docx", "xlsx", "pptx"] as const)("routes remote %s bytes to Office p
   expect((click.mock.contexts[0] as HTMLAnchorElement).download).toBe(name)
   await view.get('[data-preview-action="show-in-new-window"]').trigger("click")
   const url = String(open.mock.calls[0]![0])
-  const params = new URLSearchParams(url.split("?")[1])
-  expect(params.get("content")).toBe(selected.uri)
-  expect(params.get("kind")).toBe(kind)
-  expect(params.get("sessionId")).toBe(selected.sessionId)
-  expect(previewResourceRequestFromQuery(key => params.get(key))).toEqual(selected)
+  const parsed = parseRendererWindowHash(new URL(url).hash)
+  expect(parsed).toMatchObject({ mode: "chromeless", path: "/sessions/session", teamId: "team", machineId: "machine", panelId: "preview:popout" })
+  const state = JSON.parse(parsed!.panelState!) as { request: { kind: string; item: { kind: string; content: string; resourceRequest: FileResourceRequest } } }
+  expect(state.request.item).toMatchObject({ kind, content: selected.uri, resourceRequest: selected })
   expect(url).not.toContain("blob:")
   view.unmount()
   expect(revokeUrl).toHaveBeenCalledWith(`blob:${kind}`)
@@ -68,13 +67,13 @@ test("loads an Office resource in a reopened preview using the existing scoped f
   const api = { ...getClient().files!, readResource, openResource }
   vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:slides")
   const view = mount(PreviewViewer, {
-    props: { kind: "pptx", content: request.uri, resourceRequest: request, mode: "window", api },
+    props: { kind: "pptx", content: request.uri, resourceRequest: request, mode: "tab", api },
     global,
   })
   await flushPromises()
   await vi.waitFor(() => expect(view.findComponent(OfficePreview).exists()).toBe(true))
   expect(readResource).toHaveBeenCalledExactlyOnceWith(request)
-  expect(view.getComponent(OfficePreview).props()).toMatchObject({ kind: "pptx", src: "blob:slides", data, mode: "window" })
+  expect(view.getComponent(OfficePreview).props()).toMatchObject({ kind: "pptx", src: "blob:slides", data, mode: "tab" })
   expect(view.find('[data-preview-action="download"]').exists()).toBe(false)
   await view.get('[data-preview-action="open"]').trigger("click")
   expect(openResource).toHaveBeenCalledExactlyOnceWith(request)
@@ -149,6 +148,8 @@ test.each([
   })
   await flushPromises()
   await view.get('[data-preview-action="show-in-new-window"]').trigger("click")
-  expect(new URLSearchParams(String(open.mock.calls[0]![0]).split("?")[1]).get("content")).toBe(expected)
+  const parsed = parseRendererWindowHash(new URL(String(open.mock.calls[0]![0])).hash)
+  const state = JSON.parse(parsed!.panelState!) as { request: { item: { content: string } } }
+  expect(state.request.item.content).toBe(expected)
   view.unmount()
 })

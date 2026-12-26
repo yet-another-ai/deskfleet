@@ -2,10 +2,10 @@ import { useLocalStorage } from "@vueuse/core"
 import { computed, ref, type ComputedRef, type Ref } from "vue"
 import type { RouteLocationRaw } from "vue-router"
 import type { AccountState, CentralApi, LocalEnrollment, LocalMachineStatus, Machine, SiteSettings, Team, TeamMember } from "@deskfleet/client/central"
-import { parseSessionWindowHash } from "@deskfleet/client/session-window"
 import { withCentralRequestTrigger } from "@deskfleet/client/reporting-central"
 import type { ReadSidebarSession } from "@deskfleet/client/remote"
-import { workspaceRouteMachine } from "../services/workspace-agent-navigation.ts"
+import { resolveInitialWindowDescriptor } from "../services/shell-scope.ts"
+import { routeMachineId, routeTeamId, useWorkspaceAgentMode, type MachineScopedRouteLike } from "../services/workspace-agent-navigation.ts"
 import { isCompactSettingsViewport } from "../services/navigation-motion.ts"
 import { router } from "../router/index.ts"
 import { captureAnalyticsContext, identifyAnalytics, trackEvent } from "../services/analytics.ts"
@@ -60,14 +60,8 @@ export interface AccountSession {
   onBeforeSignOut?(listener: (context: { serverUrl?: string; userId?: string; teamId?: string }) => Promise<void> | void): () => void
   selectTeam(id: string): Promise<void>
   selectMachine(id: string): void
-  /** Selects a Machine before navigating to one of its machine-local resources. */
-  openMachineRoute(machineId: string, destination: RouteLocationRaw): void
-  /** Consumed once by the selected Machine surface during initialization. */
-  takeMachineDestination(machineId: string): RouteLocationRaw | undefined
-  /** Opens a Session in its owning Machine's isolated application scope. */
-  openSession(machineId: string, sessionId: string): void
-  /** Consumed once by the selected Machine surface during initialization. */
-  takeSessionDestination(machineId: string): string | undefined
+  /** Synchronizes selected Machine ownership with an incoming route, or rejects/redirects unauthorized targets. */
+  syncRouteOwner(route: MachineScopedRouteLike): false | RouteLocationRaw | undefined
   createTeam(name: string): Promise<void>
   joinTeam(code: string): Promise<void>
   /** Deletes the selected Team and opens another one, or onboarding when it was the last. */
@@ -85,23 +79,23 @@ export interface AccountSession {
 const message = (reason: unknown) => reason instanceof Error ? reason.message : String(reason)
 
 export function createAccountSession(central: CentralApi, initialNotice?: string, remoteWorkspaceAgent = false, workspaceMode = () => true): AccountSession {
-  const hashTarget = parseSessionWindowHash(window.location.hash)
-  const route = router.currentRoute.value
-  const queryTarget = route.name === "session" && route.query.window === "session"
-    ? { teamId: typeof route.query.teamId === "string" ? route.query.teamId : undefined, machineId: typeof route.query.machineId === "string" ? route.query.machineId : undefined }
-    : undefined
-  const initialTarget = hashTarget ?? queryTarget
+  const currentBootRoute = (): MachineScopedRouteLike =>
+    !router.currentRoute.value.name && window.location.hash.startsWith("#/")
+      ? router.resolve(window.location.hash.slice(1))
+      : router.currentRoute.value
+  const initialTarget = resolveInitialWindowDescriptor(window.location.hash, router.currentRoute.value)
+  const initialTeamId = initialTarget?.teamId ?? routeTeamId(currentBootRoute())
   const automatic = withCentralRequestTrigger(central, "background")
   const user = withCentralRequestTrigger(central, "user")
   const ready = ref(false)
   const account = ref<AccountState>({ serverUrl: "", siteAdmin: false })
   const site = ref<SiteSettings>()
   const teams = ref<Team[]>([])
-  const teamId = ref<string | undefined>(initialTarget?.teamId || undefined)
+  const teamId = ref<string | undefined>(initialTeamId || undefined)
   const members = ref<TeamMember[]>([])
   const machines = ref<Machine[]>([])
   const machineRosterVersion = ref<number>()
-  const machineId = ref<string | undefined>(initialTarget?.machineId || undefined)
+  const machineId = ref<string | undefined>(undefined)
   const searchPath = ref("/search")
   const localStatus = ref<LocalMachineStatus>()
   const enrollment = computed(() => localStatus.value?.registrations.find(value => value.serverUrl === account.value.serverUrl && value.teamId === teamId.value))
@@ -120,7 +114,6 @@ export function createAccountSession(central: CentralApi, initialNotice?: string
   let accountGeneration = 0
   let machinesRevision = 0
   let membersRevision = 0
-  let machineDestination: { teamId: string; machineId: string; route: RouteLocationRaw } | undefined
   const beforeSignOutListeners = new Set<(context: { serverUrl?: string; userId?: string; teamId?: string }) => Promise<void> | void>()
   const resourceScope = () => JSON.stringify([account.value.serverUrl, account.value.user?.id, teamId.value])
   // An account may have several machine surfaces, each with its own pins.
@@ -182,10 +175,11 @@ export function createAccountSession(central: CentralApi, initialNotice?: string
     machineRosterVersion.value = revision
     // A native cold start can load its roster while the initial lazy route is still resolving.
     const preferProjects = remoteWorkspaceAgent && workspaceMode()
-    const currentRoute = preferProjects && !router.currentRoute.value.name && window.location.hash.startsWith("#/")
-      ? router.resolve(window.location.hash.slice(1)) : router.currentRoute.value
-    const scopedOwner = preferProjects && !machineId.value && (!currentRoute.query.team || currentRoute.query.team === selected)
-      ? workspaceRouteMachine(currentRoute) : undefined
+    const currentRoute = currentBootRoute()
+    const routeTeam = initialTarget?.teamId ?? routeTeamId(currentRoute)
+    const scopedOwner = !machineId.value && (!routeTeam || routeTeam === selected)
+      ? (initialTarget?.machineId ?? routeMachineId(currentRoute))
+      : undefined
     const candidates = [preferred, machineId.value, scopedOwner, preferProjects ? recentMachines?.value[resourceScope()] : undefined, localMachineId.value]
     const compatible = preferProjects ? list.filter(value => value.capabilities?.superAgent === true) : []
     // More than one compatible computer needs a choice the first time. A selected
@@ -193,7 +187,6 @@ export function createAccountSession(central: CentralApi, initialNotice?: string
     const available = compatible.length ? compatible[0] : (list.find(value => value.online) ?? list[0])
     machineId.value = candidates.find(id => list.some(value => value.id === id))
       ?? (compatible.length > 1 ? undefined : available?.id)
-    if (machineDestination?.machineId !== machineId.value) machineDestination = undefined
   }
   function refreshMachines(): Promise<void> {
     return background(async () => { await loadEnrollment(); await loadMachines() })
@@ -205,7 +198,6 @@ export function createAccountSession(central: CentralApi, initialNotice?: string
     teams.value = []; teamId.value = undefined; machines.value = []; machineId.value = undefined
     members.value = []; localStatus.value = undefined
     dialog.value = undefined
-    machineDestination = undefined
     searchPath.value = "/search"
     void refreshSuperAgentAvailability()
   }
@@ -234,49 +226,49 @@ export function createAccountSession(central: CentralApi, initialNotice?: string
       teamId.value = (list.find(value => value.id === enrolledTeam) ?? list[0])?.id
       machineId.value = undefined
       members.value = []
-      machineDestination = undefined
     }
     void refreshSuperAgentAvailability()
     await Promise.all([loadMachines(undefined, api), loadMembers(api)])
   }
   async function selectTeam(id: string): Promise<void> {
-    machineDestination = undefined
     if (id === teamId.value) return
     searchPath.value = "/search"
     teamId.value = id
     machineId.value = undefined
     machines.value = []
     members.value = []
+    if (routeMachineId(router.currentRoute.value)) void router.replace("/")
     void refreshSuperAgentAvailability()
     await background(async () => { await Promise.all([loadMachines(undefined, user), loadMembers(user)]) })
   }
-  function openMachineRoute(targetMachineId: string, route: RouteLocationRaw): void {
-    const selectedTeam = teamId.value
-    if (!selectedTeam || !machines.value.some(value => value.id === targetMachineId && value.teamId === selectedTeam)) return
-    rememberMachine(targetMachineId)
-    if (targetMachineId === machineId.value) {
-      // A second click can arrive while the newly selected surface is still mounting.
-      if (machineDestination) machineDestination = { teamId: selectedTeam, machineId: targetMachineId, route }
-      void router.push(route)
-      return
+  function checkRouteOwner(
+    to: MachineScopedRouteLike,
+  ): false | RouteLocationRaw | undefined {
+    const id = routeMachineId(to)
+    if (!id) return
+    if (!ready.value && machines.value.length === 0) return
+    const team = routeTeamId(to)
+    if ((team !== undefined && team !== teamId.value)
+      || !machines.value.some(item => item.id === id && item.teamId === teamId.value)) {
+      if (useWorkspaceAgentMode().value && to.name === "session") {
+        return { name: "workspace-agent", query: { machine: id, ...(to.query.team !== undefined ? { team: to.query.team } : {}) } }
+      }
+      if (useWorkspaceAgentMode().value && (to.name === "workspace-agent" || to.name === "new-project")) {
+        return
+      }
+      return false
     }
-    machineDestination = { teamId: selectedTeam, machineId: targetMachineId, route }
-    machineId.value = targetMachineId
   }
-  function takeMachineDestination(targetMachineId: string): RouteLocationRaw | undefined {
-    if (!machineDestination || targetMachineId !== machineId.value) return
-    const destination = machineDestination
-    machineDestination = undefined
-    if (destination.teamId === teamId.value && destination.machineId === targetMachineId) return destination.route
-  }
-  function openSession(targetMachineId: string, sessionId: string): void {
-    openMachineRoute(targetMachineId, { name: "session", params: { sessionId } })
-  }
-  function takeSessionDestination(targetMachineId: string): string | undefined {
-    const destination = takeMachineDestination(targetMachineId)
-    if (typeof destination !== "object" || !("name" in destination) || destination.name !== "session") return
-    const sessionId = destination.params?.sessionId
-    return typeof sessionId === "string" ? sessionId : undefined
+  function syncRouteOwner(
+    to: MachineScopedRouteLike,
+  ): false | RouteLocationRaw | undefined {
+    const result = checkRouteOwner(to)
+    if (result !== undefined) return result
+    const id = routeMachineId(to)
+    if (id && machines.value.some(item => item.id === id && item.teamId === teamId.value)) {
+      rememberMachine(id)
+      if (machineId.value !== id) machineId.value = id
+    }
   }
   async function enrollLocal(name?: string): Promise<void> {
     if (!user.enrollLocal || !teamId.value) throw new Error("This computer cannot be connected from this client")
@@ -321,6 +313,8 @@ export function createAccountSession(central: CentralApi, initialNotice?: string
     void router.push({ name })
   }
 
+  const stopBeforeResolve = router.beforeResolve(to => checkRouteOwner(to))
+  const stopAfterEach = router.afterEach(to => { syncRouteOwner(to) })
   const unsubscribe = central.onEvent(event => {
     if (event.type === "accountChanged") {
       ++accountGeneration
@@ -345,7 +339,6 @@ export function createAccountSession(central: CentralApi, initialNotice?: string
     refreshMachines, readSidebarSession,
     async signIn() { await user.login(); await reload(user) },
     async signOut() {
-      machineDestination = undefined
       const ctx = { serverUrl: account.value.serverUrl, userId: account.value.user?.id, teamId: teamId.value }
       const generation = accountGeneration
       const sameAccount = () => account.value.serverUrl === ctx.serverUrl && account.value.user?.id === ctx.userId
@@ -355,6 +348,7 @@ export function createAccountSession(central: CentralApi, initialNotice?: string
       if (!sameAccount()) return
       account.value = { serverUrl: account.value.serverUrl, siteAdmin: false }
       clearAccountResources()
+      await router.replace("/")
       await reload(user)
     },
     onBeforeSignOut(listener) {
@@ -363,13 +357,17 @@ export function createAccountSession(central: CentralApi, initialNotice?: string
     },
     selectTeam,
     selectMachine(id) {
-      machineDestination = undefined
       if (machines.value.some(value => value.id === id)) {
         rememberMachine(id)
+        const previous = machineId.value
         machineId.value = id
+        if (previous !== id) {
+          const currentOwner = routeMachineId(router.currentRoute.value)
+          if (currentOwner && currentOwner !== id) void router.replace("/")
+        }
       }
     },
-    openMachineRoute, takeMachineDestination, openSession, takeSessionDestination,
+    syncRouteOwner,
     async createTeam(name) {
       const actor = account.value.user
       const created = await user.createTeam(name)
@@ -407,7 +405,6 @@ export function createAccountSession(central: CentralApi, initialNotice?: string
       teams.value = teams.value.filter(value => value.id !== selected)
       if (teamId.value !== selected) return
       searchPath.value = "/search"
-      machineDestination = undefined
       const next = teams.value[0]
       teamId.value = next?.id
       machineId.value = undefined
@@ -431,6 +428,8 @@ export function createAccountSession(central: CentralApi, initialNotice?: string
     enrollLocal, enrollHeadless, renameMachine, removeMachine, openSettings,
     dispose() {
       ++accountGeneration; ++accountRevision; ++machinesRevision; ++membersRevision; ++availabilityRevision
+      stopBeforeResolve()
+      stopAfterEach()
       unsubscribe()
     },
   }

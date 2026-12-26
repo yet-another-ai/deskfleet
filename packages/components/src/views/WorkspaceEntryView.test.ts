@@ -30,7 +30,6 @@ async function openHome(options: { web?: boolean; ios?: boolean; offline?: boole
   account = createAccountSession(central)
   await flushPromises()
   account.selectMachine(options.onLocal ? local.id : remote.id)
-  const openMachineRoute = vi.spyOn(account, "openMachineRoute").mockImplementation(() => {})
   const client = {
     ...getClient(), platform: options.web || options.ios ? "web" as const : "darwin" as const,
     target: { id: account.machineId.value!, local: !!options.onLocal },
@@ -40,6 +39,8 @@ async function openHome(options: { web?: boolean; ios?: boolean; offline?: boole
   }
   const router = createRouter({ history: createMemoryHistory(), routes: [{ path: "/", name: "new-session", component: {} }] })
   await router.push({ path: "/", query: { machine: options.machine } })
+  const openMachineRoute = vi.spyOn(router, "push").mockResolvedValue(undefined)
+  vi.spyOn(account, "syncRouteOwner").mockReturnValue(undefined)
   wrapper = mount(WorkspaceEntryView, {
     props: { createProject: options.createProject, workspaceId: options.workspaceId },
     global: {
@@ -66,7 +67,7 @@ test("shows setup on desktop with existing remote machines and no local registra
 
 test("opening home on a remote surface switches to the enrolled local machine", async () => {
   const { page, openMachineRoute } = await openHome({ enrolled: true })
-  expect(openMachineRoute).toHaveBeenCalledExactlyOnceWith(local.id, { name: "workspace-agent" })
+  expect(openMachineRoute).toHaveBeenCalledExactlyOnceWith({ name: "workspace-agent", query: { machine: local.id, team: "team-1" } })
   expect(page.find("session-view-stub").exists()).toBe(false)
 })
 

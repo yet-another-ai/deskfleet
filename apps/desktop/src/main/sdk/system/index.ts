@@ -14,11 +14,6 @@ export const mainIpcSystemKey = defineKey<MainIpcContext>(
   { exclusive: true },
 )
 
-export const windowIpcSystemKey = defineKey<MainIpcContext>(
-  "deskfleet:desktop-main:sdk:system:window-ipc",
-  { exclusive: true },
-)
-
 export const httpCentralSystemKey = defineKey<HttpCentralClient>(
   "deskfleet:desktop-main:sdk:system:http-central",
   { exclusive: true },
@@ -27,7 +22,6 @@ export const httpCentralSystemKey = defineKey<HttpCentralClient>(
 export const DESKTOP_MAIN_SYSTEM_SDK_KEYS: readonly KeyReference[] = [
   desktopLifecycleSystemKey,
   mainIpcSystemKey,
-  windowIpcSystemKey,
   httpCentralSystemKey,
 ]
 

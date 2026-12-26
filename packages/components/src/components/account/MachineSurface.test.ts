@@ -1,5 +1,5 @@
 import { useWorkspaceAgentMode } from "../../services/workspace-agent-navigation.ts"
-import { getClient } from "@deskfleet/client/platform"
+import { configureClient, getClient } from "@deskfleet/client/platform"
 import { flushPromises, mount } from "@vue/test-utils"
 import { createPinia, disposePinia } from "pinia"
 import { effectScope } from "vue"
@@ -33,8 +33,8 @@ vi.mock("../../router/index.ts", async () => {
 const cleanups: (() => void)[] = []
 afterEach(() => { for (const cleanup of cleanups.splice(0).reverse()) cleanup() })
 
-async function fixture(destination?: string, searchPath?: string) {
-  await router.replace(searchPath ?? "/")
+async function fixture(initialPath = "/", deferReplace = initialPath === "/" || !initialPath.includes("?")) {
+  await router.replace(initialPath)
   const first = machineFixture("m1", "team-1", "First", false)
   const fake = fakeCentral({ machines: [first, machineFixture("m2", "team-1", "Second", false)] })
   const session = createAccountSession(fake.central)
@@ -52,23 +52,22 @@ async function fixture(destination?: string, searchPath?: string) {
   const navigation = Promise.withResolvers<void>()
   vi.spyOn(router, "isReady").mockResolvedValue()
   const replace = vi.spyOn(router, "replace")
-  if (!searchPath) replace.mockReturnValue(navigation.promise)
-  if (destination) vi.spyOn(session, "takeMachineDestination").mockReturnValue(destination)
+  if (deferReplace) replace.mockReturnValue(navigation.promise)
   const view = mount(MachineSurface, {
     props: { session, machine: first },
-    global: { provide: { [machineRuntimesKey as symbol]: runtimes } },
+    global: { plugins: [router], provide: { [machineRuntimesKey as symbol]: runtimes } },
   })
   cleanups.push(() => view.unmount())
   await flushPromises()
-  if (!searchPath) {
-    expect(replace).toHaveBeenCalledExactlyOnceWith(destination ?? "/")
+  if (deferReplace) {
+    expect(replace).toHaveBeenCalledExactlyOnceWith("/")
     expect(mountRuntime).not.toHaveBeenCalled()
   }
   return { ...fake, first, session, runtimes, runtime, mountRuntime, disposeRuntime, unmount, navigation, view }
 }
 
-test.each([undefined, "/sessions/30"])("mounts the current runtime only after navigation to %s settles", async destination => {
-  const current = await fixture(destination)
+test.each(["/", "/sessions/30"])("mounts the current runtime only after unqualified route %s resets and settles", async initialPath => {
+  const current = await fixture(initialPath, true)
 
   current.navigation.resolve()
   await flushPromises()
@@ -79,9 +78,11 @@ test.each([undefined, "/sessions/30"])("mounts the current runtime only after na
   expect(current.unmount).toHaveBeenCalledOnce()
 })
 
-test.each(["/sessions/30?entry=message-8", "/schedules/task-1"])("Back returns to the search query after opening remote result %s", async destination => {
+test.each(["/sessions/30?entry=message-8&machine=m1", "/schedules/task-1?machine=m1"])("Back returns to the search query after opening machine-qualified result %s", async destination => {
   const searchPath = "/search?q=review&kind=chat"
-  const current = await fixture(destination, searchPath)
+  const current = await fixture(searchPath, false)
+  await router.push(destination)
+  await flushPromises()
   expect(router.currentRoute.value.fullPath).toBe(destination)
   expect(current.mountRuntime).toHaveBeenCalledExactlyOnceWith(App, current.view.element)
 
@@ -93,7 +94,9 @@ test.each(["/sessions/30?entry=message-8", "/schedules/task-1"])("Back returns t
 
 test("Back returns to the desktop overview after opening a display on another machine", async () => {
   const destination = "/machines/m1/desktop?display=2&connect=1"
-  const current = await fixture(destination, "/desktops")
+  const current = await fixture("/desktops", false)
+  await router.push(destination)
+  await flushPromises()
   expect(router.currentRoute.value.fullPath).toBe(destination)
   expect(current.mountRuntime).toHaveBeenCalledExactlyOnceWith(App, current.view.element)
   router.back()
@@ -102,7 +105,7 @@ test("Back returns to the desktop overview after opening a display on another ma
 })
 
 test("the desktop overview survives machine surface initialization", async () => {
-  const current = await fixture(undefined, "/desktops")
+  const current = await fixture("/desktops", false)
   expect(router.currentRoute.value.fullPath).toBe("/desktops")
   expect(current.mountRuntime).toHaveBeenCalledExactlyOnceWith(App, current.view.element)
 })
@@ -130,7 +133,7 @@ test.each(["team", "account", "roster"] as const)("does not mount a runtime rele
 })
 
 test("does not mount the previous runtime when the same machine has a replacement", async () => {
-  const current = await fixture("/sessions/30")
+  const current = await fixture("/sessions/30", true)
   current.session.account.value = {
     ...current.session.account.value,
     user: { id: "user-3", name: "Grace", email: "grace@example.test" },
@@ -163,19 +166,42 @@ test("does not mount a retained runtime after another machine is selected during
 test("reloading a PC project with the same ID selects the PC before any wrong runtime mounts", async () => {
   useWorkspaceAgentMode().value = true
   const path = "/workspaces/17/agent?machine=m2&team=team-1"
-  const current = await fixture(undefined, path)
+  const current = await fixture(path, false)
   expect(current.session.machineId.value).toBe("m2")
-  expect(current.session.takeMachineDestination("m2")).toBe(path)
+  expect(router.currentRoute.value.fullPath).toBe(path)
   expect(current.mountRuntime).not.toHaveBeenCalled()
 })
 
 test("a Worker history link for a different team cannot open the selected machine's equal ID", async () => {
   useWorkspaceAgentMode().value = true
-  const current = await fixture(undefined, "/desktops")
+  const current = await fixture("/desktops", false)
   await router.push("/sessions/17?superMachine=m1&team=other")
   expect(router.currentRoute.value.name).toBe("workspace-agent")
   expect(router.currentRoute.value.query).toEqual({ machine: "m1", team: "other" })
   expect(current.session.machineId.value).toBe("m1")
+})
+
+test("workspace-scoped window mounts runtime without touching global client before runtime injection", async () => {
+  const savedClient = getClient()
+  const { catalog: _c, filesystem: _f, desktop: _d, terminal: _t, agent: _a, providers: _p, system: _s, ...hostOnly } = savedClient
+  window.location.hash = "#/?window=workspace&team=team-1&machine=m1&workspaceId=ws-2"
+  cleanups.push(() => {
+    window.location.hash = ""
+    configureClient(savedClient)
+  })
+  const current = await fixture("/?window=workspace&team=team-1&machine=m1&workspaceId=ws-2", false)
+  // Simulate AccountShell where global host has no machine client attached
+  configureClient(hostOnly)
+  const secondView = mount(MachineSurface, {
+    props: { session: current.session, machine: current.first },
+    global: {
+      plugins: [router],
+      provide: { [machineRuntimesKey as symbol]: current.runtimes },
+    },
+  })
+  cleanups.push(() => secondView.unmount())
+  await flushPromises()
+  expect(current.mountRuntime).toHaveBeenCalledTimes(2)
 })
 
 afterEach(() => { useWorkspaceAgentMode().value = false })

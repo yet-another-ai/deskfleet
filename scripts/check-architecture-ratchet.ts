@@ -98,7 +98,6 @@ export const ALLOWED_WILL_QUIT_CALLERS = new Set([
  */
 export const ALLOWED_SYSTEM_SDK_PLUGINS = new Set([
   "ports",
-  "preview",
 ])
 
 const SESSION_HOST_DECOUPLED_FILES = new Set([

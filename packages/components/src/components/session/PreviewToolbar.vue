@@ -61,7 +61,7 @@ const showFocus = computed(() => Boolean(props.canFocus && props.mode === "inlin
 const showFullscreen = computed(() => Boolean(props.canFullscreen || props.fullscreen))
 const showLocate = computed(() => Boolean(props.canLocateMessage && props.mode !== "inline" && props.mode !== "dialog"))
 const showRightTab = computed(() => Boolean(props.canShowInRightTab && props.mode !== "tab" && props.mode !== "dialog"))
-const showNewWindow = computed(() => Boolean(props.canShowInNewWindow && props.mode !== "window" && props.mode !== "dialog"))
+const showNewWindow = computed(() => Boolean(props.canShowInNewWindow && props.mode !== "dialog"))
 const showDownload = computed(() => Boolean(!props.canOpen && !props.canReveal && props.canDownload && props.mode !== "dialog"))
 const showReveal = computed(() => Boolean(props.canReveal && props.mode !== "dialog"))
 const showOpen = computed(() => Boolean(props.canOpen && props.mode !== "dialog"))
@@ -79,14 +79,11 @@ const viewActionId = (view: PreviewView) => view === "source" ? "source" : `prev
     v-if="mode !== 'dialog' || actions.length || showViewSwitch || showFullscreen"
     data-preview-toolbar
     class="flex shrink-0 items-center justify-between gap-2"
-    :class="mode === 'window' && !fullscreen
-      ? ['app-drag titlebar-overlay-inset h-12 border-b border-ui-border pr-3', client.platform === 'darwin' ? 'pl-20' : 'pl-4']
-      : mode === 'dialog' && !fullscreen
-        ? 'mb-2 justify-end'
-        : 'min-h-9 border-b border-ui-border px-3 py-1'"
+    :class="mode === 'dialog' && !fullscreen
+      ? 'mb-2 justify-end'
+      : 'min-h-9 border-b border-ui-border px-3 py-1'"
   >
-    <h1 v-if="mode === 'window' && !fullscreen" class="m-0 min-w-0 flex-1 truncate text-sm font-medium text-ui-text" :title="titleTooltip ?? title">{{ title }}</h1>
-    <span v-else-if="mode !== 'dialog' || fullscreen" class="min-w-0 flex-1 truncate text-xs font-medium text-ui-text-muted" :title="titleTooltip ?? title">{{ title }}</span>
+    <span v-if="mode !== 'dialog' || fullscreen" class="min-w-0 flex-1 truncate text-xs font-medium text-ui-text-muted" :title="titleTooltip ?? title">{{ title }}</span>
 
     <div role="toolbar" :aria-label="title || t('files.preview')" class="app-no-drag flex shrink-0 items-center gap-0.5">
       <UiButton

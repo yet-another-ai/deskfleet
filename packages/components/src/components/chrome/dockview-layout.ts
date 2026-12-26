@@ -45,6 +45,15 @@ export function computeOpenCompanionIds(current: DockviewApi | undefined, window
   return open
 }
 
+export function countVisiblePanels(current: DockviewApi | undefined): number {
+  if (!current) return 0
+  let count = 0
+  for (const panel of current.panels) {
+    if (panel.api.group.api.isVisible) count++
+  }
+  return count
+}
+
 export function resolveTitlebarGroupIds(current: DockviewApi | undefined): { topLeft?: string; topRight?: string } {
   const gridGroups = current?.groups.filter(group => group.api.location.type === "grid" && group.api.isVisible) ?? []
   const groups = gridGroups.flatMap(group => {
@@ -189,6 +198,7 @@ export function seedFreshPanels(
   windows: readonly WindowItem[],
   targetActiveId?: string,
   deferRemoval?: (panelId: string) => boolean,
+  lazyInactiveCompanions = false,
 ): void {
   const validIds = new Set(windows.map(item => item.id))
   for (const panel of [...current.panels]) {
@@ -201,6 +211,9 @@ export function seedFreshPanels(
     const shouldActivate = item.kind === "companion"
       ? item.defaultActive !== false
       : item.id === focusTarget
+    if (lazyInactiveCompanions && item.kind === "companion" && !shouldActivate && !existing) {
+      continue
+    }
     if (existing) {
       syncPanelMetadata(existing, item)
       if (item.kind === "companion" && shouldActivate) {
@@ -232,6 +245,7 @@ export function reconcilePanels(
     restored?: boolean
     fallbackActiveId?: string
     deferRemoval?: (panelId: string) => boolean
+    lazyInactiveCompanions?: boolean
   } = {},
 ): boolean {
   const previousActiveId = current.activePanel?.id
@@ -252,7 +266,7 @@ export function reconcilePanels(
 
   const mainItem = primaryWindow(windows)
   if (options.restored && mainItem && !current.getPanel(mainItem.id)) {
-    seedFreshPanels(current, windows, options.fallbackActiveId, options.deferRemoval)
+    seedFreshPanels(current, windows, options.fallbackActiveId, options.deferRemoval, options.lazyInactiveCompanions)
     return true
   }
 
@@ -266,12 +280,13 @@ export function reconcilePanels(
       continue
     }
     if (item.kind === "companion") {
+      if (options.lazyInactiveCompanions && item.defaultActive === false) continue
       addWindowPanel(current, windows, item, {
         activate: !options.restored && item.defaultActive !== false,
         hideIfAlone: Boolean(options.restored),
       })
     } else {
-      addWindowPanel(current, windows, item, { activate: false })
+      addWindowPanel(current, windows, item, { activate: current.panels.length === 0 })
       mutated = true
     }
   }

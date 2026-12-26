@@ -66,7 +66,7 @@ test("starts Stage 1 local daemon before Stage 2 touches CentralAccount and tear
   const ipc = createDesktopIpc()
 
   const core = createDesktopCoreContainer({
-    lifecycle: stubLifecycle, mainIpc: ipc.mainIpc, windowIpc: ipc.windowIpc,
+    lifecycle: stubLifecycle, mainIpc: ipc.mainIpc,
     userData, platform: "darwin", auvPath: "/tmp/auv",
     powerSaveBlocker: {
       start: () => { events.push("keepAwake:start"); return 1 },
@@ -178,7 +178,7 @@ test("stopping Stage 1 while Stage 2 waits on a locked keyring aborts Stage 2 wi
   const lateDispose = vi.fn()
 
   const core = createDesktopCoreContainer({
-    lifecycle: stubLifecycle, mainIpc: ipc.mainIpc, windowIpc: ipc.windowIpc,
+    lifecycle: stubLifecycle, mainIpc: ipc.mainIpc,
     userData, platform: "linux", auvPath: "/tmp/auv",
     powerSaveBlocker: { start: () => 1, stop: () => { events.push("keepAwake:stop"); return true } },
     localAgentRuntime: stubRuntime(events),
@@ -219,7 +219,7 @@ test("partial resolve with unit.replace builds only the requested dependency sub
   const events: string[] = []
   const ipc = createDesktopIpc()
   const core = createDesktopCoreContainer({
-    lifecycle: stubLifecycle, mainIpc: ipc.mainIpc, windowIpc: ipc.windowIpc,
+    lifecycle: stubLifecycle, mainIpc: ipc.mainIpc,
     userData: "/unused", platform: "linux", auvPath: "/tmp/auv",
     powerSaveBlocker: { start: () => { events.push("keepAwake:start"); return 1 }, stop: () => true },
     localAgentRuntime: stubRuntime(events),

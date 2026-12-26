@@ -1,6 +1,5 @@
 import { defineKey, type KeyReference } from "injeca"
-import type { Component, ComputedRef, VNode } from "vue"
-import type { WindowAction, WindowItem } from "../../components/chrome/window-manager-types.ts"
+import type { Component } from "vue"
 import type { WindowHostContext, WindowTextGetter } from "../windows.ts"
 
 export interface SystemStaticWindowPanelProps {
@@ -26,33 +25,8 @@ export interface SystemStaticWindowRegistration {
   readonly component: Component
 }
 
-export interface SystemDynamicWindowMountContext {
-  readonly hostContext: ComputedRef<WindowHostContext | undefined>
-  readonly storageKey: ComputedRef<string | undefined>
-  readonly focusPanel: (panelId: string) => void
-}
-
-export interface SystemDynamicWindowBinding {
-  readonly windows: ComputedRef<readonly WindowItem[]>
-  readonly actions?: ComputedRef<readonly WindowAction[]>
-  handleCloseWindow(panelId: string): boolean
-  renderPanel(props: {
-    readonly panelId: string
-    readonly params: Record<string, unknown>
-    readonly active: boolean
-    readonly activated: boolean
-  }): VNode | null
-  dispose(): void
-}
-
-export interface SystemDynamicWindowHostRegistration {
-  readonly id: string
-  mountHost(context: SystemDynamicWindowMountContext): SystemDynamicWindowBinding
-}
-
 export interface SystemWindowsSdk {
   registerStaticWindow(window: SystemStaticWindowRegistration): () => void
-  registerDynamicHost(host: SystemDynamicWindowHostRegistration): () => void
 }
 
 export const systemWindowsKey = defineKey<SystemWindowsSdk>(

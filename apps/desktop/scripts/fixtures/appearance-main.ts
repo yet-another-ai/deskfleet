@@ -7,9 +7,9 @@ import type { AppearanceSettings } from "@deskfleet/client/appearance"
 import type { DeskfleetDesktopApi } from "@deskfleet/client/desktop-api"
 import { createContainer, provide, start } from "injeca"
 import { provideAppearance } from "../../src/main/core/appearance.ts"
-import { attachMainRenderer, getWindowIpc } from "../../src/main/core/ipc.ts"
+import { attachMainRenderer, getMainIpc } from "../../src/main/core/ipc.ts"
 import { getMainLocale } from "../../src/main/core/i18n.ts"
-import { windowIpcCoreKey } from "../../src/main/core/keys.ts"
+import { mainIpcCoreKey } from "../../src/main/core/keys.ts"
 import { configureRendererPermissions, registerRendererScheme, resolveRendererResourcePath } from "../../src/main/core/renderer-protocol.ts"
 import { followSystemTheme, windowChromeOptions } from "../../src/main/core/window-chrome.ts"
 import { installOfflineSmokeStubs } from "./smoke-stubs.ts"
@@ -233,7 +233,7 @@ void app.whenReady().then(async () => {
     return request.method === "GET" && path ? net.fetch(pathToFileURL(path).toString()) : new Response(null, { status: 400 })
   })
   const container = createContainer()
-  provide(container, windowIpcCoreKey, () => getWindowIpc())
+  provide(container, mainIpcCoreKey, () => getMainIpc())
   provideAppearance(container, context.profileDirectory)
   await start(container)
   installOfflineSmokeStubs("/smoke/worktrees")

@@ -8,7 +8,7 @@ export type DeskfleetOwner =
   | ({ readonly kind: "desktop-core" } & OwnerRecord)
   | ({ readonly kind: "desktop-account" } & OwnerRecord)
   | ({ readonly kind: "client-host"; readonly platform: string } & OwnerRecord)
-  | ({ readonly kind: "ui-shell"; readonly mode: "main" | "preview" | "auth" } & OwnerRecord)
+  | ({ readonly kind: "ui-shell"; readonly mode: "main" | "auth" } & OwnerRecord)
   | ({
     readonly kind: "plugin"
     readonly pluginId: string
@@ -44,7 +44,7 @@ export const clientHostOwner = (platform: string): DeskfleetOwner => ({
   platform,
 })
 
-export const uiShellOwner = (mode: "main" | "preview" | "auth"): DeskfleetOwner => ({
+export const uiShellOwner = (mode: "main" | "auth"): DeskfleetOwner => ({
   kind: "ui-shell",
   mode,
 })

@@ -20,7 +20,7 @@ test("welcome IPC validates inputs and exposes only known permission actions", a
   const onboarding = provideOnboarding(container, { userData: "", platform: "linux" })
   await onboarding.controller.replace(() => controller as unknown as OnboardingController)
   await resolve({ ipc: onboarding.ipc })
-  const api = createDesktopRendererClient(bridge, () => {}, { main: ctx, window: ctx }).api.onboarding!
+  const api = createDesktopRendererClient(bridge, () => {}, { main: ctx }).api.onboarding!
 
   await expect(api.get()).resolves.toEqual({ step: "account", permissionSteps: [] })
   await api.advanceAccount()

@@ -9,7 +9,7 @@ export default defineComponent({
   components: { TooltipContent, TooltipPortal, TooltipProvider, TooltipRoot, TooltipTrigger },
   props: { text: { type: String, required: true }, disabled: Boolean, portalTo: [String, Object] as PropType<string | HTMLElement> },
   setup() {
-    const touch = useMediaQuery("(max-width: 1023.9px), (hover: none)")
+    const touch = useMediaQuery("(max-width: 767.9px), (hover: none)")
     return { touch, SpringSurface }
   },
 })

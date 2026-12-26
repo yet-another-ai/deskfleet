@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Eye, EyeOff, Pencil, Trash2 } from "@lucide/vue"
+import { ExternalLink, Eye, EyeOff, Pencil, Trash2 } from "@lucide/vue"
 import { useAsyncState } from "@vueuse/core"
 import { DialogTitle } from "reka-ui"
 import { computed, ref, useTemplateRef } from "vue"
@@ -8,12 +8,13 @@ import { useRoute, useRouter } from "vue-router"
 import type { CatalogDirectory } from "@deskfleet/client/catalog"
 import { useAccountSession } from "../../composables/useAccountSession.ts"
 import { useHiddenWorkspaces } from "../../composables/useHiddenWorkspaces.ts"
+import { useOpenInNewWindow } from "../../composables/useOpenInNewWindow.ts"
 import { usePlatformClient } from "../../composables/usePlatformClient.ts"
 import { usesWorkspaceNavigation, workspaceAgentRoute } from "../../services/workspace-agent-navigation.ts"
 import { useFleetStore } from "../../stores/fleet.ts"
 import UiButton from "../common/UiButton.vue"
 import UiContextMenu from "../common/UiContextMenu.vue"
-import { UiMenuItem } from "../common/ui-menu.ts"
+import { UiMenuItem, UiMenuSeparator } from "../common/ui-menu.ts"
 import UiDialog from "../common/UiDialog.vue"
 import WorkspaceEditDialog from "./WorkspaceEditDialog.vue"
 
@@ -22,9 +23,13 @@ const { t } = useI18n()
 const client = usePlatformClient()
 const fleet = useFleetStore()
 const account = useAccountSession()
+const newWindow = useOpenInNewWindow()
 const hiddenWorkspaces = useHiddenWorkspaces()
 const mobile = computed(() => !!client.mobile)
 const hidden = computed(() => hiddenWorkspaces.isHidden(props.machineId, props.workspaceId))
+const canOpenInNewWindow = computed(() =>
+  newWindow.canOpen({ mode: "workspace", machineId: props.machineId, workspaceId: props.workspaceId }),
+)
 const route = useRoute()
 const router = useRouter()
 const menu = useTemplateRef<InstanceType<typeof UiContextMenu>>("menu")
@@ -65,6 +70,16 @@ function toggleHidden(): void {
   if (hidden.value) hiddenWorkspaces.unhide(props.machineId, props.workspaceId)
   else hiddenWorkspaces.hide(props.machineId, props.workspaceId)
 }
+function openInNewWindow(): void {
+  const to = usesWorkspaceNavigation(client, !!account)
+    ? workspaceAgentRoute(props.machineId, props.workspaceId, account?.teamId?.value)
+    : { name: "new-session" }
+  newWindow.openRoute(to, {
+    mode: "workspace",
+    machineId: props.machineId,
+    workspaceId: props.workspaceId,
+  })
+}
 function confirm(): void {
   if (!pending.value && !props.disabled) void remove()
 }
@@ -78,6 +93,8 @@ defineExpose({ cursor: computed(() => menu.value?.cursor), pointerReference: com
   <UiContextMenu ref="menu" :label="name" menu-class="w-48" :prevent-outside-dismiss="!!dialog">
     <template #default="{ openActions }"><slot :open-actions="openActions" /></template>
     <template #menu>
+      <UiMenuItem v-if="canOpenInNewWindow" :icon="ExternalLink" :class="itemClass" data-workspace-action="open-in-new-window" @select="openInNewWindow">{{ t("agent.openInNewWindow") }}</UiMenuItem>
+      <UiMenuSeparator v-if="canOpenInNewWindow" />
       <UiMenuItem :icon="Pencil" :class="itemClass" :disabled="disabled" @select="choose('edit')">{{ t("workspace.edit") }}</UiMenuItem>
       <UiMenuItem :icon="hidden ? Eye : EyeOff" :class="itemClass" :data-workspace-action="hidden ? 'unhide' : 'hide'" @select="toggleHidden">{{ t(hidden ? "workspace.unhide" : "workspace.hide") }}</UiMenuItem>
       <UiMenuItem :icon="Trash2" danger :class="itemClass" :disabled="disabled" @select="choose('delete')">{{ t("workspace.delete") }}</UiMenuItem>

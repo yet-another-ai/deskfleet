@@ -14,7 +14,7 @@ beforeEach(() => vi.clearAllMocks())
 test("local applications IPC delegates scan and validates openWorkspace requests", async () => {
   const { container, ctx, resolve } = createTestMainContainer({ provide: [[centralApiSdkKey, {}]] })
   await resolve({ ipc: provideLocalApplications(container) })
-  const { api } = createDesktopRendererClient(bridge, () => {}, { main: ctx, window: ctx })
+  const { api } = createDesktopRendererClient(bridge, () => {}, { main: ctx })
   await expect(api.applications!.scan()).resolves.toEqual([])
   expect(scanLocalApplications).toHaveBeenCalledOnce()
   await expect(api.applications!.openWorkspace(null as never)).rejects.toThrow()

@@ -8,6 +8,7 @@ import { useRoute, useRouter } from "vue-router"
 import { useAccountSession } from "../../composables/useAccountSession.ts"
 import { scheduleSyncRevision } from "../../composables/useScheduledTasks.ts"
 import { machineOrderGroup, useSidebarOrder } from "../../composables/useSidebarOrder.ts"
+import { pushMachineRoute } from "../../services/workspace-agent-navigation.ts"
 import { useFleetStore } from "../../stores/fleet.ts"
 import ConfirmDialog from "../common/ConfirmDialog.vue"
 import UiButton from "../common/UiButton.vue"
@@ -131,9 +132,7 @@ function isActiveTask(machineId: string, taskId: string): boolean {
 }
 
 function openTask(machineId: string, scheduleId: string): void {
-  const destination = { name: "schedules", params: { scheduleId } }
-  if (account) account.openMachineRoute(machineId, destination)
-  else void router.push(destination)
+  pushMachineRoute(router, account, machineId, { name: "schedules", params: { scheduleId } })
 }
 
 async function mutateTask(machine: SidebarMachineHeaderItem, task: ScheduledTask, work: (api: ReturnType<typeof schedulesClient>) => Promise<unknown>): Promise<void> {

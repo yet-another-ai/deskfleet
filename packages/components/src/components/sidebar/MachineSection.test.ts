@@ -211,28 +211,28 @@ test("an offline workspace cannot open a terminal", async () => {
 })
 
 test("a workspace terminal on another machine opens that machine's terminal route", async () => {
-  const openMachineRoute = vi.fn()
+  const syncRouteOwner = vi.fn()
   const account = {
     account: ref({ serverUrl: "https://example.invalid", user: undefined }),
-    teamId: ref<string | null>(null),
+    teamId: ref<string | null>("team-1"),
     machines: ref([]),
     central: { session: vi.fn(), onEvent: () => () => {} },
     machineId: ref("selected-machine"),
     localMachineId: ref("local-daemon"),
-    openMachineRoute,
+    syncRouteOwner,
   } as unknown as AccountSession
   const { wrapper, router } = await setup({
     id: "remote-machine", local: false,
     workspaces: [{ id: "workspace", name: "Project", directories: [{ path: "/remote/project" }], terminals: [], sessions: [] }],
   }, account)
+  const push = vi.spyOn(router, "push").mockResolvedValue(undefined)
   const create = vi.spyOn(useTerminalsStore(), "create").mockResolvedValue({
     id: "remote-shell", title: "shell", cwd: "/remote/project", cols: 80, rows: 24, status: "running",
   })
   await wrapper.get('button[aria-label="Open terminal in default directory"]').trigger("click")
   await flushPromises()
   expect(create).toHaveBeenCalledExactlyOnceWith({ cwd: "/remote/project" })
-  expect(openMachineRoute).toHaveBeenCalledExactlyOnceWith("remote-machine", { name: "terminal", params: { terminalId: "remote-shell" } })
-  expect(router.currentRoute.value.name).toBe("machine-control")
+  expect(push).toHaveBeenCalledExactlyOnceWith({ name: "terminal", params: { terminalId: "remote-shell" }, query: { machine: "remote-machine", team: "team-1" } })
   wrapper.unmount()
 })
 
@@ -484,7 +484,7 @@ test("workspace row context menu edits and deletes without expanding or collapsi
   await flushPromises()
   expect(event.defaultPrevented).toBe(true)
   expect(folder.attributes("aria-expanded")).toBe("true")
-  expect(page.findAll('[role="menuitem"]').map(item => item.text())).toEqual(["Edit workspace", "Hide workspace", "Delete workspace"])
+  expect(page.findAll('[role="menuitem"]').map(item => item.text())).toEqual(["Open in new window", "Edit workspace", "Hide workspace", "Delete workspace"])
 
   await page.findAll('[role="menuitem"]').find(item => item.text() === "Edit workspace")!.trigger("click")
   await flushPromises()
@@ -639,11 +639,11 @@ test("remote project actions and unassigned history stay scoped to the machine e
   useWorkspaceAgentMode().value = true
   const account = createAccountSession(fakeCentral({ machines: [machineFixture("mac", "team-1", "Mac"), machineFixture("pc", "team-1", "Windows PC")] }).central)
   await flushPromises()
-  vi.spyOn(account, "openMachineRoute").mockImplementation(() => {})
   const row = { id: "17", name: "demo", directories: [{ path: "C:\\demo" }], terminals: [], sessions: [] }
-  const { wrapper } = await setup({
+  const { wrapper, router } = await setup({
     id: "pc", local: false, sessions: [{ id: "loose", title: "Standalone conversation", archiveState: "active" }], workspaces: [row],
   }, account, undefined, mockSuperAgentApi())
+  const push = vi.spyOn(router, "push").mockResolvedValue(undefined)
   const machineToggle = wrapper.get("button[aria-expanded]")
   await machineToggle.trigger("click")
   expect(machineToggle.attributes("aria-expanded")).toBe("false")
@@ -657,20 +657,20 @@ test("remote project actions and unassigned history stay scoped to the machine e
   const control = header.get('a[title="Remote control"]').element
   expect(headerActions[headerActions.indexOf(control) - 1]).toBe(createProject.element)
   await createProject.trigger("click")
-  expect(account.openMachineRoute).toHaveBeenLastCalledWith("pc", { name: "new-project", query: { machine: "pc", team: "team-1" } })
+  expect(push).toHaveBeenLastCalledWith({ name: "new-project", query: { machine: "pc", team: "team-1" } })
   expect(machineToggle.attributes("aria-expanded")).toBe("false")
   await machineToggle.trigger("click")
   await wrapper.get("[data-open-project]").trigger("click")
-  expect(account.openMachineRoute).toHaveBeenLastCalledWith("pc", { name: "workspace-agent", params: { workspaceId: "17" }, query: { machine: "pc", team: "team-1" } })
+  expect(push).toHaveBeenLastCalledWith({ name: "workspace-agent", params: { workspaceId: "17" }, query: { machine: "pc", team: "team-1" } })
   expect(wrapper.get('a[href^="/sessions/loose"]').attributes("href")).toContain("superMachine=pc")
   expect(wrapper.get("[data-project-workspace]").text()).not.toContain("Standalone conversation")
   await wrapper.get("[data-unassigned-sessions]").trigger("click")
   expect(wrapper.text()).not.toContain("Standalone conversation")
   await wrapper.setProps({ machine: { ...wrapper.props("machine"), online: false } })
-  vi.mocked(account.openMachineRoute).mockClear()
+  push.mockClear()
   expect(createProject.element.matches(":disabled, [aria-disabled=true]")).toBe(true)
   await createProject.trigger("click")
-  expect(account.openMachineRoute).not.toHaveBeenCalled()
+  expect(push).not.toHaveBeenCalled()
   wrapper.unmount()
   account.dispose()
 })
@@ -679,12 +679,12 @@ test("the default workspace opens independently of its trailing Worker disclosur
   useWorkspaceAgentMode().value = true
   const account = createAccountSession(fakeCentral().central)
   await flushPromises()
-  const navigate = vi.spyOn(account, "openMachineRoute").mockImplementation(() => {})
   const owner = createHash("sha256").update(account.account.value.user!.id).digest("hex")
-  const { wrapper } = await setup({ workspaces: [{
+  const { wrapper, router } = await setup({ workspaces: [{
     id: "private", name: "Private files", directories: [{ path: `/data/super-agent-files/${owner}` }], terminals: [],
     sessions: [{ id: "worker", title: "Default worker", archiveState: "active" }],
   }] }, account, undefined, mockSuperAgentApi())
+  const navigate = vi.spyOn(router, "push").mockResolvedValue(undefined)
   try {
     const row = wrapper.get("[data-default-workspace]")
     await vi.waitFor(() => expect(row.find('button[aria-label="Sessions in Default workspace"]').exists()).toBe(true))
@@ -693,7 +693,7 @@ test("the default workspace opens independently of its trailing Worker disclosur
     expect(toggle!.attributes("aria-expanded")).toBe("true")
     expect(row.get('a[href^="/sessions/worker"]').text()).toBe("Default worker")
     await open!.trigger("click")
-    expect(navigate).toHaveBeenCalledExactlyOnceWith("local-daemon", { name: "workspace-agent", query: { machine: "local-daemon", team: "team-1" } })
+    expect(navigate).toHaveBeenCalledExactlyOnceWith({ name: "workspace-agent", query: { machine: "local-daemon", team: "team-1" } })
     expect(toggle!.attributes("aria-expanded")).toBe("true")
     await toggle!.trigger("click")
     expect(toggle!.attributes("aria-expanded")).toBe("false")

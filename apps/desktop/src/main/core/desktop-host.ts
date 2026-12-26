@@ -91,7 +91,6 @@ export function startDesktopHost(): void {
     const core = createDesktopCoreContainer({
       lifecycle,
       mainIpc: ipc.mainIpc,
-      windowIpc: ipc.windowIpc,
       transferMiniIpc: () => ipc.transferMiniIpc,
       attachTransferMiniRenderer: window => ipc.attachTransferMiniRenderer(window),
       remoteControlMiniIpc: () => ipc.remoteControlMiniIpc,

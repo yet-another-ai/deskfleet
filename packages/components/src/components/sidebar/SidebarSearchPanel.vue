@@ -8,6 +8,7 @@ import type { SearchResult } from "@deskfleet/client/search"
 import { useAccountSession } from "../../composables/useAccountSession.ts"
 import { useSearch, type SearchKind } from "../../composables/useSearch.ts"
 import { useSidebarPanel } from "../../composables/useSidebarPanel.ts"
+import { pushMachineRoute } from "../../services/workspace-agent-navigation.ts"
 import { useFleetStore } from "../../stores/fleet.ts"
 import SearchHighlight from "../search/SearchHighlight.vue"
 import UiButton from "../common/UiButton.vue"
@@ -51,8 +52,7 @@ function open(result: SearchResult): void {
   const destination = result.kind === "chat"
     ? { name: "session", params: { sessionId: result.resourceId }, query: result.entryId ? { entry: result.entryId } : {} }
     : { name: "schedules", params: { scheduleId: result.resourceId } }
-  if (account) account.openMachineRoute(result.machineId, destination)
-  else void router.push(destination)
+  pushMachineRoute(router, account, result.machineId, destination)
 }
 
 function sessionMeta(result: SearchResult) {

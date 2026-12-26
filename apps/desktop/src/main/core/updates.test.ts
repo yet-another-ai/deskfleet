@@ -42,7 +42,7 @@ afterEach(() => {
 
 const makeCtx = () => {
   const ctx = createContext() as unknown as MainIpcContext
-  const api = createDesktopRendererClient(bridge, () => {}, { main: ctx, window: ctx }).api.updates!
+  const api = createDesktopRendererClient(bridge, () => {}, { main: ctx }).api.updates!
   return { ctx, api }
 }
 const lifecycle = (): BackgroundLifecycle => ({ quitting: false, quit: vi.fn(), restart: vi.fn(), setInstallingUpdate: vi.fn() })

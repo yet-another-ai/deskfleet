@@ -35,7 +35,7 @@ import {
 } from "../../services/preview.ts"
 import { useAgentSessionsStore } from "../../stores/agent-sessions.ts"
 import { useFleetStore } from "../../stores/fleet.ts"
-import { useLayoutStore } from "../../stores/layout.ts"
+import { openPreviewFromAction } from "../../stores/previews.ts"
 import { useTerminalsStore } from "../../stores/terminals.ts"
 import { createTestUiShell, type TestUiShellContext } from "../../test/ui-shell.ts"
 import RemoteControlView from "../../views/RemoteControlView.vue"
@@ -321,12 +321,11 @@ test("opens preview tabs directly inside RemoteControlView (machine surface) bes
   await flushPromises()
 
   const { api: dockApi } = wrapper.getComponent(DockviewVue).emitted("ready")![0]![0] as DockviewReadyEvent
-  const layout = useLayoutStore(pinia)
   expect(
-    layout.requestSessionWindow({
-      kind: "preview",
-      item: { kind: "mermaid", text: "graph TD\n  Term --> Preview", title: "pipeline.mmd" },
-    }),
+    openPreviewFromAction(
+      { kind: "mermaid", text: "graph TD\n  Term --> Preview", title: "pipeline.mmd" },
+      activeShell.uiShell,
+    ),
   ).toBe(true)
   await flushPromises()
 
