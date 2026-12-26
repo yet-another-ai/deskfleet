@@ -61,14 +61,19 @@ static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
         .expect("objective actions")
         .push(json!("dispatch"));
     properties["requestId"] = json!({"type":"string","format":"uuid","description":"For dispatch, use commands[i].arguments.requestId verbatim. Never invent one."});
-    // Patch accepts a subset of the same fields as create. Keep one definition
-    // in the catalog shared with the stdio server.
-    let fields = tools
-        .iter()
+    // Only the hosted gateway can bind chat notifications. Keep this option
+    // out of the shared stdio catalog and expose it for both create and edit.
+    let create = tools
+        .iter_mut()
         .find(|t| t.operation == RemoteMcpOperation::ScheduleCreate)
-        .expect("schedule create")
-        .input_schema["properties"]["schedule"]["properties"]
-        .clone();
+        .expect("schedule create");
+    let fields = &mut create.input_schema["properties"]["schedule"]["properties"];
+    fields["notifyOn"] = json!({
+        "type": "string",
+        "enum": ["every_run", "exceptions_only"],
+        "description": "Hosted new-worktree schedules only. Defaults to every_run. exceptions_only suppresses explicit worker successes. An edit affects future runs of an existing chat subscription."
+    });
+    let fields = fields.clone();
     let update = tools
         .iter_mut()
         .find(|t| t.operation == RemoteMcpOperation::ScheduleUpdate)
@@ -345,6 +350,10 @@ mod tests {
             let fields = &schema["properties"][key]["properties"];
             assert!(fields["target"]["oneOf"].is_array());
             assert!(fields["trigger"]["oneOf"].is_array());
+            assert_eq!(
+                fields["notifyOn"]["enum"],
+                json!(["every_run", "exceptions_only"])
+            );
             assert!(
                 schema["required"]
                     .as_array()

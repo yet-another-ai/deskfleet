@@ -266,6 +266,7 @@ defineExpose({
 
 <template>
   <SuperAgentWork
+    @follow="prompt => suggest(prompt + draft)"
     v-if="sessionId"
     :team-id="teamId"
     :machine-id="machine.id"

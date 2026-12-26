@@ -5,6 +5,8 @@ use std::{collections::HashMap, sync::Mutex};
 mod input;
 mod work;
 
+const CHECKOUT: &str = "0123456789abcdef0123456789abcdef01234567";
+
 /// Records the effect before returning its receipt, like the target daemon journal.
 /// The first implementation receipt for each request is deliberately lost.
 async fn target(
@@ -68,9 +70,22 @@ async fn target(
                         .map(|request| json!({"requestId":request,"sessionId":"worker","status":"needs_you","inputKind":"permission"}))
                         .collect()))
                 }
-                Some("sessionAssignmentStop") => Ok(
-                    json!({"status": if journal.lock().unwrap().contains_key(args["requestId"].as_str().unwrap()) { "stopped" } else { "not_dispatched" }}),
-                ),
+                Some("sessionAssignmentStop") => {
+                    let mut entries = journal.lock().unwrap();
+                    let status = match entries.get_mut(args["requestId"].as_str().unwrap()) {
+                        Some(input)
+                            if input["prompt"]
+                                .as_str()
+                                .is_some_and(|s| s.contains("Lose one stop receipt")) =>
+                        {
+                            input["prompt"] = json!("Retry the fenced stop");
+                            "unconfirmed"
+                        }
+                        Some(_) => "stopped",
+                        None => "not_dispatched",
+                    };
+                    Ok(json!({"status":status}))
+                }
                 Some("sessionExchangeDelivery") if args["proof"]["reportPage"].is_object() => {
                     if args["proof"]["turnId"] == "missing-journal" {
                         Err(ApiError::bad("The original worker journal is unavailable"))
@@ -96,6 +111,9 @@ async fn target(
                             )
                         }
                     }
+                }
+                Some("sessionExchangeDelivery") if args["proof"]["checkCheckout"] == true => {
+                    Ok(json!({"authorized":true,"checkoutRevision":CHECKOUT}))
                 }
                 Some("sessionExchangeDelivery") => {
                     Ok(json!({"authorized":true,"sessionId":"worker","inputId":"102"}))
@@ -259,7 +277,7 @@ impl Conversation<'_> {
         if let Some((machine, _)) = owner.machine {
             address["machineId"] = json!(machine);
         }
-        let evidence = json!({"verdict":verdict,"artifact":"commit-a01","conclusion":format!("{verdict} fixture output"),
+        let evidence = json!({"verdict":verdict,"artifact":CHECKOUT,"conclusion":format!("{verdict} fixture output"),
             "references":[format!("{}:worker/turn-2",self.machine.unwrap().0)]});
         let report = format!("Work complete\n\n```deskfleet-result\n{evidence}\n```");
         self.call(
@@ -396,8 +414,8 @@ async fn postgres_objective_cross_machine_review_survives_disconnect_and_replay(
         let constraint = "Use fixtures/orders.json";
         let request = format!("Fix the parser, then verify it independently. {constraint}.");
         let assignments = json!([
-            {"key":"fix","scope":"Edit the parser","role":"implement","machineId":implementation.machine_id,"workspaceId":"1","provider":"codex","dependsOn":[],"required":true},
-            {"key":"review","scope":"Verify the revision","role":"verify","machineId":review.machine_id,"workspaceId":"1","provider":"codex","dependsOn":["fix"],"required":true}
+            {"key":"fix","scope":"Edit the parser","role":"implement","machineId":implementation.machine_id,"workspaceId":"1","provider":"codex","context":"worktree","dependsOn":[],"required":true},
+            {"key":"review","scope":"Verify the revision","role":"verify","machineId":review.machine_id,"workspaceId":"1","provider":"codex","context":"worktree","dependsOn":["fix"],"required":true}
         ]);
         owner.objective(&id,"create",json!({"userRequest":request,"criteria":"Parser handles orders","sharedConstraints":[constraint],"assignments":assignments})).await;
         let ready = owner.objective(&id, "advance", json!({})).await;
@@ -456,10 +474,19 @@ async fn postgres_objective_cross_machine_review_survives_disconnect_and_replay(
         assert_eq!(work[0]["workers"][0]["inputKind"], "permission");
         assert_eq!(work[0]["workers"][1]["status"], "planned");
         assert!(!work.to_string().contains(constraint));
-        coder
-            .report(owner, &fix["arguments"]["requestId"], "delivered")
-            .await;
+        // A repeated report uses the persisted checkout, even though the host
+        // only returns the proof when asked on the very first observation.
+        for _ in 0..2 {
+            coder
+                .report(owner, &fix["arguments"]["requestId"], "delivered")
+                .await;
+        }
         if owner.machine.is_none() {
+            assert_eq!(
+                rev_journal.lock().unwrap().len(),
+                index + 1,
+                "a delivered implementation should release one stored review without a model call"
+            );
             assert_eq!(
                 owner.dispatch(&id, fix).await.unwrap()["status"],
                 "reported"
@@ -467,9 +494,10 @@ async fn postgres_objective_cross_machine_review_survives_disconnect_and_replay(
         }
         let ready = owner.objective(&id, "advance", json!({})).await;
         let verify = &ready["commands"][0];
+        assert_eq!(verify["arguments"]["reviewRevision"], CHECKOUT);
         let text = verify["arguments"]["prompt"].as_str().unwrap();
         assert!(
-            text.contains("commit-a01") && text.contains(constraint),
+            text.contains(CHECKOUT) && text.contains(constraint),
             "{text}"
         );
         owner.dispatch(&id, verify).await.unwrap();
@@ -596,7 +624,7 @@ async fn postgres_objective_cross_machine_review_survives_disconnect_and_replay(
                     .unwrap();
                 assert_eq!(wait["status"], "stopped");
                 assert!(
-                    wait["answer"].as_str().unwrap().contains("commit-a01"),
+                    wait["answer"].as_str().unwrap().contains(CHECKOUT),
                     "late evidence stays inspectable"
                 );
             }

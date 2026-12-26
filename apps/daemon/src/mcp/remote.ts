@@ -1,4 +1,5 @@
 import { sessionLifecycleTools } from "@deskfleet/mcp/session-lifecycle"
+import { hostedSubscription } from "../schedules/hosted-reports.ts"
 import { stopSessionAssignment } from "./assignment-stop.ts"
 import { sessionAssignmentStatus } from "./assignment-status.ts"
 import { deliverSessionExchange } from "./exchanges.ts"
@@ -90,7 +91,7 @@ export class RemoteMcp {
       if (tracking) return sessionAssignmentStatus(this.#operations.agents.journal, source, sameMachine, actor, envelope.arguments)
       if (stopping) return stopSessionAssignment(this.#operations.agents, source, sameMachine, actor, envelope.arguments)
       return deliverSessionExchange(this.#operations.agents, source, sameMachine,
-        (await readRemoteAgentSettings(this.#directory)).allowLocalCrossWorkspace, envelope.arguments, actor)
+        (await readRemoteAgentSettings(this.#directory)).allowLocalCrossWorkspace, envelope.arguments, actor, this.#operations.catalog)
     }
     const operation = envelope.operation as RemoteMcpOperation
     const lifecycle = sessionLifecycleTools.find(tool => tool.operation === operation)
@@ -158,7 +159,7 @@ export class RemoteMcp {
           limit: z.number().int().min(1).max(200).optional(),
         }).parse(params), actor)
       case "sessionCreate":
-        return createMcpSession(this.#operations.agents, params, actor, source)
+        return createMcpSession(this.#operations.agents, params, actor, source, this.#operations.catalog)
       case "sessionSend":
         return sendMcpSession(this.#operations.agents, params, actor, source)
       case "sessionCancel":
@@ -186,7 +187,10 @@ export class RemoteMcp {
       }
       case "scheduleCreate": {
         const { workspaceId, schedule, operationId } = remoteSchedules[operation].parse(params)
-        return this.#operations.handle("scheduleCreate", { operationId, schedule: { ...schedule, workspaceId } }, actor)
+        const subscription = !("machineId" in source) && typeof envelope.scheduleSubscription === "string"
+          ? { [hostedSubscription]: envelope.scheduleSubscription, scheduleId: operationId }
+          : {}
+        return this.#operations.handle("scheduleCreate", { operationId, schedule: { ...schedule, workspaceId }, ...subscription }, actor)
       }
       case "scheduleUpdate":
       case "scheduleDelete":

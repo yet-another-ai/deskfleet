@@ -4,7 +4,8 @@ description: Choose a machine and worker, continue work, handle a worker questio
 
 1. Match the user's Workspace and any explicit Machine and provider in
    resolve_target. Follow nextOffset or narrow truncated matches. Use the
-   offered IDs. Prefer a ready provider with available quota on an idle
+   offered IDs. Resolve exact names and IDs before partial matches. Do not
+   proceed with an unresolved tie. Prefer a ready provider on an idle
    matching host. Unknown quota is not zero. Explain missing access, offline
    hosts or unresolved ambiguity. Never silently switch a required target.
 2. Reuse an existing worker with delegate(machineId, sessionId, prompt).
@@ -26,4 +27,5 @@ description: Choose a machine and worker, continue work, handle a worker questio
    Surface missing decisions to the user. Leave permission prompts to a human.
 5. On cancellation identify the affected Session, use the corresponding
    remote_session_cancel or stop tool and check the result. Do not archive
-   or delete a Session as a substitute for cancellation.
+   or delete a Session as a substitute for cancellation. A goal stop that has
+   pending or unconfirmed worker receipts still needs remote confirmation.

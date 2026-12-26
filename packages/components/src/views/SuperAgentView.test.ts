@@ -538,3 +538,88 @@ test("opens in-session search from the top bar even for an archived hosted conve
   await flushPromises()
   expect(searchBar.get("[role=status]").text()).toBe("1 of 1")
 })
+
+test("shows the actual blocker and asks before stopping the displayed revision", async () => {
+  const blocker = "Reviewer did not report the assigned Git commit"
+  const { wrapper, central } = await setup(central => {
+    central.superAgentSessions.mockResolvedValue([{ sessionId: "release", title: "Release", lastActiveAt: Date.parse(at) }])
+    central.superAgentHistory.mockResolvedValue({ nextIndex: 0, messages: [], status: "idle" })
+    central.superAgentWork.mockResolvedValue([{ title: "Verify release", status: "blocked", blocker, objectiveId: "goal",
+      revision: 4, updatedAt: 42, workers: [{ requestId: "assignment", key: "review", role: "verify", status: "blocked" }] }])
+  }, { route: "/super-agent?session=hosted:release" })
+  const card = wrapper.get("[data-super-agent-work]")
+  expect(card.text()).toContain(blocker)
+  await card.get("[data-work-stop]").trigger("click")
+  await flushPromises()
+  expect(central.stopSuperAgentWork).not.toHaveBeenCalled()
+  expect(document.querySelector("[role=dialog]")?.textContent).toContain("Verify release")
+  document.querySelector<HTMLButtonElement>("[role=dialog] .ui-dialog-actions button:last-child")!.click()
+  await flushPromises()
+  expect(central.stopSuperAgentWork).toHaveBeenCalledExactlyOnceWith("alpha", "release", {
+    kind: "objective", objectiveId: "goal", revision: 4,
+  }, undefined)
+})
+
+test("a lost stop receipt resumes cancellation for the same revision and polls until confirmed", async () => {
+  const task = { title: "Repair", status: "stopping" as const, objectiveId: "objective", revision: 2, updatedAt: 42,
+    workers: [{ requestId: "assignment", key: "codex", role: "implement" as const, status: "stopping" as const }] }
+  const { wrapper, central } = await setup(central => {
+    central.superAgentSessions.mockResolvedValue([{ sessionId: "release", title: "Release", lastActiveAt: Date.parse(at) }])
+    central.superAgentHistory.mockResolvedValue({ nextIndex: 0, messages: [], status: "idle" })
+    central.superAgentWork.mockResolvedValue([task])
+  }, { route: "/super-agent?session=hosted:release" })
+  const card = wrapper.get("[data-super-agent-work]")
+  expect(card.text()).toContain("may still be running")
+  expect(central.stopSuperAgentWork).toHaveBeenCalledExactlyOnceWith("alpha", "release", {
+    kind: "objective", objectiveId: "objective", revision: 2, resumeOnly: true,
+  }, undefined)
+  central.superAgentWork.mockResolvedValue([{ ...task, status: "stopped", workers: [] }])
+  await vi.advanceTimersByTimeAsync(6100)
+  await flushPromises()
+  expect(card.get("summary").text()).toContain("Stopped")
+  const count = central.superAgentWork.mock.calls.length
+  await vi.advanceTimersByTimeAsync(35000)
+  expect(central.superAgentWork).toHaveBeenCalledTimes(count)
+  expect(central.stopSuperAgentWork).toHaveBeenCalledTimes(1)
+})
+
+test("a worker reply stays unverified, follow-up preserves the draft and includes the assignment", async () => {
+  const { wrapper, central } = await setup(central => {
+    central.superAgentSessions.mockResolvedValue([{ sessionId: "release", title: "Release", lastActiveAt: Date.parse(at) }])
+    central.superAgentHistory.mockResolvedValue({ nextIndex: 0, messages: [], status: "idle" })
+    central.superAgentWork.mockResolvedValue([{ title: "Run tests", status: "reported", updatedAt: 42,
+      workers: [{ requestId: "original", key: "codex", role: "work", status: "reported" }] }])
+  }, { route: "/super-agent?session=hosted:release" })
+  const card = wrapper.get("[data-super-agent-work]")
+  expect(card.text()).toContain("Worker replied")
+  expect(card.text()).not.toContain("Completed")
+  expect(card.find("[data-work-stop]").exists()).toBe(false)
+  await wrapper.get("textarea").setValue("Run regression tests")
+  await card.get("[data-work-follow]").trigger("click")
+  expect(wrapper.get("textarea").element.value).toContain("original")
+  expect(wrapper.get("textarea").element.value).toContain("Run regression tests")
+  expect(central.sendSuperAgentMessage).not.toHaveBeenCalled()
+})
+
+test("hosted notes need explicit approval and a correction can be undone at its current revision", async () => {
+  const note = { key: "language", fact: "English", kind: "preference" as const, revision: 7, updatedAt: Date.parse(at) }
+  const { central, wrapper } = await setup(central => {
+    central.superAgentMemory.mockResolvedValueOnce({ notes: [], history: [], suggestions: [note] })
+      .mockResolvedValue({ notes: [note], history: [{ ...note, revision: 6, fact: "Chinese" }], suggestions: [] })
+  })
+  await wrapper.get("[data-memory-trigger]").trigger("click")
+  await flushPromises()
+  const button = (label: string) => {
+    const found = [...document.querySelectorAll<HTMLButtonElement>("[data-memory-dialog] button")].find(b => b.textContent?.trim() === label)
+    expect(found, document.body.textContent?.slice(-300)).toBeDefined()
+    return found!
+  }
+  expect(central.editSuperAgentMemory).not.toHaveBeenCalled()
+  button("Remember").click()
+  await flushPromises()
+  expect(central.editSuperAgentMemory).toHaveBeenCalledWith("alpha", { action: "confirm", key: note.key, revision: 7, operationId: expect.any(String) })
+  expect(document.querySelector("[data-memory-dialog]")?.textContent).toContain("Chinese")
+  button("Undo last edit").click()
+  await flushPromises()
+  expect(central.editSuperAgentMemory).toHaveBeenLastCalledWith("alpha", { action: "undo", key: note.key, revision: 7, operationId: expect.any(String) })
+})

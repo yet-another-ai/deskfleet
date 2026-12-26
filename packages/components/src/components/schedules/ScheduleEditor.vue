@@ -6,7 +6,7 @@ import ConfirmDialog from "../common/ConfirmDialog.vue"
 import { RadioGroupItem, RadioGroupRoot } from "reka-ui"
 import { Folder, GitBranch, MessagesSquare, Zap } from "@lucide/vue"
 import { useConfirmDialog } from "@vueuse/core"
-import { computed, onBeforeUnmount, ref, watch } from "vue"
+import { computed, onBeforeUnmount, ref, useId, watch } from "vue"
 import { useI18n } from "vue-i18n"
 import { sameScheduleTarget, type ScheduleInput, type ScheduledTask } from "@deskfleet/client/schedules"
 import type { AgentSessionContext } from "@deskfleet/protocol/agent"
@@ -50,6 +50,8 @@ const prompt = ref(props.initial?.prompt ?? "")
 const workspaceId = ref(props.initial?.workspaceId ?? fleet.targetWorkspaceId ?? fleet.machines[0]?.workspaces[0]?.id ?? "")
 const destination = ref<Destination>(props.initial?.target.kind === "existing" ? "existing" : props.initial?.target.context ?? "worktree")
 const sessionId = ref(props.initial?.target.kind === "existing" ? props.initial.target.sessionId : "")
+const branchId = useId()
+const baseBranch = ref(props.initial?.target.kind === "new" ? props.initial.target.baseBranch ?? "" : "")
 const providerId = ref(props.initial?.target.kind === "new" ? props.initial.target.provider : providers.selectedId)
 const selection = ref<AgentSelection>(props.initial?.target.kind === "new"
   ? { provider: props.initial.target.provider, ...props.initial.target.configuration }
@@ -131,7 +133,8 @@ async function submit(): Promise<void> {
     title: title.value.trim(), prompt: prompt.value.trim(), workspaceId: workspaceId.value, enabled: props.initial?.enabled ?? true,
     yolo: yolo.value,
     target: destination.value === "existing" ? { kind: "existing", sessionId: sessionId.value }
-      : { kind: "new", provider: providerId.value, context: destination.value, ...(configuration && { configuration }) },
+      : { kind: "new", provider: providerId.value, context: destination.value, ...(configuration && { configuration }),
+        ...(destination.value === "worktree" && baseBranch.value.trim() && { baseBranch: baseBranch.value.trim() }) },
     trigger: cloneTrigger(trigger.value),
   }
   const nextSessionId = schedule.target.kind === "existing" ? schedule.target.sessionId : undefined
@@ -199,6 +202,13 @@ async function submit(): Promise<void> {
           </span>
         </RadioGroupItem>
       </RadioGroupRoot>
+      <div v-if="destination === 'worktree'" class="flex flex-col gap-1.5 text-[13px] text-ui-text-muted">
+        <label :for="branchId">{{ t('schedules.baseBranch') }}</label>
+        <input :id="branchId" v-model="baseBranch" name="schedule-base-branch" :aria-describedby="branchId + '-hint'"
+          class="w-full max-w-80 rounded-lg border border-ui-border bg-ui-surface px-3 py-2 font-mono text-ui-text focus-visible:outline-2 focus-visible:outline-ui-accent"
+          :disabled="blocked || !!pendingConnectTask" autocomplete="off" autocapitalize="none" :spellcheck="false" maxlength="1024" />
+        <p :id="branchId + '-hint'" class="m-0 text-xs leading-4.5">{{ t('schedules.baseBranchHint') }}</p>
+      </div>
       <label v-if="destination === 'existing'" class="flex flex-col gap-1.5 text-[13px] text-ui-text-muted">
         {{ t('schedules.session') }}
         <UiSelect v-model="sessionId" name="schedule-session" class="max-w-80" :aria-label="t('schedules.session')" :placeholder="t('schedules.chooseSession')" :options="[...(sessionId && !selectedSession ? [{ value: sessionId, label: t('schedules.unavailableSession'), disabled: true }] : []), ...sessions.map(session => ({ value: session.id, label: session.title }))]" required :disabled="blocked || !!pendingConnectTask" />

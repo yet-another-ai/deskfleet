@@ -571,6 +571,11 @@
           "type": "string",
           "minLength": 1
         },
+        "reviewRevision": {
+          "type": "string",
+          "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$",
+          "description": "Full commit supplied by an independent review assignment. Requires worktree and excludes baseBranch."
+        },
         "allowConcurrentDirectory": {
           "type": "boolean",
           "description": "Override the concurrent directory conflict guard when another active directory Session is already running in the same Workspace. Prefer context='worktree' for Git Workspaces."
@@ -1038,6 +1043,7 @@
                     "kind": {"const":"new"},
                     "provider": {"type":"string","minLength":1},
                     "context": {"enum":["worktree","directory"]},
+                    "baseBranch": {"type":"string","minLength":1,"description":"Worktree only. Resolve this local or remote-tracking branch again at each run."},
                     "configuration": {
                       "type": "object",
                       "properties": {

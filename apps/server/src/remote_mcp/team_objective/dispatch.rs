@@ -12,6 +12,7 @@ pub(super) async fn stored_command(
     owner: &str,
     obj: &Objective,
     args: &Value,
+    objective_key: &str,
 ) -> Result<Value> {
     if src.machine_id.is_some() || src.login_id.is_none() {
         return Err(ApiError::forbidden());
@@ -64,10 +65,20 @@ pub(super) async fn stored_command(
         .as_object_mut()
         .ok_or_else(ApiError::internal)?
         .remove("machineId");
-    let result =
-        super::super::dispatch_machine(state, *src, actor.clone(), op, Some(machine), &input)
-            .await?
-            .into_inner();
+    // Only trusted stored implementation commands can release a reviewer.
+    // The lookup key stays in the server's exchange binding.
+    let review_objective = (plan.role == super::model::Role::Implement).then_some(objective_key);
+    let result = super::super::dispatch_machine(
+        state,
+        *src,
+        actor.clone(),
+        op,
+        Some(machine),
+        &input,
+        review_objective,
+    )
+    .await?
+    .into_inner();
 
     // Create returns a snapshot with an embedded receipt. Send returns the
     // receipt directly. Keep worker conversation content out of both responses.

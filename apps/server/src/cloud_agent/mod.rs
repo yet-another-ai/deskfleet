@@ -37,6 +37,8 @@ pub(crate) fn configure(cfg: &mut web::ServiceConfig) {
         web::scope("/teams/{teamId}/super-agent")
             .wrap(DefaultHeaders::new().add(("Cache-Control", "no-store")))
             .route("/availability", web::get().to(availability))
+            .route("/memory", web::get().to(memory::get))
+            .route("/memory", web::post().to(memory::edit))
             .route("/config", web::get().to(config::get_config))
             .route("/config", web::put().to(config::update_config))
             .route("/sessions", web::get().to(list))
@@ -62,6 +64,10 @@ pub(crate) fn configure(cfg: &mut web::ServiceConfig) {
             .route(
                 "/sessions/{sessionId}/work",
                 web::get().to(conclusions::work),
+            )
+            .route(
+                "/sessions/{sessionId}/work/stop",
+                web::post().to(conclusions::stop),
             )
             .route("/sessions/{sessionId}/cancel", web::post().to(cancel_turn))
             .route("/sessions/{sessionId}/stream", web::get().to(stream))

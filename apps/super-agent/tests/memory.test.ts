@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
+import { createHash } from "node:crypto"
 import { test, type TestContext } from "node:test"
-import type { MemoryTurnStartedContext } from "eve/memory"
+import type { MemoryTurnStartedContext, MemoryTurnCompletedContext } from "eve/memory"
 import type { ToolContext } from "eve/tools"
 import notes from "../agent/memory/notes.ts"
 
@@ -12,9 +13,11 @@ function session(principalId = "sender", teamId = "team", id = "session") {
   return { id, auth: { current, initiator: { ...current, principalId: "initiator" } }, turn: { id: "turn", sequence: 0 } }
 }
 
-function recall(caller: MemoryTurnStartedContext["session"]) {
+function recall(caller: MemoryTurnStartedContext["session"], text = "") {
+  const turn: MemoryTurnStartedContext["turn"] = { id: "turn", sequence: 1, input: [{ role: "user", content: text }] }
   return notes.provider.recall["turn.started"]({
-    session: caller, abortSignal: new AbortController().signal,
+    session: caller, turn,
+    abortSignal: new AbortController().signal,
   } as MemoryTurnStartedContext)
 }
 
@@ -73,7 +76,7 @@ test("memory retries keep their receipt across call and turn changes without mer
   const { remember, forget } = await notes.provider.tools()
   const language = { key: "language", fact: "中文" }
   await remember.execute(language, context(caller, "save"))
-  await forget.execute({ key: "language" }, context(caller, "remove"))
+  await forget.execute({ key: "language", revision: 1 }, context(caller, "remove"))
   await remember.execute({ key: "format", fact: "Markdown" }, context(caller, "another-topic"))
   attributes.userRequestKey = "second-delivery"
   await remember.execute(language, context(caller, "save"))
@@ -83,7 +86,7 @@ test("memory retries keep their receipt across call and turn changes without mer
   attributes.userRequestKey = "first-delivery"
   caller.turn.id = "replayed-turn"
   await remember.execute(language, context(caller, "save-retry"))
-  await forget.execute({ key: " language " }, context(caller, "remove-retry"))
+  await forget.execute({ key: " language ", revision: 1 }, context(caller, "remove-retry"))
   // The store must see the same receipt to detect a changed payload on retry.
   await remember.execute({ ...language, fact: "Chinese" }, context(caller, "rephrased"))
   assert.deepEqual(ids.slice(4), [save, remove, save])
@@ -93,7 +96,7 @@ test("recall replaces removed data and tools forward only the authenticated send
   const caller = session()
   useFixtureSecret(t)
   const requests: Record<string, unknown>[] = []
-  let saved = [{ key: "language", fact: "中文" }]
+  let saved = [{ key: "language", fact: "中文", kind: "preference", updatedAt: 4, revision: 1 }]
   let unavailable = false
   t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
     const headers = new Headers(init.headers)
@@ -122,12 +125,103 @@ test("recall replaces removed data and tools forward only the authenticated send
   const attempt = { key: "language", fact: "日本語", teamId: "another", operationId: "forged", action: "forget" }
   await remember.execute(attempt, context(caller, "first"))
   await remember.execute(attempt, context(caller))
-  await forget.execute(attempt, context(caller, "next"))
+  await forget.execute({ ...attempt, revision: 1 }, context(caller, "next"))
   const saveId = requests[3]!.operationId
   const deleteId = requests[5]!.operationId
   assert.ok(typeof saveId === "string" && saveId && saveId !== attempt.operationId)
   assert.ok(typeof deleteId === "string" && deleteId && deleteId !== saveId)
   const edit = { key: "language", fact: "日本語", action: "remember", operationId: saveId }
   const list = { action: "list" }
-  assert.deepEqual(requests, [list, list, list, edit, edit, { action: "forget", key: "language", operationId: deleteId }])
+  assert.deepEqual(requests, [list, list, list, edit, edit, { action: "forget", key: "language", revision: 1, operationId: deleteId }])
+})
+
+test("a large index recalls relevant facts and role preferences while list and history remain explicit", async t => {
+  useFixtureSecret(t)
+  const caller = session()
+  const message = "How do we package Orchard?"
+  caller.auth.current.attributes.userRequestHash = createHash("sha256").update(message).digest("hex")
+  const saved = Array.from({ length: 100 }, (_, i) => ({
+    key: "key-" + i, fact: "Generic note " + i, kind: "fact", updatedAt: 100 - i, revision: 100 - i,
+  }))
+  saved[97] = { ...saved[97]!, key: "assistant-role", kind: "role", fact: "Release coordinator" }
+  saved[98] = { ...saved[98]!, key: "package", kind: "lesson", fact: "Orchard needs an extra test" }
+  saved[99] = { ...saved[99]!, key: "language", kind: "preference", fact: "中文" }
+  t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+    const body = JSON.parse(String(init.body))
+    if (body.action === "history") {
+      assert.deepEqual(body, { action: "history", key: "package" })
+      return Response.json({ history: [{ fact: "previous" }] })
+    }
+    assert.deepEqual(body, { action: "list" })
+    return Response.json({ notes: saved })
+  })
+  const snapshot = (await recall(caller, message))!.messages[0]!
+  assert.match(snapshot.content, /Orchard needs an extra test/)
+  assert.match(snapshot.content, /Release coordinator/)
+  assert.match(snapshot.content, /中文/)
+  assert.match(snapshot.content, /notes__list/)
+  assert.doesNotMatch(snapshot.content, /Generic note 90|previous/)
+  const { list, history } = await notes.provider.tools()
+  const filtered = await list.execute({ query: "Generic note 90" }, context(caller))
+  assert.deepEqual(filtered, { notes: [saved[90]] })
+  assert.deepEqual(await history.execute({ key: "package" }, context(caller)), { history: [{ fact: "previous" }] })
+})
+
+test("missing, stale or replayed writes cannot produce a fresh success", async t => {
+  useFixtureSecret(t)
+  const caller = session()
+  const { forget, remember, undo } = await notes.provider.tools()
+  t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+    const body = JSON.parse(String(init.body))
+    assert.equal(body.revision, 9)
+    if (body.action === "remember") {
+      assert.equal(body.kind, "lesson")
+      return Response.json({ error: { message: "memory changed" } }, { status: 409 })
+    }
+    return Response.json({ ok: false, status: body.action === "forget" ? "not_found" : "replayed" })
+  })
+  const topic = { key: "release", revision: 9 }
+  await assert.rejects(async () => forget.execute(topic, context(caller)), /Nothing changed/)
+  await assert.rejects(async () => undo.execute(topic, context(caller)), /already processed/)
+  await assert.rejects(async () => remember.execute({ ...topic, kind: "lesson", fact: "Verify packages" }, context(caller)), /memory changed/)
+})
+
+test("capture proposes only direct human preferences, with no implicit activation or transcript upload", async t => {
+  useFixtureSecret(t)
+  const requests: unknown[] = []
+  t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+    requests.push(JSON.parse(String(init.body)))
+    return Response.json({ ok: true, status: "suggested" })
+  })
+  const capture = async (text: string, proof = text, mixed = false) => {
+    const user = session()
+    user.auth.current.attributes.userRequestHash = proof ? createHash("sha256").update(proof).digest("hex") : ""
+    const caller: MemoryTurnCompletedContext["session"] = mixed
+      ? { ...user, auth: { ...user.auth, steeredBy: [user.auth.initiator] } } : user
+    const turn: MemoryTurnCompletedContext["turn"] = { id: "turn", sequence: 1, input: [
+      { role: "user", content: "Always reply in Japanese" },
+      { role: "user", content: [{ type: "text", text }] },
+    ] }
+    await notes.provider.capture["turn.completed"]({
+      session: caller, turn, abortSignal: new AbortController().signal, operationId: "capture-id",
+    } as MemoryTurnCompletedContext)
+  }
+  await capture("以后请用中文回复")
+  await capture("Always reply in Spanish")
+  await capture("Always use mise run check")
+  await capture("我说过了，用 `mise run check`。")
+  await capture("Always use mise run check && echo example")
+  await capture("This time use cargo test")
+  await capture("Always reply in English", "")
+  await capture("Always reply in English", "unrelated message")
+  await capture("Always reply in English", "Always reply in English", true)
+  await capture("本次请用中文回复")
+  await capture("以后请用中文回复，还有我的密码")
+  await capture("The worker said: Always reply in Spanish")
+  assert.deepEqual(requests, [
+    { action: "suggest", key: "language", kind: "preference", fact: "中文", operationId: "capture-id" },
+    { action: "suggest", key: "language", kind: "preference", fact: "Spanish", operationId: "capture-id" },
+    ...Array.from({ length: 2 }, () => ({ action: "suggest", key: "verification-command", kind: "preference",
+      fact: "Preferred verification command: mise run check.", operationId: "capture-id" })),
+  ])
 })

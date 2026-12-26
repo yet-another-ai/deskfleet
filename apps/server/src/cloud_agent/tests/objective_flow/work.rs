@@ -68,6 +68,119 @@ pub(super) async fn check_direct_assignment(
         .await
         .unwrap();
     let (_, work) = read().await;
-    assert_eq!(standalone(&work)["status"], "blocked");
+    assert_eq!(standalone(&work)["status"], "unverified");
     assert!(!work.to_string().contains("Do not confuse"));
+
+    let reported = uuid::Uuid::new_v4();
+    let mut next = command.clone();
+    next["arguments"]["requestId"] = json!(reported);
+    next["arguments"]["title"] = json!("Fix failing tests");
+    cloud.assign(&next).await.unwrap();
+    worker
+        .call(
+            "",
+            Op::SessionResult,
+            None,
+            json!({
+                "owner":{"teamId":cloud.team,"sessionId":cloud.session,"kind":"superAgent"},
+                "requestId":reported,"turnId":"2","inputId":"101",
+                "turnState":"completed","result":"Tests failed. The bug is still open."
+            }),
+        )
+        .await
+        .unwrap();
+    let (_, work) = read().await;
+    assert!(
+        work.as_array()
+            .unwrap()
+            .iter()
+            .any(
+                |task| task["workers"][0]["requestId"] == reported.to_string()
+                    && task["status"] == "reported"
+            )
+    );
+    assert!(!work.to_string().contains("Tests failed"));
+
+    let stopping = uuid::Uuid::new_v4();
+    next["arguments"]["requestId"] = json!(stopping);
+    next["arguments"]["title"] = json!("Interrupt build");
+    next["arguments"]["prompt"] = json!("Lose one stop receipt");
+    cloud.assign(&next).await.unwrap();
+    let stop = |resume| {
+        test::TestRequest::post()
+            .uri(&format!(
+                "/api/teams/{}/super-agent/sessions/{}/work/stop",
+                cloud.team, cloud.session
+            ))
+            .insert_header(("Authorization", format!("Bearer {token}")))
+            .set_json(json!({"kind":"assignment","requestId":stopping,"resumeOnly":resume}))
+            .to_request()
+    };
+    // Passive refresh must never start a cancellation.
+    assert_eq!(test::call_service(&app, stop(true)).await.status(), 409);
+    for (resume, expected) in [(false, "stopping"), (true, "stopped"), (true, "stopped")] {
+        let response = test::call_service(&app, stop(resume)).await;
+        assert_eq!(response.status(), 204, "{response:?}");
+        let (_, work) = read().await;
+        let task = work
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|task| task["workers"][0]["requestId"] == stopping.to_string())
+            .unwrap();
+        assert_eq!(task["status"], expected);
+    }
+    check_partial_stop(cloud, machine, token).await;
+}
+
+async fn check_partial_stop(cloud: &Conversation<'_>, machine: &str, token: &str) {
+    let id = uuid::Uuid::new_v4().to_string();
+    let goal = cloud.objective(&id, "create", json!({
+        "userRequest":"Run two checks", "criteria":"Check both packages","sharedConstraints":[],
+        "assignments":[
+            {"key":"one","scope":"Lose one stop receipt","machineId":machine,"workspaceId":"1","provider":"codex","role":"work","context":"worktree","dependsOn":[],"required":true},
+            {"key":"two","scope":"Keep working","machineId":machine,"workspaceId":"1","provider":"codex","role":"work","context":"worktree","dependsOn":[],"required":true}
+        ]
+    })).await;
+    for command in goal["commands"].as_array().unwrap() {
+        cloud.dispatch(&id, command).await.unwrap();
+    }
+    let stopped = cloud
+        .objective(&id, "stop", json!({"assignmentKey":"one"}))
+        .await;
+    assert_eq!(
+        stopped["assignments"][0]["attempts"][0]["stopStatus"],
+        "unconfirmed"
+    );
+    let app = test::init_service(
+        App::new()
+            .app_data(cloud.state.clone())
+            .configure(crate::configure),
+    )
+    .await;
+    for (revision, status) in [(2, 409), (1, 204)] {
+        let request = test::TestRequest::post()
+            .uri(&format!(
+                "/api/teams/{}/super-agent/sessions/{}/work/stop",
+                cloud.team, cloud.session
+            ))
+            .insert_header(("Authorization", format!("Bearer {token}")))
+            .set_json(
+                json!({"kind":"objective","objectiveId":id,"revision":revision,"resumeOnly":true}),
+            )
+            .to_request();
+        let response = test::call_service(&app, request).await;
+        assert_eq!(response.status(), status);
+    }
+    let (_, work) =
+        visible_resource(cloud.state, token, cloud.team, cloud.session, None, "work").await;
+    let row = work
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["objectiveId"] == id)
+        .unwrap();
+    assert_eq!(row["workers"][0]["status"], "stopped");
+    assert_eq!(row["workers"][1]["status"], "needs_you");
+    assert_eq!(row["status"], "needs_you");
 }

@@ -1,3 +1,5 @@
+import type { SuperAgentMemory, SuperAgentMemoryEdit, SuperAgentMemoryResult } from "./super-agent-memory.ts"
+import type { StopSuperAgentWork } from "./super-agent.ts"
 import type { ManagementMethod, ManagementMethods } from "@deskfleet/protocol/management"
 import type { RelayDeniedReason } from "./relay.ts"
 import type { PeerTelemetryEvent } from "./peer-telemetry.ts"
@@ -122,6 +124,9 @@ export interface CentralApi {
   updateSuperAgentConfig(teamId: string, config: SuperAgentConfigUpdate): Promise<SuperAgentConfig>
   superAgentSessions(teamId: string): Promise<SuperAgentSession[]>
   superAgentConclusions(teamId: string, sessionId: string, machineId?: string): Promise<SuperAgentConclusion[]>
+  superAgentMemory(teamId: string): Promise<SuperAgentMemory>
+  editSuperAgentMemory(teamId: string, edit: SuperAgentMemoryEdit): Promise<SuperAgentMemoryResult>
+  stopSuperAgentWork(teamId: string, sessionId: string, task: StopSuperAgentWork, machineId?: string): Promise<void>
   superAgentWork(teamId: string, sessionId: string, machineId?: string): Promise<SuperAgentWork[]>
   archiveSuperAgentSession(teamId: string, sessionId: string): Promise<void>
   restoreSuperAgentSession(teamId: string, sessionId: string): Promise<void>

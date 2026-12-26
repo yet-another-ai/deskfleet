@@ -154,6 +154,7 @@ test("remote tools are discoverable and retain the remote MCP result, including 
   for (const name of ["deskfleet_session_create", "deskfleet_remote_session_create"]) {
     const props = findTool(name)?.inputSchema.properties as Record<string, { type?: string; properties?: Record<string, { type?: string }> }> | undefined
     assert.equal(props?.yolo?.type, "boolean")
+    assert.equal(props?.reviewRevision?.type, "string")
     assert.equal(props?.configuration?.properties?.configValues?.type, "object")
   }
   for (const name of ["deskfleet_session_send", "deskfleet_remote_session_send"]) {

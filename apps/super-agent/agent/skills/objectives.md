@@ -4,7 +4,9 @@ description: Split a goal into assignments, dispatch, reconcile worker results, 
 
 1. For a single Git Workspace with an implementer and an independent reviewer,
    use delegate_with_review once. It creates the objective and dispatches the
-   first assignment. The reviewer waits for its artifact. Resume with step 3.
+   first assignment. The implementation must commit its changes, leave a clean
+   checkout and report the full commit ID. The hosted runtime can release the
+   reviewer automatically when that report arrives. Resume with step 3.
    For other plans find deskfleet_team_objective through eve__search. Use its discovered
    schema with eve__tool. Check work_status for an existing objective first.
    For create use a stable objectiveId UUID, explicit acceptance criteria,
@@ -22,7 +24,10 @@ description: Split a goal into assignments, dispatch, reconcile worker results, 
    never copy commands into delegate. Working and blocked remain open.
 4. Inspect ambiguous findings with report. Clarify competing reports. Attach
    objectiveId, reportId and offset in sourceReports for exact excerpts.
-   Rejections go back to implementation, then verify the new revision.
+   Rejections go back to implementation. Require a new commit and fresh
+   reviewer checkout for each correction. If the reviewer machine lacks
+   the commit or the Workspace spans repositories, explain the blocker.
+   Never push code without authorization to work around a missing commit.
    Use retry with assignmentKey only for a failed or blocked branch. Change
    placement only when allowed. Preserve unrelated completed work.
 5. For changed criteria use revise with expectedRevision, criteria, new

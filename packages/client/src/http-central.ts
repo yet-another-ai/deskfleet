@@ -1,3 +1,5 @@
+import type { SuperAgentMemory, SuperAgentMemoryEdit, SuperAgentMemoryResult } from "./super-agent-memory.ts"
+import type { StopSuperAgentWork } from "./super-agent.ts"
 import type { ManagementMethod, ManagementMethods } from "@deskfleet/protocol/management"
 import type { ProviderDisplaySnapshot } from "./providers.ts"
 import type { AdminPlanQuota, GithubRepositoryItemsPage, GithubRepositoryItemsQuery, PeerStartOptions, PromptSnippet, PromptSnippetsSnapshot } from "./central.ts"
@@ -455,6 +457,16 @@ export class HttpCentralClient implements CentralApi, SiteAdministrationApi {
   superAgentConclusions(teamId: string, sessionId: string, machineId?: string) {
     const query = machineId === undefined ? "" : `?machineId=${encodeURIComponent(machineId)}`
     return this.request<SuperAgentConclusion[]>("GET", `${superAgentPath(teamId)}/sessions/${encodeURIComponent(sessionId)}/conclusions${query}`)
+  }
+  superAgentMemory(teamId: string) {
+    return this.request<SuperAgentMemory>("GET", `${superAgentPath(teamId)}/memory`)
+  }
+  editSuperAgentMemory(teamId: string, edit: SuperAgentMemoryEdit) {
+    return this.request<SuperAgentMemoryResult>("POST", `${superAgentPath(teamId)}/memory`, edit)
+  }
+  stopSuperAgentWork(teamId: string, sessionId: string, task: StopSuperAgentWork, machineId?: string) {
+    const query = machineId ? `?machineId=${encodeURIComponent(machineId)}` : ""
+    return this.request<void>("POST", `${superAgentPath(teamId)}/sessions/${encodeURIComponent(sessionId)}/work/stop${query}`, task)
   }
   superAgentWork(teamId: string, sessionId: string, machineId?: string) {
     const query = machineId === undefined ? "" : `?machineId=${encodeURIComponent(machineId)}`

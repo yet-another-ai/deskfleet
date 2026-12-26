@@ -109,6 +109,29 @@ evaluates the current acceptance criteria and publishes one conclusion with
 evidence or identifies the outstanding condition. The user can see who owns
 the next step and open each assignment's evidence.
 
+Git implementation and review assignments both use worktrees. The implementer
+returns the full committed Git object ID as `artifact`. The registration checks
+the clean worktree HEAD when verifying the terminal turn. Each review starts in
+a fresh worktree pinned to that commit through `reviewRevision`. A corrected
+commit after rejection needs another review. The selected machine must already
+have the commit in the Workspace repository. A missing commit, multiple
+repositories, a dirty checkout or a mismatched report prevents verification.
+Directory-only pairs retain the report-based workflow for non-Git artifacts.
+
+For hosted conversations, delivery of the current implementation report also
+advances the objective and dispatches any required reviewer it releases. The
+server checks the current login, revision and report identity before using a
+stored command. The coordinator can advance the same objective again after a
+disconnect. A direct worker's completed turn is `reported`, and a result whose
+delivery cannot be verified is `unverified`. Only an accepted objective shows
+as completed. If a Machine cannot confirm a pending assignment, the panel
+shows `unavailable` and withholds the Session link.
+
+The panel requests a stop against the original assignment ID or the displayed
+objective revision. Work stays `stopping` until the Machine confirms the stop.
+On reconnect the panel can reissue pending stops with `resumeOnly`. This does
+not extend an earlier branch cancellation to the rest of the objective.
+
 For Team conversations, accepting the objective stores its conclusion, revision
 and acceptance time together. The conversation reads that record on reopen,
 including if the provider lost the response to its acceptance tool call. The

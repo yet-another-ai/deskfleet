@@ -2,6 +2,7 @@ import { sessionLifecycleTools } from "@deskfleet/mcp/session-lifecycle"
 import { createHash } from "node:crypto"
 import { stopSessionAssignment } from "./assignment-stop.ts"
 import { waitingAssignment } from "./results.ts"
+import { checkoutRevision, commitId, reviewBaseRevisions } from "./review-checkout.ts"
 import { assignmentStopped, delegationOperationId, dispatchAssignment, type DelegationSource } from "./delegation.ts"
 import { z } from "zod"
 import type { AgentActor, AgentElicitation, AgentReceipt, AgentSnapshot, SessionOrigin } from "@deskfleet/protocol/agent"
@@ -62,6 +63,7 @@ const sessionCreateSchema = z.strictObject({
   requestId: requestIdSchema, supersedesRequestId: requestIdSchema.optional(),
   workspaceId: nonEmpty.optional(), provider: nonEmpty, context: z.enum(["worktree", "directory"]).default("directory"),
   title: nonEmpty.optional(), prompt: nonEmpty.optional(), baseBranch: nonEmpty.optional(),
+  reviewRevision: z.string().regex(commitId).optional(),
   allowConcurrentDirectory: z.boolean().optional(),
   resourceLocks: resourceLocksSchema.optional(),
   forceResourceLock: z.boolean().optional(),
@@ -122,6 +124,7 @@ function validateSessionCreate(params: Record<string, unknown>) {
   validateConfiguration(parsed.configuration)
   if (!parsed.workspaceId && parsed.context !== "directory") throw new Error("Sessions without a workspace use the home directory")
   if (parsed.baseBranch !== undefined && parsed.context !== "worktree") throw new Error("Invalid base branch")
+  if (parsed.reviewRevision && (parsed.context !== "worktree" || parsed.baseBranch)) throw new Error("A review revision needs an isolated worktree and no base branch")
   return parsed
 }
 
@@ -246,9 +249,17 @@ async function releaseSupersededAssignment(
   await stopSessionAssignment(agents, source, !source.teamId, actor, { requestId: previous }).catch(() => {})
 }
 
-export async function createMcpSession(agents: MachineOperations["agents"], params: Record<string, unknown>, actor: AgentActor, source: DelegationSource): Promise<unknown> {
-  const { requestId, supersedesRequestId, workspaceId, provider, context, title, prompt, baseBranch, allowConcurrentDirectory, resourceLocks, forceResourceLock, yolo, configuration } = validateSessionCreate(params)
+export async function createMcpSession(agents: MachineOperations["agents"], params: Record<string, unknown>, actor: AgentActor,
+  source: DelegationSource, catalog?: MachineOperations["catalog"]): Promise<unknown> {
+  const { requestId, supersedesRequestId, workspaceId, provider, context, title, prompt, baseBranch, reviewRevision, allowConcurrentDirectory, resourceLocks, forceResourceLock, yolo, configuration } = validateSessionCreate(params)
   if (await assignmentStopped(agents.journal, source, actor, requestId)) throw new Error("This assignment has been stopped")
+  let baseRevisions
+  if (reviewRevision) {
+    const workspace = (await catalog?.native.snapshot())?.workspaces.find(w => w.id === workspaceId)
+    const main = workspace?.worktrees.find(tree => !tree.sessionId)
+    if (!main) throw new Error("Review Workspace is unavailable")
+    baseRevisions = await reviewBaseRevisions(main.directories, reviewRevision)
+  }
   await releaseSupersededAssignment(agents, source, actor, supersedesRequestId)
   const sender = mcpSender(actor, source.kind === "superAgent")
   const step = (name: string) => delegationOperationId(source, actor, requestId, name)
@@ -283,11 +294,17 @@ export async function createMcpSession(agents: MachineOperations["agents"], para
   // and never silently inherits interactive new-session auto-approval defaults.
   const snapshot = await agents.handle("_deskfleet/session/create", {
     ...(workspaceId ? { workspaceId } : {}), operationId: step("create"), ...(title ? { title } : {}),
-    provider, context, ...(baseBranch ? { baseBranch } : {}), yolo: yolo === true, origin, ...configuration,
+    provider, context, ...(baseBranch ? { baseBranch } : {}), ...(baseRevisions && { baseRevisions }), yolo: yolo === true, origin, ...configuration,
   }, sender) as AgentSnapshot
   if (snapshot.session?.lifecycle && snapshot.session.lifecycle !== "ready") throw new Error(snapshot.session.error ?? "Session provisioning failed")
   if (snapshot.session?.error) throw new Error(snapshot.session.error)
   if (prompt === undefined) return snapshot
+  // A retry after an accepted submission must reuse that receipt, including
+  // if the reviewer has since started work or changed the checkout.
+  if (reviewRevision && !await agents.journal.command(step("submit")) &&
+      (!catalog || await checkoutRevision(catalog, snapshot) !== reviewRevision)) {
+    throw new Error("The review worktree is not clean at the requested commit")
+  }
   const lockClaim = snapshot.session?.id ? beginResourceLockClaim(agents, snapshot.session.id, resourceLocks) : undefined
   let receipt: AgentReceipt
   try {
@@ -528,7 +545,7 @@ export async function dispatchMcp(
       }
     }
     return dispatchAssignment(operations.agents.journal, scope.sessionId, actor, parsed.requestId, method, parsed,
-      bound => createMcpSession(operations.agents, bound, actor, { sessionId: scope.sessionId, ...(scope.superAgent && { kind: "superAgent" }) }),
+      bound => createMcpSession(operations.agents, bound, actor, { sessionId: scope.sessionId, ...(scope.superAgent && { kind: "superAgent" }) }, operations.catalog),
       () => ({ yolo: resolveChildYolo(parsed.yolo, source.session.yolo) === true }))
   }
   const lifecycle = sessionLifecycleTools.find(tool => tool.method === method)

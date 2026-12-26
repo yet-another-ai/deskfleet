@@ -50,6 +50,8 @@ struct Binding {
     kind: String,
     operation: String,
     request_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    review_objective: Option<String>,
     input: Value,
 }
 
@@ -189,6 +191,7 @@ pub(super) async fn bind_assignment(
     op: RemoteMcpOperation,
     target: &MachineRegistration,
     args: &Value,
+    review_objective: Option<&str>,
 ) -> Result<()> {
     let owner = source_address(state, source, actor).await?;
     let mut args = args.clone();
@@ -215,6 +218,7 @@ pub(super) async fn bind_assignment(
                 .unwrap_or_default()
                 .into(),
             request_id: request_id(&args)?,
+            review_objective: review_objective.map(str::to_owned),
             input: args,
         },
     )
@@ -282,6 +286,7 @@ pub(super) async fn stop_objective_assignment(
         kind: "assignment".into(),
         operation: "stopped".into(),
         request_id: request.to_owned(),
+        review_objective: None,
         input: json!({}),
     };
     let row = state
@@ -722,6 +727,7 @@ pub(super) async fn handle(
                         kind: "assignment".into(),
                         operation: "local".into(),
                         request_id: id,
+                        review_objective: None,
                         input: json!({"inputId":field(args,"inputId")?,"localDispatch":args["localDispatch"]}),
                     },
                 )
@@ -799,7 +805,14 @@ pub(super) async fn handle(
             }) {
                 return Ok(json!({"status":"waiting","requestId":b.request_id}));
             }
-            let proof = json!({"requestId":b.request_id,"inputId":input_id,"turnId":turn_id,"answerReceiptId":answer_receipt});
+            let outcome = text_field(args, "result")?;
+            let mut proof = json!({"requestId":b.request_id,"inputId":input_id,"turnId":turn_id,"answerReceiptId":answer_receipt});
+            if row.answer.is_none()
+                && args["turnState"] == "completed"
+                && outcome.contains("```deskfleet-result")
+            {
+                proof["checkCheckout"] = json!(true);
+            }
             // Bind a result to the original input and its terminal turn, including callbacks
             // that arrive before a create receipt has returned to the coordinator.
             let verify = Delivery {
@@ -810,17 +823,30 @@ pub(super) async fn handle(
                 to: &addr,
                 proof: Some(proof),
             };
-            if let Err(error) = verify.machine(state, &row.id, None).await {
-                state
-                    .store
-                    .finish_session_exchange(&row, true, false, Some(error.message.to_string()))
-                    .await?;
-                return Err(error);
-            }
-            let outcome = text_field(args, "result")?;
-            let envelope = json!({"worker":{"machineId":addr.machine_id, "registrationId":addr.registration_id,
+            let verified = match verify.machine(state, &row.id, None).await {
+                Ok(verified) => verified,
+                Err(error) => {
+                    state
+                        .store
+                        .finish_session_exchange(&row, true, false, Some(error.message.to_string()))
+                        .await?;
+                    return Err(error);
+                }
+            };
+            let mut envelope = json!({"worker":{"machineId":addr.machine_id, "registrationId":addr.registration_id,
                 "sessionId":addr.session_id,"turnId":turn_id,"inputId":input_id,"history":args["history"],"answerReceiptId":answer_receipt},
                 "state":args["turnState"],"result":outcome});
+            // Only the host verifying this terminal turn can supply the commit.
+            // A redelivery retains the original observation, even after checkout changes.
+            let checkout = match &row.answer {
+                Some(answer) => serde_json::from_str::<Value>(answer)
+                    .map_err(|_| ApiError::internal())?["worker"]["checkoutRevision"]
+                    .clone(),
+                None => verified["checkoutRevision"].clone(),
+            };
+            if checkout.is_string() {
+                envelope["worker"]["checkoutRevision"] = checkout;
+            }
             let row = state
                 .store
                 .answer_session_exchange(&row, &envelope.to_string())
@@ -835,7 +861,27 @@ pub(super) async fn handle(
                     b.request_id, addr.session_id, turn_id, outcome
                 )
             };
-            send(state, team, &row, &b, &addr, true, &text).await
+            let receipt = send(state, team, &row, &b, &addr, true, &text).await?;
+            // Delivery is already durable. Failure to schedule a dependent
+            // review must not turn it into a second worker message.
+            if b.owner.machine_id.is_none()
+                && let Some(login_id) = b.login_id.as_deref()
+                && let Some(objective_key) = b.review_objective.as_deref()
+                && receipt["delivery"]["deliveryId"].is_string()
+                && let Err(error) = super::team_objective::start_review(
+                    state,
+                    team,
+                    &row,
+                    &b.owner.session_id,
+                    login_id,
+                    &b.request_id,
+                    objective_key,
+                )
+                .await
+            {
+                tracing::warn!(code = %error.code, "stored review awaits coordinator reconciliation");
+            }
+            Ok(receipt)
         }
         _ => Err(ApiError::bad("unsupported collaboration operation")),
     }

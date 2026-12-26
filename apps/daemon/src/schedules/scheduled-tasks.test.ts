@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { execFileSync } from "node:child_process"
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -6,6 +7,7 @@ import test from "node:test"
 import type { AgentActor, AgentCommand, AgentEvent, AgentSnapshot } from "@deskfleet/protocol/agent"
 import type { ScheduleInput, ScheduleRun, ScheduledTask } from "@deskfleet/protocol/schedule"
 import { ScheduledTasks } from "./scheduled-tasks.ts"
+import { buildHostedReport, hostedSubscription, reportedOutcome } from "./hosted-reports.ts"
 
 const actor: AgentActor = { kind: "user", userId: "user-1", deviceId: "login-1" }
 const input: ScheduleInput = { title: "Review changes", prompt: "Review yesterday's commits", workspaceId: "1", enabled: true,
@@ -32,7 +34,7 @@ async function fixture(t: { after(action: () => unknown): void }) {
   const dependencies = {
     now: () => time,
     authorize: async (actor: AgentActor) => { authorizations.push(actor); if (!authorized) throw new Error("Team membership was removed"); return actor },
-    catalog: { native: { snapshot: async () => ({ workspaces: [{ id: "1" }, { id: "2" }] }) } },
+    catalog: { native: { snapshot: async () => ({ workspaces: [{ id: "1", worktrees: [{ directories: [{ path: directory }] }] }, { id: "2" }] }) } },
     providers: { get: (id: string) => { if (id !== "codex") throw new Error("Provider unavailable"); return { id } } },
     agents: {
       journal: {
@@ -97,6 +99,147 @@ async function fixture(t: { after(action: () => unknown): void }) {
     loseSubmissionResponse: () => { loseSubmissionResponse = true },
     emit: (sessionId: string) => { for (const listener of listeners) listener({ sessionId, kind: "turn" } as AgentEvent) } }
 }
+
+test("worktree schedules preflight Git and resolve the selected branch on every occurrence", async t => {
+  const f = await fixture(t)
+  const git = (...args: string[]) => execFileSync("git", ["-C", f.directory, ...args], { stdio: "pipe" })
+  const target = { kind: "new", provider: "codex", context: "worktree", baseBranch: "main" } as const
+  await assert.rejects(f.create({ target: { ...target, context: "directory" } }), /requires a new worktree/)
+  await assert.rejects(f.create({ target }), /committed HEAD/)
+  git("init", "-b", "feature")
+  git("-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-m", "fixture", "--allow-empty", "--no-gpg-sign")
+  await assert.rejects(f.create({ target }), /branch main was not found/)
+  git("branch", "main")
+  const task = await f.create({ target })
+  const run = () => f.scheduler.handle("scheduleRun", { scheduleId: task.id }, actor) as Promise<ScheduleRun>
+  git("branch", "-D", "main")
+  assert.match((await run()).error!, /branch main was not found/)
+  assert.equal(f.calls.length, 0)
+  git("branch", "main")
+  await run()
+  assert.equal(f.calls[0]?.params.baseBranch, "main")
+})
+
+async function createHosted(f: Awaited<ReturnType<typeof fixture>>, notifyOn?: ScheduledTask["notifyOn"]) {
+  execFileSync("git", ["-C", f.directory, "init", "-b", "main"])
+  execFileSync("git", ["-C", f.directory, "-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-m", "fixture", "--allow-empty", "--no-gpg-sign"])
+  const id = crypto.randomUUID()
+  const schedule = { ...input, notifyOn, target: { kind: "new", provider: "codex", context: "worktree" } }
+  const task = await f.scheduler.handle("scheduleCreate", {
+    schedule, scheduleId: id, operationId: id, [hostedSubscription]: "private-route",
+  }, actor) as ScheduledTask
+  f.dependencies.allowHostedReports = async () => true
+  return task
+}
+
+test("exceptions-only reports skip successful turns and preserve failures, blockers and uncertain results", async t => {
+  const f = await fixture(t)
+  const task = await createHosted(f, "exceptions_only")
+  assert.equal(task.notifyOn, "exceptions_only")
+  const edit = (notifyOn: string) => f.scheduler.handle("scheduleUpdate", { scheduleId: task.id, changes: { notifyOn } }, actor)
+  await assert.rejects(edit("sometimes"), /notification policy/)
+  const posts: unknown[] = []
+  async function finish(answer: string, changePolicy = false) {
+    const run = await f.scheduler.handle("scheduleRun", { scheduleId: task.id }, actor) as ScheduleRun
+    const state = f.snapshots.get(run.sessionId!)!
+    state.inputs[0]!.state = "delivered"
+    state.inputs[0]!.turnId = "30"
+    state.session.lastEventSeq = "3"
+    state.turns.push({ id: "30", sessionId: state.session.id, initialInputId: run.inputId!, dispatchCommandId: "20",
+      runGeneration: 1, state: "completed", startedAt: run.startedAt, endedAt: run.startedAt })
+    f.dependencies.agents.journal.history = async () => [
+      { seq: "2", sessionId: state.session.id, turnId: "30", kind: "acp", payload: { sessionId: "p", update: {
+        sessionUpdate: "agent_message_chunk", content: { type: "text", text: answer },
+      } } },
+      { seq: "3", sessionId: state.session.id, turnId: "30", kind: "turn", payload: state.turns[0] },
+    ] as AgentEvent[]
+    f.emit(state.session.id)
+    assert.equal((await f.list())[0]!.lastRun!.reportDelivery, "pending")
+    if (changePolicy) await edit("every_run")
+    await f.scheduler.flushHostedReports(async (_, value) => { posts.push(value); return { delivered: true } })
+    return f.scheduler.snapshot()[0]!.lastRun!
+  }
+  const passed = "All checks passed\nDeskFleet outcome: success"
+  assert.partialDeepStrictEqual(await finish(passed), { outcome: "reported_success", reportDelivery: "not_requested" })
+  assert.equal(posts.length, 0)
+  for (const result of ["DeskFleet outcome: failure", "DeskFleet outcome: blocked", "No status"]) {
+    assert.equal((await finish(result)).reportDelivery, "delivered")
+  }
+  assert.equal((await finish(passed, true)).reportDelivery, "not_requested")
+  assert.equal((await finish(passed)).reportDelivery, "delivered")
+  assert.equal(posts.length, 4)
+})
+
+test("bounded failure reports remain valid Unicode at a split emoji", async t => {
+  const f = await fixture(t)
+  const prefix = "a".repeat(1023)
+  const facts = await buildHostedReport(f.dependencies.agents.journal, {
+    id: "run", state: "failed", startedAt: "", scheduledFor: "", error: prefix + "🚨",
+  }, "Title\ud800", "user-1")
+  assert.equal(facts.error, prefix + "\ufffd")
+  assert.equal(facts.title, "Title\ufffd")
+})
+
+test("hosted delivery survives restart, distinguishes failed checks, and never replicates chat text or routing", async t => {
+  const f = await fixture(t)
+  const task = await createHosted(f)
+  assert.equal(task.reportsToChat, true)
+  assert.equal(task.notifyOn, "every_run")
+  const run = await f.scheduler.handle("scheduleRun", { scheduleId: task.id }, actor) as ScheduleRun
+  const state = f.snapshots.get(run.sessionId!)!
+  state.inputs[0]!.state = "delivered"
+  state.inputs[0]!.turnId = "30"
+  state.session.lastEventSeq = "3"
+  state.turns.push({ id: "30", sessionId: state.session.id, initialInputId: "10", dispatchCommandId: "20", runGeneration: 1, state: "completed", startedAt: "2026-10-26T00:05:00Z", endedAt: "2026-10-26T00:06:00Z" })
+  const tail = "Three tests failed\nDeskFleet outcome: failure".padStart(5999, "a")
+  const answer = "🚨" + tail
+  f.dependencies.agents.journal.history = async () => [
+    { seq: "2", sessionId: state.session.id, turnId: "30", kind: "acp", payload: { sessionId: "p", update: {
+      sessionUpdate: "agent_message_chunk", content: { type: "text", text: answer },
+    } } },
+    { seq: "3", sessionId: state.session.id, turnId: "30", kind: "turn", payload: state.turns[0] },
+  ] as AgentEvent[]
+  f.emit(state.session.id)
+  assert.equal((await f.list())[0]!.lastRun!.reportDelivery, "pending")
+  const posts: unknown[] = []
+  await assert.rejects(f.scheduler.flushHostedReports(async (path, value) => {
+    assert.equal(path, "/api/daemon/schedule-report")
+    posts.push(value)
+    throw new Error("lost response")
+  }), /pending retry/)
+  assert.partialDeepStrictEqual(posts[0], { facts: { report: "\ufffd" + tail } })
+  const data = await f.list()
+  assert.equal(data[0]!.lastRun!.state, "completed")
+  assert.equal(data[0]!.lastRun!.outcome, "reported_failure")
+  assert.doesNotMatch(JSON.stringify(data), /Three tests|private-route/)
+  await f.scheduler.close()
+  const reopened = new ScheduledTasks(f.directory, f.dependencies)
+  t.after(() => reopened.close())
+  await reopened.init()
+  const send = () => reopened.flushHostedReports(async (_, value) => { posts.push(value); return { delivered: true } })
+  await send()
+  await send()
+  assert.equal(posts.length, 2)
+  assert.deepEqual(posts[1], posts[0])
+  assert.equal(reopened.snapshot()[0]!.lastRun!.reportDelivery, "delivered")
+  await reopened.handle("scheduleRun", { scheduleId: task.id }, actor)
+  for (let i = 0; i < 51; i += 1) await reopened.handle("scheduleRun", { scheduleId: task.id }, actor)
+  const history = reopened.snapshot()[0]!.runs
+  assert.equal(history.length, 51, "50 recent runs and the active overlap anchor")
+  assert.ok(history.some(item => item.state === "running"))
+  await send()
+  assert.equal(posts.length, 53, "an evicted run still delivers its report")
+  f.dependencies.allowHostedReports = async () => false
+  await reopened.handle("scheduleRun", { scheduleId: task.id }, actor)
+  await send()
+  assert.equal(posts.length, 53, "revoked host consent prevents a skipped run notification")
+  assert.equal(reopened.snapshot()[0]!.lastRun!.reportDelivery, "unavailable")
+  const adopted = await reopened.handle("scheduleUpdate", { scheduleId: task.id, changes: { enabled: false } },
+    { ...actor, userId: "another-owner" }) as ScheduledTask
+  assert.equal(adopted.reportsToChat, undefined)
+  assert.equal(reportedOutcome("Tests failed"), "unverified")
+  assert.equal(reportedOutcome("DeskFleet outcome: success\nnot finished yet"), "unverified")
+})
 
 test("a retried remote schedule command replays one receipt, including across restart", async t => {
   const f = await fixture(t)
@@ -324,9 +467,11 @@ test("unreadable active Sessions block overlap but missing Sessions do not", asy
   assert.equal(f.calls.length, 4)
 })
 
-test("retried scheduled inputs track the current turn through completion", async t => {
+for (const delivery of ["delivered", "lost response"] as const) test(`retried scheduled inputs report the latest turn (previous receipt: ${delivery})`, async t => {
   const f = await fixture(t)
-  const task = await f.create({ trigger: { kind: "manual" } })
+  const task = await createHosted(f)
+  f.dependencies.agents.journal.history = async () => []
+  const posts: unknown[] = []
   const run = await f.scheduler.handle("scheduleRun", { scheduleId: task.id }, actor) as ScheduleRun
   const state = f.snapshots.get(run.sessionId!)!
   const scheduledInput = state.inputs[0]!
@@ -340,26 +485,76 @@ test("retried scheduled inputs track the current turn through completion", async
   assert.equal(result.state, "interrupted")
   assert.equal(result.error, scheduledInput.error)
   assert.equal(result.finishedAt, "2026-10-26T00:00:01Z")
+  const first = f.scheduler.flushHostedReports(async (_, value) => {
+    posts.push(value)
+    if (delivery === "lost response") throw new Error("lost response")
+    return { delivered: true }
+  })
+  if (delivery === "lost response") await assert.rejects(first, /pending retry/)
+  else await first
+  assert.equal((await f.list())[0]!.lastRun!.reportDelivery, delivery === "delivered" ? "delivered" : "pending")
 
   scheduledInput.state = "dispatching"
   scheduledInput.turnId = "31"
   scheduledInput.error = undefined
   state.turns.push({ id: "31", sessionId: state.session.id, initialInputId: scheduledInput.id, dispatchCommandId: "21", runGeneration: 2,
     state: "running", startedAt: "2026-10-26T00:01:00Z" })
-  f.emit(state.session.id)
-  result = (await f.list())[0]!.lastRun!
+  let scheduler = f.scheduler
+  if (delivery === "lost response") {
+    // Crash after the input retry commits, before the scheduler sees the event.
+    await scheduler.close()
+    scheduler = new ScheduledTasks(f.directory, f.dependencies)
+    t.after(() => scheduler.close())
+    await scheduler.init()
+  } else f.emit(state.session.id)
+  const lastRun = async () => (await scheduler.handle("scheduleList", {}, actor) as ScheduledTask[])[0]!.lastRun!
+  result = await lastRun()
   assert.equal(result.state, "running")
   assert.equal(result.error, undefined)
   assert.equal(result.finishedAt, undefined)
+  assert.equal(result.reportDelivery, undefined)
 
   scheduledInput.state = "delivered"
   state.turns[1]!.state = "completed"
   state.turns[1]!.endedAt = "2026-10-26T00:02:00Z"
   f.emit(state.session.id)
-  result = (await f.list())[0]!.lastRun!
+  result = await lastRun()
   assert.equal(result.state, "completed")
   assert.equal(result.error, undefined)
   assert.equal(result.finishedAt, "2026-10-26T00:02:00Z")
+  assert.equal(result.reportDelivery, "pending")
+  await scheduler.flushHostedReports(async (_, value) => { posts.push(value); return { delivered: true } })
+  assert.equal(posts.length, 2)
+  assert.partialDeepStrictEqual(posts[0], { runId: run.id, facts: { turnId: "30", state: "interrupted" } })
+  assert.partialDeepStrictEqual(posts[1], { runId: run.id, facts: { turnId: "31", state: "completed", outcome: "unverified" } })
+  assert.equal((await lastRun()).reportDelivery, "delivered")
+})
+
+test("a late receipt for the first interruption cannot acknowledge a second interrupted turn", async t => {
+  const f = await fixture(t)
+  const task = await createHosted(f)
+  const run = await f.scheduler.handle("scheduleRun", { scheduleId: task.id }, actor) as ScheduleRun
+  const state = f.snapshots.get(run.sessionId!)!
+  const interrupt = async (id: string) => {
+    const scheduled = state.inputs[0]!
+    scheduled.state = "failed"
+    scheduled.turnId = id
+    state.turns.push({ id, sessionId: state.session.id, initialInputId: scheduled.id, dispatchCommandId: id,
+      runGeneration: state.turns.length + 1, state: "interrupted",
+      startedAt: "2026-10-26T00:00:00Z", endedAt: "2026-10-26T00:00:01Z" })
+    f.emit(state.session.id)
+    assert.equal((await f.list())[0]!.lastRun!.turnId, id)
+  }
+  await interrupt("30")
+  await f.scheduler.flushHostedReports(async () => {
+    await interrupt("31")
+    return { delivered: true }
+  })
+  assert.equal((await f.list())[0]!.lastRun!.reportDelivery, "pending")
+  const posts: unknown[] = []
+  await f.scheduler.flushHostedReports(async (_, value) => { posts.push(value); return { delivered: true } })
+  assert.partialDeepStrictEqual(posts[0], { runId: run.id, facts: { turnId: "31", state: "interrupted" } })
+  assert.equal((await f.list())[0]!.lastRun!.reportDelivery, "delivered")
 })
 
 test("every dispatch revalidates Team membership and failures are not retried", async t => {

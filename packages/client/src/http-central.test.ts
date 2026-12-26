@@ -131,6 +131,33 @@ test("reads work separately from the selected conversation's history", async () 
   await expectRequest(f.fetch, 2, url + "?machineId=machine%2F7", { method: "GET" })
 })
 
+test("binds stop and stop recovery to the exact conversation and task", async () => {
+  const f = setup()
+  f.fetch.mockImplementation(async input => {
+    captureBody(input)
+    return new Response(null, { status: 204 })
+  })
+  const path = "https://fleet.example/api/teams/team%2F1/super-agent/sessions/session%2F1/work/stop"
+  const assignment = { kind: "assignment", requestId: "worker-1" } as const
+  const recovery = { kind: "objective", objectiveId: "goal-1", revision: 3, resumeOnly: true } as const
+  await f.client.stopSuperAgentWork("team/1", "session/1", assignment)
+  await f.client.stopSuperAgentWork("team/1", "session/1", recovery, "machine/7")
+  await expectRequest(f.fetch, 1, path, { method: "POST", body: JSON.stringify(assignment) })
+  await expectRequest(f.fetch, 2, path + "?machineId=machine%2F7", { method: "POST", body: JSON.stringify(recovery) })
+})
+
+test("edits personal memory with the revision read in the selected Team", async () => {
+  const f = setup()
+  const path = "https://fleet.example/api/teams/team%2F1/super-agent/memory"
+  const note = { key: "language", fact: "Use Japanese", kind: "preference", revision: 2, updatedAt: 123 }
+  const edit = { operationId: "op", action: "confirm", key: note.key, revision: note.revision } as const
+  f.responses.push({ notes: [], history: [], suggestions: [note] }, { ok: true, status: "saved" })
+  expect((await f.client.superAgentMemory("team/1")).suggestions).toEqual([note])
+  expect(await f.client.editSuperAgentMemory("team/1", edit)).toEqual({ ok: true, status: "saved" })
+  await expectRequest(f.fetch, 1, path, { method: "GET" })
+  await expectRequest(f.fetch, 2, path, { method: "POST", body: JSON.stringify(edit) })
+})
+
 test("routes hosted lifecycle commands to the selected Team and Session", async () => {
   const f = setup()
   f.fetch.mockImplementation(async input => {

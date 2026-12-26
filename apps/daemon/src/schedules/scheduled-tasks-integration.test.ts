@@ -43,7 +43,7 @@ test("machine scheduling uses real Session persistence, retains approvals, and r
     target: { kind: "new", provider: configured.id, context: "directory" }, trigger: { kind: "interval", minutes: 1 },
   } }, actor) as ScheduledTask
   const run = await runtime.current.operations.handle("scheduleRun", { scheduleId: task.id }, actor) as ScheduleRun
-  assert.equal(run.state, "running")
+  assert.equal(run.state, "running", run.error)
   assert.ok(run.sessionId)
   const first = await until(() => runtime.current.agents.journal.read(run.sessionId!), state => state.permissions.some(value => value.state === "pending"))
   assert.equal(first.session.title, "Inspect changes")
@@ -105,7 +105,7 @@ test("YOLO schedules create Sessions that auto-approve Agent permissions", async
   } }, actor) as ScheduledTask
   assert.equal(task.yolo, true)
   const run = await runtime.current.operations.handle("scheduleRun", { scheduleId: task.id }, actor) as ScheduleRun
-  assert.equal(run.state, "running")
+  assert.equal(run.state, "running", run.error)
   assert.ok(run.sessionId)
   const snapshot = await until(() => runtime.current.agents.journal.read(run.sessionId!), state =>
     state.session.yolo === true && state.permissions.some(value => value.state === "resolved"))

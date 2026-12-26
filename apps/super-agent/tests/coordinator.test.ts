@@ -132,7 +132,7 @@ test("schedule and work use the active sender, reject worker writes and preserve
   const person = caller()
   const session: ToolContext["session"] = person
   const ctx = { session, callId: "call", abortSignal: new AbortController().signal } as ToolContext
-  const input = { ...assignment, time: "09:00", timeZone: "Asia/Shanghai", title: "Daily" }
+  const input = { ...assignment, time: "09:00", timeZone: "Asia/Shanghai", title: "Daily", baseBranch: "main", notifyOn: "exceptions_only" }
   const ids: string[] = []
   t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
     const principal = new Headers(init.headers).get("eve-forwarded-principal")!
@@ -142,14 +142,15 @@ test("schedule and work use the active sender, reject worker writes and preserve
     assert.equal(params.name, "deskfleet_remote_schedule_create")
     const { operationId, schedule } = params.arguments
     ids.push(operationId)
-    assert.deepEqual(schedule.target, { kind: "new", provider: "codex", context: "worktree" })
+    assert.deepEqual(schedule.target, { kind: "new", provider: "codex", context: "worktree", baseBranch: "main" })
     assert.deepEqual(schedule.trigger, { kind: "daily", time: input.time, timeZone: input.timeZone })
-    const text = JSON.stringify({ ...schedule, id: "daily", enabled: ids.length === 1 })
+    assert.equal(schedule.notifyOn, "exceptions_only")
+    const text = JSON.stringify({ ...schedule, id: "daily", enabled: ids.length === 1, reportsToChat: true })
     return Response.json({ result: { content: [{ type: "text", text }] } })
   })
   assert.deepEqual(await readWork(ctx), [{ status: "needs_you" }])
   const result = await schedule.execute(input, ctx)
-  assert.partialDeepStrictEqual(result, { scheduleId: "daily" })
+  assert.partialDeepStrictEqual(result, { scheduleId: "daily", reportsToChat: true, notifyOn: "exceptions_only", target: { baseBranch: "main" } })
   assert.partialDeepStrictEqual(await schedule.execute(input, ctx), { enabled: false })
   person.auth.current.attributes.userRequestHash = ""
   await assert.rejects(async () => schedule.execute(input, ctx), /confirm/)

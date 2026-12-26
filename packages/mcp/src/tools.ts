@@ -35,6 +35,7 @@ const sessionFields = {
   title: id,
   prompt: id,
   baseBranch: id,
+  reviewRevision: { type: "string", pattern: "^(?:[0-9a-f]{40}|[0-9a-f]{64})$", description: "Full commit supplied by an independent review assignment. Requires worktree and excludes baseBranch." },
   allowConcurrentDirectory: {
     type: "boolean",
     description: "Override the concurrent directory conflict guard when another active directory Session is already running in the same Workspace. Prefer context='worktree' for Git Workspaces.",

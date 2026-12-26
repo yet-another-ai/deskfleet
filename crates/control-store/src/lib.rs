@@ -31,7 +31,9 @@ mod teams;
 mod turn_settings;
 mod turn_usage;
 
-pub use cloud_agent_memory::CloudAgentNote;
+pub use cloud_agent_memory::{
+    CloudAgentMemory, CloudAgentMemoryEdit, CloudAgentNote, MemoryAction, MemoryStatus, NoteKind,
+};
 pub use cloud_agent_requests::CloudPrewarm;
 pub use cloud_sessions::{CloudMeterCursor, CloudSessionGuard, CloudSessionSummary};
 pub use cloud_sync::CloudSyncRecord;

@@ -58,11 +58,17 @@ export interface SuperAgentSession {
 
 /** Scoped to the assigning user and conversation. Worker links are issued only
  * while the recipient registration confirms access to the assignment. */
-export type SuperAgentWorkStatus = "planned" | "working" | "reviewing" | "waiting" | "needs_you" | "blocked" | "stopped" | "completed"
+export type SuperAgentWorkStatus = "planned" | "working" | "reviewing" | "waiting" | "needs_you" | "blocked" | "stopped" | "completed" | "reported" | "unverified" | "unavailable" | "stopping"
+
+export type StopSuperAgentWork = { resumeOnly?: boolean } & (
+  | { kind: "assignment"; requestId: string }
+  | { kind: "objective"; objectiveId: string; revision: number }
+)
 
 export interface SuperAgentWork {
   objectiveId?: string
   revision?: number
+  blocker?: string
   title: string
   status: SuperAgentWorkStatus
   updatedAt: number

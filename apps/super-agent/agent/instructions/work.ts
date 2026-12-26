@@ -7,7 +7,7 @@ export default defineDynamic(async ctx => {
   const brief = await ctx.memo(["work", ctx.turn.id, ctx.session.auth.current?.principalId ?? ""], async () => {
     try {
       const work = await readWork({ session: ctx.session, abortSignal: AbortSignal.timeout(3500) })
-      const open = work.filter(item => !["completed", "stopped"].includes(String(item.status)))
+      const open = work.filter(item => !["completed", "reported", "unverified", "stopped"].includes(String(item.status)))
       const recent = work.filter(item => !open.includes(item))
       const items = [...open, ...recent].slice(0, 8).map(item => ({
         ...item, workers: Array.isArray(item.workers) ? item.workers.slice(0, 6) : [],

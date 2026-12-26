@@ -6,7 +6,7 @@ use super::{ApiError, AppState, Objective, PeerActor, Result, Value, exchanges, 
 use deskfleet_control_store::session_exchanges::SessionExchange;
 use futures_util::{StreamExt, stream};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
@@ -17,6 +17,10 @@ enum Status {
     Planned,
     Reviewing,
     Waiting,
+    Reported,
+    Unverified,
+    Unavailable,
+    Stopping,
     Blocked,
     Completed,
     Stopped,
@@ -47,6 +51,8 @@ struct Work {
     revision: Option<u32>,
     title: String,
     status: Status,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    blocker: Option<String>,
     workers: Vec<Worker>,
     updated_at: i64,
 }
@@ -70,9 +76,11 @@ fn receipt_status(row: &SessionExchange) -> Status {
         .as_deref()
         .and_then(|a| serde_json::from_str::<Value>(a).ok())
     {
-        Some(result) if result["state"] == "completed" => Status::Completed,
+        // A terminal provider turn can also report failure or ask a question.
+        // Only an accepted objective has a verified task-level completion.
+        Some(result) if result["state"] == "completed" => Status::Reported,
         Some(result) if result["state"] == "cancelled" => Status::Stopped,
-        _ => Status::Blocked,
+        _ => Status::Unverified,
     }
 }
 
@@ -90,7 +98,8 @@ fn branch_status(branch: &Branch, receipt: Option<&SessionExchange>) -> Status {
         return Status::Blocked;
     }
     match receipt.map(receipt_status) {
-        Some(Status::Completed) => Status::Reviewing,
+        Some(Status::Reported) => Status::Reviewing,
+        Some(Status::Unverified) => Status::Blocked,
         Some(status) => status,
         None => Status::Planned,
     }
@@ -100,14 +109,21 @@ fn summary(work: &Work) -> Status {
     if work.objective_id.is_none() {
         return work.workers[0].status;
     }
-    if matches!(work.status, Status::Stopped | Status::Completed) {
+    if matches!(
+        work.status,
+        Status::Stopping | Status::Stopped | Status::Completed
+    ) {
         return work.status;
     }
     let has = |status| work.workers.iter().any(|w| w.status == status);
     if has(Status::NeedsYou) {
         Status::NeedsYou
+    } else if has(Status::Stopping) {
+        Status::Stopping
     } else if work.status == Status::Blocked || has(Status::Blocked) {
         Status::Blocked
+    } else if has(Status::Unavailable) {
+        Status::Unavailable
     } else if has(Status::Working) {
         Status::Working
     } else if work.status == Status::Reviewing || has(Status::Reviewing) {
@@ -132,7 +148,20 @@ fn project_objective(
     let mut updated_at = row.updated_at;
     let mut workers = Vec::with_capacity(objective.branches.len());
     for branch in &objective.branches {
-        let request_id = branch.current().map(|a| a.request_id.clone());
+        // Invalidating an attempt fences new work, but does not prove that
+        // its registration stopped the provider. Keep the pending receipt.
+        let stopping =
+            branch
+                .stopped
+                .then(|| {
+                    branch.attempts.iter().rev().find(|a| {
+                        matches!(a.stop_status.as_deref(), Some("pending" | "unconfirmed"))
+                    })
+                })
+                .flatten();
+        let request_id = stopping
+            .or_else(|| branch.current())
+            .map(|a| a.request_id.clone());
         let receipt = request_id.as_ref().and_then(|id| receipts.get(id));
         if let Some(receipt) = receipt {
             updated_at = updated_at.max(receipt.updated_at);
@@ -140,7 +169,11 @@ fn project_objective(
         workers.push(Worker {
             key: branch.plan.key.clone(),
             role: branch.plan.role,
-            status: branch_status(branch, receipt),
+            status: if stopping.is_some() {
+                Status::Stopping
+            } else {
+                branch_status(branch, receipt)
+            },
             input_kind: None,
             request_id,
             machine_id: None,
@@ -152,6 +185,7 @@ fn project_objective(
         }
     }
     let status = match objective.status() {
+        "stopped" if workers.iter().any(|w| w.status == Status::Stopping) => Status::Stopping,
         "stopped" => Status::Stopped,
         "accepted" => Status::Completed,
         "blocked" => Status::Blocked,
@@ -163,6 +197,9 @@ fn project_objective(
         revision: Some(objective.revision),
         title: label(&objective.criteria),
         status,
+        // Only the coordinator's validation error belongs here. Worker
+        // messages and evidence still require a live access check.
+        blocker: objective.blocker.filter(|_| status == Status::Blocked),
         workers,
         updated_at,
     })
@@ -263,6 +300,9 @@ async fn refresh_workers(
     }
     for worker in work.iter_mut().flat_map(|w| &mut w.workers) {
         let Some((machine, live)) = worker.request_id.as_ref().and_then(|id| links.get(id)) else {
+            if worker.status == Status::Waiting {
+                worker.status = Status::Unavailable;
+            }
             continue;
         };
         worker.machine_id = Some((*machine).clone());
@@ -297,6 +337,7 @@ pub(crate) async fn published_work(
 ) -> Result<Vec<Value>> {
     let owner = exchanges::conversation_key(registration, session);
     let mut receipts = HashMap::new();
+    let mut confirmed_stops = HashSet::new();
     let mut targets = HashMap::new();
     let mut cursor = None;
     loop {
@@ -307,6 +348,12 @@ pub(crate) async fn published_work(
         let Some(last) = rows.last() else { break };
         cursor = Some(last.id.clone());
         for row in rows {
+            if row.binding["kind"] == "assignmentStop" {
+                if let Some(id) = row.binding["requestId"].as_str() {
+                    confirmed_stops.insert(id.to_owned());
+                }
+                continue;
+            }
             if row.binding["kind"] != "assignment" {
                 continue;
             }
@@ -342,10 +389,17 @@ pub(crate) async fn published_work(
             continue;
         };
         let title = label(input["title"].as_str().unwrap_or(prompt));
-        let status = receipt_status(&row);
+        let status = if row.superseded_by.as_deref() == Some(row.id.as_str())
+            && !confirmed_stops.contains(&id)
+        {
+            Status::Stopping
+        } else {
+            receipt_status(&row)
+        };
         work.push(Work {
             objective_id: None,
             revision: None,
+            blocker: None,
             workers: vec![Worker {
                 key: label(input["provider"].as_str().unwrap_or("")),
                 role: Role::Work,
@@ -363,7 +417,10 @@ pub(crate) async fn published_work(
     work.sort_by_key(|w| std::cmp::Reverse(w.updated_at));
     let mut recent = 0;
     work.retain(|w| {
-        if matches!(w.status, Status::Completed | Status::Stopped) {
+        if matches!(
+            w.status,
+            Status::Completed | Status::Stopped | Status::Reported | Status::Unverified
+        ) {
             recent += 1;
             return recent <= 8;
         }
@@ -384,8 +441,8 @@ pub(crate) async fn published_work(
     }
     work.sort_by_key(|w| match w.status {
         Status::NeedsYou => 0,
-        Status::Blocked => 1,
-        Status::Completed | Status::Stopped => 3,
+        Status::Blocked | Status::Unavailable | Status::Stopping => 1,
+        Status::Completed | Status::Stopped | Status::Reported | Status::Unverified => 3,
         _ => 2,
     });
     Ok(work.iter().map(|task| json!(task)).collect())

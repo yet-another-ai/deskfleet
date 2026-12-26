@@ -10,6 +10,7 @@ import { HistorySync, type HistoryProgress } from "./history-sync.ts"
 import { SyncLane } from "./sync-lane.ts"
 
 type Post = (path: string, value: unknown) => Promise<unknown>
+type ScheduleSource = Pick<ScheduledTasks, "snapshot" | "onChanged"> & Partial<Pick<ScheduledTasks, "flushHostedReports">>
 interface SyncEntry {
   session: AgentSessionRecord
   commandRevision: string
@@ -26,7 +27,7 @@ export class CentralSync {
   readonly #post: Post
   readonly #providers: AgentProviders
   readonly #providerUpdates: Pick<ProviderUpdates, "snapshot" | "onChanged"> | undefined
-  readonly #schedules: Pick<ScheduledTasks, "snapshot" | "onChanged"> | undefined
+  readonly #schedules: ScheduleSource | undefined
   readonly #desktopSupported: () => Promise<boolean>
   readonly #superAgent: boolean
   #history: HistorySync
@@ -40,7 +41,14 @@ export class CentralSync {
     if (this.#schedules) await this.#post("/api/daemon/schedules", { tasks: this.#schedules.snapshot() })
   }, 250)
   readonly #replay = new SyncLane(manual => this.#uploadHistory(manual), 250)
-  readonly #lanes = [this.#directory, this.#live, this.#tasks, this.#replay]
+  readonly #reports = new SyncLane(async () => {
+    const epoch = this.#epoch
+    await this.#schedules?.flushHostedReports?.((path, body) => {
+      if (!this.#enabled || this.#epoch !== epoch) throw new Error("Schedule report interrupted")
+      return this.#post(path, body)
+    })
+  }, 250)
+  readonly #lanes = [this.#directory, this.#live, this.#tasks, this.#reports, this.#replay]
   #members?: Set<string>
   #archives: Record<string, { archiveState: string }> = {}
   #enabled = false
@@ -49,7 +57,7 @@ export class CentralSync {
   #ready = false
   #inventoryOrder: Promise<void> = Promise.resolve()
 
-  constructor(agents: AgentSessions, catalog: DaemonCatalog, providers: AgentProviders, post: Post, desktopSupported: () => Promise<boolean> = supportsDesktop, schedules?: Pick<ScheduledTasks, "snapshot" | "onChanged">, providerUpdates?: Pick<ProviderUpdates, "snapshot" | "onChanged">, superAgent = false, index?: Index) {
+  constructor(agents: AgentSessions, catalog: DaemonCatalog, providers: AgentProviders, post: Post, desktopSupported: () => Promise<boolean> = supportsDesktop, schedules?: ScheduleSource, providerUpdates?: Pick<ProviderUpdates, "snapshot" | "onChanged">, superAgent = false, index?: Index) {
     this.#agents = agents; this.#catalog = catalog; this.#post = post
     this.#providers = providers
     this.#providerUpdates = providerUpdates
@@ -72,7 +80,10 @@ export class CentralSync {
       this.changed(id)
     }), catalog.onChange(() => this.changed()), providers.onChanged(() => this.changed())]
     if (providerUpdates) this.#unsubscribe.push(providerUpdates.onChanged(() => this.changed()))
-    if (schedules) this.#unsubscribe.push(schedules.onChanged(() => this.#tasks.request()))
+    if (schedules) this.#unsubscribe.push(schedules.onChanged(() => {
+      this.#tasks.request()
+      this.#reports.request()
+    }))
   }
 
   #newHistory(): HistorySync {
@@ -85,6 +96,7 @@ export class CentralSync {
     this.#enabled = true
     this.#directory.request()
     this.#tasks.request()
+    this.#reports.request()
     for (const lane of this.#lanes) lane.enable()
   }
 
@@ -213,7 +225,7 @@ export class CentralSync {
       const lanes = await Promise.allSettled([this.#live.flush(), this.#replay.flush()])
       for (const lane of lanes) if (lane.status === "rejected") throw lane.reason
     })()
-    const results = await Promise.allSettled([tasks, data])
+    const results = await Promise.allSettled([tasks, data, this.#reports.flush()])
     for (const result of results) if (result.status === "rejected") throw result.reason
   }
 
