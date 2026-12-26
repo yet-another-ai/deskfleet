@@ -2441,7 +2441,7 @@ for (const { file, steps } of historyTraces()) test(`Quint Session history ${fil
     agentEvent(end, "turn", snapshot.turns[0]!),
   ]
   for (const event of events) event.turnId = input.turnId
-  const peer = historyPeer(steps, events, snapshot)
+  const peer = historyPeer(steps, events, snapshot, receive)
   accelerated = ranges = true
   platformClient.agent.history = {
     available: peer.online, list: async () => [], snapshot: async () => snapshot,
@@ -2651,6 +2651,46 @@ test("a backlog receipt inside the previous answer is never a restore or search 
   await store.scanHistory("30", events => { batches.push(events[0]!.seq); return true })
   // Turn seven was queued mid-way through turn six.
   expect(batches).toEqual(["1", "15"])
+})
+
+test.each([600, 1800])("reaching the other edge of a %i px page supersedes a slow prepend", async height => {
+  accelerated = true
+  pagedSession()
+  const store = useAgentSessionsStore()
+  await store.open("30")
+  await store.pageHistory("30", { seq: "80" })
+  const view = store.views["30"]!
+  const last = view.events.at(-1)!.seq
+  const root = document.createElement("div")
+  Object.defineProperties(root, { clientHeight: { value: 600 }, scrollHeight: { value: height } })
+  const slow = deferred<void>()
+  const prepare = vi.fn().mockReturnValueOnce(slow.promise)
+  let history!: ReturnType<typeof useConversationHistory>
+  const wrapper = mount(defineComponent({
+    setup() {
+      history = useConversationHistory(() => ({ view, store, prepare }), ref(root), ref(false))
+      return () => null
+    },
+  }))
+  try {
+    const earlier = history.page("earlier")
+    await flushPromises()
+    expect(prepare).toHaveBeenCalledTimes(1)
+    history.edge("later", new WheelEvent("wheel", { deltaY: 120 }))
+    if (height > 600) {
+      expect(prepare).toHaveBeenCalledTimes(1)
+      root.scrollTop = height - 600
+      history.edge("later")
+    }
+    await flushPromises()
+    expect(view.events.some(event => Number(event.seq) === Number(last) + 1)).toBe(true)
+    expect(view.paging).toBe(false)
+    const newer = view.events
+    slow.resolve()
+    expect(await earlier).toBe(false)
+    expect(view.events).toBe(newer)
+    expect(view.pageError).toBeUndefined()
+  } finally { slow.resolve(); wrapper.unmount() }
 })
 
 test.each(["reversal", "resize", "reversal after resize"])("a %s while paging within one row preserves the reader's intent", async change => {

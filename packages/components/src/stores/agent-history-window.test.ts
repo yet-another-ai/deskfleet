@@ -25,7 +25,7 @@ function history(cached = false) {
   const writePage = vi.fn(async () => {})
   const showTail = vi.fn((_id: string, tail?: AgentEvent[]) => { view.events = tail ?? events.slice(6) })
   const reader = useAgentHistoryWindow({
-    views: shallowRef({ "30": view }), anchors: new Map(),
+    views: shallowRef({ "30": view }), anchors: new Map(), pendingRepair: () => undefined,
     journal: { ordered: () => events.slice(6), journalTail: () => events.at(-1)!.seq, previewAfter: () => [], showTail },
     cache: { readPage: async () => cached ? events.slice(0, 6) : undefined, writePage },
     range: (id, active) => ({ id, active, committed: new Map(), staged: new Map(), page }),
@@ -89,6 +89,17 @@ test("sizing a cold page yields before serializing the rest of a cancelled turn"
   expect(result).toEqual([])
   expect(stringify).toHaveBeenCalledWith(events.at(-1))
   expect(stringify).not.toHaveBeenCalledWith(events[0])
+})
+
+test("a detached page at an unresolved gap cannot report progress by publishing itself again", async () => {
+  const { reader, view, events, showTail } = history()
+  view.hasLater = true
+  const original = view.events
+  events.push(agentEvent(32, "input", agentInput({ acceptedSeq: "32" })))
+  expect(await reader.pageHistory("30", "later")).toBe(false)
+  expect(view.events).toBe(original)
+  expect(view.hasLater).toBe(true)
+  expect(showTail).not.toHaveBeenCalled()
 })
 
 test("a moved anchor and a new commit during preparation both survive the final page swap", async () => {

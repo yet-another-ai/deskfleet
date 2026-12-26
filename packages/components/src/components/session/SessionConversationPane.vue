@@ -69,7 +69,7 @@ const content = useTemplateRef<HTMLElement>("content")
 const overlay = useTemplateRef<HTMLElement>("overlay")
 const { height: overlayHeight } = useElementSize(overlay, { width: 0, height: 140 }, { box: "border-box" })
 const followBottom = ref(true)
-const navigation = useConversationHistory(() => props.history, scroller, followBottom)
+const navigation = useConversationHistory(() => props.history, scroller, followBottom, () => saveReading(props.readingId))
 const showPaging = ref(false)
 const pagingDelay = useTimeoutFn(() => { showPaging.value = true }, 300, { immediate: false })
 watchImmediate(() => props.history?.view.paging, paging => {

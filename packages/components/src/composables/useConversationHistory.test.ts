@@ -99,6 +99,38 @@ test("leaving during print preparation cancels the old request without printing 
   } finally { wrapper.unmount() }
 })
 
+test("a short page accepts an outward wheel while an automatic fill is still pending", async () => {
+  const { wrapper, view, history, page, root } = await setup()
+  try {
+    const read = deferred<void>()
+    page.mockImplementationOnce(async (_id, _target, _prepare, active) => {
+      view.paging = true
+      await read.promise
+      return active!()
+    }).mockImplementationOnce(async () => { view.paging = false; return true })
+    Object.defineProperties(root, { clientHeight: { value: 600 }, scrollHeight: { value: 600 } })
+    const fill = history.page("fill")
+    history.edge("earlier", new WheelEvent("wheel", { deltaY: -70 }))
+    expect(page.mock.calls.map(call => call[1])).toEqual(["fill", "earlier"])
+    read.resolve()
+    expect(await fill).toBe(false)
+  } finally { wrapper.unmount() }
+})
+
+test("an earlier page error does not block a wheel towards newer events", async () => {
+  const { wrapper, view, history, page, root } = await setup()
+  try {
+    view.hasLater = true
+    Object.defineProperties(root, { clientHeight: { value: 600 }, scrollHeight: { value: 600 } })
+    page.mockImplementationOnce(async () => { view.pageError = "offline"; return false })
+    history.edge("earlier", new WheelEvent("wheel", { deltaY: -70 }))
+    await flushPromises()
+    history.edge("earlier", new WheelEvent("wheel", { deltaY: -70 }))
+    history.edge("later", new WheelEvent("wheel", { deltaY: 70 }))
+    expect(page.mock.calls.map(call => call[1])).toEqual(["earlier", "later"])
+  } finally { wrapper.unmount() }
+})
+
 test("a failed edge read pauses automatic paging until retry, then permits moving back toward live events", async () => {
   const { wrapper, view, history, follow, root, page } = await setup()
   try {

@@ -115,15 +115,57 @@ test("a cached preview waits for the authoritative suffix before restoring the r
 
 async function shortHistory() {
   const snapshot = agentSnapshot()
+  const input = agentInput({ state: "delivered", acceptedSeq: "2" })
+  snapshot.inputs = [input]
+  snapshot.session.lastEventSeq = "3"
   const view = reactive({
-    snapshot, events: [agentEvent(2, "input", agentInput())], loading: false, error: null,
+    snapshot, events: [agentEvent(2, "input", input)], loading: false, error: null,
     historySeq: "3", snapshotSeq: "3", hasEarlier: true, hasLater: true, paging: false,
   })
   const pageHistory = vi.fn<ConversationHistory["store"]["pageHistory"]>().mockResolvedValue(true)
-  const pane = await mountPane([], "30", { view, store: { pageHistory, finishPrint: vi.fn(), scanHistory: vi.fn(), setHistoryAnchor: vi.fn() } })
+  const setHistoryAnchor = vi.fn<ConversationHistory["store"]["setHistoryAnchor"]>()
+  const pane = await mountPane([], "30", { view, store: { pageHistory, finishPrint: vi.fn(), scanHistory: vi.fn(), setHistoryAnchor } })
   const root = pane.get<HTMLElement>("[data-session-scroll-viewport]")
-  return { view, pane, root, pageHistory }
+  return { view, pane, root, pageHistory, setHistoryAnchor }
 }
+
+async function wheelToLastPage(height: number) {
+  const reading = useConversationReadingStore().session("30")
+  reading.scroll = { top: 0, bottom: false, anchor: { row: "input-40", seq: "2", offset: 0 } }
+  const { view, pane, root, pageHistory, setHistoryAnchor } = await shortHistory()
+  const row = root.get("[data-conversation-row]").element
+  vi.spyOn(row, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 400, 80))
+  Object.defineProperties(root.element, {
+    clientHeight: { value: 600 }, scrollHeight: { get: () => view.hasLater ? 600 : height },
+  })
+  pageHistory.mockImplementationOnce(async () => {
+    const input = agentInput({ id: "41", state: "delivered", acceptedSeq: "3" })
+    view.snapshot.inputs.push(input)
+    view.events.push(agentEvent(3, "input", input))
+    view.hasLater = false
+    return true
+  })
+  await root.trigger("wheel", { deltaY: 70 })
+  await flushPromises()
+  expect(pageHistory).toHaveBeenCalledWith("30", "later", undefined, expect.any(Function))
+  expect(setHistoryAnchor).toHaveBeenCalledWith("30", "2")
+  return { pane, root, reading, setHistoryAnchor }
+}
+
+test("reaching a short last page resumes following and clears the reading anchor without a scroll event", async () => {
+  const { pane, reading, setHistoryAnchor } = await wheelToLastPage(600)
+  expect(pane.find("[data-scroll-to-bottom]").exists()).toBe(false)
+  expect(reading.scroll).toMatchObject({ top: 0, bottom: true })
+  expect(reading.scroll?.anchor).toBeUndefined()
+  expect(setHistoryAnchor).toHaveBeenLastCalledWith("30", undefined)
+})
+
+test("a taller last page keeps the reader at the join until they scroll to the bottom", async () => {
+  const { pane, root, reading } = await wheelToLastPage(1800)
+  expect(pane.find("[data-scroll-to-bottom]").exists()).toBe(true)
+  expect(root.element.scrollTop).toBe(0)
+  expect(reading.scroll?.bottom).toBe(false)
+})
 
 test("a wheel can leave a short page and reverse at the joining edge without a scroll event", async () => {
   const { view, pane, root, pageHistory } = await shortHistory()

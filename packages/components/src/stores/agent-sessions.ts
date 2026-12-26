@@ -502,7 +502,7 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
     }
   }
   const { pageHistory, finishPrint, cancelPages, scanHistory, setHistoryAnchor } = useAgentHistoryWindow({
-    views, journal: historyJournal, cache, anchors, range: historyRange,
+    views, journal: historyJournal, cache, anchors, range: historyRange, pendingRepair: id => reads.get(id),
   })
   async function checkpoint(id: string, history?: typeof api.history) {
     if (!history) return { snapshot: await call("_deskfleet/session/subscribe", { sessionId: id }) }

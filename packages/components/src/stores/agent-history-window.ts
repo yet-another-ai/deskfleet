@@ -14,12 +14,13 @@ interface Options {
   journal: Pick<ReturnType<typeof useAgentSessionJournal>, "journalTail" | "ordered" | "showTail" | "previewAfter">
   cache?: Pick<ConversationCache, "readPage" | "writePage">
   anchors: Map<string, string>
+  pendingRepair(id: string): Promise<void> | undefined
   range(id: string, active: () => boolean): HistoryRange
 }
 
 /** Reader pages never populate the live journal or run command side effects. */
-export function useAgentHistoryWindow({ views, journal, cache, anchors, range }: Options) {
-  const requests = new Map<string, symbol>()
+export function useAgentHistoryWindow({ views, journal, cache, anchors, pendingRepair, range }: Options) {
+  const requests = new Map<string, { mayPublish?: () => boolean }>()
   const printing = new Map<string, Pick<AgentSessionView, "events" | "hasEarlier" | "hasLater" | "historyAfter">>()
 
   function openRange(id: string, active: () => boolean): HistoryRange {
@@ -126,13 +127,14 @@ export function useAgentHistoryWindow({ views, journal, cache, anchors, range }:
     const fill = destination === "fill"
     const target = fill ? (current.hasLater ? "later" : "earlier") : destination
     const adjacent = target === "earlier" || target === "later"
-    if (adjacent && (current.paging || !(target === "earlier" ? current.hasEarlier : current.hasLater))) return false
-    const token = Symbol()
+    if (adjacent && !(target === "earlier" ? current.hasEarlier : current.hasLater)) return false
+    // A reversed gesture can invalidate a page while its disk read is still
+    // in flight. Only that obsolete request may be replaced by another edge.
+    if (adjacent && current.paging && requests.get(id)?.mayPublish?.() !== false) return false
+    const token = { mayPublish }
     requests.set(id, token)
     const active = () => views.value[id] === current && requests.get(id) === token
-    const end = current.historySeq
     const initialAnchor = anchors.get(id)
-    const snapshot = current.snapshot
     current.paging = true
     current.pageError = undefined
     try {
@@ -141,6 +143,18 @@ export function useAgentHistoryWindow({ views, journal, cache, anchors, range }:
         journal.showTail(id)
         return true
       }
+      // Later commits can be in the journal while the event immediately
+      // after this page is still missing. Join the live read before choosing
+      // the next turn boundaries, without issuing a second repair.
+      if (target === "later" && current.events.at(-1)?.seq === current.historySeq) {
+        const repair = pendingRepair(id)
+        if (repair) {
+          try { await repair } catch { return false } // The live read owns its error.
+          if (!active() || mayPublish?.() === false || !current.snapshot) return false
+        }
+      }
+      const end = current.historySeq
+      const snapshot = current.snapshot
       if (target === "all") {
         // Freeze the preview at the scan watermark. It may commit while
         // historical pages load, and must appear exactly once in print.
@@ -253,6 +267,7 @@ export function useAgentHistoryWindow({ views, journal, cache, anchors, range }:
       } else {
         // A gap or a live trim during a fill must not detach a tail reader.
         if (fill && target === "earlier") return false
+        if (target === "later" && last === from) return false
         current.hasEarlier = next[0]!.seq !== "1"
         current.hasLater = true
         current.events = next

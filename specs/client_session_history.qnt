@@ -13,9 +13,10 @@ module client_session_history {
     op: "init", phase: "closed", snapshot: 5, available: 0,
     first: 0, last: 0, cursor: 0,
   }
-  // A detached reader displays only first..last, while the live journal
-  // remains committed through cursor.
-  val detached = r.last < r.cursor
+  // Live events 8 and 9 can reach the journal before 7. A reader who
+  // pages up then sees only 1..6, even though there is more to read.
+  val gap = r.phase == "gap" or r.phase == "waiting" or r.phase == "reversed"
+  val detached = gap or r.last < r.cursor
 
   // first is the lower edge of the staged suffix. An empty interval
   // carries no evidence that any event was read.
@@ -75,21 +76,42 @@ module client_session_history {
       .with("last", if (r.snapshot == 30) r.first - 1 else r.last),
   }
   action later = all {
-    detached,
-    r' = r.with("op", "later").with("first", r.last + 1).with("last", r.cursor),
+    r.phase == "ready", detached,
+    r' = r.with("op", "later").with("first", if (r.snapshot == 30) r.last + 1 else r.first)
+      .with("last", r.cursor),
+  }
+  action prepend_during_gap = all {
+    r.phase == "ready", r.snapshot == 6, r.first == 4,
+    r' = r.with("op", "gap").with("phase", "gap").with("first", 1),
+  }
+  action wait_for_gap = all {
+    r.phase == "gap",
+    r' = r.with("op", "wait").with("phase", "waiting"),
+  }
+  action reverse = all {
+    r.phase == "waiting",
+    r' = r.with("op", "reverse").with("phase", "reversed"),
+  }
+  action repair = all {
+    r.phase == "waiting" or r.phase == "reversed",
+    r' = r.with("op", "repair").with("phase", "ready").with("snapshot", 9)
+      .with("available", 9).with("cursor", 9).with("last", if (r.phase == "waiting") 9 else r.last),
   }
   action step = any {
     open(0), open(3), open(5), long_turn, anchored_tail, page(1), page(2), page(5),
     empty, forward(true), forward(false), fill, reconnect, earlier, later,
+    prepend_during_gap, wait_for_gap, reverse, repair,
     all { r.phase == "ready", r' = r.with("op", "idle") },
   }
 
   val inv_no_phantom_progress = r.last <= r.cursor and r.cursor <= r.available and r.available <= r.snapshot
     and (r.cursor == 0 or (r.first > 0 and r.first <= r.last))
-  val inv_atomic_read = if (r.phase == "ready") r.cursor == r.available else r.cursor == 0
+  val inv_atomic_read = if (r.phase == "ready" or gap) r.cursor == r.available else r.cursor == 0
   val inv_short_answer_visible = r.snapshot != 5 or r.phase != "ready"
     or (r.first <= 3 and r.last >= 3 and not(detached))
-  val inv_detached_only_for_long_turn = not(detached) or (r.snapshot == 30 and r.first == 1 and r.last == 14)
+  val inv_gap = not(gap) or (r.snapshot == 6 and r.first == 1 and r.last == 6 and r.cursor == 6)
+  val inv_detached_window = not(detached) or gap or (r.first == 1 and
+    ((r.snapshot == 30 and r.last == 14) or (r.snapshot == 9 and r.last == 6)))
   val inv_anchored_prepend = r.snapshot != 6 or r.op != "earlier" or (r.first == 1 and r.last == 6)
 
   run controls_hide_answer = init.then(open(5)).then(page(2)).then(page(2))
@@ -106,4 +128,9 @@ module client_session_history {
     .expect(r.last == 14 and detached).then(later).expect(r.first == 15 and not(detached))
   run anchored_prepend_keeps_both_turns = init.then(anchored_tail).then(earlier)
     .expect(r.first == 1 and r.last == 6 and not(detached))
+  run later_waits_for_live_gap = init.then(anchored_tail).then(prepend_during_gap).then(wait_for_gap)
+    .expect(r.cursor == 6 and detached).then(repair).expect(r.last == 9 and not(detached))
+  run reverse_before_live_repair = init.then(anchored_tail).then(prepend_during_gap).then(wait_for_gap)
+    .then(reverse).then(repair).expect(r.last == 6 and r.cursor == 9 and detached)
+    .then(later).expect(r.last == 9 and not(detached))
 }
