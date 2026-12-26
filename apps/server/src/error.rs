@@ -96,6 +96,10 @@ impl From<deskfleet_control_store::Error> for ApiError {
                 "history_base_missing",
                 error.to_string(),
             ),
+            Error::HistoryWorker => {
+                tracing::error!("history processing worker failed");
+                Self::internal()
+            }
             Error::Limited(message) => {
                 Self::new(StatusCode::TOO_MANY_REQUESTS, "rate_limited", message)
             }
