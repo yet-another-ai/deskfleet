@@ -3051,6 +3051,7 @@ dependencies = [
  "objc2-io-surface",
  "objc2-screen-capture-kit",
  "parking_lot 0.13.0",
+ "rayon",
  "tracing",
  "windows 0.101.0",
 ]
@@ -3062,6 +3063,7 @@ dependencies = [
  "chrono",
  "deskfleet-protocol",
  "dragonbox_ecma",
+ "rayon",
  "sea-orm",
  "serde",
  "serde_json",
@@ -3188,6 +3190,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "tokio",
  "tracing",
  "windows 0.101.0",
 ]
@@ -3448,6 +3451,7 @@ dependencies = [
  "parking_lot 0.13.0",
  "socket2",
  "thiserror 2.0.21",
+ "tokio",
  "tracing",
  "x11rb 0.14.0",
 ]

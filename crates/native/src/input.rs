@@ -1,30 +1,23 @@
 //! A desktop controller owns one OS thread and releases held input on shutdown.
 
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
-use std::thread::JoinHandle;
+use std::sync::Arc;
+#[cfg(windows)]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use deskfleet_input::InputSession;
 pub use deskfleet_input::{InputError, InputEvent, MAX_CLIPBOARD_BYTES, TextInputFocus};
-use serde::Serialize;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
+use tokio::time::timeout;
 
 type Result<T> = std::result::Result<T, InputError>;
 type Command = (InputEvent, oneshot::Sender<Result<()>>);
 
 const REFRESH_INTERVAL: Duration = Duration::from_millis(100);
+const INPUT_TIMEOUT: Duration = Duration::from_secs(3);
+const START_TIMEOUT: Duration = Duration::from_secs(20);
 
 type RefreshOutput = (Option<String>, Option<TextInputFocus>);
-
-#[derive(Serialize)]
-#[serde(tag = "type", rename_all = "camelCase")]
-enum HostInputReply {
-    Clipboard { text: String },
-    TextInputFocus(TextInputFocus),
-}
 
 #[cfg(test)]
 pub(crate) static INPUT_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -33,7 +26,7 @@ enum Session<B: deskfleet_input::Backend = deskfleet_input::OsBackend> {
     Local(InputSession<B>),
     Emulator(Box<InputSession<crate::android_emulator::EmulatorInput>>),
     #[cfg(target_os = "linux")]
-    Android(InputSession<crate::android_scrcpy::ScrcpyInput>),
+    Android(Box<InputSession<crate::android_scrcpy::ScrcpyInput>>),
     Bridge(InputSession<crate::screen_bridge::ScreenBridgeInput>),
     #[cfg(windows)]
     Service {
@@ -52,9 +45,9 @@ impl Session {
     fn open(display_id: u32) -> Result<Self> {
         #[cfg(target_os = "linux")]
         if crate::android_scrcpy::is_configured() {
-            return Ok(Self::Android(InputSession::with_backend(|| {
+            return Ok(Self::Android(Box::new(InputSession::with_backend(|| {
                 crate::android_scrcpy::ScrcpyInput::open(display_id)
-            })?));
+            })?)));
         }
         if crate::screen_bridge::has_self_bridge_candidate() {
             let mut opened = None;
@@ -201,9 +194,11 @@ pub async fn request_accessibility_access() -> Result<Option<bool>> {
 
 /// Serializes OS input without blocking Node's event loop or moving OS state.
 pub struct InputWorker {
-    sender: Option<mpsc::Sender<Command>>,
-    stopped: Arc<AtomicBool>,
-    thread: Option<JoinHandle<Result<()>>>,
+    sender: mpsc::Sender<Command>,
+    stopped: watch::Sender<bool>,
+    finished: oneshot::Receiver<Result<()>>,
+    #[cfg(windows)]
+    cancel_pipe: Option<Arc<AtomicBool>>,
 }
 
 impl InputWorker {
@@ -235,140 +230,143 @@ impl InputWorker {
     ) -> Result<Self> {
         let (sender, mut receiver) = mpsc::channel::<Command>(32);
         let (ready, initialized) = oneshot::channel();
-        let stopped = Arc::new(AtomicBool::new(false));
-        let stop = Arc::clone(&stopped);
+        let (stopped, mut stop) = watch::channel(false);
+        let (finish, finished) = oneshot::channel();
         let runtime = tokio::runtime::Handle::current();
-        let thread = std::thread::Builder::new()
+        let run = move || {
+            let _context = runtime.enter();
+            let mut session = match open() {
+                Ok(session) => session,
+                Err(error) => {
+                    let _ = ready.send(Err(error));
+                    return Ok(());
+                }
+            };
+            #[cfg(windows)]
+            let cancellation = match &session {
+                Session::Service { client, .. } => Some(client.cancel_handle()),
+                _ => None,
+            };
+            #[cfg(not(windows))]
+            let cancellation = ();
+            if ready.send(Ok(cancellation)).is_err() {
+                return session.release_all();
+            }
+            let mut refresh_failed = false;
+            let mut next_refresh = tokio::time::Instant::now() + REFRESH_INTERVAL;
+            let mut replies = replies::Replies::default();
+            let reply_stop = stop.clone();
+            let mut emit_refresh = |session: &mut Session<B>| -> tokio::time::Instant {
+                match replies.refresh(peer.as_ref(), &reply_stop, || session.refresh()) {
+                    Ok(()) => refresh_failed = false,
+                    Err(error) if !refresh_failed => {
+                        tracing::warn!(%error, "desktop input refresh failed");
+                        refresh_failed = true;
+                    }
+                    Err(_) => {}
+                }
+                tokio::time::Instant::now() + REFRESH_INTERVAL
+            };
+            loop {
+                if *stop.borrow() {
+                    break;
+                }
+                let command = runtime.block_on(async {
+                    tokio::select! {
+                        biased;
+                        _ = stop.changed() => Ok(None),
+                        command = tokio::time::timeout_at(next_refresh, receiver.recv()) => command,
+                    }
+                });
+                let (event, reply) = match command {
+                    Ok(Some(command)) => command,
+                    Ok(None) => break,
+                    Err(_) => {
+                        next_refresh = emit_refresh(&mut session);
+                        continue;
+                    }
+                };
+                if *stop.borrow() {
+                    break;
+                }
+                // The controller cleans up held input after a rejected event.
+                // Report that event's failure without retiring the desktop's
+                // input worker; the next supported event can still succeed.
+                let _ = reply.send(session.handle(event));
+                if !*stop.borrow() && tokio::time::Instant::now() >= next_refresh {
+                    next_refresh = emit_refresh(&mut session);
+                }
+            }
+            session.release_all()
+        };
+        std::thread::Builder::new()
             .name("desktop-input".into())
             .spawn(move || {
-                let mut session = match open() {
-                    Ok(session) => session,
-                    Err(error) => {
-                        let _ = ready.send(Err(error));
-                        return Ok(());
-                    }
-                };
-                if ready.send(Ok(())).is_err() {
-                    return session.release_all();
-                }
-                let mut refresh_failed = false;
-                let mut next_refresh = tokio::time::Instant::now() + REFRESH_INTERVAL;
-                let mut emit_refresh = |session: &mut Session<B>| -> tokio::time::Instant {
-                    // A legacy viewer has no reply route until its first event
-                    // or split channel. No input has been injected yet. Wait to
-                    // sample the clipboard so a later remote copy wins.
-                    let split = peer.as_ref().and_then(|peer| peer.split_input_channels());
-                    if peer.is_some() && split.is_none() {
-                        return tokio::time::Instant::now() + REFRESH_INTERVAL;
-                    }
-                    match session.refresh() {
-                        Ok((clipboard, text_input_focus)) => {
-                            refresh_failed = false;
-                            if let (Some(peer), Some(split)) = (peer.as_ref(), split) {
-                                if let Some(text) = clipboard
-                                    && let Ok(payload) =
-                                        serde_json::to_string(&HostInputReply::Clipboard { text })
-                                {
-                                    let label = if split {
-                                        "deskfleet-clipboard"
-                                    } else {
-                                        "deskfleet-input"
-                                    };
-                                    let _ = runtime.block_on(peer.send_text(label, &payload));
-                                }
-                                if split
-                                    && let Some(focus) = text_input_focus
-                                    && let Ok(payload) = serde_json::to_string(
-                                        &HostInputReply::TextInputFocus(focus),
-                                    )
-                                {
-                                    tracing::debug!(
-                                        focused = focus.focused,
-                                        secure = focus.secure,
-                                        activated = focus.activated,
-                                        "emitting remote textInputFocus"
-                                    );
-                                    let _ = runtime
-                                        .block_on(peer.send_text("deskfleet-input", &payload));
-                                }
-                            }
-                        }
-                        Err(error) if !refresh_failed => {
-                            tracing::warn!(%error, "desktop input refresh failed");
-                            refresh_failed = true;
-                        }
-                        Err(_) => {}
-                    }
-                    tokio::time::Instant::now() + REFRESH_INTERVAL
-                };
-                loop {
-                    if stop.load(Ordering::Acquire) {
-                        break;
-                    }
-                    let command = runtime.block_on(async {
-                        tokio::time::timeout_at(next_refresh, receiver.recv()).await
-                    });
-                    let (event, reply) = match command {
-                        Ok(Some(command)) => command,
-                        Ok(None) => break,
-                        Err(_) => {
-                            next_refresh = emit_refresh(&mut session);
-                            continue;
-                        }
-                    };
-                    if stop.load(Ordering::Acquire) {
-                        break;
-                    }
-                    // The controller cleans up held input after a rejected event.
-                    // Report that event's failure without retiring the desktop's
-                    // input worker; the next supported event can still succeed.
-                    let _ = reply.send(session.handle(event));
-                    if tokio::time::Instant::now() >= next_refresh {
-                        next_refresh = emit_refresh(&mut session);
-                    }
-                }
-                session.release_all()
+                // Send only after the session and its exclusive lease have dropped.
+                let _ = finish.send(run());
             })
             .map_err(|error| InputError::Platform(error.to_string()))?;
+        let initialized = timeout(START_TIMEOUT, initialized)
+            .await
+            .map_err(|_| InputError::Platform("desktop input startup timed out".into()))?
+            .map_err(|_| closed())?;
+        #[cfg(windows)]
+        let cancel_pipe = initialized?;
+        #[cfg(not(windows))]
+        initialized?;
         let worker = Self {
-            sender: Some(sender),
+            sender,
             stopped,
-            thread: Some(thread),
+            finished,
+            #[cfg(windows)]
+            cancel_pipe,
         };
-        initialized.await.map_err(|_| closed())??;
         Ok(worker)
     }
 
     /// Apply one validated message in arrival order.
-    pub async fn handle(&self, event: InputEvent) -> Result<()> {
-        let (reply, result) = oneshot::channel();
-        self.sender
-            .as_ref()
-            .expect("active input worker holds sender")
-            .send((event, reply))
-            .await
-            .map_err(|_| closed())?;
-        result.await.map_err(|_| closed())?
+    /// Does not borrow the worker while waiting, so revocation can interrupt
+    /// both a full queue and an OS call that has not returned yet.
+    pub fn handle(&self, event: InputEvent) -> impl Future<Output = Result<()>> + use<> {
+        let sender = self.sender.clone();
+        let stopped = self.stopped.clone();
+        let mut cancellation = stopped.subscribe();
+        async move {
+            let send = async {
+                let (reply, result) = oneshot::channel();
+                sender.send((event, reply)).await.map_err(|_| closed())?;
+                result.await.map_err(|_| closed())?
+            };
+            tokio::select! {
+                biased;
+                _ = cancellation.wait_for(|stop| *stop) => Err(closed()),
+                result = timeout(INPUT_TIMEOUT, send) => result.unwrap_or_else(|_| {
+                    // The event may already have reached the OS. Never retry it
+                    // or replay the remainder of this controller's queue.
+                    stopped.send_replace(true);
+                    Err(InputError::Platform("desktop input timed out".into()))
+                }),
+            }
+        }
     }
 
-    /// Discard queued input, release held controls and join the OS worker.
+    /// Revoke input immediately, then wait for held controls to be released.
     pub async fn stop(mut self) -> Result<()> {
-        self.stopped.store(true, Ordering::Release);
-        self.sender.take();
-        if let Some(thread) = self.thread.take() {
-            tokio::task::spawn_blocking(move || thread.join())
-                .await
-                .map_err(|error| InputError::Platform(error.to_string()))?
-                .map_err(|_| InputError::Platform("desktop input worker panicked".into()))??;
-        }
-        Ok(())
+        self.stopped.send_replace(true);
+        timeout(INPUT_TIMEOUT, &mut self.finished)
+            .await
+            .map_err(|_| InputError::Platform("desktop input cleanup timed out".into()))?
+            .map_err(|_| InputError::Platform("desktop input worker panicked".into()))?
     }
 }
 
 impl Drop for InputWorker {
     fn drop(&mut self) {
-        self.stopped.store(true, Ordering::Release);
-        self.sender.take();
+        self.stopped.send_replace(true);
+        #[cfg(windows)]
+        if let Some(cancel) = &self.cancel_pipe {
+            cancel.store(true, Ordering::Release);
+        }
     }
 }
 
@@ -376,5 +374,7 @@ fn closed() -> InputError {
     InputError::Platform("desktop input controller is closed".into())
 }
 
+mod replies;
+pub(crate) mod socket;
 #[cfg(test)]
 mod tests;

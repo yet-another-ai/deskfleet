@@ -81,7 +81,7 @@ impl Viewer {
                     }
                 }
                 Effect::Emit(event) => {
-                    if let Err(error) = protocol::emit(event) {
+                    if let Err(error) = self.sink.emit(event) {
                         self.fail(error, window, cx);
                         return;
                     }

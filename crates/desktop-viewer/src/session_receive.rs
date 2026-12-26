@@ -117,7 +117,7 @@ impl ActiveDecoder {
                     Ok(decoder.next_frame(timeout)?.map(|frame| Frame {
                         width: frame.width,
                         height: frame.height,
-                        pixels: crate::FramePixels::Rgba(frame.pixels),
+                        pixels: crate::FramePixels::Bgra(frame.pixels),
                         ready_at: Instant::now(),
                     }))
                 }
@@ -126,6 +126,12 @@ impl ActiveDecoder {
                     let mut demand = crate::rtp_video::OutputDemand {
                         pending: !frames.lock().is_empty(),
                         skipped: 0,
+                        #[cfg(any(
+                            target_os = "windows",
+                            target_os = "android",
+                            target_env = "ohos"
+                        ))]
+                        target: frames.gpu_target(),
                     };
                     let frame = decoder.next_frame(timeout, &mut demand)?;
                     if demand.skipped > 0 {

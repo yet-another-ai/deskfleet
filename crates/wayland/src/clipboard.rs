@@ -7,6 +7,7 @@
 use parking_lot::Mutex;
 use std::{
     collections::HashMap,
+    fs::File,
     io::{Read, Write},
     os::fd::OwnedFd,
     sync::{Arc, OnceLock},
@@ -14,7 +15,13 @@ use std::{
 };
 
 use futures_util::StreamExt;
-use tokio::{sync::mpsc, task::JoinHandle};
+use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
+use tokio::{
+    io::{Interest, unix::AsyncFd},
+    sync::mpsc,
+    task::JoinHandle,
+    time::timeout,
+};
 use zbus::{Connection, OwnedObjectPath, OwnedVariant, Proxy, Variant};
 
 use crate::{Error, Result};
@@ -22,6 +29,8 @@ use crate::{Error, Result};
 const DESTINATION: &str = "org.freedesktop.portal.Desktop";
 const PATH: &str = "/org/freedesktop/portal/desktop";
 const CLIPBOARD: &str = "org.freedesktop.portal.Clipboard";
+const TRANSFER_LIMIT: Duration = Duration::from_secs(2);
+const OUTGOING_LIMIT: usize = 8;
 const MAX_CLIPBOARD_BYTES: usize = 32 * 1024;
 const TEXT_MIME_TYPES: &[&str] = &[
     "text/plain;charset=utf-8",
@@ -34,7 +43,7 @@ type Properties = HashMap<String, OwnedVariant>;
 
 #[derive(Default)]
 struct SharedClipboard {
-    sender: Option<mpsc::UnboundedSender<String>>,
+    sender: Option<mpsc::Sender<String>>,
     incoming: Option<String>,
 }
 
@@ -118,7 +127,7 @@ pub async fn bind_session(
         }
     };
 
-    let (sender, receiver) = mpsc::unbounded_channel();
+    let (sender, receiver) = mpsc::channel(OUTGOING_LIMIT);
     let state = Arc::clone(shared());
     {
         let mut guard = state.lock();
@@ -149,8 +158,15 @@ pub fn set_clipboard(text: &str) -> Result<()> {
         ));
     };
     sender
-        .send(text.to_owned())
-        .map_err(|_| Error::Unavailable("Wayland clipboard portal worker is closed".to_owned()))
+        .try_send(text.to_owned())
+        .map_err(|error| match error {
+            mpsc::error::TrySendError::Closed(_) => {
+                Error::Unavailable("Wayland clipboard portal worker is closed".to_owned())
+            }
+            mpsc::error::TrySendError::Full(_) => {
+                Error::Unavailable("Wayland clipboard queue is full".to_owned())
+            }
+        })
 }
 
 pub fn poll_clipboard() -> Result<Option<String>> {
@@ -163,7 +179,7 @@ async fn run_portal_clipboard(
     session: OwnedObjectPath,
     mut transfer_stream: zbus::proxy::SignalStream<'static>,
     mut owner_stream: zbus::proxy::SignalStream<'static>,
-    mut outgoing: mpsc::UnboundedReceiver<String>,
+    mut outgoing: mpsc::Receiver<String>,
     state: Arc<Mutex<SharedClipboard>>,
 ) {
     let mut owned_text: Option<String> = None;
@@ -223,7 +239,7 @@ async fn run_portal_clipboard(
                     }
                 };
                 let std_fd: OwnedFd = fd.into();
-                let wrote = match tokio::task::spawn_blocking(move || write_fd_text(std_fd, &text))
+                let wrote = match timeout(TRANSFER_LIMIT, write_fd_text(std_fd, &text))
                     .await
                 {
                     Ok(wrote) => wrote,
@@ -277,7 +293,7 @@ async fn run_portal_clipboard(
                     }
                 };
                 let std_fd: OwnedFd = fd.into();
-                match tokio::task::spawn_blocking(move || read_fd_text(std_fd)).await {
+                match timeout(TRANSFER_LIMIT, read_fd_text(std_fd)).await {
                     Ok(Some(text)) => {
                         let mut guard = state.lock();
                         guard.incoming = Some(text);
@@ -309,17 +325,51 @@ fn choose_text_mime(advertised: &[String]) -> Option<String> {
     None
 }
 
-fn write_fd_text(fd: OwnedFd, text: &str) -> bool {
-    let mut file = std::fs::File::from(fd);
-    file.write_all(text.as_bytes()).is_ok() && file.flush().is_ok()
+// Portal selection descriptors are streams. Nonblocking readiness allows
+// cancellation to close the descriptor even if its peer never finishes.
+fn transfer_fd(fd: OwnedFd, interest: Interest) -> std::io::Result<AsyncFd<File>> {
+    let flags = fcntl_getfl(&fd)?;
+    fcntl_setfl(&fd, flags | OFlags::NONBLOCK)?;
+    // SAFETY: File owns the received FD exclusively and is never replaced
+    // or closed until AsyncFd deregisters it on drop.
+    #[allow(unsafe_code)]
+    unsafe { AsyncFd::register_with_interest(File::from(fd), interest) }.map_err(Into::into)
 }
 
-fn read_fd_text(fd: OwnedFd) -> Option<String> {
-    let file = std::fs::File::from(fd);
+async fn write_fd_text(fd: OwnedFd, text: &str) -> bool {
+    let Ok(stream) = transfer_fd(fd, Interest::WRITABLE) else {
+        return false;
+    };
+    let mut bytes = text.as_bytes();
+    while !bytes.is_empty() {
+        let Ok(count) = stream
+            .async_io(Interest::WRITABLE, |mut file| file.write(bytes))
+            .await
+        else {
+            return false;
+        };
+        if count == 0 {
+            return false;
+        }
+        bytes = &bytes[count..];
+    }
+    true
+}
+
+async fn read_fd_text(fd: OwnedFd) -> Option<String> {
+    let stream = transfer_fd(fd, Interest::READABLE).ok()?;
     let mut buffer = Vec::new();
-    file.take((MAX_CLIPBOARD_BYTES + 1) as u64)
-        .read_to_end(&mut buffer)
-        .ok()?;
+    let mut chunk = [0; 4096];
+    while buffer.len() <= MAX_CLIPBOARD_BYTES {
+        let count = stream
+            .async_io(Interest::READABLE, |mut file| file.read(&mut chunk))
+            .await
+            .ok()?;
+        if count == 0 {
+            break;
+        }
+        buffer.extend_from_slice(&chunk[..count]);
+    }
     if buffer.is_empty() || buffer.len() > MAX_CLIPBOARD_BYTES {
         return None;
     }
@@ -330,6 +380,26 @@ fn read_fd_text(fd: OwnedFd) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn selection_wait_is_cancellable_and_fragmented_text_is_preserved() {
+        use std::os::unix::net::UnixStream;
+        let (reader, writer) = UnixStream::pair().unwrap();
+        let text = "文".repeat(8000);
+        let (read, written) = tokio::join!(
+            read_fd_text(reader.into()),
+            write_fd_text(writer.into(), &text)
+        );
+        assert!(written);
+        assert_eq!(read.as_deref(), Some(text.as_str()));
+        let (reader, mut stalled) = UnixStream::pair().unwrap();
+        assert!(
+            timeout(Duration::from_millis(20), read_fd_text(reader.into()))
+                .await
+                .is_err()
+        );
+        assert_eq!(stalled.read(&mut [0]).unwrap(), 0);
+    }
 
     #[test]
     fn chooses_utf8_text_mime_in_priority_order() {
@@ -354,7 +424,7 @@ mod tests {
         }
         assert!(matches!(set_clipboard("hello"), Err(Error::Unavailable(_))));
 
-        let (sender, receiver) = mpsc::unbounded_channel();
+        let (sender, receiver) = mpsc::channel(OUTGOING_LIMIT);
         drop(receiver);
         {
             let mut guard = shared().lock();

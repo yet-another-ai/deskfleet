@@ -241,7 +241,7 @@ pub fn run() -> Result<(), Error> {
         return Ok(());
     };
     let sink = EventSink::new();
-    let (cmd_tx, cmd_rx) = async_channel::unbounded();
+    let (cmd_tx, cmd_rx) = async_channel::bounded(16);
     spawn_stdin_reader(cmd_tx);
 
     let icon = window_branding::icon()?;

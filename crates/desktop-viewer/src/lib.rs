@@ -62,6 +62,10 @@ mod ios_pointer;
 mod ios_window;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 mod macos_decoder;
+#[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos", test))]
+mod mobile_render;
+#[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos", test))]
+mod mobile_session;
 #[cfg(target_os = "android")]
 mod nsh_android;
 #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
@@ -116,6 +120,7 @@ mod windows_decoder;
 mod yuv_pipeline;
 #[cfg(all(
     test,
+    not(target_env = "ohos"),
     any(target_os = "linux", target_os = "macos", target_os = "windows")
 ))]
 mod yuv_pipeline_tests;
@@ -160,7 +165,14 @@ pub(crate) struct WindowNotifier(async_channel::Sender<WindowEvent>);
 #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
 impl WindowNotifier {
     pub(crate) fn send_event(&self, event: WindowEvent) -> Result<(), Error> {
-        self.0.try_send(event).map_err(|_| "viewer closed".into())
+        self.0.try_send(event).map_err(|error| {
+            // Never discard a control transition and keep running with stale
+            // state. The window drains its bounded queue and closes on error.
+            if error.is_full() {
+                self.0.close();
+            }
+            "viewer closed".into()
+        })
     }
 }
 #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]

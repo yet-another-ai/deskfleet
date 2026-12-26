@@ -19,6 +19,7 @@ mod lifecycle;
 mod purge;
 mod sync;
 mod viewer;
+mod work;
 pub use cleanup::{LegacyHistoryCounts, LegacyHistoryCursor};
 pub use purge::PurgedHistoryCounts;
 use serde_json::{Value, json};
@@ -382,7 +383,10 @@ impl ControlStore {
             Query::select()
                 .column(sessions::Column::EventSeq)
                 .expr_as(
-                    Func::coalesce([Expr::from(aggregate), Expr::val("[]").cast_as("json")]),
+                    // Keep the aggregate as text until its size is known.
+                    // Decoding a single oversized event can dominate a request.
+                    Func::coalesce([Expr::from(aggregate), Expr::val("[]").cast_as("json")])
+                        .cast_as("text"),
                     Alias::new("events"),
                 )
                 .from(sessions::Entity)
@@ -392,16 +396,11 @@ impl ControlStore {
         )
         .await?;
         let watermark: i64 = row.try_get("", "event_seq")?;
-        let mut events: Value = row.try_get("", "events")?;
-        if let Some(events) = events.as_array_mut() {
-            events.iter_mut().for_each(command_storage::compact_event);
-            if let Some((_, Some(index))) = window {
-                for event in events {
-                    viewer::project(event, index)?;
-                }
-            }
-        }
-        Ok(json!({"events":events,"lastEventSeq":watermark.to_string()}))
+        let records: String = row.try_get("", "events")?;
+        let events = work::page(records, window.and_then(|(_, index)| index)).await?;
+        let mut page = json!({"lastEventSeq":watermark.to_string()});
+        page["events"] = events;
+        Ok(page)
     }
     pub async fn commands(
         &self,

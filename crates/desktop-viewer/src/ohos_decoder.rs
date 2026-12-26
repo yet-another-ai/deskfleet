@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use deskfleet_native::rtc::VideoCodec;
 use parking_lot::Mutex;
 
+use crate::frame::yuv420::{Chroma, Layout};
 use crate::rtp_video::{AccessUnit, Assembler, OutputDemand};
 use crate::{Error, Frame};
 
@@ -552,7 +553,12 @@ impl Decoder {
                 } else {
                     // SAFETY: `addr` points to `total` readable bytes before `FreeOutputBuffer`.
                     let bytes = unsafe { std::slice::from_raw_parts(addr, total) };
-                    decode_buffer_to_rgba(&bytes[offset..offset + size], layout).map(Some)
+                    decode_buffer(
+                        &bytes[offset..offset + size],
+                        layout,
+                        demand.target.as_deref(),
+                    )
+                    .map(Some)
                 }
             } else {
                 Ok(None)
@@ -571,7 +577,11 @@ impl Decoder {
     }
 }
 
-fn decode_buffer_to_rgba(data: &[u8], layout: OutputLayout) -> Result<Frame, Error> {
+fn decode_buffer(
+    data: &[u8],
+    layout: OutputLayout,
+    target: Option<&crate::GpuTarget>,
+) -> Result<Frame, Error> {
     let (width, height) = (layout.width as usize, layout.height as usize);
     if width == 0 || height == 0 {
         return Err("invalid decoded frame dimensions".into());
@@ -597,63 +607,20 @@ fn decode_buffer_to_rgba(data: &[u8], layout: OutputLayout) -> Result<Frame, Err
         });
     }
 
-    let stride = layout.stride.max(layout.crop_left + width);
-    let slice_height = layout.slice_height.max(layout.crop_top + height);
-    let y_plane_size = stride * slice_height;
-    let chroma_rows = (layout.crop_top + height).div_ceil(2);
-    let planar = layout.pixel_format == AV_PIXEL_FORMAT_YUVI420;
-    let swap_uv = layout.pixel_format == AV_PIXEL_FORMAT_NV21;
-    let uv_stride = stride / 2;
-    let u_plane_size = uv_stride * (slice_height / 2);
-    let needed = if planar {
-        y_plane_size + u_plane_size + uv_stride * chroma_rows
-    } else {
-        y_plane_size + stride * chroma_rows
-    };
-    if data.len() < needed {
-        return Err("truncated YUV buffer from OHOS VideoDecoder".into());
-    }
-    let (scale, red, green_u, green_v, blue) = match (layout.bt709, layout.full_range) {
-        (true, false) => (298, 459, 55, 136, 541),
-        (false, false) => (298, 409, 100, 208, 516),
-        (true, true) => (256, 403, 48, 120, 475),
-        (false, true) => (256, 359, 88, 183, 454),
-    };
-    let luma_offset = if layout.full_range { 0 } else { 16 };
-    let mut pixels = vec![0_u8; width * height * 4];
-    let chroma_data = &data[y_plane_size..];
-
-    for y in 0..height {
-        let src_y = layout.crop_top + y;
-        let luma_row = &data[src_y * stride..];
-        let cy = src_y / 2;
-        for x in 0..width {
-            let src_x = layout.crop_left + x;
-            let luma = i32::from(luma_row[src_x]) - luma_offset;
-            let (u, v) = if planar {
-                let cx = cy * uv_stride + src_x / 2;
-                (
-                    i32::from(chroma_data[cx]) - 128,
-                    i32::from(chroma_data[u_plane_size + cx]) - 128,
-                )
-            } else {
-                let cx = cy * stride + (src_x & !1);
-                let c0 = i32::from(chroma_data[cx]) - 128;
-                let c1 = i32::from(chroma_data[cx + 1]) - 128;
-                if swap_uv { (c1, c0) } else { (c0, c1) }
-            };
-            let dst = &mut pixels[(y * width + x) * 4..][..4];
-            dst[0] = ((scale * luma + red * v + 128) >> 8).clamp(0, 255) as u8;
-            dst[1] = ((scale * luma - green_u * u - green_v * v + 128) >> 8).clamp(0, 255) as u8;
-            dst[2] = ((scale * luma + blue * u + 128) >> 8).clamp(0, 255) as u8;
-            dst[3] = 255;
-        }
-    }
-
-    Ok(Frame {
+    Layout {
         width: layout.width,
         height: layout.height,
-        pixels: crate::FramePixels::Rgba(pixels),
-        ready_at: Instant::now(),
-    })
+        stride: layout.stride,
+        slice_height: layout.slice_height,
+        crop_left: layout.crop_left,
+        crop_top: layout.crop_top,
+        chroma: match layout.pixel_format {
+            AV_PIXEL_FORMAT_YUVI420 => Chroma::I420,
+            AV_PIXEL_FORMAT_NV21 => Chroma::Nv21,
+            _ => Chroma::Nv12,
+        },
+        bt709: layout.bt709,
+        full_range: layout.full_range,
+    }
+    .frame(data, target)
 }

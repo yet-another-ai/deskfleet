@@ -474,7 +474,9 @@ test("idle conversations show live worker waits and drop worker access on refres
   expect(work.text()).toContain("Permission requested")
   expect(work.get("button").text()).toContain("Mac")
   await work.get("button").trigger("click")
-  expect(open).toHaveBeenCalledWith({ name: "session", params: { sessionId: "worker-7" }, query: { machine: "m1", team: "alpha" } })
+  expect(open).toHaveBeenCalledExactlyOnceWith({
+    name: "session", params: { sessionId: "worker-7" }, query: { machine: "m1", team: "alpha" },
+  })
   central.superAgentWork.mockResolvedValue([{ ...task, status: "waiting", workers: [{ key: "codex", role: "work", status: "waiting" }] }])
   await vi.advanceTimersByTimeAsync(6100)
   await flushPromises()

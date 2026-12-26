@@ -76,6 +76,12 @@ fn resize_bgra(
     width: u32,
     height: u32,
 ) -> Result<Vec<u8>, CaptureError> {
+    use rayon::prelude::*;
+
+    // Box filtering visits every source pixel, even for a tiny preview.
+    // Keep small frames serial and give each Rayon job enough rows to amortize scheduling.
+    const MIN_SOURCE_PIXELS_PER_JOB: u64 = 64 * 1024;
+
     let source_row = source_width
         .checked_mul(4)
         .ok_or(CaptureError::InvalidConfig("source row is too large"))?;
@@ -87,27 +93,44 @@ fn resize_bgra(
     let output_length = usize::try_from(u64::from(width) * u64::from(height) * 4)
         .map_err(|_| CaptureError::InvalidConfig("scaled frame is too large"))?;
     let mut output = vec![0; output_length];
-    for y in 0..height {
-        let top = u64::from(y) * u64::from(source_height) / u64::from(height);
-        let bottom = u64::from(y + 1) * u64::from(source_height) / u64::from(height);
-        for x in 0..width {
-            let left = u64::from(x) * u64::from(source_width) / u64::from(width);
-            let right = u64::from(x + 1) * u64::from(source_width) / u64::from(width);
+    let row_bytes = width as usize * 4;
+    let resize_row = move |(y, row): (usize, &mut [u8])| {
+        let y = y as u64;
+        let top = y * u64::from(source_height) / u64::from(height);
+        let bottom = (y + 1) * u64::from(source_height) / u64::from(height);
+        let mut left = 0;
+        for (x, pixel) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let right = (x as u64 + 1) * u64::from(source_width) / u64::from(width);
             let mut sums = [0_u64; 4];
             for source_y in top..bottom {
-                for source_x in left..right {
-                    let offset = (source_y * u64::from(stride) + source_x * 4) as usize;
-                    for (sum, channel) in sums.iter_mut().zip(&pixels[offset..offset + 4]) {
+                let base = source_y as usize * stride as usize;
+                let colors = &pixels[base + left as usize * 4..base + right as usize * 4];
+                for color in colors.as_chunks::<4>().0 {
+                    for (sum, channel) in sums.iter_mut().zip(color) {
                         *sum += u64::from(*channel);
                     }
                 }
             }
             let count = (bottom - top) * (right - left);
-            let offset = (u64::from(y) * u64::from(width) * 4 + u64::from(x) * 4) as usize;
-            for (channel, sum) in output[offset..offset + 4].iter_mut().zip(sums) {
+            for (channel, sum) in pixel.iter_mut().zip(sums) {
                 *channel = (sum / count) as u8;
             }
+            left = right;
         }
+    };
+    let source_pixels = u64::from(source_width) * u64::from(source_height);
+    if source_pixels >= 4 * MIN_SOURCE_PIXELS_PER_JOB && height > 1 {
+        let min_rows = (MIN_SOURCE_PIXELS_PER_JOB * u64::from(height)).div_ceil(source_pixels);
+        output
+            .par_chunks_mut(row_bytes)
+            .enumerate()
+            .with_min_len(min_rows as usize)
+            .for_each(resize_row);
+    } else {
+        output
+            .chunks_mut(row_bytes)
+            .enumerate()
+            .for_each(resize_row);
     }
     Ok(output)
 }
@@ -134,6 +157,22 @@ mod tests {
         assert_eq!(
             resize_bgra(&pixels, 3, 1, 12, 2, 1).unwrap(),
             [0, 0, 0, 255, 120, 120, 120, 255]
+        );
+    }
+
+    #[test]
+    fn parallel_resize_matches_serial_strips_with_padding_and_fractional_edges() {
+        let stride = 853 * 4 + 12;
+        let pixels: Vec<_> = (0..stride * 489).map(|i| (i ^ (i >> 9)) as u8).collect();
+        // The same box boundaries fall at each third of the frame. Each strip
+        // is small enough for the serial path, while the full frame uses Rayon.
+        let expected: Vec<_> = pixels
+            .chunks_exact(stride as usize * 163)
+            .flat_map(|strip| resize_bgra(strip, 853, 163, stride, 421, 80).unwrap())
+            .collect();
+        assert_eq!(
+            resize_bgra(&pixels, 853, 489, stride, 421, 240).unwrap(),
+            expected
         );
     }
 
