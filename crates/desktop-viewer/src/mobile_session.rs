@@ -6,7 +6,7 @@ use std::thread::{self, JoinHandle, ThreadId};
 
 use parking_lot::Mutex;
 use serde_json::Value;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::protocol::{Command, Sink};
 
@@ -55,15 +55,20 @@ impl<T> Sessions<T> {
         self.entries.lock().get(id).map(read)
     }
 
-    /// Serialize stop and replacement, including a concurrent stop followed by
-    /// a start with the same ID. Ordinary UI commands never wait for a join.
-    pub(crate) fn replace(&self, id: &str, next: Option<T>) {
+    /// Publish the replacement queue in one swap. A surface callback can arrive
+    /// while the old renderer is joining, and the host may never resend it.
+    pub(crate) fn install(&self, id: &str, next: T, start_render: oneshot::Sender<()>) {
+        let _change = self.changes.lock();
+        let previous = self.entries.lock().insert(id.to_owned(), next);
+        // Join outside the lookup lock. Only one renderer may use the surface.
+        drop(previous);
+        let _ = start_render.send(());
+    }
+
+    pub(crate) fn remove(&self, id: &str) {
         let _change = self.changes.lock();
         let previous = self.entries.lock().remove(id);
         drop(previous);
-        if let Some(next) = next {
-            self.entries.lock().insert(id.to_owned(), next);
-        }
     }
 }
 
@@ -190,12 +195,16 @@ mod tests {
         assert!(submit(&tx, candidate(1)).is_err());
     }
 
-    #[test]
-    fn replacement_is_invisible_until_the_old_surface_is_released() {
-        struct Session(Option<(Arc<RenderThread>, SyncSender<()>)>);
+    #[tokio::test]
+    async fn replacement_queues_surface_attach_but_waits_to_render_until_release() {
+        use crate::mobile_render::{self, Command::SurfaceAttached};
+        struct Session {
+            tx: mobile_render::Sender<Arc<()>>,
+            worker: Option<(Arc<RenderThread>, SyncSender<()>)>,
+        }
         impl Drop for Session {
             fn drop(&mut self) {
-                if let Some((worker, joining)) = &self.0 {
+                if let Some((worker, joining)) = &self.worker {
                     joining.send(()).unwrap();
                     assert!(worker.join());
                 }
@@ -205,21 +214,49 @@ mod tests {
         let window = Arc::new(());
         let retained = Arc::clone(&window);
         let (resume, wait) = sync_channel(1);
+        let (old_tx, _old_rx) = mobile_render::channel();
+        let (start, ready) = oneshot::channel();
         let worker = RenderThread::new(thread::spawn(move || {
+            ready.blocking_recv().unwrap();
             wait.recv_timeout(Duration::from_secs(5)).unwrap();
             drop(retained);
         }));
         let (joining, started) = sync_channel(1);
-        sessions.replace("view", Some(Session(Some((worker, joining)))));
+        sessions.install(
+            "view",
+            Session {
+                tx: old_tx,
+                worker: Some((worker, joining)),
+            },
+            start,
+        );
         let table = Arc::clone(&sessions);
-        let replace = thread::spawn(move || table.replace("view", Some(Session(None))));
-        // A lookup is independent of the worker join, even by the same ID.
+        let (tx, mut rx) = mobile_render::channel();
+        let (start, mut ready) = oneshot::channel();
+        let replace =
+            thread::spawn(move || table.install("view", Session { tx, worker: None }, start));
         started.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert!(sessions.with("view", |_| ()).is_none());
+        let incoming = Arc::new(());
+        sessions
+            .with("view", |session| session.tx.clone())
+            .unwrap()
+            .send(SurfaceAttached {
+                window: Arc::clone(&incoming),
+                width: 2,
+                height: 2,
+                surface_id: 7,
+            })
+            .unwrap();
+        assert_eq!(ready.try_recv(), Err(oneshot::error::TryRecvError::Empty));
         resume.send(()).unwrap();
         replace.join().unwrap();
+        ready.await.unwrap();
         assert_eq!(Arc::strong_count(&window), 1);
-        assert!(sessions.with("view", |_| ()).is_some());
+        sessions.remove("view");
+        assert!(sessions.with("view", |_| ()).is_none());
+        assert!(
+            matches!(rx.recv().await, Some(SurfaceAttached { window, surface_id: 7, .. }) if Arc::ptr_eq(&window, &incoming))
+        );
     }
 
     #[tokio::test]

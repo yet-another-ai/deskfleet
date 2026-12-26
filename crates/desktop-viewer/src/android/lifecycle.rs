@@ -5,7 +5,7 @@ use std::sync::{Arc, LazyLock};
 use deskfleet_input::InputEvent;
 use deskfleet_native::rtc::mobile_runtime;
 use serde_json::json;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 
 use super::{AndroidNotifier, AndroidViewer, NativeWindow, RenderCommand};
 use crate::{
@@ -99,11 +99,17 @@ pub(crate) fn start_session(session_id: String, emitter: protocol::Emitter) {
     let render_shutdown = shutdown.clone();
     let render_stop = shutdown_rx.clone();
     let (render_events, events) = RenderEvents::channel();
+    let (start_render, ready) = oneshot::channel();
     #[cfg(target_os = "ios")]
     let render_clipboard = clipboard.clone();
     let render_thread = match std::thread::Builder::new()
         .name("android viewer render".into())
         .spawn(move || {
+            // The queue can receive the next surface during a replacement.
+            // Wait on this dedicated thread until the prior renderer exits.
+            if ready.blocking_recv().is_err() {
+                return;
+            }
             // Native surfaces and the renderer remain on their owning thread.
             // The shared Tokio runtime only drives its command and timer waits.
             let viewer = AndroidViewer::new(
@@ -128,9 +134,9 @@ pub(crate) fn start_session(session_id: String, emitter: protocol::Emitter) {
         }
     };
 
-    SESSIONS.replace(
+    SESSIONS.install(
         &session_id,
-        Some(ActiveSession {
+        ActiveSession {
             commands_tx,
             render_tx,
             render_thread: Arc::clone(&render_thread),
@@ -139,7 +145,8 @@ pub(crate) fn start_session(session_id: String, emitter: protocol::Emitter) {
             callback_scope: Some(callback_scope),
             #[cfg(target_os = "ios")]
             clipboard: clipboard.clone(),
-        }),
+        },
+        start_render,
     );
 
     let callbacks = runtime.spawn(mobile_session::forward_events(
@@ -254,7 +261,7 @@ pub(crate) fn send_command(session_id: &str, raw: &str) {
 }
 
 pub(crate) fn stop_session(session_id: &str) {
-    SESSIONS.replace(session_id, None);
+    SESSIONS.remove(session_id);
 }
 
 /// Capture once when creating a VideoView; old views retain their original scope.
