@@ -2050,8 +2050,11 @@ where passing frames through JavaScript would add unnecessary copies.
 Use Tokio for asynchronous Rust work and bounded channels for backpressure.
 Use `spawn_blocking` for synchronous calls that could stall async tasks.
 For CPU-intensive work that benefits from parallelism, use Rayon and return
-results to Tokio without blocking its async workers. Keep thread-affine OS
-state on its owning thread and scope worker lifetimes to the resource they serve.
+results to Tokio without blocking its async workers. Prefer wgpu for color
+space and pixel format conversions, reusing GPU-resident surfaces and the
+rendering device where possible. Keep a CPU fallback for unsupported paths.
+Keep thread-affine OS state on its owning thread and scope worker lifetimes
+to the resource they serve.
 
 Bun packages the daemon and native addon with the pinned runtime.
 Bun loads the embedded addon through Node-API. See the

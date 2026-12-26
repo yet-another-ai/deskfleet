@@ -3062,6 +3062,7 @@ dependencies = [
  "chrono",
  "deskfleet-protocol",
  "dragonbox_ecma",
+ "rayon",
  "sea-orm",
  "serde",
  "serde_json",
@@ -3449,6 +3450,7 @@ dependencies = [
  "parking_lot 0.13.0",
  "socket2",
  "thiserror 2.0.21",
+ "tokio",
  "tracing",
  "x11rb 0.14.0",
 ]

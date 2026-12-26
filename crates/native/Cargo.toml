@@ -27,6 +27,7 @@ host = [
     "dep:deskfleet-x11",
     "dep:android-emulator",
     "dep:tokio-stream",
+    "tokio/process",
     "windows/Win32_System_Threading",
     "windows/Win32_System_Ole",
     "windows/Win32_System_Variant",
