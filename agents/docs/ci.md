@@ -211,8 +211,11 @@ the same file. The Intel job skips Web compilation because Linux x64 supplies
 the published Web bundle.
 
 Use a clean checkout for the Intel job. The first Electron install selects
-x64 for the pre-package DSH smoke test. Under Rosetta, the DSH command probes
-allow 90 seconds each and the full ACP session check allows 180 seconds.
+x64 for the pre-package DSH smoke test. Under Rosetta, DSH command probes
+allow 90 seconds each. ACP initialization and session creation share a
+300-second deadline (30 seconds on native hosts). After stdin closes, the
+smoke test allows 30 seconds for a clean exit under Rosetta and 10 seconds
+on native hosts. Both exceed DSH's own five-second disposal timer.
 The offline DSH deploy selects x64 prebuilds and restores the PTY helper's
 executable bit without running host install scripts. Both unsigned and
 signed packaging target x64 explicitly.
