@@ -87,7 +87,7 @@ async function connectHttp(
   const networkFetch = makeNetworkFetch(signal, boundDeleteToSignal)
 
   const connectOnce = async (protocol: McpDetectedHttpProtocol) => {
-    const client = new Client({ name: "deskfleet-remote", version: "0.38.0" })
+    const client = new Client({ name: "deskfleet-remote", version: "0.38.1" })
     const transport = createHttpTransport(protocol, url, connection.headers, networkFetch)
     try {
       await client.connect(transport, { signal, timeout })
@@ -156,7 +156,7 @@ async function openClient(
   onDetectedProtocol?: (protocol: McpDetectedHttpProtocol) => void | Promise<void>,
 ): Promise<{ client: Client; transport: AnyTransport }> {
   if (connection.transport === "stdio") {
-    const client = new Client({ name: "deskfleet-remote", version: "0.38.0" })
+    const client = new Client({ name: "deskfleet-remote", version: "0.38.1" })
     const transport = new StdioClientTransport({ ...connection, stderr: "ignore" })
     try {
       await client.connect(transport, { signal, timeout })
