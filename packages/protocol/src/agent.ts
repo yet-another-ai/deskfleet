@@ -360,7 +360,7 @@ export function autoApprovePermission(
   resolvedAt: string,
   attribution: { actor?: AgentActor; decisionCommandId?: string } = {},
 ): AgentPermission | undefined {
-  if (permission.state !== "pending") return undefined
+  if (permission.state !== "pending" || permission.request._meta?.["deskfleet/requireManualApproval"] === true) return undefined
   const option = autoApproveOption(permission.request.options)
   if (!option) return undefined
   return {

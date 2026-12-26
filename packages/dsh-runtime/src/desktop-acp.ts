@@ -2,6 +2,7 @@ import { join } from "node:path"
 import { createRequire } from "node:module"
 import { pathToFileURL } from "node:url"
 import { readDesktopRoutes, type DesktopRoutes } from "./desktop-routes.ts"
+import { windowsAclPlugin } from "./windows-acl.ts"
 
 interface LaunchEnvironment {
   getFrom(name: string, sources: readonly string[]): unknown
@@ -59,21 +60,27 @@ export async function runDesktopAcp(entryPoint: string, environment: unknown, pa
   const load = (name: string) => import(pathToFileURL(runtime.resolve(name)).href)
   const { runProfile, prepareProfile, INSTALL_ANCHOR } = await load("@deepseek-ai/dsh/profile-boot")
   const launch = { environment, profile: "acp", patchFiles, args: [] }
-  if (!Object.keys(routes.providers).length) return runProfile(launch)
-  const { composeEntries, loadOptionalPatches } = await load("@deepseek-ai/dsh-app-boot")
+  const withRoutes = Object.keys(routes.providers).length > 0
+  if (!withRoutes && process.platform !== "win32") return runProfile(launch)
   const profile = prepareProfile("acp")
+  const resolvedProfile = { profile, installAnchor: INSTALL_ANCHOR }
+  if (process.platform === "win32") {
+    profile.patches.push({ insert: [{ id: "deskfleet-windows-acl", name: windowsAclPlugin,
+      inject: ["sandbox", "sandboxPolicy", "approval", "tools"], config: { entryPoint } }] })
+  }
+  if (!withRoutes) return runProfile({ ...launch, resolvedProfile })
+  const { composeEntries, loadOptionalPatches } = await load("@deepseek-ai/dsh-app-boot")
   const homePatches = loadOptionalPatches("dsh", join(routes.home, "cordis.patch.yml")) ?? []
   const entries: ProfileRow[] = composeEntries([...profile.layers.map((layer: { patches: unknown[] }) => layer.patches), profile.patches, homePatches])
   const acp = entries.find(row => row.id === "acp")
   const ownProviders = entries.find(row => row.id === "llm-pi-ai")?.config?.providers
   const ids = Object.keys(routes.providers).filter(id => !ownProviders || !Object.hasOwn(ownProviders, id))
-  if (!acp || !ids.length) return runProfile(launch)
+  if (!acp || !ids.length) return runProfile({ ...launch, resolvedProfile })
   const preferred = routes.preferred && ids.includes(routes.preferred.provider) ? routes.preferred : undefined
   const inject = Array.isArray(acp.inject) ? [...acp.inject, ready] : { ...acp.inject, [ready]: true }
   profile.patches.push(
     { insert: [{ id: "deskfleet-desktop-models", name: import.meta.url, inject: ["llm", "launchEnvironment"], config: { entryPoint, home: routes.home, ids } }] },
     { id: "acp", inject, ...(preferred && { config: preferred }) },
   )
-  return runProfile({ ...launch, patchFiles: preferred ? patchFiles.filter(file => !file.endsWith("account-acp.yml")) : patchFiles,
-    resolvedProfile: { profile, installAnchor: INSTALL_ANCHOR } })
+  return runProfile({ ...launch, resolvedProfile, patchFiles: preferred ? patchFiles.filter(file => !file.endsWith("account-acp.yml")) : patchFiles })
 }

@@ -438,6 +438,14 @@ uses those exposed modules directly instead of the native loader's
 Electron-version-specific ABI bridge; the upstream loader shape checks remain.
 Ordinary Node launches retain the upstream native loader path. Keep both host
 smoke checks when updating dsh or Electron.
+
+The bundled Windows ACP profile loads `windows-acl.ts` on the first shell
+dispatch path. The `dsh-acp` patch forwards the repair reason and manual
+approval marker. The `dsh-sandbox-windows-acl` patch runs the repair under
+the existing per-path lock and refreshes a cached workspace grant when
+label propagation was incomplete. Run the Windows ACL tests against the
+installed runner when updating either patch.
+
 Antigravity uses the native ACP server in Google's `agy` CLI (`agy acp`).
 Settings installs it through Google's official installer. Pi's official installer can
 provide its required Node.js runtime; the bundled adapter does not include Pi.
@@ -485,7 +493,7 @@ tests):
   it does not, pnpm fails with `ERR_PNPM_PATCH_FAILED` (not
   `ERR_PNPM_UNUSED_PATCH`); rebase the patch content against the new package,
   keep the `@*` key, regenerate the lockfile, and re-run the affected checks.
-  Claude Agent ACP, DSH app-boot, the patched xterm addons, and
+  Claude Agent ACP, DSH app-boot, ACP and Windows ACL, the patched xterm addons, and
   `stream-markdown-parser` use this path.
 
 Do not set `allowUnusedPatches` or `ignorePatchFailures: true` to paper over a

@@ -1,0 +1,24 @@
+diff --git a/lib/types-DXWX0PXB.js b/lib/types-DXWX0PXB.js
+--- a/lib/types-DXWX0PXB.js
++++ b/lib/types-DXWX0PXB.js
+@@ -592,2 +592,2 @@ function hasForeignGrant(oldAcl, sidPtr) {
+-function grantWrite(api, path, sidPtr, lowLabelSidPtr, worldSidPtr) {
+-	withPathLock(api, path, () => {
++function grantWrite(api, path, sidPtr, lowLabelSidPtr, worldSidPtr, repair) {
++	const apply = () => {
+@@ -595 +595 @@ function grantWrite(api, path, sidPtr, lowLabelSidPtr, worldSidPtr) {
+-		if (oldAcl !== null && labelAcl !== null && hasExactGrant(oldAcl, sidPtr) && hasExactDeny(oldAcl, worldSidPtr) && hasExactLabel(labelAcl, lowLabelSidPtr)) {
++		if (!repair && oldAcl !== null && labelAcl !== null && hasExactGrant(oldAcl, sidPtr) && hasExactDeny(oldAcl, worldSidPtr) && hasExactLabel(labelAcl, lowLabelSidPtr)) {
+@@ -611,2 +611,4 @@ function grantWrite(api, path, sidPtr, lowLabelSidPtr, worldSidPtr) {
+-		}, descriptor, "grantWrite");
+-	});
++		}, descriptor, "grantWrite");
++	};
++	// Serialize temporary permissions and label propagation with normal DSH grants.
++	withPathLock(api, path, () => repair ? repair(apply) : apply());
+@@ -993 +995 @@ var AclWriteGrant = class AclWriteGrant {
+-	add(path, standing = false) {
++	add(path, standing = false, repair) {
+@@ -995 +997 @@ var AclWriteGrant = class AclWriteGrant {
+-		grantWrite(this.api, path, this.sidPtr, this.lowLabelSidPtr, this.worldSidPtr);
++		grantWrite(this.api, path, this.sidPtr, this.lowLabelSidPtr, this.worldSidPtr, repair);

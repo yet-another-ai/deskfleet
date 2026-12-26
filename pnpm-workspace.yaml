@@ -49,7 +49,9 @@ overrides:
 patchedDependencies:
   '@agentclientprotocol/claude-agent-acp@*': patches/@agentclientprotocol__claude-agent-acp.patch
   '@agentclientprotocol/codex-acp@2.3.0': patches/@agentclientprotocol__codex-acp@2.3.0.patch
+  '@deepseek-ai/dsh-acp@*': patches/@deepseek-ai__dsh-acp.patch
   '@deepseek-ai/dsh-app-boot@*': patches/@deepseek-ai__dsh-app-boot.patch
+  '@deepseek-ai/dsh-sandbox-windows-acl@*': patches/@deepseek-ai__dsh-sandbox-windows-acl.patch
   '@xterm/addon-ligatures@*': patches/@xterm__addon-ligatures.patch
   '@xterm/addon-search@*': patches/@xterm__addon-search.patch
   '@xterm/addon-webgl@*': patches/@xterm__addon-webgl.patch
