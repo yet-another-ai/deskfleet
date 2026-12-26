@@ -15,7 +15,7 @@ import { useLayoutStore } from "../../stores/layout.ts"
 import { focusedPreviewFromRoute, pendingPreviewLocate, performPreviewLocateDom } from "../../stores/previews.ts"
 import { sessionConversationLinkKey } from "../../services/preview.ts"
 import { scrollSpring, type SpringScroll } from "../../services/spring-scroll.ts"
-import { findActiveComposer, quoteTextIntoComposer, readSelectionInsideContent } from "../../services/session-selection.ts"
+import { findActiveComposer, isEditableTextTarget, quoteTextIntoComposer, readSelectionInsideContent } from "../../services/session-selection.ts"
 import FocusOverlay from "../common/FocusOverlay.vue"
 import UiButton from "../common/UiButton.vue"
 import UiScrollArea from "../common/UiScrollArea.vue"
@@ -132,7 +132,7 @@ useEventListener(scroller, "wheel", event => {
   pageOutward(event.deltaY < 0 ? "earlier" : "later", event)
 }, { passive: true })
 useEventListener(scroller, "keydown", event => {
-  if (event.target !== scroller.value || event.ctrlKey || event.metaKey || event.altKey) return
+  if (event.target !== scroller.value || event.ctrlKey || event.metaKey || event.altKey || (event.shiftKey && event.key !== " ")) return
   const key = event.key === " " ? (event.shiftKey ? "PageUp" : "PageDown") : event.key
   const earlier = ["ArrowUp", "PageUp", "Home"].includes(key)
   if (!earlier && !["ArrowDown", "PageDown", "End"].includes(key)) return
@@ -140,10 +140,13 @@ useEventListener(scroller, "keydown", event => {
 })
 let swipeStart: number | undefined
 useSwipe(scroller, {
-  onSwipeStart() { swipeStart = scroller.value?.scrollTop },
+  onSwipeStart(event) {
+    swipeStart = isEditableTextTarget(event.target) || readSelectionInsideContent(scroller.value) ? undefined : scroller.value?.scrollTop
+  },
   onSwipeEnd(event, direction) {
     // A swipe that moved the pane already went through the scroll handler.
-    if (event.type !== "touchend" || event.touches.length || scroller.value?.scrollTop !== swipeStart) return
+    if (event.type !== "touchend" || event.touches.length || swipeStart === undefined
+      || scroller.value?.scrollTop !== swipeStart || readSelectionInsideContent(scroller.value)) return
     if (direction === "up" || direction === "down") pageOutward(direction === "down" ? "earlier" : "later", event)
   },
 })

@@ -157,6 +157,7 @@ test("wheel paging waits for a nested tool output to reach the requested edge", 
   expect(pageHistory).not.toHaveBeenCalled()
   output.scrollTop = 0
   wheel(-70)
+  await flushPromises()
   output.scrollTop = 400
   wheel(70)
   expect(pageHistory.mock.calls.map(call => call[1])).toEqual(["earlier", "later"])
@@ -177,6 +178,24 @@ test("a short transcript accepts paging keys and vertical swipes without stealin
     await root.trigger("touchend", { touches: [] })
   }
   expect(pageHistory.mock.calls.map(call => call[1])).toEqual(["earlier", "later", "earlier", "later"])
+})
+
+test("dragging a text selection on a short page does not replace the selected content", async () => {
+  const { root, pageHistory } = await shortHistory()
+  const text = document.createTextNode("Keep this selection")
+  root.element.append(text)
+  const selection = window.getSelection()!
+  try {
+    await root.trigger("touchstart", { touches: [{ clientX: 10, clientY: 100 }] })
+    const range = document.createRange()
+    range.setStart(text, 0)
+    range.setEnd(text, text.length)
+    selection.addRange(range)
+    await root.trigger("touchmove", { touches: [{ clientX: 10, clientY: 200 }] })
+    await root.trigger("touchend", { touches: [] })
+    expect(selection.toString()).toBe(text.data)
+    expect(pageHistory).not.toHaveBeenCalled()
+  } finally { selection.removeAllRanges() }
 })
 
 test.each([700, 680])("a prepend does not page back when the first scroll event reports %i px", async top => {

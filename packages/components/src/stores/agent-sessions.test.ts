@@ -2653,7 +2653,7 @@ test("a backlog receipt inside the previous answer is never a restore or search 
   expect(batches).toEqual(["1", "15"])
 })
 
-test("reversing within the same row while a page prepares keeps the current reading window", async () => {
+test.each(["reversal", "resize"])("a %s while paging within one row preserves the reader's intent", async change => {
   accelerated = true
   pagedSession()
   const store = useAgentSessionsStore()
@@ -2661,22 +2661,28 @@ test("reversing within the same row while a page prepares keeps the current read
   const view = store.views["30"]!
   const original = view.events
   const root = document.createElement("div")
-  Object.defineProperties(root, { clientHeight: { value: 600 }, scrollHeight: { value: 4000 } })
+  let height = 4000
+  Object.defineProperties(root, { clientHeight: { value: 600 }, scrollHeight: { get: () => height } })
   let history!: ReturnType<typeof useConversationHistory>
   const wrapper = mount(defineComponent({
     setup() {
       history = useConversationHistory(() => ({
-        view, store, prepare: async () => { root.scrollTop = 200 },
+        view, store, prepare: async () => {
+          if (change === "resize") height += 200
+          root.scrollTop = 200
+          history.edge("later")
+        },
       }), ref(root), ref(false))
       return () => null
     },
   }))
   try {
     store.setHistoryAnchor("30", original[0]!.seq)
-    expect(await history.page("earlier")).toBe(false)
+    expect(await history.page("earlier")).toBe(change === "resize")
     expect(view.paging).toBe(false)
     expect(root.scrollTop).toBe(200)
-    expect(view.events).toBe(original)
+    if (change === "resize") expect(view.events[0]!.seq).toBe("79")
+    else expect(view.events).toBe(original)
     expect(view.pageError).toBeUndefined()
     expect(view.hasEarlier).toBe(true)
   } finally { wrapper.unmount() }

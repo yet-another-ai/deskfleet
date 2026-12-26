@@ -120,7 +120,7 @@ export function useAgentHistoryWindow({ views, journal, cache, anchors, range }:
     if (current) current.paging = false
   }
 
-  async function pageHistory(id: string, destination: HistoryDestination, prepare?: PreparePage, stillAtEdge?: () => boolean): Promise<boolean> {
+  async function pageHistory(id: string, destination: HistoryDestination, prepare?: PreparePage, mayPublish?: () => boolean): Promise<boolean> {
     const current = views.value[id]
     if (!current?.snapshot || current.loading || current.syncing || current.error || current.printing) return false
     const fill = destination === "fill"
@@ -194,7 +194,7 @@ export function useAgentHistoryWindow({ views, journal, cache, anchors, range }:
         }
       }
       const slice = await segment(read, from, to, target === "earlier" ? "tail" : target === "later" ? "head" : target)
-      if (!read.active() || stillAtEdge?.() === false) return false
+      if (!read.active() || mayPublish?.() === false) return false
       const boundaries = new Set(edges)
       // First bound the incoming turns *toward* the reader. If the nearest
       // turn is huge, taking the far end would skip it on both directions.
@@ -240,7 +240,7 @@ export function useAgentHistoryWindow({ views, journal, cache, anchors, range }:
       } while (adjacent && next !== expanded && anchor !== anchors.get(id))
       // A reader can reverse within the same tall response without changing
       // its sequence anchor. A late page must not take over that viewport.
-      if (stillAtEdge?.() === false) return false
+      if (mayPublish?.() === false) return false
       const last = next.at(-1)?.seq
       if (!last) return false
       if (releaseAnchor && anchor === anchors.get(id)) anchors.delete(id)
@@ -259,7 +259,7 @@ export function useAgentHistoryWindow({ views, journal, cache, anchors, range }:
       }
       return true
     } catch (error) {
-      if (active() && stillAtEdge?.() !== false) current.pageError = messageOf(error)
+      if (active() && mayPublish?.() !== false) current.pageError = messageOf(error)
       return false
     } finally {
       if (active()) {

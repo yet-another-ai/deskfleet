@@ -32,11 +32,13 @@ export function useConversationHistory(
   provide(transcriptNavigationKey, navigation)
   provide(printingConversationKey, computed(() => !!history()?.view.printing))
   let generation = 0
+  let pendingEdge: { direction: "earlier" | "later"; height: number; viewport: number } | undefined
   const locating = ref(false)
   let retry: (() => Promise<unknown>) | undefined
   let printing: (() => void) | undefined
   function reset() {
     generation++
+    pendingEdge = undefined
     locating.value = false
     retry = undefined
     printing?.()
@@ -74,10 +76,23 @@ export function useConversationHistory(
     const firstRow = target === "earlier" ? navigation.value?.rows.value[0]?.id : undefined
     const root = scroller.value
     const prepend = firstRow && root ? { fromEnd: root.scrollHeight - root.scrollTop } : undefined
-    const success = target === "earlier" || target === "later"
-      ? await source.store.pageHistory(id, target, source.prepare, () =>
-          current === generation && !!root && root === scroller.value && atEdge(root, target))
-      : source.prepare ? await source.store.pageHistory(id, target, source.prepare) : await source.store.pageHistory(id, target)
+    let success: boolean
+    if (target === "earlier" || target === "later") {
+      if (!root || pendingEdge) return false
+      const request = { direction: target, height: root.scrollHeight, viewport: root.clientHeight } as const
+      pendingEdge = request
+      try {
+        success = await source.store.pageHistory(id, target, source.prepare, () => {
+          if (pendingEdge !== request || current !== generation || root !== scroller.value) return false
+          if (prepend) prepend.fromEnd = root.scrollHeight - root.scrollTop
+          return true
+        })
+      } finally {
+        if (pendingEdge === request) pendingEdge = undefined
+      }
+    } else {
+      success = source.prepare ? await source.store.pageHistory(id, target, source.prepare) : await source.store.pageHistory(id, target)
+    }
     await nextTick()
     if (current !== generation || source.view !== history()?.view) return false
     if (source.view.pageError) retry = () => page(target)
@@ -99,18 +114,27 @@ export function useConversationHistory(
       if (root.scrollTop === virtualTop) return
       direction = root.scrollTop < virtualTop ? "earlier" : "later"
     }
-    if (view.paging || view.loading || view.pageError || printing || locating.value) return
+    if (view.loading || view.pageError || printing || locating.value) return
     // A page may replace every row. Crossing before the reader reaches the
     // edge skips unread content, especially on windows shorter than 600px.
-    if (!(direction === "earlier" ? view.hasEarlier : view.hasLater) || !atEdge(root, direction)) return
+    if (!pendingEdge && (!(direction === "earlier" ? view.hasEarlier : view.hasLater) || !atEdge(root, direction))) return
     if (gesture) {
       for (const node of gesture.composedPath()) {
         if (node === root) break
         if (node instanceof HTMLElement && node.scrollHeight > node.clientHeight
           && !atEdge(node, direction) && /^(auto|scroll)$/.test(getComputedStyle(node).overflowY)) return
       }
-      remember(capture())
     }
+    if (pendingEdge) {
+      // A resize can move the viewport away from an edge without any
+      // reader input. Only a reversal or a scroll in stable geometry
+      // supersedes the request. Virtualizer adjustments were handled above.
+      const stable = pendingEdge.height === root.scrollHeight && pendingEdge.viewport === root.clientHeight
+      if (direction !== pendingEdge.direction && (gesture || stable)) pendingEdge = undefined
+      return
+    }
+    if (view.paging) return
+    if (gesture) remember(capture())
     followBottom.value = false
     void page(direction)
     return true
