@@ -1,18 +1,21 @@
-// One completed turn. Events 1..5 are acceptance, dispatch, answer,
+// In the short turn, events 1..5 are acceptance, dispatch, answer,
 // delivery receipt and completion. Central can have just 0 or 3 of them.
-// For the long turn, replace the answer with 26 chunks. Two reader
-// windows overlap, but neither can hold both ends.
+// For the long turn, replace the answer with 26 chunks. The two windows
+// must meet at a chunk boundary because the entire turn cannot fit.
 module client_session_history {
   type Reader = {
     op: str, phase: str, snapshot: int, available: int,
-    first: int, cursor: int, detached: bool,
+    first: int, last: int, cursor: int,
   }
   var r: Reader
 
   action init = r' = {
     op: "init", phase: "closed", snapshot: 5, available: 0,
-    first: 0, cursor: 0, detached: false,
+    first: 0, last: 0, cursor: 0,
   }
+  // A detached reader displays only first..last, while the live journal
+  // remains committed through cursor.
+  val detached = r.last < r.cursor
 
   // first is the lower edge of the staged suffix. An empty interval
   // carries no evidence that any event was read.
@@ -27,7 +30,8 @@ module client_session_history {
     r' = if (start > 2)
       r.with("op", "page").with("first", start)
     else
-      r.with("op", "page").with("first", start).with("phase", "ready").with("cursor", r.available),
+      r.with("op", "page").with("first", start).with("phase", "ready")
+        .with("last", r.available).with("cursor", r.available),
   }
   action empty = all {
     r.phase == "tail", r.first > r.available,
@@ -36,7 +40,8 @@ module client_session_history {
   action forward(found: bool): bool = all {
     r.phase == "forward",
     r' = if (found)
-      r.with("op", "recover").with("phase", "ready").with("first", 1).with("cursor", r.available)
+      r.with("op", "recover").with("phase", "ready").with("first", 1)
+        .with("last", r.available).with("cursor", r.available)
     else
       r.with("op", "missing").with("phase", "error"),
   }
@@ -48,35 +53,44 @@ module client_session_history {
   action reconnect = all {
     r.phase == "error" or r.phase == "preview" or (r.phase == "ready" and r.available < r.snapshot),
     r' = r.with("op", "reconnect").with("phase", "ready").with("available", r.snapshot)
-      .with("cursor", r.snapshot).with("first", if (r.cursor == 0) 1 else r.first),
+      .with("last", r.snapshot).with("cursor", r.snapshot).with("first", if (r.cursor == 0) 1 else r.first),
   }
   // Eight two-event pages cover 15..30. The dispatch is outside the
   // window, while the receipt and final answer are inside it.
   action long_turn = all {
     r.phase == "closed",
     r' = r.with("op", "long").with("phase", "ready").with("snapshot", 30)
-      .with("available", 30).with("first", 15).with("cursor", 30),
+      .with("available", 30).with("first", 15).with("last", 30).with("cursor", 30),
+  }
+  // Two input/answer/completion triples fit together. The first answer
+  // has a paged body. The reader is anchored at the second input.
+  action anchored_tail = all {
+    r.phase == "closed",
+    r' = r.with("op", "anchored").with("phase", "ready").with("snapshot", 6)
+      .with("available", 6).with("first", 4).with("last", 6).with("cursor", 6),
   }
   action earlier = all {
-    r.phase == "ready", r.first > 1, not(r.detached),
-    r' = r.with("op", "earlier").with("first", 1).with("detached", r.snapshot == 30),
+    r.phase == "ready", r.first > 1, not(detached),
+    r' = r.with("op", "earlier").with("first", 1)
+      .with("last", if (r.snapshot == 30) r.first - 1 else r.last),
   }
   action later = all {
-    r.detached,
-    r' = r.with("op", "later").with("detached", false).with("first", 15),
+    detached,
+    r' = r.with("op", "later").with("first", r.last + 1).with("last", r.cursor),
   }
   action step = any {
-    open(0), open(3), open(5), long_turn, page(1), page(2), page(5),
+    open(0), open(3), open(5), long_turn, anchored_tail, page(1), page(2), page(5),
     empty, forward(true), forward(false), fill, reconnect, earlier, later,
     all { r.phase == "ready", r' = r.with("op", "idle") },
   }
 
-  val inv_no_phantom_progress = r.cursor <= r.available and r.available <= r.snapshot
-    and (r.cursor == 0 or (r.first > 0 and r.first <= r.cursor))
+  val inv_no_phantom_progress = r.last <= r.cursor and r.cursor <= r.available and r.available <= r.snapshot
+    and (r.cursor == 0 or (r.first > 0 and r.first <= r.last))
   val inv_atomic_read = if (r.phase == "ready") r.cursor == r.available else r.cursor == 0
   val inv_short_answer_visible = r.snapshot != 5 or r.phase != "ready"
-    or (r.first <= 3 and r.cursor >= 3 and not(r.detached))
-  val inv_detached_only_for_long_turn = not(r.detached) or (r.snapshot == 30 and r.first == 1)
+    or (r.first <= 3 and r.last >= 3 and not(detached))
+  val inv_detached_only_for_long_turn = not(detached) or (r.snapshot == 30 and r.first == 1 and r.last == 14)
+  val inv_anchored_prepend = r.snapshot != 6 or r.op != "earlier" or (r.first == 1 and r.last == 6)
 
   run controls_hide_answer = init.then(open(5)).then(page(2)).then(page(2))
     .expect(r.first == 2 and r.cursor == 5)
@@ -85,9 +99,11 @@ module client_session_history {
   run missing_range_then_retry = init.then(open(5)).then(empty).then(forward(false))
     .expect(r.cursor == 0).then(reconnect).expect(r.cursor == 5)
   run partial_replica_then_reconnect = init.then(open(3)).then(page(2)).then(earlier)
-    .expect(not(r.detached) and r.cursor == 3).then(reconnect).expect(r.cursor == 5)
+    .expect(not(detached) and r.cursor == 3).then(reconnect).expect(r.cursor == 5)
   run disk_before_replication = init.then(open(0)).then(fill).expect(r.cursor == 0)
     .then(reconnect).expect(r.cursor == 5)
   run long_turn_across_input_anchor = init.then(long_turn).then(earlier)
-    .expect(r.detached).then(later).expect(not(r.detached))
+    .expect(r.last == 14 and detached).then(later).expect(r.first == 15 and not(detached))
+  run anchored_prepend_keeps_both_turns = init.then(anchored_tail).then(earlier)
+    .expect(r.first == 1 and r.last == 6 and not(detached))
 }

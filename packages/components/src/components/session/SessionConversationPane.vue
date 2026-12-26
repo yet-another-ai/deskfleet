@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ArrowDown } from "@lucide/vue"
-import { useElementSize, useResizeObserver, useScroll, watchImmediate } from "@vueuse/core"
+import { useElementSize, useEventListener, useResizeObserver, useScroll, useSwipe, useTimeoutFn, watchImmediate } from "@vueuse/core"
 import { computed, nextTick, onBeforeUnmount, onScopeDispose, provide, ref, useTemplateRef, watch } from "vue"
 import { useI18n } from "vue-i18n"
 import { useRoute } from "vue-router"
@@ -15,7 +15,7 @@ import { useLayoutStore } from "../../stores/layout.ts"
 import { focusedPreviewFromRoute, pendingPreviewLocate, performPreviewLocateDom } from "../../stores/previews.ts"
 import { sessionConversationLinkKey } from "../../services/preview.ts"
 import { scrollSpring, type SpringScroll } from "../../services/spring-scroll.ts"
-import { findActiveComposer, quoteTextIntoComposer, readSelectionInsideContent } from "../../services/session-selection.ts"
+import { findActiveComposer, isEditableTextTarget, quoteTextIntoComposer, readSelectionInsideContent } from "../../services/session-selection.ts"
 import FocusOverlay from "../common/FocusOverlay.vue"
 import UiButton from "../common/UiButton.vue"
 import UiScrollArea from "../common/UiScrollArea.vue"
@@ -70,6 +70,13 @@ const overlay = useTemplateRef<HTMLElement>("overlay")
 const { height: overlayHeight } = useElementSize(overlay, { width: 0, height: 140 }, { box: "border-box" })
 const followBottom = ref(true)
 const navigation = useConversationHistory(() => props.history, scroller, followBottom)
+const showPaging = ref(false)
+const pagingDelay = useTimeoutFn(() => { showPaging.value = true }, 300, { immediate: false })
+watchImmediate(() => props.history?.view.paging, paging => {
+  pagingDelay.stop()
+  showPaging.value = false
+  if (paging) pagingDelay.start()
+})
 const awaitingHistory = computed(() => !!props.loading || !!props.history?.view.syncing)
 const activeEntry = ref<string>()
 const focusedEntry = computed(() => typeof route.query.entry === "string" && route.query.entry ? route.query.entry : undefined)
@@ -114,6 +121,36 @@ const { arrivedState, directions } = useScroll(scroller, {
   },
 })
 
+// Native scrolling cannot report an outward gesture at an edge, including
+// either direction on a short page of collapsed tools.
+function pageOutward(direction: "earlier" | "later", event: Event) {
+  if (!props.history || restoringScroll || followingSpring || props.pauseFollow || event.defaultPrevented) return
+  return navigation.edge(direction, event)
+}
+useEventListener(scroller, "wheel", event => {
+  if (event.ctrlKey || event.shiftKey || !event.deltaY) return
+  pageOutward(event.deltaY < 0 ? "earlier" : "later", event)
+}, { passive: true })
+useEventListener(scroller, "keydown", event => {
+  if (event.target !== scroller.value || event.ctrlKey || event.metaKey || event.altKey || (event.shiftKey && event.key !== " ")) return
+  const key = event.key === " " ? (event.shiftKey ? "PageUp" : "PageDown") : event.key
+  const earlier = ["ArrowUp", "PageUp", "Home"].includes(key)
+  if (!earlier && !["ArrowDown", "PageDown", "End"].includes(key)) return
+  if (pageOutward(earlier ? "earlier" : "later", event)) event.preventDefault()
+})
+let swipeStart: number | undefined
+useSwipe(scroller, {
+  onSwipeStart(event) {
+    swipeStart = isEditableTextTarget(event.target) || readSelectionInsideContent(scroller.value) ? undefined : scroller.value?.scrollTop
+  },
+  onSwipeEnd(event, direction) {
+    // A swipe that moved the pane already went through the scroll handler.
+    if (event.type !== "touchend" || event.touches.length || swipeStart === undefined
+      || scroller.value?.scrollTop !== swipeStart || readSelectionInsideContent(scroller.value)) return
+    if (direction === "up" || direction === "down") pageOutward(direction === "down" ? "earlier" : "later", event)
+  },
+})
+
 function cancelSpring(): void {
   followingSpring?.cancel()
   followingSpring = undefined
@@ -133,6 +170,7 @@ function followSpringToBottom(el: HTMLElement): void {
 }
 
 async function scrollToBottom() {
+  navigation.cancelEdge()
   if (props.history?.view.hasLater && !await navigation.page("latest")) return
   followBottom.value = true
   saveReading(props.readingId)
@@ -200,7 +238,10 @@ function followLatest() {
   else el.scrollTo({ top: el.scrollHeight })
 }
 // Realizing history rows and loading their media can resize the transcript between revisions.
-useResizeObserver(content, followLatest)
+useResizeObserver([content, scroller], () => {
+  navigation.measureEdge()
+  followLatest()
+})
 watch([() => props.revision, () => props.loading, awaitingHistory], () => {
   if (restoringScroll) restoreReading()
   else followLatest()
@@ -313,13 +354,13 @@ defineExpose({
           />
         </div>
       </div>
-      <div v-if="history?.view.pageError || history?.view.paging" role="status"
+      <div v-if="history?.view.pageError || showPaging" role="status"
         class="absolute left-1/2 top-4 z-20 flex max-w-[85%] -translate-x-1/2 items-center gap-2 rounded-md border border-ui-border bg-ui-surface px-3 py-1.5 text-xs text-ui-text shadow-ui-popover">
         <template v-if="history?.view.pageError">
           {{ history.view.pageError }}
           <button class="shrink-0 text-ui-accent" type="button" @click="navigation.retry()">{{ t("errors.retry") }}</button>
         </template>
-        <template v-else>{{ t("agent.loading") }}</template>
+        <template v-else>{{ t("agent.loadingHistory") }}</template>
       </div>
       <ReadingSpotlight />
       <UiSearchBar

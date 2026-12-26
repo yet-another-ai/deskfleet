@@ -77,10 +77,11 @@ function historyFit(boundaries: ReadonlySet<string>, events: AgentEvent[], fromS
       const index = fromStart ? position : events.length - position - 1
       const event = events[index]!
       const nextBytes = bytes + eventBytes(event)
-      // Treat a paged body as its own reading unit when a complete turn
-      // fits. An anchor can override this preference, never the byte limit.
+      // Isolate a paged body on an unanchored read. While scrolling, cutting
+      // immediately after the anchored turn can evict the rest of the viewport
+      // even when it easily fits alongside the new turn.
       hasPagedBody ||= !!event.historyPart
-      if ((hasPagedBody || nextBytes > budget || turns >= residentTurns) && cut > 0 && cut < events.length) {
+      if (((hasPagedBody && !protectedSeq) || nextBytes > budget || turns >= residentTurns) && cut > 0 && cut < events.length) {
         const keepsAnchor = !protectedSeq || (fromStart
           ? sequenceCompare(events[cut - 1]!.seq, protectedSeq) >= 0
           : sequenceCompare(events[cut]!.seq, protectedSeq) <= 0)

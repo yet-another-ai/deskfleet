@@ -109,11 +109,14 @@ test("a failed edge read pauses automatic paging until retry, then permits movin
     await flushPromises()
     expect(follow.value).toBe(false)
     history.edge("earlier")
-    expect(page).toHaveBeenCalledExactlyOnceWith("30", "earlier")
+    expect(page).toHaveBeenCalledExactlyOnceWith("30", "earlier", undefined, expect.any(Function))
     await history.retry()
-    expect(page).toHaveBeenNthCalledWith(2, "30", "earlier")
+    expect(page).toHaveBeenNthCalledWith(2, "30", "earlier", undefined, expect.any(Function))
     root.scrollTop = 3300
     history.edge("later")
-    expect(page).toHaveBeenNthCalledWith(3, "30", "later")
+    expect(page).toHaveBeenCalledTimes(2)
+    root.scrollTop = 3400
+    history.edge("later")
+    expect(page).toHaveBeenNthCalledWith(3, "30", "later", undefined, expect.any(Function))
   } finally { wrapper.unmount() }
 })
