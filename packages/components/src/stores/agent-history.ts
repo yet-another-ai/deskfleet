@@ -134,7 +134,9 @@ async function stageTail(read: TailRead, staged: Map<string, AgentEvent>, from: 
       if (!count) throw reason
       return []
     })
-    if (!read.active() || !page.length) break
+    // Only a nonempty, validated suffix can move the floor. An empty
+    // first response must leave the entire range for the forward reader.
+    if (!read.active() || !page.length) return count === 0 ? from : String(end)
     // A forward-only peer can return a prefix on the first request. Let
     // the contiguous reader finish it instead of skipping the unseen gap.
     const suffix = page.at(-1)!.seq === String(end)

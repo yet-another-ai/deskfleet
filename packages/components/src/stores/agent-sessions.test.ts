@@ -9,6 +9,7 @@ import type { AgentConfiguration } from "@deskfleet/protocol/agent-configuration
 import { agentElicitation, agentEvent, agentInput, agentPermission, agentSnapshot, actor } from "../test/agent.ts"
 import { catalogFixture } from "../test/catalog.ts"
 import { deferred } from "../test/desktop-media.ts"
+import { historyPeer, historyTraces } from "../test/session-history-replay.ts"
 import { useAgentSessionsStore } from "./agent-sessions.ts"
 import { eventBytes, liveBytes, readerBytes } from "./agent-history-turns.ts"
 import { useConversationHistory } from "../composables/useConversationHistory.ts"
@@ -2269,6 +2270,27 @@ test.each([3, 4, 5])("a short tail starting at %i restores the reply before its 
   expect(view.events.at(-1)?.seq).toBe("6")
 })
 
+test.each(["available", "empty"])("an empty first tail page falls back to an %s forward page before advancing the cursor", async forward => {
+  accelerated = ranges = true
+  const { snapshot, events, load } = pagedSession(1)
+  const reads: string[] = []
+  mock.call.mockImplementation(async (method, params) => {
+    if (method === "_deskfleet/session/subscribe") return snapshot
+    if (method !== "_deskfleet/session/history") return {}
+    reads.push(`${params.tail ? "tail" : "forward"}:${params.afterSeq}`)
+    return params.tail || forward === "empty" ? [] : load(params.afterSeq, params.limit)
+  })
+  const store = useAgentSessionsStore()
+  await store.open("30")
+  const view = store.views["30"]!
+  if (forward === "empty") {
+    expect(view).toMatchObject({ historySeq: "0", events: [], error: expect.stringContaining("incomplete") })
+  } else {
+    expect(view).toMatchObject({ historySeq: "2", events, error: null })
+  }
+  expect(reads).toEqual(["tail:0", "forward:0"])
+})
+
 test("a running turn opens at the latest output without serially loading all earlier pages", async () => {
   accelerated = ranges = true
   const { snapshot } = pagedSession(1)
@@ -2392,6 +2414,44 @@ test.each([350, 1450])("offline history ends at the available event %i and catch
     await store.open("30")
     expect(view).toMatchObject({ historySeq: "1500", snapshotSeq: "1500", error: null })
     expect(view.events.at(-1)?.seq).toBe("1500")
+  } finally { platformClient.agent.history = previous }
+})
+
+for (const { file, steps } of historyTraces()) test(`Quint Session history ${file}`, async () => {
+  const previous = platformClient.agent.history
+  const { snapshot } = pagedSession(1)
+  const first = steps[0]!
+  const end = first.snapshot
+  snapshot.session.lastEventSeq = String(end)
+  const input = snapshot.inputs[0]!
+  input.actualDelivery = "turn_start"
+  const events = [
+    agentEvent(1, "input", { ...input, state: "pending" }),
+    agentEvent(2, "input", { ...input, state: "dispatching" }),
+    ...Array.from({ length: end - 4 }, (_, i) => agentEvent(i + 3, "acp", {
+      sessionId: "provider", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "x".repeat(end === 30 ? 46_000 : 1) } },
+    })),
+    agentEvent(end - 1, "input", input),
+    agentEvent(end, "turn", snapshot.turns[0]!),
+  ]
+  for (const event of events) event.turnId = input.turnId
+  const peer = historyPeer(steps, events)
+  accelerated = ranges = true
+  platformClient.agent.history = {
+    available: peer.online, list: async () => [], snapshot: async () => snapshot,
+    snapshotWithProgress: async () => ({ snapshot, lastEventSeq: String(first.available) }),
+    events: async (_id, after, limit, _preview, _part, tail) => peer.read(after, limit, tail),
+  }
+  mock.call.mockImplementation(async (method, params) => {
+    if (method === "_deskfleet/session/subscribe") return structuredClone(snapshot)
+    if (method === "_deskfleet/session/history") return peer.read(params.afterSeq, params.limit, params.tail)
+    return {}
+  })
+  try {
+    const { store } = cachedStore(first.available === 0
+      ? { read: async () => ({ snapshot, events: events.slice(2) }) } : {})
+    if (!peer.online()) mock.state("error")
+    await peer.replay(store)
   } finally { platformClient.agent.history = previous }
 })
 
