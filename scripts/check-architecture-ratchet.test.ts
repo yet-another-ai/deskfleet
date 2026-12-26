@@ -28,6 +28,20 @@ test("forbids injeca/global and global injeca helpers across runtime and test fi
   )
 })
 
+test("limits Rust thread entry points to platform adapters and checks async queues", () => {
+  const path = "crates/native/src/input.rs"
+  const thread = "let worker = std::thread::Builder::new().spawn(run)?;"
+  assert.deepEqual(check(path, thread), [])
+  assert.equal(check(path, thread + "\nthread::spawn(run);").length, 1)
+  assert.equal(check("apps/server/src/new.rs", thread).length, 1)
+  assert.deepEqual(check(path, "tokio::spawn(run());\n// thread::spawn(run);"), [])
+  for (const call of ["mpsc::unbounded_channel::<Event>()", "async_channel::unbounded()"]) {
+    assert.equal(check(path, call).length, 1)
+    assert.deepEqual(check(path, `#[cfg(test)]\nmod tests {\n    ${call};\n}`), [])
+  }
+  assert.equal(check(path, "#[cfg(test)]\nmod tests {\n}\n" + thread + thread).length, 1)
+})
+
 test("freezes flat files in apps/desktop/src/main/ while allowing core, sdk, plugins, and tests", () => {
   assert.deepEqual(check("apps/desktop/src/main/brand-new-feature.ts", `export const x = 1`), [
     "apps/desktop/src/main/brand-new-feature.ts: flat file in apps/desktop/src/main/ is forbidden; place new modules under apps/desktop/src/main/{core,sdk,plugins}/",

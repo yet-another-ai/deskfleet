@@ -2054,7 +2054,9 @@ results to Tokio without blocking its async workers. Prefer wgpu for color
 space and pixel format conversions, reusing GPU-resident surfaces and the
 rendering device where possible. Keep a CPU fallback for unsupported paths.
 Keep thread-affine OS state on its owning thread and scope worker lifetimes
-to the resource they serve.
+to the resource they serve. `mise run check:architecture-ratchet` checks
+common thread creation and unbounded async channel calls in application Rust
+code. Its exception list records adapters that require dedicated threads.
 
 Bun packages the daemon and native addon with the pinned runtime.
 Bun loads the embedded addon through Node-API. See the
