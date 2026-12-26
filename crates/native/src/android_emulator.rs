@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, Weak};
 use std::time::{Duration, Instant};
 
 use android_emulator::proto::{
@@ -17,7 +17,7 @@ use deskfleet_capture::{BgraFrameUploader, CaptureError, Frame};
 use deskfleet_encoder::{Codec, Encoder, EncoderConfig, EncoderError, H264Profile};
 use deskfleet_input::{Backend, InputError};
 use parking_lot::Mutex;
-use tokio::sync::Notify;
+use tokio::sync::OnceCell;
 
 use crate::media::{
     DesktopConfig, MediaError, Packet, budget::CaptureBudget, pipeline::CaptureBatch,
@@ -43,7 +43,8 @@ pub struct AndroidEmulatorInfo {
 /// Keeps DeskFleet-spawned emulator handles alive until explicitly stopped.
 static SPAWNED: LazyLock<Mutex<HashMap<String, Emulator>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
-static STARTING: LazyLock<Mutex<HashMap<String, Arc<Notify>>>> =
+type Startup = OnceCell<Result<AndroidEmulatorInfo, String>>;
+static STARTING: LazyLock<Mutex<HashMap<String, Weak<Startup>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 static ROTATION_STEP: LazyLock<Mutex<HashMap<String, u8>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
@@ -157,6 +158,19 @@ pub async fn list_emulators() -> Result<Vec<AndroidEmulatorInfo>, String> {
     Ok(result)
 }
 
+/// Keep a result alive only for callers sharing this startup. A follower can
+/// first poll after completion, and cancellation lets another caller take over.
+fn startup_for(avd_id: &str) -> Arc<Startup> {
+    let mut starting = STARTING.lock();
+    if let Some(pending) = starting.get(avd_id).and_then(Weak::upgrade) {
+        return pending;
+    }
+    starting.retain(|_, pending| pending.strong_count() > 0);
+    let pending = Arc::new(Startup::new());
+    starting.insert(avd_id.to_owned(), Arc::downgrade(&pending));
+    pending
+}
+
 /// Start an installed AVD headless (`-no-window`) and wait until its gRPC endpoint is ready.
 pub async fn start_emulator(avd_id: String) -> Result<AndroidEmulatorInfo, String> {
     let avd_id = avd_id.trim().to_owned();
@@ -167,6 +181,13 @@ pub async fn start_emulator(avd_id: String) -> Result<AndroidEmulatorInfo, Strin
     {
         return Err("invalid Android AVD identifier".to_owned());
     }
+    startup_for(&avd_id)
+        .get_or_init(|| start_once(avd_id))
+        .await
+        .clone()
+}
+
+async fn start_once(avd_id: String) -> Result<AndroidEmulatorInfo, String> {
     if let Some(info) = list_emulators()
         .await?
         .into_iter()
@@ -174,34 +195,6 @@ pub async fn start_emulator(avd_id: String) -> Result<AndroidEmulatorInfo, Strin
     {
         return Ok(info);
     }
-
-    let (notify, is_leader) = {
-        let mut map = STARTING.lock();
-        if let Some(n) = map.get(&avd_id) {
-            (Arc::clone(n), false)
-        } else {
-            let n = Arc::new(Notify::new());
-            map.insert(avd_id.clone(), Arc::clone(&n));
-            (n, true)
-        }
-    };
-    if !is_leader {
-        notify.notified().await;
-        return list_emulators()
-            .await?
-            .into_iter()
-            .find(|e| e.id == avd_id && e.running)
-            .ok_or_else(|| format!("emulator '{avd_id}' did not finish starting"));
-    }
-
-    struct Guard(String, Arc<Notify>);
-    impl Drop for Guard {
-        fn drop(&mut self) {
-            STARTING.lock().remove(&self.0);
-            self.1.notify_waiters();
-        }
-    }
-    let _guard = Guard(avd_id.clone(), notify);
 
     #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
     let mut cfg = EmulatorConfig::new(&avd_id)
@@ -761,6 +754,20 @@ impl Backend for EmulatorInput {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn concurrent_startup_retains_result_for_a_late_waiter_then_allows_retry() {
+        let leader = startup_for("late-waiter");
+        let follower = startup_for("late-waiter");
+        leader.set(Err("boot failed".into())).unwrap();
+        drop(leader);
+        let result = follower
+            .get_or_init(|| async { panic!("a follower must not launch the AVD again") })
+            .await;
+        assert_eq!(result.as_ref().unwrap_err(), "boot failed");
+        drop(follower);
+        assert!(!startup_for("late-waiter").initialized());
+    }
 
     #[test]
     fn converts_rgba_to_even_bgra() {
