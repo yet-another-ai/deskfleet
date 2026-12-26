@@ -302,7 +302,7 @@ enum CaptureSource {
     Local(Box<CapturePipeline>),
     Emulator(Box<crate::android_emulator::EmulatorCapture>),
     #[cfg(target_os = "linux")]
-    Android(crate::android_scrcpy::ScrcpyCapture),
+    Android(Box<crate::android_scrcpy::ScrcpyCapture>),
     Bridge(crate::screen_bridge::ScreenBridgeCapture),
     #[cfg(windows)]
     Service(crate::windows_desktop::Client),
@@ -328,9 +328,9 @@ impl CaptureSource {
         }
         #[cfg(target_os = "linux")]
         if crate::android_scrcpy::is_configured() {
-            return Ok(Self::Android(crate::android_scrcpy::ScrcpyCapture::open(
-                config, codec, audio,
-            )?));
+            return Ok(Self::Android(Box::new(
+                crate::android_scrcpy::ScrcpyCapture::open(config, codec, audio)?,
+            )));
         }
         if let Some(bridge) =
             crate::screen_bridge::ScreenBridgeCapture::open_self(&config, codec, audio)?
@@ -385,7 +385,7 @@ impl CaptureSource {
             Self::Local(pipeline) => (*pipeline).stop(),
             Self::Emulator(client) => (*client).stop(),
             #[cfg(target_os = "linux")]
-            Self::Android(client) => client.stop(),
+            Self::Android(client) => (*client).stop(),
             Self::Bridge(client) => client.stop(),
             #[cfg(windows)]
             Self::Service(mut client) => client.stop(),

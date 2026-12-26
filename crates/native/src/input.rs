@@ -26,7 +26,7 @@ enum Session<B: deskfleet_input::Backend = deskfleet_input::OsBackend> {
     Local(InputSession<B>),
     Emulator(Box<InputSession<crate::android_emulator::EmulatorInput>>),
     #[cfg(target_os = "linux")]
-    Android(InputSession<crate::android_scrcpy::ScrcpyInput>),
+    Android(Box<InputSession<crate::android_scrcpy::ScrcpyInput>>),
     Bridge(InputSession<crate::screen_bridge::ScreenBridgeInput>),
     #[cfg(windows)]
     Service {
@@ -45,9 +45,9 @@ impl Session {
     fn open(display_id: u32) -> Result<Self> {
         #[cfg(target_os = "linux")]
         if crate::android_scrcpy::is_configured() {
-            return Ok(Self::Android(InputSession::with_backend(|| {
+            return Ok(Self::Android(Box::new(InputSession::with_backend(|| {
                 crate::android_scrcpy::ScrcpyInput::open(display_id)
-            })?));
+            })?)));
         }
         if crate::screen_bridge::has_self_bridge_candidate() {
             let mut opened = None;
