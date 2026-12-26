@@ -1,17 +1,16 @@
 //! Shared Android, iOS and HarmonyOS session ownership and bridge dispatch.
 
-use std::collections::HashMap;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, LazyLock};
 
 use deskfleet_input::InputEvent;
 use deskfleet_native::rtc::mobile_runtime;
-use parking_lot::Mutex;
 use serde_json::json;
 use tokio::sync::{mpsc, watch};
 
 use super::{AndroidNotifier, AndroidViewer, NativeWindow, RenderCommand};
 use crate::{
     Error, input_queue, mobile_render,
+    mobile_session::{self, RenderEvents, RenderThread, Sessions},
     protocol::{self, Command},
     session::{self, Frames},
 };
@@ -19,6 +18,7 @@ use crate::{
 struct ActiveSession {
     commands_tx: mpsc::Sender<Command>,
     render_tx: mobile_render::Sender<NativeWindow>,
+    render_thread: Arc<RenderThread>,
     shutdown: watch::Sender<bool>,
     sink: protocol::Sink,
     // The host may reuse the same session ID before async shutdown finishes.
@@ -27,11 +27,7 @@ struct ActiveSession {
     clipboard: crate::ios_clipboard_delivery::Target,
 }
 
-static SESSIONS: OnceLock<Mutex<HashMap<String, ActiveSession>>> = OnceLock::new();
-
-fn sessions() -> &'static Mutex<HashMap<String, ActiveSession>> {
-    SESSIONS.get_or_init(|| Mutex::new(HashMap::new()))
-}
+static SESSIONS: LazyLock<Sessions<ActiveSession>> = LazyLock::new(Sessions::new);
 
 impl Drop for ActiveSession {
     fn drop(&mut self) {
@@ -39,11 +35,14 @@ impl Drop for ActiveSession {
         #[cfg(target_os = "ios")]
         self.clipboard.close();
         self.shutdown.send_replace(true);
+        // The host can release or reuse the native surface immediately upon
+        // return. Peer and network cleanup remain entirely asynchronous.
+        self.render_thread.join();
     }
 }
 
 pub(crate) fn send_render(session_id: &str, cmd: RenderCommand) {
-    let target = sessions().lock().get(session_id).map(|active| {
+    let target = SESSIONS.with(session_id, |active| {
         (
             active.render_tx.clone(),
             active.shutdown.clone(),
@@ -60,7 +59,7 @@ pub(crate) fn send_render(session_id: &str, cmd: RenderCommand) {
 
 #[cfg(target_os = "android")]
 pub(super) fn emit_error(session_id: &str, message: &str) {
-    let sink = sessions().lock().get(session_id).map(|s| s.sink.clone());
+    let sink = SESSIONS.with(session_id, |s| s.sink.clone());
     if let Some(sink) = sink {
         let _ = sink.emit(json!({ "type": "error", "error": message }));
     }
@@ -85,7 +84,7 @@ pub(crate) fn start_session(session_id: String, emitter: protocol::Emitter) {
 
     let frames = Frames::default();
     frames.set_surface_attached(false);
-    let (commands_tx, commands) = mpsc::channel(32);
+    let (commands_tx, commands) = mobile_session::command_channel();
     let (input, inputs) = input_queue::channel();
     let (shutdown, shutdown_rx) = watch::channel(false);
     let (render_tx, render_rx) = mobile_render::channel();
@@ -99,7 +98,7 @@ pub(crate) fn start_session(session_id: String, emitter: protocol::Emitter) {
     let render_frames = Arc::clone(&frames);
     let render_shutdown = shutdown.clone();
     let render_stop = shutdown_rx.clone();
-    let render_sink = sink.clone();
+    let (render_events, events) = RenderEvents::channel();
     #[cfg(target_os = "ios")]
     let render_clipboard = clipboard.clone();
     let render_thread = match std::thread::Builder::new()
@@ -111,13 +110,13 @@ pub(crate) fn start_session(session_id: String, emitter: protocol::Emitter) {
                 render_frames,
                 input,
                 render_shutdown,
-                render_sink,
+                render_events,
                 #[cfg(target_os = "ios")]
                 render_clipboard,
             );
             runtime.block_on(viewer.run(render_rx, render_stop));
         }) {
-        Ok(thread) => thread,
+        Ok(thread) => RenderThread::new(thread),
         Err(error) => {
             #[cfg(target_os = "ios")]
             clipboard.close();
@@ -129,20 +128,25 @@ pub(crate) fn start_session(session_id: String, emitter: protocol::Emitter) {
         }
     };
 
-    let previous = sessions().lock().insert(
-        session_id,
-        ActiveSession {
+    SESSIONS.replace(
+        &session_id,
+        Some(ActiveSession {
             commands_tx,
             render_tx,
+            render_thread: Arc::clone(&render_thread),
             shutdown: shutdown.clone(),
             sink: sink.clone(),
             callback_scope: Some(callback_scope),
             #[cfg(target_os = "ios")]
             clipboard: clipboard.clone(),
-        },
+        }),
     );
-    drop(previous);
 
+    let callbacks = runtime.spawn(mobile_session::forward_events(
+        events,
+        sink.clone(),
+        shutdown.clone(),
+    ));
     let session = runtime.spawn(session::run(
         commands,
         inputs,
@@ -157,7 +161,8 @@ pub(crate) fn start_session(session_id: String, emitter: protocol::Emitter) {
         clipboard.close();
         shutdown.send_replace(true);
         let joined = tokio::task::spawn_blocking(move || render_thread.join()).await;
-        if !matches!(joined, Ok(Ok(()))) {
+        let _ = callbacks.await;
+        if !matches!(joined, Ok(true)) {
             let _ = sink.emit(json!({"type":"error", "error":"viewer render worker failed"}));
         }
         if let Err(error) = result.map_err(Error::from).and_then(|result| result) {
@@ -211,30 +216,26 @@ pub(crate) fn send_command(session_id: &str, raw: &str) {
         Ok(command) => {
             #[cfg(target_os = "ios")]
             let mut command = command;
-            let target = {
-                let map = sessions().lock();
-                map.get(session_id).map(|s| {
-                    #[cfg(target_os = "ios")]
-                    match &mut command {
-                        Command::Start { clipboard, .. } => {
-                            *clipboard = Some(s.clipboard.start_peer());
-                        }
-                        Command::Stop => s.clipboard.stop_peer(),
-                        Command::Close => s.clipboard.close(),
-                        _ => {}
+            let failure = SESSIONS.with(session_id, |s| {
+                if *s.shutdown.borrow() {
+                    return None;
+                }
+                #[cfg(target_os = "ios")]
+                match &mut command {
+                    Command::Start { clipboard, .. } => {
+                        *clipboard = Some(s.clipboard.start_peer());
                     }
-                    (s.commands_tx.clone(), s.shutdown.clone(), s.sink.clone())
-                })
-            };
-            let Some((tx, shutdown, sink)) = target else {
-                return;
-            };
-            if *shutdown.borrow() {
-                return;
-            }
+                    Command::Stop => s.clipboard.stop_peer(),
+                    Command::Close => s.clipboard.close(),
+                    _ => {}
+                }
+                mobile_session::submit(&s.commands_tx, command)
+                    .err()
+                    .map(|error| (error, s.shutdown.clone(), s.sink.clone()))
+            });
             // A lost signaling or control transition invalidates subsequent
             // commands. Shutdown bypasses this FIFO and releases held input.
-            if let Err(error) = tx.try_send(command)
+            if let Some(Some((error, shutdown, sink))) = failure
                 && !shutdown.send_replace(true)
             {
                 let _ = sink.emit(json!({
@@ -244,7 +245,7 @@ pub(crate) fn send_command(session_id: &str, raw: &str) {
             }
         }
         Err(error) => {
-            let sink = sessions().lock().get(session_id).map(|s| s.sink.clone());
+            let sink = SESSIONS.with(session_id, |s| s.sink.clone());
             if let Some(sink) = sink {
                 let _ = sink.emit(json!({"type":"error", "error":error.to_string()}));
             }
@@ -253,8 +254,7 @@ pub(crate) fn send_command(session_id: &str, raw: &str) {
 }
 
 pub(crate) fn stop_session(session_id: &str) {
-    let session = sessions().lock().remove(session_id);
-    drop(session);
+    SESSIONS.replace(session_id, None);
 }
 
 /// Capture once when creating a VideoView; old views retain their original scope.
@@ -262,8 +262,5 @@ pub(crate) fn stop_session(session_id: &str) {
 pub(crate) fn clipboard_target_for(
     session_id: &str,
 ) -> Option<crate::ios_clipboard_delivery::Target> {
-    sessions()
-        .lock()
-        .get(session_id)
-        .map(|session| session.clipboard.clone())
+    SESSIONS.with(session_id, |session| session.clipboard.clone())
 }

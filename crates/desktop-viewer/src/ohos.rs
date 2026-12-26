@@ -121,8 +121,9 @@ pub fn viewer_send_chord(session_id: String, codes: Vec<String>) {
 
 #[napi]
 pub fn viewer_stop(session_id: String) {
-    surfaces().lock().remove(&session_id);
+    let surface = surfaces().lock().remove(&session_id);
     crate::android::stop_session(&session_id);
+    drop(surface);
 }
 
 #[napi]

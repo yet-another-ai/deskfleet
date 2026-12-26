@@ -23,7 +23,7 @@ use serde_json::json;
 use tokio::sync::watch;
 
 use crate::input::TouchInput;
-use crate::protocol;
+use crate::mobile_session::RenderEvents;
 #[cfg(any(target_os = "ios", target_env = "ohos"))]
 use crate::renderer::NativeWindow;
 use crate::renderer::{PhysicalSize, Renderer};
@@ -143,7 +143,7 @@ struct AndroidViewer {
     frames: Frames,
     input: input_queue::Sender,
     shutdown: watch::Sender<bool>,
-    sink: protocol::Sink,
+    events: RenderEvents,
     renderer: Option<Renderer>,
     active_surface_id: u64,
     control: bool,
@@ -174,14 +174,14 @@ impl AndroidViewer {
         frames: Frames,
         input: input_queue::Sender,
         shutdown: watch::Sender<bool>,
-        sink: protocol::Sink,
+        events: RenderEvents,
         #[cfg(target_os = "ios")] clipboard: crate::ios_clipboard_delivery::Target,
     ) -> Self {
         Self {
             frames,
             input,
             shutdown,
-            sink,
+            events,
             renderer: None,
             active_surface_id: 0,
             control: false,
@@ -206,24 +206,11 @@ impl AndroidViewer {
         mut shutdown: watch::Receiver<bool>,
     ) {
         while !*shutdown.borrow() {
-            let deadline = self.gestures.next_deadline();
-            let timer = async {
-                if let Some(deadline) = deadline {
-                    tokio::time::sleep_until(deadline.into()).await;
-                } else {
-                    std::future::pending::<()>().await;
-                }
-            };
             let res = tokio::select! {
-                // Apply pending surface changes before drawing another frame.
+                // Teardown can interrupt a pending GPU request or retry timer.
                 biased;
                 _ = shutdown.changed() => break,
-                command = rx.recv() => match command {
-                    Some(command) => self.handle(command).await,
-                    None => break,
-                },
-                _ = timer => Ok(false),
-                () = std::future::ready(()), if self.needs_render() => self.render().await.map(|()| false),
+                result = self.step(&mut rx) => result,
             };
             let res = res.and_then(|stop| {
                 if !stop
@@ -240,12 +227,35 @@ impl AndroidViewer {
                 Ok(true) => break,
                 Ok(false) => {}
                 Err(error) => {
-                    let _ = self
-                        .sink
-                        .emit(json!({"type":"error", "error":error.to_string()}));
+                    self.events
+                        .finish(json!({"type":"error", "error":error.to_string()}));
                     break;
                 }
             }
+        }
+    }
+
+    async fn step(
+        &mut self,
+        rx: &mut mobile_render::Receiver<NativeWindow>,
+    ) -> Result<bool, Error> {
+        let deadline = self.gestures.next_deadline();
+        let timer = async {
+            if let Some(deadline) = deadline {
+                tokio::time::sleep_until(deadline.into()).await;
+            } else {
+                std::future::pending::<()>().await;
+            }
+        };
+        tokio::select! {
+            // Apply pending surface changes before drawing another frame.
+            biased;
+            command = rx.recv() => match command {
+                Some(command) => self.handle(command).await,
+                None => Ok(true),
+            },
+            _ = timer => Ok(false),
+            () = std::future::ready(()), if self.needs_render() => self.render().await.map(|()| false),
         }
     }
 
@@ -333,7 +343,7 @@ impl AndroidViewer {
                 }
             }
             RenderCommand::Touch { kind: 7, .. } => {
-                let _ = self.sink.emit(json!({"type":"closeRequested"}));
+                self.events.finish(json!({"type":"closeRequested"}));
                 let _ = self.input.send(InputEvent::ReleaseAll);
                 return Ok(true);
             }
@@ -526,7 +536,7 @@ impl AndroidViewer {
         if self.last_stats.elapsed() >= Duration::from_secs(1) {
             let frames = self.frames.lock();
             let (width, height) = renderer.video_size;
-            self.sink.emit(json!({
+            self.events.stats(json!({
                 "type":"stats",
                 "decodedFrames":frames.received + frames.coalesced,
                 "coalescedFrames":frames.coalesced,
@@ -538,7 +548,7 @@ impl AndroidViewer {
                 "maxCandidates":frames.max_candidates,
                 "readyToSubmitMs":self.last_ready_age_ms,
                 "presentationMode":"fifo-hint",
-            }))?;
+            }));
             self.last_stats = Instant::now();
         }
         Ok(())
