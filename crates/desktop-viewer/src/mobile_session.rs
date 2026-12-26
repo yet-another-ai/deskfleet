@@ -8,7 +8,7 @@ use parking_lot::Mutex;
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot, watch};
 
-use crate::protocol::{Command, Sink};
+use crate::protocol::{Command, Emitter, Sink};
 
 // The signaling store accepts up to 256 candidates before committing an answer.
 // Keep the existing room for Start, Answer and controls in the same ordered FIFO.
@@ -38,8 +38,39 @@ pub(crate) fn submit(tx: &mpsc::Sender<Command>, command: Command) -> Result<(),
     })
 }
 
+/// The registry owns the only strong reference. Queued callbacks from an
+/// earlier use of a session ID must not follow that ID to its replacement.
+#[derive(Default)]
+pub(crate) struct CallbackScope(Arc<()>);
+
+impl CallbackScope {
+    pub(crate) fn sink(&self, emitter: Emitter) -> Sink {
+        let active = Arc::downgrade(&self.0);
+        Sink::callback(Box::new(move |payload| {
+            if active.strong_count() == 0 {
+                return Ok(());
+            }
+            emitter(payload)
+        }))
+    }
+}
+
+struct Registration<T> {
+    callbacks: CallbackScope,
+    session: T,
+}
+
+impl<T> Registration<T> {
+    /// Retire callbacks under the lookup lock. Return the session so shutdown
+    /// and the renderer join happen after unlocking.
+    fn retire(self) -> T {
+        drop(self.callbacks);
+        self.session
+    }
+}
+
 pub(crate) struct Sessions<T> {
-    entries: Mutex<HashMap<String, T>>,
+    entries: Mutex<HashMap<String, Registration<T>>>,
     changes: Mutex<()>,
 }
 
@@ -52,14 +83,28 @@ impl<T> Sessions<T> {
     }
 
     pub(crate) fn with<R>(&self, id: &str, read: impl FnOnce(&T) -> R) -> Option<R> {
-        self.entries.lock().get(id).map(read)
+        self.entries
+            .lock()
+            .get(id)
+            .map(|entry| read(&entry.session))
     }
 
     /// Publish the replacement queue in one swap. A surface callback can arrive
     /// while the old renderer is joining, and the host may never resend it.
-    pub(crate) fn install(&self, id: &str, next: T, start_render: oneshot::Sender<()>) {
+    pub(crate) fn install(
+        &self,
+        id: &str,
+        session: T,
+        callbacks: CallbackScope,
+        start_render: oneshot::Sender<()>,
+    ) {
         let _change = self.changes.lock();
-        let previous = self.entries.lock().insert(id.to_owned(), next);
+        let previous = {
+            let mut entries = self.entries.lock();
+            let previous = entries.remove(id).map(Registration::retire);
+            entries.insert(id.to_owned(), Registration { callbacks, session });
+            previous
+        };
         // Join outside the lookup lock. Only one renderer may use the surface.
         drop(previous);
         let _ = start_render.send(());
@@ -67,7 +112,7 @@ impl<T> Sessions<T> {
 
     pub(crate) fn remove(&self, id: &str) {
         let _change = self.changes.lock();
-        let previous = self.entries.lock().remove(id);
+        let previous = self.entries.lock().remove(id).map(Registration::retire);
         drop(previous);
     }
 }
@@ -195,6 +240,37 @@ mod tests {
         assert!(submit(&tx, candidate(1)).is_err());
     }
 
+    #[test]
+    fn teardown_and_late_events_cannot_reach_a_reused_session_id() {
+        struct Session(Sink);
+        impl Drop for Session {
+            fn drop(&mut self) {
+                self.0.emit("closed").unwrap();
+            }
+        }
+        let sessions = Sessions::new();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let install = || {
+            let received = Arc::clone(&seen);
+            let scope = CallbackScope::default();
+            let sink = scope.sink(Box::new(move |payload| {
+                received.lock().push(payload);
+                Ok(())
+            }));
+            let (start, _ready) = oneshot::channel();
+            sessions.install("view", Session(sink.clone()), scope, start);
+            sink
+        };
+        let old = install();
+        old.emit("first").unwrap();
+        let new = install();
+        old.emit("late candidate").unwrap();
+        new.emit("second").unwrap();
+        sessions.remove("view");
+        new.emit("late error").unwrap();
+        assert_eq!(*seen.lock(), [r#""first""#, r#""second""#]);
+    }
+
     #[tokio::test]
     async fn replacement_queues_surface_attach_but_waits_to_render_until_release() {
         use crate::mobile_render::{self, Command::SurfaceAttached};
@@ -228,13 +304,20 @@ mod tests {
                 tx: old_tx,
                 worker: Some((worker, joining)),
             },
+            CallbackScope::default(),
             start,
         );
         let table = Arc::clone(&sessions);
         let (tx, mut rx) = mobile_render::channel();
         let (start, mut ready) = oneshot::channel();
-        let replace =
-            thread::spawn(move || table.install("view", Session { tx, worker: None }, start));
+        let replace = thread::spawn(move || {
+            table.install(
+                "view",
+                Session { tx, worker: None },
+                CallbackScope::default(),
+                start,
+            )
+        });
         started.recv_timeout(Duration::from_secs(5)).unwrap();
         let incoming = Arc::new(());
         sessions

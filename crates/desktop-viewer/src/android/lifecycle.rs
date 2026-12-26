@@ -10,7 +10,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use super::{AndroidNotifier, AndroidViewer, NativeWindow, RenderCommand};
 use crate::{
     Error, input_queue, mobile_render,
-    mobile_session::{self, RenderEvents, RenderThread, Sessions},
+    mobile_session::{self, CallbackScope, RenderEvents, RenderThread, Sessions},
     protocol::{self, Command},
     session::{self, Frames},
 };
@@ -21,8 +21,6 @@ struct ActiveSession {
     render_thread: Arc<RenderThread>,
     shutdown: watch::Sender<bool>,
     sink: protocol::Sink,
-    // The host may reuse the same session ID before async shutdown finishes.
-    callback_scope: Option<Arc<()>>,
     #[cfg(target_os = "ios")]
     clipboard: crate::ios_clipboard_delivery::Target,
 }
@@ -31,7 +29,6 @@ static SESSIONS: LazyLock<Sessions<ActiveSession>> = LazyLock::new(Sessions::new
 
 impl Drop for ActiveSession {
     fn drop(&mut self) {
-        self.callback_scope.take();
         #[cfg(target_os = "ios")]
         self.clipboard.close();
         self.shutdown.send_replace(true);
@@ -66,14 +63,8 @@ pub(super) fn emit_error(session_id: &str, message: &str) {
 }
 
 pub(crate) fn start_session(session_id: String, emitter: protocol::Emitter) {
-    let callback_scope = Arc::new(());
-    let active = Arc::downgrade(&callback_scope);
-    let sink = protocol::Sink::callback(Box::new(move |payload| {
-        if active.strong_count() == 0 {
-            return Ok(());
-        }
-        emitter(payload)
-    }));
+    let callback_scope = CallbackScope::default();
+    let sink = callback_scope.sink(emitter);
     let runtime = match mobile_runtime() {
         Ok(runtime) => runtime,
         Err(error) => {
@@ -142,10 +133,10 @@ pub(crate) fn start_session(session_id: String, emitter: protocol::Emitter) {
             render_thread: Arc::clone(&render_thread),
             shutdown: shutdown.clone(),
             sink: sink.clone(),
-            callback_scope: Some(callback_scope),
             #[cfg(target_os = "ios")]
             clipboard: clipboard.clone(),
         },
+        callback_scope,
         start_render,
     );
 
