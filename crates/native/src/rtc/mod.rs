@@ -46,7 +46,7 @@ use rtc::interceptor::Slot;
 use rtc::media::Sample;
 use rtc::rtp_transceiver::rtp_sender::RtpCodecKind;
 use sample_track::SampleTrack;
-use tokio::sync::{Mutex, Semaphore, broadcast, watch};
+use tokio::sync::{Mutex, broadcast, watch};
 use tokio::task::JoinHandle;
 pub use types::{
     IceCandidate, IceServer, PeerConfig, PeerError, PeerEvent, PeerState, Result, VideoCodec,
@@ -80,9 +80,8 @@ pub struct Peer {
     audio_receiver: StdMutex<Option<AudioReceiver>>,
     channels: channels::Channels,
     ports: ports::Forwarding,
-    events: broadcast::Sender<PeerEvent>,
-    receiver: Mutex<broadcast::Receiver<PeerEvent>>,
-    data_permits: Arc<Semaphore>,
+    events: events::EventSender,
+    receiver: Mutex<broadcast::Receiver<events::QueuedEvent>>,
     keyframe_requested: Arc<AtomicBool>,
     /// TWCC/GCC target bitrate (bits/sec) for sending video peers; `None` otherwise.
     target_bitrate: Option<watch::Receiver<f64>>,
@@ -193,8 +192,7 @@ impl Peer {
                 RTCIceTransportPolicy::All
             })
             .build();
-        let (events, receiver) = broadcast::channel(EVENT_CAPACITY);
-        let data_permits = Arc::new(Semaphore::new(channels::DATA_EVENT_CAPACITY));
+        let (events, receiver) = events::EventSender::channel();
         let (closed, _) = watch::channel(false);
         let (incoming_video, video_receiver) = match (receiving_video, config.video) {
             (true, Some(codec)) => {
@@ -225,7 +223,6 @@ impl Peer {
                 .with_handler(Arc::new(events::Handler {
                     channels: Arc::clone(&channels),
                     events: events.clone(),
-                    data_permits: Arc::clone(&data_permits),
                     keyframe: Arc::clone(&keyframe_requested),
                     has_video: sending_video,
                     incoming_video,
@@ -250,7 +247,6 @@ impl Peer {
             ports,
             events,
             receiver: Mutex::new(receiver),
-            data_permits,
             keyframe_requested,
             target_bitrate,
             pacing,
@@ -488,13 +484,8 @@ impl Peer {
             return Err(PeerError::InvalidDataChannelLabel);
         }
         let channel = self.pc.create_data_channel(&label, None).await?;
-        if let Err(error) = channels::register(
-            Arc::clone(&channel),
-            &self.channels,
-            &self.events,
-            Arc::clone(&self.data_permits),
-        )
-        .await
+        if let Err(error) =
+            channels::register(Arc::clone(&channel), &self.channels, &self.events).await
         {
             channel.close().await?;
             return Err(error);
@@ -653,12 +644,7 @@ impl Peer {
         let mut closed = self.closed.subscribe();
         if *closed.borrow() {
             return match receiver.try_recv() {
-                Ok(event) => {
-                    if matches!(event, PeerEvent::Data { .. }) {
-                        self.data_permits.add_permits(1);
-                    }
-                    Ok(Some(event))
-                }
+                Ok(queued) => Ok(Some(queued.event)),
                 Err(broadcast::error::TryRecvError::Lagged(count)) => {
                     Err(PeerError::EventsLagged(count))
                 }
@@ -668,12 +654,7 @@ impl Peer {
         tokio::select! {
             biased;
             event = receiver.recv() => match event {
-                Ok(event) => {
-                    if matches!(event, PeerEvent::Data { .. }) {
-                        self.data_permits.add_permits(1);
-                    }
-                    Ok(Some(event))
-                }
+                Ok(queued) => Ok(Some(queued.event)),
                 Err(broadcast::error::RecvError::Lagged(count)) => Err(PeerError::EventsLagged(count)),
                 Err(broadcast::error::RecvError::Closed) => Ok(None),
             },
@@ -689,7 +670,7 @@ impl Peer {
             return Ok(());
         }
         self.closing.store(true, Ordering::Release);
-        self.data_permits.close();
+        self.events.close_data();
         self.ports.close().await;
         let result = self.pc.close().await;
         let readers = std::mem::take(&mut *self.readers.lock().await);
@@ -705,7 +686,7 @@ impl Peer {
 
 impl Drop for Peer {
     fn drop(&mut self) {
-        self.data_permits.close();
+        self.events.close_data();
         for task in self.readers.get_mut().drain(..) {
             task.abort();
         }
@@ -725,7 +706,7 @@ impl Drop for Peer {
 
 fn rtcp_reader(
     track: Arc<dyn TrackLocal>,
-    events: broadcast::Sender<PeerEvent>,
+    events: events::EventSender,
     keyframe: Arc<AtomicBool>,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {

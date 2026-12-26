@@ -28,13 +28,8 @@ impl Peer {
                 }),
             )
             .await?;
-        if let Err(error) = channels::register(
-            Arc::clone(&channel),
-            &self.channels,
-            &self.events,
-            Arc::clone(&self.data_permits),
-        )
-        .await
+        if let Err(error) =
+            channels::register(Arc::clone(&channel), &self.channels, &self.events).await
         {
             channel.close().await?;
             return Err(error);
