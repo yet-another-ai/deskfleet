@@ -12,7 +12,7 @@ use crate::media::{MediaError, pipeline::CapturePipeline};
 enum Activity {
     Idle,
     Capture(Box<CapturePipeline>),
-    Input(InputSession),
+    Input(Box<InputSession>),
 }
 
 impl Activity {
@@ -117,7 +117,9 @@ fn execute(request: Request, activity: &mut Activity, pipe: &mut Pipe) -> Result
         }
         Request::InputStart { display_id } => {
             activity.require_idle()?;
-            *activity = Activity::Input(InputSession::new(display_id).map_err(input_error)?);
+            *activity = Activity::Input(Box::new(
+                InputSession::new(display_id).map_err(input_error)?,
+            ));
             Reply::Ready {
                 clipboard: None,
                 text_input_focus: None,

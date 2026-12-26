@@ -44,7 +44,7 @@ pub(super) fn codec_description(payload_type: u8, codec: Codec, factory: &str) -
          max-bytes={MAX_INPUT_BYTES} max-buffers={MAX_INPUT_PACKETS} \
          caps=application/x-rtp,media=video,encoding-name={encoding},clock-rate=90000,payload={payload_type} ! \
          rtpjitterbuffer name=jitter latency=150 faststart-min-packets=1 do-lost=true drop-on-latency=true ! \
-         {assembly} ! {factory} name=decoder {settings} ! videoconvert ! video/x-raw,format=RGBA ! \
+         {assembly} ! {factory} name=decoder {settings} ! videoconvert ! video/x-raw,format=BGRA ! \
          appsink name=frames sync=false max-buffers=1 drop=false \
          enable-last-sample=false wait-on-eos=false"
     )
@@ -73,6 +73,7 @@ mod tests {
             ),
         ] {
             let pipeline = codec_description(104, codec, factory);
+            assert!(pipeline.contains("video/x-raw,format=BGRA"));
             assert!(pipeline.contains(&format!(
                 "{depay} request-keyframe=true wait-for-keyframe=true ! {caps} ! {parser}"
             )));

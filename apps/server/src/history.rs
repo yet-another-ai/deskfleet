@@ -88,10 +88,12 @@ async fn ingest(s: &AppState, m: &MachineAuth, b: HistoryUpload) -> Result<Strin
         },
     )
     .await?;
-    if !notifications.is_empty() && s.push.is_enabled() {
+    if !notifications.is_empty()
+        && let Some(queue) = &s.push_queue
+    {
         let store = s.store.clone();
         let push = s.push.clone();
-        tokio::spawn(async move {
+        queue.submit(async move {
             push.notify_session_events(&store, &team_id, &machine_id, notifications)
                 .await;
         });

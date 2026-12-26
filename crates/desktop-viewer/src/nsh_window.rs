@@ -18,7 +18,7 @@ mod actions;
 
 use crate::clipboard::ClipboardSync;
 use crate::gpui_input::Input;
-use crate::host::Host;
+use crate::host::{Host, View};
 use crate::input_queue;
 use crate::nsh_chrome::{Chrome, ChromeHit};
 use crate::nsh_keyboard_focus::KeyboardFocus;
@@ -34,11 +34,9 @@ pub(crate) fn run() -> Result<(), Error> {
     let icon = window_branding::icon()?;
     // FrameReady is emitted only when the two-candidate queue becomes nonempty.
     // The channel carries wakeups/control events, never decoded pixels.
-    let (sender, events) = async_channel::unbounded();
+    let (sender, events) = async_channel::bounded(128);
     let host = Host::start(WindowNotifier(sender))?;
-    let frames = host.frames.clone();
-    let input = host.input.clone();
-    let shutdown = host.shutdown.clone();
+    let view = host.view.clone();
     let error = Rc::new(RefCell::new(None));
     let window_error = error.clone();
     nsh_toolbar::ensure_ui_sets();
@@ -70,17 +68,7 @@ pub(crate) fn run() -> Result<(), Error> {
                 ..Default::default()
             },
             move |window, cx| {
-                cx.new(|cx| {
-                    Viewer::new(
-                        frames,
-                        input,
-                        shutdown,
-                        events,
-                        window_error.clone(),
-                        window,
-                        cx,
-                    )
-                })
+                cx.new(|cx| Viewer::new(view, events, window_error.clone(), window, cx))
             },
         );
         // gpui-fast 0.1.22 opens windows asynchronously.
@@ -105,6 +93,7 @@ struct Viewer {
     video: Rc<RefCell<Video>>,
     input: input_queue::Sender,
     shutdown: watch::Sender<bool>,
+    sink: protocol::Sink,
     controls: Input,
     clipboard: ClipboardSync,
     physical: Option<PhysicalInput>,
@@ -122,14 +111,18 @@ struct Viewer {
 
 impl Viewer {
     fn new(
-        frames: crate::session::Frames,
-        input: input_queue::Sender,
-        shutdown: watch::Sender<bool>,
+        view: View,
         events: async_channel::Receiver<WindowEvent>,
         error: Rc<RefCell<Option<String>>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let View {
+            frames,
+            input,
+            shutdown,
+            sink,
+        } = view;
         let icon = match WindowIcon::new(window) {
             Ok(icon) => Some(icon),
             Err(error) => {
@@ -137,18 +130,26 @@ impl Viewer {
                 None
             }
         };
-        let (actions_tx, actions) = async_channel::unbounded();
-        let (regions_tx, regions) = async_channel::unbounded();
+        let (actions_tx, actions) = async_channel::bounded(64);
+        let (regions_tx, regions) = async_channel::bounded(64);
+        let on_action_overflow = shutdown.clone();
+        let on_region_overflow = shutdown.clone();
         let toolbar_state = ToolbarState::default();
         let toolbar = Toolbar::new(
             window,
             cx,
             toolbar_state.clone(),
             move |action| {
-                let _ = actions_tx.try_send(action);
+                if actions_tx.try_send(action).is_err() {
+                    tracing::warn!("viewer toolbar action queue full");
+                    on_action_overflow.send_replace(true);
+                }
             },
             move |capturing| {
-                let _ = regions_tx.try_send(capturing);
+                if regions_tx.try_send(capturing).is_err() {
+                    tracing::warn!("viewer toolbar region queue full");
+                    on_region_overflow.send_replace(true);
+                }
             },
         );
         let (key_wake, keys) = async_channel::bounded(1);
@@ -179,7 +180,15 @@ impl Viewer {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         cx.spawn_in(window, async move |viewer, cx| {
-            while let Ok(event) = events.recv().await {
+            loop {
+                let Ok(event) = events.recv().await else {
+                    let _ = viewer.update_in(cx, |viewer, window, cx| {
+                        if !*viewer.shutdown.borrow() {
+                            viewer.fail("viewer event queue closed", window, cx);
+                        }
+                    });
+                    break;
+                };
                 if viewer
                     .update_in(cx, |viewer, window, cx| viewer.event(event, window, cx))
                     .is_err()
@@ -244,9 +253,10 @@ impl Viewer {
         let clipboard = ClipboardSync::new(cx);
         Self {
             title: window_branding::title("", None),
-            video: Rc::new(RefCell::new(Video::new(frames))),
+            video: Rc::new(RefCell::new(Video::new(frames, sink.clone()))),
             input,
             shutdown,
+            sink,
             controls: Input::default(),
             clipboard,
             physical,
@@ -389,7 +399,7 @@ impl Viewer {
 
     fn close(&mut self, user: bool, window: &mut Window, cx: &mut Context<Self>) {
         if user {
-            let _ = protocol::emit(json!({"type":"closeRequested"}));
+            let _ = self.sink.emit(json!({"type":"closeRequested"}));
         }
         let _ = self.input.send(self.controls.release());
         self.physical.take();
@@ -403,7 +413,7 @@ impl Viewer {
             return;
         }
         let error = error.to_string();
-        let _ = protocol::emit(json!({"type":"error", "error":error}));
+        let _ = self.sink.emit(json!({"type":"error", "error":error}));
         *self.error.borrow_mut() = Some(error);
         // Failures can arrive during render or canvas paint. Release native
         // input, GPU images, and the window after GPUI finishes this effect cycle.

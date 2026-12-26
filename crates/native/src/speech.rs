@@ -1,5 +1,6 @@
 //! Dictation on the device displaying the desktop UI, independent of team runtimes.
 
+use std::sync::Arc;
 use tokio::sync::{Mutex, mpsc};
 
 #[cfg(target_os = "macos")]
@@ -27,34 +28,132 @@ pub struct SpeechEvent {
     pub kind: SpeechEventKind,
 }
 
-#[derive(Clone)]
+// Both platforms deliver cumulative transcripts. Keep the newest committed
+// text separately so a new hypothesis cannot erase the last final result.
+#[derive(Default)]
+struct Pending {
+    started: bool,
+    committed: Option<String>,
+    draft: Option<String>,
+    level: Option<f64>,
+    error: Option<SpeechEventKind>,
+    ended: bool,
+}
+
+impl Pending {
+    fn update(&mut self, kind: SpeechEventKind) {
+        if self.ended {
+            return;
+        }
+        match kind {
+            SpeechEventKind::Started => self.started = true,
+            SpeechEventKind::Result {
+                text,
+                is_final: true,
+            } => {
+                self.committed = Some(text);
+                self.draft = None;
+            }
+            SpeechEventKind::Result {
+                text,
+                is_final: false,
+            } => self.draft = Some(text),
+            SpeechEventKind::Level(level) => self.level = Some(level),
+            error @ SpeechEventKind::Error { .. } => self.error = Some(error),
+            SpeechEventKind::Ended => {
+                self.ended = true;
+                self.level = None;
+            }
+        }
+    }
+
+    fn take(&mut self) -> Option<SpeechEventKind> {
+        if std::mem::take(&mut self.started) {
+            return Some(SpeechEventKind::Started);
+        }
+        if let Some(text) = self.committed.take() {
+            return Some(SpeechEventKind::Result {
+                text,
+                is_final: true,
+            });
+        }
+        if let Some(text) = self.draft.take() {
+            return Some(SpeechEventKind::Result {
+                text,
+                is_final: false,
+            });
+        }
+        self.level
+            .take()
+            .map(SpeechEventKind::Level)
+            .or_else(|| self.error.take())
+            .or_else(|| self.ended.then_some(SpeechEventKind::Ended))
+    }
+}
+
 pub(super) struct EventSink {
-    session_id: String,
-    sender: mpsc::UnboundedSender<SpeechEvent>,
+    pending: Arc<parking_lot::Mutex<Pending>>,
+    ready: mpsc::Sender<()>,
 }
 
 impl EventSink {
     pub(super) fn emit(&self, kind: SpeechEventKind) {
-        let _ = self.sender.send(SpeechEvent {
-            session_id: self.session_id.clone(),
-            kind,
-        });
+        // Native callbacks must not wait for JavaScript. A full channel already
+        // guarantees that the receiver will check the updated slots.
+        self.pending.lock().update(kind);
+        let _ = self.ready.try_send(());
+    }
+}
+
+struct Events {
+    pending: Arc<parking_lot::Mutex<Pending>>,
+    ready: mpsc::Receiver<()>,
+    finished: bool,
+}
+
+impl Events {
+    fn channel() -> (EventSink, Self) {
+        let pending = Arc::default();
+        let (sender, ready) = mpsc::channel(1);
+        (
+            EventSink {
+                pending: Arc::clone(&pending),
+                ready: sender,
+            },
+            Self {
+                pending,
+                ready,
+                finished: false,
+            },
+        )
+    }
+
+    async fn next(&mut self) -> Option<SpeechEventKind> {
+        while !self.finished {
+            if let Some(event) = self.pending.lock().take() {
+                self.finished = matches!(event, SpeechEventKind::Ended);
+                return Some(event);
+            }
+            self.ready.recv().await?;
+        }
+        None
     }
 }
 
 /// One native dictation. Dropping it cancels recording and pending recognition.
 pub struct Speech {
     controller: platform::Controller,
-    events: Mutex<mpsc::UnboundedReceiver<SpeechEvent>>,
+    session_id: String,
+    events: Mutex<Events>,
 }
 
 impl Speech {
     pub fn start(session_id: String, locale: String) -> std::io::Result<Self> {
-        let (sender, receiver) = mpsc::unbounded_channel();
-        let sink = EventSink { session_id, sender };
+        let (sink, receiver) = Events::channel();
         let controller = platform::Controller::start(locale, sink)?;
         Ok(Self {
             controller,
+            session_id,
             events: Mutex::new(receiver),
         })
     }
@@ -70,15 +169,11 @@ impl Speech {
     }
 
     pub async fn next_event(&self) -> Option<SpeechEvent> {
-        let mut events = self.events.lock().await;
-        let event = events.recv().await;
-        if event
-            .as_ref()
-            .is_some_and(|event| matches!(event.kind, SpeechEventKind::Ended))
-        {
-            events.close();
-        }
-        event
+        let kind = self.events.lock().await.next().await?;
+        Some(SpeechEvent {
+            session_id: self.session_id.clone(),
+            kind,
+        })
     }
 }
 
@@ -126,7 +221,56 @@ impl Transcript {
 
 #[cfg(test)]
 mod tests {
-    use super::{PhraseSpacing, Transcript};
+    use super::{Events, PhraseSpacing, SpeechEventKind, Transcript};
+
+    fn result(text: &str, is_final: bool) -> SpeechEventKind {
+        SpeechEventKind::Result {
+            text: text.to_owned(),
+            is_final,
+        }
+    }
+
+    #[tokio::test]
+    async fn slow_reader_gets_the_latest_draft_and_level_after_the_committed_text() {
+        let (sink, mut events) = Events::channel();
+        sink.emit(SpeechEventKind::Started);
+        sink.emit(result("obsolete", false));
+        sink.emit(result("first", true));
+        for i in 0..1_000 {
+            sink.emit(result(&format!("first {i}"), false));
+            sink.emit(SpeechEventKind::Level(f64::from(i) / 1000.0));
+        }
+        assert_eq!(events.next().await, Some(SpeechEventKind::Started));
+        assert_eq!(events.next().await, Some(result("first", true)));
+        assert_eq!(events.next().await, Some(result("first 999", false)));
+        assert_eq!(events.next().await, Some(SpeechEventKind::Level(0.999)));
+        sink.emit(result("first second", false));
+        sink.emit(result("first second.", true));
+        sink.emit(SpeechEventKind::Ended);
+        sink.emit(result("late", false));
+        assert_eq!(events.next().await, Some(result("first second.", true)));
+        assert_eq!(events.next().await, Some(SpeechEventKind::Ended));
+        assert_eq!(events.next().await, None);
+    }
+
+    #[tokio::test]
+    async fn terminal_events_survive_the_producer_closing() {
+        let (sink, mut events) = Events::channel();
+        let error = SpeechEventKind::Error {
+            code: "failed",
+            message: "failed".into(),
+        };
+        sink.emit(result("partial", false));
+        sink.emit(result("final", true));
+        sink.emit(SpeechEventKind::Level(1.0));
+        sink.emit(error.clone());
+        sink.emit(SpeechEventKind::Ended);
+        drop(sink);
+        assert_eq!(events.next().await, Some(result("final", true)));
+        assert_eq!(events.next().await, Some(error));
+        assert_eq!(events.next().await, Some(SpeechEventKind::Ended));
+        assert_eq!(events.next().await, None);
+    }
 
     const WORD: PhraseSpacing = PhraseSpacing {
         consume_leading: false,

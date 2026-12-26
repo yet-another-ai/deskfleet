@@ -11,6 +11,7 @@ publish.workspace = true
 [dependencies]
 deskfleet-protocol.workspace = true
 dragonbox_ecma = "0.1.12"
+rayon.workspace = true
 sea-orm = { workspace = true, features = ["sqlx-postgres", "with-json", "with-chrono", "with-rust_decimal", "with-bigdecimal", "runtime-tokio-rustls"] }
 serde_json = { workspace = true, features = ["float_roundtrip"] }
 serde.workspace = true
@@ -19,8 +20,6 @@ uuid = { version = "1", features = ["v4", "v7"] }
 sha2 = "0.11.1"
 chrono = { version = "0.4", features = ["serde"] }
 url = "2"
-
-[dev-dependencies]
 tokio.workspace = true
 
 [lints]

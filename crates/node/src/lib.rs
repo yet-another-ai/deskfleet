@@ -65,8 +65,9 @@ pub struct NativeInfo {
 
 /// Lock the current interactive OS session for the privacy screen emergency action.
 #[napi]
-pub fn lock_screen() -> napi::Result<()> {
+pub async fn lock_screen() -> napi::Result<()> {
     deskfleet_native::screen_lock::lock_screen()
+        .await
         .map_err(|error| napi::Error::from_reason(error.to_string()))
 }
 

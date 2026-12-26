@@ -9,8 +9,24 @@ use std::io;
 ///
 /// # Errors
 /// Returns a platform failure when the lock request cannot be issued.
-pub fn lock_screen() -> io::Result<()> {
-    platform::lock()
+pub async fn lock_screen() -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        commands::try_lock(
+            &[
+                ("loginctl", &["lock-session"]),
+                ("xdg-screensaver", &["lock"]),
+            ],
+            std::time::Duration::from_secs(3),
+        )
+        .await
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        tokio::task::spawn_blocking(platform::lock)
+            .await
+            .map_err(io::Error::other)?
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -75,29 +91,82 @@ mod platform {
     }
 }
 
-#[cfg(target_os = "linux")]
-mod platform {
+#[cfg(any(target_os = "linux", all(unix, test)))]
+mod commands {
+    use nix::sys::signal::{Signal, killpg};
+    use nix::unistd::Pid;
     use std::io;
-    use std::process::Command;
+    use std::process::Stdio;
+    use std::time::Duration;
+    use tokio::process::Command;
+    use tokio::time::timeout;
 
-    pub(super) fn lock() -> io::Result<()> {
-        let attempts: [(&str, &[&str]); 2] = [
-            ("loginctl", &["lock-session"]),
-            ("xdg-screensaver", &["lock"]),
-        ];
-        let mut last_error = None;
-        for (program, args) in attempts {
-            match Command::new(program).args(args).status() {
-                Ok(status) if status.success() => return Ok(()),
-                Ok(status) => {
-                    last_error = Some(io::Error::other(format!(
-                        "{program} exited with status {status}"
-                    )));
-                }
-                Err(error) => last_error = Some(error),
+    pub(super) async fn try_lock(attempts: &[(&str, &[&str])], limit: Duration) -> io::Result<()> {
+        let mut last_error = io::Error::other("no lock command is available");
+        for &(program, args) in attempts {
+            match run(program, args, limit).await {
+                Ok(()) => return Ok(()),
+                Err(error) => last_error = error,
             }
         }
-        Err(last_error.unwrap_or_else(|| io::Error::other("no lock command is available")))
+        Err(last_error)
+    }
+
+    async fn run(program: &str, args: &[&str], limit: Duration) -> io::Result<()> {
+        let mut child = Command::new(program)
+            .args(args)
+            .stdin(Stdio::null())
+            .process_group(0)
+            .kill_on_drop(true)
+            .spawn()?;
+        let Ok(status) = timeout(limit, child.wait()).await else {
+            // xdg-screensaver is a script. Stop its helpers as well, while
+            // the unreaped child still owns this private process group ID.
+            if let Some(id) = child.id().and_then(|id| i32::try_from(id).ok())
+                && id > 1
+                && killpg(Pid::from_raw(id), Signal::SIGKILL).is_ok()
+            {
+                child.wait().await?;
+            } else {
+                child.kill().await?;
+            }
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!("{program} timed out"),
+            ));
+        };
+        let status = status?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(io::Error::other(format!(
+                "{program} exited with status {status}"
+            )))
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[tokio::test]
+        async fn timeout_is_reported_and_the_fallback_still_runs() {
+            let limit = Duration::from_millis(100);
+            let hung = ("sleep", &["30"][..]);
+            let error = try_lock(&[hung], limit).await.unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+            try_lock(&[hung, ("true", &[])], limit).await.unwrap();
+        }
+
+        #[tokio::test]
+        async fn failed_commands_advance_only_until_success() {
+            let limit = Duration::from_secs(3);
+            let failure = ("false", &[][..]);
+            assert!(try_lock(&[failure], limit).await.is_err());
+            try_lock(&[failure, ("true", &[]), failure], limit)
+                .await
+                .unwrap();
+        }
     }
 }
 

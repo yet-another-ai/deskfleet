@@ -54,6 +54,20 @@ pub(crate) async fn describe(connection: &Connection, directory: &Path, sources:
         }
     };
     let identities = identify(&desktop, sources);
+    let directory = directory.to_owned();
+    let mut updated = sources.to_vec();
+    match crate::portal::state_io(move || {
+        number_monitors(&directory, &mut updated, &identities);
+        Ok(updated)
+    })
+    .await
+    {
+        Ok(numbered) => sources.clone_from_slice(&numbered),
+        Err(error) => tracing::warn!(%error, "Wayland display numbering failed"),
+    }
+}
+
+fn number_monitors(directory: &Path, sources: &mut [Source], identities: &[Option<String>]) {
     let mut numbers = match read_numbers(directory) {
         Ok(numbers) => numbers,
         Err(error) => {
@@ -62,7 +76,7 @@ pub(crate) async fn describe(connection: &Connection, directory: &Path, sources:
         }
     };
     let previous = numbers.clone();
-    assign_numbers(sources, &identities, &mut numbers);
+    assign_numbers(sources, identities, &mut numbers);
     if numbers != previous
         && let Err(error) = write_numbers(directory, &numbers)
     {

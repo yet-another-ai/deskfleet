@@ -44,24 +44,16 @@ pub struct Live {
 }
 
 impl Live {
-    pub async fn open_pipewire(&self, id: u32) -> Result<(OwnedFd, Source)> {
-        let (Some(connection), Some(session)) = (self.connection.as_ref(), self.session.as_ref())
-        else {
-            return Err(Error::Unavailable(
-                "source uses wlr-screencopy instead of PipeWire".into(),
-            ));
-        };
-        let source = self
-            .sources
-            .iter()
-            .find(|source| source.id == id)
-            .ok_or(Error::StaleSource)?
-            .clone();
-        let proxy = desktop_proxy(connection, SCREEN).await?;
+    pub async fn open_pipewire(
+        connection: Connection,
+        session: OwnedObjectPath,
+        source: Source,
+    ) -> Result<(OwnedFd, Source)> {
+        let proxy = desktop_proxy(&connection, SCREEN).await?;
         let fd: zbus::OwnedFd = proxy
             .call(
                 "OpenPipeWireRemote",
-                &(session, HashMap::<&str, Variant<'_>>::new()),
+                &(&session, HashMap::<&str, Variant<'_>>::new()),
             )
             .await?;
         Ok((fd.into(), source))
@@ -201,6 +193,21 @@ async fn authorize_wlr(next_id: &mut u32) -> Result<Live> {
     })
 }
 
+// A cancelled consent dialog may leave an atomic file update in flight.
+// Keep subsequent restores ordered even when the original caller is gone.
+pub(crate) async fn state_io<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<T> {
+    static FILE_ACCESS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+    let permit = FILE_ACCESS.acquire().await.map_err(|_| Error::Stopped)?;
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        work()
+    })
+    .await
+    .map_err(|_| Error::Stopped)?
+}
+
 pub async fn authorize(
     directory: &Path,
     mode: AuthorizationMode,
@@ -232,8 +239,13 @@ pub async fn authorize(
         return authorize_wlr(next_id).await;
     }
 
-    let restore = token::prepare(directory, mode)?;
-    crate::identity::ensure_desktop_entry()?;
+    let state_dir = directory.to_owned();
+    let restore = state_io(move || {
+        let restore = token::prepare(&state_dir, mode)?;
+        crate::identity::ensure_desktop_entry()?;
+        Ok(restore)
+    })
+    .await?;
     let connection = Connection::session().await?;
     *connection_slot = Some(connection.clone());
     // Registration must be the first portal call on this connection. The desktop
@@ -346,7 +358,9 @@ pub async fn authorize(
         .remove("restore_token")
         .map(String::try_from)
         .transpose()?;
-    token::write(directory, returned_token.as_deref())?;
+    let state_dir = directory.to_owned();
+    let persistent = returned_token.is_some();
+    state_io(move || token::write(&state_dir, returned_token.as_deref())).await?;
     let raw_streams = selected
         .remove("streams")
         .map(Vec::<(u32, Properties)>::try_from)
@@ -367,7 +381,7 @@ pub async fn authorize(
     let control = input
         .as_ref()
         .is_some_and(|input| sources.iter().any(|source| input.controls(source)));
-    let snapshot = granted_snapshot(!sources.is_empty(), control, returned_token.is_some());
+    let snapshot = granted_snapshot(!sources.is_empty(), control, persistent);
     let clipboard =
         crate::clipboard::bind_session(&connection, &session, clipboard_enabled && control).await;
     Ok(Live {

@@ -15,6 +15,7 @@ struct Fake {
     clipboard: Rc<RefCell<Option<String>>>,
     clipboard_unsupported: Rc<Cell<bool>>,
     clipboard_busy: Rc<Cell<bool>>,
+    clipboard_changed: Rc<Cell<bool>>,
     text_input_focus: Rc<Cell<Option<TextInputFocus>>>,
     pointer_in_focused: Rc<Cell<Option<bool>>>,
 }
@@ -71,6 +72,9 @@ impl Backend for Fake {
     }
     fn poll_clipboard(&mut self) -> Result<Option<String>> {
         Ok(self.clipboard.borrow().clone())
+    }
+    fn clipboard_unchanged(&self) -> bool {
+        !self.clipboard_changed.get()
     }
     fn poll_text_input_focus(&mut self) -> Option<TextInputFocus> {
         self.text_input_focus.get()
@@ -566,6 +570,21 @@ fn cleanup_on_a_new_desktop_forgets_the_previous_clipboard() {
 }
 
 #[test]
+fn repeated_paste_replaces_an_unreported_host_copy() {
+    let fake = Fake::default();
+    let mut controller = Controller::new(fake.clone());
+    let copy = InputEvent::Clipboard {
+        text: "remote".into(),
+    };
+    controller.handle(copy.clone()).unwrap();
+    *fake.clipboard.borrow_mut() = Some("local".into());
+    fake.clipboard_changed.set(true);
+    controller.handle(copy).unwrap();
+    assert_eq!(fake.clipboard.borrow().as_deref(), Some("remote"));
+    assert_eq!(controller.poll_clipboard().unwrap(), None);
+}
+
+#[test]
 fn clipboard_deduplicates_echoes_and_ignores_unsupported_backends_without_releasing_keys() {
     let fake = Fake::default();
     let mut controller = Controller::new(fake.clone());
@@ -663,6 +682,11 @@ fn text_input_focus_emits_only_transitions_and_resets_on_desktop_switch() {
 
     fake.pointer_in_focused.set(Some(true));
     click(&mut controller, 0.5, 0.5);
+    // The pre-click sample was discarded. Only the completed post-click
+    // observation should consume the activation.
+    fake.text_input_focus.set(None);
+    assert_eq!(controller.poll_text_input_focus(), None);
+    fake.text_input_focus.set(Some(plain));
     assert_eq!(
         controller.poll_text_input_focus(),
         Some(TextInputFocus {
@@ -671,6 +695,14 @@ fn text_input_focus_emits_only_transitions_and_resets_on_desktop_switch() {
             activated: true,
         })
     );
+    assert_eq!(controller.poll_text_input_focus(), None);
+
+    // A release while the observation is outstanding cancels reactivation.
+    click(&mut controller, 0.5, 0.5);
+    fake.text_input_focus.set(None);
+    assert_eq!(controller.poll_text_input_focus(), None);
+    controller.handle(InputEvent::ReleaseAll).unwrap();
+    fake.text_input_focus.set(Some(plain));
     assert_eq!(controller.poll_text_input_focus(), None);
 
     // Switching to a password field emits the updated secure flag.

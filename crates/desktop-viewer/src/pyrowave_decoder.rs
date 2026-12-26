@@ -203,12 +203,12 @@ impl PyroWaveRtpDecoder {
             Some(pixels) => pixels,
             None => {
                 let mut bytes = Vec::new();
-                #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
+                #[cfg(any(target_os = "android", target_env = "ohos"))]
                 {
                     decoder.decode_rgba(&mut bytes)?;
                     FramePixels::Rgba(bytes)
                 }
-                #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
+                #[cfg(not(any(target_os = "android", target_env = "ohos")))]
                 {
                     decoder.decode_bgra(&mut bytes)?;
                     FramePixels::Bgra(bytes)
@@ -433,15 +433,15 @@ mod tests {
             .expect("decoded frame");
         assert_eq!((frame.width, frame.height), (w, h));
         let center = ((h / 2) * w + (w / 2)) as usize * 4;
-        #[cfg(any(target_os = "android", target_os = "ios"))]
+        #[cfg(any(target_os = "android", target_env = "ohos"))]
         let FramePixels::Rgba(bytes) = frame.pixels else {
             panic!("expected packed RGBA output")
         };
-        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        #[cfg(not(any(target_os = "android", target_env = "ohos")))]
         let FramePixels::Bgra(bytes) = frame.pixels else {
             panic!("expected packed BGRA output")
         };
-        let (r, b) = if cfg!(any(target_os = "android", target_os = "ios")) {
+        let (r, b) = if cfg!(any(target_os = "android", target_env = "ohos")) {
             (0, 2)
         } else {
             (2, 0)

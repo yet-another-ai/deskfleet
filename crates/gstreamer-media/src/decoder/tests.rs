@@ -74,8 +74,8 @@ fn assert_red(frame: &DecodedFrame) {
     assert_eq!((frame.width, frame.height), (64, 64));
     assert_eq!(frame.pixels.len(), 64 * 64 * 4);
     for pixel in frame.pixels.as_chunks::<4>().0 {
-        assert!(pixel[0] > 230, "red channel: {pixel:?}");
-        assert!(pixel[1] < 20 && pixel[2] < 20, "RGBA order: {pixel:?}");
+        assert!(pixel[2] > 230, "red channel: {pixel:?}");
+        assert!(pixel[1] < 20 && pixel[0] < 20, "BGRA order: {pixel:?}");
         assert_eq!(pixel[3], 255);
     }
 }

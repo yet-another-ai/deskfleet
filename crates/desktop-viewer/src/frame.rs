@@ -8,13 +8,24 @@ use parking_lot::{Mutex, MutexGuard};
 
 use crate::queue::FrameQueue;
 use crate::stream_stats::Submissions;
+use crate::yuv_pipeline::YuvPlanes;
+
+#[cfg(any(
+    target_os = "windows",
+    target_os = "android",
+    target_env = "ohos",
+    test
+))]
+#[path = "yuv420.rs"]
+pub(crate) mod yuv420;
 
 pub(crate) enum FramePixels {
+    #[cfg(any(target_os = "android", target_env = "ohos"))]
     Rgba(Vec<u8>),
-    #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
+    #[cfg(not(any(target_os = "android", target_env = "ohos")))]
     Bgra(Vec<u8>),
     Wgpu {
-        planes: Box<[wgpu::Texture; 3]>,
+        planes: Box<YuvPlanes>,
         device: wgpu::Device,
     },
 }
@@ -28,17 +39,32 @@ pub(crate) struct Frame {
 
 pub(crate) struct GpuTarget {
     device: wgpu::Device,
-    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "windows",
+        test
+    ))]
     queue: wgpu::Queue,
 }
 
 impl GpuTarget {
     pub(crate) fn new(device: wgpu::Device, queue: wgpu::Queue) -> Self {
-        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        #[cfg(not(any(
+            target_os = "linux",
+            target_os = "android",
+            target_os = "windows",
+            test
+        )))]
         let _ = queue;
         Self {
             device,
-            #[cfg(any(target_os = "linux", target_os = "android"))]
+            #[cfg(any(
+                target_os = "linux",
+                target_os = "android",
+                target_os = "windows",
+                test
+            ))]
             queue,
         }
     }
@@ -61,7 +87,7 @@ impl GpuTarget {
         let planes = decoder.decode_dx12_frame(&self.device)?;
         Ok(FramePixels::Wgpu {
             device: self.device.clone(),
-            planes: Box::new(planes),
+            planes: Box::new(YuvPlanes::pyrowave(planes)),
         })
     }
 }
@@ -136,10 +162,16 @@ impl FrameStore {
     any(target_os = "windows", target_os = "macos", target_os = "ios")
 ))]
 impl Frame {
-    pub(crate) fn test_rgba(&self) -> &[u8] {
+    pub(crate) fn test_rgba(&self) -> Vec<u8> {
         match &self.pixels {
-            FramePixels::Rgba(bytes) => bytes,
-            _ => panic!("platform decoder must emit RGBA"),
+            FramePixels::Bgra(bytes) => {
+                let mut rgba = bytes.clone();
+                for pixel in rgba.as_chunks_mut::<4>().0 {
+                    pixel.swap(0, 2);
+                }
+                rgba
+            }
+            _ => panic!("expected a packed frame without a GPU target"),
         }
     }
 }

@@ -11,6 +11,7 @@ publish.workspace = true
 memmap2 = "0.9"
 parking_lot.workspace = true
 thiserror.workspace = true
+tokio.workspace = true
 tracing.workspace = true
 socket2.workspace = true
 x11rb = { workspace = true, features = ["shm"] }

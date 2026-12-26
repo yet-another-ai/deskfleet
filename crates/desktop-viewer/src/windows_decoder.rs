@@ -404,52 +404,21 @@ impl Decoder {
                     }
                 }
             }
-            let pixels = nv12_rgba(
-                &nv12,
-                width as usize,
-                height as usize,
-                self.bt709,
-                self.full_range,
-            );
-            return Ok(Some(Frame {
+            let layout = crate::frame::yuv420::Layout {
                 width,
                 height,
-                pixels: crate::FramePixels::Rgba(pixels),
-                ready_at: Instant::now(),
-            }));
+                stride: width as usize,
+                slice_height: height as usize,
+                crop_left: 0,
+                crop_top: 0,
+                chroma: crate::frame::yuv420::Chroma::Nv12,
+                bt709: self.bt709,
+                full_range: self.full_range,
+            };
+            return layout.frame(&nv12, demand.target.as_deref()).map(Some);
         }
         Err("repeated decoder output format changes".into())
     }
-}
-
-// Honor the negotiated color metadata; unspecified SDR output uses BT.601.
-fn nv12_rgba(input: &[u8], width: usize, height: usize, bt709: bool, full_range: bool) -> Vec<u8> {
-    let mut pixels = vec![0; width * height * 4];
-    for y in 0..height {
-        for x in 0..width {
-            let luma = i32::from(input[y * width + x]) - if full_range { 0 } else { 16 };
-            let chroma = width * height + (y / 2) * width + (x & !1);
-            let u = i32::from(input[chroma]) - 128;
-            let v = i32::from(input[chroma + 1]) - 128;
-            let (scale, red, green_u, green_v, blue) = match (bt709, full_range) {
-                (true, false) => (298, 459, 55, 136, 541),
-                (false, false) => (298, 409, 100, 208, 516),
-                (true, true) => (256, 403, 48, 120, 475),
-                (false, true) => (256, 359, 88, 183, 454),
-            };
-            let rgb = [
-                scale * luma + red * v,
-                scale * luma - green_u * u - green_v * v,
-                scale * luma + blue * u,
-            ];
-            let offset = (y * width + x) * 4;
-            for channel in 0..3 {
-                pixels[offset + channel] = ((rgb[channel] + 128) >> 8).clamp(0, 255) as u8;
-            }
-            pixels[offset + 3] = 255;
-        }
-    }
-    pixels
 }
 
 #[cfg(test)]
@@ -514,15 +483,5 @@ mod tests {
                 .is_none()
         );
         decoder.stop().unwrap();
-    }
-
-    #[test]
-    fn limited_range_black_and_white() {
-        assert_eq!(
-            nv12_rgba(&[16, 235, 16, 235, 128, 128], 2, 2, true, false),
-            [
-                0, 0, 0, 255, 255, 255, 255, 255, 0, 0, 0, 255, 255, 255, 255, 255
-            ]
-        );
     }
 }

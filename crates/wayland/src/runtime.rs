@@ -18,6 +18,8 @@ use crate::{
     wlr_screencopy::WlrCapture,
 };
 
+mod opening;
+const COMMAND_CAPACITY: usize = 64;
 type Reply<T> = oneshot::Sender<Result<T>>;
 
 enum Command {
@@ -41,7 +43,7 @@ struct Observed {
 }
 
 struct Handle {
-    commands: mpsc::UnboundedSender<Command>,
+    commands: mpsc::Sender<Command>,
     observed: Arc<Mutex<Observed>>,
 }
 
@@ -58,7 +60,7 @@ fn handle() -> Result<&'static Handle> {
                 .enable_all()
                 .build()
                 .map_err(|error| error.to_string())?;
-            let (commands, receiver) = mpsc::unbounded_channel();
+            let (commands, receiver) = mpsc::channel(COMMAND_CAPACITY);
             let observed = Arc::new(Mutex::new(Observed::default()));
             let state = observed.clone();
             std::thread::Builder::new()
@@ -72,7 +74,10 @@ fn handle() -> Result<&'static Handle> {
 }
 
 fn send(command: Command) -> Result<()> {
-    handle()?.commands.send(command).map_err(|_| Error::Stopped)
+    handle()?
+        .commands
+        .blocking_send(command)
+        .map_err(|_| Error::Stopped)
 }
 
 pub async fn request(
@@ -80,7 +85,11 @@ pub async fn request(
     mode: AuthorizationMode,
 ) -> Result<PermissionSnapshot> {
     let (reply, response) = oneshot::channel();
-    send(Command::Request(directory, mode, reply))?;
+    handle()?
+        .commands
+        .send(Command::Request(directory, mode, reply))
+        .await
+        .map_err(|_| Error::Stopped)?;
     response.await.map_err(|_| Error::Stopped)?
 }
 
@@ -108,7 +117,11 @@ pub async fn shutdown() -> Result<()> {
             return Ok(());
         }
         let (reply, response) = oneshot::channel();
-        send(Command::Shutdown(reply))?;
+        handle()?
+            .commands
+            .send(Command::Shutdown(reply))
+            .await
+            .map_err(|_| Error::Stopped)?;
         response.await.map_err(|_| Error::Stopped)?
     }
     .await;
@@ -161,7 +174,7 @@ pub fn input(id: u64, action: Action) -> Result<()> {
 
 pub fn detach(id: u64) {
     if let Some(Ok(handle)) = RUNTIME.get() {
-        let _ = handle.commands.send(Command::Detach(id));
+        let _ = handle.commands.blocking_send(Command::Detach(id));
     }
 }
 
@@ -270,11 +283,12 @@ fn clear(observed: &Mutex<Observed>, status: PermissionStatus) {
 }
 
 async fn run(
-    mut receiver: mpsc::UnboundedReceiver<Command>,
+    mut receiver: mpsc::Receiver<Command>,
     observed: Arc<Mutex<Observed>>,
     mut authorizer: impl Authorizer,
 ) {
     let mut live: Option<Live> = None;
+    let mut openings = opening::Openings::default();
     let mut directory = None;
     let mut next_source = 1;
     loop {
@@ -313,6 +327,7 @@ async fn run(
         let Some(command) = command else {
             clear(&observed, PermissionStatus::Unavailable);
             if let Some(session) = live.take() {
+                openings.reset();
                 session.close().await;
             }
             if receiver.is_closed() {
@@ -327,6 +342,7 @@ async fn run(
                     // This is an access change, not daemon shutdown: watches continue.
                     clear(&observed, PermissionStatus::Requesting);
                     if let Some(session) = live.take() {
+                        openings.reset();
                         session.close().await;
                     }
                 }
@@ -412,43 +428,14 @@ async fn run(
                 directory = None;
                 clear(&observed, PermissionStatus::Unknown);
                 if let Some(session) = live.take() {
+                    openings.reset();
                     session.close().await;
                 }
                 let _ = reply.send(Ok(()));
             }
-            Command::Open(id, reply) => {
-                let result = if let Some(session) = live.as_ref() {
-                    tokio::time::timeout(
-                        std::time::Duration::from_secs(2),
-                        session.open_pipewire(id),
-                    )
-                    .await
-                    .unwrap_or(Err(Error::Stopped))
-                } else {
-                    Err(Error::PermissionDenied)
-                };
-                let _ = reply.send(result);
-            }
+            Command::Open(id, reply) => openings.pipewire(live.as_ref(), id, reply),
             Command::OpenWlr(id, fps, show_cursor, reply) => {
-                let result = if let Some(session) = live.as_ref() {
-                    if session.portal_mode != portal::PortalMode::WlrNative {
-                        Err(Error::Unavailable(
-                            "source uses PipeWire instead of wlr-screencopy".into(),
-                        ))
-                    } else if let Some(source) = session
-                        .sources
-                        .iter()
-                        .find(|source| source.id == id)
-                        .cloned()
-                    {
-                        WlrCapture::open(&source, fps, show_cursor)
-                    } else {
-                        Err(Error::StaleSource)
-                    }
-                } else {
-                    Err(Error::PermissionDenied)
-                };
-                let _ = reply.send(result);
+                openings.wlr(live.as_ref(), id, fps, show_cursor, reply);
             }
             Command::Attach(id, source_id, reply) => {
                 let result = live
@@ -525,7 +512,7 @@ trait Authorizer {
         directory: &std::path::Path,
         mode: AuthorizationMode,
         next_source: &mut u32,
-        receiver: &mut mpsc::UnboundedReceiver<Command>,
+        receiver: &mut mpsc::Receiver<Command>,
     ) -> AuthorizationOutcome;
 }
 
@@ -537,7 +524,7 @@ impl Authorizer for PortalAuthorizer {
         directory: &std::path::Path,
         mode: AuthorizationMode,
         next_source: &mut u32,
-        receiver: &mut mpsc::UnboundedReceiver<Command>,
+        receiver: &mut mpsc::Receiver<Command>,
     ) -> AuthorizationOutcome {
         let mut connection = None;
         let outcome = {
@@ -556,7 +543,7 @@ impl Authorizer for PortalAuthorizer {
 async fn pending_authorization(
     authorization: impl std::future::Future<Output = Result<Live>>,
     mode: AuthorizationMode,
-    receiver: &mut mpsc::UnboundedReceiver<Command>,
+    receiver: &mut mpsc::Receiver<Command>,
 ) -> AuthorizationOutcome {
     let mut shutdown = None;
     let mut waiting = Vec::new();
@@ -574,7 +561,13 @@ async fn pending_authorization(
                     }
                     // The startup dialog already owns this connection. Listing displays
                     // waits for its result instead of failing the refresh as busy.
-                    Some(Command::Request(_, _, reply)) => waiting.push(reply),
+                    Some(Command::Request(_, _, reply)) => {
+                        if waiting.len() < COMMAND_CAPACITY {
+                            waiting.push(reply);
+                        } else {
+                            let _ = reply.send(Err(Error::Busy));
+                        }
+                    }
                     Some(Command::Open(_, reply)) => { let _ = reply.send(Err(Error::PermissionDenied)); }
                     Some(Command::OpenWlr(_, _, _, reply)) => { let _ = reply.send(Err(Error::PermissionDenied)); }
                     Some(Command::Attach(_, _, reply)) => { let _ = reply.send(Err(Error::PermissionDenied)); }
@@ -611,7 +604,7 @@ mod tests {
             _: &std::path::Path,
             mode: AuthorizationMode,
             _: &mut u32,
-            receiver: &mut mpsc::UnboundedReceiver<Command>,
+            receiver: &mut mpsc::Receiver<Command>,
         ) -> AuthorizationOutcome {
             self.calls.fetch_add(1, Ordering::Relaxed);
             if self.pending {
@@ -627,7 +620,7 @@ mod tests {
     }
 
     async fn shutdown_prevents_late_restore(pending: bool) {
-        let (sender, receiver) = mpsc::unbounded_channel();
+        let (sender, receiver) = mpsc::channel(COMMAND_CAPACITY);
         let observed = Arc::new(Mutex::new(Observed::default()));
         let calls = Arc::new(AtomicUsize::new(0));
         let fake = FakeAuthorizer {
@@ -638,19 +631,19 @@ mod tests {
         let client = async {
             let (reply, first) = oneshot::channel();
             sender
-                .send(Command::Request(
+                .try_send(Command::Request(
                     Some(PathBuf::from("/unused-test-directory")),
                     AuthorizationMode::Request,
                     reply,
                 ))
                 .unwrap();
             let (reply, closed) = oneshot::channel();
-            sender.send(Command::Shutdown(reply)).unwrap();
+            sender.try_send(Command::Shutdown(reply)).unwrap();
             assert!(first.await.unwrap().is_err());
             closed.await.unwrap().unwrap();
             let (reply, restored) = oneshot::channel();
             sender
-                .send(Command::Request(None, AuthorizationMode::Restore, reply))
+                .try_send(Command::Request(None, AuthorizationMode::Restore, reply))
                 .unwrap();
             assert!(matches!(
                 restored.await.unwrap(),
@@ -690,17 +683,17 @@ mod tests {
     #[tokio::test]
     async fn reselection_does_not_join_authorization_that_can_restore_old_monitors() {
         for mode in [AuthorizationMode::Restore, AuthorizationMode::Request] {
-            let (sender, mut receiver) = mpsc::unbounded_channel();
+            let (sender, mut receiver) = mpsc::channel(COMMAND_CAPACITY);
             let (reply, reselected) = oneshot::channel();
             sender
-                .send(Command::Request(
+                .try_send(Command::Request(
                     Some(PathBuf::from("/unused-test-directory")),
                     AuthorizationMode::Reselect,
                     reply,
                 ))
                 .unwrap();
             let (reply, _closed) = oneshot::channel();
-            sender.send(Command::Shutdown(reply)).unwrap();
+            sender.try_send(Command::Shutdown(reply)).unwrap();
 
             let outcome = pending_authorization(std::future::pending(), mode, &mut receiver).await;
             assert!(matches!(reselected.await.unwrap(), Err(Error::Busy)));
@@ -710,7 +703,7 @@ mod tests {
     }
 
     async fn assert_display_listing_waits_for_consent(mode: AuthorizationMode) {
-        let (sender, receiver) = mpsc::unbounded_channel();
+        let (sender, receiver) = mpsc::channel(COMMAND_CAPACITY);
         let observed = Arc::new(Mutex::new(Observed::default()));
         let calls = Arc::new(AtomicUsize::new(0));
         let (release, grant) = oneshot::channel();
@@ -726,7 +719,7 @@ mod tests {
         let client = async {
             let (reply, first) = oneshot::channel();
             sender
-                .send(Command::Request(
+                .try_send(Command::Request(
                     Some(PathBuf::from("/unused-test-directory")),
                     mode,
                     reply,
@@ -741,7 +734,7 @@ mod tests {
             }
             let (reply, mut listing) = oneshot::channel();
             sender
-                .send(Command::Request(None, AuthorizationMode::Restore, reply))
+                .try_send(Command::Request(None, AuthorizationMode::Restore, reply))
                 .unwrap();
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
             assert!(
@@ -929,7 +922,7 @@ mod tests {
             _: &std::path::Path,
             mode: AuthorizationMode,
             _: &mut u32,
-            receiver: &mut mpsc::UnboundedReceiver<Command>,
+            receiver: &mut mpsc::Receiver<Command>,
         ) -> AuthorizationOutcome {
             assert_eq!(mode, self.mode);
             self.calls.fetch_add(1, Ordering::Relaxed);

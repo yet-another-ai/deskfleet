@@ -460,21 +460,23 @@ test("idle conversations show live worker waits and drop worker access on refres
   const task = { title: "Run the checks", status: "needs_you" as const, updatedAt: 42,
     workers: [{ requestId: "assignment", key: "codex", role: "work" as const, status: "needs_you" as const,
       machineId: "m1", sessionId: "worker-7", inputKind: "permission" as const }] }
-  const { wrapper, central, account, router } = await setup((central, state) => {
+  const { wrapper, central, router } = await setup((central, state) => {
     state.machines.push(machineFixture("m1", "alpha", "Mac"))
     central.superAgentSessions.mockResolvedValue([{ sessionId: "release", title: "Release", lastActiveAt: Date.parse(at) }])
     central.superAgentHistory.mockResolvedValue({ nextIndex: 0, messages: [], status: "idle" })
     central.superAgentWork.mockResolvedValue([task])
   }, { route: "/super-agent?session=hosted:release" })
   expect(central.superAgentWork).toHaveBeenCalledWith("alpha", "release")
-  const open = vi.spyOn(account, "openSession").mockImplementation(() => undefined)
+  const open = vi.spyOn(router, "push").mockResolvedValueOnce(undefined)
   const work = wrapper.get("[data-super-agent-work]")
   expect(work.get("summary").text()).toContain("Needs you")
   expect(work.text()).toContain(task.title)
   expect(work.text()).toContain("Permission requested")
   expect(work.get("button").text()).toContain("Mac")
   await work.get("button").trigger("click")
-  expect(open).toHaveBeenCalledWith("m1", "worker-7")
+  expect(open).toHaveBeenCalledExactlyOnceWith({
+    name: "session", params: { sessionId: "worker-7" }, query: { machine: "m1", team: "alpha" },
+  })
   central.superAgentWork.mockResolvedValue([{ ...task, status: "waiting", workers: [{ key: "codex", role: "work", status: "waiting" }] }])
   await vi.advanceTimersByTimeAsync(6100)
   await flushPromises()

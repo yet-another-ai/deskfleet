@@ -2,10 +2,13 @@
 import type { StopSuperAgentWork, SuperAgentWork, SuperAgentWorkStatus } from "@deskfleet/client/super-agent"
 import { ExternalLink, RefreshCw, CircleCheck, CircleDot, CircleAlert, CircleDashed, ClipboardCheck, CircleStop } from "@lucide/vue"
 import { useDocumentVisibility, useTimeoutFn, watchImmediate } from "@vueuse/core"
-import { computed, ref, shallowRef } from "vue"
+import { computed, inject, ref, shallowRef } from "vue"
 import { useI18n } from "vue-i18n"
+import { routerKey } from "vue-router"
 import { useAccountSession } from "../../composables/account-session-context.ts"
 import { useConnectionResume } from "../../composables/useConnectionResume.ts"
+import { router as appRouter } from "../../router/index.ts"
+import { pushMachineRoute } from "../../services/workspace-agent-navigation.ts"
 import ConfirmDialog from "../common/ConfirmDialog.vue"
 import ErrorNotice from "../common/ErrorNotice.vue"
 import UiButton from "../common/UiButton.vue"
@@ -20,6 +23,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ follow: [prompt: string] }>()
 const account = useAccountSession()
+const activeRouter = inject(routerKey, undefined) ?? appRouter
 const { t } = useI18n()
 const tasks = shallowRef<SuperAgentWork[]>([])
 const error = shallowRef<unknown>()
@@ -152,7 +156,7 @@ watchImmediate([scope, () => props.activity, () => props.archived, visibility, r
             <span v-else-if="task.objectiveId">{{ label(worker.status) }}</span>
             <button v-if="worker.machineId && worker.sessionId" type="button"
               class="inline-flex min-h-6 items-center gap-1 border-none bg-transparent p-0 text-left text-ui-accent hover:underline focus-visible:outline-2 focus-visible:outline-ui-accent"
-              @click="account?.openSession(worker.machineId, worker.sessionId)">
+              @click="pushMachineRoute(activeRouter, account, worker.machineId, { name: 'session', params: { sessionId: worker.sessionId } })">
               <span class="break-all">{{ t("superAgent.work.open", { machine: machineName(worker.machineId) }) }}</span>
               <ExternalLink class="shrink-0" :size="12" aria-hidden="true" />
             </button>

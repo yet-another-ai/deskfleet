@@ -13,7 +13,7 @@ use sea_orm::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{command_storage, event_storage, lifecycle};
+use super::{command_storage, lifecycle, work};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -229,8 +229,7 @@ impl ControlStore {
             Error::NotFound if base.is_some() || snapshot.is_none() => Error::HistoryBaseMissing,
             other => other,
         })?;
-        let mut watermark = row.try_get::<i64>("", "event_seq")?;
-        let previous_watermark = watermark;
+        let previous_watermark = row.try_get::<i64>("", "event_seq")?;
         let current_snapshot_seq = row.try_get::<i64>("", "snapshot_seq")?;
         // The committed snapshot can lead the contiguous journal. A patch
         // must have its base on disk and can never create a Session.
@@ -247,7 +246,7 @@ impl ControlStore {
             self.sync_session_admission(&tx, machine, session_id, generation, archived)
                 .await?;
         }
-        let mut previous = BTreeMap::new();
+        let mut previous = Vec::new();
         if !events.is_empty() {
             // Look up by sequence so unencoded event strings never enter JSONB.
             for row in tx
@@ -281,33 +280,17 @@ impl ControlStore {
                 )
                 .await?
             {
-                let mut event =
-                    serde_json::from_str::<Value>(&row.try_get::<String>("", "record")?)?;
-                command_storage::compact_event(&mut event);
-                previous.insert(row.try_get::<i64>("", "seq")?, event);
+                previous.push((row.try_get("", "seq")?, row.try_get("", "record")?));
             }
         }
-        let mut insertions = Vec::new();
-        for (seq, mut event) in event_sequences.into_iter().zip(events) {
-            command_storage::compact_event(&mut event);
-            if let Some(existing) = previous.get(&seq) {
-                if *existing != event {
-                    return Err(Error::Conflict(
-                        "event sequence already has different content",
-                    ));
-                }
-                continue;
-            }
-            if seq != watermark + 1 {
-                if token_hash.is_some() && insertions.is_empty() && seq > watermark + 1 {
-                    return Err(Error::HistoryBaseMissing);
-                }
-                return Err(Error::Conflict("history event gap"));
-            }
-            previous.insert(seq, event.clone());
-            insertions.push(event);
-            watermark = seq;
-        }
+        let (watermark, insertions) = work::prepare(
+            previous,
+            event_sequences,
+            events,
+            previous_watermark,
+            token_hash.is_some(),
+        )
+        .await?;
         let terminal_seq = crate::search::terminal_sequence(&insertions);
         // The session lock above serializes overlapping syncs. Only consult prior
         // events for request IDs present in this page's newly inserted questions.
@@ -358,7 +341,7 @@ impl ControlStore {
             extract_session_notifications(session_id, &context, &insertions, seen)
         };
         if !insertions.is_empty() {
-            let stored: Vec<Value> = insertions.into_iter().map(event_storage::encode).collect();
+            let stored = work::encode(insertions).await?;
             let event = Expr::col(Alias::new("event"));
             let records = Query::select()
                 .expr(Expr::val(machine))

@@ -13,130 +13,98 @@ pub struct TextInputFocus {
     pub activated: bool,
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct FocusSample<R> {
     pub(crate) focus: Option<TextInputFocus>,
     pub(crate) rect: Option<R>,
 }
 
-/// Non-blocking coordinator for probing the current process's own AX tree on
-/// the main thread without stalling or deadlocking the `desktop-input` worker.
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
+pub(crate) struct FocusProbe<R> {
+    worker: crate::background_poll::BackgroundPoll<u64, FocusSample<R>>,
+    revision: u64,
+    pub(crate) rect: Option<R>,
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
+impl<R: Send + 'static> FocusProbe<R> {
+    pub(crate) fn new<F: FnMut(u64) -> FocusSample<R>>(
+        runtime: &crate::background_poll::ObserverRuntime,
+        init: impl FnOnce() -> F + Send + 'static,
+    ) -> Self {
+        Self {
+            worker: crate::background_poll::BackgroundPoll::new(runtime, init),
+            revision: 0,
+            rect: None,
+        }
+    }
+
+    /// A pre-click or previous-desktop result cannot describe the new focus.
+    pub(crate) fn invalidate(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
+        self.rect = None;
+    }
+
+    pub(crate) fn poll(&mut self) -> Option<TextInputFocus> {
+        let sample = self.worker.poll(self.revision)?;
+        self.rect = sample.rect;
+        sample.focus
+    }
+}
+
+/// AppKit runs self-process AX queries on the main queue. Dropping the
+/// reply receiver invalidates a query, even if it has already started.
 #[cfg(any(target_os = "macos", test))]
 pub(crate) struct SelfFocusDispatcher<R> {
-    shared: std::sync::Arc<SelfFocusShared<R>>,
-    active: bool,
-    epoch: u64,
+    slot: std::sync::Arc<tokio::sync::Semaphore>,
+    pending: Option<tokio::sync::oneshot::Receiver<FocusSample<R>>>,
+    latest: Option<FocusSample<R>>,
 }
 
 #[cfg(any(target_os = "macos", test))]
-struct SelfFocusShared<R> {
-    in_flight: std::sync::atomic::AtomicBool,
-    cancelled: std::sync::atomic::AtomicBool,
-    epoch: std::sync::atomic::AtomicU64,
-    latest: std::sync::Mutex<Option<(u64, FocusSample<R>)>>,
-}
-
-#[cfg(any(target_os = "macos", test))]
-impl<R> SelfFocusDispatcher<R> {
+impl<R: Copy + Send + 'static> SelfFocusDispatcher<R> {
     pub(crate) fn new() -> Self {
         Self {
-            shared: std::sync::Arc::new(SelfFocusShared {
-                in_flight: std::sync::atomic::AtomicBool::new(false),
-                cancelled: std::sync::atomic::AtomicBool::new(false),
-                epoch: std::sync::atomic::AtomicU64::new(0),
-                latest: std::sync::Mutex::new(None),
-            }),
-            active: false,
-            epoch: 0,
+            slot: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+            pending: None,
+            latest: None,
         }
     }
 
     pub(crate) fn enter_external(&mut self) {
-        if !self.active {
-            return;
-        }
-        self.active = false;
-        self.advance_epoch();
+        self.pending = None;
+        self.latest = None;
     }
 
-    pub(crate) fn poll_self<D, S>(&mut self, dispatch: D, sample: S) -> Option<FocusSample<R>>
-    where
-        R: Copy + Send + 'static,
-        D: FnOnce(Box<dyn FnOnce() + Send>),
-        S: FnOnce() -> FocusSample<R> + Send + 'static,
-    {
-        use std::sync::Arc;
-        use std::sync::atomic::Ordering;
+    pub(crate) fn poll_self(
+        &mut self,
+        dispatch: impl FnOnce(Box<dyn FnOnce() + Send>),
+        sample: impl FnOnce() -> FocusSample<R> + Send + 'static,
+    ) -> Option<FocusSample<R>> {
+        use tokio::sync::oneshot::{self, error::TryRecvError};
 
-        if !self.active {
-            self.active = true;
-            self.advance_epoch();
-        }
-        let request_epoch = self.epoch;
-        let cached = self
-            .shared
-            .latest
-            .lock()
-            .ok()
-            .and_then(|latest| latest.filter(|(epoch, _)| *epoch == request_epoch))
-            .map(|(_, sample)| sample);
-
-        if self
-            .shared
-            .in_flight
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
-        {
-            struct InFlightGuard<R>(Arc<SelfFocusShared<R>>);
-            impl<R> Drop for InFlightGuard<R> {
-                fn drop(&mut self) {
-                    self.0.in_flight.store(false, Ordering::Release);
-                }
+        if let Some(response) = &mut self.pending {
+            match response.try_recv() {
+                Ok(value) => self.latest = Some(value),
+                Err(TryRecvError::Empty) => return self.latest,
+                Err(TryRecvError::Closed) => {}
             }
-
-            let guard = InFlightGuard(Arc::clone(&self.shared));
+            self.pending = None;
+        }
+        // A cancelled block may still be queued. Its permit bounds the queue
+        // across repeated focus changes until AppKit runs or drops the block.
+        if let Ok(slot) = self.slot.clone().try_acquire_owned() {
+            let (reply, response) = oneshot::channel();
+            self.pending = Some(response);
             dispatch(Box::new(move || {
-                let guard = guard;
-                let shared = &guard.0;
-                if shared.cancelled.load(Ordering::Acquire)
-                    || shared.epoch.load(Ordering::Acquire) != request_epoch
-                {
-                    return;
-                }
-                let sampled = sample();
-                if shared.cancelled.load(Ordering::Acquire)
-                    || shared.epoch.load(Ordering::Acquire) != request_epoch
-                {
-                    return;
-                }
-                if let Ok(mut latest) = shared.latest.lock() {
-                    *latest = Some((request_epoch, sampled));
+                let _slot = slot;
+                if !reply.is_closed() {
+                    let _ = reply.send(sample());
                 }
             }));
         }
-
-        cached
-    }
-
-    fn advance_epoch(&mut self) {
-        self.epoch = self.epoch.wrapping_add(1);
-        self.shared
-            .epoch
-            .store(self.epoch, std::sync::atomic::Ordering::Release);
-        if let Ok(mut latest) = self.shared.latest.lock() {
-            *latest = None;
-        }
-    }
-}
-
-#[cfg(any(target_os = "macos", test))]
-impl<R> Drop for SelfFocusDispatcher<R> {
-    fn drop(&mut self) {
-        self.shared
-            .cancelled
-            .store(true, std::sync::atomic::Ordering::Release);
-        self.advance_epoch();
+        self.latest
     }
 }
 
@@ -612,10 +580,20 @@ mod tests {
         );
 
         dispatcher.enter_external();
+        // Repeated switches before AppKit handles the cancelled block must
+        // neither reuse its sample nor enqueue more callbacks.
+        for _ in 0..10 {
+            assert_eq!(
+                dispatcher.poll_self(|job| queue.push(job), || unreachable!()),
+                None
+            );
+            dispatcher.enter_external();
+        }
+        assert_eq!(queue.len(), 1);
         queue.remove(0)();
         assert!(!sampled.load(Ordering::SeqCst));
 
-        // Returning to self starts a new epoch without leaking any previous result.
+        // Returning to self starts a new request without leaking any previous result.
         assert_eq!(
             dispatcher.poll_self(
                 |job| queue.push(job),
@@ -667,7 +645,7 @@ mod tests {
             ),
             None
         );
-        let job = queued.expect("unrun job released in_flight guard");
+        let job = queued.expect("unrun job released its permit");
         drop(dispatcher);
         job();
         assert!(!ran_after_drop.load(Ordering::SeqCst));

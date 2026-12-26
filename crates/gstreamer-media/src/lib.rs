@@ -4,7 +4,7 @@
 //! installation can load the addon and use agents/terminals without GStreamer.
 //! Wayland capture supplies VA surfaces when the driver can import PipeWire
 //! frames, or owned BGRA pixels for codecs that consume system memory.
-//! The native viewer's RTP decoder likewise returns owned RGBA pixels, leaving
+//! The native viewer's RTP decoder likewise returns owned BGRA pixels, leaving
 //! display timing and the shallow presentation queue to the viewer.
 
 #![cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]

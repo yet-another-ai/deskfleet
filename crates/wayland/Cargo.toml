@@ -13,7 +13,7 @@ reis = { version = "0.7.1", features = ["tokio"] }
 rustix = { version = "1", features = ["event", "fs", "time"] }
 serde_json.workspace = true
 thiserror.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["net", "io-util"] }
 tracing.workspace = true
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "unstable"] }

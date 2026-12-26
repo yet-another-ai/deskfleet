@@ -82,6 +82,8 @@ pub enum Error {
     Conflict(&'static str),
     #[error("history snapshot is missing")]
     HistoryBaseMissing,
+    #[error("history processing failed")]
+    HistoryWorker,
     #[error("{0}")]
     Limited(&'static str),
     #[error("stored record is invalid")]

@@ -434,13 +434,14 @@ impl NativePeer {
         {
             return Err(native_error("desktop input message is too large"));
         }
-        let input = self.input.lock().await;
-        input
+        let pending = self
+            .input
+            .lock()
+            .await
             .as_ref()
             .ok_or_else(|| native_error("desktop control is not enabled"))?
-            .handle(event)
-            .await
-            .map_err(native_error)
+            .handle(event);
+        pending.await.map_err(native_error)
     }
 
     #[napi]

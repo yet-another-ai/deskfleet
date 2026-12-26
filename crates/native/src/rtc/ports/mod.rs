@@ -17,11 +17,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use bytes::BytesMut;
 use socket2::{Domain, Protocol, Socket, Type};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{Mutex, broadcast, mpsc, oneshot};
+use tokio::sync::{Mutex, mpsc, oneshot};
 use tokio::task::JoinHandle;
 use webrtc::data_channel::{DataChannel, DataChannelEvent, RTCDataChannelState};
 
 use super::channels::MAX_BUFFERED_AMOUNT;
+use super::events::EventSender;
 use super::{PeerError, PeerEvent, Result};
 use connection::{Connection, Incoming};
 use wire::{Frame, ResolvedTarget, Target};
@@ -225,7 +226,7 @@ impl Forwarding {
     pub(super) async fn attach(
         &self,
         channel: Arc<dyn DataChannel>,
-        events: broadcast::Sender<PeerEvent>,
+        events: EventSender,
     ) -> Result<()> {
         let mut state = self.0.lock().await;
         if state.closed {
@@ -403,7 +404,7 @@ impl Bridge {
         }
     }
 
-    async fn run(&mut self, events: &broadcast::Sender<PeerEvent>) -> Result<()> {
+    async fn run(&mut self, events: &EventSender) -> Result<()> {
         // Wall-clock rechecks also cover a machine resuming after its grant expired.
         let mut expiry = tokio::time::interval(Duration::from_millis(250));
         if self.channel.ready_state().await? == RTCDataChannelState::Open {
@@ -458,7 +459,7 @@ impl Bridge {
         }
     }
 
-    fn open(&mut self, events: &broadcast::Sender<PeerEvent>) {
+    fn open(&mut self, events: &EventSender) {
         if !self.opened {
             self.opened = true;
             let _ = events.send(PeerEvent::DataChannelOpen {

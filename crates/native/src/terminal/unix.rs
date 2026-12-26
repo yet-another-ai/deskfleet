@@ -129,6 +129,7 @@ pub(super) fn spawn(pair: PtyPair, command: CommandBuilder, runtime: &Handle) ->
     });
     let (events, receiver) = mpsc::channel(OUTPUT_QUEUE_CHUNKS);
     let terminal = Terminal {
+        runtime: runtime.clone(),
         handles: Arc::clone(&handles),
         events: AsyncMutex::new(receiver),
         shutdown,

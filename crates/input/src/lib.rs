@@ -10,6 +10,9 @@ use serde::{Deserialize, Serialize};
 mod focus;
 pub use focus::TextInputFocus;
 
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
+mod background_poll;
+
 #[macro_use]
 mod physical_keys;
 pub use physical_keys::NativeKeyCode;
@@ -240,6 +243,11 @@ pub trait Backend {
     fn set_clipboard(&mut self, _text: &str) -> Result<()> {
         Ok(())
     }
+    /// Can a repeated write rely on the last observed clipboard value?
+    /// Asynchronous readers may already have a newer host copy in flight.
+    fn clipboard_unchanged(&self) -> bool {
+        true
+    }
     /// Poll the remote desktop clipboard for newly copied text.
     ///
     /// # Errors
@@ -292,6 +300,10 @@ impl Backend for OsBackend {
     ))]
     fn set_clipboard(&mut self, text: &str) -> Result<()> {
         self.0.set_clipboard(text)
+    }
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    fn clipboard_unchanged(&self) -> bool {
+        self.0.clipboard_unchanged()
     }
     #[cfg(any(
         target_os = "windows",
