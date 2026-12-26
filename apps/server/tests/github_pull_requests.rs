@@ -601,7 +601,8 @@ async fn reads_branch_prs_with_opt_in_and_serializes_token_refresh() {
     let mut config = config;
     config.github_app.as_mut().unwrap().client_id = "different-app".into();
     let changed = web::Data::new(AppState::new(config).await.unwrap());
-    let changed_app = test::init_service(App::new().app_data(changed).configure(configure)).await;
+    let changed_app =
+        test::init_service(App::new().app_data(changed.clone()).configure(configure)).await;
     state
         .store
         .set_github_act_as_you(&user.id, "app-client", true)
@@ -611,8 +612,13 @@ async fn reads_branch_prs_with_opt_in_and_serializes_token_refresh() {
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
 
     mock_handle.stop(true).await;
+    // Both AppStates start background queries against this schema.
+    // Drain their pools before DROP SCHEMA takes exclusive table locks.
+    state.store.close().await.unwrap();
+    changed.store.close().await.unwrap();
     database
         .execute_unprepared(&format!("DROP SCHEMA {schema} CASCADE"))
         .await
         .unwrap();
+    database.close().await.unwrap();
 }
