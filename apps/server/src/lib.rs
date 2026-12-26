@@ -58,6 +58,7 @@ pub struct AppState {
     pub(crate) super_agent_rollout: cloud_agent::Rollout,
     _cloud_meter: Option<crate::cloud_meter::Collector>,
     pub push: push::PushService,
+    push_queue: Option<push::Queue>,
     hub: hub::Hub,
     _routing: hub::Router,
     _maintenance: maintenance::Maintenance,
@@ -101,12 +102,14 @@ impl AppState {
             .map_err(|error| error::ApiError::bad(error.to_string()))?;
         let (hub, routing) = hub::Hub::connect(store.clone()).await?;
         let maintenance = maintenance::Maintenance::start(store.clone());
+        let push_queue = push.is_enabled().then(push::Queue::start);
         Ok(Self {
             store,
             config,
             auth,
             billing,
             push,
+            push_queue,
             hub,
             _routing: routing,
             _maintenance: maintenance,
