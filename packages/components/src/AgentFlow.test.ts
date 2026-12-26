@@ -12,6 +12,7 @@ import { actor, agentElicitation, agentEvent, agentInput, agentPermission, agent
 import { catalogFixture, sessionId as otherSessionId, workspaceId } from "./test/catalog.ts"
 import { fakeCentral, machineFixture } from "./test/central.ts"
 import { accountSessionKey, createAccountSession } from "./composables/useAccountSession.ts"
+import { RUNNING_SEND_BEHAVIOR_STORAGE_KEY } from "./composables/useRunningSendBehavior.ts"
 import { windowHeaderActionsTargetKey } from "./components/chrome/windowHeaderActions.ts"
 import { useAgentSessionsStore } from "./stores/agent-sessions.ts"
 import { useFleetStore } from "./stores/fleet.ts"
@@ -532,6 +533,61 @@ test.each(["archiving", "archived"] as const)("questions remain visible but cann
   expect(wrapper.get('[data-testid="elicitation-submit"]').attributes("disabled")).toBeDefined()
   await wrapper.get('[data-testid="elicitation-decline"]').trigger("click")
   expect(transport.call.mock.calls.some(([method]) => method === "_deskfleet/elicitation/respond")).toBe(false)
+})
+
+test.each(["subscribe", "history", "reconnect"])("an existing Session queues one prompt while %s is pending", async phase => {
+  const input = agentInput({ id: "39", state: "delivered", turnId: "70" })
+  const turn = { id: "70", sessionId: "30", initialInputId: input.id, dispatchCommandId: "50", runGeneration: 1, state: "running" as const, startedAt: "now" }
+  snapshot.inputs = [input]
+  snapshot.turns = [turn]
+  snapshot.session.lastEventSeq = "2"
+  events = [agentEvent(1, "input", input), agentEvent(2, "turn", turn)]
+  const pending = deferred<void>()
+  const normal = transport.call.getMockImplementation()!
+  let failFirst = phase === "reconnect"
+  transport.call.mockImplementation(async (method, params) => {
+    if (failFirst && method === "_deskfleet/session/subscribe") {
+      failFirst = false
+      throw new Error("Interrupted")
+    }
+    const result = await normal(method, params)
+    if (method === (phase === "history" ? "_deskfleet/session/history" : "_deskfleet/session/subscribe")) await pending.promise
+    return result
+  })
+  const submissions = () => transport.call.mock.calls.filter(([method]) => method === "_deskfleet/input/submit").map(([, params]) => params)
+  localStorage.setItem(RUNNING_SEND_BEHAVIOR_STORAGE_KEY, "steer")
+  window.dispatchEvent(new StorageEvent("storage", { key: RUNNING_SEND_BEHAVIOR_STORAGE_KEY, newValue: "steer", storageArea: localStorage }))
+  try {
+    await router.push({ name: "session", params: { sessionId: "30" } })
+    await flushPromises()
+    if (phase === "reconnect") {
+      await wrapper.get('button[data-composer-machine-status="error"]').trigger("click")
+      await wrapper.get("[data-error-notice] button").trigger("click")
+      await flushPromises()
+    }
+    const view = useAgentSessionsStore(pinia).views["30"]!
+    expect(view.syncing).toBe(true)
+    expect(view.snapshot?.turns[0]?.id).toBe(phase === "history" ? "70" : undefined)
+    expect(wrapper.get<HTMLButtonElement>("[data-composer-yolo]").element.disabled).toBe(true)
+    expect(wrapper.getComponent({ name: "AgentConfigurationSelector" }).props("disabled")).toBe(true)
+    const prompt = wrapper.get<HTMLTextAreaElement>("[data-composer-input]")
+    await prompt.setValue("Queue this")
+    if (phase === "subscribe") await prompt.trigger("keydown", { key: "Enter" })
+    else await wrapper.get(".composer-send").trigger("click")
+    await flushPromises()
+    expect(submissions()).toEqual([{ sessionId: "30", operationId: expect.any(String), delivery: "backlog", content: [{ type: "text", text: "Queue this" }] }])
+    await prompt.setValue("Next draft")
+    pending.resolve()
+    await flushPromises()
+    expect(view.syncing).toBe(false)
+    expect(submissions()).toHaveLength(1)
+    expect(prompt.element.value).toBe("Next draft")
+    expect(wrapper.get<HTMLButtonElement>("[data-composer-yolo]").element.disabled).toBe(false)
+    expect(wrapper.get(".composer-send").attributes("aria-label")).toBe("Steer now")
+  } finally {
+    pending.resolve()
+    localStorage.removeItem(RUNNING_SEND_BEHAVIOR_STORAGE_KEY)
+  }
 })
 
 test("returning to cached conversation history stays visible while syncing, while live updates respect manual scrolling", async () => {

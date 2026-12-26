@@ -76,6 +76,8 @@ const props = defineProps<{
   showTarget?: boolean
   disabled?: boolean
   submitting?: boolean
+  /** A known Session can accept a prompt while its turn and settings are still loading. */
+  backlogOnly?: boolean
   activeTurn?: boolean
   canSteer?: boolean
   coordinatorUsage?: { used: number; size?: number }
@@ -234,15 +236,17 @@ const dictationLabel = computed(() => t(dictation.error ? `dictation.errors.${di
 const yoloEnabled = computed(() => sessionId.value ? !!agents?.sessions[sessionId.value]?.yolo : (draftYolo.value ?? agents?.draftYolo ?? false))
 const yoloConfirmation = useConfirmDialog()
 const { isRevealed: confirmingYolo } = yoloConfirmation
+const settingsDisabled = computed(() => props.disabled || props.submitting || props.backlogOnly)
 watch([
   () => props.location?.machine.id,
   () => props.location?.workspace?.id,
   sessionId,
   () => props.disabled,
   () => props.submitting,
+  () => props.backlogOnly,
 ], () => yoloConfirmation.cancel())
 async function toggleYolo(): Promise<void> {
-  if (!agents || !props.location || props.disabled || props.submitting || confirmingYolo.value) return
+  if (!agents || !props.location || settingsDisabled.value || confirmingYolo.value) return
   const id = sessionId.value
   const next = !yoloEnabled.value
   if (next && (await yoloConfirmation.reveal()).isCanceled) return
@@ -275,7 +279,7 @@ const empty = computed(() => !hasSubmittableText(draft.value, attachments.value)
   !(props.workspaceAgent && attachments.value.length))
 const commandInput = computed(() => commandDraft(draft.value) || mentions.value.some(mention => mention.reference.kind === "skill" && mention.reference.invocation.startsWith("/")))
 const runningSendBehavior = useRunningSendBehavior()
-const steerOnSend = computed(() => !!(!props.hosted && props.activeTurn && props.canSteer && !commandInput.value && runningSendBehavior.value === "steer"))
+const steerOnSend = computed(() => !!(!props.hosted && !props.backlogOnly && props.activeTurn && props.canSteer && !commandInput.value && runningSendBehavior.value === "steer"))
 const sendLabel = computed(() => t(steerOnSend.value ? "agent.steer" : props.activeTurn && !props.hosted ? "agent.addToBacklog" : "composer.send"))
 const placeholder = computed(() => t(props.workspaceAgent ? "superAgent.placeholder" : !props.activeTurn || props.hosted ? "composer.placeholder" : steerOnSend.value ? "agent.steerHint" : "agent.backlogHint"))
 const git = machineClient && useSessionGit(
@@ -771,7 +775,7 @@ onBeforeUnmount(() => {
           <UiMenuItem v-if="location" :icon="HardDrive" :disabled="!fileTarget || !filesApi" data-attach-machine @select="filePickerOpen = true">{{ t("composer.chooseMachineFiles") }}</UiMenuItem>
         </UiDropdownMenu>
         <slot name="toolbar" />
-        <AgentConfigurationSelector v-if="location && !workspaceAgent" ref="configurationSelector" :workspace-id="location.workspace?.id" :session-id="location.session?.id" :machine-name="location.machine.name" :disabled="disabled || submitting || activeTurn" @loading="configurationLoading = $event" @configuration="configuration = $event" />
+        <AgentConfigurationSelector v-if="location && !workspaceAgent" ref="configurationSelector" :workspace-id="location.workspace?.id" :session-id="location.session?.id" :machine-name="location.machine.name" :disabled="settingsDisabled || activeTurn" @loading="configurationLoading = $event" @configuration="configuration = $event" />
         <button
           v-if="location && !workspaceAgent"
           type="button"
@@ -779,7 +783,7 @@ onBeforeUnmount(() => {
           :aria-pressed="yoloEnabled"
           :aria-label="t('composer.yoloHint')"
           :title="t('composer.yoloHint')"
-          :disabled="disabled || submitting"
+          :disabled="settingsDisabled"
           data-composer-yolo
           @click="toggleYolo"
         >

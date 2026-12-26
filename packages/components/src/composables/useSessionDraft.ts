@@ -27,6 +27,20 @@ export function useSessionDraft(key: MaybeRefOrGetter<string>, resourceTarget: M
   const draft = computed({ get: () => agents.drafts[toValue(key)] ?? "", set: value => { agents.drafts[toValue(key)] = value } })
   const attachments = computed({ get: () => agents.draftAttachments[toValue(key)] ?? [], set: value => { agents.draftAttachments[toValue(key)] = value } })
   const mentions = computed({ get: () => agents.draftMentions[toValue(key)] ?? [], set: value => { agents.draftMentions[toValue(key)] = value } })
+  const pendingSubmission = computed(() => Object.values(agents.operations).find(operation =>
+    operation.sessionId === toValue(key) && operation.method === "_deskfleet/input/submit" && operation.text === draft.value))
+
+  // A backlog command only needs a Session ID. The daemon validates the
+  // current lifecycle and execution context before accepting it.
+  function canSubmitToSession(id: string, { allowProvisioning = false } = {}): boolean {
+    const view = agents.views[id]
+    const session = agents.sessions[id] ?? view?.snapshot?.session
+    if (agents.state !== "connected" || !view || view.error || pendingSubmission.value
+      || session?.id !== id || session.archiveState !== "active") return false
+    if (view.snapshot && view.snapshot.session.archiveState !== "active") return false
+    if (session.lifecycle !== "ready") return allowProvisioning && session.lifecycle === "provisioning"
+    return !session.providerSessionId || !!session.capabilities?.resume || view.snapshot?.runs.at(-1)?.state === "running"
+  }
 
   const canSubmitDraft = () => (
     hasSubmittableText(draft.value, attachments.value)
@@ -96,5 +110,5 @@ export function useSessionDraft(key: MaybeRefOrGetter<string>, resourceTarget: M
     }
   }
 
-  return { draft, attachments, mentions, canSubmitDraft, submitToSession, createAndSubmit }
+  return { draft, attachments, mentions, canSubmitDraft, pendingSubmission, canSubmitToSession, submitToSession, createAndSubmit }
 }
