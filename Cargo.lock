@@ -3051,6 +3051,7 @@ dependencies = [
  "objc2-io-surface",
  "objc2-screen-capture-kit",
  "parking_lot 0.13.0",
+ "rayon",
  "tracing",
  "windows 0.101.0",
 ]

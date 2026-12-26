@@ -59,6 +59,9 @@ parking_lot.workspace = true
 [target.'cfg(not(any(target_os = "macos", target_os = "windows")))'.dev-dependencies]
 parking_lot.workspace = true
 
+[target.'cfg(not(target_os = "linux"))'.dev-dependencies]
+rayon.workspace = true
+
 [target.'cfg(target_os = "windows")'.dependencies]
 deskfleet-windows-desktop.workspace = true
 windows = { workspace = true, features = [
@@ -76,6 +79,7 @@ windows = { workspace = true, features = [
 ] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+rayon.workspace = true
 libloading.workspace = true
 deskfleet-linux-desktop.workspace = true
 deskfleet-x11.workspace = true
