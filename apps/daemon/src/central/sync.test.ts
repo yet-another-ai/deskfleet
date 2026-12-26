@@ -1,11 +1,76 @@
 import assert from "node:assert/strict"
-import test from "node:test"
+import test, { type TestContext } from "node:test"
 import type { AgentJournal, HistoryCursor } from "../agent/store.ts"
 import type { AgentSessions } from "../agent/sessions.ts"
 import type { AgentProviders } from "../providers/providers.ts"
 import type { DaemonCatalog } from "../machine/catalog.ts"
 import type { ScheduledTask } from "@deskfleet/protocol/schedule"
 import { CentralSync } from "./sync.ts"
+import { SyncLane } from "./sync-lane.ts"
+
+function clock(t: TestContext) {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] })
+  return async (ms: number) => { t.mock.timers.tick(ms); await new Promise<void>(resolve => setImmediate(resolve)) }
+}
+
+test("only a new change can expedite the first retry, even during a sustained outage", async t => {
+  const tick = clock(t)
+  let attempts = 0
+  const lane = new SyncLane(async () => {
+    attempts++
+    if (attempts < 3 || attempts === 4) throw new Error("Offline")
+  })
+  t.after(() => lane.disable())
+  lane.enable()
+  lane.request()
+  await tick(40)
+  lane.request() // An internal wakeup does not imply a new revision.
+  await tick(40)
+  assert.equal(attempts, 1)
+  lane.changed()
+  lane.changed()
+  await tick(40)
+  assert.equal(attempts, 2)
+  lane.changed()
+  await tick(4_999)
+  assert.equal(attempts, 2)
+  await tick(1)
+  assert.equal(attempts, 3)
+  lane.changed()
+  await tick(40)
+  await tick(4_999)
+  lane.changed() // Keep an earlier retry instead of starting a fresh window.
+  await tick(1)
+  assert.equal(attempts, 5)
+})
+
+for (const late of [false, true]) {
+  test(`a failure ${late ? "settling after" : "before"} reconnect cannot consume the new connection's first retry`, async t => {
+    const tick = clock(t)
+    let release!: () => void
+    const pending = new Promise<void>(resolve => { release = resolve })
+    let attempts = 0
+    const lane = new SyncLane(async () => {
+      attempts++
+      if (late && attempts === 1) await pending
+      if (attempts <= 2) throw new Error("Offline")
+    })
+    t.after(() => lane.disable())
+    lane.enable()
+    lane.request()
+    await tick(40)
+    lane.disable()
+    lane.request()
+    lane.enable()
+    release()
+    await lane.idle()
+    await tick(40)
+    assert.equal(attempts, 2, "Reconnect uses the normal window even if the prior POST rejected late")
+    lane.changed()
+    await tick(40)
+    assert.equal(attempts, 3, "A fresh revision can overtake the new connection's first retry")
+  })
+}
 
 function journalIds() {
   let id = 0n
@@ -360,6 +425,7 @@ test("schedule snapshots replace the inventory on changes and reconnect, indepen
 })
 
 test("schedule publication retries the latest state and retains changes made during an upload", async context => {
+  const tick = clock(context)
   const agents = { onEvent: () => () => {}, journal: { id: journalIds(), list: async () => [] } } as unknown as AgentSessions
   const catalog = { snapshot: async () => ({}), onChange: () => () => {} } as unknown as DaemonCatalog
   const providers = { metadata: () => ({}), onChanged: () => () => {} } as unknown as AgentProviders
@@ -369,18 +435,24 @@ test("schedule publication retries the latest state and retains changes made dur
     if (!path.endsWith("schedules")) return
     publications.push((body as { tasks: ScheduledTask[] }).tasks)
     if (publications.length === 1) {
+      await Promise.resolve() // The POST is in flight when the next revision arrives.
       schedules.replace([{ ...schedules.snapshot()[0]!, title: "Changed during failed upload" }])
       throw new Error("response lost")
     }
     if (publications.length === 2) schedules.replace([])
+    if (publications.length === 3) throw new Error("deletion response lost")
   }, async () => false, schedules)
   context.after(() => sync.close())
   sync.enable()
   await assert.rejects(sync.flush(), /response lost/)
-  await sync.flush()
+  await tick(250)
+  assert.equal(publications.length, 2, "A changed schedule can overtake the first retry")
   assert.equal(publications[1]![0]!.title, "Changed during failed upload")
-  await sync.flush()
+  await assert.rejects(sync.flush(), /deletion response lost/)
   assert.deepEqual(publications[2], [], "An acknowledged older snapshot does not consume a concurrent deletion")
+  schedules.replace(publications[0]!)
+  await tick(250)
+  assert.deepEqual(publications[3], publications[0], "An edit after failure preempts the scheduled retry")
 })
 
 test("a rejected batch retries individually and disconnect preserves unsent receipt-only changes", async t => {

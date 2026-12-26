@@ -20,8 +20,9 @@ admission, credential close and its cleanup, local claims, offer revocation,
 setup error preservation, routing, and Mux stream lifetime. The prose documents
 remain the decisions. A model is updated in the same change as the decision it
 can violate. A refactor that preserves those
-decisions leaves the model alone. Codecs, byte budgets, file layout, and
-catalog or history behavior are outside that rule.
+decisions leaves the model alone. The Session history reader also models
+which events a client can acknowledge and display. Codecs, exact byte
+budgets, file layout and catalog synchronization remain outside that model.
 
 The edit loop is the Quint simulator. Symbolic checking is a separate local
 task, run when a module's actions change, and it stays off `check`,
@@ -29,8 +30,9 @@ task, run when a module's actions change, and it stays off `check`,
 satisfies its invariants. The TypeScript and Rust tests remain the evidence
 for the implementation. A counterexample becomes a named `run` in the model.
 It becomes an implementation test only when that trace can occur in the
-running code. The repository does not generate TypeScript or Rust from Quint,
-and CI does not diff implementation traces against the model.
+running code. The repository does not generate TypeScript or Rust from Quint.
+The [sync replay](#sync-replay) also checks five models against the renderer
+and daemon. Other models rely on independent implementation tests.
 
 ## Toolchain
 
@@ -86,6 +88,11 @@ identical.
 | `specs/recovery_admission.qnt` | 1 client, 1 Team/Machine, 2 recovery generations | 10 steps |
 | `specs/peer_creation_failure.qnt` | 1 grant, 1 primary failure, independent revoke/notice failures | 4 steps |
 | `specs/client_message_channel.qnt` | 1 client channel, 2 successive attempts with distinct grant IDs | 8 steps |
+| `specs/client_session_history.qnt` | 1 Session, 1 reader, 5 or 30 events, a partial replica and a disk preview | 6 steps |
+| `specs/client_session_inventory.qnt` | 2 Sessions, a full read and a filtered read, 3 versions of one row | 6 steps |
+| `specs/client_workspace_catalog.qnt` | 2 Workspaces, 1 pending creation and 1 pending read | 6 steps |
+| `specs/client_remote_pin.qnt` | 1 saved pin, 1 outstanding read and a Machine leaving and rejoining | 6 steps |
+| `specs/daemon_central_sync.qnt` | 1 catalog, 1 admitted Session, 1 new Session, a pending metadata POST and a stalled history POST | 6 steps |
 
 Deadlines are actions (`reservation_due`, `authorization_due`, `setup_due`,
 `link_dead`), not counters. Changing a duration in the prose leaves the model
@@ -150,6 +157,39 @@ a successful enrollment; it finishes in seconds. `offer_revocation` uses 9
 steps, the length of an early notice repeated after the answer and applied by
 the daemon; it takes under a minute. Record such a bound with the trace that
 sets it.
+
+## Sync replay
+
+Run `mise run spec:replay` when changing any transition below. Change the
+model and its replay together. The [runner](../../scripts/replay-specs.ts)
+exports each named run and 200 samples of up to 20 steps per model with seed 1 in
+Informal Trace Format. The [loader](../../scripts/quint-traces.ts) reads
+the state record after each operation. The adapters supply synthetic I/O
+and compare visible results with that record before advancing. Missing
+traces, unknown actions and any difference between the exported cases
+and passing test names fail preflight.
+
+| Model and implementation test | Observations |
+| --- | --- |
+| [Workspace catalog](../../packages/components/src/stores/fleet.test.ts) | Directory paths, names, selection and write availability after overlapping reads, writes and a peer rename. |
+| [Session inventory](../../packages/components/src/test/session-inventory-replay.ts) | Membership, title, event sequence, activity and archive state when filtered and full lists arrive in either order. |
+| [Remote pin](../../packages/components/src/stores/pinned-sessions.test.ts) | Saved title, visible item and read count across removal, re-registration, archive and further hints. |
+| [Central sync](../../apps/daemon/src/central/sync.quint.test.ts) | Catalog acknowledgement before a new Session head, published versions, outstanding sends and history attempts under a simulated clock. The [scheduler tests](../../apps/daemon/src/central/sync.test.ts) also check repeated failures. |
+| [Session history](../../packages/components/src/test/session-history-replay.ts) | Outstanding read, snapshot and history cursors, attachment, errors, event continuity and projected reply order. |
+
+### Session history replay
+
+A snapshot can announce five events while Central has only
+three. The reader can acknowledge three, page back to the input, and follow
+the daemon through event five after reconnecting. An empty first suffix
+leaves the cursor unchanged until a forward read supplies the missing events.
+
+The long-turn fixture checks the adjacent event in both directions and
+allows the reader to retain extra context within its byte budget.
+
+The history model abstracts the long turn as two overlapping windows.
+The replays cover finite traces. SQL row sizing, real network timing, DOM
+layout and arbitrary page cuts still need integration tests.
 
 ## Shared fault model
 
@@ -700,7 +740,7 @@ The following stay in the implementation and its existing tests:
 - SCTP, congestion control, Mux credit, and fair scheduling.
 - Admission counts, rate limits, and byte caps, except where `route_fence.qnt` checks that overflow fails one peer and preserves the route.
 - Media codecs, capture, and desktop input.
-- Catalog synchronization, ACP, Git, and session history.
+- Catalog synchronization, ACP, Git and history outside the Session reader model.
 
 Rate-limit policy and storage implementation remain in server tests. A storage
 failure is an abstract transition where its ordering affects cleanup or the
@@ -716,7 +756,7 @@ that, reduce samples or split a module before moving the task off preflight.
 A pull request or `main` push is `specs_only` when every changed path is
 either `specs/*.qnt` or already classified as documentation outside `docs/`.
 Website edits retain their static build and deployment. That class runs
-preflight, including `spec:test`, and skips static checks, the platform and
+preflight, including `spec:test` and `spec:replay`, and skips static checks, the platform and
 Android and iOS test jobs, backend integration, Build, the Nix server image,
 and Linux packages. Website deployment also skips the class because it produces
 no website artifact. `Gate` treats those skips like a documentation-only

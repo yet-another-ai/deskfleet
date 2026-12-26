@@ -9,6 +9,9 @@ import type { AgentConfiguration } from "@deskfleet/protocol/agent-configuration
 import { agentElicitation, agentEvent, agentInput, agentPermission, agentSnapshot, actor } from "../test/agent.ts"
 import { catalogFixture } from "../test/catalog.ts"
 import { deferred } from "../test/desktop-media.ts"
+import { historyPeer, historyTraces } from "../test/session-history-replay.ts"
+import { quintTraces } from "../../../../scripts/quint-traces.ts"
+import { replayInventory, type InventoryStep } from "../test/session-inventory-replay.ts"
 import { useAgentSessionsStore } from "./agent-sessions.ts"
 import { eventBytes, liveBytes, readerBytes } from "./agent-history-turns.ts"
 import { useConversationHistory } from "../composables/useConversationHistory.ts"
@@ -1470,6 +1473,10 @@ test("catalog activity updates unopened sessions and yields only to newer live s
   } finally { platformClient.agent.history = previous }
 })
 
+for (const { file, steps } of quintTraces<InventoryStep>("client_session_inventory")) {
+  test(`Quint Session inventory ${file}`, () => replayInventory(steps))
+}
+
 test("a Session notification shows central state while a full archive read is still pending", async () => {
   vi.useFakeTimers()
   const { history, control } = platformClient.agent
@@ -2242,6 +2249,89 @@ test("a million-event uninterrupted turn opens from the checkpoint and pages fro
   check()
 })
 
+test.each([3, 4, 5])("a short tail starting at %i restores the reply before its delivery receipt", async first => {
+  accelerated = ranges = true
+  const { snapshot } = pagedSession(1)
+  const input = snapshot.inputs[0]!
+  const events = [
+    agentEvent(1, "input", { ...input, state: "pending" }),
+    agentEvent(2, "input", { ...input, state: "dispatching" }),
+    agentEvent(3, "acp", { sessionId: "provider-session", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "last answer" } } }),
+    agentEvent(4, "input", input),
+    agentEvent(5, "turn", snapshot.turns[0]!),
+  ]
+  snapshot.session.lastEventSeq = "5"
+  mock.call.mockImplementation(async (method, params) => {
+    if (method === "_deskfleet/session/subscribe") return structuredClone(snapshot)
+    if (method !== "_deskfleet/session/history") return {}
+    const end = Number(params.afterSeq) + params.limit
+    return events.slice(params.tail ? end === 5 ? first - 1 : Math.max(0, end - 2) : Number(params.afterSeq), end)
+  })
+  const store = useAgentSessionsStore()
+  await store.open("30")
+  const view = store.views["30"]!
+  expect(view).toMatchObject({ error: null, historySeq: "5", hasLater: false })
+  expect(projectConversation(view.events, snapshot).map(entry => entry.kind)).toEqual(["input", "message", "turn"])
+  receive(agentEvent(6, "session", { ...snapshot.session, lastEventSeq: "6" }))
+  expect(view.events.at(-1)?.seq).toBe("6")
+})
+
+test.each(["available", "empty"])("an empty first tail page falls back to an %s forward page before advancing the cursor", async forward => {
+  accelerated = ranges = true
+  const { snapshot, events, load } = pagedSession(1)
+  const reads: string[] = []
+  mock.call.mockImplementation(async (method, params) => {
+    if (method === "_deskfleet/session/subscribe") return snapshot
+    if (method !== "_deskfleet/session/history") return {}
+    reads.push(`${params.tail ? "tail" : "forward"}:${params.afterSeq}`)
+    return params.tail || forward === "empty" ? [] : load(params.afterSeq, params.limit)
+  })
+  const store = useAgentSessionsStore()
+  await store.open("30")
+  const view = store.views["30"]!
+  if (forward === "empty") {
+    expect(view).toMatchObject({ historySeq: "0", events: [], error: expect.stringContaining("incomplete") })
+  } else {
+    expect(view).toMatchObject({ historySeq: "2", events, error: null })
+  }
+  expect(reads).toEqual(["tail:0", "forward:0"])
+})
+
+test("a running turn opens at the latest output without serially loading all earlier pages", async () => {
+  accelerated = ranges = true
+  const { snapshot } = pagedSession(1)
+  snapshot.session.lastEventSeq = "800"
+  snapshot.turns[0]!.state = "running"
+  snapshot.turns[0]!.endedAt = undefined
+  mock.call.mockImplementation(async method => method === "_deskfleet/session/subscribe" ? snapshot
+    : method === "_deskfleet/session/history" ? [textChunk(800, "latest")] : {})
+  const store = useAgentSessionsStore()
+  await store.open("30")
+  expect(store.views["30"]).toMatchObject({ historyAfter: "799", historySeq: "800", error: null })
+  expect(mock.call.mock.calls.filter(([method]) => method === "_deskfleet/session/history")).toHaveLength(1)
+})
+
+test("a failed earlier read cannot discard a verified reply or prevent retrying its prefix", async () => {
+  accelerated = ranges = true
+  const { snapshot, events } = pagedSession(1)
+  const last = textChunk(2, "response")
+  const terminal = agentEvent(3, "turn", snapshot.turns[0]!)
+  snapshot.session.lastEventSeq = "3"
+  mock.call.mockImplementation(async (method, params) => {
+    if (method === "_deskfleet/session/subscribe") return snapshot
+    if (method !== "_deskfleet/session/history") return {}
+    if (params.limit === 3) return [last, terminal]
+    if (params.tail) throw new Error("Earlier page unavailable")
+    return [events[0]]
+  })
+  const store = useAgentSessionsStore()
+  await store.open("30")
+  const view = store.views["30"]!
+  expect(view).toMatchObject({ error: null, historySeq: "3", hasEarlier: true, events: [last, terminal] })
+  expect(await store.pageHistory("30", "earlier")).toBe(true)
+  expect(view.events).toEqual([events[0], last, terminal])
+})
+
 test("hard byte limits apply inside one turn on open and live append", async () => {
   accelerated = true
   const { snapshot, events } = pagedSession(1)
@@ -2294,6 +2384,135 @@ test("offline restoration requests a bounded suffix and pages a single body by s
     expect(store.views["30"]).toMatchObject({ historyAfter: "999999", historySeq: "1000000" })
     expect(await store.readHistoryPart("30", "1000000", 1)).toBe("next")
     expect(events).toHaveBeenLastCalledWith("30", "999999", 1, false, 1, undefined)
+  } finally { platformClient.agent.history = previous }
+})
+
+test.each([350, 1450])("offline history ends at the available event %i and catches up on reconnect", async available => {
+  const previous = platformClient.agent.history
+  const snapshot = agentSnapshot()
+  snapshot.session.lastEventSeq = "1500"
+  let online = false
+  const events = vi.fn(async (_id: string, after: string, limit: number, _preview?: boolean, _part?: number, tail?: boolean) => {
+    const end = Math.min(available, Number(after) + limit)
+    const start = tail ? Math.max(end - 100, Number(after)) : Number(after)
+    return Array.from({ length: Math.max(0, end - start) }, (_, i) => textChunk(start + i + 1, "offline"))
+  })
+  platformClient.agent.history = {
+    available: () => online, list: async () => [], snapshot: async () => snapshot, events,
+    snapshotWithProgress: async () => ({ snapshot, lastEventSeq: String(available) }),
+  }
+  try {
+    const store = useAgentSessionsStore()
+    mock.state("error")
+    await store.open("30")
+    const view = store.views["30"]!
+    expect(view).toMatchObject({ historySeq: String(available), snapshotSeq: "1500", error: null })
+    expect(view.events.at(-1)?.seq).toBe(String(available))
+    expect(await store.pageHistory("30", available === 350 ? "fill" : "earlier")).toBe(true)
+    expect(view.hasLater).toBe(false)
+    expect(view.events[0]?.seq).toBe("1")
+    accelerated = ranges = online = true
+    mock.call.mockImplementation(async (method, params) => {
+      if (method === "_deskfleet/session/subscribe") return structuredClone(snapshot)
+      if (method === "_deskfleet/session/history") return Array.from({ length: params.limit }, (_, n) => textChunk(Number(params.afterSeq) + n + 1, "live"))
+      return {}
+    })
+    await store.open("30")
+    expect(view).toMatchObject({ historySeq: "1500", snapshotSeq: "1500", error: null })
+    expect(view.events.at(-1)?.seq).toBe("1500")
+  } finally { platformClient.agent.history = previous }
+})
+
+for (const { file, steps } of historyTraces()) test(`Quint Session history ${file}`, async () => {
+  const previous = platformClient.agent.history
+  const { snapshot } = pagedSession(1)
+  const first = steps[0]!
+  const end = first.snapshot
+  snapshot.session.lastEventSeq = String(end)
+  const input = snapshot.inputs[0]!
+  input.actualDelivery = "turn_start"
+  const events = [
+    agentEvent(1, "input", { ...input, state: "pending" }),
+    agentEvent(2, "input", { ...input, state: "dispatching" }),
+    ...Array.from({ length: end - 4 }, (_, i) => agentEvent(i + 3, "acp", {
+      sessionId: "provider", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "x".repeat(end === 30 ? 46_000 : 1) } },
+    })),
+    agentEvent(end - 1, "input", input),
+    agentEvent(end, "turn", snapshot.turns[0]!),
+  ]
+  for (const event of events) event.turnId = input.turnId
+  const peer = historyPeer(steps, events)
+  accelerated = ranges = true
+  platformClient.agent.history = {
+    available: peer.online, list: async () => [], snapshot: async () => snapshot,
+    snapshotWithProgress: async () => ({ snapshot, lastEventSeq: String(first.available) }),
+    events: async (_id, after, limit, _preview, _part, tail) => peer.read(after, limit, tail),
+  }
+  mock.call.mockImplementation(async (method, params) => {
+    if (method === "_deskfleet/session/subscribe") return structuredClone(snapshot)
+    if (method === "_deskfleet/session/history") return peer.read(params.afterSeq, params.limit, params.tail)
+    return {}
+  })
+  try {
+    const { store } = cachedStore(first.available === 0
+      ? { read: async () => ({ snapshot, events: events.slice(2) }) } : {})
+    if (!peer.online()) mock.state("error")
+    await peer.replay(store)
+  } finally { platformClient.agent.history = previous }
+})
+
+test("a Central snapshot with no events yet preserves the disk preview without acknowledging it", async () => {
+  const previous = platformClient.agent.history
+  const { snapshot, events } = pagedSession(2)
+  const tail = events.slice(2)
+  const fetch = vi.fn(async () => [])
+  platformClient.agent.history = {
+    available: () => false, list: async () => [], snapshot: async () => snapshot, events: fetch,
+    snapshotWithProgress: async () => ({ snapshot, lastEventSeq: "0" }),
+  }
+  try {
+    const { store } = cachedStore({ read: async () => ({ snapshot, events: tail }) })
+    mock.state("error")
+    await store.open("30")
+    const view = store.views["30"]!
+    expect(view.hasEarlier).toBe(true)
+    for (const destination of ["fill", "earlier"] as const) {
+      expect(await store.pageHistory("30", destination)).toBe(false)
+      expect(view.pageError).toBeUndefined()
+    }
+    expect(view).toMatchObject({ events: tail, error: null, historySeq: "0", snapshotSeq: "4" })
+    expect(fetch).not.toHaveBeenCalled()
+  } finally { platformClient.agent.history = previous }
+})
+
+test("a peek and a pending attachment can recover a reply behind a short retained tail", async () => {
+  const previous = platformClient.agent.history
+  const { snapshot } = pagedSession(1)
+  snapshot.session.lastEventSeq = "1500"
+  const attached = deferred<ReturnType<typeof agentSnapshot>>()
+  const input = snapshot.inputs[0]!
+  const events = [
+    agentEvent(1, "input", { ...input, state: "dispatching" }),
+    agentEvent(2, "acp", { sessionId: "provider-session", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "reply" } } }),
+    agentEvent(3, "input", input),
+    agentEvent(4, "turn", snapshot.turns[0]!),
+  ]
+  platformClient.agent.history = {
+    parallel: () => true, available: () => true, list: async () => [], snapshot: async () => snapshot,
+    snapshotWithProgress: async () => ({ snapshot, lastEventSeq: "4" }),
+    events: async (_id, after, limit, preview) => preview && limit === 2 ? [] : events.slice(Number(after), Number(after) + limit).slice(-2),
+  }
+  mock.call.mockImplementation(async method => method === "_deskfleet/session/subscribe" ? attached.promise : null)
+  try {
+    const store = useAgentSessionsStore()
+    expect(await store.readPreview("30")).toMatchObject({ assistantReply: "reply" })
+    expect((await store.readConversationPreview("30"))?.events).toEqual(events)
+    const opening = store.open("30")
+    await flushPromises()
+    expect(store.views["30"]!.events).toEqual(events)
+    expect(store.views["30"]!.historySeq).toBe("0")
+    attached.reject(new Error("offline"))
+    await opening
   } finally { platformClient.agent.history = previous }
 })
 

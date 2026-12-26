@@ -48,6 +48,19 @@ test("retained viewers request a compact snapshot when the daemon is offline", a
   expect(f.rpc).not.toHaveBeenCalled()
 })
 
+test("offline viewers get the retained event watermark and the newer snapshot from one compact read", async () => {
+  const f = fixture()
+  const snapshot = { session: { id: "1", lastEventSeq: "1500" }, compact: true }
+  const fetch = vi.fn<typeof globalThis.fetch>(async () => Response.json({ snapshot, lastEventSeq: "350", lastObservedAt: "2026-12-20T12:00:00Z" }))
+  const client = new HttpCentralClient({ account: { serverUrl: "https://fleet.example", token: "application-token" }, persist: async () => {}, authorize: async () => {}, fetch })
+  disposers.push(() => client.dispose())
+  f.central.session = client.session.bind(client)
+  await expect(f.remote.api.agent.history!.snapshotWithProgress!("1")).resolves.toMatchObject({ snapshot, lastEventSeq: "350" })
+  expect(fetch).toHaveBeenCalledOnce()
+  expect(fetch.mock.calls[0]![0]).toMatchObject({ url: "https://fleet.example/api/teams/team2/machines/central7/sessions/1?compact=true", method: "GET" })
+  expect(f.rpc).not.toHaveBeenCalled()
+})
+
 test("a Session summary hint forwards only the affected ID to the selected registration", async () => {
   const f = fixture()
   await f.remote.api.agent.history!.list({ background: true, sessionId: "1" })

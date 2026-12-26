@@ -3,7 +3,7 @@ import { afterEach, expect, test, vi } from "vitest"
 import { shallowRef } from "vue"
 import { agentEvent, agentInput, agentSnapshot } from "../test/agent.ts"
 import { fetchRange } from "./agent-history.ts"
-import { eventBytes, fitHistoryPage, stagingBytes, turnEdges } from "./agent-history-turns.ts"
+import { eventBytes, fitHistoryPage, readerBytes, stagingBytes, turnEdges } from "./agent-history-turns.ts"
 import { useAgentHistoryWindow } from "./agent-history-window.ts"
 import type { AgentSessionView } from "./agent-sessions-shared.ts"
 
@@ -106,4 +106,45 @@ test("a moved anchor and a new commit during preparation both survive the final 
   expect(prepared).toEqual(["24", "30"])
   expect(showTail).toHaveBeenCalledOnce()
   expect(view.events).toEqual(events)
+})
+
+function longResponse(after: number, through: number) {
+  const fixture = history()
+  const { events, snapshot } = fixture
+  snapshot.inputs.splice(after, through - after)
+  snapshot.turns.splice(after, through - after)
+  for (let i = after; i < through; i++) {
+    events[i] = agentEvent(i + 1, "acp", {
+      sessionId: "provider", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "x".repeat(45_000) } },
+    })
+    events[i]!.turnId = String(after)
+  }
+  return fixture
+}
+
+test.each(["earlier", "later"] as const)("paging %s cannot skip part of a long response between short turns", async direction => {
+  const { reader, view, events } = longResponse(2, 29)
+  view.events = direction === "earlier" ? events.slice(6) : events.slice(0, 24)
+  view.hasEarlier = direction === "earlier"
+  view.hasLater = direction === "later"
+  expect(await reader.pageHistory("30", direction)).toBe(true)
+  expect(view.events.map(event => event.seq)).toContain(direction === "earlier" ? "6" : "25")
+  expect(view.events.reduce((bytes, event) => bytes + eventBytes(event), 0)).toBeLessThanOrEqual(readerBytes)
+})
+
+test("paging forward in a long response respects a moved anchor without pinning the next scroll to its input", async () => {
+  const { reader, view, events, snapshot } = longResponse(1, 30)
+  const edges = new Set(turnEdges(snapshot, view.historySeq))
+  view.events = await fitHistoryPage(edges, events, true, () => true)
+  view.hasEarlier = false
+  view.hasLater = true
+  const firstMissing = events[view.events.length]!.seq
+
+  // The response row and the input share one scroll anchor, even at the bottom of the row.
+  await reader.pageHistory("30", "later", async () => { reader.setHistoryAnchor("30", "1") })
+  expect(view.events[0]!.seq).toBe("1")
+  expect(await reader.pageHistory("30", "later")).toBe(true)
+  expect(view.events.some(event => event.seq === firstMissing)).toBe(true)
+  expect(view.events.at(-1)!.seq).toBe("30")
+  expect(view.events.reduce((bytes, event) => bytes + eventBytes(event), 0)).toBeLessThanOrEqual(readerBytes)
 })
