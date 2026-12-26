@@ -4,9 +4,12 @@ use std::ffi::OsStr;
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, mpsc};
-use std::thread::{self, JoinHandle};
+use std::sync::{Arc, OnceLock};
+
 use std::time::{Duration, Instant};
+use tokio::runtime::{Builder, Runtime};
+use tokio::sync::watch;
+use tokio::task::JoinSet;
 
 use socket2::{Domain, SockAddr, Socket, Type};
 use x11rb::reexports::x11rb_protocol::{parse_display::parse_display, xauth::get_auth};
@@ -16,55 +19,65 @@ use crate::{Error, Result, platform};
 
 pub(crate) const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// One transport watchdog, idle between input transactions. The native input
-/// worker serializes scopes; arm/disarm messages retain that same order.
-pub(crate) struct Watchdog {
-    expired: Arc<AtomicBool>,
-    commands: mpsc::Sender<WatchCommand>,
-    worker: Option<JoinHandle<()>>,
+// X11 discovery and injection may run on synchronous threads. A single
+// independent timer driver can interrupt even a stalled caller's transport.
+fn timers() -> Result<&'static Runtime> {
+    static TIMERS: OnceLock<std::io::Result<Runtime>> = OnceLock::new();
+    TIMERS
+        .get_or_init(|| {
+            Builder::new_multi_thread()
+                .worker_threads(1)
+                .thread_name("x11-deadlines")
+                .enable_time()
+                .build()
+        })
+        .as_ref()
+        .map_err(platform)
 }
 
-enum WatchCommand {
-    Arm(Instant),
-    Disarm,
-    Stop,
+pub(crate) struct Watchdog {
+    expired: Arc<AtomicBool>,
+    deadline: watch::Sender<Option<Instant>>,
+    _timer: JoinSet<()>,
 }
 
 impl Watchdog {
     pub(crate) fn new(stream: &impl AsFd) -> Result<Self> {
         let socket = Socket::from(stream.as_fd().try_clone_to_owned().map_err(platform)?);
-        let (commands, incoming) = mpsc::channel();
+        let (deadline, mut next) = watch::channel::<Option<Instant>>(None);
         let expired = Arc::new(AtomicBool::new(false));
         let worker_expired = Arc::clone(&expired);
-        let worker = thread::Builder::new()
-            .name("deskfleet-x11-deadline".into())
-            .spawn(move || {
-                let mut deadline: Option<Instant> = None;
+        let mut timer = JoinSet::new();
+        timer.spawn_on(
+            async move {
                 loop {
-                    let command = match deadline {
-                        Some(deadline) => incoming
-                            .recv_timeout(deadline.saturating_duration_since(Instant::now())),
-                        None => incoming
-                            .recv()
-                            .map_err(|_| mpsc::RecvTimeoutError::Disconnected),
-                    };
-                    match command {
-                        Ok(WatchCommand::Arm(next)) => deadline = Some(next),
-                        Ok(WatchCommand::Disarm) => deadline = None,
-                        Ok(WatchCommand::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                        Err(mpsc::RecvTimeoutError::Timeout) => {
-                            worker_expired.store(true, Ordering::Release);
-                            let _ = socket.shutdown(std::net::Shutdown::Both);
-                            break;
+                    let armed = *next.borrow_and_update();
+                    if let Some(when) = armed {
+                        tokio::select! {
+                            biased;
+                            changed = next.changed() => if changed.is_err() { break },
+                            _ = tokio::time::sleep_until(when.into()) => {
+                                // A disarm or rearm may have raced the timer. Serialize
+                                // expiration with send() before shutting down the socket.
+                                let current = next.borrow();
+                                if *current == armed {
+                                    worker_expired.store(true, Ordering::Release);
+                                    let _ = socket.shutdown(std::net::Shutdown::Both);
+                                    break;
+                                }
+                            }
                         }
+                    } else if next.changed().await.is_err() {
+                        break;
                     }
                 }
-            })
-            .map_err(platform)?;
+            },
+            timers()?.handle(),
+        );
         Ok(Self {
             expired,
-            commands,
-            worker: Some(worker),
+            deadline,
+            _timer: timer,
         })
     }
 
@@ -72,12 +85,12 @@ impl Watchdog {
         if self.expired.load(Ordering::Acquire) {
             return Err(timed_out());
         }
-        self.commands
-            .send(WatchCommand::Arm(deadline))
+        self.deadline
+            .send(Some(deadline))
             .map_err(|_| timed_out())?;
         Ok(Deadline {
             expired: Arc::clone(&self.expired),
-            commands: self.commands.clone(),
+            deadline: self.deadline.clone(),
             _owner: None,
         })
     }
@@ -87,20 +100,11 @@ impl Watchdog {
     }
 }
 
-impl Drop for Watchdog {
-    fn drop(&mut self) {
-        let _ = self.commands.send(WatchCommand::Stop);
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
-        }
-    }
-}
-
 /// Shutdown wakes x11rb's unbounded poll, including during authentication.
 /// A standalone discovery scope owns its watchdog; input scopes reuse one.
 pub(crate) struct Deadline {
     expired: Arc<AtomicBool>,
-    commands: mpsc::Sender<WatchCommand>,
+    deadline: watch::Sender<Option<Instant>>,
     _owner: Option<Watchdog>,
 }
 
@@ -123,7 +127,7 @@ impl Deadline {
 
 impl Drop for Deadline {
     fn drop(&mut self) {
-        let _ = self.commands.send(WatchCommand::Disarm);
+        let _ = self.deadline.send(None);
     }
 }
 
