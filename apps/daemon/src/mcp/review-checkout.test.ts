@@ -99,6 +99,15 @@ test("independent review provisions the delivered commit and only attests its cl
   t.mock.method(catalog, "sessionWorktree", async () => { throw new GitTimeoutError() }, { times: 1 })
   await assert.rejects(a.proof(), GitTimeoutError)
   assert.deepEqual(await a.proof(), { authorized: true, checkoutRevision: first })
+  // A directory outside a repository is a completed negative inspection.
+  // It must still deliver the worker report, with no commit attached.
+  const tree = (await catalog.sessionWorktree(a.snapshot.session.id))!
+  const outside = join(root, "no-git")
+  await mkdir(outside)
+  t.mock.method(catalog, "sessionWorktree", async () => ({
+    ...tree, directories: [{ ...tree.directories[0]!, path: outside }],
+  }), { times: 1 })
+  assert.deepEqual(await a.proof(), { authorized: true })
   assert.deepEqual(await b.proof(), { authorized: true, checkoutRevision: second })
   await writeFile(join(b.path, "untracked"), "dirty")
   assert.deepEqual(await b.proof(), { authorized: true })

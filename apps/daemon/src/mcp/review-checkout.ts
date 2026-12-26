@@ -1,8 +1,8 @@
 import type { AgentSnapshot } from "@deskfleet/protocol/agent"
 import type { CatalogDirectory } from "@deskfleet/protocol/catalog"
 import type { DaemonCatalog } from "../machine/catalog.ts"
-import { gitText, resolveCommitRevision } from "../git/client.ts"
-import { GitPolicyError, GitTimeoutError, inspectGitPolicy } from "../git/execution.ts"
+import { gitText, resolveCheckoutRoot, resolveCommitRevision } from "../git/client.ts"
+import { GitPolicyError, GitTimeoutError } from "../git/execution.ts"
 
 export const commitId = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u
 
@@ -11,7 +11,7 @@ export const commitId = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u
 async function reviewRoot(directories: CatalogDirectory[]) {
   let root: string | undefined
   for (const directory of directories) {
-    const { workdir } = await inspectGitPolicy(directory.path)
+    const workdir = await resolveCheckoutRoot(directory.path)
     if (!workdir || (root && workdir !== root)) return
     root = workdir
   }
