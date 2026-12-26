@@ -107,6 +107,8 @@ mod rtp_video;
 mod session;
 mod session_manager;
 mod stream_stats;
+#[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos", test))]
+mod touch_gesture;
 #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
 pub mod window_branding;
 #[cfg(target_os = "windows")]

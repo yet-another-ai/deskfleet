@@ -24,6 +24,23 @@ export declare function viewerSurfaceChanged(sessionId: string, surfaceId: strin
 export declare function viewerSurfaceDestroyed(sessionId: string, surfaceId: string): void
 export declare function viewerSendPointer(sessionId: string, phaseCode: number, mask: number, x: number, y: number): void
 export declare function viewerSendTouch(sessionId: string, kind: number, x: number, y: number, dx: number, dy: number): void
+export declare function viewerSendTouchFrame(
+  sessionId: string,
+  cancelled: boolean,
+  flags: number,
+  density: number,
+  count: number,
+  id0: number,
+  x0: number,
+  y0: number,
+  id1: number,
+  x1: number,
+  y1: number,
+  id2: number,
+  x2: number,
+  y2: number,
+): void
+export declare function viewerResetTouch(sessionId: string): void
 export declare function viewerAttachControls(
   sessionId: string,
   surface: NshSurface,

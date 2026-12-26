@@ -852,6 +852,14 @@ class DeskFleetBridge : Plugin() {
         @JvmStatic external fun nativeSurfaceDestroyed(sessionId: String, surfaceId: Long)
         @JvmStatic external fun nativePointer(sessionId: String, phase: Int, buttons: Int, x: Double, y: Double)
         @JvmStatic external fun nativeTouch(sessionId: String, kind: Int, x: Double, y: Double, dx: Double, dy: Double)
+        @JvmStatic external fun nativeTouchFrame(
+            sessionId: String,
+            cancelled: Boolean, flags: Int, density: Double, count: Int,
+            id0: Long, x0: Double, y0: Double,
+            id1: Long, x1: Double, y1: Double,
+            id2: Long, x2: Double, y2: Double,
+        )
+        @JvmStatic external fun nativeTouchReset(sessionId: String)
         @JvmStatic external fun nativePhysicalKeyCode(scan: Int): String?
         @JvmStatic external fun nativeInputSequence(sessionId: String, eventsJson: String)
         @JvmStatic external fun nativeControlsOwnFocus(handle: Long): Boolean

@@ -1,6 +1,7 @@
 import GameController
 import QuartzCore
 import UIKit
+import UIKit.UIGestureRecognizerSubclass
 
 @_silgen_name("deskfleet_ios_mount_window")
 private func mountWindow(_ root: UnsafeMutableRawPointer, _ keyboard: UnsafeMutableRawPointer,
@@ -20,12 +21,62 @@ private func syncClipboard(_ video: UnsafeMutableRawPointer)
 private func installPointer(_ video: UnsafeMutableRawPointer) -> UnsafeMutableRawPointer?
 @_silgen_name("deskfleet_ios_pointer_configure")
 private func configurePointer(_ pointer: UnsafeMutableRawPointer, _ enabled: Bool, _ reverseScroll: Bool)
+@_silgen_name("deskfleet_ios_touch_frame")
+private func sendTouchFrame(_ video: UnsafeMutableRawPointer?, _ cancelled: Bool, _ flags: UInt32,
+                            _ density: Double, _ count: UInt8,
+                            _ id0: Int64, _ x0: Double, _ y0: Double,
+                            _ id1: Int64, _ x1: Double, _ y1: Double,
+                            _ id2: Int64, _ x2: Double, _ y2: Double)
+@_silgen_name("deskfleet_ios_touch_reset")
+private func resetTouchGestures(_ video: UnsafeMutableRawPointer?)
 
 private final class DisplayLinkTarget {
     @objc func tick(_ link: CADisplayLink) {}
 }
 
-final class RemoteDesktopViewController: UIViewController, UIGestureRecognizerDelegate, UISheetPresentationControllerDelegate {
+/// Forwards active direct/pencil touches to the shared Rust multi-touch state machine.
+private final class DirectTouchRecognizer: UIGestureRecognizer {
+    private var active: [UITouch] = []
+    var onFrame: (([UITouch], Bool) -> Void)?
+
+    override init(target: Any?, action: Selector?) {
+        super.init(target: target, action: action)
+        allowedTouchTypes = [UITouch.TouchType.direct, .pencil].map { NSNumber(value: $0.rawValue) }
+        cancelsTouchesInView = false
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        for touch in touches where !active.contains(where: { $0 === touch }) {
+            active.append(touch)
+        }
+        onFrame?(active, false)
+        state = state == .possible ? .began : .changed
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+        onFrame?(active, false)
+        if state == .began || state == .changed { state = .changed }
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+        active.removeAll { ended in touches.contains(where: { $0 === ended }) }
+        onFrame?(active, false)
+        state = active.isEmpty ? .ended : .changed
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+        active.removeAll()
+        onFrame?([], true)
+        state = .cancelled
+    }
+
+    override func reset() {
+        active.removeAll()
+        super.reset()
+    }
+}
+
+final class RemoteDesktopViewController: UIViewController, UISheetPresentationControllerDelegate {
     let sessionId: String
     var onToggleDrawer: ((Bool) -> Void)?
     var onSheetDismissedToBackground: (() -> Void)?
@@ -34,7 +85,6 @@ final class RemoteDesktopViewController: UIViewController, UIGestureRecognizerDe
     private let controls: RemoteDesktopControls
     private let keyboard = RemoteDesktopKeyboard()
     private var modifiers = RemoteDesktopModifiers()
-    private var inputState = RemoteDesktopInputState()
     private var reverseScroll = false
     private var clipboardSharing = true
     private var autoKeyboard = true
@@ -43,10 +93,6 @@ final class RemoteDesktopViewController: UIViewController, UIGestureRecognizerDe
     private var textFocus = RemoteDesktopControlState.defaultTextFocus
     private var suppressingKeyboardDismiss = false
     private var pinchZoom = true
-    private var pinching = false
-    /// Set once a gesture pinches; its remaining pan never scrolls or drags the remote.
-    private var panSuppressed = false
-    private let pan = UIPanGestureRecognizer()
     private var pointer: UnsafeMutableRawPointer? // Borrowed from the video view.
     private var fullscreen = true
     private(set) var inDrawer = false
@@ -55,7 +101,6 @@ final class RemoteDesktopViewController: UIViewController, UIGestureRecognizerDe
     private var relative = false
     private var paused = false
     private var terminalPaste = false
-    private var dragging = false
     private var dragLocked = false
     private var viewerVisible = false
     private var closeSent = false
@@ -89,6 +134,7 @@ final class RemoteDesktopViewController: UIViewController, UIGestureRecognizerDe
     override var prefersStatusBarHidden: Bool { !inDrawer && fullscreen }
     override var prefersHomeIndicatorAutoHidden: Bool { !inDrawer && fullscreen }
     override var preferredScreenEdgesDeferringSystemGestures: UIRectEdge { inDrawer ? [] : .all }
+    override var editingInteractionConfiguration: UIEditingInteractionConfiguration { .none }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -132,23 +178,11 @@ final class RemoteDesktopViewController: UIViewController, UIGestureRecognizerDe
         }
 
         pointer = installPointer(Unmanaged.passUnretained(metalView).toOpaque())
-        let directTouches = [UITouch.TouchType.direct, .pencil].map { NSNumber(value: $0.rawValue) }
-        let tap = UITapGestureRecognizer(target: self, action: #selector(handleSingleTap(_:)))
-        tap.allowedTouchTypes = directTouches
-        metalView.addGestureRecognizer(tap)
-        let longPress = UILongPressGestureRecognizer(target: self, action: #selector(handleLongPress(_:)))
-        longPress.allowedTouchTypes = directTouches
-        longPress.minimumPressDuration = 0.5
-        metalView.addGestureRecognizer(longPress)
-        pan.allowedTouchTypes = directTouches
-        pan.addTarget(self, action: #selector(handlePan(_:)))
-        pan.minimumNumberOfTouches = 1
-        pan.maximumNumberOfTouches = 2
-        metalView.addGestureRecognizer(pan)
-        let pinch = UIPinchGestureRecognizer(target: self, action: #selector(handlePinch(_:)))
-        pinch.allowedTouchTypes = directTouches
-        pinch.delegate = self
-        metalView.addGestureRecognizer(pinch)
+        let directTouch = DirectTouchRecognizer(target: nil, action: nil)
+        directTouch.onFrame = { [weak self] touches, cancelled in
+            self?.handleTouchFrame(touches: touches, cancelled: cancelled)
+        }
+        metalView.addGestureRecognizer(directTouch)
 
         inForeground = UIApplication.shared.applicationState != .background
         let center = NotificationCenter.default
@@ -378,13 +412,15 @@ final class RemoteDesktopViewController: UIViewController, UIGestureRecognizerDe
         updateControls()
     }
 
-    private func releaseInput(resetPan: Bool = true, forTyping: Bool = false,
+    private func releaseInput(forTyping: Bool = false,
                               preserveSelectedModifiers: Bool = false) {
-        dragging = false
         dragLocked = false
-        if resetPan { inputState.endPan() }
         if !preserveSelectedModifiers { modifiers.reset() }
-        if !stopped, let metalView { resetHardwareKeys(Unmanaged.passUnretained(metalView).toOpaque()) }
+        if !stopped, let metalView {
+            let ptr = Unmanaged.passUnretained(metalView).toOpaque()
+            resetHardwareKeys(ptr)
+            resetTouchGestures(ptr)
+        }
         // Chord and committed-text batches include their own ordered release.
         if !forTyping { sendTouch(6, 0, 0, 0, 0) }
     }
@@ -454,88 +490,36 @@ final class RemoteDesktopViewController: UIViewController, UIGestureRecognizerDe
         deskfleetIosTouch(video, kind, x, y, dx, dy)
     }
 
-    private func scaledPoint(_ recognizer: UIGestureRecognizer) -> (Double, Double) {
-        let point = recognizer.location(in: metalView)
-        let scale = metalView.contentScaleFactor
-        return (Double(point.x * scale), Double(point.y * scale))
+    private func touchFlags() -> UInt32 {
+        (relative ? 1 : 0) | (reverseScroll ? 2 : 0) | (pinchZoom ? 4 : 0) | (dragLocked ? 8 : 0)
     }
 
-    @objc private func handleSingleTap(_ recognizer: UITapGestureRecognizer) {
-        guard inputEnabled, recognizer.state == .ended else { return }
-        let (x, y) = scaledPoint(recognizer)
-        if dragLocked { releaseInput(); updateControls() }
-        else { sendTouch(relative ? 9 : 3, x, y, 0, 0) }
-    }
-
-    @objc private func handleLongPress(_ recognizer: UILongPressGestureRecognizer) {
-        guard inputEnabled, recognizer.state == .began else { return }
-        let (x, y) = scaledPoint(recognizer)
-        sendTouch(relative ? 10 : 4, x, y, 0, 0)
-    }
-
-    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
-                           shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
-        gestureRecognizer is UIPinchGestureRecognizer && other === pan
-    }
-
-    /// Pinch zoom is local presentation, so it needs a connection but not input control.
-    @objc private func handlePinch(_ recognizer: UIPinchGestureRecognizer) {
-        switch recognizer.state {
-        case .began, .changed:
-            guard pinchZoom, connected else { return }
-            if !pinching {
-                pinching = true
-                panSuppressed = true
-                if dragging && !dragLocked { releaseInput(resetPan: false); updateControls() }
-            }
-            let (x, y) = scaledPoint(recognizer)
-            sendTouch(15, x, y, Double(recognizer.scale), 0)
-            recognizer.scale = 1
-        default:
-            guard pinching else { return }
-            pinching = false
-            sendTouch(16, 0, 0, 0, 0)
-            if ![.began, .changed].contains(pan.state) { panSuppressed = false }
-        }
-    }
-
-    @objc private func handlePan(_ recognizer: UIPanGestureRecognizer) {
-        if panSuppressed {
-            recognizer.setTranslation(.zero, in: metalView)
-            if [.ended, .cancelled, .failed].contains(recognizer.state) {
-                panSuppressed = pinching
-                inputState.endPan()
-            }
-            return
-        }
-        guard inputEnabled else { return }
-        let (x, y) = scaledPoint(recognizer)
-        let scale = metalView.contentScaleFactor
-        let translation = recognizer.translation(in: metalView)
-        recognizer.setTranslation(.zero, in: metalView)
-        switch recognizer.state {
-        case .began, .changed:
-            if inputState.scrollPan(touches: recognizer.numberOfTouches) {
-                if dragging || dragLocked { releaseInput(resetPan: false); updateControls() }
-                let direction: CGFloat = reverseScroll ? 1 : -1
-                sendTouch(relative ? 13 : 5, x, y, Double(direction * translation.x * scale), Double(direction * translation.y * scale))
-            } else if relative {
-                sendTouch(8, 0, 0, Double(translation.x * scale), Double(translation.y * scale))
-            } else {
-                if !dragging { dragging = true; sendTouch(1, x, y, 0, 0) }
-                sendTouch(0, x, y, 0, 0)
-            }
-        case .cancelled, .failed:
-            releaseInput()
+    private func handleTouchFrame(touches: [UITouch], cancelled: Bool) {
+        guard !stopped, let metalView, connected else { return }
+        if dragLocked && (touches.count >= 2 || cancelled) {
+            dragLocked = false
+            sendTouch(12, 0, 0, 0, 0)
             updateControls()
-        case .ended:
-            inputState.endPan()
-            if dragging && !dragLocked {
-                dragging = false
-                sendTouch(relative ? 12 : 2, x, y, 0, 0)
-            }
-        default: break
         }
+        let scale = Double(metalView.contentScaleFactor)
+        func sample(_ index: Int) -> (Int64, Double, Double) {
+            guard index < touches.count else { return (0, 0, 0) }
+            let touch = touches[index]
+            let pt = touch.location(in: metalView)
+            let id = Int64(bitPattern: UInt64(UInt(bitPattern: ObjectIdentifier(touch))))
+            return (id, Double(pt.x) * scale, Double(pt.y) * scale)
+        }
+        let c0 = sample(0), c1 = sample(1), c2 = sample(2)
+        sendTouchFrame(
+            Unmanaged.passUnretained(metalView).toOpaque(),
+            cancelled,
+            touchFlags(),
+            scale,
+            UInt8(min(touches.count, 3)),
+            c0.0, c0.1, c0.2,
+            c1.0, c1.1, c1.2,
+            c2.0, c2.1, c2.2
+        )
     }
 
     private func handleCloseTapped() {

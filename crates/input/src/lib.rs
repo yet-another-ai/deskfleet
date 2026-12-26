@@ -269,7 +269,7 @@ pub trait Backend {
 pub struct OsBackend(PlatformInput);
 
 impl Backend for OsBackend {
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
     fn prepare(&mut self) -> Result<bool> {
         self.0.prepare()
     }

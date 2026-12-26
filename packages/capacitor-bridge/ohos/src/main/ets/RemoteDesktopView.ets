@@ -7,11 +7,13 @@ import {
   viewerControlsHit,
   viewerControlsOwnFocus,
   viewerDetachControls,
+  viewerResetTouch,
   viewerSendChord,
   viewerSendCommand,
   viewerSendPointer,
   viewerSendSequence,
   viewerSendTouch,
+  viewerSendTouchFrame,
   viewerSurfaceChanged,
   viewerSurfaceCreated,
   viewerSurfaceDestroyed,
@@ -34,7 +36,6 @@ import {
   emitSessionJsonEvent,
   isBridgeFullscreenPresented,
   mapOhosKeyCodeToDomCode,
-  serializeInputWheelCommand,
   setBridgeBackHandler,
   setSessionClipboardSharingEnabled,
   subscribeSessionUiEnvelope,
@@ -112,11 +113,6 @@ export struct RemoteDesktopView {
   private insets: Array<number> = [0, 0, 0, 0];
 
   private heldMouseMask: number = 0;
-  private activeTouchX: number = 0;
-  private activeTouchY: number = 0;
-  private activeTouchMoved: boolean = false;
-  private activeTouchMulti: boolean = false;
-  private prevPinchScale: number = 1.0;
 
   private readonly onBackPressCallback = (): boolean => this.handleBackPress();
 
@@ -535,8 +531,7 @@ export struct RemoteDesktopView {
       this.heldMouseMask = 0;
       viewerSendPointer(this.sessionId, 3, 0, 0, 0);
     }
-    this.activeTouchMoved = false;
-    this.activeTouchMulti = false;
+    viewerResetTouch(this.sessionId);
     this.input.clearHolds(preserveModifiers);
   }
 
@@ -649,68 +644,52 @@ export struct RemoteDesktopView {
     const dx = event.getHorizontalAxisValue() * scale;
     const dy = event.getVerticalAxisValue() * scale;
     if (dx !== 0 || dy !== 0) {
-      viewerSendCommand(this.sessionId, serializeInputWheelCommand(dx, dy));
+      const uiCtx = this.getUIContext();
+      viewerSendTouch(this.sessionId, 5, uiCtx.vp2px(event.x), uiCtx.vp2px(event.y), dx, dy);
     }
   }
 
   private handleTouchEvent(event: TouchEvent): void {
-    if (event.touches.length > 1) {
-      this.activeTouchMulti = true;
+    if (this.ui.status !== 'connected') {
       return;
     }
-    if (event.touches.length === 0) {
-      return;
+    const uiCtx = this.getUIContext();
+    const cancelled = event.type === TouchType.Cancel;
+    if (event.type === TouchType.Down && this.input.enabled && !this.imeFocused) {
+      this.focusVideoSurface();
     }
-    const t = event.touches[0];
-    const pxX = this.getUIContext().vp2px(t.x);
-    const pxY = this.getUIContext().vp2px(t.y);
-
-    if (event.type === TouchType.Down) {
-      if (this.input.enabled && !this.imeFocused) {
-        this.focusVideoSurface();
-      }
-      this.activeTouchX = pxX;
-      this.activeTouchY = pxY;
-      this.activeTouchMoved = false;
-      this.activeTouchMulti = false;
-      return;
-    }
-    if (event.type === TouchType.Move && !this.activeTouchMulti) {
-      const dx = pxX - this.activeTouchX;
-      const dy = pxY - this.activeTouchY;
-      if (!this.activeTouchMoved && Math.hypot(dx, dy) < 6) {
-        return;
-      }
-      if (!this.activeTouchMoved) {
-        this.activeTouchMoved = true;
-        if (!this.relativeMouse) {
-          viewerSendTouch(this.sessionId, 2, this.activeTouchX, this.activeTouchY, 0, 0);
+    let count = 0;
+    let id0 = 0; let x0 = 0; let y0 = 0;
+    let id1 = 0; let x1 = 0; let y1 = 0;
+    let id2 = 0; let x2 = 0; let y2 = 0;
+    if (!cancelled) {
+      for (let i = 0; i < event.touches.length && count < 3; i++) {
+        const t = event.touches[i];
+        if (!t || t.type === TouchType.Up || t.type === TouchType.Cancel) {
+          continue;
         }
-      }
-      viewerSendTouch(this.sessionId, this.relativeMouse ? 8 : 3, pxX, pxY, dx, dy);
-      this.activeTouchX = pxX;
-      this.activeTouchY = pxY;
-      return;
-    }
-    if (event.type === TouchType.Up || event.type === TouchType.Cancel) {
-      if (!this.activeTouchMulti) {
-        if (this.activeTouchMoved) {
-          if (!this.relativeMouse) {
-            viewerSendTouch(this.sessionId, 4, pxX, pxY, 0, 0);
-          }
-        } else if (event.type === TouchType.Up) {
-          if (this.dragging) {
-            this.dragging = false;
-            viewerSendTouch(this.sessionId, 12, 0, 0, 0, 0);
-            this.publishControls();
-          } else {
-            viewerSendTouch(this.sessionId, this.relativeMouse ? 9 : 0, pxX, pxY, 0, 0);
-          }
+        const pxX = uiCtx.vp2px(t.x);
+        const pxY = uiCtx.vp2px(t.y);
+        if (count === 0) {
+          id0 = t.id; x0 = pxX; y0 = pxY;
+        } else if (count === 1) {
+          id1 = t.id; x1 = pxX; y1 = pxY;
+        } else {
+          id2 = t.id; x2 = pxX; y2 = pxY;
         }
+        count++;
       }
-      this.activeTouchMoved = false;
-      this.activeTouchMulti = false;
     }
+    if (this.dragging && (count >= 2 || cancelled)) {
+      this.dragging = false;
+      viewerSendTouch(this.sessionId, 12, 0, 0, 0, 0);
+      this.publishControls();
+    }
+    const flags = (this.relativeMouse ? 1 : 0)
+      | (this.reverseScroll ? 2 : 0)
+      | (this.pinchZoom ? 4 : 0)
+      | (this.dragging ? 8 : 0);
+    viewerSendTouchFrame(this.sessionId, cancelled, flags, uiCtx.vp2px(1), count, id0, x0, y0, id1, x1, y1, id2, x2, y2);
   }
 
   build() {
@@ -754,30 +733,9 @@ export struct RemoteDesktopView {
           this.handleTouchEvent(event);
         })
         .gesture(
-          GestureGroup(
-            GestureMode.Parallel,
-            // Claim single-finger drags on the video surface so bindSheet's pull-down gesture
-            // only triggers from the sheet's drag bar, not while dragging inside the remote desktop.
-            PanGesture({ fingers: 1, direction: PanDirection.All, distance: 1 }),
-            PinchGesture({ fingers: 2 })
-              .onActionStart((): void => {
-                this.prevPinchScale = 1.0;
-              })
-              .onActionUpdate((event: GestureEvent): void => {
-                if (this.pinchZoom && event.scale > 0 && this.prevPinchScale > 0) {
-                  const ratio = event.scale / this.prevPinchScale;
-                  this.prevPinchScale = event.scale;
-                  const cx = this.getUIContext().vp2px(event.pinchCenterX);
-                  const cy = this.getUIContext().vp2px(event.pinchCenterY);
-                  viewerSendTouch(this.sessionId, 15, cx, cy, ratio, 0);
-                }
-              })
-              .onActionEnd((): void => {
-                if (this.pinchZoom) {
-                  viewerSendTouch(this.sessionId, 16, 0, 0, 0, 0);
-                }
-              }),
-          ),
+          // Claim single-finger drags on the video surface so bindSheet's pull-down gesture
+          // only triggers from the sheet's drag bar, not while dragging inside the remote desktop.
+          PanGesture({ fingers: 1, direction: PanDirection.All, distance: 1 }),
         )
 
       ContentSlot(this.surface.content)
