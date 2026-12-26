@@ -2397,17 +2397,24 @@ test.each([350, 1450])("offline history ends at the available event %i and catch
 
 test("a Central snapshot with no events yet preserves the disk preview without acknowledging it", async () => {
   const previous = platformClient.agent.history
-  const { snapshot, events } = pagedSession(1)
+  const { snapshot, events } = pagedSession(2)
+  const tail = events.slice(2)
   const fetch = vi.fn(async () => [])
   platformClient.agent.history = {
     available: () => false, list: async () => [], snapshot: async () => snapshot, events: fetch,
     snapshotWithProgress: async () => ({ snapshot, lastEventSeq: "0" }),
   }
   try {
-    const { store } = cachedStore({ read: async () => ({ snapshot, events }) })
+    const { store } = cachedStore({ read: async () => ({ snapshot, events: tail }) })
     mock.state("error")
     await store.open("30")
-    expect(store.views["30"]).toMatchObject({ events, error: null, historySeq: "0", snapshotSeq: "2" })
+    const view = store.views["30"]!
+    expect(view.hasEarlier).toBe(true)
+    for (const destination of ["fill", "earlier"] as const) {
+      expect(await store.pageHistory("30", destination)).toBe(false)
+      expect(view.pageError).toBeUndefined()
+    }
+    expect(view).toMatchObject({ events: tail, error: null, historySeq: "0", snapshotSeq: "4" })
     expect(fetch).not.toHaveBeenCalled()
   } finally { platformClient.agent.history = previous }
 })

@@ -166,6 +166,8 @@ export function useAgentHistoryWindow({ views, journal, cache, anchors, range }:
       const edges = turnEdges(snapshot, end)
       const displayed = toRaw(current.events)
       const visible = displayed.slice(0, displayed.findLastIndex(event => sequenceCompare(event.seq, end) <= 0) + 1)
+      // A disk preview can be entirely ahead of the replica's first event.
+      if (adjacent && !visible.length) return false
       let from: string, to: string
       if (target === "earlier") {
         to = beforeEvent(visible[0]!)
