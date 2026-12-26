@@ -9,13 +9,12 @@ use std::sync::{Arc, LazyLock, Weak};
 use std::time::{Duration, Instant};
 
 use android_emulator::proto::{
-    ClipData, ImageFormat, KeyboardEvent, ParameterValue, PhysicalModelValue, Touch, TouchEvent,
-    WheelEvent, image_format, keyboard_event, physical_model_value,
+    ImageFormat, KeyboardEvent, ParameterValue, PhysicalModelValue, image_format, keyboard_event,
+    physical_model_value,
 };
 use android_emulator::{Emulator, EmulatorClient, EmulatorConfig};
 use deskfleet_capture::{BgraFrameUploader, CaptureError, Frame};
 use deskfleet_encoder::{Codec, Encoder, EncoderConfig, EncoderError, H264Profile};
-use deskfleet_input::{Backend, InputError};
 use parking_lot::Mutex;
 use tokio::sync::OnceCell;
 
@@ -23,6 +22,9 @@ use crate::media::{
     DesktopConfig, MediaError, Packet, budget::CaptureBudget, pipeline::CaptureBatch,
 };
 use crate::rtc::BitrateController;
+
+mod input;
+pub(crate) use input::EmulatorInput;
 
 const MAX_GRPC_FRAME_BYTES: usize = 32 * 1024 * 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -575,180 +577,6 @@ fn rgba_to_even_bgra(width: u32, height: u32, mut rgba: Vec<u8>) -> (u32, u32, V
         }
     }
     (ew, eh, out)
-}
-
-pub(crate) struct EmulatorInput {
-    emulator_id: String,
-    runtime: tokio::runtime::Handle,
-    client: EmulatorClient,
-    fallback_dims: (u32, u32),
-    x: f64,
-    y: f64,
-    down: bool,
-    last_clipboard: Option<String>,
-}
-
-impl EmulatorInput {
-    pub(crate) fn open(
-        emulator_id: &str,
-        runtime: tokio::runtime::Handle,
-    ) -> Result<Self, InputError> {
-        let (resolved_id, mut client) = runtime
-            .block_on(connect_by_id(emulator_id))
-            .map_err(InputError::Platform)?;
-        let fallback_dims = runtime
-            .block_on(client.protocol_mut().get_display_configurations(()))
-            .ok()
-            .and_then(|r| {
-                r.into_inner()
-                    .displays
-                    .into_iter()
-                    .find(|d| d.display == 0)
-                    .map(|d| (d.width.max(2), d.height.max(2)))
-            })
-            .unwrap_or((1080, 2400));
-        let last_clipboard = runtime
-            .block_on(client.protocol_mut().get_clipboard(()))
-            .ok()
-            .map(|r| r.into_inner().text);
-        Ok(Self {
-            emulator_id: resolved_id,
-            runtime,
-            client,
-            fallback_dims,
-            x: 0.5,
-            y: 0.5,
-            down: false,
-            last_clipboard,
-        })
-    }
-
-    fn send_touch(&mut self, pressed: bool) -> Result<(), InputError> {
-        let (fw, fh) = self.fallback_dims;
-        let (w, h) = match LIVE_LANDSCAPE.lock().get(&self.emulator_id).copied() {
-            Some(landscape) if landscape != (fw > fh) => (fh, fw),
-            _ => (fw, fh),
-        };
-        let (x, y) = (
-            (self.x.clamp(0.0, 1.0) * f64::from(w.saturating_sub(1))).round() as i32,
-            (self.y.clamp(0.0, 1.0) * f64::from(h.saturating_sub(1))).round() as i32,
-        );
-        let req = TouchEvent {
-            touches: vec![Touch {
-                x,
-                y,
-                identifier: 0,
-                pressure: if pressed { 1024 } else { 0 },
-                touch_major: if pressed { 12 } else { 0 },
-                touch_minor: if pressed { 12 } else { 0 },
-                ..Default::default()
-            }],
-            display: 0,
-        };
-        self.runtime
-            .block_on(self.client.protocol_mut().send_touch(req))
-            .map(|_| ())
-            .map_err(|e| InputError::Platform(e.to_string()))
-    }
-
-    fn send_phone_key(&mut self, key: &str, pressed: bool) -> Result<(), InputError> {
-        let req = KeyboardEvent {
-            event_type: if pressed { 0 } else { 1 },
-            key: key.to_owned(),
-            ..Default::default()
-        };
-        self.runtime
-            .block_on(self.client.protocol_mut().send_key(req))
-            .map(|_| ())
-            .map_err(|e| InputError::Platform(e.to_string()))
-    }
-}
-
-impl Backend for EmulatorInput {
-    fn move_pointer(&mut self, x: f64, y: f64) -> Result<(), InputError> {
-        (self.x, self.y) = (x, y);
-        if self.down {
-            self.send_touch(true)
-        } else {
-            Ok(())
-        }
-    }
-
-    fn button(&mut self, button: u8, pressed: bool) -> Result<(), InputError> {
-        match button {
-            0 => {
-                self.down = pressed;
-                self.send_touch(pressed)
-            }
-            1 => self.send_phone_key("GoHome", pressed),
-            2 | 3 => self.send_phone_key("GoBack", pressed),
-            4 => self.send_phone_key("AppSwitch", pressed),
-            _ => Ok(()),
-        }
-    }
-
-    fn wheel(&mut self, dx: f64, dy: f64) -> Result<(), InputError> {
-        let (wdx, wdy) = (
-            (-dx * 1.2).round().clamp(-2400.0, 2400.0) as i32,
-            (-dy * 1.2).round().clamp(-2400.0, 2400.0) as i32,
-        );
-        if wdx == 0 && wdy == 0 {
-            return Ok(());
-        }
-        self.runtime
-            .block_on(
-                self.client
-                    .protocol_mut()
-                    .inject_wheel(tokio_stream::once(WheelEvent {
-                        dx: wdx,
-                        dy: wdy,
-                        display: 0,
-                    })),
-            )
-            .map(|_| ())
-            .map_err(|e| InputError::Platform(e.to_string()))
-    }
-
-    fn key(&mut self, code: &str, pressed: bool, _repeat: bool) -> Result<(), InputError> {
-        let evdev = deskfleet_input::evdev_key_code(code).ok_or(InputError::UnsupportedKey)?;
-        let req = KeyboardEvent {
-            code_type: keyboard_event::KeyCodeType::Evdev as i32,
-            event_type: if pressed { 0 } else { 1 },
-            key_code: evdev as i32,
-            ..Default::default()
-        };
-        self.runtime
-            .block_on(self.client.protocol_mut().send_key(req))
-            .map(|_| ())
-            .map_err(|e| InputError::Platform(e.to_string()))
-    }
-
-    fn set_clipboard(&mut self, text: &str) -> Result<(), InputError> {
-        self.last_clipboard = Some(text.to_owned());
-        self.runtime
-            .block_on(self.client.protocol_mut().set_clipboard(ClipData {
-                text: text.to_owned(),
-            }))
-            .map(|_| ())
-            .map_err(|e| InputError::Platform(e.to_string()))
-    }
-
-    fn poll_clipboard(&mut self) -> Result<Option<String>, InputError> {
-        let text = self
-            .runtime
-            .block_on(self.client.protocol_mut().get_clipboard(()))
-            .map_err(|e| InputError::Platform(e.to_string()))?
-            .into_inner()
-            .text;
-        if text.is_empty()
-            || text.len() > deskfleet_input::MAX_CLIPBOARD_BYTES
-            || self.last_clipboard.as_deref() == Some(text.as_str())
-        {
-            return Ok(None);
-        }
-        self.last_clipboard = Some(text.clone());
-        Ok(Some(text))
-    }
 }
 
 #[cfg(test)]

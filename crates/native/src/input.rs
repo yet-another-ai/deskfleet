@@ -416,5 +416,6 @@ fn closed() -> InputError {
     InputError::Platform("desktop input controller is closed".into())
 }
 
+pub(crate) mod socket;
 #[cfg(test)]
 mod tests;

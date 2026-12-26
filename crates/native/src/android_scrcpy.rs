@@ -1,16 +1,19 @@
 //! Opt-in Android screen capture and input via upstream `scrcpy-server` (Termux / Linux).
 
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::net::TcpStream;
 use std::path::Path;
-use std::process::{Child, Command};
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use bytes::{BufMut, Bytes};
 use deskfleet_capture::{CaptureError, Display};
 use deskfleet_encoder::{Codec, EncoderError};
 use deskfleet_input::{Backend, InputError};
+use tokio::runtime::Handle;
+use tokio::time::timeout;
 
+use crate::input::socket::{ClipboardSink, InputSocket};
 use crate::media::{MediaError, Packet, pipeline::CaptureBatch};
 #[cfg(target_os = "linux")]
 use crate::{desktop_access::DesktopAccess, media::DesktopConfig};
@@ -44,6 +47,7 @@ fn infer_version(jar: &Path) -> String {
 
 fn adb_cmd(args: &[&str]) -> Command {
     let mut cmd = Command::new("adb");
+    cmd.stdin(Stdio::null());
     if let Some(s) = std::env::var("DESKFLEET_ANDROID_SERIAL")
         .ok()
         .or_else(|| std::env::var("ANDROID_SERIAL").ok())
@@ -55,10 +59,16 @@ fn adb_cmd(args: &[&str]) -> Command {
     cmd
 }
 
-#[cfg(target_os = "linux")]
-fn run_checked(mut cmd: Command) -> Result<String, String> {
-    let out = cmd
-        .output()
+fn run_checked(cmd: Command, limit: Duration) -> Result<String, String> {
+    // Discovery, launch and teardown all run on a blocking capture/input
+    // worker. Bound the child lifetime as well as the wait for its pipes.
+    let out = Handle::try_current()
+        .map_err(|e| e.to_string())?
+        .block_on(async {
+            let mut command = tokio::process::Command::from(cmd);
+            timeout(limit, command.kill_on_drop(true).output()).await
+        })
+        .map_err(|_| "Android command timed out".to_owned())?
         .map_err(|e| format!("Android command failed: {e}"))?;
     if !out.status.success() {
         let (err, std) = (
@@ -75,6 +85,11 @@ fn run_checked(mut cmd: Command) -> Result<String, String> {
 }
 
 #[cfg(target_os = "linux")]
+fn setup_command(cmd: Command) -> Result<String, String> {
+    run_checked(cmd, Duration::from_secs(4))
+}
+
+#[cfg(target_os = "linux")]
 fn shell_cmd(script: &str) -> (Command, bool) {
     match std::env::var("DESKFLEET_ANDROID_SHELL")
         .ok()
@@ -84,7 +99,8 @@ fn shell_cmd(script: &str) -> (Command, bool) {
         Some(s) if !s.is_empty() => {
             let sh = if s == "rish" { "rish -c" } else { s };
             let mut c = Command::new("sh");
-            c.args(["-c", &format!("{sh} \"$1\""), "sh", script]);
+            c.stdin(Stdio::null())
+                .args(["-c", &format!("{sh} \"$1\""), "sh", script]);
             (c, true)
         }
         _ => (adb_cmd(&["shell", script]), false),
@@ -105,9 +121,9 @@ fn prepare_server() -> Result<String, String> {
     let (mut cmd, is_custom) = shell_cmd(&stage);
     if is_custom {
         cmd.stdin(std::fs::File::open(&path).map_err(|e| e.to_string())?);
-        run_checked(cmd)?;
+        setup_command(cmd)?;
     } else {
-        run_checked(adb_cmd(&["push", &path.to_string_lossy(), DEVICE_JAR_PATH]))?;
+        setup_command(adb_cmd(&["push", &path.to_string_lossy(), DEVICE_JAR_PATH]))?;
     }
     Ok(infer_version(&path))
 }
@@ -140,26 +156,19 @@ impl Socket {
             Self::Unix(s) => s.read_exact(buf),
         }
     }
-    fn write_all(&mut self, buf: &[u8]) -> io::Result<()> {
-        match self {
-            Self::Tcp(s) => Write::write_all(s, buf),
-            #[cfg(target_os = "linux")]
-            Self::Unix(s) => Write::write_all(s, buf),
-        }
-    }
 }
 
 struct ScrcpySession {
-    child: Option<Child>,
+    child: Option<tokio::process::Child>,
     adb_port: Option<u16>,
+    #[cfg(target_os = "linux")]
+    stderr: tokio::task::JoinSet<Vec<u8>>,
 }
 
 impl ScrcpySession {
     #[cfg(target_os = "linux")]
     fn connect(opts: &str) -> Result<(Self, Socket), String> {
-        use std::os::linux::net::SocketAddrExt;
-        use std::os::unix::net::{SocketAddr, UnixStream};
-        use std::process::Stdio;
+        use tokio::io::AsyncReadExt;
 
         let ver = prepare_server()?;
         let scid = (rand::random::<u32>() & 0x7fff_ffff).max(1);
@@ -169,11 +178,11 @@ impl ScrcpySession {
              scid={scid:08x} log_level=warn tunnel_forward=true send_device_meta=false \
              send_dummy_byte=true {opts}"
         );
-        let (mut cmd, is_custom) = shell_cmd(&script);
+        let (cmd, is_custom) = shell_cmd(&script);
         let adb_port = if is_custom {
             None
         } else {
-            let p = run_checked(adb_cmd(&[
+            let p = setup_command(adb_cmd(&[
                 "forward",
                 "tcp:0",
                 &format!("localabstract:{sock_name}"),
@@ -184,64 +193,102 @@ impl ScrcpySession {
                     .map_err(|_| "invalid adb forward port".to_owned())?,
             )
         };
-        let child = cmd
+        // Own the forward before launching so a failed spawn releases it.
+        let mut session = Self {
+            child: None,
+            adb_port,
+            stderr: tokio::task::JoinSet::new(),
+        };
+        let mut child = tokio::process::Command::from(cmd)
+            .kill_on_drop(true)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| format!("failed to launch scrcpy-server: {e}"))?;
-        let mut session = Self {
-            child: Some(child),
-            adb_port,
-        };
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        loop {
-            let sock = if let Some(port) = adb_port {
-                TcpStream::connect_timeout(
-                    &([127, 0, 0, 1], port).into(),
-                    Duration::from_millis(250),
-                )
-                .map(|s| {
-                    let _ = s.set_nodelay(true);
-                    Socket::Tcp(s)
-                })
-            } else {
-                let addr = SocketAddr::from_abstract_name(sock_name.as_bytes())
-                    .map_err(|e| e.to_string())?;
-                UnixStream::connect_addr(&addr).map(Socket::Unix)
-            };
-            if let Ok(mut s) = sock {
-                let _ = s.set_timeout(Some(Duration::from_millis(200)));
-                let mut dummy = [0u8; 1];
-                if s.read_all(&mut dummy).is_ok() && dummy == [0] {
-                    return Ok((session, s));
+        if let Some(mut stderr) = child.stderr.take() {
+            session.stderr.spawn(async move {
+                // Retain only startup diagnostics. A verbose server must never
+                // block waiting for the daemon to drain its stderr pipe.
+                let mut prefix = Vec::new();
+                let _ = (&mut stderr).take(4096).read_to_end(&mut prefix).await;
+                let _ = tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await;
+                prefix
+            });
+        }
+        let socket = Handle::current().block_on(async {
+            tokio::select! {
+                status = child.wait() => {
+                    let status = status.map_err(|e| e.to_string())?;
+                    let error = match timeout(Duration::from_millis(200), session.stderr.join_next()).await {
+                        Ok(Some(Ok(bytes))) => String::from_utf8_lossy(&bytes).trim().to_owned(),
+                        _ => String::new(),
+                    };
+                    Err(format!("scrcpy-server exited ({status}): {error}"))
+                }
+                result = timeout(Duration::from_secs(5), wait_for_server(adb_port, &sock_name)) => {
+                    result.map_err(|_| "timed out connecting to scrcpy-server".to_owned())
                 }
             }
-            if let Some(c) = session.child.as_mut()
-                && let Ok(Some(st)) = c.try_wait()
-            {
-                let mut err = String::new();
-                if let Some(mut se) = c.stderr.take() {
-                    let _ = se.read_to_string(&mut err);
-                }
-                return Err(format!("scrcpy-server exited ({st}): {}", err.trim()));
-            }
-            if std::time::Instant::now() >= deadline {
-                return Err("timed out connecting to scrcpy-server".to_owned());
-            }
-            std::thread::sleep(Duration::from_millis(40));
+        })?;
+        session.child = Some(child);
+        Ok((session, socket))
+    }
+}
+
+#[cfg(target_os = "linux")]
+async fn wait_for_server(port: Option<u16>, name: &str) -> Socket {
+    loop {
+        if let Ok(Ok(socket)) =
+            timeout(Duration::from_millis(450), connect_server(port, name)).await
+        {
+            return socket;
+        }
+        tokio::time::sleep(Duration::from_millis(40)).await;
+    }
+}
+
+#[cfg(target_os = "linux")]
+async fn connect_server(port: Option<u16>, name: &str) -> io::Result<Socket> {
+    use std::os::linux::net::SocketAddrExt;
+    use tokio::io::AsyncReadExt;
+
+    // Do not buffer beyond the scrcpy dummy byte. The capture reader takes
+    // over in blocking mode, and the input reader registers with Tokio.
+    if let Some(port) = port {
+        let mut stream =
+            tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).await?;
+        stream.set_nodelay(true)?;
+        if stream.read_u8().await? == 0 {
+            let stream = stream.into_std()?;
+            stream.set_nonblocking(false)?;
+            return Ok(Socket::Tcp(stream));
+        }
+    } else {
+        let address = std::os::unix::net::SocketAddr::from_abstract_name(name.as_bytes())?;
+        let mut stream = tokio::net::UnixStream::connect_addr(&address.into()).await?;
+        if stream.read_u8().await? == 0 {
+            let stream = stream.into_std()?;
+            stream.set_nonblocking(false)?;
+            return Ok(Socket::Unix(stream));
         }
     }
+    Err(io::Error::new(
+        io::ErrorKind::InvalidData,
+        "invalid scrcpy dummy byte",
+    ))
 }
 
 impl Drop for ScrcpySession {
     fn drop(&mut self) {
-        if let Some(mut c) = self.child.take() {
-            let _ = c.kill();
-            let _ = c.wait();
-        }
+        // kill_on_drop terminates and schedules reaping without holding the
+        // input lease until a stalled Android tool responds.
+        drop(self.child.take());
         if let Some(port) = self.adb_port.take() {
-            let _ = adb_cmd(&["forward", "--remove", &format!("tcp:{port}")]).output();
+            let remove = adb_cmd(&["forward", "--remove", &format!("tcp:{port}")]);
+            if let Err(error) = run_checked(remove, Duration::from_secs(1)) {
+                tracing::warn!(%error, port, "failed to remove Android forward");
+            }
         }
     }
 }
@@ -344,7 +391,7 @@ fn parse_encoder_list(text: &str) -> Vec<String> {
 #[cfg(target_os = "linux")]
 pub(crate) fn displays_sync() -> Result<Vec<Display>, CaptureError> {
     let out =
-        run_checked(shell_cmd("wm size; dumpsys display").0).map_err(CaptureError::Platform)?;
+        setup_command(shell_cmd("wm size; dumpsys display").0).map_err(CaptureError::Platform)?;
     parse_display_info(&out)
         .map(|d| vec![d])
         .ok_or_else(|| CaptureError::Platform("could not parse Android display size".to_owned()))
@@ -361,7 +408,7 @@ pub(crate) fn supported_video_codecs_sync(display_id: u32) -> Result<Vec<String>
          log_level=info list_encoders=true cleanup=false"
     );
     Ok(parse_encoder_list(
-        &run_checked(shell_cmd(&cmd).0).map_err(CaptureError::Platform)?,
+        &setup_command(shell_cmd(&cmd).0).map_err(CaptureError::Platform)?,
     ))
 }
 
@@ -586,8 +633,8 @@ impl ScrcpyCapture {
 }
 
 pub(crate) struct ScrcpyInput {
+    socket: InputSocket,
     _session: Option<ScrcpySession>,
-    socket: Socket,
     width: u16,
     height: u16,
     x: f64,
@@ -622,9 +669,11 @@ impl ScrcpyInput {
         width: u16,
         height: u16,
     ) -> Result<Self, InputError> {
-        socket
-            .set_timeout(Some(POLL_TIMEOUT))
-            .map_err(|e| InputError::Platform(e.to_string()))?;
+        let socket = match socket {
+            Socket::Tcp(s) => InputSocket::tcp(s, read_device_clipboard)?,
+            #[cfg(target_os = "linux")]
+            Socket::Unix(s) => InputSocket::unix(s, read_device_clipboard)?,
+        };
         Ok(Self {
             _session: session,
             socket,
@@ -658,9 +707,7 @@ impl ScrcpyInput {
         b.put_u16(if self.touch_down { 0xffff } else { 0 });
         b.put_u32(action_btn);
         b.put_u32(buttons);
-        self.socket
-            .write_all(&msg)
-            .map_err(|e| InputError::Platform(e.to_string()))
+        self.socket.write(&msg)
     }
 
     fn send_keycode(
@@ -676,9 +723,7 @@ impl ScrcpyInput {
         b.put_i32(keycode);
         b.put_i32(i32::from(pressed && repeat));
         b.put_i32(self.mods);
-        self.socket
-            .write_all(&msg)
-            .map_err(|e| InputError::Platform(e.to_string()))
+        self.socket.write(&msg)
     }
 }
 
@@ -723,9 +768,7 @@ impl Backend for ScrcpyInput {
         b.put_i16(h);
         b.put_i16(v);
         b.put_u32(u32::from(self.touch_down));
-        self.socket
-            .write_all(&msg)
-            .map_err(|e| InputError::Platform(e.to_string()))
+        self.socket.write(&msg)
     }
 
     fn key(&mut self, code: &str, pressed: bool, repeat: bool) -> Result<(), InputError> {
@@ -746,91 +789,59 @@ impl Backend for ScrcpyInput {
         msg.put_u8(0); // paste = false
         msg.put_u32(bytes.len() as u32);
         msg.extend_from_slice(bytes);
-        self.socket
-            .write_all(&msg)
-            .map_err(|e| InputError::Platform(e.to_string()))
+        self.socket.begin_clipboard_write();
+        self.socket.write(&msg)
+    }
+
+    fn clipboard_unchanged(&self) -> bool {
+        self.socket.clipboard_unchanged()
     }
 
     fn poll_clipboard(&mut self) -> Result<Option<String>, InputError> {
-        let mut latest = None;
-        loop {
-            let mut kind = [0u8; 1];
-            match self.socket.read_some(&mut kind) {
-                Ok(0) => return Ok(latest),
-                Ok(_) => {}
-                Err(e)
-                    if matches!(
-                        e.kind(),
-                        io::ErrorKind::WouldBlock
-                            | io::ErrorKind::TimedOut
-                            | io::ErrorKind::Interrupted
-                    ) =>
-                {
-                    return Ok(latest);
-                }
-                Err(e) => return Err(InputError::Platform(e.to_string())),
-            }
-            self.socket
-                .set_timeout(Some(Duration::from_secs(1)))
-                .map_err(|e| InputError::Platform(e.to_string()))?;
-            let res = (|| -> io::Result<Option<String>> {
-                match kind[0] {
-                    0 => {
-                        let mut len_bytes = [0u8; 4];
-                        self.socket.read_all(&mut len_bytes)?;
-                        let len = u32::from_be_bytes(len_bytes) as usize;
-                        if len > deskfleet_input::MAX_CLIPBOARD_BYTES {
-                            let mut scratch = [0u8; 4096];
-                            let mut remaining = len;
-                            while remaining > 0 {
-                                let chunk = remaining.min(scratch.len());
-                                self.socket.read_all(&mut scratch[..chunk])?;
-                                remaining -= chunk;
-                            }
-                            return Ok(None);
-                        }
-                        let mut payload = vec![0u8; len];
-                        self.socket.read_all(&mut payload)?;
-                        Ok(String::from_utf8(payload)
-                            .ok()
-                            .map(|s| s.replace('\0', ""))
-                            .filter(|s| {
-                                !s.is_empty() && s.len() <= deskfleet_input::MAX_CLIPBOARD_BYTES
-                            }))
-                    }
-                    1 => {
-                        let mut seq = [0u8; 8];
-                        self.socket.read_all(&mut seq)?;
-                        Ok(None)
-                    }
-                    2 => {
-                        let mut hdr = [0u8; 4];
-                        self.socket.read_all(&mut hdr)?;
-                        let len = u16::from_be_bytes([hdr[2], hdr[3]]) as usize;
-                        let mut scratch = [0u8; 4096];
-                        let mut remaining = len;
-                        while remaining > 0 {
-                            let chunk = remaining.min(scratch.len());
-                            self.socket.read_all(&mut scratch[..chunk])?;
-                            remaining -= chunk;
-                        }
-                        Ok(None)
-                    }
-                    other => Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        format!("unknown scrcpy device message type {other}"),
-                    )),
-                }
-            })();
-            let restore = self.socket.set_timeout(Some(POLL_TIMEOUT));
-            match res {
-                Ok(Some(text)) => latest = Some(text),
-                Ok(None) => {}
-                Err(e) => return Err(InputError::Platform(e.to_string())),
-            }
-            restore.map_err(|e| InputError::Platform(e.to_string()))?;
-        }
+        self.socket.poll_clipboard()
     }
+}
+
+async fn read_device_clipboard(
+    mut reader: impl tokio::io::AsyncBufRead + Unpin,
+    sink: ClipboardSink,
+) -> io::Result<()> {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt};
+
+    // Keep the decoder alive across input refreshes, including a partial
+    // header or payload. Only dropping the entire socket cancels these reads.
+    while let Some(&kind) = reader.fill_buf().await?.first() {
+        let revision = sink.revision();
+        reader.consume(1);
+        let skip = match kind {
+            0 => {
+                let len = reader.read_u32().await? as usize;
+                if len <= deskfleet_input::MAX_CLIPBOARD_BYTES {
+                    let mut payload = vec![0; len];
+                    reader.read_exact(&mut payload).await?;
+                    if let Ok(text) = String::from_utf8(payload) {
+                        sink.publish(revision, text.replace('\0', ""));
+                    }
+                    continue;
+                }
+                len
+            }
+            1 => 8, // Clipboard acknowledgement sequence.
+            2 => {
+                reader.read_u16().await?; // UHID device id.
+                usize::from(reader.read_u16().await?)
+            }
+            _ => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("unknown scrcpy device message type {kind}"),
+                ));
+            }
+        };
+        let mut discard = (&mut reader).take(skip as u64);
+        tokio::io::copy(&mut discard, &mut tokio::io::sink()).await?;
+    }
+    Ok(())
 }
 
 const MOD_KEYS: &[(&str, i32, i32)] = &[
@@ -901,11 +912,25 @@ fn android_keycode(code: &str) -> Option<(i32, i32)> {
 
 #[cfg(test)]
 mod tests {
+    use std::io::Write;
     use std::net::TcpListener;
 
     use deskfleet_input::{InputEvent, InputSession};
 
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn android_commands_have_a_deadline() {
+        let runtime = crate::input::socket::test_runtime();
+        let _context = runtime.enter();
+        let mut cmd = Command::new("sleep");
+        cmd.arg("10");
+        assert_eq!(
+            run_checked(cmd, Duration::from_millis(20)).unwrap_err(),
+            "Android command timed out"
+        );
+    }
 
     #[test]
     fn parses_display_and_hardware_encoders() {
@@ -967,6 +992,8 @@ mod tests {
 
     #[test]
     fn input_encodes_packets_and_releases_held_state_on_drop() {
+        let runtime = crate::input::socket::test_runtime();
+        let _context = runtime.enter();
         let _control = crate::input::INPUT_TEST_LOCK.blocking_lock();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
@@ -1008,6 +1035,8 @@ mod tests {
 
     #[test]
     fn input_sets_and_polls_scrcpy_clipboard_packets() {
+        let runtime = crate::input::socket::test_runtime();
+        let _context = runtime.enter();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let client = TcpStream::connect(addr).unwrap();
@@ -1029,10 +1058,25 @@ mod tests {
         device_msg.put_u8(0);
         device_msg.put_u32(oversized.len() as u32);
         device_msg.extend_from_slice(&oversized);
+        device_msg.put_u8(1);
+        device_msg.put_u64(42);
+        device_msg.put_u8(2);
+        device_msg.put_u16(3);
+        device_msg.put_u16(2);
+        device_msg.put_u16(42);
         device_msg.put_u8(0);
         device_msg.put_u32(7);
-        device_msg.extend_from_slice(b"android");
+        device_msg.extend_from_slice(b"and");
         server.write_all(&device_msg).unwrap();
+        // The sender is idle in the middle of a message. Polling and injection
+        // must keep working until the rest of the clipboard arrives.
+        assert_eq!(input.poll_clipboard().unwrap(), None);
+        input.move_pointer(0.25, 0.5).unwrap();
+        let mut pointer = [0; 32];
+        server.read_exact(&mut pointer).unwrap();
+        assert_eq!(pointer[0], 2);
+        server.write_all(b"roid").unwrap();
+        input.socket.wait_for_clipboard();
         assert_eq!(
             deskfleet_input::Backend::poll_clipboard(&mut input)
                 .unwrap()
