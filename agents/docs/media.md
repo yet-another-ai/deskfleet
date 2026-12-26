@@ -1612,8 +1612,18 @@ DataChannel contract.
 backend interface. Windows uses SendInput scan codes and physical virtual-desktop
 coordinates; macOS uses CoreGraphics events and display bounds in points, including
 Retina and displays with negative origins. Linux uses Wayland EIS or X11 XTEST
-with shared capture-source coordinates. Native platform state lives on one
-dedicated input thread; napi only forwards bounded messages asynchronously.
+with shared capture-source coordinates. A dedicated input thread owns injection,
+held controls and clipboard writes. napi forwards bounded messages asynchronously.
+On macOS and Windows, each controller owns a Tokio runtime limited to two
+blocking workers, one for clipboard reads and one for text-input focus.
+This isolates thread-local desktop bindings from the daemon pool and works
+in the synchronous Windows service. Closing control drops pending replies and
+shuts down the pool without waiting for a blocked OS call to return.
+Each worker handles one request at a time. The next refresh collects completed
+results without waiting. A primary click invalidates earlier focus samples,
+a clipboard write invalidates earlier reads, and a desktop switch invalidates
+both. Windows observers bind their own threads to the input desktop. macOS
+still dispatches accessibility queries for the host app to the main thread.
 Loading the addon and viewing a desktop do not initialize input. One controller
 per daemon process is allowed; additional peers may continue viewing.
 

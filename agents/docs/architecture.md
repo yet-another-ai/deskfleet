@@ -2047,6 +2047,12 @@ core-crate, binding, and TypeScript-service structure. Native operations must
 avoid blocking Node's event loop. Keep capture and encoding data in native code
 where passing frames through JavaScript would add unnecessary copies.
 
+Use Tokio for asynchronous Rust work and bounded channels for backpressure.
+Use `spawn_blocking` for synchronous calls that could stall async tasks.
+For CPU-intensive work that benefits from parallelism, use Rayon and return
+results to Tokio without blocking its async workers. Keep thread-affine OS
+state on its owning thread and scope worker lifetimes to the resource they serve.
+
 Bun packages the daemon and native addon with the pinned runtime.
 Bun loads the embedded addon through Node-API. See the
 [daemon guide](../../apps/daemon/README.md) for packaging and platform support.

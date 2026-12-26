@@ -2,10 +2,14 @@
 
 #![allow(unsafe_code)]
 
-use objc2::{class, msg_send, rc::Retained, runtime::AnyObject};
+use objc2::{
+    class, msg_send,
+    rc::{Retained, autoreleasepool},
+    runtime::AnyObject,
+};
 use objc2_foundation::NSString;
 
-use crate::{InputError, MAX_CLIPBOARD_BYTES, Result};
+use crate::{InputError, MAX_CLIPBOARD_BYTES, Result, background_poll::ClipboardReader};
 
 const PASTEBOARD_TYPE_UTF8: &str = "public.utf8-plain-text";
 
@@ -13,15 +17,19 @@ const PASTEBOARD_TYPE_UTF8: &str = "public.utf8-plain-text";
 unsafe extern "C" {}
 
 pub(super) struct MacOsClipboard {
-    change_count: isize,
+    reader: ClipboardReader<isize>,
 }
 
 impl MacOsClipboard {
-    pub(super) fn new() -> Self {
+    pub(super) fn new(runtime: &crate::background_poll::ObserverRuntime) -> Self {
         let change_count = general_pasteboard()
             .map(|pb| change_count(&pb))
             .unwrap_or(0);
-        Self { change_count }
+        Self {
+            reader: ClipboardReader::new(runtime, change_count, |cursor| {
+                autoreleasepool(|_| Self::read_text(cursor))
+            }),
+        }
     }
 
     pub(super) fn set_text(&mut self, text: &str) -> Result<()> {
@@ -36,7 +44,7 @@ impl MacOsClipboard {
             let _: isize = msg_send![&pb, clearContents];
             msg_send![&pb, setString: &*ns_text, forType: &*pb_type]
         };
-        self.change_count = change_count(&pb);
+        self.reader.reset(change_count(&pb));
         if !ok {
             return Err(InputError::Platform(
                 "failed to write string to NSPasteboard".into(),
@@ -45,15 +53,23 @@ impl MacOsClipboard {
         Ok(())
     }
 
+    pub(super) fn unchanged(&self) -> bool {
+        general_pasteboard().is_some_and(|pb| self.reader.unchanged(change_count(&pb)))
+    }
+
     pub(super) fn poll_text(&mut self) -> Result<Option<String>> {
+        self.reader.poll()
+    }
+
+    fn read_text(cursor: &mut isize) -> Result<Option<String>> {
         let Some(pb) = general_pasteboard() else {
             return Ok(None);
         };
         let current = change_count(&pb);
-        if current == self.change_count {
+        if current == *cursor {
             return Ok(None);
         }
-        self.change_count = current;
+        *cursor = current;
         let pb_type = NSString::from_str(PASTEBOARD_TYPE_UTF8);
         // SAFETY: `stringForType:` returns an optional NSString from NSPasteboard.
         let value: Option<Retained<NSString>> = unsafe { msg_send![&pb, stringForType: &*pb_type] };
