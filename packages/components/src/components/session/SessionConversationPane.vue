@@ -357,7 +357,7 @@ defineExpose({
       <div v-if="history?.view.pageError || showPaging" role="status"
         class="absolute left-1/2 top-4 z-20 flex max-w-[85%] -translate-x-1/2 items-center gap-2 rounded-md border border-ui-border bg-ui-surface px-3 py-1.5 text-xs text-ui-text shadow-ui-popover">
         <template v-if="history?.view.pageError">
-          {{ history.view.pageError }}
+          {{ history.view.pageError.message }}
           <button class="shrink-0 text-ui-accent" type="button" @click="navigation.retry()">{{ t("errors.retry") }}</button>
         </template>
         <template v-else>{{ t("agent.loadingHistory") }}</template>

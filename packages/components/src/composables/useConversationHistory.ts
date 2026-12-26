@@ -42,7 +42,6 @@ export function useConversationHistory(
   provide(printingConversationKey, computed(() => !!history()?.view.printing))
   let generation = 0
   let pendingEdge: EdgeRequest | undefined
-  let failedEdge: Direction | undefined
   const locating = ref(false)
   let retry: (() => Promise<unknown>) | undefined
   let printing: (() => void) | undefined
@@ -60,7 +59,6 @@ export function useConversationHistory(
   function reset() {
     generation++
     pendingEdge = undefined
-    failedEdge = undefined
     locating.value = false
     retry = undefined
     printing?.()
@@ -104,7 +102,8 @@ export function useConversationHistory(
     const id = source?.view.snapshot?.session.id
     if (!source || !id) return false
     const current = generation
-    const direction = target === "fill" ? (source.view.hasLater ? "later" : "earlier") : target
+    const previousError = source.view.pageError
+    const towardLive = target === "later" || (target === "fill" && source.view.hasLater)
     const join = target === "earlier" ? source.view.events[0]?.seq : target === "later" ? source.view.events.at(-1)?.seq : undefined
     const firstRow = target === "earlier" ? navigation.value?.rows.value[0]?.id : undefined
     const root = scroller.value
@@ -120,7 +119,9 @@ export function useConversationHistory(
           if (prepend) prepend.fromEnd = root.scrollHeight - root.scrollTop
           return true
         })
-        if (request.cancelled) return false
+        // Once published, the viewport still needs its joining edge even
+        // if a layout adjustment cancelled the request in the meantime.
+        if (!success && request.cancelled) return false
       } finally {
         if (pendingEdge === request) pendingEdge = undefined
       }
@@ -129,16 +130,13 @@ export function useConversationHistory(
     }
     await nextTick()
     if (current !== generation || source.view !== history()?.view) return false
-    if (source.view.pageError) {
-      failedEdge = direction === "earlier" || direction === "later" ? direction : undefined
-      retry = () => page(target)
-    }
+    if (!success && source.view.pageError && source.view.pageError !== previousError) retry = () => page(target)
     if (success && (target === "earlier" || target === "later")) {
       const overlaps = source.view.events.some(event => event.seq === join)
       const retained = prepend && navigation.value?.rows.value.some(entry => entry.id === firstRow)
       await navigation.value?.settlePage(!overlaps ? target : retained ? undefined : prepend)
     }
-    if (success && direction === "later" && root && !pendingEdge && current === generation && source.view === history()?.view) {
+    if (success && towardLive && root && !pendingEdge && current === generation && source.view === history()?.view) {
       followIfAtBottom(root)
     }
     return success
@@ -157,7 +155,7 @@ export function useConversationHistory(
       direction = root.scrollTop < virtualTop ? "earlier" : "later"
     }
     if (view.loading || printing || locating.value) return
-    if (view.pageError && (!failedEdge || direction === failedEdge)) return
+    if (view.pageError && (!view.pageError.direction || direction === view.pageError.direction)) return
     // A page may replace every row. Crossing before the reader reaches the
     // edge skips unread content, especially on windows shorter than 600px.
     const reached = atEdge(root, direction)
@@ -182,7 +180,7 @@ export function useConversationHistory(
       }
       cancelEdge()
     }
-    if (!reached || (view.paging && !pendingEdge?.cancelled)) return
+    if (!reached || view.syncing || view.error || (view.paging && !pendingEdge?.cancelled)) return
     if (direction === "later" && !view.hasLater) {
       followIfAtBottom(root)
       return

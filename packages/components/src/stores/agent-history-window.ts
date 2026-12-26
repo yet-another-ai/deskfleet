@@ -278,7 +278,9 @@ export function useAgentHistoryWindow({ views, journal, cache, anchors, pendingR
       }
       return true
     } catch (error) {
-      if (active() && mayPublish?.() !== false) current.pageError = messageOf(error)
+      if (active() && mayPublish?.() !== false) {
+        current.pageError = { message: messageOf(error), direction: adjacent ? target : undefined }
+      }
       return false
     } finally {
       if (active()) {

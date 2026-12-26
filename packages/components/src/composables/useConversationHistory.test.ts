@@ -73,7 +73,7 @@ test("Ctrl+P waits for the entire transcript to render, prints once and releases
 test("retrying a failed print prepares the pages again and actually opens the dialog", async () => {
   const { wrapper, view, history, page, print } = await setup()
   try {
-    page.mockImplementationOnce(async () => { view.pageError = "temporarily unavailable"; return false })
+    page.mockImplementationOnce(async () => { view.pageError = { message: "temporarily unavailable" }; return false })
       .mockImplementationOnce(async () => { view.pageError = undefined; view.printing = true; return true })
     shortcut()
     await flushPromises()
@@ -96,6 +96,22 @@ test("leaving during print preparation cancels the old request without printing 
     await flushPromises()
     expect(finish).toHaveBeenCalledExactlyOnceWith("30")
     expect(print).not.toHaveBeenCalled()
+  } finally { wrapper.unmount() }
+})
+
+test("cancelling after publication still settles the live end of a short page", async () => {
+  const { wrapper, view, history, page, root, follow } = await setup()
+  try {
+    Object.defineProperties(root, { clientHeight: { value: 600 }, scrollHeight: { value: 600 } })
+    view.hasLater = true
+    follow.value = false
+    page.mockImplementationOnce(async () => {
+      view.hasLater = false
+      history.cancelEdge()
+      return true
+    })
+    expect(await history.page("later")).toBe(true)
+    expect(follow.value).toBe(true)
   } finally { wrapper.unmount() }
 })
 
@@ -122,12 +138,16 @@ test("an earlier page error does not block a wheel towards newer events", async 
   try {
     view.hasLater = true
     Object.defineProperties(root, { clientHeight: { value: 600 }, scrollHeight: { value: 600 } })
-    page.mockImplementationOnce(async () => { view.pageError = "offline"; return false })
+    page.mockImplementationOnce(async () => { view.pageError = { message: "offline", direction: "earlier" }; return false })
     history.edge("earlier", new WheelEvent("wheel", { deltaY: -70 }))
     await flushPromises()
+    view.syncing = true
+    page.mockImplementationOnce(async () => false)
+    await history.page("later")
+    view.syncing = false
     history.edge("earlier", new WheelEvent("wheel", { deltaY: -70 }))
     history.edge("later", new WheelEvent("wheel", { deltaY: 70 }))
-    expect(page.mock.calls.map(call => call[1])).toEqual(["earlier", "later"])
+    expect(page.mock.calls.map(call => call[1])).toEqual(["earlier", "later", "later"])
   } finally { wrapper.unmount() }
 })
 
@@ -135,7 +155,7 @@ test("a failed edge read pauses automatic paging until retry, then permits movin
   const { wrapper, view, history, follow, root, page } = await setup()
   try {
     Object.defineProperties(root, { clientHeight: { value: 600 }, scrollHeight: { value: 4000 } })
-    page.mockImplementationOnce(async () => { view.pageError = "offline"; return false })
+    page.mockImplementationOnce(async () => { view.pageError = { message: "offline", direction: "earlier" }; return false })
       .mockImplementationOnce(async () => { view.pageError = undefined; view.hasLater = true; return true })
     history.edge("earlier")
     await flushPromises()

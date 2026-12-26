@@ -2994,7 +2994,7 @@ test("reopening a retained Session clears the previous reader's page error", asy
   const view = store.views["30"]!
   load.mockRejectedValueOnce(new Error("Page unavailable"))
   expect(await store.pageHistory("30", "earlier")).toBe(false)
-  expect(view.pageError).toBe("Page unavailable")
+  expect(view.pageError).toEqual({ message: "Page unavailable", direction: "earlier" })
   await store.open("31")
   await store.open("30")
   expect(store.views["30"]).toBe(view)
@@ -3010,7 +3010,7 @@ test("a failed page retains the old reader, and release ignores a late retry", a
   const previous = current.events
   load.mockRejectedValueOnce(new Error("Page unavailable"))
   expect(await store.pageHistory("30", "earlier")).toBe(false)
-  expect(current).toMatchObject({ pageError: "Page unavailable", error: null, historySeq: "96" })
+  expect(current).toMatchObject({ pageError: { message: "Page unavailable", direction: "earlier" }, error: null, historySeq: "96" })
   expect(current.events).toBe(previous)
   const pending = deferred<AgentEvent[]>()
   load.mockReturnValueOnce(pending.promise)
