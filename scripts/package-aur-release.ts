@@ -1,3 +1,4 @@
+import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
 import { createHash } from "node:crypto"
 import { copyFileSync, createReadStream, mkdirSync, readFileSync, writeFileSync } from "node:fs"
@@ -83,6 +84,20 @@ export async function packageAurRelease(
   for (const source of sources.values()) {
     const target = join(output, source.filename)
     if (target !== source.archive) copyFileSync(source.archive, target)
+  }
+}
+
+export function stageAurRecipe(directory: string): void {
+  // Only the unqualified sources are local. The architecture-specific
+  // sources are release URLs whose cached archives must stay out of AUR.
+  const metadata = readFileSync(join(directory, ".SRCINFO"), "utf8")
+  const sources = Array.from(metadata.matchAll(/^\s*source = (.+)$/gm), match => match[1])
+  assert.deepEqual(sources, helpers, "AUR .SRCINFO sources must match the checksummed helpers")
+
+  const recipe = join(directory, "recipe")
+  mkdirSync(recipe)
+  for (const file of ["PKGBUILD", ".SRCINFO", ...helpers]) {
+    copyFileSync(join(directory, file), join(recipe, file))
   }
 }
 

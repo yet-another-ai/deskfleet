@@ -85,14 +85,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: deskfleet-aur-recipe
-          path: |
-            ${{ runner.temp }}/aur-package/PKGBUILD
-            ${{ runner.temp }}/aur-package/.SRCINFO
-            ${{ runner.temp }}/aur-package/deskfleet
-            ${{ runner.temp }}/aur-package/io.github.yet_another_ai.deskfleet.desktop
-            ${{ runner.temp }}/aur-package/icon.png
-            ${{ runner.temp }}/aur-package/LICENSE
-            ${{ runner.temp }}/aur-package/LICENSE.packaging
+          path: ${{ runner.temp }}/aur-package/recipe
           include-hidden-files: true
           if-no-files-found: error
 
@@ -123,8 +116,9 @@ jobs:
             git -C "$RUNNER_TEMP/aur-repo" reset --hard FETCH_HEAD
           fi
           cd "$RUNNER_TEMP/aur-repo"
-          new_pkgver=$(awk '$1 == "pkgver" {print $3; exit}' "$RUNNER_TEMP/aur-package/.SRCINFO")
-          new_pkgrel=$(awk '$1 == "pkgrel" {print $3; exit}' "$RUNNER_TEMP/aur-package/.SRCINFO")
+          recipe="$RUNNER_TEMP/aur-package/recipe"
+          new_pkgver=$(awk '$1 == "pkgver" {print $3; exit}' "$recipe/.SRCINFO")
+          new_pkgrel=$(awk '$1 == "pkgrel" {print $3; exit}' "$recipe/.SRCINFO")
           test -n "$new_pkgver" && test -n "$new_pkgrel"
           new_version="$new_pkgver-$new_pkgrel"
           comparison=1
@@ -142,10 +136,8 @@ jobs:
             echo "::error::Existing AUR repository has a PKGBUILD but no .SRCINFO."
             exit 1
           fi
-          for file in PKGBUILD .SRCINFO deskfleet io.github.yet_another_ai.deskfleet.desktop icon.png LICENSE LICENSE.packaging; do
-            cp "$RUNNER_TEMP/aur-package/$file" "$file"
-          done
-          git add PKGBUILD .SRCINFO deskfleet io.github.yet_another_ai.deskfleet.desktop icon.png LICENSE LICENSE.packaging
+          cp -a "$recipe/." .
+          git add -- .
           if git diff --cached --quiet; then
             echo "AUR already contains the generated recipe."
             exit 0

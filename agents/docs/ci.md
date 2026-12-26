@@ -631,9 +631,12 @@ and package must be verified on Arch before publication.
 `.github/workflows/aur-publish.yml` reconciles GitHub's latest published stable
 release on release publication or manual dispatch. It uses the current default
 branch packaging implementation and the selected release version, downloads
-both desktop archives, computes their checksums, builds the x86_64 package in
-Arch, and uploads the recipe as an Actions artifact. Drafts and prereleases do
-not advance AUR. A release without both desktop archives cannot be synchronized.
+both desktop archives, computes their checksums, and builds the x86_64 package in
+Arch. The check compares the local sources in `.SRCINFO` with the checksummed
+helpers and stages them alongside `PKGBUILD` and `.SRCINFO`. The review artifact
+and AUR push use this same directory, excluding cached archives and build logs.
+Drafts and prereleases do not advance AUR. A release without both desktop
+archives cannot be synchronized.
 
 Stable release publication automatically synchronizes AUR after package
 validation. The synchronization job uses the `production` environment. Prepare

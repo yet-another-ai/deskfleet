@@ -5,7 +5,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdir
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import test, { type TestContext } from "node:test"
-import { packageAurRelease } from "./package-aur-release.ts"
+import { packageAurRelease, stageAurRecipe } from "./package-aur-release.ts"
 
 const repository = join(import.meta.dirname, "..")
 const packageFiles = [
@@ -93,6 +93,31 @@ test("AUR recipe pins both architectures and all local sources, with archives ca
     assert.ok(pkgbuild.includes(digest(join(output, filename))), `Missing checksum for ${filename}`)
   }
   assert.equal(readFileSync(join(output, "LICENSE"), "utf8"), "Product license\n")
+})
+
+test("AUR publication includes every local source and excludes archives and build logs", async context => {
+  const directory = fixture(context)
+  const output = join(directory, "aur")
+  await packageAurRelease(directory, output, [archive(directory), archive(directory, "arm64")])
+  const metadata = [
+    ...packageFiles.filter(file => file !== "PKGBUILD").map(file => `\tsource = ${file}`),
+    "\tsource_x86_64 = https://example.org/deskfleet-1.2.3-linux-x64.tar.gz",
+    "\tsource_aarch64 = https://example.org/deskfleet-1.2.3-linux-arm64.tar.gz",
+  ].join("\n")
+  writeFileSync(join(output, ".SRCINFO"), metadata)
+  writeFileSync(join(output, "namcap.log"), "diagnostics")
+
+  stageAurRecipe(output)
+  const recipe = join(output, "recipe")
+  assert.deepEqual(readdirSync(recipe).sort(), [...packageFiles, ".SRCINFO"].sort())
+  for (const file of readdirSync(recipe)) assert.equal(digest(join(recipe, file)), digest(join(output, file)), file)
+})
+
+test("AUR publication rejects a local source absent from the helper list", context => {
+  const directory = fixture(context)
+  writeFileSync(join(directory, ".SRCINFO"), "\tsource = missing.desktop\n")
+  assert.throws(() => stageAurRecipe(directory), /\.SRCINFO sources/)
+  assert.equal(existsSync(join(directory, "recipe")), false)
 })
 
 test("CLI can override the checkout version and retains prerelease release URLs", context => {
