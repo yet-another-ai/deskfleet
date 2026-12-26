@@ -72,7 +72,7 @@ export class CentralSync {
       this.changed(id)
     }), catalog.onChange(() => this.changed()), providers.onChanged(() => this.changed())]
     if (providerUpdates) this.#unsubscribe.push(providerUpdates.onChanged(() => this.changed()))
-    if (schedules) this.#unsubscribe.push(schedules.onChanged(() => this.#tasks.request()))
+    if (schedules) this.#unsubscribe.push(schedules.onChanged(() => this.#tasks.changed()))
   }
 
   #newHistory(): HistorySync {

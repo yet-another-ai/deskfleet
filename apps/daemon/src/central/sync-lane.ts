@@ -5,6 +5,7 @@ export class SyncLane {
   readonly #task: (manual: boolean) => Promise<void>
   readonly #delay: number
   #enabled = false
+  #epoch = 0
   #dirty = false
   #changed = false
   #failures = 0
@@ -21,6 +22,8 @@ export class SyncLane {
   enable(): void { this.#enabled = true; this.#schedule() }
   disable(): void {
     this.#enabled = false
+    this.#epoch++
+    this.#failures = 0
     clearTimeout(this.#timer)
     this.#timer = undefined
     this.#firstRetryAt = 0
@@ -60,6 +63,7 @@ export class SyncLane {
     this.#changed = false
     this.#firstRetryAt = 0
     this.#immediate = false
+    const epoch = this.#epoch
     let retry = false
     this.#running = this.#task(manual).catch(error => {
       this.#dirty = true
@@ -67,6 +71,11 @@ export class SyncLane {
       throw error
     }).finally(() => {
       this.#running = undefined
+      // Retain pending work, but a late failure belongs to the old connection.
+      if (epoch !== this.#epoch) {
+        this.#schedule()
+        return
+      }
       this.#failures = retry ? this.#failures + 1 : 0
       const backoff = retry && (!this.#changed || this.#failures > 1)
       if (backoff && this.#failures === 1) this.#firstRetryAt = Date.now() + retryDelay
