@@ -169,9 +169,7 @@ export function createElectronPrivacyScreenHost(platform = process.platform): Pr
         catch (error) { console.error("Could not unregister privacy screen emergency shortcut", error) }
       }
     },
-    async lockScreen() {
-      lockNativeScreen()
-    },
+    lockScreen: lockNativeScreen,
     onScreenLockChanged(listener) {
       const locked = () => listener(true)
       const unlocked = () => listener(false)
