@@ -198,9 +198,9 @@ export function useAgentHistoryWindow({ views, journal, cache, anchors, range }:
       const boundaries = new Set(edges)
       // First bound the incoming turns *toward* the reader. If the nearest
       // turn is huge, taking the far end would skip it on both directions.
-      let expanded = slice
+      let incoming = slice, expanded = slice
       if (adjacent) {
-        const incoming = fill ? slice : await fitHistoryPage(boundaries, slice, target === "later", read.active)
+        if (!fill) incoming = await fitHistoryPage(boundaries, slice, target === "later", read.active)
         if (!read.active()) return false
         expanded = target === "earlier" ? incoming.concat(visible) : visible.concat(incoming)
       }
@@ -216,12 +216,18 @@ export function useAgentHistoryWindow({ views, journal, cache, anchors, range }:
         next = await fitHistoryPage(boundaries, expanded, fromStart, read.active, anchor)
         if (!read.active()) return false
         if (fill && next.length <= visible.length) return false
-        // A turn boundary or an input anchor can cut away the entire
-        // adjacent part of a long response. Keep the nearest unseen event.
-        releaseAnchor = !!adjacentEvent && anchor === initialAnchor && !next.includes(adjacentEvent)
-        if (releaseAnchor) {
-          next = await fitHistoryPage(boundaries, expanded, fromStart, read.active, adjacentEvent!.seq)
-          if (!read.active()) return false
+        // Chunks of one response project to a single row keyed by its first
+        // event. Overlapping two different slices of that row loses the
+        // reading position. At a hard cut, meet exactly at the existing edge
+        // instead of repeating text or truncating a previously complete turn.
+        releaseAnchor = false
+        if (adjacentEvent && anchor === initialAnchor && next !== expanded) {
+          const join = fromStart ? to : from
+          const cut = fromStart ? next.at(-1)!.seq : beforeEvent(next[0]!)
+          if (!boundaries.has(join) || !boundaries.has(cut) || !next.includes(adjacentEvent)) {
+            next = incoming
+            releaseAnchor = true
+          }
         }
         if (!adjacent && !next.some(event => event.seq === target.seq)) {
           const stop = edges.findIndex(seq => sequenceCompare(seq, target.seq) >= 0)
@@ -240,7 +246,7 @@ export function useAgentHistoryWindow({ views, journal, cache, anchors, range }:
         && current.historySeq === journal.journalTail(id)) {
         // Never drop commits or previews that arrived while awaiting a page.
         const newer = current.historySeq === end ? [] : journal.ordered(id).filter(event => sequenceCompare(event.seq, end) > 0)
-        journal.showTail(id, newer.length ? next.concat(newer) : next)
+        journal.showTail(id, newer.length ? next.concat(newer) : next, end)
       } else {
         // A gap or a live trim during a fill must not detach a tail reader.
         if (fill && target === "earlier") return false

@@ -2274,6 +2274,7 @@
     "stopQuestion": "停止此 Agent？对话和工作树会保留。",
     "deleteQuestion": "删除此会话、对话记录及其托管工作树？",
     "loading": "正在恢复对话…",
+    "loadingHistory": "正在加载对话历史…",
     "connecting": "正在连接…",
     "disconnected": "连接已断开，Agent 会继续在其机器上运行。",
     "reconnect": "重新连接",

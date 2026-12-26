@@ -2441,7 +2441,7 @@ for (const { file, steps } of historyTraces()) test(`Quint Session history ${fil
     agentEvent(end, "turn", snapshot.turns[0]!),
   ]
   for (const event of events) event.turnId = input.turnId
-  const peer = historyPeer(steps, events)
+  const peer = historyPeer(steps, events, snapshot)
   accelerated = ranges = true
   platformClient.agent.history = {
     available: peer.online, list: async () => [], snapshot: async () => snapshot,
@@ -2651,6 +2651,34 @@ test("a backlog receipt inside the previous answer is never a restore or search 
   await store.scanHistory("30", events => { batches.push(events[0]!.seq); return true })
   // Turn seven was queued mid-way through turn six.
   expect(batches).toEqual(["1", "15"])
+})
+
+test("paging earlier keeps the prepared paged response and the turns below the anchor", async () => {
+  accelerated = ranges = true
+  const { snapshot, events, load } = pagedSession(4)
+  events.length = 0
+  for (const [index, turn] of snapshot.turns.entries()) {
+    const input = snapshot.inputs[index]!
+    const start = events.length + 1
+    input.acceptedSeq = String(start)
+    const answer = textChunk(start + 1, index === 0 ? "x".repeat(100_000) : "latest")
+    events.push(...[agentEvent(start, "input", input), answer, agentEvent(start + 2, "turn", turn)]
+      .map(event => ({ ...event, turnId: turn.id })))
+  }
+  snapshot.session.lastEventSeq = String(events.length)
+  load.mockResolvedValueOnce(events.slice(3))
+  const store = useAgentSessionsStore()
+  await store.open("30")
+  const view = store.views["30"]!
+  expect(view.events).toEqual(events.slice(3))
+  store.setHistoryAnchor("30", "4")
+  let prepared: readonly AgentEvent[] = []
+  expect(await store.pageHistory("30", "earlier", async page => { prepared = page })).toBe(true)
+  expect(prepared[1]?.historyPart?.count).toBeGreaterThan(1)
+  expect(view.events.map(event => event.seq)).toEqual(events.map(event => event.seq))
+  expect(view.events).toEqual(prepared)
+  expect(view.hasEarlier).toBe(false)
+  expect(view.hasLater).toBe(false)
 })
 
 test("paging cannot skip a turn larger than the byte budget in either direction, even in a short Session", async () => {

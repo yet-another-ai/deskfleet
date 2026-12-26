@@ -1,9 +1,10 @@
 import { quintTraces } from "../../../../scripts/quint-traces.ts"
-import type { AgentEvent } from "@deskfleet/protocol/agent"
+import type { AgentEvent, AgentSnapshot } from "@deskfleet/protocol/agent"
 import { expect } from "vitest"
 import { flushPromises } from "@vue/test-utils"
 import type { useAgentSessionsStore } from "../stores/agent-sessions.ts"
 import { projectConversation } from "../services/agent-conversation.ts"
+import { agentEvent } from "./agent.ts"
 
 interface Step {
   op: string
@@ -12,15 +13,30 @@ interface Step {
   cursor: number
   snapshot: number
   first: number
-  detached: boolean
+  last: number
 }
 
 export const historyTraces = () => quintTraces<Step>("client_session_history")
 
+function pairedTurns(snapshot: AgentSnapshot) {
+  snapshot.inputs.push({ ...snapshot.inputs[0]!, id: "1", turnId: "101", acceptedSeq: "4" })
+  snapshot.turns.push({ ...snapshot.turns[0]!, id: "101", initialInputId: "1" })
+  return snapshot.turns.flatMap((turn, index) => {
+    const start = index * 3 + 1
+    const answer = agentEvent(start + 1, "acp", {
+      sessionId: "provider", update: { sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: index ? "latest" : "x".repeat(100_000) } },
+    })
+    return [agentEvent(start, "input", snapshot.inputs[index]!), answer, agentEvent(start + 2, "turn", turn)]
+      .map(event => ({ ...event, turnId: turn.id }))
+  })
+}
+
 // Only transport and persisted data are fixtures. Each pending page is
 // delivered at the corresponding model transition, including empty replies.
-export function historyPeer(steps: Step[], events: AgentEvent[]) {
+export function historyPeer(steps: Step[], source: AgentEvent[], snapshot: AgentSnapshot) {
   const opening = steps[0]!
+  const events = opening.op === "anchored" ? pairedTurns(snapshot) : source
   let available = opening.available
   let controlled = opening.op === "open" && available > 0
   let pending: { end: number; tail: boolean; resolve: (events: AgentEvent[]) => void } | undefined
@@ -29,6 +45,7 @@ export function historyPeer(steps: Step[], events: AgentEvent[]) {
     if (pending || end > available) throw new Error(`Unexpected page (${after}, ${end}] through ${available}`)
     if (controlled) return new Promise(resolve => { pending = { end, tail, resolve } })
     const page = events.slice(Number(after), end)
+    if (tail && opening.op === "anchored") return Promise.resolve(page.slice(-3))
     return Promise.resolve(tail && opening.op === "long" ? page.slice(-2) : page)
   }
 
@@ -40,6 +57,7 @@ export function historyPeer(steps: Step[], events: AgentEvent[]) {
       switch (step.op) {
         case "open":
         case "long":
+        case "anchored":
         case "reconnect":
           available = step.available
           loading = store.open(id)
@@ -60,6 +78,7 @@ export function historyPeer(steps: Step[], events: AgentEvent[]) {
         case "fill": {
           const adjacent = step.op === "earlier" ? Number(before![0]!.seq) - 1 : Number(before!.at(-1)!.seq) + 1
           if (step.op === "later") store.setHistoryAnchor(id, "1")
+          if (opening.op === "anchored") store.setHistoryAnchor(id, before![0]!.seq)
           expect(await store.pageHistory(id, step.op)).toBe(step.op !== "fill")
           if (step.op !== "fill") expect(store.views[id]!.events.some(e => Number(e.seq) === adjacent)).toBe(true)
           break
@@ -78,16 +97,20 @@ export function historyPeer(steps: Step[], events: AgentEvent[]) {
       expect(view.snapshotSeq).toBe(String(step.snapshot))
       expect(view.historySeq).toBe(String(step.cursor))
       expect(!!pending, `outstanding page after ${step.op}`).toBe(reading)
-      expect(!!view.hasLater).toBe(step.detached)
+      expect(!!view.hasLater).toBe(step.last < step.cursor)
       if (step.phase === "error") expect(view.error).toContain("incomplete")
       else expect(view.error).toBeNull()
       if (step.phase === "preview") expect(view.events).toEqual(events.slice(2))
       if (step.phase !== "ready") continue
       const seqs = view.events.map(event => Number(event.seq))
       expect(seqs).toEqual(seqs.map((_, i) => seqs[0]! + i))
-      if (!step.detached) expect(seqs.at(-1)).toBe(step.cursor)
-      if (step.snapshot === 5 || step.detached) expect(seqs[0]).toBe(step.first)
+      expect([seqs[0], seqs.at(-1)]).toEqual([step.first, step.last])
       const rows = projectConversation(view.events, view.snapshot!)
+      if (opening.op === "anchored" && step.first === 1) {
+        expect(view.events[1]?.historyPart?.count).toBeGreaterThan(1)
+        expect(rows.map(entry => entry.kind)).toEqual(["input", "message", "turn", "input", "message", "turn"])
+        continue
+      }
       const message = rows.findIndex(entry => entry.kind === "message")
       expect(message).toBeGreaterThanOrEqual(0)
       expect(rows.slice(message).some(entry => entry.kind === "input")).toBe(false)

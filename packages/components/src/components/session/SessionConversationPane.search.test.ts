@@ -113,7 +113,33 @@ test("a cached preview waits for the authoritative suffix before restoring the r
   expect(wrapper!.get("[data-session-scroll-viewport]").element.scrollTop).toBe(17)
 })
 
-test.each([750, 730])("a prepend does not page back when the first scroll event reports %i px", async top => {
+test("a wheel can leave a short page and reverse at the joining edge without a scroll event", async () => {
+  const snapshot = agentSnapshot()
+  const view = reactive({
+    snapshot, events: [agentEvent(2, "input", agentInput())], loading: false, error: null,
+    historySeq: "3", snapshotSeq: "3", hasEarlier: true, hasLater: true, paging: false,
+  })
+  const pageHistory = vi.fn<ConversationHistory["store"]["pageHistory"]>().mockResolvedValue(true)
+  const pane = await mountPane([], "30", { view, store: { pageHistory, finishPrint: vi.fn(), scanHistory: vi.fn(), setHistoryAnchor: vi.fn() } })
+  const root = pane.get<HTMLElement>("[data-session-scroll-viewport]")
+  let height = 600
+  Object.defineProperties(root.element, { clientHeight: { value: 600 }, scrollHeight: { get: () => height } })
+  await root.trigger("wheel", { deltaY: -70 })
+  expect(pageHistory).toHaveBeenCalledExactlyOnceWith("30", "earlier")
+  height = 1800
+  root.element.scrollTop = 1200
+  await root.trigger("wheel", { deltaY: -70 })
+  await root.trigger("wheel", { deltaY: 70, ctrlKey: true })
+  expect(pageHistory).toHaveBeenCalledTimes(1)
+  await root.trigger("wheel", { deltaY: 70 })
+  expect(pageHistory).toHaveBeenNthCalledWith(2, "30", "later")
+  view.paging = true
+  await root.trigger("wheel", { deltaY: 70 })
+  expect(pageHistory).toHaveBeenCalledTimes(2)
+  expect(pane.text()).not.toContain("Restoring conversation")
+})
+
+test.each([700, 680])("a prepend does not page back when the first scroll event reports %i px", async top => {
   const snapshot = agentSnapshot()
   const events = [1, 2, 3].map(seq => {
     const input = agentInput({ id: String(seq), state: "delivered", acceptedSeq: String(seq) })
@@ -133,18 +159,23 @@ test.each([750, 730])("a prepend does not page back when the first scroll event 
   useConversationReadingStore().session("30").rowHeights.set("input-1", 676)
   const pane = await mountPane([], "30", { view, store: { pageHistory, finishPrint: vi.fn(), scanHistory: vi.fn(), setHistoryAnchor: vi.fn() } })
   const root = pane.get<HTMLElement>("[data-session-scroll-viewport]")
-  Object.defineProperties(root.element, { clientHeight: { value: 600 }, scrollHeight: { value: 1376 } })
+  Object.defineProperties(root.element, { clientHeight: { value: 600 }, scrollHeight: { value: 1300 } })
   root.element.scrollTop = 100
   await root.trigger("scroll")
   root.element.scrollTop = 50
   await root.trigger("scroll")
+  expect(pageHistory).not.toHaveBeenCalled()
+  root.element.scrollTop = 0
+  await root.trigger("scroll")
   await flushPromises()
-  expect(root.element.scrollTop).toBe(750)
+  expect(root.element.scrollTop).toBe(700)
   // The browser may coalesce the adjustment and a further upward scroll.
   root.element.scrollTop = top
   await root.trigger("scroll")
   expect(pageHistory).toHaveBeenCalledExactlyOnceWith("30", "earlier")
-  root.element.scrollTop = 770
+  root.element.scrollTop = 660
+  await root.trigger("scroll")
+  root.element.scrollTop = 700
   await root.trigger("scroll")
   expect(pageHistory).toHaveBeenNthCalledWith(2, "30", "later")
 })

@@ -114,6 +114,9 @@ test("a failed edge read pauses automatic paging until retry, then permits movin
     expect(page).toHaveBeenNthCalledWith(2, "30", "earlier")
     root.scrollTop = 3300
     history.edge("later")
+    expect(page).toHaveBeenCalledTimes(2)
+    root.scrollTop = 3400
+    history.edge("later")
     expect(page).toHaveBeenNthCalledWith(3, "30", "later")
   } finally { wrapper.unmount() }
 })

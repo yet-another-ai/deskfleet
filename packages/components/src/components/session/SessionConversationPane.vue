@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ArrowDown } from "@lucide/vue"
-import { useElementSize, useResizeObserver, useScroll, watchImmediate } from "@vueuse/core"
+import { useElementSize, useEventListener, useResizeObserver, useScroll, useTimeoutFn, watchImmediate } from "@vueuse/core"
 import { computed, nextTick, onBeforeUnmount, onScopeDispose, provide, ref, useTemplateRef, watch } from "vue"
 import { useI18n } from "vue-i18n"
 import { useRoute } from "vue-router"
@@ -70,6 +70,13 @@ const overlay = useTemplateRef<HTMLElement>("overlay")
 const { height: overlayHeight } = useElementSize(overlay, { width: 0, height: 140 }, { box: "border-box" })
 const followBottom = ref(true)
 const navigation = useConversationHistory(() => props.history, scroller, followBottom)
+const showPaging = ref(false)
+const pagingDelay = useTimeoutFn(() => { showPaging.value = true }, 300, { immediate: false })
+watchImmediate(() => props.history?.view.paging, paging => {
+  pagingDelay.stop()
+  showPaging.value = false
+  if (paging) pagingDelay.start()
+})
 const awaitingHistory = computed(() => !!props.loading || !!props.history?.view.syncing)
 const activeEntry = ref<string>()
 const focusedEntry = computed(() => typeof route.query.entry === "string" && route.query.entry ? route.query.entry : undefined)
@@ -113,6 +120,14 @@ const { arrivedState, directions } = useScroll(scroller, {
     emit("scroll")
   },
 })
+
+// Neither a short page of collapsed tools nor a reversal at the joining
+// edge of a replacement page can produce a native scroll event.
+useEventListener(scroller, "wheel", event => {
+  if (!props.history || restoringScroll || followingSpring || props.pauseFollow
+    || event.ctrlKey || event.shiftKey || event.defaultPrevented || !event.deltaY) return
+  navigation.edge(event.deltaY < 0 ? "earlier" : "later", event)
+}, { passive: true })
 
 function cancelSpring(): void {
   followingSpring?.cancel()
@@ -313,13 +328,13 @@ defineExpose({
           />
         </div>
       </div>
-      <div v-if="history?.view.pageError || history?.view.paging" role="status"
+      <div v-if="history?.view.pageError || showPaging" role="status"
         class="absolute left-1/2 top-4 z-20 flex max-w-[85%] -translate-x-1/2 items-center gap-2 rounded-md border border-ui-border bg-ui-surface px-3 py-1.5 text-xs text-ui-text shadow-ui-popover">
         <template v-if="history?.view.pageError">
           {{ history.view.pageError }}
           <button class="shrink-0 text-ui-accent" type="button" @click="navigation.retry()">{{ t("errors.retry") }}</button>
         </template>
-        <template v-else>{{ t("agent.loading") }}</template>
+        <template v-else>{{ t("agent.loadingHistory") }}</template>
       </div>
       <ReadingSpotlight />
       <UiSearchBar

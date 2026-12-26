@@ -51,8 +51,8 @@ export function useConversationHistory(
     if (!row || !element) return
     const index = rows.findIndex(entry => entry.id === row)
     const input = rows.slice(0, index + 1).findLast(entry => entry.kind === "input")
-    const snapshot = history()?.view.snapshot
-    const seq = input && snapshot?.inputs.find(item => item.id === input.input.id)?.acceptedSeq
+    const view = history()?.view
+    const seq = input ? view?.snapshot?.inputs.find(item => item.id === input.input.id)?.acceptedSeq : view?.events[0]?.seq
     return { row, seq, offset: element.getBoundingClientRect().top - top }
   }
   function remember(anchor: Anchor) {
@@ -66,30 +66,46 @@ export function useConversationHistory(
     const id = source?.view.snapshot?.session.id
     if (!source || !id) return false
     const current = generation
+    const join = target === "earlier" ? source.view.events[0]?.seq : target === "later" ? source.view.events.at(-1)?.seq : undefined
+    const firstRow = target === "earlier" ? navigation.value?.rows.value[0]?.id : undefined
+    const root = scroller.value
+    const prepend = firstRow && root ? { fromEnd: root.scrollHeight - root.scrollTop } : undefined
     const success = source.prepare ? await source.store.pageHistory(id, target, source.prepare) : await source.store.pageHistory(id, target)
+    await nextTick()
     if (current !== generation || source.view !== history()?.view) return false
     if (source.view.pageError) retry = () => page(target)
-    await nextTick()
+    if (success && (target === "earlier" || target === "later")) {
+      const overlaps = source.view.events.some(event => event.seq === join)
+      const retained = prepend && navigation.value?.rows.value.some(entry => entry.id === firstRow)
+      await navigation.value?.settlePage(!overlaps ? target : retained ? undefined : prepend)
+    }
     return success
   }
 
-  function edge(direction: "earlier" | "later") {
+  function edge(direction: "earlier" | "later", wheel?: WheelEvent) {
     const view = history()?.view
     const root = scroller.value
     if (!view || !root) return
-    const virtualTop = navigation.value?.takeVirtualTop()
+    const virtualTop = wheel ? undefined : navigation.value?.takeVirtualTop()
     if (virtualTop !== undefined) {
       // A single event may combine anchor compensation with a reader scroll.
       if (root.scrollTop === virtualTop) return
       direction = root.scrollTop < virtualTop ? "earlier" : "later"
     }
     if (view.paging || view.loading || view.pageError || printing || locating.value) return
-    if (direction === "earlier" && view.hasEarlier && root.scrollTop < 600) {
-      followBottom.value = false
-      void page("earlier")
-    } else if (direction === "later" && view.hasLater && root.scrollHeight - root.clientHeight - root.scrollTop < 600) {
-      void page("later")
+    // A page may replace every row. Crossing before the reader reaches the
+    // edge skips unread content, especially on windows shorter than 600px.
+    if (direction === "earlier" ? !view.hasEarlier || root.scrollTop > 1
+      : !view.hasLater || root.scrollHeight - root.clientHeight - root.scrollTop > 1) return
+    if (wheel) {
+      for (const node of wheel.composedPath()) {
+        if (node === root) break
+        if (node instanceof HTMLElement && node.scrollHeight > node.clientHeight && /^(auto|scroll)$/.test(getComputedStyle(node).overflowY)) return
+      }
+      remember(capture())
     }
+    followBottom.value = false
+    void page(direction)
   }
   // A short page can produce no scroll event. Only retry when the edge we
   // want to extend moves, not on each new chunk at the live end.
