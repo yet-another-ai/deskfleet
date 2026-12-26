@@ -1560,9 +1560,18 @@ as its snapshot watermark. The first read ends at this watermark, covering
 up to 1,000 events with a 256 KiB wire target. It prefers the last three
 completed turns and any active turn when a safe boundary exists. The daemon
 can read backward from the checkpoint, including within a single long turn.
+If the suffix contains only controls or a late delivery receipt, the viewer
+can read preceding pages within the same range. It stops at the completed
+turn's dispatch or acceptance, or at visible output for a running turn.
+The backward pass has an eight-page limit and the same 2 MiB staging
+budget. A failed optional page leaves the verified suffix readable.
+When a turn's dispatch is outside the window, a receipt after its output
+cannot start a duplicate response.
 Only a consistent snapshot permits advancing past an unloaded prefix. The
 remote preview uses a separate `preview=true` read that bounds the suffix
-to 256 KiB of PostgreSQL event text and never advances the live cursor.
+to 256 KiB of PostgreSQL event text per page. If a single oversized row
+cannot fit, the preview requests its first display part. Previews never
+advance the live cursor.
 Compact snapshots keep turn metadata, the latest run, actionable inputs
 and short labels for older or oversized delivered inputs. Viewer history
 can return a `historyPart` with an index and count. Large bodies use
@@ -1577,7 +1586,11 @@ replaces the previous part without changing the committed event.
 Full snapshots and original event bodies remain available to other readers.
 
 When the Machine is offline, Central applies a compact snapshot projection
-and limits each requested viewer range in PostgreSQL. The initial request
+and limits each requested viewer range in PostgreSQL. The snapshot can
+lead the replicated events. Both previews and offline reads stop at the
+earlier of the snapshot sequence and Central's contiguous event watermark.
+The viewer keeps the snapshot sequence and follows the available tail so
+reconnecting can catch up without a manual jump. The initial request
 can return a suffix. Earlier ranges advance forward in contiguous order,
 including one oversized event split into display pages. A page containing a
 large control is display-only. A newer authoritative snapshot must cover
@@ -1596,6 +1609,9 @@ The limit measures event data separately from snapshots, indexes and
 renderer heap usage. Automatic paging to fill a short viewport only adds
 events that fit alongside the displayed history. Scroll adjustments that keep a row in place
 after a page change or a new measurement do not trigger edge paging.
+Explicit paging in either direction keeps the next adjacent event in view
+even if an old input anchor or a complete turn would exclude it. Moving
+the anchor while that page loads takes precedence.
 The reader assembles pages, measures cold events and prepares the conversation
 in batches with a 4 ms target. Ordinary scheduled tasks allow animation callbacks
 and display timers to run between batches. The reader rechecks the request,

@@ -88,6 +88,7 @@ function createReduction(snapshot: AgentSnapshot) {
   const providerScopes = new Set<string>()
   const removedPlans = new Set<string>()
   const seenInputs = new Set<string>()
+  const outputTurns = new Set<string>()
   const permissions = new Map(snapshot.permissions.map(permission => [permission.id, permission]))
   const elicitations = new Map(snapshot.elicitations.map(elicitation => [elicitation.id, elicitation]))
   const seenElicitations = new Set<string>()
@@ -118,11 +119,17 @@ function createReduction(snapshot: AgentSnapshot) {
   function add(entry: ConversationEntry, owner?: SubagentEntry): void {
     indices.set(entry, entries.length)
     entries.push(entry)
+    if (entry.kind !== "input" && entry.kind !== "turn" && entry.turnId) outputTurns.add(entry.turnId)
     if (owner && entry.kind !== "input" && entry.kind !== "turn") {
       owners.set(entry, owner)
       owner.steps.push(entry)
     }
     changed(entry)
+  }
+  // A truncated page can omit dispatch but retain the receipt written after
+  // the provider replied. It must not start a second response for that turn.
+  function lateReceipt(input: AgentInput): boolean {
+    return input.state === "delivered" && input.actualDelivery === "turn_start" && !!input.turnId && outputTurns.has(input.turnId)
   }
   function childOwner(generation: number | undefined, sessionId: string, turnId: string | undefined, marked: boolean): SubagentEntry | undefined {
     const key = scopedId(generation, sessionId)
@@ -158,6 +165,7 @@ function createReduction(snapshot: AgentSnapshot) {
         && ["pending", "dispatching", "delivered", "uncertain"].includes(current.state)
         && input.state === "pending"
       if (((!["delivered", "dispatching", "uncertain"].includes(current.state) || !["delivered", "dispatching"].includes(input.state)) && !promoted) || seenInputs.has(input.id)) return
+      if (lateReceipt(input)) return
       // The snapshot decides delivery/steering; the event owns the original message body.
       const hydrated = current.contentPreview || event.historyPart
         ? { ...current, content: input.content.map(block => withHistoryBody(event, block)), contentPreview: undefined }
@@ -350,7 +358,7 @@ function createReduction(snapshot: AgentSnapshot) {
   // message, or plan must run in sequence through the same reducer.
   const keyed = { messages, tools, plans, structuredPlans, compactions, sessionMessages, subagents }
   const state = { entries, keyed, messageScopes, terminals, owners, removed, controls, inputIds,
-    seenInputs, seenElicitations, removedPlans, providerScopes, get published() { return published } }
+    seenInputs, outputTurns, seenElicitations, removedPlans, providerScopes, get published() { return published } }
   function reuse(tail: typeof state): boolean {
     if (fallback.length || entries.at(-1)?.kind === "message" && tail.entries[0]?.kind === "message") return false
     // Joining indexes is synchronous. For dense tool histories, continue
@@ -373,8 +381,8 @@ function createReduction(snapshot: AgentSnapshot) {
       combined.step(event)
       alone.step(event)
       if (event.kind === "input") {
-        const { id } = event.payload as AgentInput
-        if (combined.promotedIds.has(id) !== alone.promotedIds.has(id)) return false
+        const input = event.payload as AgentInput
+        if (lateReceipt(input) || combined.promotedIds.has(input.id) !== alone.promotedIds.has(input.id)) return false
       }
     }
     promotion = combined
@@ -389,7 +397,7 @@ function createReduction(snapshot: AgentSnapshot) {
     mergeMap(messageScopes, tail.messageScopes)
     mergeMap(terminals, tail.terminals)
     mergeMap(owners, tail.owners)
-    for (const key of ["inputIds", "seenInputs", "seenElicitations", "removedPlans", "providerScopes"] as const) {
+    for (const key of ["inputIds", "seenInputs", "outputTurns", "seenElicitations", "removedPlans", "providerScopes"] as const) {
       for (const id of tail[key]) state[key].add(id)
     }
     for (const entry of tail.removed) removed.add(entry)
