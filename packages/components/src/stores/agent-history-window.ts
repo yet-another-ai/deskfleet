@@ -118,7 +118,11 @@ export function useAgentHistoryWindow({ views, journal, cache, anchors, pendingR
     finishPrint(id)
     anchors.delete(id)
     const current = views.value[id]
-    if (current) current.paging = false
+    if (current) {
+      current.paging = false
+      // The retained window outlives the pane that owns the retry action.
+      current.pageError = undefined
+    }
   }
 
   async function pageHistory(id: string, destination: HistoryDestination, prepare?: PreparePage, mayPublish?: () => boolean): Promise<boolean> {

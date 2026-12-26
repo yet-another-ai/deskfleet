@@ -2986,6 +2986,21 @@ test("late subscribe and page completions cannot replace a new visit or start a 
   expect(store.views["30"]!.events.at(-1)).toEqual(permission)
 })
 
+test("reopening a retained Session clears the previous reader's page error", async () => {
+  accelerated = true
+  const { load } = pagedSession()
+  const store = useAgentSessionsStore()
+  await store.open("30")
+  const view = store.views["30"]!
+  load.mockRejectedValueOnce(new Error("Page unavailable"))
+  expect(await store.pageHistory("30", "earlier")).toBe(false)
+  expect(view.pageError).toBe("Page unavailable")
+  await store.open("31")
+  await store.open("30")
+  expect(store.views["30"]).toBe(view)
+  expect(view.pageError).toBeUndefined()
+})
+
 test("a failed page retains the old reader, and release ignores a late retry", async () => {
   accelerated = true
   const { events, load } = pagedSession()
