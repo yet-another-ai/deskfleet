@@ -1,5 +1,6 @@
 import { defineMemory, defineMemoryProvider, type MemoryScopeContext } from "eve/memory"
 import { defineTool, type ToolContext } from "eve/tools"
+import { operationId } from "../lib/coordinator.ts"
 import { gateway, hasCaller } from "../lib/gateway.ts"
 
 const path = "/api/super-agent/memory"
@@ -15,11 +16,14 @@ function scope({ session }: Pick<MemoryScopeContext, "session">) {
   return [team, current.principalId]
 }
 
-async function edit(ctx: ToolContext, change: Record<string, unknown>) {
+async function edit(ctx: ToolContext, change: { action: "remember" | "forget"; key: unknown; fact?: unknown }) {
   // Recheck the execution context in case another participant joined mid-turn.
   if (!scope(ctx) || ctx.session.auth.steeredBy?.length) throw new Error("Ask the sender to make a separate memory request.")
+  // A delivery can edit several topics. Bind each action to its trimmed topic
+  // and let the store reject a changed fact on replay of that same edit.
+  const kind = `notes:${change.action}:${String(change.key).trim()}`
   return gateway(path, ctx.session, {
-    ...change, operationId: JSON.stringify([ctx.session.turn.id, ctx.callId]),
+    ...change, operationId: operationId(ctx.session, ctx.session.turn.id, kind),
   }, AbortSignal.any([ctx.abortSignal, AbortSignal.timeout(10000)]))
 }
 

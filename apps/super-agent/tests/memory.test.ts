@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { test } from "node:test"
+import { test, type TestContext } from "node:test"
 import type { MemoryTurnStartedContext } from "eve/memory"
 import type { ToolContext } from "eve/tools"
 import notes from "../agent/memory/notes.ts"
@@ -49,15 +49,50 @@ test("worker, service and unrelated conversation contexts cannot use notes", asy
   assert.equal(request.mock.callCount(), 0)
 })
 
-test("recall replaces removed data and tools forward only the authenticated sender and edit", async t => {
-  const caller = session()
+function useFixtureSecret(t: TestContext) {
   const original = process.env.DESKFLEET_SUPER_AGENT_SECRET
   process.env.DESKFLEET_SUPER_AGENT_SECRET = "fixture-secret"
   t.after(() => {
     if (original === undefined) delete process.env.DESKFLEET_SUPER_AGENT_SECRET
     else process.env.DESKFLEET_SUPER_AGENT_SECRET = original
   })
-  const requests: unknown[] = []
+}
+
+test("memory retries keep their receipt across call and turn changes without merging unrelated edits", async t => {
+  useFixtureSecret(t)
+  const caller = session()
+  const attributes = { ...caller.auth.current.attributes, userRequestKey: "first-delivery" }
+  caller.auth.current.attributes = attributes
+  const ids: string[] = []
+  t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+    const { operationId } = JSON.parse(String(init.body))
+    assert.ok(typeof operationId === "string" && operationId)
+    ids.push(operationId)
+    return Response.json({ ok: true })
+  })
+  const { remember, forget } = await notes.provider.tools()
+  const language = { key: "language", fact: "中文" }
+  await remember.execute(language, context(caller, "save"))
+  await forget.execute({ key: "language" }, context(caller, "remove"))
+  await remember.execute({ key: "format", fact: "Markdown" }, context(caller, "another-topic"))
+  attributes.userRequestKey = "second-delivery"
+  await remember.execute(language, context(caller, "save"))
+  const [save, remove] = ids
+  assert.equal(new Set(ids).size, 4)
+
+  attributes.userRequestKey = "first-delivery"
+  caller.turn.id = "replayed-turn"
+  await remember.execute(language, context(caller, "save-retry"))
+  await forget.execute({ key: " language " }, context(caller, "remove-retry"))
+  // The store must see the same receipt to detect a changed payload on retry.
+  await remember.execute({ ...language, fact: "Chinese" }, context(caller, "rephrased"))
+  assert.deepEqual(ids.slice(4), [save, remove, save])
+})
+
+test("recall replaces removed data and tools forward only the authenticated sender and edit", async t => {
+  const caller = session()
+  useFixtureSecret(t)
+  const requests: Record<string, unknown>[] = []
   let saved = [{ key: "language", fact: "中文" }]
   let unavailable = false
   t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
@@ -85,10 +120,14 @@ test("recall replaces removed data and tools forward only the authenticated send
   unavailable = false
   const { remember, forget } = await notes.provider.tools()
   const attempt = { key: "language", fact: "日本語", teamId: "another", operationId: "forged", action: "forget" }
-  await remember.execute(attempt, context(caller))
+  await remember.execute(attempt, context(caller, "first"))
   await remember.execute(attempt, context(caller))
   await forget.execute(attempt, context(caller, "next"))
-  const edit = { key: "language", fact: "日本語", action: "remember", operationId: '["turn","call"]' }
+  const saveId = requests[3]!.operationId
+  const deleteId = requests[5]!.operationId
+  assert.ok(typeof saveId === "string" && saveId && saveId !== attempt.operationId)
+  assert.ok(typeof deleteId === "string" && deleteId && deleteId !== saveId)
+  const edit = { key: "language", fact: "日本語", action: "remember", operationId: saveId }
   const list = { action: "list" }
-  assert.deepEqual(requests, [list, list, list, edit, edit, { action: "forget", key: "language", operationId: '["turn","next"]' }])
+  assert.deepEqual(requests, [list, list, list, edit, edit, { action: "forget", key: "language", operationId: deleteId }])
 })

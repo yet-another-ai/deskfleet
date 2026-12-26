@@ -1,4 +1,4 @@
-import type { AgentActor, AgentInput, AgentSnapshot } from "@deskfleet/protocol/agent"
+import type { AgentActor, AgentInput, AgentSnapshot, AgentTurn } from "@deskfleet/protocol/agent"
 import { z } from "zod"
 import { liveTurn, type AgentJournal } from "../agent/store.ts"
 import { classifyJournalReadError } from "../super-agent/follow-up-evidence.ts"
@@ -7,8 +7,12 @@ import { delegatedInput, trustedDelegation } from "./results.ts"
 
 const statusArgs = z.strictObject({ requestIds: z.array(z.uuid()).max(64) })
 
+function belongsToTurn(input: AgentInput, turn: AgentTurn) {
+  return turn.id === input.turnId || turn.initialInputId === input.id
+}
+
 function assignmentStatus(snapshot: AgentSnapshot, input: AgentInput) {
-  const turn = snapshot.turns.find(t => t.id === input.turnId || t.initialInputId === input.id)
+  const turn = snapshot.turns.find(t => belongsToTurn(input, t))
   if (input.state === "withdrawn" || turn?.state === "cancelled") return { status: "stopped" }
   if (input.state === "failed" || input.state === "uncertain" || turn?.state === "failed" || turn?.state === "interrupted") return { status: "blocked" }
   // A provider turn may end while delivery or review is outstanding.
@@ -49,14 +53,18 @@ export async function sessionAssignmentStatus(journal: Pick<AgentJournal, "comma
     if (!original) continue
     const meta = await trustedDelegation(journal, original)
     if (meta?.source.kind !== "superAgent" || meta.submitOperationId !== operation) continue
-    let latest = original
+    // Backlog replies can be accepted while the worker still needs a decision.
+    // Prefer this assignment's verified live input, then the newest receipt.
+    const active = snapshot.turns.find(liveTurn)
+    let selected = original
     for (const other of snapshot.inputs) {
+      if (active && belongsToTurn(selected, active)) break
       const receipt = other.content[0]?._meta?.["deskfleet/sessionExchange"] as { continueInputId?: unknown } | undefined
-      if (receipt?.continueInputId !== original.id || other.state === "withdrawn" ||
-          BigInt(other.acceptedSeq) <= BigInt(latest.acceptedSeq)) continue
-      if ((await delegatedInput(journal, snapshot, other))?.input.id === original.id) latest = other
+      if (receipt?.continueInputId !== original.id || other.state === "withdrawn") continue
+      if ((!active || !belongsToTurn(other, active)) && BigInt(other.acceptedSeq) <= BigInt(selected.acceptedSeq)) continue
+      if ((await delegatedInput(journal, snapshot, other))?.input.id === original.id) selected = other
     }
-    result.push({ requestId, sessionId, ...assignmentStatus(snapshot, latest) })
+    result.push({ requestId, sessionId, ...assignmentStatus(snapshot, selected) })
   }
   return result
 }
