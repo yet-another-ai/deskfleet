@@ -282,7 +282,7 @@ impl Drop for Locked<'_> {
     }
 }
 
-pub(super) fn rgba(buffer: &CVPixelBuffer) -> Result<Frame, Error> {
+pub(super) fn bgra(buffer: &CVPixelBuffer) -> Result<Frame, Error> {
     if CVPixelBufferGetPixelFormatType(buffer) != kCVPixelFormatType_32BGRA {
         return Err("VideoToolbox did not return BGRA pixels".into());
     }
@@ -311,14 +311,12 @@ pub(super) fn rgba(buffer: &CVPixelBuffer) -> Result<Frame, Error> {
     let bytes = unsafe { std::slice::from_raw_parts(base.cast::<u8>(), size) };
     let mut pixels = Vec::with_capacity(row * height);
     for source in bytes.chunks_exact(stride) {
-        for pixel in source[..row].as_chunks::<4>().0 {
-            pixels.extend_from_slice(&[pixel[2], pixel[1], pixel[0], 255]);
-        }
+        pixels.extend_from_slice(&source[..row]);
     }
     Ok(Frame {
         width: width.try_into()?,
         height: height.try_into()?,
-        pixels: crate::FramePixels::Rgba(pixels),
+        pixels: crate::FramePixels::Bgra(pixels),
         ready_at: Instant::now(),
     })
 }

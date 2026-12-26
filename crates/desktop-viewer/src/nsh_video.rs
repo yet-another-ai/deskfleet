@@ -34,8 +34,7 @@ pub(crate) struct Video {
     image: Option<Arc<RenderImage>>,
     gpu: Option<gpu::Renderer>,
     image_device: Option<wgpu::Device>,
-    // PyroWave can synchronize its renderer from this time onward.
-    // Other codecs and stopped streams leave this unset.
+    // Set for codecs using the GPU presentation path.
     gpu_sync_after: Option<Instant>,
     pending_ready_at: Option<Instant>,
     gpu_submitted: u64,
@@ -90,7 +89,7 @@ impl Video {
 
     pub(crate) fn start(&mut self, codec: protocol::Codec, window: &mut Window, cx: &mut App) {
         self.clear(window, cx);
-        if codec == protocol::Codec::PyroWave {
+        if cfg!(target_os = "windows") || codec == protocol::Codec::PyroWave {
             self.gpu_sync_after = Some(Instant::now());
             self.sync_gpu(window);
         }
@@ -147,12 +146,6 @@ impl Video {
                 None
             }
             FramePixels::Bgra(pixels) => Some(pixels),
-            FramePixels::Rgba(mut pixels) => {
-                for pixel in pixels.as_chunks_mut::<4>().0 {
-                    pixel.swap(0, 2);
-                }
-                Some(pixels)
-            }
         };
         self.dimensions = dimensions;
         let previous = self.image.take();

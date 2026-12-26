@@ -57,7 +57,7 @@ impl Renderer {
 
     pub(super) fn update(
         &mut self,
-        planes: &[wgpu::Texture; 3],
+        planes: &crate::yuv_pipeline::YuvPlanes,
         dimensions: (u32, u32),
         window: &mut Window,
     ) -> Result<(), Error> {

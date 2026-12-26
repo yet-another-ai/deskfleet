@@ -116,6 +116,7 @@ mod windows_decoder;
 mod yuv_pipeline;
 #[cfg(all(
     test,
+    not(target_env = "ohos"),
     any(target_os = "linux", target_os = "macos", target_os = "windows")
 ))]
 mod yuv_pipeline_tests;

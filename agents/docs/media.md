@@ -1169,15 +1169,20 @@ The viewer gives the initial keyframe at least 700 ms from the
 first packet. It suppresses requests superseded by decoding progress and
 backs off repeated PLIs from a minimum 250 ms to at most two seconds.
 Media Foundation output is polled while idle, without EOS flushing or a PTS
-playback scheduler. Output type changes renegotiate NV12; owned RGBA pixels
-honor the output color matrix and nominal range. Hardware mode requires DXGI
+playback scheduler. Output type changes renegotiate NV12. The viewer uploads
+system-memory NV12, NV21 and I420 planes to the active wgpu device on Windows,
+Android and HarmonyOS as supported by the decoder. The final video draw uses
+the negotiated BT.601 or BT.709 matrix, nominal range and chroma order. Odd
+crops, incompatible layouts and missing GPU targets use the same coefficients
+in the packed CPU fallback. Hardware mode on Windows requires DXGI
 output surfaces and fails visibly if acceleration cannot start. The explicit
 `DESKFLEET_VIEWER_DECODER=software` diagnostic uses the same system decoder
 without a D3D11 manager. Windows requires the Media Foundation components
 (including the Media Feature Pack on Windows N editions), not GStreamer.
 
-On macOS, VideoToolbox decodes the same bounded RTP assembly into BGRA
-pixel buffers, copied row by row into owned RGBA. The default decoder requires
+On macOS and iOS, VideoToolbox decodes the same bounded RTP assembly into BGRA
+pixel buffers, copied row by row without swapping channels. Linux GStreamer
+negotiates BGRA directly for GPUI. The default Apple decoder requires
 hardware acceleration; `DESKFLEET_VIEWER_DECODER=software` explicitly disables
 hardware decoding for diagnostics. No additional media runtime is installed.
 Capability discovery uses `VTIsHardwareDecodeSupported`. HEVC format descriptions
@@ -1199,7 +1204,7 @@ DirectComposition visual backed by shared DX12 resources. GPUI draws the
 controls above the video. The mobile renderer samples the planes directly
 into the surface.
 Texture sharing requires compatible devices and drivers. If import fails,
-the decode worker switches to packed BGRA on desktop or RGBA on mobile for
+the decode worker switches to packed BGRA on desktop and iOS or RGBA on Android and HarmonyOS for
 that presentation device. Replacing the device allows a fresh import attempt.
 If desktop GPU presentation fails during setup, update, or paint, the viewer
 continues with packed frames and retries setup on the first render at least

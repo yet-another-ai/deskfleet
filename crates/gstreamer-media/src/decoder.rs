@@ -60,7 +60,7 @@ pub fn supported_decoder_codecs() -> Result<Vec<Codec>> {
         .collect())
 }
 
-/// Tightly packed RGBA pixels, owned independently of the decoder surface pool.
+/// Tightly packed BGRA pixels, owned independently of the decoder surface pool.
 #[derive(Debug)]
 pub struct DecodedFrame {
     pub width: u32,
@@ -72,7 +72,7 @@ pub struct DecodedFrame {
 ///
 /// The jitterbuffer owns packet reordering and the depayloader waits for a
 /// keyframe after loss. Decoded samples are never clock-paced: the native
-/// presenter owns display timing. GPU surfaces are downloaded to RGBA in this
+/// presenter owns display timing. GPU surfaces are downloaded to BGRA in this
 /// first implementation; the caller uploads those pixels for wgpu rendering.
 pub struct RtpVideoDecoder {
     // Stop streaming tasks before removing their keyframe-event probe.
@@ -202,7 +202,6 @@ impl RtpVideoDecoder {
         };
         let (width, height) = sample.dimensions()?;
         let (offset, stride) = sample.layout(width, height)?;
-        // RGBA has the same four-byte packed row layout as capture's BGRA.
         let pixels = packed_bgra(&sample.bytes()?, width, height, offset, stride)?;
         Ok(Some(DecodedFrame {
             width,

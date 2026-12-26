@@ -29,16 +29,32 @@ fn rotated_vertex(index: u32, quarter_turns: u32) -> VertexOutput {
     return textureSample(picture, picture_sampler, in.uv);
 }
 
-// Full-range BT.709 as produced by the encoder. A single set of normalized
-// coordinates samples either full-resolution or subsampled chroma planes.
+// Planar inputs use the red channels of two R8 textures. Interleaved
+// inputs bind the same RG8 texture twice and select UV or VU below.
 @group(0) @binding(2) var cb_plane: texture_2d<f32>;
 @group(0) @binding(3) var cr_plane: texture_2d<f32>;
+struct Conversion {
+    // Luma scale, black level, interleaved flag, VU flag.
+    levels: vec4f,
+    // Cr to red, Cb and Cr to green (negated below), Cb to blue.
+    coefficients: vec4f,
+}
+@group(0) @binding(4) var<uniform> conversion: Conversion;
 
 fn sample_yuv(uv: vec2f) -> vec3f {
-    let y = textureSample(picture, picture_sampler, uv).r;
-    let cb = textureSample(cb_plane, picture_sampler, uv).r - 128. / 255.;
-    let cr = textureSample(cr_plane, picture_sampler, uv).r - 128. / 255.;
-    return clamp(vec3f(y + 1.5748 * cr, y - 0.187324 * cb - 0.468124 * cr, y + 1.8556 * cb), vec3f(0.), vec3f(1.));
+    let levels = conversion.levels;
+    let y = (textureSample(picture, picture_sampler, uv).r - levels.y) * levels.x;
+    let pair = textureSample(cb_plane, picture_sampler, uv).rg;
+    var chroma = pair;
+    if levels.z == 0. {
+        chroma.y = textureSample(cr_plane, picture_sampler, uv).r;
+    } else if levels.w != 0. {
+        chroma = pair.gr;
+    }
+    let cb = chroma.x - 128. / 255.;
+    let cr = chroma.y - 128. / 255.;
+    let k = conversion.coefficients;
+    return clamp(vec3f(y + k.x * cr, y - k.y * cb - k.z * cr, y + k.w * cb), vec3f(0.), vec3f(1.));
 }
 
 @fragment fn fragment_yuv_unorm(in: VertexOutput) -> @location(0) vec4f {

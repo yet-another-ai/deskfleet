@@ -11,11 +11,13 @@ use std::time::{Duration, Instant};
 mod recovery;
 
 /// Snapshot of presentation demand for one decoder poll. Coalescing happens
-/// after decoding references, before copying output into a packed frame.
+/// after decoding references, before copying or uploading the output.
 #[derive(Default)]
 pub(crate) struct OutputDemand {
     pub(crate) pending: bool,
     pub(crate) skipped: u64,
+    #[cfg(any(target_os = "windows", target_os = "android", target_env = "ohos"))]
+    pub(crate) target: Option<std::sync::Arc<crate::GpuTarget>>,
 }
 
 const REORDER: Duration = Duration::from_millis(150);
@@ -555,7 +557,7 @@ mod tests {
         let mut a = primed();
         let mut demand = OutputDemand {
             pending: true,
-            skipped: 0,
+            ..Default::default()
         };
         a.push(&packet(65535, 90, true, &[0x41, 1])).unwrap();
         a.push(&packet(0, 180, true, &[28, 0x41, 3])).unwrap();
