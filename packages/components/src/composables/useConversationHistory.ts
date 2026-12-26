@@ -32,13 +32,24 @@ export function useConversationHistory(
   provide(transcriptNavigationKey, navigation)
   provide(printingConversationKey, computed(() => !!history()?.view.printing))
   let generation = 0
-  let pendingEdge: { direction: "earlier" | "later"; height: number; viewport: number } | undefined
+  let pendingEdge: { direction: "earlier" | "later"; height: number; viewport: number; layoutTop?: number } | undefined
   const locating = ref(false)
   let retry: (() => Promise<unknown>) | undefined
   let printing: (() => void) | undefined
+  function cancelEdge() {
+    pendingEdge = undefined
+  }
+  function measureEdge() {
+    const root = scroller.value
+    if (!pendingEdge || !root) return
+    if (pendingEdge.height === root.scrollHeight && pendingEdge.viewport === root.clientHeight) return
+    pendingEdge.height = root.scrollHeight
+    pendingEdge.viewport = root.clientHeight
+    pendingEdge.layoutTop = root.scrollTop
+  }
   function reset() {
     generation++
-    pendingEdge = undefined
+    cancelEdge()
     locating.value = false
     retry = undefined
     printing?.()
@@ -108,6 +119,8 @@ export function useConversationHistory(
     const view = history()?.view
     const root = scroller.value
     if (!view || !root) return
+    // A resize-induced scroll can run before the ResizeObserver callback.
+    measureEdge()
     const virtualTop = gesture ? undefined : navigation.value?.takeVirtualTop()
     if (virtualTop !== undefined) {
       // A single event may combine anchor compensation with a reader scroll.
@@ -129,8 +142,8 @@ export function useConversationHistory(
       // A resize can move the viewport away from an edge without any
       // reader input. Only a reversal or a scroll in stable geometry
       // supersedes the request. Virtualizer adjustments were handled above.
-      const stable = pendingEdge.height === root.scrollHeight && pendingEdge.viewport === root.clientHeight
-      if (direction !== pendingEdge.direction && (gesture || stable)) pendingEdge = undefined
+      if (direction !== pendingEdge.direction && (gesture || pendingEdge.layoutTop !== root.scrollTop)) cancelEdge()
+      else pendingEdge.layoutTop = undefined
       return
     }
     if (view.paging) return
@@ -245,5 +258,5 @@ export function useConversationHistory(
     event.preventDefault()
     void printAll()
   })
-  return { capture, remember, restore, searchHistory, revealMatch, locate, edge, page, retry: () => retry?.() }
+  return { capture, remember, restore, searchHistory, revealMatch, locate, edge, cancelEdge, measureEdge, page, retry: () => retry?.() }
 }

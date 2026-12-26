@@ -2653,7 +2653,7 @@ test("a backlog receipt inside the previous answer is never a restore or search 
   expect(batches).toEqual(["1", "15"])
 })
 
-test.each(["reversal", "resize"])("a %s while paging within one row preserves the reader's intent", async change => {
+test.each(["reversal", "resize", "reversal after resize"])("a %s while paging within one row preserves the reader's intent", async change => {
   accelerated = true
   pagedSession()
   const store = useAgentSessionsStore()
@@ -2668,9 +2668,13 @@ test.each(["reversal", "resize"])("a %s while paging within one row preserves th
     setup() {
       history = useConversationHistory(() => ({
         view, store, prepare: async () => {
-          if (change === "resize") height += 200
+          if (change !== "reversal") height += 200
           root.scrollTop = 200
           history.edge("later")
+          if (change === "reversal after resize") {
+            root.scrollTop = 350
+            history.edge("later")
+          }
         },
       }), ref(root), ref(false))
       return () => null
@@ -2680,7 +2684,7 @@ test.each(["reversal", "resize"])("a %s while paging within one row preserves th
     store.setHistoryAnchor("30", original[0]!.seq)
     expect(await history.page("earlier")).toBe(change === "resize")
     expect(view.paging).toBe(false)
-    expect(root.scrollTop).toBe(200)
+    expect(root.scrollTop).toBe(change === "reversal after resize" ? 350 : 200)
     if (change === "resize") expect(view.events[0]!.seq).toBe("79")
     else expect(view.events).toBe(original)
     expect(view.pageError).toBeUndefined()

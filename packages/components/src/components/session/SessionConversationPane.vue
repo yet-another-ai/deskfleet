@@ -170,6 +170,7 @@ function followSpringToBottom(el: HTMLElement): void {
 }
 
 async function scrollToBottom() {
+  navigation.cancelEdge()
   if (props.history?.view.hasLater && !await navigation.page("latest")) return
   followBottom.value = true
   saveReading(props.readingId)
@@ -237,7 +238,10 @@ function followLatest() {
   else el.scrollTo({ top: el.scrollHeight })
 }
 // Realizing history rows and loading their media can resize the transcript between revisions.
-useResizeObserver(content, followLatest)
+useResizeObserver([content, scroller], () => {
+  navigation.measureEdge()
+  followLatest()
+})
 watch([() => props.revision, () => props.loading, awaitingHistory], () => {
   if (restoringScroll) restoreReading()
   else followLatest()

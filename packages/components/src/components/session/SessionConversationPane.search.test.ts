@@ -163,6 +163,21 @@ test("wheel paging waits for a nested tool output to reach the requested edge", 
   expect(pageHistory.mock.calls.map(call => call[1])).toEqual(["earlier", "later"])
 })
 
+test("jumping to the attached live end cancels a pending prepend before the spring runs", async () => {
+  const { root, view, pane, pageHistory } = await shortHistory()
+  view.hasLater = false
+  const pending = Promise.withResolvers<boolean>()
+  pageHistory.mockReturnValueOnce(pending.promise)
+  await root.trigger("wheel", { deltaY: -70 })
+  const mayPublish = pageHistory.mock.calls[0]![3]!
+  expect(mayPublish()).toBe(true)
+  await pane.get("[data-scroll-to-bottom]").trigger("click")
+  expect(mayPublish()).toBe(false)
+  expect(pageHistory).toHaveBeenCalledTimes(1)
+  pending.resolve(false)
+  await flushPromises()
+})
+
 test("a short transcript accepts paging keys and vertical swipes without stealing control keys", async () => {
   const { root, pageHistory } = await shortHistory()
   const button = document.createElement("button")
