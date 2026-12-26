@@ -17,6 +17,10 @@ export interface ConversationHistory {
 
 type Anchor = NonNullable<ConversationReading["scroll"]>["anchor"]
 
+function atEdge(root: HTMLElement, direction: "earlier" | "later") {
+  return direction === "earlier" ? root.scrollTop <= 1 : root.scrollHeight - root.clientHeight - root.scrollTop <= 1
+}
+
 /** Session-specific paging. Local transcripts (including tickets) still use
  * the virtualizer and the same navigation API without a journal. */
 export function useConversationHistory(
@@ -70,7 +74,10 @@ export function useConversationHistory(
     const firstRow = target === "earlier" ? navigation.value?.rows.value[0]?.id : undefined
     const root = scroller.value
     const prepend = firstRow && root ? { fromEnd: root.scrollHeight - root.scrollTop } : undefined
-    const success = source.prepare ? await source.store.pageHistory(id, target, source.prepare) : await source.store.pageHistory(id, target)
+    const success = target === "earlier" || target === "later"
+      ? await source.store.pageHistory(id, target, source.prepare, () =>
+          current === generation && !!root && root === scroller.value && atEdge(root, target))
+      : source.prepare ? await source.store.pageHistory(id, target, source.prepare) : await source.store.pageHistory(id, target)
     await nextTick()
     if (current !== generation || source.view !== history()?.view) return false
     if (source.view.pageError) retry = () => page(target)
@@ -82,11 +89,11 @@ export function useConversationHistory(
     return success
   }
 
-  function edge(direction: "earlier" | "later", wheel?: WheelEvent) {
+  function edge(direction: "earlier" | "later", gesture?: Event) {
     const view = history()?.view
     const root = scroller.value
     if (!view || !root) return
-    const virtualTop = wheel ? undefined : navigation.value?.takeVirtualTop()
+    const virtualTop = gesture ? undefined : navigation.value?.takeVirtualTop()
     if (virtualTop !== undefined) {
       // A single event may combine anchor compensation with a reader scroll.
       if (root.scrollTop === virtualTop) return
@@ -95,17 +102,18 @@ export function useConversationHistory(
     if (view.paging || view.loading || view.pageError || printing || locating.value) return
     // A page may replace every row. Crossing before the reader reaches the
     // edge skips unread content, especially on windows shorter than 600px.
-    if (direction === "earlier" ? !view.hasEarlier || root.scrollTop > 1
-      : !view.hasLater || root.scrollHeight - root.clientHeight - root.scrollTop > 1) return
-    if (wheel) {
-      for (const node of wheel.composedPath()) {
+    if (!(direction === "earlier" ? view.hasEarlier : view.hasLater) || !atEdge(root, direction)) return
+    if (gesture) {
+      for (const node of gesture.composedPath()) {
         if (node === root) break
-        if (node instanceof HTMLElement && node.scrollHeight > node.clientHeight && /^(auto|scroll)$/.test(getComputedStyle(node).overflowY)) return
+        if (node instanceof HTMLElement && node.scrollHeight > node.clientHeight
+          && !atEdge(node, direction) && /^(auto|scroll)$/.test(getComputedStyle(node).overflowY)) return
       }
       remember(capture())
     }
     followBottom.value = false
     void page(direction)
+    return true
   }
   // A short page can produce no scroll event. Only retry when the edge we
   // want to extend moves, not on each new chunk at the live end.

@@ -113,7 +113,7 @@ test("a cached preview waits for the authoritative suffix before restoring the r
   expect(wrapper!.get("[data-session-scroll-viewport]").element.scrollTop).toBe(17)
 })
 
-test("a wheel can leave a short page and reverse at the joining edge without a scroll event", async () => {
+async function shortHistory() {
   const snapshot = agentSnapshot()
   const view = reactive({
     snapshot, events: [agentEvent(2, "input", agentInput())], loading: false, error: null,
@@ -122,21 +122,61 @@ test("a wheel can leave a short page and reverse at the joining edge without a s
   const pageHistory = vi.fn<ConversationHistory["store"]["pageHistory"]>().mockResolvedValue(true)
   const pane = await mountPane([], "30", { view, store: { pageHistory, finishPrint: vi.fn(), scanHistory: vi.fn(), setHistoryAnchor: vi.fn() } })
   const root = pane.get<HTMLElement>("[data-session-scroll-viewport]")
+  return { view, pane, root, pageHistory }
+}
+
+test("a wheel can leave a short page and reverse at the joining edge without a scroll event", async () => {
+  const { view, pane, root, pageHistory } = await shortHistory()
   let height = 600
   Object.defineProperties(root.element, { clientHeight: { value: 600 }, scrollHeight: { get: () => height } })
   await root.trigger("wheel", { deltaY: -70 })
-  expect(pageHistory).toHaveBeenCalledExactlyOnceWith("30", "earlier")
+  expect(pageHistory).toHaveBeenCalledExactlyOnceWith("30", "earlier", undefined, expect.any(Function))
   height = 1800
   root.element.scrollTop = 1200
   await root.trigger("wheel", { deltaY: -70 })
   await root.trigger("wheel", { deltaY: 70, ctrlKey: true })
   expect(pageHistory).toHaveBeenCalledTimes(1)
   await root.trigger("wheel", { deltaY: 70 })
-  expect(pageHistory).toHaveBeenNthCalledWith(2, "30", "later")
+  expect(pageHistory).toHaveBeenNthCalledWith(2, "30", "later", undefined, expect.any(Function))
   view.paging = true
   await root.trigger("wheel", { deltaY: 70 })
   expect(pageHistory).toHaveBeenCalledTimes(2)
   expect(pane.text()).not.toContain("Restoring conversation")
+})
+
+test("wheel paging waits for a nested tool output to reach the requested edge", async () => {
+  const { root, pageHistory } = await shortHistory()
+  const output = document.createElement("div")
+  output.style.overflowY = "auto"
+  Object.defineProperties(output, { clientHeight: { value: 100 }, scrollHeight: { value: 500 } })
+  root.element.append(output)
+  const wheel = (deltaY: number) => output.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY }))
+  output.scrollTop = 180
+  wheel(-70)
+  wheel(70)
+  expect(pageHistory).not.toHaveBeenCalled()
+  output.scrollTop = 0
+  wheel(-70)
+  output.scrollTop = 400
+  wheel(70)
+  expect(pageHistory.mock.calls.map(call => call[1])).toEqual(["earlier", "later"])
+})
+
+test("a short transcript accepts paging keys and vertical swipes without stealing control keys", async () => {
+  const { root, pageHistory } = await shortHistory()
+  const button = document.createElement("button")
+  root.element.append(button)
+  button.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: " " }))
+  await root.trigger("keydown", { key: "ArrowUp", metaKey: true })
+  expect(pageHistory).not.toHaveBeenCalled()
+  await root.trigger("keydown", { key: "PageUp" })
+  await root.trigger("keydown", { key: "PageDown" })
+  for (const clientY of [200, 0]) {
+    await root.trigger("touchstart", { touches: [{ clientX: 10, clientY: 100 }] })
+    await root.trigger("touchmove", { touches: [{ clientX: 10, clientY }] })
+    await root.trigger("touchend", { touches: [] })
+  }
+  expect(pageHistory.mock.calls.map(call => call[1])).toEqual(["earlier", "later", "earlier", "later"])
 })
 
 test.each([700, 680])("a prepend does not page back when the first scroll event reports %i px", async top => {
@@ -172,12 +212,12 @@ test.each([700, 680])("a prepend does not page back when the first scroll event 
   // The browser may coalesce the adjustment and a further upward scroll.
   root.element.scrollTop = top
   await root.trigger("scroll")
-  expect(pageHistory).toHaveBeenCalledExactlyOnceWith("30", "earlier")
+  expect(pageHistory).toHaveBeenCalledExactlyOnceWith("30", "earlier", undefined, expect.any(Function))
   root.element.scrollTop = 660
   await root.trigger("scroll")
   root.element.scrollTop = 700
   await root.trigger("scroll")
-  expect(pageHistory).toHaveBeenNthCalledWith(2, "30", "later")
+  expect(pageHistory).toHaveBeenNthCalledWith(2, "30", "later", undefined, expect.any(Function))
 })
 
 test("Ctrl+F expands collapsed thoughts, navigates matches, and manages CSS highlights", async () => {

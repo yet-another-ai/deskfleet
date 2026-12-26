@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ArrowDown } from "@lucide/vue"
-import { useElementSize, useEventListener, useResizeObserver, useScroll, useTimeoutFn, watchImmediate } from "@vueuse/core"
+import { useElementSize, useEventListener, useResizeObserver, useScroll, useSwipe, useTimeoutFn, watchImmediate } from "@vueuse/core"
 import { computed, nextTick, onBeforeUnmount, onScopeDispose, provide, ref, useTemplateRef, watch } from "vue"
 import { useI18n } from "vue-i18n"
 import { useRoute } from "vue-router"
@@ -121,13 +121,32 @@ const { arrivedState, directions } = useScroll(scroller, {
   },
 })
 
-// Neither a short page of collapsed tools nor a reversal at the joining
-// edge of a replacement page can produce a native scroll event.
+// Native scrolling cannot report an outward gesture at an edge, including
+// either direction on a short page of collapsed tools.
+function pageOutward(direction: "earlier" | "later", event: Event) {
+  if (!props.history || restoringScroll || followingSpring || props.pauseFollow || event.defaultPrevented) return
+  return navigation.edge(direction, event)
+}
 useEventListener(scroller, "wheel", event => {
-  if (!props.history || restoringScroll || followingSpring || props.pauseFollow
-    || event.ctrlKey || event.shiftKey || event.defaultPrevented || !event.deltaY) return
-  navigation.edge(event.deltaY < 0 ? "earlier" : "later", event)
+  if (event.ctrlKey || event.shiftKey || !event.deltaY) return
+  pageOutward(event.deltaY < 0 ? "earlier" : "later", event)
 }, { passive: true })
+useEventListener(scroller, "keydown", event => {
+  if (event.target !== scroller.value || event.ctrlKey || event.metaKey || event.altKey) return
+  const key = event.key === " " ? (event.shiftKey ? "PageUp" : "PageDown") : event.key
+  const earlier = ["ArrowUp", "PageUp", "Home"].includes(key)
+  if (!earlier && !["ArrowDown", "PageDown", "End"].includes(key)) return
+  if (pageOutward(earlier ? "earlier" : "later", event)) event.preventDefault()
+})
+let swipeStart: number | undefined
+useSwipe(scroller, {
+  onSwipeStart() { swipeStart = scroller.value?.scrollTop },
+  onSwipeEnd(event, direction) {
+    // A swipe that moved the pane already went through the scroll handler.
+    if (event.type !== "touchend" || event.touches.length || scroller.value?.scrollTop !== swipeStart) return
+    if (direction === "up" || direction === "down") pageOutward(direction === "down" ? "earlier" : "later", event)
+  },
+})
 
 function cancelSpring(): void {
   followingSpring?.cancel()

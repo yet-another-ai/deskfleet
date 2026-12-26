@@ -1608,8 +1608,9 @@ replacement, both in-flight reads, volatile previews and a display batch.
 The limit measures event data separately from snapshots, indexes and
 renderer heap usage. Automatic paging to fill a short viewport only adds
 events that fit alongside the displayed history. An explicit scroll crosses
-pages at the viewport edge. A wheel gesture there can page even if a short
-window has no scrollbar. Scroll adjustments after a page change or a new
+pages at the viewport edge. Wheel, keyboard and touch gestures there can
+page even if a short window has no scrollbar. Leaving the edge during a
+read cancels the swap. Scroll adjustments after a page change or a new
 measurement do not trigger edge paging.
 The journal publishes an already fitted page without cutting it again from
 the live end. A prepend normally retains the visible row. If prepending
