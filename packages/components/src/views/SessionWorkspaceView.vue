@@ -143,7 +143,11 @@ watch(surfaceStorageKey, key => {
   }))!
   mobileGithubStore = mobileFlag
   const panels = desktopLayout.value?.panels
-  githubOpen.value = Boolean(mobileFlag.value || (panels && "github" in panels))
+  githubOpen.value = Boolean(
+    layout.shellScope.panel?.id === "github"
+    || mobileFlag.value
+    || (panels && "github" in panels),
+  )
 }, { immediate: true, flush: "sync" })
 
 function setGithubOpen(open: boolean): void {

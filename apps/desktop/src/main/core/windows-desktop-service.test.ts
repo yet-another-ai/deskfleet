@@ -20,7 +20,7 @@ test("Windows desktop service IPC exposes only fixed validated operations", asyn
   const svc = provideWindowsDesktopService(container)
   await svc.controller.replace(() => controller as unknown as WindowsDesktopServiceController)
   await resolve({ ipc: svc.ipc })
-  const api = createDesktopRendererClient(bridge, () => {}, { main: ctx, window: ctx }).api.windowsDesktopService!
+  const api = createDesktopRendererClient(bridge, () => {}, { main: ctx }).api.windowsDesktopService!
 
   for (const value of [undefined, "install", "true", {}, 1]) {
     await expect(api.setEnabled(value as never)).rejects.toThrow("boolean")

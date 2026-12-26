@@ -23,7 +23,7 @@ import type { UpdateApi, UpdateState } from "@deskfleet/client/updates"
 import type { WindowsDesktopServiceApi, WindowsDesktopServiceState } from "@deskfleet/client/windows-desktop-service"
 
 export {
-  MAIN_IPC_CHANNEL, MAIN_IPC_ERROR_CHANNEL, WINDOW_IPC_CHANNEL, WINDOW_IPC_ERROR_CHANNEL,
+  MAIN_IPC_CHANNEL, MAIN_IPC_ERROR_CHANNEL,
   REMOTE_CONTROL_MINI_IPC_CHANNEL, REMOTE_CONTROL_MINI_IPC_ERROR_CHANNEL,
   TRANSFER_MINI_IPC_CHANNEL, TRANSFER_MINI_IPC_ERROR_CHANNEL,
   type DesktopIpcBridge, type RemoteControlMiniIpcBridge, type TransferMiniIpcBridge,

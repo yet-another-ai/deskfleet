@@ -41,7 +41,7 @@ async function fixture() {
   })
   const { container, ctx, stop, resolve } = createTestMainContainer({ provide: [[httpCentralSystemKey, central]] })
   await resolve({ ipc: provideNativeDesktop(container) })
-  const { api } = createDesktopRendererClient(bridge, () => {}, { main: ctx, window: ctx })
+  const { api } = createDesktopRendererClient(bridge, () => {}, { main: ctx })
   return { central, viewer, close: stop, api }
 }
 

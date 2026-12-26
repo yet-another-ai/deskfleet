@@ -810,7 +810,7 @@ test("Session menus open new windows on desktop, web, and multi-window mobile wh
 
   const mainPinia = hydrate()
   const wrapper = await mountApp(`/sessions/${sessionId}`, mainPinia, true)
-  const expectedUrl = `${window.location.origin}${window.location.pathname}#/sessions/${sessionId}?window=session&machineId=local-daemon`
+  const expectedUrl = `${window.location.origin}${window.location.pathname}#/sessions/${sessionId}?window=chromeless&machine=local-daemon`
   await wrapper.get(`aside section[data-machine-id="local-daemon"] a[href="#/sessions/${sessionId}"]`).trigger("contextmenu", { button: 2, clientX: 24, clientY: 48 })
   await flushPromises()
   await new DOMWrapper(document.body).get('[data-session-action="open-in-new-window"]').trigger("click"); await flushPromises()
@@ -828,7 +828,7 @@ test("Session menus open new windows on desktop, web, and multi-window mobile wh
   expect(openSpy).toHaveBeenLastCalledWith(expectedUrl, "_blank", "popup,width=1120,height=780")
   wrapper.unmount()
 
-  const standalone = await mountApp(`/sessions/${sessionId}?window=session`, hydrate(), true)
+  const standalone = await mountApp(`/sessions/${sessionId}?window=chromeless`, hydrate(), true)
   expect(standalone.find(".deskfleet-windows").exists()).toBe(true)
   expect(standalone.find("aside [data-sidebar-scroll-area]").exists()).toBe(false)
   expect(standalone.find('[aria-label="Hide sidebar"]').exists()).toBe(false)

@@ -1,9 +1,7 @@
 import { useBreakpoints, useLocalStorage } from "@vueuse/core"
 import { defineStore } from "pinia"
-import { computed, markRaw, onScopeDispose, ref, shallowRef, watch } from "vue"
+import { computed, markRaw, onScopeDispose, ref, watch } from "vue"
 import type { AgentSessionContext } from "@deskfleet/protocol/agent"
-import type { FileResourceRequest } from "@deskfleet/client/files"
-import { parseSessionWindowHash } from "@deskfleet/client/session-window"
 import { router } from "../router/index.ts"
 import { usePlatformClient } from "../composables/usePlatformClient.ts"
 import { createHiddenWorkspaces } from "../composables/useHiddenWorkspaces.ts"
@@ -11,52 +9,39 @@ import { createSidebarFilter } from "../composables/useSidebarFilter.ts"
 import { createSidebarFolders } from "../composables/useSidebarFolders.ts"
 import { createSidebarOrder } from "../composables/useSidebarOrder.ts"
 import { createSidebarPanel, panelForRouteName } from "../composables/useSidebarPanel.ts"
-import type { PreviewDescriptor, PreviewSource } from "../services/preview.ts"
-
-export interface ResourceWindowItem {
-  request: FileResourceRequest
-  title?: string
-  source?: PreviewSource
-}
-export type SessionWindowRequest =
-  | { id: number; kind: "preview"; item: PreviewDescriptor; reuseExisting?: boolean }
-  | { id: number; kind: "resource"; item: ResourceWindowItem; reuseExisting?: boolean }
-type NewSessionWindowRequest =
-  | { kind: "preview"; item: PreviewDescriptor; reuseExisting?: boolean }
-  | { kind: "resource"; item: ResourceWindowItem; reuseExisting?: boolean }
-
-let nextWindowRequestId = 1
+import { createShellScope, resolveInitialWindowDescriptor } from "../services/shell-scope.ts"
 
 export const useLayoutStore = defineStore("layout", () => {
   const sidebarOrder = markRaw(createSidebarOrder())
   const hiddenWorkspaces = markRaw(createHiddenWorkspaces())
   const sidebarFolders = markRaw(createSidebarFolders())
   const platformClient = usePlatformClient()
-  const standaloneSession = ref(
-    !platformClient.mobile && (
-      parseSessionWindowHash(window.location.hash) !== undefined
-      || router.currentRoute.value.query.window === "session"
-    ),
+  const initialDescriptor = resolveInitialWindowDescriptor(
+    window.location.hash,
+    router.currentRoute.value,
+    platformClient.mobile,
   )
-  // Per-device preferences; they fall back to the defaults when storage is unavailable.
+  const shellScope = computed(() => createShellScope(initialDescriptor))
+
+  // Per-device preferences; scoped windows keep independent transient open state so they do not mutate main preferences.
   const desktopSidebarOpen = useLocalStorage("deskfleet.sidebar-open", true)
+  const scopedSidebarOpen = ref(true)
   const sidebarWidth = useLocalStorage("deskfleet.sidebar-width", 260)
-  const compact = useBreakpoints({ desktop: 1024 }).smaller("desktop")
+  const compact = useBreakpoints({ desktop: 768 }).smaller("desktop")
   const compactPanel = ref<"sidebar" | "details" | null>(null)
   const detailsOpenRequest = ref(0)
-  const sessionWindowRequest = shallowRef<SessionWindowRequest>()
-  const sessionWindowsAvailable = computed(() =>
-    router.currentRoute.value.name === "session" || router.currentRoute.value.name === "workspace-agent",
-  )
-  const previewWindowsAvailable = computed(() =>
-    sessionWindowsAvailable.value || router.currentRoute.value.name === "machine-control",
-  )
   const sidebarOpen = computed({
-    get: () => standaloneSession.value ? false : compact.value ? compactPanel.value === "sidebar" : desktopSidebarOpen.value,
+    get: () => {
+      if (shellScope.value.chromeless) return false
+      if (compact.value) return compactPanel.value === "sidebar"
+      return shellScope.value.showGlobalNavigation ? desktopSidebarOpen.value : scopedSidebarOpen.value
+    },
     set: value => {
-      if (standaloneSession.value) return
-      if (!compact.value) desktopSidebarOpen.value = value
-      else if (value) compactPanel.value = "sidebar"
+      if (shellScope.value.chromeless) return
+      if (!compact.value) {
+        if (shellScope.value.showGlobalNavigation) desktopSidebarOpen.value = value
+        else scopedSidebarOpen.value = value
+      } else if (value) compactPanel.value = "sidebar"
       else if (compactPanel.value === "sidebar") compactPanel.value = null
     },
   })
@@ -74,7 +59,7 @@ export const useLayoutStore = defineStore("layout", () => {
   const sidebarPanel = markRaw(createSidebarPanel(panelForRouteName(router.currentRoute.value.name) ?? "conversations"))
 
   function toggleSidebar(): void {
-    if (standaloneSession.value) return
+    if (shellScope.value.chromeless) return
     sidebarOpen.value = !sidebarOpen.value
   }
   function toggleDetails(): void {
@@ -84,28 +69,15 @@ export const useLayoutStore = defineStore("layout", () => {
     if (compact.value) compactPanel.value = "details"
     else detailsOpenRequest.value++
   }
-  function requestSessionWindow(request: NewSessionWindowRequest): boolean {
-    if (!previewWindowsAvailable.value) return false
-    const current = router.currentRoute.value
-    const routeSessionId = current.name === "session" ? current.params.sessionId : undefined
-    const sourceSessionId = request.item.source?.sessionId
-      ?? (request.kind === "resource" ? request.item.request.sessionId : undefined)
-    if (routeSessionId && sourceSessionId && sourceSessionId !== routeSessionId) return false
-    sessionWindowRequest.value = { id: nextWindowRequestId++, ...request } as SessionWindowRequest
-    return true
-  }
 
   return {
     compact,
     closeCompactPanel,
-    standaloneSession,
+    shellScope,
     sidebarOpen,
     sidebarWidth,
     detailsOpen,
     detailsOpenRequest,
-    sessionWindowsAvailable,
-    previewWindowsAvailable,
-    sessionWindowRequest,
     conversationPath,
     sessionContext,
     sidebarFilter,
@@ -116,6 +88,5 @@ export const useLayoutStore = defineStore("layout", () => {
     toggleSidebar,
     toggleDetails,
     requestDetailsOpen,
-    requestSessionWindow,
   }
 })

@@ -146,7 +146,7 @@ test("routes to exact (machineId, sessionId) when machines share numeric session
   await flushPromises()
   document.querySelector<HTMLButtonElement>("[data-share-send]")!.click()
   await vi.waitFor(() => expect(pendingSessionShare.value).toMatchObject({ shareId: "share-1", teamId: "team-1", machineId: "m2", sessionId: "1", message: "Please review" }))
-  expect(push).not.toHaveBeenCalled()
+  expect(push).toHaveBeenCalledExactlyOnceWith({ name: "session", params: { sessionId: "1" }, query: { machine: "m2", team: "team-1" } })
   expect(files.enqueue).not.toHaveBeenCalled()
 })
 

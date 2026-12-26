@@ -1,11 +1,21 @@
-import { getActivePinia } from "pinia"
-import { nextTick, ref } from "vue"
+import { hasInjectionContext, nextTick, ref } from "vue"
 import type { RouteLocationNormalizedLoadedGeneric } from "vue-router"
+import { useOptionalMachineClient } from "../composables/usePlatformClient.ts"
+import { getActivePreviewSdk, getActiveUiShell, type UiShellHandle } from "../core/container.ts"
 import { router } from "../router/index.ts"
-import type { UiShellHandle } from "../core/container.ts"
-import { previewResourceRequestFromQuery, previewResourceRequestToQuery, resolvePreviewKind, type PreviewDescriptor, type PreviewSource } from "../services/preview.ts"
+import type { ResourceWindowItem } from "../sdk/preview.ts"
+import type { OpenCustomWindowRequest } from "../sdk/windows.ts"
 import { scrollToConversationEntry } from "../services/conversation-locate.ts"
-import { useLayoutStore, type ResourceWindowItem } from "./layout.ts"
+import {
+  previewResourceRequestFromQuery,
+  previewResourceRequestToQuery,
+  resolvePreviewKind,
+  type PreviewDescriptor,
+  type PreviewSource,
+} from "../services/preview.ts"
+import { useLayoutStore } from "./layout.ts"
+
+export type { ResourceWindowItem } from "../sdk/preview.ts"
 
 export interface PreviewLocateRequest extends PreviewSource {
   id: number
@@ -14,13 +24,28 @@ export interface PreviewLocateRequest extends PreviewSource {
 
 export const pendingPreviewLocate = ref<PreviewLocateRequest | null>(null)
 
-const PREVIEW_WINDOW_CHANNEL = "deskfleet.preview-window"
 let nextLocateRequestId = 1
 let locatedTimer: ReturnType<typeof setTimeout> | undefined
 
+function buildPreviewOpenTarget(
+  sourceSessionId: string | undefined,
+  machineId?: string,
+): OpenCustomWindowRequest["target"] | false {
+  const current = router.currentRoute.value
+  const routeSessionId = current.name === "session" && typeof current.params?.sessionId === "string"
+    ? current.params.sessionId
+    : undefined
+  if (routeSessionId && sourceSessionId && sourceSessionId !== routeSessionId) return false
+  if (!routeSessionId && !machineId) return undefined
+  return {
+    ...(routeSessionId ? { sessionId: routeSessionId } : {}),
+    ...(machineId ? { machineId } : {}),
+  }
+}
+
 export async function focusPreview(item: PreviewDescriptor): Promise<void> {
   const layout = useLayoutStore()
-  if (layout.compact && layout.requestSessionWindow({ kind: "preview", item })) return
+  if (layout.compact && openPreviewFromAction(item)) return
   layout.sidebarOpen = true
   const current = router.currentRoute.value
   await router.push({
@@ -65,48 +90,42 @@ export function focusedPreviewFromRoute(
   return { kind, content, text, title, mimeType, source, resourceRequest }
 }
 
-type LayoutStore = ReturnType<typeof useLayoutStore>
-
-function resolveLayoutStore(): LayoutStore | undefined {
-  return getActivePinia() ? useLayoutStore() : undefined
-}
-
-function cloneResourceWindowItem(item: ResourceWindowItem): ResourceWindowItem {
-  const request: ResourceWindowItem["request"] = {
-    target: { ...item.request.target },
-    sessionId: item.request.sessionId,
-    uri: item.request.uri,
-  }
-  if (item.request.basePath !== undefined) request.basePath = item.request.basePath
-  return {
-    request,
-    ...(item.title ? { title: item.title } : {}),
-    ...(item.source ? { source: { ...item.source } } : {}),
-  }
-}
-
-/** Session renderers open previews as desktop tabs or mobile views. */
-export function openPreviewFromAction(item: PreviewDescriptor): boolean {
-  return resolveLayoutStore()?.requestSessionWindow({ kind: "preview", item }) ?? false
+/** Session renderers open previews as desktop tabs or mobile views via `previewSdkKey`. */
+export function openPreviewFromAction(
+  item: PreviewDescriptor,
+  shell: UiShellHandle | undefined = getActiveUiShell(),
+  machineId?: string,
+): boolean {
+  const target = buildPreviewOpenTarget(item.source?.sessionId, machineId)
+  if (target === false) return false
+  return getActivePreviewSdk(shell)?.openPreview(item, { target }) ?? false
 }
 
 /** Session resource links open in a preview tab first and resolve workspace/type inside the tab. */
-export function openResourceFromAction(item: ResourceWindowItem): boolean {
-  return resolveLayoutStore()?.requestSessionWindow({ kind: "resource", item: cloneResourceWindowItem(item) }) ?? false
+export function openResourceFromAction(
+  item: ResourceWindowItem,
+  shell: UiShellHandle | undefined = getActiveUiShell(),
+  machineId?: string,
+): boolean {
+  const sourceSessionId = item.source?.sessionId ?? item.request.sessionId
+  const target = buildPreviewOpenTarget(sourceSessionId, machineId)
+  if (target === false) return false
+  return getActivePreviewSdk(shell)?.openResource(item, { target }) ?? false
 }
 
 /**
- * Capture the component's Pinia layout store during setup so click and broadcast
- * handlers still target its machine runtime after another Pinia becomes active.
+ * Capture the component's UI shell and machine target during setup so click handlers
+ * target its own machine runtime even when another runtime becomes active.
  */
 export function usePreviewActions() {
-  const layout = resolveLayoutStore()
+  const shell = hasInjectionContext() ? getActiveUiShell() : undefined
+  const machineId = useOptionalMachineClient()?.target?.id
   return {
     openPreviewFromAction(item: PreviewDescriptor): boolean {
-      return layout?.requestSessionWindow({ kind: "preview", item }) ?? false
+      return openPreviewFromAction(item, shell, machineId)
     },
     openResourceFromAction(item: ResourceWindowItem): boolean {
-      return layout?.requestSessionWindow({ kind: "resource", item: cloneResourceWindowItem(item) }) ?? false
+      return openResourceFromAction(item, shell, machineId)
     },
   }
 }
@@ -162,39 +181,4 @@ export async function locatePreviewInMainView(content: string, source?: PreviewS
   }
   await nextTick()
   return performPreviewLocateDom(request)
-}
-
-function broadcast(message: object): void {
-  try {
-    const channel = new BroadcastChannel(PREVIEW_WINDOW_CHANNEL)
-    channel.postMessage(message)
-    channel.close()
-  } catch { /* BroadcastChannel is optional in non-browser environments. */ }
-}
-
-export function broadcastPreviewLocate(content: string, source?: PreviewSource): void {
-  broadcast({ type: "locate", content, source })
-}
-
-export function broadcastPreviewTab(item: PreviewDescriptor): void {
-  broadcast({ type: "tab", item })
-}
-
-export function listenPreviewWindowMessages(
-  locate: (content: string, source?: PreviewSource) => void,
-  openTab: (item: PreviewDescriptor) => boolean = openPreviewFromAction,
-): () => void {
-  try {
-    const channel = new BroadcastChannel(PREVIEW_WINDOW_CHANNEL)
-    channel.onmessage = ({ data }) => {
-      if (data?.type === "tab" && data.item && typeof data.item.content === "string") {
-        openTab(data.item as PreviewDescriptor)
-      } else if (data?.type === "locate" && typeof data.content === "string") {
-        locate(data.content, data.source)
-      }
-    }
-    return () => channel.close()
-  } catch {
-    return () => {}
-  }
 }

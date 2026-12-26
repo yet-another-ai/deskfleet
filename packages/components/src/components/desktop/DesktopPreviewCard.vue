@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ArrowUpRight, LoaderCircle, MonitorPlay, Play, RefreshCw } from "@lucide/vue"
+import { ArrowUpRight, ExternalLink, LoaderCircle, MonitorPlay, Play, RefreshCw } from "@lucide/vue"
 import { watchImmediate } from "@vueuse/core"
 import { computed, ref, shallowRef, useTemplateRef, watch } from "vue"
 import { useI18n } from "vue-i18n"
@@ -12,8 +12,8 @@ import UiContextMenu from "../common/UiContextMenu.vue"
 import { UiMenuItem } from "../common/ui-menu.ts"
 import { displayLabel } from "./display-label.ts"
 
-const props = defineProps<{ api: DesktopMediaApi; display: DesktopDisplay; displayIndex: number; machineName: string; active: boolean; showMachineName?: boolean }>()
-const emit = defineEmits<{ open: [] }>()
+const props = defineProps<{ api: DesktopMediaApi; display: DesktopDisplay; displayIndex: number; machineName: string; active: boolean; showMachineName?: boolean; canOpenInNewWindow?: boolean }>()
+const emit = defineEmits<{ open: []; openInNewWindow: [] }>()
 const { t, locale } = useI18n()
 const appearance = useAppearanceStore()
 const nativeOpening = ref(false)
@@ -100,6 +100,7 @@ watch([video, stream], ([element, media]) => {
     </article>
     <template #menu>
       <UiMenuItem :icon="MonitorPlay" :disabled="nativeOpening" data-desktop-card-action="open" @select="open">{{ t("contextMenu.openDisplay") }}</UiMenuItem>
+      <UiMenuItem v-if="canOpenInNewWindow" :icon="ExternalLink" data-desktop-card-action="open-in-new-window" @select="emit('openInNewWindow')">{{ t("agent.openInNewWindow") }}</UiMenuItem>
       <UiMenuItem :icon="RefreshCw" :disabled="!active" data-desktop-card-action="refresh" @select="connect">{{ t("contextMenu.refreshPreview") }}</UiMenuItem>
     </template>
   </UiContextMenu>

@@ -1,21 +1,24 @@
 import { readFileSync } from "node:fs"
 import { resolve } from "node:path"
 import { client, getClient } from "@deskfleet/client/platform"
+import { parseRendererWindowHash } from "@deskfleet/client/session-window"
 import { flushPromises, mount, type VueWrapper } from "@vue/test-utils"
+import { peek } from "injeca"
 import { createPinia, disposePinia, setActivePinia } from "pinia"
 import { computed, ref } from "vue"
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest"
 import type { FileResourceRequest, FilesApi } from "@deskfleet/client/files"
+import { platformClientKey } from "../../composables/usePlatformClient.ts"
 import { i18n } from "../../i18n/index.ts"
 import { printingConversationKey } from "../../composables/useConversationViewport.ts"
 import { mermaidUiPlugin } from "../../plugins/mermaid/plugin.ts"
 import { previewUiPlugin } from "../../plugins/preview/plugin.ts"
 import { router } from "../../router/index.ts"
+import { previewSdkKey } from "../../sdk/index.ts"
 import { agentResourceContextKey, type AgentResourceContext } from "../../services/agent-resources.ts"
 import * as mermaidService from "../../plugins/mermaid/mermaid.ts"
 import * as springScroll from "../../services/spring-scroll.ts"
 import { APPEARANCE_STORAGE_KEY, useAppearanceStore } from "../../stores/appearance.ts"
-import { useLayoutStore } from "../../stores/layout.ts"
 import { performPreviewLocateDom } from "../../stores/previews.ts"
 import { createTestUiShell, type TestUiShellContext } from "../../test/ui-shell.ts"
 import AgentMarkdown from "./AgentMarkdown.vue"
@@ -301,20 +304,27 @@ test("renders mermaid diagrams, toolbar controls, and LaTeX copy button", async 
   await flushPromises()
   expect(writeText).toHaveBeenCalledWith("graph TD\n  A --> B")
 
+  const previewSdk = peek(uiShell!.uiShell.container, previewSdkKey)
+  if (previewSdk.kind !== "resolved") throw new Error("Expected previewSdkKey")
+  const openPreviewSpy = vi.spyOn(previewSdk.value, "openPreview")
+
   expect(view.get('[data-preview="mermaid-0"] [data-preview-action="show-in-right-tab"]').attributes("aria-label")).toBe("Show in new tab on the right")
   await view.get('[data-preview="mermaid-0"] [data-preview-action="show-in-right-tab"]').trigger("click")
-  expect(useLayoutStore().sessionWindowRequest).toMatchObject({
-    kind: "preview",
-    item: {
+  expect(openPreviewSpy).toHaveBeenCalledWith(
+    expect.objectContaining({
       kind: "mermaid",
       text: "graph TD\n  A --> B",
       source: { sessionId: "12", itemId: "mermaid-0" },
-    },
-  })
+    }),
+    expect.anything(),
+  )
 
   await view.get('[data-preview="mermaid-0"] [data-preview-action="show-in-new-window"]').trigger("click")
   expect(openSpy).toHaveBeenCalledOnce()
-  expect(openSpy.mock.calls[0]![0]).toContain("#/preview?kind=mermaid&text=graph+TD%0A++A+--%3E+B&sessionId=12&itemId=mermaid-0")
+  const popoutUrl = String(openSpy.mock.calls[0]![0])
+  const parsedPopout = parseRendererWindowHash(new URL(popoutUrl).hash)
+  expect(parsedPopout).toMatchObject({ mode: "chromeless", path: "/sessions/12", panelId: "preview:popout" })
+  expect(parsedPopout?.panelState).toContain("graph TD\\n  A --> B")
 
   // Switch inline Mermaid diagram to source and back via the unified segmented switcher.
   await view.get('[data-preview="mermaid-0"] [data-preview-action="source"]').trigger("click")
@@ -327,17 +337,17 @@ test("renders mermaid diagrams, toolbar controls, and LaTeX copy button", async 
 
   const inlineDiagram = view.get('[data-preview="mermaid-0"]').element as HTMLElement
   const scrollIntoView = vi.spyOn(springScroll, "springScrollIntoView")
-  const windowViewer = mount(PreviewViewer, {
+  const tabViewer = mount(PreviewViewer, {
     attachTo: document.body,
-    props: { kind: "mermaid", text: "graph TD\n  A --> B", mode: "window", source: { sessionId: "12", itemId: "mermaid-0" } },
+    props: { kind: "mermaid", text: "graph TD\n  A --> B", mode: "tab", source: { sessionId: "12", itemId: "mermaid-0" } },
     global: { plugins: [i18n, router] },
   })
   await flushPromises()
-  await windowViewer.get('[data-preview-action="locate-message"]').trigger("click")
+  await tabViewer.get('[data-preview-action="locate-message"]').trigger("click")
   await flushPromises()
   expect(scrollIntoView).toHaveBeenCalledWith(inlineDiagram)
   expect(inlineDiagram.dataset.previewLocated).toBe("true")
-  windowViewer.unmount()
+  tabViewer.unmount()
 
   const copyButton = view.get("[data-math-copy]")
   await copyButton.trigger("click")
@@ -484,14 +494,17 @@ test("opens all resource links in a right-side preview tab first and locates the
   await flushPromises()
 
   const links = view.findAll("a[data-resource-link]")
+  const previewSdk = peek(uiShell!.uiShell.container, previewSdkKey)
+  if (previewSdk.kind !== "resolved") throw new Error("Expected previewSdkKey")
+  const openResourceSpy = vi.spyOn(previewSdk.value, "openResource").mockReturnValue(true)
+
   expect(links).toHaveLength(2)
   await links[0]!.trigger("click")
   await flushPromises()
 
   expect(resolveResource).not.toHaveBeenCalled()
-  expect(useLayoutStore().sessionWindowRequest).toMatchObject({
-    kind: "resource",
-    item: {
+  expect(openResourceSpy).toHaveBeenLastCalledWith(
+    {
       request: {
         target: { kind: "machine", machineId: "42", teamId: "7" },
         sessionId: "12",
@@ -500,13 +513,13 @@ test("opens all resource links in a right-side preview tab first and locates the
       title: "Fox Cookie",
       source: { sessionId: "12" },
     },
-  })
+    expect.anything(),
+  )
 
   await links[1]!.trigger("click")
   await flushPromises()
-  expect(useLayoutStore().sessionWindowRequest).toMatchObject({
-    kind: "resource",
-    item: {
+  expect(openResourceSpy).toHaveBeenLastCalledWith(
+    {
       request: {
         target: { kind: "machine", machineId: "42", teamId: "7" },
         sessionId: "12",
@@ -515,7 +528,8 @@ test("opens all resource links in a right-side preview tab first and locates the
       title: "Logo",
       source: { sessionId: "12" },
     },
-  })
+    expect.anything(),
+  )
 
   const linkElement = links[0]!.element as HTMLElement
   const scrollIntoView = vi.spyOn(springScroll, "springScrollIntoView")
@@ -529,24 +543,38 @@ test("opens all resource links in a right-side preview tab first and locates the
   expect(linkElement.dataset.previewLocated).toBe("true")
 })
 
-test("resource link click targets the component Pinia even when another Pinia becomes active", async () => {
+test("resource link click targets the component machine runtime even when another Pinia becomes active", async () => {
   await router.push("/sessions/12")
-  const view = render({}, "- **After**：[after.mp4](file:///tmp/after.mp4)")
+  const previewSdk = peek(uiShell!.uiShell.container, previewSdkKey)
+  if (previewSdk.kind !== "resolved") throw new Error("Expected previewSdkKey")
+  const openResourceSpy = vi.spyOn(previewSdk.value, "openResource").mockReturnValue(true)
+
+  wrapper = mount(AgentMarkdown, {
+    attachTo: document.body,
+    props: { text: "- **After**：[after.mp4](file:///tmp/after.mp4)" },
+    global: {
+      plugins: [i18n, router],
+      provide: {
+        ...uiShell!.provide,
+        [platformClientKey as symbol]: { ...getClient(), target: { id: "machine-42", local: false } },
+        [agentResourceContextKey as symbol]: computed(() => context().value),
+      },
+    },
+  })
   await flushPromises()
 
   const otherPinia = createPinia()
   setActivePinia(otherPinia)
   try {
-    await view.get("a[data-resource-link]").trigger("click")
+    await wrapper.get("a[data-resource-link]").trigger("click")
     await flushPromises()
-    expect(useLayoutStore(pinia).sessionWindowRequest).toMatchObject({
-      kind: "resource",
-      item: {
-        request: { sessionId: "12", uri: "file:///tmp/after.mp4" },
+    expect(openResourceSpy).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        request: expect.objectContaining({ sessionId: "12", uri: "file:///tmp/after.mp4" }),
         title: "after.mp4",
-      },
-    })
-    expect(useLayoutStore(otherPinia).sessionWindowRequest).toBeUndefined()
+      }),
+      { target: { sessionId: "12", machineId: "machine-42" } },
+    )
   } finally {
     disposePinia(otherPinia)
     setActivePinia(pinia)

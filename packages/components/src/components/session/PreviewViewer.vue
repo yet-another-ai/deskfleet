@@ -8,6 +8,7 @@ import type { FileResourceRequest, FilesApi } from "@deskfleet/client/files"
 import { useFileTarget } from "../../composables/useFileTarget.ts"
 import { pendingCommentLocate } from "../../composables/useInlineComments.ts"
 import { useDocumentScrollSync } from "../../composables/useDocumentScrollSync.ts"
+import { useOpenInNewWindow } from "../../composables/useOpenInNewWindow.ts"
 import { useOptionalMachineClient, usePlatformClient } from "../../composables/usePlatformClient.ts"
 import { useUiShell } from "../../core/container.ts"
 import { router } from "../../router/index.ts"
@@ -18,7 +19,6 @@ import {
   decodeDataUrlText,
   decodeUtf8Text,
   previewDefaultTitle,
-  previewResourceRequestToQuery,
   registerPreviewActionsKey,
   resolveAvailableViews,
   resolveInitialView,
@@ -39,7 +39,7 @@ import {
 import { useFleetStore } from "../../stores/fleet.ts"
 import { useInlineCommentsStore } from "../../stores/inline-comments.ts"
 import { useLayoutStore } from "../../stores/layout.ts"
-import { broadcastPreviewLocate, broadcastPreviewTab, focusPreview, locatePreviewInMainView, usePreviewActions } from "../../stores/previews.ts"
+import { focusPreview, locatePreviewInMainView, usePreviewActions } from "../../stores/previews.ts"
 import InlineCommentRail from "../common/InlineCommentRail.vue"
 import UiContextMenu from "../common/UiContextMenu.vue"
 import { copyClipboardText, UiMenuItem, UiMenuSeparator } from "../common/ui-menu.ts"
@@ -253,7 +253,13 @@ const request = computed<FileResourceRequest | undefined>(() => {
 const isLocalFile = computed(() => Boolean((loadedCanOpen.value ?? props.canOpen) && request.value))
 const canOpenResource = computed(() => Boolean(isLocalFile.value && filesApi.value?.openResource))
 const canRevealResource = computed(() => Boolean(isLocalFile.value && filesApi.value?.revealResource))
-const canShowInNewWindow = computed(() => Boolean(ready.value && (format.value?.mediaKind || (kind.value && !request.value))))
+const newWindow = useOpenInNewWindow()
+const canShowInNewWindow = computed(() => Boolean(
+  newWindow.canOpen()
+  && !layout?.shellScope.panel?.id.startsWith("preview:")
+  && ready.value
+  && (format.value?.mediaKind || (kind.value && !request.value)),
+))
 const canDownload = computed(() => Boolean(url.value || activeBytes.value))
 const canInspect = computed(() => Boolean(client.application?.devtools?.inspect))
 const revealLabel = computed(() => revealResourceLabel(client.platform, t))
@@ -270,7 +276,11 @@ const filename = computed(() =>
   ?? (isLocalResource.value ? props.content : props.title)
   ?? (format.value?.extensions?.[0] ? `preview.${format.value.extensions[0]}` : props.content),
 )
-const rightTabLabel = computed(() => t(layout?.compact && layout.previewWindowsAvailable ? "mobileViews.open" : "mermaid.showInRightTab"))
+const previewRouteAvailable = computed(() => {
+  const name = router.currentRoute.value.name
+  return name === "session" || name === "workspace-agent" || name === "machine-control"
+})
+const rightTabLabel = computed(() => t(layout?.compact && previewRouteAvailable.value ? "mobileViews.open" : "mermaid.showInRightTab"))
 const compact = computed(() => props.mode === "inline" || props.mode === "dialog")
 const resolvedFilePath = computed(() => {
   if (props.basePath) return props.basePath
@@ -478,36 +488,38 @@ async function showFocused(): Promise<void> {
 }
 
 function showInRightTab(): void {
-  const item = descriptor()
-  if (props.mode === "window") { broadcastPreviewTab(item); window.opener?.focus?.(); return }
-  openPreviewFromAction(item)
+  openPreviewFromAction(descriptor())
 }
 
 function showInNewWindow(): void {
-  const item = descriptor()
-  const params = new URLSearchParams({ kind: item.kind })
-  if (item.content) params.set("content", item.content)
-  if (item.text !== undefined) params.set("text", item.text)
-  if (item.title) params.set("title", item.title)
-  if (item.mimeType) params.set("mimeType", item.mimeType)
-  if (item.source?.sessionId) params.set("sessionId", item.source.sessionId)
-  if (item.source?.entryId) params.set("entryId", item.source.entryId)
-  if (item.source?.itemId) params.set("itemId", item.source.itemId)
-  for (const [key, value] of Object.entries(previewResourceRequestToQuery(item.resourceRequest))) {
-    if (value !== undefined) params.set(key, value)
-  }
-  window.open(`${window.location.origin}${window.location.pathname}#/preview?${params.toString()}`, "_blank", "popup,width=960,height=680")
+  const raw = descriptor()
+  const item: PreviewDescriptor = raw.resourceRequest?.target.kind === "local"
+    ? { ...raw, resourceRequest: undefined }
+    : raw
+  const targetSessionId = item.source?.sessionId
+  const machineTarget = item.resourceRequest?.target.kind === "machine" ? item.resourceRequest.target : undefined
+  const current = router.currentRoute.value
+  const destination = targetSessionId
+    ? { name: "session", params: { sessionId: targetSessionId } }
+    : { path: current.path || "/", query: current.query }
+  newWindow.openRoute(destination, {
+    mode: "chromeless",
+    teamId: machineTarget?.teamId,
+    machineId: machineTarget?.machineId,
+    panel: {
+      id: "preview:popout",
+      state: {
+        ...(item.title ? { title: item.title } : {}),
+        request: { kind: "preview", item },
+      },
+    },
+  })
 }
 
 async function locateOriginal(): Promise<void> {
   if (props.mode === "tab") layout?.closeCompactPanel()
   const src = resolvedSource()
   const target = props.resourceRequest?.uri ?? props.content ?? props.text ?? ""
-  if (props.mode === "window") {
-    broadcastPreviewLocate(target, src)
-    window.opener?.focus?.()
-    if (window.location.hash.startsWith("#/preview")) return
-  }
   await locatePreviewInMainView(target, src)
 }
 
@@ -549,7 +561,6 @@ onBeforeUnmount(() => {
   <div
     ref="root"
     :data-preview="mode === 'inline' && locateAnchor ? source?.itemId : undefined"
-    :data-preview-window-view="mode === 'window' ? '' : undefined"
     :data-preview-mode="mode"
     :data-preview-content="content || text || undefined"
     :data-preview-kind="kind ?? 'source'"
@@ -559,7 +570,7 @@ onBeforeUnmount(() => {
       ? 'h-full w-full max-h-none rounded-none border-0 bg-ui-canvas'
       : fallbackFullscreen
         ? 'fixed inset-0 z-50 h-dvh w-dvw max-h-none rounded-none border-0 bg-ui-canvas'
-        : mode === 'window' ? 'h-full bg-ui-canvas' : mode === 'dialog' ? 'max-h-[60vh]' : mode === 'inline' ? 'rounded-xl border border-ui-border' : 'min-h-0 flex-1 rounded-xl border border-ui-border'"
+        : mode === 'dialog' ? 'max-h-[60vh]' : mode === 'inline' ? 'rounded-xl border border-ui-border' : 'min-h-0 flex-1 rounded-xl border border-ui-border'"
   >
     <PreviewToolbar
       :mode="mode"
@@ -696,7 +707,7 @@ onBeforeUnmount(() => {
         <UiMenuItem v-if="mode === 'inline'" :icon="Maximize2" data-preview-menu-action="focus" @select="showFocused">{{ t("mermaid.focus") }}</UiMenuItem>
         <UiMenuItem v-if="mode !== 'inline' && mode !== 'dialog'" :icon="LocateFixed" data-preview-menu-action="locate" @select="locateOriginal">{{ t("mermaid.locateMessage") }}</UiMenuItem>
         <UiMenuItem v-if="mode !== 'tab' && mode !== 'dialog'" :icon="PanelRight" data-preview-menu-action="right-tab" @select="showInRightTab">{{ rightTabLabel }}</UiMenuItem>
-        <UiMenuItem v-if="canShowInNewWindow && mode !== 'window' && mode !== 'dialog'" :icon="AppWindow" data-preview-menu-action="new-window" @select="showInNewWindow">{{ t("mermaid.showInNewWindow") }}</UiMenuItem>
+        <UiMenuItem v-if="canShowInNewWindow && mode !== 'dialog'" :icon="AppWindow" data-preview-menu-action="new-window" @select="showInNewWindow">{{ t("mermaid.showInNewWindow") }}</UiMenuItem>
         <UiMenuItem v-if="canRevealResource && mode !== 'dialog'" :icon="FolderOpen" data-preview-menu-action="reveal" @select="runResourceAction('revealResource')">{{ revealLabel }}</UiMenuItem>
         <UiMenuItem v-if="canOpenResource && mode !== 'dialog'" :icon="ExternalLink" data-preview-menu-action="open" @select="runResourceAction('openResource')">{{ t("files.openResource") }}</UiMenuItem>
         <UiMenuItem v-if="!canOpenResource && !canRevealResource && canDownload && mode !== 'dialog'" :icon="Download" data-preview-menu-action="download" @select="download">{{ t("files.downloadResource") }}</UiMenuItem>

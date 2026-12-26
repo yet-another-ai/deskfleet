@@ -137,11 +137,11 @@ test("account pins use their owning machine for navigation and active state when
   await router.push("/sessions/30"); await flushPromises()
   expect(row("first").get("button").attributes("aria-current")).toBe("page")
   expect(row("second").get("button").attributes("aria-current")).toBeUndefined()
-  const open = vi.spyOn(account!, "openSession").mockImplementation(() => {})
   const navigate = vi.spyOn(router, "push")
   await row("second").get("button").trigger("click")
-  expect(open).toHaveBeenCalledExactlyOnceWith("second", "30")
-  expect(navigate).not.toHaveBeenCalled()
+  await flushPromises()
+  expect(account!.machineId.value).toBe("second")
+  expect(navigate).toHaveBeenCalledExactlyOnceWith({ name: "session", params: { sessionId: "30" }, query: { machine: "second", team: "team-1" } })
 })
 
 test("a local pin opens its Session through the local router", async () => {

@@ -1,13 +1,16 @@
 <script setup lang="ts">
 import {
+  Activity,
   ChevronRight,
   Copy,
   EllipsisVertical,
+  ExternalLink,
   Eye,
   EyeOff,
   Folder,
   FolderOpen,
   FolderPlus,
+  FolderSync,
   LocateFixed,
   MessageCircle,
   MonitorPlay,
@@ -27,12 +30,14 @@ import { useMachineClient } from "../../composables/usePlatformClient.ts"
 import { useAccountSession } from "../../composables/useAccountSession.ts"
 import { useHiddenWorkspaces } from "../../composables/useHiddenWorkspaces.ts"
 import { useMachineRuntimes } from "../../composables/useMachineRuntimes.ts"
+import { useOpenInNewWindow } from "../../composables/useOpenInNewWindow.ts"
 import { useSidebarFilter } from "../../composables/useSidebarFilter.ts"
 import { useSidebarFolders } from "../../composables/useSidebarFolders.ts"
 import { machineOrderGroup, sessionOrderGroup, useSidebarOrder, workspaceOrderGroup } from "../../composables/useSidebarOrder.ts"
 import { useWorkspaceAgentSummary } from "../../composables/useWorkspaceAgentSummary.ts"
 import { useAgentSessionsStore } from "../../stores/agent-sessions.ts"
 import { useFleetStore } from "../../stores/fleet.ts"
+import { useLayoutStore } from "../../stores/layout.ts"
 import { usePinnedSessionsStore } from "../../stores/pinned-sessions.ts"
 import { useTerminalsStore } from "../../stores/terminals.ts"
 import UiButton from "../common/UiButton.vue"
@@ -42,7 +47,7 @@ import WorkspaceCreateDialog from "../catalog/WorkspaceCreateDialog.vue"
 import WorkspaceContextMenu from "../catalog/WorkspaceContextMenu.vue"
 import type { SessionActivity } from "../../services/agent-conversation.ts"
 import { compareSessionsByRecency } from "../../services/session-preview.ts"
-import { isPrivateAgentWorkspace, usesWorkspaceNavigation, workspaceAgentRoute, workspaceSessionRoute } from "../../services/workspace-agent-navigation.ts"
+import { isPrivateAgentWorkspace, pushMachineRoute, usesWorkspaceNavigation, workspaceAgentRoute, workspaceSessionRoute } from "../../services/workspace-agent-navigation.ts"
 import { computeMachineSidebarSummary, resolveSessionIndicator } from "../../services/workspace-agent-sidebar.ts"
 import SessionUnreadIndicator from "./SessionUnreadIndicator.vue"
 import SessionWorkingIndicator from "./SessionWorkingIndicator.vue"
@@ -62,6 +67,7 @@ const props = defineProps<{ machine: MachineSummary }>()
 const { t, locale } = useI18n()
 const agents = useAgentSessionsStore()
 const fleet = useFleetStore()
+const layout = useLayoutStore()
 const pins = usePinnedSessionsStore()
 const terminals = useTerminalsStore()
 const route = useRoute()
@@ -76,6 +82,13 @@ const hiddenWorkspaces = useHiddenWorkspaces()
 const saSummaryStore = useWorkspaceAgentSummary()
 
 const projectHome = computed(() => usesWorkspaceNavigation(client, !!account))
+const newWindow = useOpenInNewWindow()
+const scope = computed(() => layout.shellScope)
+const workspaceScoped = computed(() => scope.value.mode === "workspace" && scope.value.machineId === props.machine.id)
+const collapsedScopedFolders = ref(new Set<string>())
+const canOpenMachineWindow = computed(() => newWindow.canOpen({ mode: "machine", machineId: props.machine.id }))
+const canOpenControlWindow = computed(() => newWindow.canOpen({ mode: "chromeless", path: `/machines/${encodeURIComponent(props.machine.id)}/control` }))
+const canOpenDefaultWsWindow = computed(() => newWindow.canOpen({ mode: "workspace", machineId: props.machine.id, workspaceId: null }))
 const duplicateMachine = computed(() => Boolean(account?.machines?.value.some(other => other.id !== props.machine.id && other.name === props.machine.name)))
 const selectedMachine = computed(() => !account || account.machineId.value === props.machine.id)
 const showingHidden = computed(() => hiddenWorkspaces.isShowingHidden(props.machine.id))
@@ -93,7 +106,7 @@ const activeOnly = (items: readonly AgentSessionSummary[], workspaceId?: string)
   sidebarOrder.ordered(sessionGroup(workspaceId), items.filter(visibleSession).sort(compareSessionsByRecency))
 
 // Catalog-only entries can belong to archived Sessions; wait for their metadata.
-const activeMachineSessions = computed(() => activeOnly(props.machine.sessions))
+const activeMachineSessions = computed(() => scope.value.allowsUnassignedSessions(props.machine.id) ? activeOnly(props.machine.sessions) : [])
 const defaultOwner = computedAsync(async () => {
   const userId = account?.account?.value.user?.id
   if (!projectHome.value || !userId) return
@@ -101,7 +114,7 @@ const defaultOwner = computedAsync(async () => {
   return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("")
 })
 const defaultSessions = computed(() => {
-  if (!defaultOwner.value) return []
+  if (!scope.value.allowsWorkspace(props.machine.id, null) || !defaultOwner.value) return []
   const workspace = props.machine.workspaces.find(item => isPrivateAgentWorkspace(item)
     && item.directories[0]?.path.split(/[\\/]/u).filter(Boolean).at(-1) === defaultOwner.value)
   return workspace?.sessions.filter(visibleSession).sort(compareSessionsByRecency) ?? []
@@ -112,14 +125,21 @@ const newProject = computed(() => {
 })
 const workspaceItems = computed(() => sidebarOrder.ordered(
   workspaceGroup.value,
-  props.machine.workspaces.filter(workspace => !projectHome.value || !isPrivateAgentWorkspace(workspace)),
+  props.machine.workspaces.filter(workspace =>
+    (!projectHome.value || !isPrivateAgentWorkspace(workspace))
+    && scope.value.allowsWorkspace(props.machine.id, workspace.id),
+  ),
 ))
 const activeWorkspaces = computed(() => workspaceItems.value.map(workspace => ({
   ...workspace,
   allSessions: activeOnly(workspace.sessions, workspace.id),
 })))
-const visibleActiveWorkspaces = computed(() => activeWorkspaces.value.filter(workspace => !hiddenWorkspaces.isHidden(props.machine.id, workspace.id)))
-const hiddenActiveWorkspaces = computed(() => activeWorkspaces.value.filter(workspace => hiddenWorkspaces.isHidden(props.machine.id, workspace.id)))
+const visibleActiveWorkspaces = computed(() => workspaceScoped.value
+  ? activeWorkspaces.value
+  : activeWorkspaces.value.filter(workspace => !hiddenWorkspaces.isHidden(props.machine.id, workspace.id)))
+const hiddenActiveWorkspaces = computed(() => workspaceScoped.value
+  ? []
+  : activeWorkspaces.value.filter(workspace => hiddenWorkspaces.isHidden(props.machine.id, workspace.id)))
 const sidebarActiveWorkspaces = computed(() => showingHidden.value
   ? [...visibleActiveWorkspaces.value, ...hiddenActiveWorkspaces.value]
   : visibleActiveWorkspaces.value)
@@ -199,10 +219,13 @@ const workspaceGroups = computed(() => [
   { hidden: false, items: workspaces.value },
   { hidden: true, items: revealedHiddenWorkspaces.value },
 ])
-const hasHiddenWorkspaces = computed(() => unopened.value ? hiddenWorkspaces.hasHidden(props.machine.id) : hiddenActiveWorkspaces.value.length > 0)
+const hasHiddenWorkspaces = computed(() => workspaceScoped.value
+  ? false
+  : (unopened.value ? hiddenWorkspaces.hasHidden(props.machine.id) : hiddenActiveWorkspaces.value.length > 0))
 const defaultWorkspaceSessions = computed(() => sidebarSummary.value.defaultWorkspace.matchedWorkers.filter(notPinned))
-const defaultWorkspaceVisible = computed(() => !filtering.value
-  || Boolean(sidebarSummary.value.defaultWorkspace.matchedSa || defaultWorkspaceSessions.value.length > 0))
+const defaultWorkspaceVisible = computed(() => workspaceScoped.value
+  ? scope.value.allowsWorkspace(props.machine.id, null)
+  : (!filtering.value || Boolean(sidebarSummary.value.defaultWorkspace.matchedSa || defaultWorkspaceSessions.value.length > 0)))
 const showMachine = computed(() => {
   if (!filtering.value) return true
   const summary = sidebarSummary.value
@@ -213,8 +236,15 @@ const showMachine = computed(() => {
 const folderKey = (key: string) => `${props.machine.id}:${key}`
 const isFolderOpen = (key: string, items: readonly AgentSessionSummary[], hidden = false) =>
   (filtering.value && items.length > 0)
-  || (hidden ? fleet.expandedHiddenFolders.has(folderKey(key)) : sidebarFolders.isOpen(props.machine.id, key))
+  || (workspaceScoped.value
+    ? !collapsedScopedFolders.value.has(key)
+    : (hidden ? fleet.expandedHiddenFolders.has(folderKey(key)) : sidebarFolders.isOpen(props.machine.id, key)))
 function setFolderOpen(key: string, open: boolean, hidden = false): void {
+  if (workspaceScoped.value) {
+    if (open) collapsedScopedFolders.value.delete(key)
+    else collapsedScopedFolders.value.add(key)
+    return
+  }
   if (!hidden) { sidebarFolders.setOpen(props.machine.id, key, open); return }
   if (open) fleet.expandedHiddenFolders.add(folderKey(key))
   else fleet.expandedHiddenFolders.delete(folderKey(key))
@@ -290,8 +320,7 @@ function sessionRoute(sessionId: string, workspaceId: string | null) {
   return projectHome.value ? workspaceSessionRoute(props.machine.id, workspaceId, sessionId, account?.teamId.value) : { name: "session", params: { sessionId } }
 }
 function openRoute(destination: RouteLocationRaw): void {
-  if (account) account.openMachineRoute(props.machine.id, destination)
-  else void router.push(destination)
+  pushMachineRoute(router, account, props.machine.id, destination)
 }
 const openWorkspace = (workspaceId: string) => openRoute(workspaceAgentRoute(props.machine.id, workspaceId, account?.teamId.value))
 function workspaceCreated(id: string): void {
@@ -323,7 +352,32 @@ async function openTerminal(workspace: WorkspaceSummary): Promise<void> {
   }
 }
 
-const collapsed = computed(() => unopened.value || (!filtering.value && fleet.isCollapsed(props.machine.id)))
+const collapsed = computed(() => unopened.value || (scope.value.showGlobalNavigation && !filtering.value && fleet.isCollapsed(props.machine.id)))
+function openMachineInNewWindow(): void {
+  const to = projectHome.value
+    ? workspaceAgentRoute(props.machine.id, null, account?.teamId?.value)
+    : { name: "new-session" }
+  newWindow.openRoute(to, { mode: "machine", machineId: props.machine.id })
+}
+function openControl(tab?: "desktop" | "terminal" | "files" | "system"): void {
+  openRoute({
+    name: "machine-control",
+    params: { machineId: props.machine.id },
+    ...(tab ? { query: { tab } } : {}),
+  })
+}
+function openControlInNewWindow(): void {
+  newWindow.openRoute(
+    { name: "machine-control", params: { machineId: props.machine.id } },
+    { mode: "chromeless", machineId: props.machine.id },
+  )
+}
+function openDefaultWorkspaceInNewWindow(): void {
+  newWindow.openRoute(
+    workspaceAgentRoute(props.machine.id, null, account?.teamId?.value),
+    { mode: "workspace", machineId: props.machine.id, workspaceId: null },
+  )
+}
 function toggleMachine(): void {
   const target = unopened.value ? account?.machines.value.find(item => item.id === props.machine.id) : undefined
   if (target && runtimes) runtimes.open(target)
@@ -406,7 +460,7 @@ const machineSummaryUnknown = computed(() => sidebarSummary.value.unknown)
               <component :is="showingHidden ? EyeOff : Eye" :size="14" :stroke-width="1.75" aria-hidden="true" />
             </UiButton>
             <div
-              v-if="projectHome || machine.online"
+              v-if="!workspaceScoped && (projectHome || machine.online)"
               class="flex shrink-0 items-center text-ui-text-faint ui-motion can-hover:max-w-0 can-hover:overflow-hidden can-hover:op-0 can-hover:pointer-events-none group-hover:max-w-8 group-hover:op-100 group-hover:pointer-events-auto group-has-[:focus-visible]:max-w-8 group-has-[:focus-visible]:op-100 group-has-[:focus-visible]:pointer-events-auto"
             >
               <UiButton
@@ -423,14 +477,51 @@ const machineSummaryUnknown = computed(() => sidebarSummary.value.unknown)
                 <FolderPlus :size="14" :stroke-width="1.75" aria-hidden="true" />
               </UiButton>
             </div>
-            <TreeLink
-              :machine-id="machine.id"
-              :to="{ name: 'machine-control', params: { machineId: machine.id } }"
-              :icon="machine.local ? SquareTerminal : MonitorPlay"
+            <UiContextMenu
               :label="t(machine.local ? 'machine.localControl' : 'machine.remoteControl')"
-              :depth="0"
-              compact
-            />
+              trigger-class="flex"
+              menu-class="w-48"
+            >
+              <TreeLink
+                :machine-id="machine.id"
+                :to="{ name: 'machine-control', params: { machineId: machine.id } }"
+                :icon="machine.local ? SquareTerminal : MonitorPlay"
+                :label="t(machine.local ? 'machine.localControl' : 'machine.remoteControl')"
+                :depth="0"
+                compact
+                data-machine-control-trigger
+              />
+              <template #menu>
+                <UiMenuItem
+                  v-if="canOpenControlWindow"
+                  :icon="ExternalLink"
+                  data-machine-control-action="open-in-new-window"
+                  @select="openControlInNewWindow"
+                >{{ t("agent.openInNewWindow") }}</UiMenuItem>
+                <UiMenuSeparator v-if="canOpenControlWindow" />
+                <UiMenuItem
+                  v-if="!machine.local && machine.desktop"
+                  :icon="MonitorPlay"
+                  data-machine-control-action="desktop"
+                  @select="openControl('desktop')"
+                >{{ t("remoteControl.desktop") }}</UiMenuItem>
+                <UiMenuItem
+                  :icon="SquareTerminal"
+                  data-machine-control-action="terminal"
+                  @select="openControl('terminal')"
+                >{{ t("terminal.tabs") }}</UiMenuItem>
+                <UiMenuItem
+                  :icon="FolderSync"
+                  data-machine-control-action="files"
+                  @select="openControl('files')"
+                >{{ t("files.title") }}</UiMenuItem>
+                <UiMenuItem
+                  :icon="Activity"
+                  data-machine-control-action="system"
+                  @select="openControl('system')"
+                >{{ t("systemStatus.title") }}</UiMenuItem>
+              </template>
+            </UiContextMenu>
             <CollapsibleTrigger type="button" tabindex="-1" aria-hidden="true" :class="CHEVRON_BTN">
               <ChevronRight :size="14" :stroke-width="1.75" class="ui-motion" :class="!collapsed && 'rotate-90'" aria-hidden="true" />
             </CollapsibleTrigger>
@@ -438,7 +529,15 @@ const machineSummaryUnknown = computed(() => sidebarSummary.value.unknown)
         </SidebarReorderRow>
         <template #menu>
           <UiMenuItem
-            v-if="projectHome || machine.online"
+            v-if="canOpenMachineWindow"
+            :icon="ExternalLink"
+            class="whitespace-nowrap"
+            data-machine-action="open-in-new-window"
+            @select="openMachineInNewWindow"
+          >{{ t("agent.openInNewWindow") }}</UiMenuItem>
+          <UiMenuSeparator v-if="canOpenMachineWindow" />
+          <UiMenuItem
+            v-if="!workspaceScoped && (projectHome || machine.online)"
             :icon="FolderPlus"
             class="whitespace-nowrap"
             :disabled="projectHome ? !machine.online : (unopened || !fleet.canManageCatalog)"
@@ -450,7 +549,7 @@ const machineSummaryUnknown = computed(() => sidebarSummary.value.unknown)
             class="whitespace-nowrap"
             :disabled="!machine.online"
             data-machine-action="new-session"
-            @select="startSession(null)"
+            @select="startSession(workspaceScoped ? (scope.workspaceId ?? null) : null)"
           >{{ t("workspace.newSession") }}</UiMenuItem>
           <UiMenuItem
             :icon="machine.local ? SquareTerminal : MonitorPlay"
@@ -458,8 +557,10 @@ const machineSummaryUnknown = computed(() => sidebarSummary.value.unknown)
             data-machine-action="open-control"
             @select="openRoute({ name: 'machine-control', params: { machineId: machine.id } })"
           >{{ t(machine.local ? "machine.localControl" : "machine.remoteControl") }}</UiMenuItem>
-          <UiMenuSeparator />
-          <UiMenuItem :icon="showingHidden ? EyeOff : Eye" class="whitespace-nowrap" :disabled="!showingHidden && !hasHiddenWorkspaces" data-machine-action="toggle-hidden-workspaces" :data-machine-id="machine.id" @select="(showingHidden || hasHiddenWorkspaces) && toggleHiddenWorkspaces()">{{ t(showingHidden ? "machine.hideHiddenWorkspaces" : "machine.showHiddenWorkspaces") }}</UiMenuItem>
+          <template v-if="!workspaceScoped">
+            <UiMenuSeparator />
+            <UiMenuItem :icon="showingHidden ? EyeOff : Eye" class="whitespace-nowrap" :disabled="!showingHidden && !hasHiddenWorkspaces" data-machine-action="toggle-hidden-workspaces" :data-machine-id="machine.id" @select="(showingHidden || hasHiddenWorkspaces) && toggleHiddenWorkspaces()">{{ t(showingHidden ? "machine.hideHiddenWorkspaces" : "machine.showHiddenWorkspaces") }}</UiMenuItem>
+          </template>
         </template>
       </UiContextMenu>
     </div>
@@ -489,6 +590,7 @@ const machineSummaryUnknown = computed(() => sidebarSummary.value.unknown)
               </CollapsibleTrigger>
             </div>
             <template #menu>
+              <UiMenuItem v-if="canOpenDefaultWsWindow" :icon="ExternalLink" data-default-workspace-action="open-in-new-window" @select="openDefaultWorkspaceInNewWindow">{{ t("agent.openInNewWindow") }}</UiMenuItem>
               <UiMenuItem :icon="MessageCircle" data-default-workspace-action="open" @select="openRoute(workspaceAgentRoute(machine.id, null, account?.teamId.value))">{{ t("contextMenu.open") }}</UiMenuItem>
               <UiMenuItem :icon="SquarePen" :disabled="!machine.online" data-default-workspace-action="new-session" @select="startSession(null)">{{ t("workspace.newSession") }}</UiMenuItem>
             </template>

@@ -1,3 +1,4 @@
+import { parseRendererWindowHash } from "@deskfleet/client/session-window"
 import { getClient } from "@deskfleet/client/platform"
 import type { FileResourceRequest } from "@deskfleet/client/files"
 import { flushPromises, mount } from "@vue/test-utils"
@@ -10,7 +11,6 @@ import PreviewViewer from "../../components/session/PreviewViewer.vue"
 import { createUiShellContainer, uiShellInjectionKey } from "../../core/container.ts"
 import { i18n } from "../../i18n/index.ts"
 import { agentResourceContextKey } from "../../services/agent-resources.ts"
-import { previewResourceRequestFromQuery } from "../../services/preview.ts"
 import PdfPreview from "./PdfPreview.vue"
 
 vi.mock("./PdfPreview.vue", () => ({ __esModule: true, default: {
@@ -46,19 +46,19 @@ test("routes a scoped machine PDF to the renderer and reopens its original resou
   expect(readResource).toHaveBeenCalledExactlyOnceWith(request, { onProgress: expect.any(Function) })
   expect(view.getComponent(PdfPreview).props()).toMatchObject({ data, content: "blob:summary", mode: "tab" })
   await view.get('[data-preview-action="show-in-new-window"]').trigger("click")
-  const query = new URLSearchParams(String(open.mock.calls[0]![0]).split("?")[1])
-  expect(query.get("kind")).toBe("pdf")
-  expect(query.get("content")).toBe(request.uri)
-  const resourceRequest = previewResourceRequestFromQuery(key => query.get(key))
-  expect(resourceRequest).toEqual(request)
+  const parsed = parseRendererWindowHash(new URL(String(open.mock.calls[0]![0])).hash)
+  expect(parsed).toMatchObject({ mode: "chromeless", path: "/sessions/session", teamId: "team", machineId: "machine", panelId: "preview:popout" })
+  const state = JSON.parse(parsed!.panelState!) as { request: { kind: string; item: { kind: string; content: string; resourceRequest: FileResourceRequest } } }
+  expect(state.request.item).toMatchObject({ kind: "pdf", content: request.uri, resourceRequest: request })
+  const resourceRequest = state.request.item.resourceRequest
   view.unmount()
 
   const reopened = mount(PreviewViewer, {
-    props: { kind: "pdf", content: request.uri, resourceRequest, api, mode: "window" }, global,
+    props: { kind: "pdf", content: request.uri, resourceRequest, api, mode: "tab" }, global,
   })
   await vi.waitFor(() => expect(reopened.findComponent(PdfPreview).exists()).toBe(true))
   expect(readResource).toHaveBeenLastCalledWith(request)
-  expect(reopened.getComponent(PdfPreview).props()).toMatchObject({ data, mode: "window" })
+  expect(reopened.getComponent(PdfPreview).props()).toMatchObject({ data, mode: "tab" })
   reopened.unmount()
 })
 

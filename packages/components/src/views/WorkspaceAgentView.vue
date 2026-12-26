@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ArrowRight, ChevronRight, ClipboardList, CornerUpLeft, Folder, MessagesSquare, X } from "@lucide/vue"
+import { ArrowRight, ChevronRight, ClipboardList, CornerUpLeft, ExternalLink, Folder, MessagesSquare, X } from "@lucide/vue"
 import { PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger } from "reka-ui"
 import { useOnline, useTimeoutFn } from "@vueuse/core"
 import { computed, nextTick, onBeforeUnmount, ref, useId, useTemplateRef, watch, type FunctionalComponent } from "vue"
@@ -31,6 +31,7 @@ import WorkspaceTicketPanel from "../components/workspace-agent/WorkspaceTicketP
 import "../styles/sa-ticket-accents.css"
 import { useFileTarget, useTranscriptFileTarget } from "../composables/useFileTarget.ts"
 import { useAccountSession } from "../composables/useAccountSession.ts"
+import { useOpenInNewWindow } from "../composables/useOpenInNewWindow.ts"
 import { usePlatformClient } from "../composables/usePlatformClient.ts"
 import { useConnectionResume } from "../composables/useConnectionResume.ts"
 import { useWorkspaceAgentDisplayName } from "../composables/useWorkspaceAgentDisplayName.ts"
@@ -51,6 +52,7 @@ const props = defineProps<{ api: NonNullable<DeskfleetDesktopApi["superAgent"]>;
 const router = useRouter()
 const account = useAccountSession()
 const fleet = useFleetStore()
+const newWindow = useOpenInNewWindow()
 const agents = useAgentSessionsStore()
 const providers = useProvidersStore()
 const client = usePlatformClient()
@@ -147,7 +149,18 @@ const {
   refresh,
 })
 
-const hasHeaderActions = computed(() => Boolean(tickets.value.size || followUpRuns.value.length))
+const canOpenInNewWindow = computed(() =>
+  newWindow.canOpen({ mode: "workspace", machineId: fleet.targetId, workspaceId: props.workspaceId })
+  && newWindow.canOpen({ mode: "chromeless" }),
+)
+const hasHeaderActions = computed(() => Boolean(canOpenInNewWindow.value || tickets.value.size || followUpRuns.value.length))
+function openWorkspaceInNewWindow(): void {
+  const machineId = location.value?.machine.id ?? fleet.targetId
+  newWindow.openRoute(
+    workspaceAgentRoute(machineId, props.workspaceId, account?.teamId?.value),
+    { mode: "workspace", machineId, workspaceId: props.workspaceId },
+  )
+}
 const scheduleRoute = (scheduleId: string) => ({ name: "schedules", params: { scheduleId } })
 const sessionRoute = (sessionId: string) => workspaceSessionRoute(fleet.targetId, props.workspaceId, sessionId, account?.teamId.value)
 
@@ -734,7 +747,8 @@ function hasVisibleFeedbackGroup(row: WorkspaceRow): boolean {
     <span class="inline-flex min-w-0 max-w-full items-center gap-2"><Folder v-if="workspaceId" :size="15" class="shrink-0" aria-hidden="true" /><MessagesSquare v-else :size="15" class="shrink-0" aria-hidden="true" /><span class="truncate">{{ name }}</span></span>
     <ResourcePath v-if="location" :segments="[location.machine.name]" />
     <template #actions>
-      <PopoverRoot v-if="tickets.size || followUpRuns.length" v-model:open="ticketMenuOpen">
+      <div class="app-no-drag flex items-center gap-1">
+        <PopoverRoot v-if="tickets.size || followUpRuns.length" v-model:open="ticketMenuOpen">
         <PopoverTrigger type="button" data-tickets-menu :class="touchWorkspace && 'min-h-11'" class="app-no-drag ui-button-ghost min-h-7 py-0.5 px-2 data-[state=open]:bg-ui-hover">
           <ClipboardList :size="15" aria-hidden="true" />{{ t("superAgent.tickets", { count: ticketBadgeCount }) }}
         </PopoverTrigger>
@@ -777,6 +791,15 @@ function hasVisibleFeedbackGroup(row: WorkspaceRow): boolean {
           </PopoverContent>
         </PopoverPortal>
       </PopoverRoot>
+        <UiButton
+          v-if="canOpenInNewWindow"
+          variant="ghost"
+          size="icon"
+          :label="t('agent.openInNewWindow')"
+          data-workspace-action="open-in-new-window"
+          @click="openWorkspaceInNewWindow"
+        ><ExternalLink :size="15" :stroke-width="1.75" aria-hidden="true" /></UiButton>
+      </div>
     </template>
   </SessionHeader>
   <ConfirmDialog v-if="confirmingArchive" :title="archiveTitle" :description="archiveDescription" :confirm-label="archiveConfirmLabel" :confirm-disabled="busy" :tone="archiveConfirmTone" :confirm="confirmArchive" @close="confirmingArchive = undefined" />

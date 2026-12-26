@@ -7,6 +7,7 @@ import type { Machine } from "@deskfleet/client/central"
 import type { DesktopCapabilities } from "@deskfleet/client/desktop-media"
 import { remoteMachineClient } from "@deskfleet/client/remote"
 import { useAccountSession } from "../../composables/useAccountSession.ts"
+import { useOpenInNewWindow } from "../../composables/useOpenInNewWindow.ts"
 import { usePlatformClient } from "../../composables/usePlatformClient.ts"
 import UiButton from "../common/UiButton.vue"
 import DesktopPreviewCard from "./DesktopPreviewCard.vue"
@@ -15,8 +16,17 @@ const props = defineProps<{ machine: Machine; active: boolean; revision: number;
 defineEmits<{ open: [displayId: number] }>()
 const { t } = useI18n()
 const account = useAccountSession()!
+const client = usePlatformClient()
+const newWindow = useOpenInNewWindow()
 // Each preview surface owns its adapters; they never open machine catalogs.
-const remote = remoteMachineClient(usePlatformClient(), account.central, props.machine)
+const remote = remoteMachineClient(client, account.central, props.machine)
+const canOpenInNewWindow = computed(() => !remote.api.desktop.openNative && newWindow.canOpen())
+function openDisplayInNewWindow(displayId: number): void {
+  newWindow.openRoute(
+    { name: "machine-control", params: { machineId: props.machine.id }, query: { tab: "desktop", display: String(displayId), connect: "1" } },
+    { mode: "chromeless", machineId: props.machine.id },
+  )
+}
 const capabilities = shallowRef<DesktopCapabilities | null>(null)
 const width = computed(() => `${Math.max(1, capabilities.value?.displays.length ?? 0) * 336 - 16}px`)
 const loading = ref(false)
@@ -60,7 +70,7 @@ onBeforeUnmount(() => { ++generation; remote.dispose() })
       <span v-else-if="capabilities?.displays.length" class="shrink-0 whitespace-nowrap text-xs text-ui-text-faint">{{ t('desktopOverview.displayCount', { count: capabilities.displays.length }) }}</span>
     </header>
     <div v-if="capabilities?.displays.length" :class="tiled ? 'contents' : 'grid grid-cols-[repeat(auto-fill,minmax(min(100%,320px),1fr))] gap-4'">
-      <DesktopPreviewCard v-for="(display, index) in capabilities.displays" :key="`${revision}:${display.id}`" :api="remote.api.desktop" :display="display" :display-index="index" :machine-name="machine.name" :show-machine-name="tiled" :active="active && machine.online" @open="$emit('open', display.id)" />
+      <DesktopPreviewCard v-for="(display, index) in capabilities.displays" :key="`${revision}:${display.id}`" :api="remote.api.desktop" :display="display" :display-index="index" :machine-name="machine.name" :show-machine-name="tiled" :active="active && machine.online" :can-open-in-new-window="canOpenInNewWindow" @open="$emit('open', display.id)" @open-in-new-window="openDisplayInNewWindow(display.id)" />
     </div>
     <div v-else class="flex min-h-28 items-center gap-3 rounded-xl border border-ui-border bg-ui-surface px-5 py-4 text-sm text-ui-text-muted">
       <LoaderCircle v-if="loading" :size="18" class="shrink-0 animate-spin" aria-hidden="true" />

@@ -30,7 +30,7 @@ export function commonPreviewCodecs(codecs) { return codecs.filter(codec => code
 export function useAppearanceStore() { return { isDark: false } }
 export function useI18n() { return { locale, t: key => locale.value + ":" + key } }
 const Icon = () => h("svg")
-export { Icon as ArrowUpRight, Icon as LoaderCircle, Icon as MonitorPlay, Icon as Play, Icon as RefreshCw }
+export { Icon as ArrowUpRight, Icon as ExternalLink, Icon as LoaderCircle, Icon as MonitorPlay, Icon as Play, Icon as RefreshCw }
 export const UiMenuItem = { setup(_, { attrs, slots }) { return () => h("button", attrs, slots.default?.()) } }
 export default { setup(_, { attrs, slots }) { return () => h("div", attrs, slots.default?.()) } }`
   const result = await build({

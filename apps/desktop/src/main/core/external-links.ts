@@ -1,29 +1,26 @@
 import { shell, type BrowserWindowConstructorOptions, type WebContents } from "electron"
-import { parseSessionWindowHash, type SessionWindowTarget } from "@deskfleet/client/session-window"
+import {
+  parseRendererWindowHash,
+  type RendererWindowDescriptor,
+} from "@deskfleet/client/session-window"
 import { isMainRendererUrl } from "../../shared/renderer-security.ts"
 
-/** Parses a standalone Session window URL on the main renderer, if applicable. */
-export function parseSessionWindowUrl(url: string): SessionWindowTarget | undefined {
+/** Parses generic auxiliary window chrome metadata on the main renderer origin. */
+export function parseRendererWindowUrl(url: string): RendererWindowDescriptor | undefined {
   if (!isMainRendererUrl(url)) return undefined
   try {
-    return parseSessionWindowHash(new URL(url).hash)
+    return parseRendererWindowHash(new URL(url).hash)
   } catch {
     return undefined
   }
 }
 
-/** Whether `url` targets a standalone preview or Session route on the main renderer. */
+/** Whether `url` targets a same-origin auxiliary renderer window. */
 export function isAuxiliaryRendererUrl(url: string): boolean {
-  if (!isMainRendererUrl(url)) return false
-  try {
-    const hash = new URL(url).hash
-    return hash.startsWith("#/preview") || parseSessionWindowHash(hash) !== undefined
-  } catch {
-    return false
-  }
+  return parseRendererWindowUrl(url) !== undefined
 }
 
-/** External links use the system browser; auxiliary previews and Session views use renderer windows. */
+/** External links use the system browser; auxiliary renderer views use peer windows. */
 export function attachExternalLinks(
   contents: WebContents,
   auxiliaryWindowOptions?: (url: string) => BrowserWindowConstructorOptions | null,

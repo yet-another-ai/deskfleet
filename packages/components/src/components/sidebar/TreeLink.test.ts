@@ -8,32 +8,38 @@ import TreeLink from "./TreeLink.vue"
 let view: VueWrapper | undefined
 afterEach(() => { view?.unmount(); view = undefined })
 
-test("equal Session IDs highlight only their owning Machine and navigate with that Machine", async () => {
+test("equal Session IDs highlight only their owning Machine and navigate with machine-qualified URLs", async () => {
   const router = createRouter({ history: createMemoryHistory(), routes: [{ path: "/sessions/:sessionId", name: "session", component: { render: () => null } }] })
-  await router.push("/sessions/30")
+  await router.push("/sessions/30?machine=a")
   const machineId = ref("a")
-  const openMachineRoute = vi.fn()
-  const account = { machineId, openMachineRoute } as unknown as AccountSession
+  const syncRouteOwner = vi.fn((to: { query: Record<string, unknown> }) => {
+    if (typeof to.query.machine === "string") machineId.value = to.query.machine
+    return undefined
+  })
+  const account = { machineId, teamId: ref("team-1"), syncRouteOwner } as unknown as AccountSession
   const icon = defineComponent(() => () => h("span"))
   const wrapper = defineComponent(() => () => h("div", ["a", "b"].map(id => h(TreeLink, {
     to: { name: "session", params: { sessionId: "30" } }, machineId: id, icon, label: id, depth: 0,
   }))))
   view = mount(wrapper, { global: { plugins: [router], provide: { [accountSessionKey as symbol]: account } } })
   const links = view.findAll("a")
+  expect(links[0]!.attributes("href")).toBe("/sessions/30?machine=a&team=team-1")
+  expect(links[1]!.attributes("href")).toBe("/sessions/30?machine=b&team=team-1")
   expect(links[0]!.element.parentElement?.className).toContain("ui-nav-active")
   expect(links[0]!.attributes("aria-current")).toBe("page")
   expect(links[1]!.element.parentElement?.className).not.toContain("ui-nav-active")
   expect(links[1]!.attributes("aria-current")).toBeUndefined()
 
   await links[1]!.trigger("click")
-  expect(openMachineRoute).toHaveBeenCalledExactlyOnceWith("b", { name: "session", params: { sessionId: "30" } })
-  machineId.value = "b"
   await flushPromises()
+  expect(syncRouteOwner).toHaveBeenCalledTimes(1)
+  expect(machineId.value).toBe("b")
+  expect(router.currentRoute.value.fullPath).toBe("/sessions/30?machine=b&team=team-1")
   expect(links[0]!.element.parentElement?.className).not.toContain("ui-nav-active")
   expect(links[1]!.element.parentElement?.className).toContain("ui-nav-active")
 
   await links[0]!.trigger("click", { ctrlKey: true })
-  expect(openMachineRoute).toHaveBeenCalledTimes(1)
+  expect(syncRouteOwner).toHaveBeenCalledTimes(1)
 })
 
 test("action slots hide on touchscreens and do not block pointer events while hidden", async () => {

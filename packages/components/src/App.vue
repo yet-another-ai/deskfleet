@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { usesWorkspaceNavigation, useWorkspaceAgentMode } from "./services/workspace-agent-navigation.ts"
+import { routeMachineId, usesWorkspaceNavigation, useWorkspaceAgentMode } from "./services/workspace-agent-navigation.ts"
 import { useMachineClient } from "./composables/usePlatformClient.ts"
 import { provideNavigationMotion } from "./composables/useNavigationMotion.ts"
 import { useAccountSession } from "./composables/useAccountSession.ts"
@@ -16,7 +16,6 @@ import SeasonalAppIconPrompt from "./components/common/SeasonalAppIconPrompt.vue
 import AppSidebar from "./components/sidebar/AppSidebar.vue"
 import SessionWorkspaceView from "./views/SessionWorkspaceView.vue"
 import { useLayoutStore } from "./stores/layout.ts"
-import { listenPreviewWindowMessages, locatePreviewInMainView, usePreviewActions } from "./stores/previews.ts"
 import { useFleetStore } from "./stores/fleet.ts"
 import { useTerminalsStore } from "./stores/terminals.ts"
 import { useAgentSessionsStore } from "./stores/agent-sessions.ts"
@@ -26,7 +25,7 @@ const workspaceMode = useWorkspaceAgentMode()
 const platformClient = useMachineClient()
 
 const layout = useLayoutStore()
-const { compact, sidebarOpen, standaloneSession } = storeToRefs(layout)
+const { compact, sidebarOpen, shellScope } = storeToRefs(layout)
 const { t } = useI18n()
 const route = useRoute()
 const router = useRouter()
@@ -36,8 +35,12 @@ const terminals = useTerminalsStore()
 const agents = useAgentSessionsStore()
 const providers = useProvidersStore()
 const account = useAccountSession()
+const routeOwnerMachineId = computed(() => routeMachineId(route))
+const ownsCurrentRoute = computed(() =>
+  !platformClient.target || !routeOwnerMachineId.value || routeOwnerMachineId.value === platformClient.target.id,
+)
 const workspaceAgentSurface = computed(() =>
-  route.name === "workspace-agent" && usesWorkspaceNavigation(platformClient, !!account),
+  ownsCurrentRoute.value && route.name === "workspace-agent" && usesWorkspaceNavigation(platformClient, !!account),
 )
 const activeWorkspaceId = computed(() =>
   workspaceAgentSurface.value && typeof route.params.workspaceId === "string" && route.params.workspaceId
@@ -45,12 +48,17 @@ const activeWorkspaceId = computed(() =>
     : undefined,
 )
 const sessionSurface = computed(() =>
-  route.name === "session" || route.name === "new-session" || workspaceAgentSurface.value,
+  ownsCurrentRoute.value && (route.name === "session" || route.name === "new-session" || workspaceAgentSurface.value),
 )
-const activeSessionId = computed(() => route.name === "session" ? String(route.params.sessionId) : undefined)
+const activeSessionId = computed(() => ownsCurrentRoute.value && route.name === "session" ? String(route.params.sessionId) : undefined)
 watch(() => route.name === "workspace-agent" && !usesWorkspaceNavigation(platformClient, !!account), invalid => {
   if (invalid) void router.replace({ name: "new-session" })
 })
+watch([shellScope, () => fleet.catalogReady] as const, ([scope]) => {
+  if (scope.mode === "workspace" && typeof scope.workspaceId === "string" && fleet.targetWorkspaceId !== scope.workspaceId) {
+    fleet.targetWorkspace(scope.workspaceId)
+  }
+}, { immediate: true })
 const sessionLabel = useSessionLabel()
 const defaultTitle = () => account?.site.value?.siteName ?? "DeskFleet"
 useTitle(() => {
@@ -62,12 +70,24 @@ useTitle(() => {
         : t("superAgent.defaultWorkspace")
     }
   }
-  if (route.name !== "session") return defaultTitle()
-  const sessionId = String(route.params.sessionId)
-  const title = agents.views[sessionId]?.snapshot?.session.title
-    || agents.sessions[sessionId]?.title
-    || fleet.findSession(sessionId)?.session.title
-  return sessionLabel({ id: sessionId, title })
+  if (route.name === "session") {
+    const sessionId = String(route.params.sessionId)
+    const title = agents.views[sessionId]?.snapshot?.session.title
+      || agents.sessions[sessionId]?.title
+      || fleet.findSession(sessionId)?.session.title
+    return sessionLabel({ id: sessionId, title })
+  }
+  const scope = shellScope.value
+  if (scope.chromeless && route.name === "machine-control") {
+    const machine = fleet.findMachine(String(route.params.machineId || fleet.targetId))
+    if (machine) return `${t(machine.local ? "machine.localControl" : "machine.remoteControl")} — ${machine.name}`
+  } else if (scope.mode === "workspace") {
+    if (scope.workspaceId === null) return t("superAgent.defaultWorkspace")
+    return (scope.workspaceId ? fleet.findWorkspace(scope.workspaceId)?.workspace.name : undefined) ?? defaultTitle()
+  } else if (scope.mode === "machine" && scope.machineId) {
+    return fleet.findMachine(scope.machineId)?.name ?? defaultTitle()
+  }
+  return defaultTitle()
 }, { restoreOnUnmount: defaultTitle })
 whenever(() => fleet.localDesktopTarget.online, () => { void terminals.refresh() })
 const refresh = () => { void fleet.refreshLocal({ background: true }).then(() => {
@@ -80,17 +100,11 @@ const unsubscribeSettings = platformClient.settings.onChanged(({ status }) => {
     void terminals.refresh()
   }
 })
-const { openPreviewFromAction } = usePreviewActions()
-const unsubscribePreviewMessages = listenPreviewWindowMessages((content, source) => {
-  window.focus()
-  void locatePreviewInMainView(content, source)
-}, openPreviewFromAction)
 onMounted(refresh)
 useEventListener(window, "focus", refresh)
 onBeforeUnmount(() => {
   layout.closeCompactPanel()
   unsubscribeSettings()
-  unsubscribePreviewMessages()
 })
 </script>
 
@@ -104,8 +118,8 @@ onBeforeUnmount(() => {
         :workspace-agent="workspaceAgentSurface"
         :workspace-id="activeWorkspaceId"
       />
-      <main v-else class="relative flex h-full min-h-0 min-w-0 flex-1 flex-col bg-ui-canvas"><RouterView /></main>
-      <BottomSheet v-if="compact && !route.meta.fullWindow && !standaloneSession" :open="sidebarOpen" :title="t(workspaceMode && platformClient.remoteWorkspaceAgent ? 'superAgent.machineNav.machines' : 'catalog.workspaces')" background="sidebar" @close="layout.closeCompactPanel()">
+      <main v-else class="relative flex h-full min-h-0 min-w-0 flex-1 flex-col bg-ui-canvas"><RouterView v-if="ownsCurrentRoute" /></main>
+      <BottomSheet v-if="compact && !route.meta.fullWindow && !shellScope.chromeless" :open="sidebarOpen" :title="t(workspaceMode && platformClient.remoteWorkspaceAgent ? 'superAgent.machineNav.machines' : 'catalog.workspaces')" background="sidebar" @close="layout.closeCompactPanel()">
         <AppSidebar />
       </BottomSheet>
       <SeasonalAppIconPrompt v-if="!platformClient.central" />

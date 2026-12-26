@@ -62,7 +62,7 @@ test("releases a pending load when the source changes and ignores its late error
   const pending = Promise.withResolvers<ReturnType<typeof documentWith>>()
   const old = load(pending.promise)
   const replacement = load(Promise.resolve(documentWith(page("Replacement page"))))
-  const view = mount(PdfPreview, { props: { title: "Report.pdf", content: "https://example.test/old.pdf", mode: "window" }, global: { plugins: [i18n] } })
+  const view = mount(PdfPreview, { props: { title: "Report.pdf", content: "https://example.test/old.pdf", mode: "tab" }, global: { plugins: [i18n] } })
   await flushPromises()
   await view.setProps({ content: "https://example.test/replacement.pdf" })
   await flushPromises()

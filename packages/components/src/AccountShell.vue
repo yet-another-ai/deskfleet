@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { useWorkspaceAgentMode } from "./services/workspace-agent-navigation.ts"
+import { useWorkspaceAgentMode, withMachineRoute } from "./services/workspace-agent-navigation.ts"
 import UiButton from "./components/common/UiButton.vue"
 import UiScrollArea from "./components/common/UiScrollArea.vue"
 import { computed, defineAsyncComponent, onBeforeUnmount, provide, ref, watch } from "vue"
@@ -145,7 +145,7 @@ async function openTargetSession(target: { teamId: string; machineId: string; se
   if (session.teamId.value !== target.teamId) {
     await session.selectTeam(target.teamId)
   }
-  session.openSession(target.machineId, target.sessionId)
+  await router.push(withMachineRoute({ name: "session", params: { sessionId: target.sessionId } }, target.machineId, target.teamId))
 }
 let pendingNotificationTarget: { teamId: string; machineId: string; sessionId: string } | undefined
 async function navigateToNotificationSession(): Promise<void> {
@@ -187,7 +187,7 @@ watch([ready, account], async () => {
   // A Machine surface initializes its own route before it signals readiness.
   if (!machine.value) finishBillingReturn()
 }, { immediate: true })
-useTitle(() => machine.value && ["session", "workspace-agent", "new-session"].includes(String(route.value.name)) ? undefined : (site.value?.siteName ?? "DeskFleet"))
+useTitle(() => machine.value && ["session", "workspace-agent", "new-session", "machine-control"].includes(String(route.value.name)) ? undefined : (site.value?.siteName ?? "DeskFleet"))
 useEventListener(window, "focus", () => {
   void refreshNotificationPermission()
   void session.reload().catch((reason: unknown) => { session.notice.value = reason instanceof Error ? reason.message : String(reason) })

@@ -12,6 +12,7 @@ import { router } from "../../router/index.ts"
 import { windowsSdkKey } from "../../sdk/index.ts"
 import { useFleetStore } from "../../stores/fleet.ts"
 import { useLayoutStore } from "../../stores/layout.ts"
+import { openPreviewFromAction } from "../../stores/previews.ts"
 import { useTerminalsStore } from "../../stores/terminals.ts"
 import { catalogFixture, sessionId, sessionWorktreeId, workspaceId } from "../../test/catalog.ts"
 import { createTestUiShell, type TestUiShellContext } from "../../test/ui-shell.ts"
@@ -72,7 +73,7 @@ async function setup(platformOrOptions: DeskfleetDesktopApi["platform"] | SetupO
   const { api } = wrapper.getComponent(DockviewVue).emitted("ready")![0]![0] as DockviewReadyEvent
   const windowsResult = peek(shell.uiShell.container, windowsSdkKey)
   const windowsSdk = windowsResult.kind === "resolved" ? windowsResult.value : undefined
-  return { wrapper, api, pinia, windowsSdk }
+  return { wrapper, api, pinia, windowsSdk, shell }
 }
 
 test.each(["win32", "linux"] as const)("%s window controls reserve only the upper-right group as panes split and hide", async platform => {
@@ -276,14 +277,14 @@ test.each([true, false])("adding GitHub from Chat keeps Chat visible (neighbor v
 })
 
 test("resource previews reuse the desktop group when Changes is closed and pause desktop capture", async () => {
-  const { wrapper, api, pinia } = await setup()
+  const { wrapper, api, shell } = await setup()
   api.getPanel("desktops")!.api.setActive()
   await flushPromises()
   await wrapper.get('[aria-label="Close Changes"]').trigger("click")
   await flushPromises()
   const desktopGroup = api.getPanel("desktops")!.api.group
   expect(desktopGroup.api.isVisible).toBe(true)
-  expect(useLayoutStore(pinia).requestSessionWindow({ kind: "preview", item: { kind: "image", title: "Screenshot", content: "https://example.test/screen.png", source: { sessionId } } })).toBe(true)
+  expect(openPreviewFromAction({ kind: "image", title: "Screenshot", content: "https://example.test/screen.png", source: { sessionId } }, shell?.uiShell)).toBe(true)
   await flushPromises()
   const preview = api.panels.find(panel => panel.id.startsWith("preview:"))!
   expect(preview.api.group).toBe(desktopGroup)
@@ -435,11 +436,13 @@ test("Owner Agent surfaces share SessionWorkspaceView for chat title, side-by-si
   useFleetStore(pinia).catalog = catalog
   useTerminalsStore(pinia).loaded = true
   await router.replace(`/workspaces/${workspaceId}/agent`)
+  const clientApi: DeskfleetDesktopApi = { ...getClient(), platform: "linux" }
+  const shell = await createTestUiShell({ api: clientApi })
   const wrapper = mount(SessionWorkspaceView, {
     props: { workspaceAgent: true, workspaceId }, attachTo: document.body,
     global: {
       plugins: [pinia, router, i18n],
-      provide: { [platformClientKey as symbol]: { ...getClient(), platform: "linux" } },
+      provide: { [platformClientKey as symbol]: clientApi, ...shell.provide },
       stubs: {
         SessionView: true,
         WorkspaceEntryView: { props: ["workspaceId"], template: '<div data-workspace-entry :data-workspace-id="workspaceId ?? \'\'" />' },
@@ -450,7 +453,7 @@ test("Owner Agent surfaces share SessionWorkspaceView for chat title, side-by-si
       },
     },
   })
-  mounted.push({ wrapper, pinia })
+  mounted.push({ wrapper, pinia, shell })
   await flushPromises()
   const { api } = wrapper.getComponent(DockviewVue).emitted("ready")![0]![0] as DockviewReadyEvent
 
@@ -458,8 +461,7 @@ test("Owner Agent surfaces share SessionWorkspaceView for chat title, side-by-si
   expect(api.getPanel("chat")!.api.title).toBe("storefront")
   expect(wrapper.get("[data-workspace-entry]").attributes("data-workspace-id")).toBe(workspaceId)
 
-  const layout = useLayoutStore(pinia)
-  expect(layout.requestSessionWindow({ kind: "preview", item: { kind: "markdown", text: "# Preview", title: "Notes" } })).toBe(true)
+  expect(openPreviewFromAction({ kind: "markdown", text: "# Preview", title: "Notes" }, shell.uiShell)).toBe(true)
   await flushPromises()
   expect(api.panels.some(panel => panel.id.startsWith("preview:"))).toBe(true)
 

@@ -33,6 +33,10 @@ import {
   type CommentsSdk,
 } from "../sdk/comments.ts"
 import {
+  previewSdkKey,
+  type PreviewSdk,
+} from "../sdk/preview.ts"
+import {
   themeSdkKey,
   type ThemeSdk,
   type UiThemeContribution,
@@ -40,7 +44,6 @@ import {
 import {
   systemWindowsKey,
   UI_SYSTEM_SDK_KEYS,
-  type SystemDynamicWindowHostRegistration,
   type SystemStaticWindowRegistration,
 } from "../sdk/system/index.ts"
 import {
@@ -64,7 +67,7 @@ export const UI_PLUGIN_BOUNDARY: PluginBoundary = {
 
 export interface CreateUiShellOptions {
   readonly parent?: Container
-  readonly mode?: "main" | "preview" | "auth"
+  readonly mode?: "main" | "auth"
   readonly plugins?: readonly PluginDefinition[]
   readonly logger?: Logger
 }
@@ -98,7 +101,6 @@ function matchesWindowTarget(
 function createRegistryState(): UiShellRegistryState {
   return {
     systemStaticWindows: shallowRef<readonly SystemStaticWindowRegistration[]>([]),
-    systemDynamicWindowHosts: shallowRef<readonly SystemDynamicWindowHostRegistration[]>([]),
     customWindows: shallowRef<readonly CustomWindowContribution[]>([]),
     activeWindowHosts: shallowRef<readonly ActiveWindowHostRecord[]>([]),
     lastWindowOpenRequest: shallowRef<DispatchedCustomWindowRequest | undefined>(),
@@ -133,17 +135,6 @@ export function createUiShellContainer(options: CreateUiShellOptions = {}): UiSh
           return () => {
             dependsOn.state.systemStaticWindows.value =
               dependsOn.state.systemStaticWindows.value.filter(entry => entry !== window)
-          }
-        },
-        registerDynamicHost(host) {
-          assertValidPluginId(host.id)
-          dependsOn.state.systemDynamicWindowHosts.value = [
-            ...dependsOn.state.systemDynamicWindowHosts.value.filter(entry => entry.id !== host.id),
-            host,
-          ]
-          return () => {
-            dependsOn.state.systemDynamicWindowHosts.value =
-              dependsOn.state.systemDynamicWindowHosts.value.filter(entry => entry !== host)
           }
         },
       }
@@ -329,5 +320,13 @@ export function getActiveThemeSdk(
 ): ThemeSdk | undefined {
   if (!shell) return undefined
   const resolved = peek(shell.container, themeSdkKey)
+  return resolved.kind === "resolved" ? resolved.value : undefined
+}
+
+export function getActivePreviewSdk(
+  shell: UiShellHandle | undefined = getActiveUiShell(),
+): PreviewSdk | undefined {
+  if (!shell) return undefined
+  const resolved = peek(shell.container, previewSdkKey)
   return resolved.kind === "resolved" ? resolved.value : undefined
 }

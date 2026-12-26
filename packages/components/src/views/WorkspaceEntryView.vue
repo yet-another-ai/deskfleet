@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, ref, watch } from "vue"
-import { useRoute } from "vue-router"
+import { useRoute, useRouter } from "vue-router"
 import { useI18n } from "vue-i18n"
 import UiButton from "../components/common/UiButton.vue"
 import SessionHeader from "../components/session/SessionHeader.vue"
 import { useAccountSession } from "../composables/useAccountSession.ts"
 import { usePlatformClient } from "../composables/usePlatformClient.ts"
-import { useWorkspaceAgentMode } from "../services/workspace-agent-navigation.ts"
+import { pushMachineRoute, useWorkspaceAgentMode } from "../services/workspace-agent-navigation.ts"
 import WorkspaceAgentSetupView from "./WorkspaceAgentSetupView.vue"
 const SessionView = defineAsyncComponent(() => import("./SessionView.vue"))
 const WorkspaceAgentView = defineAsyncComponent(() => import("./WorkspaceAgentView.vue"))
@@ -17,6 +17,7 @@ const client = usePlatformClient()
 const enabled = useWorkspaceAgentMode()
 const account = useAccountSession()
 const route = useRoute()
+const router = useRouter()
 const { t } = useI18n()
 const desktopHome = !!client.localChannels && !!account
 const machine = computed(() => typeof route.query.machine === "string" ? route.query.machine : undefined)
@@ -37,7 +38,7 @@ const switchTo = computed(() => {
   if (id && id !== account.machineId.value) return id
 })
 watch(switchTo, id => {
-  if (id) account!.openMachineRoute(id, scoped.value ? route.fullPath : { name: "workspace-agent" })
+  if (id) pushMachineRoute(router, account, id, scoped.value ? route.fullPath : { name: "workspace-agent" })
 }, { immediate: true })
 // Keep the live conversation, including drafts, mounted if this machine drops offline.
 const openedWorkspace = ref<string>()

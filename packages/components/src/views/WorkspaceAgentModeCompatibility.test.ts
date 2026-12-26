@@ -103,7 +103,7 @@ function makeAccount(options: {
     machines,
     enrollment: ref({ teamId: teamId.value, machineId: "local-daemon" }),
     superAgentEnabled: computed(() => false),
-    openMachineRoute: vi.fn(),
+    syncRouteOwner: vi.fn(),
     refreshMachines: vi.fn(async () => {}),
     dialog: ref(undefined),
   } as unknown as AccountSession
@@ -348,7 +348,7 @@ test("cross-mode acceptance: reading an SA direct reply clears the project red d
   await flushPromises()
 
   expect(wrapper.find('[data-workspace-id="ws-1"]').exists()).toBe(true)
-  expect(wrapper.get('a[href="/sessions/worker-1"]').find("[data-session-unread]").exists()).toBe(true)
+  expect(wrapper.get('a[href^="/sessions/worker-1"]').find("[data-session-unread]").exists()).toBe(true)
   expect(wrapper.get('[data-sidebar-filter="unread"]').text()).toContain("1")
 })
 

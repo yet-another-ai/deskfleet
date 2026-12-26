@@ -72,7 +72,6 @@ test("ports desktop main plugin and client Eventa plugin serve forwarding operat
     const core = createDesktopCoreContainer({
       lifecycle: stubLifecycle,
       mainIpc: ctx,
-      windowIpc: ctx,
       userData,
       platform: "linux",
       auvPath: "/tmp/auv",

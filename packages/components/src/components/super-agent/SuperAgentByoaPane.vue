@@ -1,11 +1,14 @@
 <script setup lang="ts">
 import { Cpu, ExternalLink, Layers3, ListTree, LoaderCircle } from "@lucide/vue"
 import { watchImmediate } from "@vueuse/core"
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef, useTemplateRef, watch } from "vue"
+import { inject, computed, onBeforeUnmount, onMounted, ref, shallowRef, useTemplateRef, watch } from "vue"
 import { useI18n } from "vue-i18n"
+import { routerKey } from "vue-router"
 import type { Machine } from "@deskfleet/client/central"
 import type { SuperAgentByoaTarget, SuperAgentSession } from "@deskfleet/client/super-agent"
 import { useAccountSession } from "../../composables/useAccountSession.ts"
+import { router as appRouter } from "../../router/index.ts"
+import { pushMachineRoute } from "../../services/workspace-agent-navigation.ts"
 import { useAgentSessionRecovery } from "../../composables/useAgentSessionRecovery.ts"
 import { useConversationProjection } from "../../composables/useConversationProjection.ts"
 import { useFileTarget } from "../../composables/useFileTarget.ts"
@@ -46,6 +49,7 @@ const props = defineProps<{
 }>()
 
 const { t } = useI18n()
+const activeRouter = inject(routerKey, undefined) ?? appRouter
 const client = useMachineClient()
 const account = useAccountSession()
 const fleet = useFleetStore()
@@ -369,7 +373,7 @@ defineExpose({
               v-if="sessionId"
               type="button"
               class="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-ui-text-muted ui-motion hover:bg-ui-hover hover:text-ui-text"
-              @click="account?.openSession(machine.id, sessionId)"
+              @click="pushMachineRoute(activeRouter, account, machine.id, { name: 'session', params: { sessionId } })"
             >
               <ExternalLink :size="12" aria-hidden="true" />{{ t("superAgent.openInSession") }}
             </button>

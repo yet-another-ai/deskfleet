@@ -50,7 +50,7 @@ const { platform } = platformClient
 const uiShell = useUiShell()
 const layout = useLayoutStore()
 provide(sessionConversationLinkKey, (rawUrl: string): boolean => {
-  if (!props.sessionId || !layout.sessionWindowsAvailable) return false
+  if (!props.sessionId || (route.name !== "session" && route.name !== "workspace-agent")) return false
   const sessionId = props.sessionId
   return uiShell.state.customWindows.value.some(win => {
     const handler = win.conversationLink

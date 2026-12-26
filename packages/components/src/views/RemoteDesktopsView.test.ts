@@ -47,7 +47,7 @@ async function setup(machines = [desktopMachine("remote"), desktopMachine("other
   })
   const pinia = createPinia()
   cleanups.push(() => { account.dispose(); disposePinia(pinia) })
-  const open = vi.spyOn(account, "openMachineRoute").mockImplementation(() => {})
+  const open = vi.spyOn(router, "push").mockResolvedValue(undefined)
   const refresh = vi.spyOn(account, "refreshMachines").mockResolvedValue()
   wrapper = mount(RemoteDesktopsView, { global: { plugins: [pinia, router, i18n], provide: { [accountSessionKey as symbol]: account } } })
   await flushPromises()
@@ -71,7 +71,7 @@ test("shows every remote display in the selected Team independently of the selec
   await flushPromises()
   expect(current.adapters).toHaveLength(2)
   await wrapper!.get('[data-preview-machine="other"] [data-preview-display="2"] button').trigger("click")
-  expect(current.open).toHaveBeenCalledWith("other", { name: "machine-desktop", params: { machineId: "other" }, query: { display: "2", connect: "1" } })
+  expect(current.open).toHaveBeenCalledWith({ name: "machine-desktop", params: { machineId: "other" }, query: { display: "2", connect: "1", team: "team-1" } })
 })
 
 test("a native overview preview opens its selected machine without changing the current machine", async () => {

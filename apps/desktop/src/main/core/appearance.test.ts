@@ -23,7 +23,7 @@ async function setup(settings: AppearanceSettings = { ...DEFAULT_APPEARANCE_SETT
   const appearance = provideAppearance(container, "")
   await appearance.controller.replace(() => controller as unknown as AppearanceSettingsController)
   await resolve({ ipc: appearance.ipc })
-  const client = createDesktopRendererClient(bridge, () => {}, { main: ctx, window: ctx })
+  const client = createDesktopRendererClient(bridge, () => {}, { main: ctx })
   return { controller, api: client.api.appearance! }
 }
 

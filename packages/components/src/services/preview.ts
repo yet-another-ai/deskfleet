@@ -9,7 +9,7 @@ export type BuiltinPreviewView = "source" | "markdown" | "html" | "image" | "aud
 export type PreviewView = BuiltinPreviewView | (string & {})
 export type PreviewKind = Exclude<BuiltinPreviewView, "source"> | (string & {})
 export type MediaPreviewKind = "image" | "audio" | "video" | "model" | "csv" | "pdf" | OfficePreviewKind
-export type PreviewMode = "inline" | "focus" | "tab" | "window" | "dialog"
+export type PreviewMode = "inline" | "focus" | "tab" | "dialog"
 export type PreviewCommentKind = "lines" | "region" | "blocks"
 /** One lens at a time, or both lenses side by side for splittable formats. */
 export type PreviewViewLayout = "single" | "split"
