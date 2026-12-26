@@ -121,7 +121,7 @@ windows = { workspace = true, features = [
 [target.'cfg(all(target_os = "linux", not(target_env = "ohos")))'.dependencies]
 gpui_wgpu = { package = "gpui-fast-wgpu", version = "=0.1.24", default-features = false }
 deskfleet-gstreamer-media.workspace = true
-nix = { workspace = true, features = ["poll"] }
+nix = { workspace = true, features = ["poll", "socket"] }
 wayland-backend = { version = "0.3", features = ["client_system", "dlopen"] }
 wayland-client = "0.31"
 x11rb.workspace = true
