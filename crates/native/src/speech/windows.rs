@@ -2,8 +2,8 @@
 //! Every COM interface stays on one dedicated MTA thread, including destruction.
 #![allow(unsafe_code)] // SAPI's COM methods and owned event pointers are unsafe APIs.
 
-use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
+use tokio::sync::watch;
 
 use windows::Win32::Foundation::{E_ACCESSDENIED, E_FAIL, LPARAM};
 use windows::Win32::Globalization::{LocaleNameToLCID, ResolveLocaleName};
@@ -24,20 +24,29 @@ use windows::core::{HRESULT, IUnknown, Interface, PCWSTR, PWSTR};
 
 use super::{EventSink, PhraseSpacing, SpeechEventKind, Transcript};
 
+#[derive(Clone, Copy, PartialEq)]
 enum Command {
+    Listen,
     Stop,
     Cancel,
 }
 
-pub(super) struct Controller(Sender<Command>);
+pub(super) struct Controller(watch::Sender<Command>);
 
 impl Controller {
     pub(super) fn start(locale: String, sink: EventSink) -> std::io::Result<Self> {
-        let (sender, receiver) = mpsc::channel();
+        let (sender, receiver) = watch::channel(Command::Listen);
         std::thread::Builder::new()
             .name("deskfleet-dictation".into())
             .spawn(move || {
-                if let Err(error) = run(&locale, &sink, &receiver) {
+                // SAPI may block and holds thread-local COM state. Only its
+                // timer and command wait run on this current-thread executor.
+                let result = tokio::runtime::Builder::new_current_thread()
+                    .enable_time()
+                    .build()
+                    .map_err(|error| windows::core::Error::new(E_FAIL, error.to_string()))
+                    .and_then(|runtime| runtime.block_on(run(&locale, &sink, receiver)));
+                if let Err(error) = result {
                     sink.emit(SpeechEventKind::Error {
                         code: if error.code() == E_ACCESSDENIED {
                             "permission-denied"
@@ -53,7 +62,13 @@ impl Controller {
     }
 
     pub(super) fn stop(&self) {
-        let _ = self.0.send(Command::Stop);
+        self.0.send_if_modified(|current| {
+            if *current != Command::Listen {
+                return false;
+            }
+            *current = Command::Stop;
+            true
+        });
     }
 
     pub(super) fn cancel(&self) {
@@ -178,7 +193,11 @@ impl Drop for Recognition {
     }
 }
 
-fn run(locale: &str, sink: &EventSink, commands: &Receiver<Command>) -> windows::core::Result<()> {
+async fn run(
+    locale: &str,
+    sink: &EventSink,
+    mut commands: watch::Receiver<Command>,
+) -> windows::core::Result<()> {
     let _apartment = Apartment::new()?;
     let Some(token) = recognizer_token(locale)? else {
         sink.emit(SpeechEventKind::Error {
@@ -188,7 +207,7 @@ fn run(locale: &str, sink: &EventSink, commands: &Receiver<Command>) -> windows:
         return Ok(());
     };
     // Stop/cancel can arrive while the worker discovers recognizers, before opening audio.
-    if commands.try_recv().is_ok() {
+    if *commands.borrow() != Command::Listen {
         return Ok(());
     }
     let recognition = Recognition::start(&token)?;
@@ -197,15 +216,14 @@ fn run(locale: &str, sink: &EventSink, commands: &Receiver<Command>) -> windows:
     let mut stop_deadline = None;
     let mut last_level = Instant::now();
     loop {
-        while let Ok(command) = commands.try_recv() {
-            match command {
-                Command::Cancel => return Ok(()),
-                Command::Stop if stop_deadline.is_none() => {
-                    recognition.stop()?;
-                    stop_deadline = Some(Instant::now() + Duration::from_secs(10));
-                }
-                Command::Stop => {}
+        let command = *commands.borrow_and_update();
+        match command {
+            Command::Cancel => return Ok(()),
+            Command::Stop if stop_deadline.is_none() => {
+                recognition.stop()?;
+                stop_deadline = Some(Instant::now() + Duration::from_secs(10));
             }
+            Command::Listen | Command::Stop => {}
         }
         loop {
             let mut event = Event(SPEVENT::default());
@@ -257,13 +275,10 @@ fn run(locale: &str, sink: &EventSink, commands: &Receiver<Command>) -> windows:
             });
             return Ok(());
         }
-        match commands.recv_timeout(Duration::from_millis(25)) {
-            Ok(Command::Cancel) | Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
-            Ok(Command::Stop) if stop_deadline.is_none() => {
-                recognition.stop()?;
-                stop_deadline = Some(Instant::now() + Duration::from_secs(10));
-            }
-            Ok(Command::Stop) | Err(mpsc::RecvTimeoutError::Timeout) => {}
+        if let Ok(Err(_)) =
+            tokio::time::timeout(Duration::from_millis(25), commands.changed()).await
+        {
+            return Ok(());
         }
     }
 }
