@@ -62,6 +62,8 @@ mod ios_pointer;
 mod ios_window;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 mod macos_decoder;
+#[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos", test))]
+mod mobile_render;
 #[cfg(target_os = "android")]
 mod nsh_android;
 #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]

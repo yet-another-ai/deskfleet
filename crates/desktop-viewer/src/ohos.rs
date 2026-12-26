@@ -313,10 +313,22 @@ pub fn test_nat(
         false,
     >,
 ) {
-    let _ = std::thread::Builder::new()
-        .name("ohos nat probe".into())
-        .spawn(move || {
-            let json = crate::android::test_nat_json(&server);
-            let _ = on_done.call(json, ThreadsafeFunctionCallMode::NonBlocking);
+    let reply = move |result| {
+        let payload = crate::android::format_nat_response(result);
+        let status = on_done.call(payload, ThreadsafeFunctionCallMode::NonBlocking);
+        if status != Status::Ok {
+            tracing::warn!(?status, "OHOS NAT callback unavailable");
+        }
+    };
+    let runtime = match deskfleet_native::rtc::mobile_runtime() {
+        Ok(runtime) => runtime,
+        Err(error) => return reply(Err(error)),
+    };
+    let probe = runtime.spawn(async move { deskfleet_native::nat::test_nat(&server).await });
+    runtime.spawn(async move {
+        reply(match probe.await {
+            Ok(result) => result.map_err(|error| error.to_string()),
+            Err(error) => Err(error.to_string()),
         });
+    });
 }
