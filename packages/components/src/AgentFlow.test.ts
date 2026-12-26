@@ -837,6 +837,23 @@ test("an empty provider list links to Agents settings and prevents session creat
   expect(transport.call.mock.calls.some(([method]) => method === "_deskfleet/session/create")).toBe(false)
 })
 
+test.each([true, false])("an inventory refresh cannot override the subscribed resume capability (%s)", async resume => {
+  snapshot.session.providerSessionId = "saved"
+  snapshot.session.capabilities = { steering: true, resume }
+  await router.push({ name: "session", params: { sessionId: "30" } })
+  await flushPromises()
+  const agents = useAgentSessionsStore(pinia)
+  const listed = structuredClone(snapshot.session)
+  delete listed.capabilities
+  if (!resume) delete listed.providerSessionId
+  const normal = transport.call.getMockImplementation()!
+  transport.call.mockImplementation((method, params) => method === "_deskfleet/session/list" ? [listed] : normal(method, params))
+  await agents.refresh("30")
+  expect(agents.sessions["30"]!.capabilities).toBeUndefined()
+  await wrapper.get("textarea").setValue("Next step")
+  expect(wrapper.get<HTMLButtonElement>(".composer-send").element.disabled).toBe(!resume)
+})
+
 test("a stopped agent asks for nothing and the next message is simply sent", async () => {
   await wrapper.get("textarea").setValue("Implement the feature")
   await wrapper.get('[aria-label="Send"]').trigger("click")

@@ -34,10 +34,12 @@ export function useSessionDraft(key: MaybeRefOrGetter<string>, resourceTarget: M
   // current lifecycle and execution context before accepting it.
   function canSubmitToSession(id: string, { allowProvisioning = false } = {}): boolean {
     const view = agents.views[id]
-    const session = agents.sessions[id] ?? view?.snapshot?.session
-    if (agents.state !== "connected" || !view || view.error || pendingSubmission.value
-      || session?.id !== id || session.archiveState !== "active") return false
-    if (view.snapshot && view.snapshot.session.archiveState !== "active") return false
+    if (agents.state !== "connected" || !view || view.error || pendingSubmission.value) return false
+    const listed = agents.sessions[id]
+    // A list refresh can omit provider session details. Once subscribed,
+    // use the snapshot for resume capability, even while history catches up.
+    const session = view.snapshot?.session ?? listed
+    if (session?.id !== id || session.archiveState !== "active" || (listed && listed.archiveState !== "active")) return false
     if (session.lifecycle !== "ready") return allowProvisioning && session.lifecycle === "provisioning"
     return !session.providerSessionId || !!session.capabilities?.resume || view.snapshot?.runs.at(-1)?.state === "running"
   }
