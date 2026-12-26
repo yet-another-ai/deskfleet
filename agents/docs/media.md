@@ -1622,6 +1622,11 @@ coordinates; macOS uses CoreGraphics events and display bounds in points, includ
 Retina and displays with negative origins. Linux uses Wayland EIS or X11 XTEST
 with shared capture-source coordinates. A dedicated input thread owns injection,
 held controls and clipboard writes. napi forwards bounded messages asynchronously.
+Revoking control cancels queued requests immediately. A three-second input
+timeout revokes the controller without replaying events. The exclusive lease
+stays with the old session until the input thread releases its held controls
+and drops the session. Tokio sends at most one batch of clipboard and focus
+replies at a time so WebRTC contention cannot block injection.
 On macOS and Windows, each controller owns a Tokio runtime limited to two
 blocking workers, one for clipboard reads and one for text-input focus.
 This isolates thread-local desktop bindings from the daemon pool and works

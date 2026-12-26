@@ -7,7 +7,6 @@ use std::time::Duration;
 
 use deskfleet_input::InputSession;
 pub use deskfleet_input::{InputError, InputEvent, MAX_CLIPBOARD_BYTES, TextInputFocus};
-use serde::Serialize;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::timeout;
 
@@ -19,13 +18,6 @@ const INPUT_TIMEOUT: Duration = Duration::from_secs(3);
 const START_TIMEOUT: Duration = Duration::from_secs(20);
 
 type RefreshOutput = (Option<String>, Option<TextInputFocus>);
-
-#[derive(Serialize)]
-#[serde(tag = "type", rename_all = "camelCase")]
-enum HostInputReply {
-    Clipboard { text: String },
-    TextInputFocus(TextInputFocus),
-}
 
 #[cfg(test)]
 pub(crate) static INPUT_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -262,45 +254,11 @@ impl InputWorker {
             }
             let mut refresh_failed = false;
             let mut next_refresh = tokio::time::Instant::now() + REFRESH_INTERVAL;
+            let mut replies = replies::Replies::default();
+            let reply_stop = stop.clone();
             let mut emit_refresh = |session: &mut Session<B>| -> tokio::time::Instant {
-                // A legacy viewer has no reply route until its first event
-                // or split channel. No input has been injected yet. Wait to
-                // sample the clipboard so a later remote copy wins.
-                let split = peer.as_ref().and_then(|peer| peer.split_input_channels());
-                if peer.is_some() && split.is_none() {
-                    return tokio::time::Instant::now() + REFRESH_INTERVAL;
-                }
-                match session.refresh() {
-                    Ok((clipboard, text_input_focus)) => {
-                        refresh_failed = false;
-                        if let (Some(peer), Some(split)) = (peer.as_ref(), split) {
-                            if let Some(text) = clipboard
-                                && let Ok(payload) =
-                                    serde_json::to_string(&HostInputReply::Clipboard { text })
-                            {
-                                let label = if split {
-                                    "deskfleet-clipboard"
-                                } else {
-                                    "deskfleet-input"
-                                };
-                                let _ = runtime.block_on(peer.send_text(label, &payload));
-                            }
-                            if split
-                                && let Some(focus) = text_input_focus
-                                && let Ok(payload) =
-                                    serde_json::to_string(&HostInputReply::TextInputFocus(focus))
-                            {
-                                tracing::debug!(
-                                    focused = focus.focused,
-                                    secure = focus.secure,
-                                    activated = focus.activated,
-                                    "emitting remote textInputFocus"
-                                );
-                                let _ =
-                                    runtime.block_on(peer.send_text("deskfleet-input", &payload));
-                            }
-                        }
-                    }
+                match replies.refresh(peer.as_ref(), &reply_stop, || session.refresh()) {
+                    Ok(()) => refresh_failed = false,
                     Err(error) if !refresh_failed => {
                         tracing::warn!(%error, "desktop input refresh failed");
                         refresh_failed = true;
@@ -416,6 +374,7 @@ fn closed() -> InputError {
     InputError::Platform("desktop input controller is closed".into())
 }
 
+mod replies;
 pub(crate) mod socket;
 #[cfg(test)]
 mod tests;
