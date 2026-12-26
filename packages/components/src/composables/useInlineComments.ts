@@ -3,7 +3,7 @@ import { useEventListener, useResizeObserver } from "@vueuse/core"
 import { getActivePinia } from "pinia"
 import { nodeBBox, parseSvg, rectsIntersect } from "svg-core"
 import { computed, nextTick, onScopeDispose, ref, shallowRef, toValue, watch, type ComputedRef, type MaybeRefOrGetter, type ShallowRef, type WatchSource } from "vue"
-import { getActiveCommentsSdk } from "../core/container.ts"
+import { getActiveCommentsSdk, getActivePreviewSdk } from "../core/container.ts"
 import { countLines, type CommentAnchor, type CommentPreviewImage, type ComposerAttachment, type LineCommentSelection, type RegionBounds } from "../services/composer-attachments.ts"
 import type { PreviewCommentTarget } from "../services/preview.ts"
 import { useAgentSessionsStore } from "../stores/agent-sessions.ts"
@@ -46,7 +46,13 @@ export function locateComposerComment(id: string): void {
 
 export function locateCommentOrigin(sessionId: string | undefined, item: ComposerAttachment, layout?: ReturnType<typeof useLayoutStore>): boolean {
   if (item.kind !== "pasted_text" || !item.comment) return false
-  if (item.comment.origin?.kind === "preview") layout?.requestSessionWindow({ ...item.comment.origin.window, reuseExisting: true })
+  if (item.comment.origin?.kind === "preview") {
+    const { window } = item.comment.origin
+    const sdk = getActivePreviewSdk()
+    const target = sessionId ? { sessionId } : undefined
+    if (window.kind === "preview") sdk?.openPreview(window.item, { reuseExisting: true, target })
+    else sdk?.openResource(window.item, { reuseExisting: true, target })
+  }
   else if (item.comment.origin?.kind === "git-diff") layout?.requestDetailsOpen()
   else if (item.comment.origin?.kind === "plugin") {
     getActiveCommentsSdk()?.resolveOrigin(item.comment.origin.originId)?.locate?.({

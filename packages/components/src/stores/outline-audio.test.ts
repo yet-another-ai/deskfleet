@@ -321,7 +321,7 @@ test("auxiliary preview windows skip outline audio initialization", async () => 
   const previousHash = window.location.hash
   const container = document.createElement("div")
   document.body.appendChild(container)
-  window.location.hash = "#/preview?kind=text&content=hello"
+  window.location.hash = "#/sessions/30?window=chromeless"
   try {
     const app = await mountDeskfleet(container)
     const saved = JSON.parse(localStorage.getItem(APPEARANCE_STORAGE_KEY)!) as { outlineAudio: boolean }

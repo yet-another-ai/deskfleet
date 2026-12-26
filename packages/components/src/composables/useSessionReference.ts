@@ -1,15 +1,16 @@
-import { canOpenSessionInNewWindow, openSessionInNewWindow } from "@deskfleet/client/session-window"
 import type { SessionRefTarget } from "@deskfleet/protocol/session-reference"
 import { computed, inject, toValue, type MaybeRefOrGetter } from "vue"
 import { useI18n } from "vue-i18n"
 import { routerKey, type RouteLocationRaw } from "vue-router"
+import { router as appRouter } from "../router/index.ts"
 import { sessionUnreadKind, type SessionActivity } from "../services/agent-conversation.ts"
 import { agentResourceContextKey } from "../services/agent-resources.ts"
+import { pushMachineRoute } from "../services/workspace-agent-navigation.ts"
 import { useAgentSessionsStore } from "../stores/agent-sessions.ts"
 import { useFleetStore } from "../stores/fleet.ts"
 import { useAccountSession } from "./account-session-context.ts"
 import { useMachineRuntimes } from "./useMachineRuntimes.ts"
-import { usePlatformClient } from "./usePlatformClient.ts"
+import { useOpenInNewWindow } from "./useOpenInNewWindow.ts"
 import { superAgentSessionKey } from "./useSuperAgentSessionsList.ts"
 
 export function useSessionReference(
@@ -17,13 +18,13 @@ export function useSessionReference(
   fallbackTitleSource?: MaybeRefOrGetter<string | undefined>,
 ) {
   const { t } = useI18n()
-  const client = usePlatformClient()
   const account = useAccountSession()
   const runtimes = useMachineRuntimes()
-  const router = inject(routerKey, undefined)
+  const router = inject(routerKey, undefined) ?? appRouter
   const resourceContext = inject(agentResourceContextKey, undefined)
   const fleet = useFleetStore()
   const agents = useAgentSessionsStore()
+  const newWindow = useOpenInNewWindow()
 
   function findMachine(id: string | undefined) {
     if (!id) return undefined
@@ -65,6 +66,7 @@ export function useSessionReference(
     else if (target) canOpen = isCrossMachine ? Boolean(account && machine) : Boolean(router || account)
 
     const unreadKind = session ? sessionUnreadKind(session) : false
+    const sessionPath = target?.kind === "session" ? `/sessions/${encodeURIComponent(target.sessionId)}` : undefined
     return {
       target, title, machineId, isCrossMachine, working, canOpen,
       machineName: machine?.name ?? (isCrossMachine ? machineId : undefined),
@@ -76,7 +78,11 @@ export function useSessionReference(
       unread: Boolean(unreadKind),
       unreadKind,
       offline: Boolean(target && !(isOwnerAgent && !target.machineId) && machine?.online === false),
-      canOpenInNewWindow: target?.kind === "session" && canOpen && canOpenSessionInNewWindow(client),
+      canOpenInNewWindow: Boolean(
+        target?.kind === "session"
+        && canOpen
+        && newWindow.canOpen({ mode: "chromeless", path: sessionPath }),
+      ),
     }
   })
 
@@ -86,21 +92,23 @@ export function useSessionReference(
     const inNewWindow = forceNewWindow || Boolean(event && (event.metaKey || event.ctrlKey || event.button === 1))
     if (inNewWindow && info.target.kind === "session" && info.canOpenInNewWindow) {
       if (event?.button === 1) event.preventDefault()
-      openSessionInNewWindow({ sessionId: info.target.sessionId, teamId: account?.teamId.value, machineId: info.machineId }, client)
+      newWindow.openRoute(
+        { name: "session", params: { sessionId: info.target.sessionId } },
+        { mode: "chromeless", ...(info.machineId ? { machineId: info.machineId } : {}) },
+      )
       return true
     }
     if (info.target.kind === "owner_agent") {
       const key = superAgentSessionKey({ sessionId: info.target.sessionId, engine: info.target.machineId ? "byoa" : "hosted", machineId: info.target.machineId ?? null })
-      void router?.push({ name: "super-agent", query: { session: key } })
+      void router.push({ name: "super-agent", query: { session: key } })
       return true
     }
-    const route: RouteLocationRaw = { name: "session", params: { sessionId: info.target.sessionId }, query: info.target.entryId ? { entry: info.target.entryId } : undefined }
-    if (account && info.machineId && findMachine(info.machineId)) {
-      account.openMachineRoute(info.machineId, route)
-      return true
+    const baseRoute: RouteLocationRaw = {
+      name: "session",
+      params: { sessionId: info.target.sessionId },
+      query: info.target.entryId ? { entry: info.target.entryId } : undefined,
     }
-    if (!router) return false
-    void router.push(route)
+    pushMachineRoute(router, account, info.machineId, baseRoute)
     return true
   }
 

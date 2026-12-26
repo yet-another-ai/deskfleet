@@ -93,9 +93,9 @@ test("SidebarDesktopsPanel lists machines and opens remote desktop control tabs"
   fake.state.machines[0]!.capabilities.desktop = true
   account = createAccountSession(fake.central)
   await flushPromises()
-  const openMachineRoute = vi.spyOn(account, "openMachineRoute").mockImplementation(() => {})
   const router = makeRouter()
   await router.push("/desktops")
+  const push = vi.spyOn(router, "push").mockResolvedValue(undefined)
   wrapper = mount(SidebarDesktopsPanel, {
     global: { plugins: [pinia, router, i18n], provide: { [accountSessionKey as symbol]: account } },
   })
@@ -104,7 +104,7 @@ test("SidebarDesktopsPanel lists machines and opens remote desktop control tabs"
   expect(wrapper.get('a[href="/desktops"]').text()).toContain("All machines")
   const machineBtn = wrapper.findAll("button").find(b => b.text().includes("Runner"))!
   await machineBtn.trigger("click")
-  expect(openMachineRoute).toHaveBeenCalledWith("m1", { name: "machine-control", params: { machineId: "m1" }, query: { tab: "desktop" } })
+  expect(push).toHaveBeenCalledWith({ name: "machine-control", params: { machineId: "m1" }, query: { tab: "desktop", team: "team-1" } })
 })
 
 test("AccountFooter displays team name, plan badge, and user name in one bottom trigger", async () => {
@@ -147,9 +147,9 @@ test("SidebarSchedulesPanel groups tasks by machine like Conversations and opens
   }) as typeof fake.central.rpc
   account = createAccountSession(fake.central)
   await flushPromises()
-  const openMachineRoute = vi.spyOn(account, "openMachineRoute").mockImplementation(() => {})
   const router = makeRouter()
   await router.push("/schedules")
+  const push = vi.spyOn(router, "push").mockResolvedValue(undefined)
   wrapper = mount(SidebarSchedulesPanel, {
     global: { plugins: [pinia, router, i18n], provide: { [accountSessionKey as symbol]: account } },
   })
@@ -159,8 +159,8 @@ test("SidebarSchedulesPanel groups tasks by machine like Conversations and opens
   expect(wrapper.find('[data-machine-id="m1"]').text()).toContain("Nightly check")
   expect(wrapper.find('[data-machine-id="m2"]').text()).toContain("Runner")
   await wrapper.get('[data-schedule-id="sched-1"]').trigger("click")
-  expect(openMachineRoute).toHaveBeenCalledWith("m1", { name: "schedules", params: { scheduleId: "sched-1" } })
+  expect(push).toHaveBeenCalledWith({ name: "schedules", params: { scheduleId: "sched-1" }, query: { machine: "m1", team: "team-1" } })
 
   await wrapper.get("[data-sidebar-schedule-new-primary]").trigger("click")
-  expect(openMachineRoute).toHaveBeenCalledWith("m1", { name: "schedules", params: { scheduleId: "new" } })
+  expect(push).toHaveBeenCalledWith({ name: "schedules", params: { scheduleId: "new" }, query: { machine: "m1", team: "team-1" } })
 })

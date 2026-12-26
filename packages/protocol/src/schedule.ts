@@ -9,7 +9,7 @@ export type ScheduleTrigger =
   | { kind: "weekly"; time: string; timeZone: string; weekdays: number[] }
 
 export type ScheduleTarget =
-  | { kind: "new"; provider: string; context: "worktree" | "directory"; configuration?: AgentConfigurationSelection }
+  | { kind: "new"; provider: string; context: "worktree" | "directory"; baseBranch?: string; configuration?: AgentConfigurationSelection }
   | { kind: "existing"; sessionId: string }
 
 export interface ScheduleInput {
@@ -33,10 +33,16 @@ export interface ScheduleRun {
   inputId?: string
   turnId?: string
   error?: string
+  /** Execution state and the worker's own assessment are distinct. */
+  outcome?: "reported_success" | "reported_failure" | "reported_blocked" | "unverified"
+  reportDelivery?: "pending" | "delivered" | "unavailable" | "not_requested"
 }
 
 export interface ScheduledTask extends ScheduleInput {
   id: string
+  reportsToChat?: boolean
+  /** Applies only to schedules with a hosted conversation subscription. */
+  notifyOn?: "every_run" | "exceptions_only"
   createdAt: string
   updatedAt: string
   nextRunAt?: string
@@ -150,6 +156,9 @@ export function scheduleInput(value: unknown): ScheduleInput {
   if (typeof input.enabled !== "boolean") throw new Error("Invalid schedule enabled state")
   if (input.yolo !== undefined && typeof input.yolo !== "boolean") throw new Error("Invalid schedule YOLO flag")
   const target = scheduleObject(input.target)
+  if (target.baseBranch !== undefined && (target.kind !== "new" || target.context !== "worktree")) {
+    throw new Error("A scheduled base branch requires a new worktree")
+  }
   let parsed: ScheduleTarget
   if (target.kind === "existing") {
     resourceId(target.sessionId)
@@ -158,6 +167,7 @@ export function scheduleInput(value: unknown): ScheduleInput {
     validateProviderId(target.provider)
     if (target.context !== "worktree" && target.context !== "directory") throw new Error("Invalid scheduled Session context")
     parsed = { kind: "new", provider: target.provider as string, context: target.context }
+    if (target.baseBranch !== undefined) parsed.baseBranch = nonempty(target.baseBranch, "base branch", 1024)
     if (target.configuration !== undefined) {
       const config = scheduleObject(target.configuration)
       validateAgentConfigurationSelection(config)
@@ -172,5 +182,5 @@ export function scheduleInput(value: unknown): ScheduleInput {
 export function sameScheduleTarget(left: ScheduleTarget, right: ScheduleTarget): boolean {
   return left.kind === "existing"
     ? right.kind === "existing" && left.sessionId === right.sessionId
-    : right.kind === "new" && left.context === right.context && left.provider === right.provider
+    : right.kind === "new" && left.context === right.context && left.provider === right.provider && left.baseBranch === right.baseBranch
 }

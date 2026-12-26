@@ -7,6 +7,7 @@ import { i18n } from "./i18n/index.ts"
 import { previewUiPlugin } from "./plugins/preview/plugin.ts"
 import { router } from "./router/index.ts"
 import { useLayoutStore } from "./stores/layout.ts"
+import { openPreviewFromAction } from "./stores/previews.ts"
 import { useAgentSessionsStore } from "./stores/agent-sessions.ts"
 import { useTerminalsStore } from "./stores/terminals.ts"
 import { agentSnapshot } from "./test/agent.ts"
@@ -98,7 +99,7 @@ test("compact drawers preserve desktop sidebar state across viewport changes", a
   expect(window.localStorage.getItem("deskfleet.sidebar-open")).toBe("false")
   expect(window.localStorage.getItem("deskfleet.sidebar-width")).toBe("420")
 
-  setWidth(1024)
+  setWidth(768)
   await flushPromises()
   expect(view.find('[role="dialog"]').exists()).toBe(false)
   expect(view.findAll("aside")).toHaveLength(1)
@@ -106,7 +107,7 @@ test("compact drawers preserve desktop sidebar state across viewport changes", a
   layout.toggleSidebar()
   await flushPromises()
   expect(view.get<HTMLElement>("aside:not([aria-label])").element.style.width).toBe("420px")
-  setWidth(768)
+  setWidth(640)
   await flushPromises()
   expect(view.find("aside").exists()).toBe(false)
   setWidth(1280)
@@ -203,7 +204,7 @@ test("the overview switches flat views without remounting the conversation or ha
 
 test("preview requests open a mobile view that can be closed from the overview", async () => {
   const view = await mountApp(`/sessions/${sessionId}`)
-  expect(useLayoutStore(pinia).requestSessionWindow({ kind: "preview", item: { kind: "image", title: "Screenshot", content: "https://example.com/image.png", source: { sessionId } } })).toBe(true)
+  expect(openPreviewFromAction({ kind: "image", title: "Screenshot", content: "https://example.com/image.png", source: { sessionId } }, uiShell?.uiShell)).toBe(true)
   await flushPromises()
   const preview = view.get('[data-mobile-view^="preview:"]')
   expect(preview.attributes("aria-hidden")).toBe("false")

@@ -9,7 +9,7 @@ import { focusPreview, focusedPreviewFromRoute } from "./previews.ts"
 const state = vi.hoisted(() => ({
   push: vi.fn(),
   route: { value: { path: "/sessions/current", query: {} as Record<string, string | undefined> } },
-  layout: { compact: false, sidebarOpen: false, requestSessionWindow: vi.fn() },
+  layout: { compact: false, sidebarOpen: false },
 }))
 vi.mock("../router/index.ts", () => ({ router: { currentRoute: state.route, push: state.push } }))
 vi.mock("./layout.ts", () => ({ useLayoutStore: () => state.layout }))

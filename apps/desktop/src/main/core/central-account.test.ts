@@ -57,7 +57,7 @@ async function setup(stored: Record<string, unknown> = {}) {
   vi.stubGlobal("fetch", vi.fn(() => { throw new Error("Backend HTTP must use Electron networking") }))
   const ctx = createContext() as unknown as MainIpcContext
   const report = vi.fn()
-  const renderer = createDesktopRendererClient(bridge, report, { main: ctx, window: ctx })
+  const renderer = createDesktopRendererClient(bridge, report, { main: ctx })
   let activeStop: (() => Promise<void>) | undefined
   return {
     path, fetch, ctx, report, api: renderer.api.central!,

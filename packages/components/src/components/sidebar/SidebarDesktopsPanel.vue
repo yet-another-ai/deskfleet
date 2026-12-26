@@ -1,14 +1,16 @@
 <script setup lang="ts">
-import { Activity, FolderSync, LayoutGrid, LocateFixed, MonitorPlay, Plus, RefreshCw, SquareTerminal, Unplug } from "@lucide/vue"
+import { Activity, ExternalLink, FolderSync, LayoutGrid, LocateFixed, MonitorPlay, Plus, RefreshCw, SquareTerminal, Unplug } from "@lucide/vue"
 import { computed } from "vue"
 import { useI18n } from "vue-i18n"
 import { RouterLink, useRoute, useRouter } from "vue-router"
 import { useAccountSession } from "../../composables/useAccountSession.ts"
+import { useOpenInNewWindow } from "../../composables/useOpenInNewWindow.ts"
 import { machineOrderGroup, useSidebarOrder } from "../../composables/useSidebarOrder.ts"
+import { pushMachineRoute } from "../../services/workspace-agent-navigation.ts"
 import { useFleetStore } from "../../stores/fleet.ts"
 import UiButton from "../common/UiButton.vue"
 import UiContextMenu from "../common/UiContextMenu.vue"
-import { UiMenuItem } from "../common/ui-menu.ts"
+import { UiMenuItem, UiMenuSeparator } from "../common/ui-menu.ts"
 import UiScrollArea from "../common/UiScrollArea.vue"
 import MachineBatteryIndicator from "./MachineBatteryIndicator.vue"
 
@@ -16,8 +18,10 @@ const { t } = useI18n()
 const route = useRoute()
 const router = useRouter()
 const account = useAccountSession()
+const newWindow = useOpenInNewWindow()
 const fleet = useFleetStore()
 const sidebarOrder = useSidebarOrder()
+const canOpenControlWindow = computed(() => newWindow.canOpen())
 
 const machines = computed(() => {
   if (account) {
@@ -45,13 +49,18 @@ function isActiveMachine(machineId: string): boolean {
 
 function openMachine(machine: { id: string; local: boolean; desktop: boolean }, tab?: "desktop" | "terminal" | "files" | "system"): void {
   const resolvedTab = tab ?? (!machine.local && machine.desktop ? "desktop" : undefined)
-  const destination = {
+  pushMachineRoute(router, account, machine.id, {
     name: "machine-control",
     params: { machineId: machine.id },
     ...(resolvedTab ? { query: { tab: resolvedTab } } : {}),
-  }
-  if (account) account.openMachineRoute(machine.id, destination)
-  else void router.push(destination)
+  })
+}
+function openMachineInNewWindow(machine: { id: string; local: boolean; desktop: boolean }): void {
+  const tab = !machine.local && machine.desktop ? "desktop" : undefined
+  newWindow.openRoute(
+    { name: "machine-control", params: { machineId: machine.id }, ...(tab ? { query: { tab } } : {}) },
+    { mode: "chromeless", machineId: machine.id },
+  )
 }
 </script>
 
@@ -116,6 +125,8 @@ function openMachine(machine: { id: string; local: boolean; desktop: boolean }, 
               </span>
             </button>
             <template #menu>
+              <UiMenuItem v-if="canOpenControlWindow" :icon="ExternalLink" data-desktop-machine-action="open-in-new-window" @select="openMachineInNewWindow(machine)">{{ t("agent.openInNewWindow") }}</UiMenuItem>
+              <UiMenuSeparator v-if="canOpenControlWindow" />
               <UiMenuItem v-if="!machine.local && machine.desktop" :icon="MonitorPlay" data-desktop-machine-action="desktop" @select="openMachine(machine, 'desktop')">{{ t("remoteControl.desktop") }}</UiMenuItem>
               <UiMenuItem :icon="SquareTerminal" data-desktop-machine-action="terminal" @select="openMachine(machine, 'terminal')">{{ t("terminal.tabs") }}</UiMenuItem>
               <UiMenuItem :icon="FolderSync" data-desktop-machine-action="files" @select="openMachine(machine, 'files')">{{ t("files.title") }}</UiMenuItem>

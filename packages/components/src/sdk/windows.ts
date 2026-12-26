@@ -66,6 +66,8 @@ export interface CustomWindowContribution {
   readonly unopenedKind?: string
   /** Wrap the panel body in a bidirectional `UiScrollArea`. */
   readonly scroll?: boolean
+  /** Skip restoring instances from durable layout storage across reloads; explicit popouts still hydrate via `restoreState`. */
+  readonly transient?: boolean
   /** Predicate deciding whether this window type is available in a given `<WindowManager>` host. */
   readonly when?: (context: WindowHostContext) => boolean
   readonly createAction?: {

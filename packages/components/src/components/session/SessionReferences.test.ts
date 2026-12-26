@@ -67,8 +67,11 @@ test("session references work across MCP cards, chips, markdown, @session blocks
     global: { plugins, provide: { [accountSessionKey as symbol]: account, [agentResourceContextKey as symbol]: computed(() => ({ target: { kind: "machine" as const, machineId: "local-d", teamId: "team-1" }, sessionId: "1" })) } },
   }))
   expect(remote.text()).toContain("Build Server")
+  const pushSpy = vi.spyOn(router, "push").mockResolvedValue(undefined)
   await remote.get("[data-session-ref-open]").trigger("click")
-  expect(account.takeMachineDestination("m-remote")).toEqual({ name: "session", params: { sessionId: "91" } })
+  expect(account.machineId.value).toBe("m-remote")
+  expect(pushSpy).toHaveBeenCalledWith({ name: "session", params: { sessionId: "91" }, query: { machine: "m-remote", team: "team-1" } })
+  pushSpy.mockRestore()
 
   const md = track(mount(AgentMarkdown, { props: { text: "See [Worker](deskfleet://sessions/48) and [Old](#/sessions/48).", final: true }, global: { plugins } }))
   await nextTick()

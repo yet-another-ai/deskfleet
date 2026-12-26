@@ -5,13 +5,16 @@ import { MonitorPlay, Pause, Play, RefreshCw } from "@lucide/vue"
 import { useDocumentVisibility } from "@vueuse/core"
 import { computed, ref, watch } from "vue"
 import { useI18n } from "vue-i18n"
+import { useRouter } from "vue-router"
 import PaneHeader from "../components/chrome/PaneHeader.vue"
 import UiButton from "../components/common/UiButton.vue"
 import UiScrollArea from "../components/common/UiScrollArea.vue"
 import MachineDesktopPreviews from "../components/desktop/MachineDesktopPreviews.vue"
 import { useAccountSession } from "../composables/useAccountSession.ts"
+import { pushMachineRoute } from "../services/workspace-agent-navigation.ts"
 
 const { t } = useI18n()
+const router = useRouter()
 const motion = useNavigationMotion()
 const account = useAccountSession()
 const visibility = useDocumentVisibility()
@@ -29,7 +32,7 @@ function refresh(): void {
 }
 
 function open(machineId: string, displayId: number): void {
-  account?.openMachineRoute(machineId, {
+  pushMachineRoute(router, account, machineId, {
     name: "machine-desktop", params: { machineId },
     query: { display: String(displayId), connect: "1" },
   })

@@ -18,7 +18,7 @@ async function setup(stunUrls = ["stun:owned.example:3478"]) {
   const networkConfiguration = vi.fn(async () => ({ stunUrls }))
   const { container, ctx, resolve } = createTestMainContainer({ provide: [[httpCentralSystemKey, { networkConfiguration }]] })
   await resolve({ ipc: provideNetworkDiagnostics(container) })
-  const { api } = createDesktopRendererClient(bridge, () => {}, { main: ctx, window: ctx })
+  const { api } = createDesktopRendererClient(bridge, () => {}, { main: ctx })
   return { ctx, api: api.networkDiagnostics!, networkConfiguration }
 }
 

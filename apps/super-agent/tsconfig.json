@@ -3,5 +3,5 @@
   "compilerOptions": {
     "skipLibCheck": true
   },
-  "include": ["agent/**/*.ts"]
+  "include": ["agent/**/*.ts", "evals/**/*.ts", "tests/**/*.ts", "scripts/**/*.ts"]
 }

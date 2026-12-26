@@ -7,8 +7,8 @@ import type { DeskfleetDesktopApi } from "@deskfleet/client/desktop-api"
 import { createContainer, provide, start } from "injeca"
 import { AppearanceSettingsController } from "../../src/main/core/appearance-settings.ts"
 import { provideAppearance } from "../../src/main/core/appearance.ts"
-import { attachMainRenderer, getMainIpc, getWindowIpc, handleApi } from "../../src/main/core/ipc.ts"
-import { mainIpcCoreKey, windowIpcCoreKey } from "../../src/main/core/keys.ts"
+import { attachMainRenderer, getMainIpc, handleApi } from "../../src/main/core/ipc.ts"
+import { mainIpcCoreKey } from "../../src/main/core/keys.ts"
 import { configureRendererPermissions, registerRendererScheme, resolveRendererResourcePath } from "../../src/main/core/renderer-protocol.ts"
 import { UpdateController, type UpdateDriver } from "../../src/main/core/update-controller.ts"
 import { provideUpdates, publishUpdateState } from "../../src/main/core/updates.ts"
@@ -72,7 +72,6 @@ void app.whenReady().then(async () => {
   appearance.set({ ...appearance.get(), theme: "light", language: "en-US" })
   const container = createContainer()
   provide(container, mainIpcCoreKey, () => getMainIpc())
-  provide(container, windowIpcCoreKey, () => getWindowIpc())
   provideAppearance(container, context.profileDirectory)
   let version: string | null = null
   let downloads = 0

@@ -131,6 +131,83 @@ conversation's Team. Each tool call runs with the current message sender's
 login and checks the target's current permissions. Upgrade the target daemon,
 API and Eve service together to use hosted dispatch.
 
+### Track work and decisions
+
+Expand **Tasks** above the conversation to see objectives and individual
+assignments. **Needs you** distinguishes an approval from a question. Open
+the linked worker Session to respond. The link is available while the target
+Machine confirms access. The list shows your open work in this conversation
+and the eight most recent closed items. A local BYOA assignment without an
+objective appears after its first question or result reaches the API.
+
+The hosted coordinator uses `resolve_target` to find a Workspace and provider,
+`delegate` to start or continue one assignment and `delegate_with_review` to
+pair an implementer with an independent reviewer in the same Git Workspace.
+`work_status` refreshes the conversation's task list. `advance_objective`
+reconciles evidence and submits only ready assignments. `schedule_work`
+creates daily or weekly work in a new worktree with an explicit time zone.
+Specify `baseBranch` to start from a named branch on the target Machine.
+Hosted worktree schedules report to the original chat. Ask for alerts only
+when something goes wrong to use `notifyOn: "exceptions_only"`. Explicit
+successes then stay in the run history without sending a chat message.
+
+When the coordinator receives a worker result it checks the assignment and
+review status. A dispatch receipt only confirms submission. Worker results
+carry a separate sender marker, completion state and journal reference.
+The host may still require a human decision before work can continue.
+
+### Manage memory
+
+Open **Memory** or ask the hosted coordinator to remember, list, correct or
+forget a note. A note can describe a role, preference, decision, lesson or
+fact. For example, ask it to remember your preferred release summary format.
+Roles guide replies and grant no authority. Keep permissions, secrets and
+live task status out of notes. Other Team members may see the agent's replies.
+
+Each member can keep 100 notes per Team. A topic takes up to 48 characters
+and a note takes up to 240. On each human turn, Eve loads up to 12 current
+notes from that sender, ranking role and language preferences, matching
+topics and words, then recency. Ask for a specific topic to search the full
+list. Automated Worker results do not load or change memory.
+
+After a turn, a short standalone preference such as “Always reply in
+English” or “Always use mise run check” can appear in **Memory** for review.
+Only recognized reply languages, concise reply styles and a small set of
+verification commands can become suggestions. Eve verifies the original
+sender's message and keeps up to 10 suggestions. Choose **Remember** to
+activate one or **Dismiss** to discard it. A suggested command never runs
+as part of learning a preference.
+
+Use **Edit history** to view prior versions and undo the latest correction.
+The last 64 prior versions are retained across topics. Saving checks the
+current revision so a stale edit cannot overwrite a newer one. **Forget**
+permanently removes that topic, its history and pending suggestion. Earlier
+chat messages remain. Removing Team membership clears the entire document.
+
+### Evaluate the coordinator
+
+Run the deterministic tests first. List cases without model credentials.
+With the model settings above in the shell, run the last command to evaluate
+tool choices, arguments, order and replies against the configured model.
+Repeated runs consume model tokens.
+
+```sh
+mise exec -- node --test apps/super-agent/tests/*.test.ts
+mise exec -- node apps/super-agent/scripts/eval.ts --list
+mise exec -- node apps/super-agent/scripts/eval.ts --repeat 3 --json
+```
+
+The runner starts a temporary local Eve app with the same model, prompt,
+skills and tools. Only its local test channel permits stubbed tools.
+Fixtures replace Machine operations and the app has no DeskFleet service
+credential. The production channel does not grant stub access. A separate
+service smoke test uses a scripted model with real Eve, PostgreSQL and
+Actix to exercise authenticated calls and callbacks.
+
+The `deskfleet.coordinator.call` and `deskfleet.coordinator.turn` log events
+share Session and turn IDs. Calls include the capability name, outcome and
+elapsed milliseconds. These events omit inputs, outputs and conversation text.
+
 ## Team API
 
 Team members in the rollout can open **Super Agent** from the sidebar in Web
@@ -154,10 +231,14 @@ with that UUID to get the Session. Each Team member can use the Team's allowance
 | Method and path | Input or result |
 | --- | --- |
 | GET `/availability` | Read the boolean `enabled` for the authenticated account and selected Team. |
+| GET `/memory` | Read the current member's `notes`, previous versions in `history` and unconfirmed `suggestions`. Each item has a key, fact, kind, revision and update time. Conversation edits carry a source Session ID. |
+| POST `/memory` | Send an `operationId` UUID, topic `key` and `action`. Use `remember` with `fact` and optional `kind` to add a note. Include its current `revision` to correct, `undo` or `forget` it. For `confirm` or `dismiss`, send the suggestion's revision. Refresh the list on a conflict, missing version or replay. |
 | GET `/sessions` | List this Team's conversations by most recent activity, including the engine, archive flag (`archived`), `sessionId`, short `title` and `lastActiveAt` in UTC milliseconds. |
 | POST `/sessions` | Send `{"operationId":"<uuid>"}` to create an empty Session and receive `{sessionId}`. Include `message` to deliver the first message and receive `{sessionId, deliveryId}`. |
 | POST `/sessions/{sessionId}/messages` | Send `operationId` and `message` to receive `{sessionId, deliveryId}`. |
 | POST `/sessions/{sessionId}/cancel` | Send `{turnId}` to request cancellation of that turn. Returns HTTP 204 when the runtime accepts the request. |
+| GET `/sessions/{sessionId}/work` | List the sender's tasks and Workers with current status and available Session links. Include `?machineId=...` for BYOA. |
+| POST `/sessions/{sessionId}/work/stop` | Send `kind: "assignment"` with its `requestId`, or `kind: "objective"` with `objectiveId` and the displayed `revision`. Include the same BYOA query as for GET. A 204 acknowledges the request. Read work again to check for outstanding stops. Set `resumeOnly: true` to retry previously requested stops without cancelling other branches. |
 | POST `/sessions/{sessionId}/archive` | Request cancellation of hosted work and archive the conversation. Returns HTTP 204. |
 | POST `/sessions/{sessionId}/restore` | Return a hosted conversation to the active list. Returns HTTP 204. |
 | DELETE `/sessions/{sessionId}` | End the hosted Session and remove its entry and transcript access from DeskFleet. A successful deletion and its retries by the owning Team return HTTP 204. Unknown IDs and IDs belonging to another Team return HTTP 404. |

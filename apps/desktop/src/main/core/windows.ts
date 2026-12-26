@@ -1,10 +1,10 @@
 import { app, BrowserWindow, type BrowserWindowConstructorOptions, type WebPreferences } from "electron"
 import { join } from "node:path"
 import { LOCALE_ARGUMENT_PREFIX, resolveAppLocale } from "@deskfleet/client/i18n"
-import { sessionWindowKey } from "@deskfleet/client/session-window"
+import { rendererWindowDimensions } from "@deskfleet/client/session-window"
 import { openNotificationSessionEvent, type NotificationSessionTarget } from "../../shared/ipc-events.ts"
 import { resolveRendererEntrypoint } from "../../shared/renderer-security.ts"
-import { attachExternalLinks, isAuxiliaryRendererUrl, parseSessionWindowUrl } from "./external-links.ts"
+import { attachExternalLinks, isAuxiliaryRendererUrl, parseRendererWindowUrl } from "./external-links.ts"
 import { targetWebContents, type DesktopIpc } from "./ipc.ts"
 import type { BackgroundLifecycle } from "./lifecycle.ts"
 import { applySeasonalDockIcon, runtimeWindowIconPath } from "./seasonal-icon.ts"
@@ -32,28 +32,25 @@ export function secureWebPreferences(preload = join(import.meta.dirname, "../pre
 
 export function createDesktopWindows(
   lifecycle: BackgroundLifecycle,
-  ipc: Pick<DesktopIpc, "mainIpc" | "attachMainRenderer" | "attachWindowRenderer">,
+  ipc: Pick<DesktopIpc, "mainIpc" | "attachMainRenderer">,
 ) {
   let mainWindow: BrowserWindow | null = null
   let startupWindow: BrowserWindow | null = null
-  const sessionWindows = new Map<string, BrowserWindow>()
+  const appWindows = new Map<string, BrowserWindow>()
 
   function auxiliaryWindowOptions(url: string): BrowserWindowConstructorOptions | null {
-    const sessionTarget = parseSessionWindowUrl(url)
-    if (sessionTarget) {
-      const existing = sessionWindows.get(sessionWindowKey(sessionTarget))
-      if (existing && !existing.isDestroyed()) {
-        if (existing.isMinimized()) existing.restore()
-        existing.show()
-        existing.focus()
-        return null
-      }
+    const descriptor = parseRendererWindowUrl(url)
+    if (!descriptor) return null
+    const existing = appWindows.get(descriptor.windowKey)
+    if (existing && !existing.isDestroyed()) {
+      if (existing.isMinimized()) existing.restore()
+      existing.show()
+      existing.focus()
+      return null
     }
     return {
       title: "DeskFleet",
-      ...(sessionTarget
-        ? { width: 1120, height: 780, minWidth: 720, minHeight: 520 }
-        : { width: 960, height: 680, minWidth: 480, minHeight: 360 }),
+      ...rendererWindowDimensions(descriptor.mode),
       ...(process.platform === "darwin" ? {} : { icon: runtimeWindowIconPath() }),
       ...windowChromeOptions(process.platform),
       webPreferences: secureWebPreferences(),
@@ -64,25 +61,18 @@ export function createDesktopWindows(
     ipc.attachMainRenderer(window)
     followSystemTheme(window, process.platform)
 
-    // The renderer is a single hash-routed document; standalone previews and Session views open in auxiliary windows.
+    // The renderer is a single hash-routed document; auxiliary views open in peer windows.
     attachExternalLinks(window.webContents, auxiliaryWindowOptions)
     window.webContents.on("did-create-window", (child, details) => {
-      const sessionTarget = parseSessionWindowUrl(details.url)
-      if (sessionTarget) {
-        const key = sessionWindowKey(sessionTarget)
-        sessionWindows.set(key, child)
+      const descriptor = parseRendererWindowUrl(details.url)
+      if (descriptor) {
+        const key = descriptor.windowKey
+        appWindows.set(key, child)
         child.once("closed", () => {
-          if (sessionWindows.get(key) === child) sessionWindows.delete(key)
+          if (appWindows.get(key) === child) appWindows.delete(key)
         })
-        attachRendererWindow(child)
-        return
       }
-      ipc.attachWindowRenderer(child)
-      followSystemTheme(child, process.platform)
-      attachExternalLinks(child.webContents)
-      child.webContents.on("will-navigate", (event, url) => {
-        if (event.frame === child.webContents.mainFrame && !isAuxiliaryRendererUrl(url)) event.preventDefault()
-      })
+      attachRendererWindow(child)
     })
     window.webContents.on("will-navigate", (event, url) => {
       if (event.frame === window.webContents.mainFrame && !isAuxiliaryRendererUrl(url)) event.preventDefault()

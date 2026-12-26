@@ -78,6 +78,29 @@ A Team coordinator tracks assignments in its own conversation and addresses
 target Sessions through authorized MCP. Each target registration continues to
 own its worker Session and execution journal.
 
+For hosted `deskfleet_team_objective` calls, the gateway binds `create` and
+`revise` to the authenticated human delivery. It resolves the Session receipt,
+checks the sender and message digest against Eve's transcript, and verifies
+each quoted constraint. A worker notification carries no human delivery proof.
+For BYOA, the daemon checks the supplied `userRequest` against the human input
+in the current turn.
+
+The conversation's task list projects both Team objectives and independent
+assignments for the current user. The hosted coordinator reads the same view
+through the authenticated `deskfleet/work` method. A completed coordinator turn
+does not close a task. Direct assignments need a delivered result, and an
+objective stays in review until its owner accepts it. A BYOA assignment sent
+locally without an objective becomes visible after its first exchange with the
+server.
+
+The target daemon maps each request ID back to the original submission and
+its verified continuations. Only the current worker turn's pending permission
+or question triggers **Needs you**. The task list links to the worker Session
+while its registration confirms access. The client treats a hosted callback
+as automated input only when Eve records the `deskfleet-worker` issuer on the
+admitted delivery. Pasting identical JSON in a human message preserves the
+sender and the literal content.
+
 For an implementation and an independent review, the implementer returns a
 specific artifact revision. That enables the reviewer to inspect that revision.
 A rejection with findings returns the work to the implementer. A new revision
@@ -85,6 +108,29 @@ requires a matching verification. When all required outcomes arrive, the owner
 evaluates the current acceptance criteria and publishes one conclusion with
 evidence or identifies the outstanding condition. The user can see who owns
 the next step and open each assignment's evidence.
+
+Git implementation and review assignments both use worktrees. The implementer
+returns the full committed Git object ID as `artifact`. The registration checks
+the clean worktree HEAD when verifying the terminal turn. Each review starts in
+a fresh worktree pinned to that commit through `reviewRevision`. A corrected
+commit after rejection needs another review. The selected machine must already
+have the commit in the Workspace repository. A missing commit, multiple
+repositories, a dirty checkout or a mismatched report prevents verification.
+Directory-only pairs retain the report-based workflow for non-Git artifacts.
+
+For hosted conversations, delivery of the current implementation report also
+advances the objective and dispatches any required reviewer it releases. The
+server checks the current login, revision and report identity before using a
+stored command. The coordinator can advance the same objective again after a
+disconnect. A direct worker's completed turn is `reported`, and a result whose
+delivery cannot be verified is `unverified`. Only an accepted objective shows
+as completed. If a Machine cannot confirm a pending assignment, the panel
+shows `unavailable` and withholds the Session link.
+
+The panel requests a stop against the original assignment ID or the displayed
+objective revision. Work stays `stopping` until the Machine confirms the stop.
+On reconnect the panel can reissue pending stops with `resumeOnly`. This does
+not extend an earlier branch cancellation to the rest of the objective.
 
 For Team conversations, accepting the objective stores its conclusion, revision
 and acceptance time together. The conversation reads that record on reopen,
@@ -147,6 +193,13 @@ target registration owns its Session, input and command receipts. The caller
 recovers the original receipt or shows the outcome as uncertain while evidence
 is unavailable. A repeated ID with changed input or destination must surface a
 conflict. A deliberately new instruction with identical text gets a new ID.
+
+Hosted coordinators invoke `deskfleet_team_objective` with `action=dispatch`,
+`objectiveId` and the ready command's `arguments.requestId`. The server uses
+the stored command, rechecks access and returns the Machine, Session and input
+receipt. Repeat this call after a lost response. Use `action=retry` to replace
+an attempt, optionally with a new Machine and Workspace. Stopped or superseded
+commands cannot be dispatched again.
 
 Distinguish a transport retry from an intentional reassignment. On reassignment
 record which attempt may satisfy the assignment. Keep late reports attributable

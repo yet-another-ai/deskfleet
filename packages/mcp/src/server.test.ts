@@ -7,6 +7,21 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js"
 import { createMcpServer, gatewayInvoker } from "./server.ts"
+import { DESKFLEET_TOOLS } from "./tools.ts"
+
+test("remote and local schedule tools share the complete schedule schema", () => {
+  const schema = (name: string) => DESKFLEET_TOOLS.find(tool => tool.name === "deskfleet_" + name)!.inputSchema
+  const create = schema("remote_schedule_create")
+  assert.deepEqual(create.properties!.schedule, schema("schedule_create").properties!.schedule)
+  assert.deepEqual(schema("remote_schedule_update").properties!.changes, schema("schedule_update").properties!.changes)
+  const fields = (create.properties!.schedule as { properties: Record<string, unknown> }).properties
+  assert.ok(fields.trigger && fields.target)
+  assert.deepEqual((schema("remote_schedule_update").properties!.changes as { properties: unknown }).properties, fields)
+  for (const operation of ["create", "update", "run", "delete"]) {
+    assert.ok(schema("remote_schedule_" + operation).required!.includes("operationId"))
+    assert.ok(!schema("schedule_" + operation).required!.includes("operationId"))
+  }
+})
 
 test("MCP clients discover scheduling tools and receive operation failures as tool errors", async t => {
   const calls: unknown[] = []
@@ -35,8 +50,9 @@ test("MCP clients discover scheduling tools and receive operation failures as to
   for (const suffix of ["schedules", "schedule_create", "schedule_update", "schedule_delete", "schedule_run"]) {
     const local = listed.tools.find(tool => tool.name === "deskfleet_" + suffix)!.inputSchema
     const remote = listed.tools.find(tool => tool.name === "deskfleet_remote_" + suffix)!.inputSchema
-    assert.deepEqual(local.required, remote.required!.filter(key => key !== "machineId" && key !== "workspaceId"))
-    assert.deepEqual(Object.keys(local.properties!), Object.keys(remote.properties!).filter(key => key !== "machineId" && key !== "workspaceId"))
+    const localField = (key: string) => !["machineId", "workspaceId", "operationId"].includes(key)
+    assert.deepEqual(local.required, remote.required!.filter(localField))
+    assert.deepEqual(Object.keys(local.properties!), Object.keys(remote.properties!).filter(localField))
   }
   const schedules = await client.callTool({ name: "deskfleet_schedules", arguments: {} })
   assert.deepEqual(schedules.content, [{ type: "text", text: '[{"id":"12"}]' }])
@@ -138,6 +154,7 @@ test("remote tools are discoverable and retain the remote MCP result, including 
   for (const name of ["deskfleet_session_create", "deskfleet_remote_session_create"]) {
     const props = findTool(name)?.inputSchema.properties as Record<string, { type?: string; properties?: Record<string, { type?: string }> }> | undefined
     assert.equal(props?.yolo?.type, "boolean")
+    assert.equal(props?.reviewRevision?.type, "string")
     assert.equal(props?.configuration?.properties?.configValues?.type, "object")
   }
   for (const name of ["deskfleet_session_send", "deskfleet_remote_session_send"]) {

@@ -15,6 +15,99 @@ fn report(machine: &str, revision: &str, verdict: &str) -> Value {
     "result":format!("```deskfleet-result\n{result}\n```")})
 }
 #[test]
+fn git_review_requires_the_hosts_clean_checkout_and_pins_each_new_revision() {
+    let mut obj = objective();
+    for branch in &mut obj.branches {
+        branch.plan.base_branch = Some("main".into());
+    }
+    let a = "a".repeat(40);
+    let b = "b".repeat(40);
+    let attested = |machine, revision: &str, verdict| {
+        let mut result = report(machine, revision, verdict);
+        result["worker"]["checkoutRevision"] = json!(revision);
+        result
+    };
+    advance(&mut obj);
+    for missing in [
+        report("a", &a, "delivered"),
+        attested("a", "main", "delivered"),
+    ] {
+        let mut branch = obj.clone();
+        branch.observe(0, &missing);
+        assert_eq!(branch.status(), "blocked");
+        assert!(branch.commands().is_empty());
+    }
+    obj.observe(0, &attested("a", &a, "delivered"));
+    advance(&mut obj);
+    let review = obj.commands()[0].clone();
+    assert_eq!(review["arguments"]["reviewRevision"], a);
+    assert!(review["arguments"].get("baseBranch").is_none());
+    let mut wrong = obj.clone();
+    let mut stale = attested("b", &a, "verified");
+    stale["worker"]["checkoutRevision"] = json!(b);
+    wrong.observe(1, &stale);
+    assert_eq!(wrong.status(), "blocked");
+    obj.observe(1, &attested("b", &a, "rejected"));
+    advance(&mut obj);
+    assert_eq!(obj.commands()[0]["tool"], "deskfleet_session_send");
+    let correction = obj.commands()[0]["arguments"].clone();
+    let mut unchanged = obj.clone();
+    // Reconciliation records a terminal outcome before validating its report.
+    unchanged.branches[0].attempts.last_mut().unwrap().outcome =
+        Some(json!({"state":"completed","worker":{"machineId":"a","sessionId":"worker"}}));
+    unchanged.observe(0, &attested("a", &a, "delivered"));
+    assert_eq!(unchanged.status(), "blocked");
+    assert!(unchanged.commands().is_empty());
+    let retry = || read(&json!({"assignmentKey":"code"})).unwrap();
+    unchanged.retry(retry()).unwrap();
+    advance(&mut unchanged);
+    let replacement = unchanged.commands()[0].clone();
+    assert_eq!(replacement["tool"], "deskfleet_session_send");
+    assert_eq!(
+        replacement["arguments"]["sessionId"],
+        correction["sessionId"]
+    );
+    assert_eq!(
+        replacement["arguments"]["supersedesRequestId"],
+        correction["requestId"]
+    );
+    // An in-flight correction, by contrast, is stopped separately on retry.
+    let mut interrupted = obj.clone();
+    interrupted.retry(retry()).unwrap();
+    advance(&mut interrupted);
+    let fresh = interrupted.commands()[0].clone();
+    assert_eq!(fresh["tool"], "deskfleet_session_create");
+    assert!(fresh["arguments"].get("supersedesRequestId").is_none());
+    obj.observe(0, &attested("a", &b, "delivered"));
+    advance(&mut obj);
+    let second = obj.commands()[0].clone();
+    assert_eq!(second["tool"], "deskfleet_remote_session_create");
+    assert_eq!(second["arguments"]["reviewRevision"], b);
+    assert_eq!(
+        second["arguments"]["supersedesRequestId"],
+        review["arguments"]["requestId"]
+    );
+    let mut stale = obj.clone();
+    stale.observe(1, &attested("b", &a, "verified"));
+    assert_eq!(stale.status(), "blocked");
+    obj.observe(1, &attested("b", &b, "verified"));
+    assert_eq!(obj.status(), "awaiting_owner");
+}
+
+#[test]
+fn cannot_downgrade_a_git_review_to_a_directory_checkout() {
+    let mut git = objective();
+    for branch in &mut git.branches {
+        branch.plan.context = Some(model::AssignmentContext::Worktree);
+    }
+    advance(&mut git);
+    let error = git
+        .retry(read(&json!({"assignmentKey":"review","context":"directory"})).unwrap())
+        .unwrap_err();
+    assert!(error.message.contains("both sides of a Git review"));
+}
+
+#[test]
 fn corrected_revision_is_independently_reviewed_and_duplicate_wakes_keep_commands_stable() {
     let mut obj = objective();
     advance(&mut obj);

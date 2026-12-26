@@ -39,11 +39,11 @@ import { useFleetStore } from "../stores/fleet.ts"
 import { useLayoutStore } from "../stores/layout.ts"
 import { useAgentSessionsStore } from "../stores/agent-sessions.ts"
 import { useProvidersStore } from "../stores/providers.ts"
-import { canOpenSessionInNewWindow, openSessionInNewWindow } from "@deskfleet/client/session-window"
 import { useAgentSessionRecovery } from "../composables/useAgentSessionRecovery.ts"
 import { useAccountSession } from "../composables/useAccountSession.ts"
 import { isActiveSessionLimitError, useActiveSessionLimit } from "../composables/useActiveSessionLimit.ts"
 import { useFileTarget } from "../composables/useFileTarget.ts"
+import { useOpenInNewWindow } from "../composables/useOpenInNewWindow.ts"
 import { useSessionDraft } from "../composables/useSessionDraft.ts"
 import { useSessionLabel } from "../composables/useSessionLabel.ts"
 import { useSessionRead } from "../composables/useSessionRead.ts"
@@ -75,8 +75,14 @@ const sessionLimit = useActiveSessionLimit(account)
 const fleet = useFleetStore()
 const agents = useAgentSessionsStore()
 const providers = useProvidersStore()
-const { compact, sessionContext, standaloneSession } = storeToRefs(useLayoutStore())
-const canOpenInNewWindow = computed(() => !standaloneSession.value && canOpenSessionInNewWindow(client))
+const newWindow = useOpenInNewWindow()
+const { compact, sessionContext, shellScope } = storeToRefs(useLayoutStore())
+const canOpenInNewWindow = computed(() =>
+  Boolean(props.sessionId && !shellScope.value.chromeless && newWindow.canOpen({
+    mode: "chromeless",
+    path: `/sessions/${encodeURIComponent(props.sessionId)}`,
+  })),
+)
 const location = computed(() => props.sessionId ? fleet.findSession(props.sessionId) : fleet.newSessionTarget)
 watchImmediate(
   () => [!props.sessionId ? location.value?.machine.id : undefined, location.value?.machine.online] as const,
@@ -99,7 +105,7 @@ const isOwnerAgentWorker = computed(() => {
   return saSummaryStore.isWorkerSession(summaryMachineId.value, props.sessionId)
 })
 watchImmediate(
-  () => [standaloneSession.value, workspaceMode.value, summaryMachineId.value, !!client.superAgent] as const,
+  () => [shellScope.value.chromeless, workspaceMode.value, summaryMachineId.value, !!client.superAgent] as const,
   ([standalone, enabled, machineId, hasSummary]) => {
     if (!standalone || !enabled || !machineId || !hasSummary) return
     if (saSummaryStore.machineState(machineId)?.status === "ready") return
@@ -355,11 +361,10 @@ async function checkOperation(operationId: string): Promise<void> {
 function openInNewWindow(): void {
   if (!props.sessionId) return
   const machineId = location.value?.machine.id ?? account?.machineId.value ?? fleet.targetId
-  openSessionInNewWindow({
-    sessionId: props.sessionId,
-    ...(account?.teamId.value ? { teamId: account.teamId.value } : {}),
-    ...(machineId ? { machineId } : {}),
-  }, client)
+  newWindow.openRoute(
+    { name: "session", params: { sessionId: props.sessionId } },
+    { mode: "chromeless", ...(machineId ? { machineId } : {}) },
+  )
 }
 const incomingShare = useOptionalPluginService(incomingShareApiKey)
 let consumingIncomingShare = false

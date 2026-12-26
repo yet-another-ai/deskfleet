@@ -74,7 +74,7 @@ test("blocks plugins from importing core and restricts sdk/system to designated 
   )
   assert.deepEqual(
     check("packages/components/src/plugins/preview/plugin.ts", `import { systemWindowsKey } from "../../sdk/system/index.ts"`),
-    [],
+    ["packages/components/src/plugins/preview/plugin.ts: user-level plugin 'preview' cannot import system SDK '../../sdk/system/index.ts'; use the public sdk surface"],
   )
   assert.deepEqual(
     check("packages/components/src/plugins/web-preview/plugin.ts", `import { systemWindowsKey } from "../../sdk/system/index.ts"`),

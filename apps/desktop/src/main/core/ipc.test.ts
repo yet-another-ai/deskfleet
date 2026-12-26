@@ -8,7 +8,7 @@ import { createDesktopRendererClient } from "../../renderer/src/desktop-api.ts"
 
 const { ipcMain } = await vi.hoisted(async () => ({ ipcMain: new (await import("node:events")).EventEmitter() }))
 vi.mock("electron", () => ({ ipcMain }))
-import { attachMainRenderer, attachWindowRenderer, DocumentScope, getMainIpc, getWindowIpc, handleApi, isMainRendererSender, resetDesktopIpc } from "./ipc.ts"
+import { attachMainRenderer, DocumentScope, getMainIpc, handleApi, isMainRendererSender, resetDesktopIpc } from "./ipc.ts"
 
 const clients: Array<{ dispose(): void }> = []
 afterEach(() => { for (const c of clients.splice(0)) c.dispose(); resetDesktopIpc(); ipcMain.removeAllListeners() })
@@ -28,7 +28,7 @@ function makeRenderer(url = BUNDLED_RENDERER_URL) {
   return { sender, window: { webContents: sender } as unknown as BrowserWindow, client }
 }
 
-test("getMainIpc / getWindowIpc isolate senders, check frame trust, and clean up on destroy", async () => {
+test("getMainIpc isolates senders, checks frame trust, and cleans up on destroy", async () => {
   const mainFrame = { url: BUNDLED_RENDERER_URL }, ev = { sender: { mainFrame }, senderFrame: mainFrame } as unknown as IpcMainEvent
   expect(isMainRendererSender(ev)).toBe(true)
   expect(isMainRendererSender({ ...ev, senderFrame: { ...mainFrame } } as IpcMainEvent)).toBe(false)
@@ -37,29 +37,27 @@ test("getMainIpc / getWindowIpc isolate senders, check frame trust, and clean up
 
   const restart = vi.fn()
   handleApi(getMainIpc(), { restart: applicationEvents.restart }, { restart })
-  handleApi(getWindowIpc(), appearanceEvents, { get: () => DEFAULT_APPEARANCE_SETTINGS, set: v => v })
-  const main = makeRenderer(), aux = makeRenderer(`${BUNDLED_RENDERER_URL}#/preview`)
-  const mainApi = main.client().api, auxApi = aux.client().api, subApi = main.client({ url: BUNDLED_RENDERER_URL }).api
-  const onChanged = vi.fn(); auxApi.appearance!.onChanged(onChanged)
+  handleApi(getMainIpc(), appearanceEvents, { get: () => DEFAULT_APPEARANCE_SETTINGS, set: v => v })
+  const main = makeRenderer(), unattached = makeRenderer(`${BUNDLED_RENDERER_URL}#/sessions/30?window=chromeless`)
+  const mainApi = main.client().api, unattachedApi = unattached.client().api, subApi = main.client({ url: BUNDLED_RENDERER_URL }).api
+  const onChanged = vi.fn(); mainApi.appearance!.onChanged(onChanged)
 
-  attachWindowRenderer(aux.window)
-  await expect(auxApi.appearance!.get()).resolves.toEqual(DEFAULT_APPEARANCE_SETTINGS)
-  void mainApi.application!.restart().catch(() => {}); void auxApi.application!.restart().catch(() => {})
+  void mainApi.application!.restart().catch(() => {}); void unattachedApi.application!.restart().catch(() => {})
   attachMainRenderer(main.window)
   void subApi.application!.restart().catch(() => {})
   await new Promise(r => setTimeout(r, 10))
   expect(restart).not.toHaveBeenCalled()
 
+  await expect(mainApi.appearance!.get()).resolves.toEqual(DEFAULT_APPEARANCE_SETTINGS)
   await expect(mainApi.application!.restart()).resolves.toBeUndefined()
   expect(restart).toHaveBeenCalledOnce()
   await expect(mainApi.updates!.get()).rejects.toThrow("No handler registered for 'deskfleet:updates:get'")
-  await getWindowIpc().emit(appearanceChangedEvent, { ...DEFAULT_APPEARANCE_SETTINGS, theme: "dark" })
+  await getMainIpc().emit(appearanceChangedEvent, { ...DEFAULT_APPEARANCE_SETTINGS, theme: "dark" })
   await vi.waitFor(() => expect(onChanged).toHaveBeenCalledExactlyOnceWith({ ...DEFAULT_APPEARANCE_SETTINGS, theme: "dark" }))
 
   main.sender.destroyed = true; main.sender.emit("destroyed")
-  aux.sender.destroyed = true; aux.sender.emit("destroyed")
   void mainApi.application!.restart().catch(() => {})
-  await getWindowIpc().emit(appearanceChangedEvent, DEFAULT_APPEARANCE_SETTINGS)
+  await getMainIpc().emit(appearanceChangedEvent, DEFAULT_APPEARANCE_SETTINGS)
   await new Promise(r => setTimeout(r, 10))
   expect(restart).toHaveBeenCalledOnce()
   expect(onChanged).toHaveBeenCalledOnce()

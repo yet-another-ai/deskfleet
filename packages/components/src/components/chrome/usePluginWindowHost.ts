@@ -9,7 +9,7 @@ import {
   onScopeDispose,
   reactive,
   ref,
-  shallowRef,
+  toRaw,
   watch,
   type ComputedRef,
   type EffectScope,
@@ -17,7 +17,6 @@ import {
   type VNode,
 } from "vue"
 import { useUiShell } from "../../core/container.ts"
-import type { SystemDynamicWindowBinding } from "../../sdk/system/index.ts"
 import type {
   CustomWindowContribution,
   DispatchedCustomWindowRequest,
@@ -85,6 +84,7 @@ function parseStoredInstances(
   mobileStored: readonly StoredMobileWindowEntry[] | null | undefined,
   desktopPanels: SerializedDockview["panels"] | undefined,
 ): WindowInstanceEntry[] {
+  if (windowDef.transient) return []
   if (mobileStored) {
     return mobileStored.flatMap(({ id, ...rest }) => {
       const state = id ? restoreInstanceState(windowDef, rest, context) : null
@@ -152,6 +152,7 @@ export function usePluginWindowHost(options: {
   readonly hostContext: ComputedRef<WindowHostContext | undefined>
   readonly storageKey: ComputedRef<string | undefined>
   readonly focusPanel: (panelId: string) => void
+  readonly initialPanel?: ComputedRef<{ readonly id: string; readonly state?: unknown } | undefined>
 }) {
   const uiShell = useUiShell()
   const hostId = Symbol("deskfleet.windowHost")
@@ -163,7 +164,6 @@ export function usePluginWindowHost(options: {
 
   const customInstances = ref<Record<string, WindowInstanceEntry[]>>({})
   const navigationIds = reactive<Record<string, number>>({})
-  const dynamicBindings = shallowRef<readonly SystemDynamicWindowBinding[]>([])
   let storageScope = effectScope()
   let activeDesktopKey: string | undefined
   let desktopStore: RemovableRef<SerializedDockview | null> | undefined
@@ -207,30 +207,12 @@ export function usePluginWindowHost(options: {
     }))
   }
 
-  function rebuildDynamicBindings(): void {
-    for (const binding of dynamicBindings.value) binding.dispose()
-    dynamicBindings.value = uiShell.state.systemDynamicWindowHosts.value.map(host =>
-      host.mountHost({
-        hostContext: options.hostContext,
-        storageKey: options.storageKey,
-        focusPanel: options.focusPanel,
-      }),
-    )
-  }
-
-  watch(() => uiShell.state.systemDynamicWindowHosts.value, rebuildDynamicBindings, {
-    immediate: true,
-    flush: "sync",
-  })
-
   onScopeDispose(() => {
     storageScope.stop()
     mobileStores.clear()
     uiShell.state.activeWindowHosts.value = uiShell.state.activeWindowHosts.value.filter(
       entry => entry.id !== hostId,
     )
-    for (const binding of dynamicBindings.value) binding.dispose()
-    dynamicBindings.value = []
   })
 
   const allowedCustomWindows = computed<readonly CustomWindowContribution[]>(() => {
@@ -256,9 +238,22 @@ export function usePluginWindowHost(options: {
         resetStorageScope(desktopStorageKey)
       }
       const nextMap: Record<string, WindowInstanceEntry[]> = {}
+      const targetPanel = options.initialPanel?.value
       for (const win of allowed) {
+        const prefix = `${win.id}:`
         if (!scopeChanged && customInstances.value[win.id]) {
           nextMap[win.id] = customInstances.value[win.id]!
+        } else if (targetPanel) {
+          if (targetPanel.id.startsWith(prefix)) {
+            const entryId = targetPanel.id.slice(prefix.length)
+            const raw = (targetPanel.state && typeof targetPanel.state === "object")
+              ? (targetPanel.state as Record<string, unknown>)
+              : {}
+            const restored = entryId ? restoreInstanceState(win, raw, ctx) : null
+            nextMap[win.id] = entryId && restored ? [{ id: entryId, ...restored }] : []
+          } else {
+            nextMap[win.id] = []
+          }
         } else {
           const mobileStore = getMobileStore(win, ctx)
           nextMap[win.id] = parseStoredInstances(
@@ -389,8 +384,6 @@ export function usePluginWindowHost(options: {
       }
     })
 
-    const dynamicSystemItems = dynamicBindings.value.flatMap(binding => binding.windows.value)
-
     const customItems = allowedCustomWindows.value.flatMap<WindowItem>(win => {
       const fallbackTitle = resolveWindowText(win.defaultTitle, ctx)
       const entries = customInstances.value[win.id] ?? []
@@ -416,14 +409,13 @@ export function usePluginWindowHost(options: {
       })
     })
 
-    return [...staticItems, ...dynamicSystemItems, ...customItems]
+    return [...staticItems, ...customItems]
   })
 
   const pluginActions = computed<readonly WindowAction[]>(() => {
     const ctx = options.hostContext.value
     if (!ctx) return []
-    const dynamicActions = dynamicBindings.value.flatMap(binding => binding.actions?.value ?? [])
-    const customActions = allowedCustomWindows.value.flatMap<WindowAction>(win => {
+    return allowedCustomWindows.value.flatMap<WindowAction>(win => {
       if (!win.createAction) return []
       const actionSpec = win.createAction
       return [{
@@ -442,14 +434,10 @@ export function usePluginWindowHost(options: {
         },
       }]
     })
-    return [...dynamicActions, ...customActions]
   })
 
   function handlePluginWindowClose(panelId: string): boolean {
     const ctx = options.hostContext.value
-    for (const binding of dynamicBindings.value) {
-      if (binding.handleCloseWindow(panelId)) return true
-    }
     for (const win of allowedCustomWindows.value) {
       const prefix = `${win.id}:`
       if (!panelId.startsWith(prefix)) continue
@@ -481,11 +469,6 @@ export function usePluginWindowHost(options: {
       )
     }
 
-    for (const binding of dynamicBindings.value) {
-      const rendered = binding.renderPanel(props)
-      if (rendered) return rendered
-    }
-
     for (const win of allowedCustomWindows.value) {
       const prefix = `${win.id}:`
       if (!props.panelId.startsWith(prefix)) continue
@@ -509,10 +492,26 @@ export function usePluginWindowHost(options: {
     return null
   }
 
+  function serializePanelState(panelId: string): unknown {
+    for (const win of allowedCustomWindows.value) {
+      const prefix = `${win.id}:`
+      if (!panelId.startsWith(prefix)) continue
+      const entryId = panelId.slice(prefix.length)
+      const entry = (customInstances.value[win.id] ?? []).find(item => item.id === entryId)
+      if (!entry) return undefined
+      return {
+        ...structuredClone(toRaw(entry.params)),
+        ...(entry.title ? { title: entry.title } : {}),
+      }
+    }
+    return undefined
+  }
+
   return {
     pluginWindows,
     pluginActions,
     handlePluginWindowClose,
+    serializePanelState,
     renderPluginPanel,
   }
 }

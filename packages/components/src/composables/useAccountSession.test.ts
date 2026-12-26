@@ -95,30 +95,20 @@ test("otherwise opens a reachable machine, and presence updates it in place", as
   expect(session.machines.value.find(machine => machine.id === "a")?.online).toBe(true)
 })
 
-test("opening a Session on the selected Machine navigates without replacing its scope", async () => {
-  const fake = fakeCentral({ machines: [machineFixture("a", "team-1", "First")] })
-  session = createAccountSession(fake.central)
-  await flushPromises()
-  const push = vi.spyOn(router, "push").mockResolvedValue(undefined)
-  session.openSession("a", "30")
-  expect(push).toHaveBeenCalledExactlyOnceWith({ name: "session", params: { sessionId: "30" } })
-  expect(session.machineId.value).toBe("a")
-  expect(session.takeSessionDestination("a")).toBeUndefined()
-  session.openSession("unknown", "30")
-  expect(push).toHaveBeenCalledTimes(1)
-})
-
-test("opening another Machine's Session hands its destination only to the selected new scope", async () => {
+test("navigating to a machine-qualified route selects that Machine and rejects unknown machines", async () => {
   const fake = fakeCentral({ machines: [machineFixture("a", "team-1", "First"), machineFixture("b", "team-1", "Second", false)] })
   session = createAccountSession(fake.central)
   await flushPromises()
-  const push = vi.spyOn(router, "push").mockResolvedValue(undefined)
-  session.openSession("b", "30")
+  expect(session.machineId.value).toBe("a")
+
+  await router.push({ name: "session", params: { sessionId: "30" }, query: { machine: "b", team: "team-1" } })
   expect(session.machineId.value).toBe("b")
-  expect(push).not.toHaveBeenCalled()
-  expect(session.takeSessionDestination("a")).toBeUndefined()
-  expect(session.takeSessionDestination("b")).toBe("30")
-  expect(session.takeSessionDestination("b")).toBeUndefined()
+  expect(router.currentRoute.value.fullPath).toBe("/sessions/30?machine=b&team=team-1")
+
+  await router.push({ name: "session", params: { sessionId: "30" }, query: { machine: "unknown", team: "team-1" } })
+  expect(session.machineId.value).toBe("b")
+  expect(router.currentRoute.value.fullPath).toBe("/sessions/30?machine=b&team=team-1")
+  await router.replace("/")
 })
 
 test("search state survives a cross-machine result and resets when the Team changes", async () => {
@@ -129,82 +119,24 @@ test("search state survives a cross-machine result and resets when the Team chan
   session = createAccountSession(fake.central)
   await flushPromises()
   session.searchPath.value = "/search?q=review&kind=chat"
-  const destination = { name: "session", params: { sessionId: "30" }, query: { entry: "message-8" } }
-  session.openMachineRoute("b", destination)
-  expect(session.takeMachineDestination("b")).toEqual(destination)
+  await router.push({ name: "session", params: { sessionId: "30" }, query: { entry: "message-8", machine: "b", team: "team-1" } })
+  expect(session.machineId.value).toBe("b")
   expect(session.searchPath.value).toBe("/search?q=review&kind=chat")
   await session.selectTeam("team-2")
   expect(session.searchPath.value).toBe("/search")
+  await router.replace("/")
 })
 
-test("a newer Session selection replaces the destination of a Machine still mounting", async () => {
+test("explicit selectMachine resets a previous machine's resource route to home", async () => {
   const fake = fakeCentral({ machines: [machineFixture("a", "team-1", "First"), machineFixture("b", "team-1", "Second")] })
   session = createAccountSession(fake.central)
   await flushPromises()
-  const push = vi.spyOn(router, "push").mockResolvedValue(undefined)
-  session.openSession("b", "30")
-  session.openSession("b", "31")
-  expect(push).toHaveBeenCalledExactlyOnceWith({ name: "session", params: { sessionId: "31" } })
-  expect(session.takeSessionDestination("b")).toBe("31")
-})
-
-test.each([
-  { name: "session", params: { sessionId: "20" } },
-  { name: "terminal", params: { terminalId: "10" } },
-  { name: "machine-control", params: { machineId: "b" }, query: { tab: "terminal" } },
-  { name: "new-session" },
-])("opening another Machine's $name waits for its own scope before navigating", async destination => {
-  const fake = fakeCentral({ machines: [machineFixture("a", "team-1", "First"), machineFixture("b", "team-1", "Second")] })
-  session = createAccountSession(fake.central)
-  await flushPromises()
-  const push = vi.spyOn(router, "push").mockResolvedValue(undefined)
-  session.openMachineRoute("b", destination)
-  expect(session.machineId.value).toBe("b")
-  expect(push).not.toHaveBeenCalled()
-  expect(session.takeMachineDestination("a")).toBeUndefined()
-  expect(session.takeMachineDestination("b")).toEqual(destination)
-  expect(session.takeMachineDestination("b")).toBeUndefined()
-  session.openMachineRoute("b", destination)
-  expect(push).toHaveBeenCalledExactlyOnceWith(destination)
-})
-
-test("opening a terminal replaces a queued Session destination while its Machine mounts", async () => {
-  const fake = fakeCentral({ machines: [machineFixture("a", "team-1", "First"), machineFixture("b", "team-1", "Second")] })
-  session = createAccountSession(fake.central)
-  await flushPromises()
-  const push = vi.spyOn(router, "push").mockResolvedValue(undefined)
-  session.openSession("b", "30")
-  const terminal = { name: "terminal", params: { terminalId: "20" } }
-  session.openMachineRoute("b", terminal)
-  expect(push).toHaveBeenCalledExactlyOnceWith(terminal)
-  expect(session.takeMachineDestination("b")).toEqual(terminal)
-})
-
-test.each(["machine", "same team", "other team", "sign out"] as const)("ordinary %s selection clears a queued Session destination", async action => {
-  const fake = fakeCentral({
-    teams: [{ id: "team-1", name: "First", role: "member" }, { id: "team-2", name: "Second", role: "member" }],
-    machines: [machineFixture("a", "team-1", "First"), machineFixture("b", "team-1", "Second"), machineFixture("c", "team-2", "Third")],
-  })
-  session = createAccountSession(fake.central)
-  await flushPromises()
-  session.openSession("b", "30")
-  if (action === "machine") session.selectMachine("b")
-  else if (action === "same team") await session.selectTeam("team-1")
-  else if (action === "other team") await session.selectTeam("team-2")
-  else await session.signOut()
-  expect(session.takeSessionDestination("b")).toBeUndefined()
-})
-
-test("a removed Machine's queued destination is discarded when the roster selects another Machine", async () => {
-  const fake = fakeCentral({ machines: [machineFixture("a", "team-1", "First"), machineFixture("b", "team-1", "Second")] })
-  session = createAccountSession(fake.central)
-  await flushPromises()
-  session.openSession("b", "30")
-  fake.state.machines = [fake.state.machines[0]!]
-  await session.refreshMachines()
+  await router.push({ name: "session", params: { sessionId: "30" }, query: { machine: "a", team: "team-1" } })
   expect(session.machineId.value).toBe("a")
-  expect(session.takeSessionDestination("a")).toBeUndefined()
-  expect(session.takeSessionDestination("b")).toBeUndefined()
+  session.selectMachine("b")
+  await flushPromises()
+  expect(session.machineId.value).toBe("b")
+  expect(router.currentRoute.value.fullPath).toBe("/")
 })
 
 test("Team roster notifications add, rename and remove machines without replacing a valid selection", async () => {

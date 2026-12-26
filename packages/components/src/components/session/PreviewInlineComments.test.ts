@@ -60,7 +60,7 @@ function setup() {
 test("a standalone Web window renders source and image previews without selecting a machine", async () => {
   const { locale, settings } = getClient()
   wrapper = mount(PreviewViewer, {
-    props: { mode: "window", kind: "source", filename: "notes.txt", text: "Preview contents" },
+    props: { mode: "focus", kind: "source", filename: "notes.txt", text: "Preview contents" },
     global: {
       plugins: [createPinia(), i18n, router],
       provide: { ...uiShell!.provide, [platformClientKey as symbol]: { platform: "web", locale, settings } },

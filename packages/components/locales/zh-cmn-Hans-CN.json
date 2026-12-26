@@ -1,5 +1,86 @@
 {
   "superAgent": {
+    "memory": {
+      "title": "记忆",
+      "description": "云端对话会使用这些记忆。请只保存可以在团队聊天中公开的内容。",
+      "empty": "暂无记忆。可以在这里添加，也可以在对话中让 Super Agent 记住。",
+      "suggestions": "建议记住 · 确认后生效",
+      "accept": "记住",
+      "dismiss": "忽略",
+      "saved": "已保存",
+      "changed": "更改已保存",
+      "forget": "遗忘",
+      "forgetTitle": "遗忘“{key}”及其历史版本？",
+      "forgetDetail": "此操作不可撤销，已有的聊天消息仍会保留。",
+      "undo": "撤销上次修改",
+      "edit": "编辑",
+      "add": "添加记忆",
+      "save": "保存",
+      "close": "关闭",
+      "key": "主题",
+      "fact": "内容",
+      "kind": "分类",
+      "history": "修改历史",
+      "source": "来自对话",
+      "manual": "手动编辑",
+      "missing": "此条目已变更，请核对最新列表。",
+      "kinds": {
+        "role": "角色职责",
+        "preference": "偏好",
+        "decision": "决策",
+        "lesson": "经验",
+        "fact": "事实"
+      }
+    },
+    "work": {
+      "follow": "补充要求",
+      "followPrompt": "继续处理原任务（{id}）。",
+      "stop": "停止任务",
+      "stopDescription": "停止“{title}”及其待执行的工作？历史结果会保留。",
+      "refresh": "重新检查",
+      "stopError": "暂时无法确认停止结果",
+      "hint": {
+        "unverified": "执行已结束，结果尚未核实。请先查看执行记录，再决定是否继续。",
+        "reported": "执行 Agent 已回报，请查看结果确认任务是否达成。",
+        "unavailable": "暂时无法连接或确认访问权限，将自动重试。",
+        "stopping": "执行 Agent 可能仍在运行，正在核对停止结果。",
+        "blocked": "请先查看执行记录和阻塞原因，再决定是否重试。"
+      },
+      "tasks": "任务（{n}）",
+      "workers": "执行 Agent",
+      "open": "在 {machine} 上打开",
+      "readError": "无法加载任务",
+      "status": {
+        "unverified": "结果未核实",
+        "reported": "已回报",
+        "unavailable": "状态未知",
+        "stopping": "停止待确认",
+        "planned": "待派发",
+        "working": "执行中",
+        "reviewing": "验收中",
+        "waiting": "等待执行 Agent",
+        "needs_you": "需要你处理",
+        "blocked": "受阻",
+        "stopped": "已停止",
+        "completed": "已完成"
+      },
+      "input": {
+        "permission": "等待授权",
+        "question": "等待回答"
+      },
+      "receipt": {
+        "completed": "执行 Agent 已回报",
+        "failed": "执行回合失败",
+        "cancelled": "执行回合已取消",
+        "interrupted": "执行回合已中断",
+        "unverified": "执行结果待核实"
+      },
+      "role": {
+        "work": "执行",
+        "implement": "实现",
+        "verify": "验证"
+      }
+    },
     "acceptedOutcome": "已验收的结果",
     "objectiveRevision": "第 {n} 版",
     "acceptedEvidence": "证据（{n}）",
@@ -938,6 +1019,22 @@
     "busy": "请等待当前 MCP 服务器操作完成。"
   },
   "schedules": {
+    "baseBranch": "起始分支（可选）",
+    "baseBranchHint": "每次运行使用该分支的本地副本。留空则使用当时检出的版本。",
+    "reportsToChat": "报告将发回最初的 Super Agent 对话。",
+    "reportExceptionsToChat": "仅在运行失败、受阻、跳过或结果无法核实时通知原 Super Agent 对话。",
+    "outcome": {
+      "reported_success": "执行 Agent 报告成功",
+      "reported_failure": "执行 Agent 报告失败",
+      "reported_blocked": "执行 Agent 遇到阻碍",
+      "unverified": "结果待核实"
+    },
+    "delivery": {
+      "pending": "报告发送中…",
+      "delivered": "报告已送达",
+      "not_requested": "成功时不通知",
+      "unavailable": "报告未送达"
+    },
     "title": "计划任务",
     "description": "在 {machine} 上定时或按需运行的 Agent 任务。",
     "create": "新建任务",

@@ -18,7 +18,6 @@ export interface DesktopUpdatesUnit {
 }
 
 export const mainIpcCoreKey = defineKey<MainIpcContext>("deskfleet:desktop-main:core:main-ipc", { exclusive: true })
-export const windowIpcCoreKey = defineKey<MainIpcContext>("deskfleet:desktop-main:core:window-ipc", { exclusive: true })
 export const transferMiniIpcCoreKey = defineKey<() => MainIpcContext>("deskfleet:desktop-main:core:transfer-mini-ipc", { exclusive: true })
 export const attachTransferMiniRendererCoreKey = defineKey<(window: BrowserWindow) => void>("deskfleet:desktop-main:core:attach-transfer-mini-renderer", { exclusive: true })
 export const remoteControlMiniIpcCoreKey = defineKey<() => MainIpcContext>("deskfleet:desktop-main:core:remote-control-mini-ipc", { exclusive: true })
@@ -37,7 +36,6 @@ export const incomingShareCoreKey = defineKey<IncomingShareController>("deskflee
 /** Private main-process core keys isolated from every plugin container. */
 export const DESKTOP_MAIN_CORE_PRIVATE_KEYS: readonly KeyReference[] = [
   mainIpcCoreKey,
-  windowIpcCoreKey,
   transferMiniIpcCoreKey,
   attachTransferMiniRendererCoreKey,
   remoteControlMiniIpcCoreKey,

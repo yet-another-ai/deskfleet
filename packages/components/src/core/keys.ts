@@ -2,10 +2,7 @@ import { defineKey, type KeyReference } from "injeca"
 import type { ComputedRef, ShallowRef } from "vue"
 import type { CommentOriginContribution } from "../sdk/comments.ts"
 import type { UiThemeContribution } from "../sdk/themes.ts"
-import type {
-  SystemDynamicWindowHostRegistration,
-  SystemStaticWindowRegistration,
-} from "../sdk/system/index.ts"
+import type { SystemStaticWindowRegistration } from "../sdk/system/index.ts"
 import type {
   CustomWindowContribution,
   DispatchedCustomWindowRequest,
@@ -19,7 +16,6 @@ export interface ActiveWindowHostRecord {
 
 export interface UiShellRegistryState {
   readonly systemStaticWindows: ShallowRef<readonly SystemStaticWindowRegistration[]>
-  readonly systemDynamicWindowHosts: ShallowRef<readonly SystemDynamicWindowHostRegistration[]>
   readonly customWindows: ShallowRef<readonly CustomWindowContribution[]>
   readonly activeWindowHosts: ShallowRef<readonly ActiveWindowHostRecord[]>
   readonly lastWindowOpenRequest: ShallowRef<DispatchedCustomWindowRequest | undefined>

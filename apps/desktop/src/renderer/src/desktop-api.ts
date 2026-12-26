@@ -19,7 +19,7 @@ import {
   networkDiagnosticsEvents, onboardingEvents, openNotificationSessionEvent,
   settingsChangedEvent, settingsEvents, speechEvent,
   speechEvents, updatesChangedEvent,
-  updatesEvents, WINDOW_IPC_CHANNEL, WINDOW_IPC_ERROR_CHANNEL, windowsDesktopServiceChangedEvent,
+  updatesEvents, windowsDesktopServiceChangedEvent,
   windowsDesktopServiceEvents,
   type DesktopIpcBridge, type FileStreamChunk, type LocalChannelDeliveryEvent, type MessageChannelEvents,
 } from "../../shared/ipc-events.ts"
@@ -119,7 +119,6 @@ export interface DesktopRendererClient {
   api: HostApi
   incomingShare?: IncomingShareApi
   mainEventaContext: EventContext<any, any>
-  windowEventaContext: EventContext<any, any>
   sendGoogleTag(message: GoogleTagMessage): Promise<void>
   errorReportingContext(): Promise<DesktopErrorReportingContext | undefined>
   dispose(): void
@@ -128,13 +127,11 @@ export interface DesktopRendererClient {
 export function createDesktopRendererClient(
   bridge: DesktopIpcBridge,
   reportCentralError: (error: CentralRequestError) => void,
-  contexts?: { main?: EventContext<any, any>; window?: EventContext<any, any> },
+  contexts?: { main?: EventContext<any, any> },
 ): DesktopRendererClient {
-  const ipc = contexts?.main && contexts?.window ? undefined : ipcRendererFromBridge(bridge)
+  const ipc = contexts?.main ? undefined : ipcRendererFromBridge(bridge)
   const mainAdapter = contexts?.main ? undefined : createContext(ipc!, { messageEventName: MAIN_IPC_CHANNEL, errorEventName: MAIN_IPC_ERROR_CHANNEL })
-  const windowAdapter = contexts?.window ? undefined : createContext(ipc!, { messageEventName: WINDOW_IPC_CHANNEL, errorEventName: WINDOW_IPC_ERROR_CHANNEL })
   const mainCtx = contexts?.main ?? mainAdapter!.context
-  const windowCtx = contexts?.window ?? windowAdapter!.context
 
   const filesBase = invokeApi(mainCtx, filesEvents)
   const files: FilesApi = {
@@ -178,7 +175,7 @@ export function createDesktopRendererClient(
         onChanged: l => onEvent(mainCtx, applicationDevtoolsChangedEvent, l),
       },
     },
-    appearance: { ...invokeApi(windowCtx, appearanceEvents), onChanged: l => onEvent(windowCtx, appearanceChangedEvent, l) },
+    appearance: { ...invokeApi(mainCtx, appearanceEvents), onChanged: l => onEvent(mainCtx, appearanceChangedEvent, l) },
     applications: invokeApi(mainCtx, applicationsEvents),
     networkDiagnostics: invokeApi(mainCtx, networkDiagnosticsEvents),
     ...(bridge.platform === "darwin" || bridge.platform === "win32"
@@ -208,9 +205,8 @@ export function createDesktopRendererClient(
     api,
     ...(incomingShare ? { incomingShare } : {}),
     mainEventaContext: mainCtx,
-    windowEventaContext: windowCtx,
     sendGoogleTag: message => sendTag([message]),
     errorReportingContext: () => bridge.includeCentral ? getContext([]).catch(() => undefined) : Promise.resolve(undefined),
-    dispose() { mainAdapter?.dispose(); windowAdapter?.dispose() },
+    dispose() { mainAdapter?.dispose() },
   }
 }

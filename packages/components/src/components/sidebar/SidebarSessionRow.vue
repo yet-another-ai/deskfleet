@@ -6,6 +6,7 @@ import { useRouter, type RouteLocationRaw } from "vue-router"
 import { useAccountSession } from "../../composables/useAccountSession.ts"
 import { useSessionLabel } from "../../composables/useSessionLabel.ts"
 import { sessionUnreadKind, type SessionActivity, type SessionUnreadKind } from "../../services/agent-conversation.ts"
+import { pushMachineRoute } from "../../services/workspace-agent-navigation.ts"
 import { resolveSessionIndicator } from "../../services/workspace-agent-sidebar.ts"
 import { useAgentSessionsStore } from "../../stores/agent-sessions.ts"
 import type { AgentSessionSummary } from "../../stores/fleet-types.ts"
@@ -47,7 +48,7 @@ const unreadKind = computed<SessionUnreadKind | false>(() => {
   if (props.unreadOverride === true) return sessionUnreadKind(props.session) || "completed"
   return props.unreadOverride
 })
-const openFromPeek = () => account && props.machineId ? account.openMachineRoute(props.machineId, props.to) : void router.push(props.to)
+const openFromPeek = () => pushMachineRoute(router, account, props.machineId, props.to)
 </script>
 
 <template>

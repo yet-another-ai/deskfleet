@@ -1,20 +1,32 @@
 import { configureClient, getClient } from "@deskfleet/client/platform"
 import { flushPromises, mount, type VueWrapper } from "@vue/test-utils"
+import { peek } from "injeca"
 import { createPinia, disposePinia, setActivePinia } from "pinia"
 import { defineComponent, h } from "vue"
-import { afterEach, beforeAll, expect, test, vi } from "vitest"
+import { afterAll, afterEach, beforeAll, expect, test, vi } from "vitest"
 import { i18n } from "../../i18n/index.ts"
+import { previewUiPlugin } from "../../plugins/preview/plugin.ts"
 import { router } from "../../router/index.ts"
+import { previewSdkKey } from "../../sdk/index.ts"
 import * as mermaidService from "../../plugins/mermaid/mermaid.ts"
 import * as springScroll from "../../services/spring-scroll.ts"
 import { previewKindFromMime, previewKindFromUri, resolvePreviewKind } from "../../services/preview.ts"
 import { useLayoutStore } from "../../stores/layout.ts"
+import { createTestUiShell, type TestUiShellContext } from "../../test/ui-shell.ts"
 import ConversationEntry from "./ConversationEntry.vue"
 import PreviewViewer from "./PreviewViewer.vue"
 
 let wrapper: VueWrapper | undefined
+let uiShell: TestUiShellContext | undefined
 const stores: ReturnType<typeof createPinia>[] = []
-beforeAll(async () => { await import("../../views/SessionView.vue") })
+beforeAll(async () => {
+  uiShell = await createTestUiShell({ api: getClient(), uiPlugins: [previewUiPlugin] })
+  await import("../../views/SessionView.vue")
+})
+afterAll(async () => {
+  await uiShell?.dispose()
+  uiShell = undefined
+})
 afterEach(async () => {
   wrapper?.unmount()
   wrapper = undefined
@@ -267,21 +279,24 @@ test("inline PreviewViewer inherits entryId from ConversationEntry and uses expl
       source: { itemId: "mermaid-0" },
     })),
   })
+  const previewSdk = peek(uiShell!.uiShell.container, previewSdkKey)
+  if (previewSdk.kind !== "resolved") throw new Error("Expected previewSdkKey")
+  const openPreviewSpy = vi.spyOn(previewSdk.value, "openPreview")
   wrapper = mount(Harness, {
     attachTo: document.body,
-    global: { plugins: [pinia, i18n, router] },
+    global: { plugins: [pinia, i18n, router], provide: { ...uiShell!.provide } },
   })
   await flushPromises()
   expect(wrapper.get('[data-preview="mermaid-0"]').attributes("data-preview-kind")).toBe("mermaid")
   await wrapper.get('[data-preview-action="show-in-right-tab"]').trigger("click")
-  expect(useLayoutStore(pinia).sessionWindowRequest).toMatchObject({
-    kind: "preview",
-    item: {
+  expect(openPreviewSpy).toHaveBeenCalledWith(
+    expect.objectContaining({
       kind: "mermaid",
       text: "graph TD; A --> B",
       source: { sessionId: "30", entryId: "entry-9", itemId: "mermaid-0" },
-    },
-  })
+    }),
+    expect.anything(),
+  )
 })
 
 test("image and video previews fill container width with inline max height, rotate in 90-degree steps, and toggle fullscreen", async () => {

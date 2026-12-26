@@ -50,7 +50,7 @@ test("right-click prevents the native menu and opens workspace management at the
   wrapper.get("button").element.dispatchEvent(event)
   await flushPromises()
   expect(event.defaultPrevented).toBe(true)
-  expect(page().findAll('[role="menuitem"]').map(item => item.text())).toEqual(["Edit workspace", "Hide workspace", "Delete workspace"])
+  expect(page().findAll('[role="menuitem"]').map(item => item.text())).toEqual(["Open in new window", "Edit workspace", "Hide workspace", "Delete workspace"])
   // Sync open skips Reka's handleOpen; Content must receive a virtual anchor at the click.
   const exposed = wrapper.vm as unknown as { cursor?: { x: number; y: number }; pointerReference?: { getBoundingClientRect(): DOMRect } }
   expect(exposed.cursor).toEqual({ x: 144, y: 96 })
@@ -76,7 +76,7 @@ test("keyboard workspace management edits the clicked workspace and restores row
   const row = wrapper.get("button")
   row.element.focus()
   await row.trigger("keydown", { key: "F10", shiftKey: true }); await flushPromises()
-  expect(page().findAll('[role="menuitem"]').map(item => item.text())).toEqual(["Edit workspace", "Hide workspace", "Delete workspace"])
+  expect(page().findAll('[role="menuitem"]').map(item => item.text())).toEqual(["Open in new window", "Edit workspace", "Hide workspace", "Delete workspace"])
   await menuItem("Edit workspace").trigger("click"); await flushPromises()
   const dialog = page().get('[role="dialog"]')
   await dialog.get('input[name="workspace-name"]').setValue("Renamed")
@@ -145,7 +145,7 @@ test("hiding and unhiding toggle local sidebar visibility without mutating catal
   const { wrapper, update, remove, router } = await setup()
   await router.push({ name: "session", params: { sessionId: "session" } })
   await openMenu(wrapper)
-  expect(page().findAll('[role="menuitem"]').map(item => item.text())).toEqual(["编辑工作区", "隐藏工作区", "删除工作区"])
+  expect(page().findAll('[role="menuitem"]').map(item => item.text())).toEqual(["在新窗口中打开", "编辑工作区", "隐藏工作区", "删除工作区"])
   await menuItem("隐藏工作区").trigger("click"); await flushPromises()
   expect(useHiddenWorkspaces().isHidden("local-daemon", "workspace")).toBe(true)
   expect(update).not.toHaveBeenCalled()
@@ -154,7 +154,7 @@ test("hiding and unhiding toggle local sidebar visibility without mutating catal
   expect(router.currentRoute.value.fullPath).toBe("/sessions/session")
 
   await openMenu(wrapper)
-  expect(page().findAll('[role="menuitem"]').map(item => item.text())).toEqual(["编辑工作区", "取消隐藏", "删除工作区"])
+  expect(page().findAll('[role="menuitem"]').map(item => item.text())).toEqual(["在新窗口中打开", "编辑工作区", "取消隐藏", "删除工作区"])
   await menuItem("取消隐藏").trigger("click"); await flushPromises()
   expect(useHiddenWorkspaces().isHidden("local-daemon", "workspace")).toBe(false)
   expect(update).not.toHaveBeenCalled()
@@ -173,4 +173,17 @@ test.each(["local-daemon", "other-machine"])("deletion redirects only for the se
   await menuItem("Delete workspace").trigger("click"); await flushPromises()
   await page().get('[role="dialog"] .ui-button-danger').trigger("click"); await flushPromises()
   expect(router.currentRoute.value.name).toBe(selectedMachine === "local-daemon" ? "new-session" : "session")
+})
+
+test("open in new window launches a workspace-scoped window", async () => {
+  const openSpy = vi.spyOn(window, "open").mockReturnValue(null)
+  cleanup.push(() => openSpy.mockRestore())
+  const { wrapper } = await setup()
+  await openMenu(wrapper)
+  await menuItem("Open in new window").trigger("click"); await flushPromises()
+  expect(openSpy).toHaveBeenCalledExactlyOnceWith(
+    `${window.location.origin}${window.location.pathname}#/?window=workspace&machine=local-daemon&workspaceId=workspace`,
+    "_blank",
+    "popup,width=1280,height=820",
+  )
 })

@@ -57,7 +57,6 @@ const SessionDesktopPanelHarness = defineComponent({
       teamId: ref("team-1"),
       localMachineId: computed(() => undefined),
       refreshMachines: async () => {},
-      openMachineRoute: () => {},
     })
 
     // Default route is empty; the desktop Chat window uses RouterView.

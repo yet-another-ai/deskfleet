@@ -163,6 +163,7 @@ impl CloudSessionGuard {
     /// Recheck after acquiring the delivery lock in case another sender completed the same request.
     pub async fn message_receipt(&self, key: &str) -> Result<Option<String>> {
         Ok(requests::Entity::find_by_id(key)
+            .filter(requests::Column::SessionId.eq(&self.session_id))
             .one(&self.tx)
             .await?
             .ok_or(Error::NotFound)?

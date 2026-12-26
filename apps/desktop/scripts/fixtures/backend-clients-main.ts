@@ -102,7 +102,10 @@ async function exercise(context: BackendClientsContext, offline = false): Promis
     const toggle = machineToggle(index)
     require(toggle, `Missing machine ${index} expansion control`)
     if (toggle.getAttribute("aria-expanded") === "false") toggle.click()
-    const link = () => machineTree(index)?.querySelector<HTMLAnchorElement>(`a[href="#/sessions/${context.sessionId}"]`)
+    const link = () => [...(machineTree(index)?.querySelectorAll<HTMLAnchorElement>(`a[href^="#/sessions/${context.sessionId}?"]`) ?? [])].find(anchor => {
+      const query = new URLSearchParams(anchor.getAttribute("href")?.split("?", 2)[1])
+      return query.get("machine") === context.machines[index] && query.get("team") === context.teamId
+    })
     {
       const deadline = Date.now() + 30_000
       while (!link()) {
@@ -199,7 +202,7 @@ async function prepareCapture(context: BackendClientsContext, view: CaptureView,
     }
     await until(() => !dialog.isConnected, "close dialog")
   }
-  location.hash = `/sessions/${context.sessionId}`
+  location.hash = `/sessions/${encodeURIComponent(context.sessionId)}?${new URLSearchParams({ machine: context.machines[0]!, team: context.teamId }).toString()}`
   const chatTitle = '[data-window-tab-id="chat"], main[data-mobile-windows] > header h1'
   await until(() => !!document.querySelector(chatTitle)?.textContent?.includes("Machine 0 conversation"), "session")
   if (view !== "session") {

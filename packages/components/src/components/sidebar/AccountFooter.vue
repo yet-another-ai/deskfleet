@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ChevronsUpDown, CreditCard, Gauge, KeyRound, LogOut, Plus, Settings, ShieldCheck, UserPlus } from "@lucide/vue"
+import { storeToRefs } from "pinia"
 import { computed } from "vue"
 import { useI18n } from "vue-i18n"
 import { useAccountSession } from "../../composables/useAccountSession.ts"
@@ -7,6 +8,7 @@ import { usePlatformClient } from "../../composables/usePlatformClient.ts"
 import { useTeamBilling } from "../../composables/useTeamBilling.ts"
 import { router } from "../../router/index.ts"
 import { trackEvent } from "../../services/analytics.ts"
+import { useLayoutStore } from "../../stores/layout.ts"
 import UiButton from "../common/UiButton.vue"
 import UiDropdownMenu from "../common/UiDropdownMenu.vue"
 import { UiMenuItem, UiMenuLabel, UiMenuRadioGroup, UiMenuRadioItem, UiMenuSeparator } from "../common/ui-menu.ts"
@@ -16,6 +18,7 @@ import BillingEntry from "./BillingEntry.vue"
 const { t } = useI18n()
 const session = useAccountSession()!
 const client = usePlatformClient()
+const { shellScope } = storeToRefs(useLayoutStore())
 const { billing } = useTeamBilling(session)
 const planLabel = computed(() => billing.value ? t(`billing.plan.${billing.value.plan}`) : undefined)
 const triggerLabel = computed(() => {
@@ -54,7 +57,7 @@ function signOut(): void { session.signOut().catch((reason: unknown) => { sessio
           <div class="mt-0.5 truncate text-xs text-ui-text-faint">{{ session.account.value.serverUrl }}</div>
           <div v-if="session.site.value" class="mt-0.5 truncate text-xs text-ui-text-muted">{{ session.site.value.siteName }}</div>
         </div>
-        <template v-if="session.teams.value.length">
+        <template v-if="session.teams.value.length && shellScope.showGlobalNavigation">
           <UiMenuLabel class="pt-2 pb-1 text-ui-text-faint">{{ t("team.teams") }}</UiMenuLabel>
           <UiMenuRadioGroup :model-value="session.teamId.value ?? undefined">
             <UiMenuRadioItem v-for="team in session.teams.value" :key="team.id" :value="team.id" :data-team-id="team.id" @select="session.selectTeam(team.id)">{{ team.name }}</UiMenuRadioItem>
@@ -63,8 +66,8 @@ function signOut(): void { session.signOut().catch((reason: unknown) => { sessio
         </template>
         <UiMenuItem v-if="session.team.value" :icon="Settings" @select="session.openSettings('team')">{{ t("team.settings") }}</UiMenuItem>
         <UiMenuItem v-if="session.team.value" :icon="client.mobile ? Gauge : CreditCard" @select="openBilling">{{ t(client.mobile ? "team.usage" : "billing.plansAndBilling") }}</UiMenuItem>
-        <UiMenuItem v-if="session.site.value?.allowTeamCreation" :icon="Plus" opens-dialog @select="session.dialog.value = 'create-team'">{{ t("team.create") }}</UiMenuItem>
-        <UiMenuItem :icon="UserPlus" opens-dialog @select="session.dialog.value = 'join-team'">{{ t("team.join") }}</UiMenuItem>
+        <UiMenuItem v-if="shellScope.showGlobalNavigation && session.site.value?.allowTeamCreation" :icon="Plus" opens-dialog @select="session.dialog.value = 'create-team'">{{ t("team.create") }}</UiMenuItem>
+        <UiMenuItem v-if="shellScope.showGlobalNavigation" :icon="UserPlus" opens-dialog @select="session.dialog.value = 'join-team'">{{ t("team.join") }}</UiMenuItem>
         <UiMenuSeparator />
         <UiMenuItem :icon="KeyRound" @select="security">{{ t("auth.security") }}</UiMenuItem>
         <UiMenuItem v-if="client.platform === 'web' && client.siteAdministration && session.account.value.siteAdmin" :icon="ShieldCheck" @select="router.push({ name: 'site-admin' })">{{ t("siteAdmin.title") }}</UiMenuItem>

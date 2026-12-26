@@ -11,6 +11,7 @@ import { router } from "../../router/index.ts"
 import { windowsSdkKey } from "../../sdk/index.ts"
 import { useFleetStore } from "../../stores/fleet.ts"
 import { useLayoutStore } from "../../stores/layout.ts"
+import { openPreviewFromAction } from "../../stores/previews.ts"
 import { useTerminalsStore } from "../../stores/terminals.ts"
 import { catalogFixture, sessionId, workspaceId } from "../../test/catalog.ts"
 import { createTestUiShell, type TestUiShellContext } from "../../test/ui-shell.ts"
@@ -341,8 +342,7 @@ test("Owner Agent surfaces share SessionWorkspaceView mobile chrome for workspac
   expect(wrapper.get("h1").text()).toBe("storefront")
   expect(wrapper.get("[data-workspace-entry]").attributes("data-workspace-id")).toBe(workspaceId)
 
-  const layout = useLayoutStore(pinia)
-  expect(layout.requestSessionWindow({ kind: "preview", item: { kind: "markdown", text: "# Hi", title: "Preview" } })).toBe(true)
+  expect(openPreviewFromAction({ kind: "markdown", text: "# Hi", title: "Preview" }, activeShell.uiShell)).toBe(true)
   await flushPromises()
   expect(wrapper.find('[data-mobile-view^="preview:"]').exists()).toBe(true)
 

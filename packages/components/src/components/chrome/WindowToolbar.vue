@@ -13,8 +13,8 @@ const props = withDefaults(defineProps<{ sidebar?: boolean; history?: boolean }>
   history: true,
 })
 const layout = useLayoutStore()
-const { compact, sidebarOpen, standaloneSession } = storeToRefs(layout)
-const showSidebar = computed(() => props.sidebar && !standaloneSession.value)
+const { compact, sidebarOpen, shellScope } = storeToRefs(layout)
+const showSidebar = computed(() => props.sidebar && !shellScope.value.chromeless)
 const router = useRouter()
 const route = useRoute()
 

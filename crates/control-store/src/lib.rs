@@ -1,6 +1,7 @@
 //! PostgreSQL control-plane storage. Independent from each daemon's SQLite catalog.
 mod ai_usage;
 pub mod billing;
+mod cloud_agent_memory;
 mod cloud_agent_requests;
 mod cloud_sessions;
 mod cloud_sync;
@@ -30,6 +31,9 @@ mod teams;
 mod turn_settings;
 mod turn_usage;
 
+pub use cloud_agent_memory::{
+    CloudAgentMemory, CloudAgentMemoryEdit, CloudAgentNote, MemoryAction, MemoryStatus, NoteKind,
+};
 pub use cloud_agent_requests::CloudPrewarm;
 pub use cloud_sessions::{CloudMeterCursor, CloudSessionGuard, CloudSessionSummary};
 pub use cloud_sync::CloudSyncRecord;

@@ -1,16 +1,20 @@
 <script setup lang="ts">
 import { MonitorPlay, Pause, Play, RefreshCw } from "@lucide/vue"
 import { useDocumentVisibility } from "@vueuse/core"
-import { computed, ref, watch } from "vue"
+import { computed, inject, ref, watch } from "vue"
 import { useI18n } from "vue-i18n"
+import { routerKey } from "vue-router"
 import UiButton from "../common/UiButton.vue"
 import UiScrollArea from "../common/UiScrollArea.vue"
 import MachineDesktopPreviews from "./MachineDesktopPreviews.vue"
 import { useAccountSession } from "../../composables/useAccountSession.ts"
+import { router as appRouter } from "../../router/index.ts"
+import { pushMachineRoute } from "../../services/workspace-agent-navigation.ts"
 import { useFleetStore } from "../../stores/fleet.ts"
 
 const props = withDefaults(defineProps<{ sessionId?: string; machineId?: string; active?: boolean }>(), { active: true })
 const { t } = useI18n()
+const router = inject(routerKey, undefined) ?? appRouter
 const account = useAccountSession()
 const fleet = useFleetStore()
 const visibility = useDocumentVisibility()
@@ -32,7 +36,7 @@ function refresh(): void {
 }
 
 function open(machineId: string, displayId: number): void {
-  account?.openMachineRoute(machineId, {
+  pushMachineRoute(router, account, machineId, {
     name: "machine-desktop", params: { machineId },
     query: { display: String(displayId), connect: "1" },
   })

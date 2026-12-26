@@ -1,15 +1,32 @@
+import type { FileResourceRequest } from "@deskfleet/client/files"
 import type { AgentInput } from "@deskfleet/protocol/agent"
 import { defineKey } from "injeca"
 import type { Component, ShallowRef } from "vue"
 import type { CommentNormalizationContext } from "./comments.ts"
+import type { OpenCustomWindowRequest } from "./windows.ts"
 import type {
   MediaPreviewKind,
   PreviewCommentKind,
   PreviewCommentTarget,
   PreviewDescriptor,
   PreviewMode,
+  PreviewSource,
 } from "../services/preview.ts"
-import type { ResourceWindowItem } from "../stores/layout.ts"
+
+export interface ResourceWindowItem {
+  request: FileResourceRequest
+  title?: string
+  source?: PreviewSource
+}
+
+export type PreviewWindowPayload =
+  | { kind: "preview"; item: PreviewDescriptor }
+  | { kind: "resource"; item: ResourceWindowItem }
+
+export interface OpenPreviewWindowOptions {
+  readonly reuseExisting?: boolean
+  readonly target?: OpenCustomWindowRequest["target"]
+}
 
 /**
  * Props passed to a Preview plugin's viewer component by `PreviewViewer`.
@@ -86,8 +103,8 @@ export interface PreviewContribution {
 export interface PreviewSdk {
   readonly contributions: Readonly<ShallowRef<readonly PreviewContribution[]>>
   registerPreview(contribution: PreviewContribution): () => void
-  openPreview(item: PreviewDescriptor, options?: { reuseExisting?: boolean }): boolean
-  openResource(item: ResourceWindowItem, options?: { reuseExisting?: boolean }): boolean
+  openPreview(item: PreviewDescriptor, options?: OpenPreviewWindowOptions): boolean
+  openResource(item: ResourceWindowItem, options?: OpenPreviewWindowOptions): boolean
 }
 
 /**

@@ -532,6 +532,7 @@ wait_for = ["rust:test"]
 run = [
     'node --test "apps/daemon/src/**/*.test.ts" packages/agents/*/src/*.test.ts packages/mcp/src/*.test.ts packages/protocol/src/*.test.ts',
     "node --test apps/daemon/tests/windows-provider-installer.test.ts",
+    "node --test apps/super-agent/tests/*.test.ts",
 ]
 
 [tasks."check:desktop"]

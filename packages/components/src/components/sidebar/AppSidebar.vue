@@ -56,7 +56,7 @@ const superAgentScope = computed(() => JSON.stringify([
   account?.account.value.user?.id,
   account?.teamId.value,
 ]))
-const activePanel = computed(() => sidebarPanel.panel.value)
+const activePanel = computed(() => shellScope.value.showGlobalNavigation ? sidebarPanel.panel.value : "conversations")
 const activeLocateTarget = computed<SidebarLocateTarget | null>(() => {
   if (route.name === "session" && typeof route.params.sessionId === "string") {
     const sessionId = route.params.sessionId
@@ -92,7 +92,7 @@ const filterEmpty = computed(() => {
   return sidebarFilter.filter.value === "unread" && sidebarFilter.totalUnread.value === 0
     || sidebarFilter.filter.value === "working" && sidebarFilter.totalWorking.value === 0
 })
-const { compact, sidebarWidth } = storeToRefs(useLayoutStore())
+const { compact, sidebarWidth, shellScope } = storeToRefs(useLayoutStore())
 const scrollArea = useTemplateRef<InstanceType<typeof UiScrollArea>>("scrollArea")
 onMounted(() => {
   const el = scrollArea.value?.viewportElement
@@ -120,8 +120,12 @@ onBeforeUnmount(() => {
 })
 const { machines, catalogError, catalogLoading } = storeToRefs(fleet)
 const sidebarOrder = useSidebarOrder()
-const accountMachines = computed(() => sidebarOrder.ordered(machineOrderGroup, account?.machines.value ?? []))
-const localMachines = computed(() => sidebarOrder.ordered(machineOrderGroup, machines.value))
+const accountMachines = computed(() =>
+  shellScope.value.filterMachines(sidebarOrder.ordered(machineOrderGroup, account?.machines.value ?? [])),
+)
+const localMachines = computed(() =>
+  shellScope.value.filterMachines(sidebarOrder.ordered(machineOrderGroup, machines.value)),
+)
 const platform = platformClient.platform
 const projectHome = computed(() => usesWorkspaceNavigation(platformClient, !!account))
 // Each opened machine retains its own catalog and action scope.
@@ -273,7 +277,7 @@ function refresh(): void {
       <WindowToolbar :sidebar="compact" />
     </div>
 
-    <SidebarNavigation />
+    <SidebarNavigation v-if="shellScope.showGlobalNavigation" />
 
     <div
       v-if="activePanel === 'conversations'"
@@ -283,7 +287,7 @@ function refresh(): void {
       class="flex min-h-0 flex-1 flex-col"
     >
       <div class="app-no-drag shrink-0 px-2 pb-1">
-        <SidebarLink :to="{ name: 'new-session' }" :icon="SquarePen" :label="t('nav.newSession')" />
+        <SidebarLink :to="{ name: 'new-session' }" :icon="SquarePen" :label="t('nav.newSession')" @click="shellScope.mode === 'workspace' && shellScope.workspaceId !== undefined && fleet.targetWorkspace(shellScope.workspaceId)" />
       </div>
 
       <div class="app-no-drag shrink-0 border-b border-ui-border px-4 pt-1.5">
@@ -306,11 +310,11 @@ function refresh(): void {
         :viewport-attrs="{ 'data-sidebar-scroll-viewport': '' }"
       >
         <PinnedSessions />
-        <SuperAgentSection />
+        <SuperAgentSection v-if="shellScope.showGlobalNavigation" />
         <div class="sidebar-machines-section">
           <div class="sidebar-sticky-header sidebar-sticky-machines mb-1" data-sidebar-sticky="machines">
             <div class="flex h-7 items-center justify-between gap-2 pl-2.5 pr-1 text-xs text-ui-text-faint">
-              <span>{{ catalogRefreshing ? t("catalog.loading") : t(projectHome ? "superAgent.machineNav.machines" : "catalog.machines") }}</span>
+              <span>{{ catalogRefreshing ? t("catalog.loading") : t(shellScope.mode === "workspace" ? "catalog.workspaces" : (projectHome ? "superAgent.machineNav.machines" : "catalog.machines")) }}</span>
               <div class="flex shrink-0 items-center gap-0.5">
                 <UiButton
                   variant="ghost"
@@ -335,7 +339,7 @@ function refresh(): void {
                   <RefreshCw :size="14" :stroke-width="1.75" :class="catalogRefreshing && 'animate-spin'" aria-hidden="true" />
                 </UiButton>
                 <UiButton
-                  v-if="account"
+                  v-if="account && shellScope.showGlobalNavigation"
                   variant="ghost"
                   size="icon"
                   class="!h-6 !w-6 rounded-md text-ui-text-faint [&:not(:disabled,[aria-disabled=true])]:hover:bg-ui-text/8 [&:not(:disabled,[aria-disabled=true])]:hover:text-ui-text"

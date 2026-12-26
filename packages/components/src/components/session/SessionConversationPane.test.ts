@@ -35,9 +35,25 @@ test.each([["darwin", "pl-20"], ["win32", "pl-2"]] as const)("focus overlay tool
     layout.sidebarOpen = true
     await nextTick()
     expectInset("pl-2")
-    layout.standaloneSession = true
-    await nextTick()
-    expectInset(closedInset)
+
+    const previousHash = window.location.hash
+    window.location.hash = "#/sessions/30?window=chromeless"
+    const chromelessPinia = createPinia()
+    const chromelessWrapper = mount(SessionConversationPane, {
+      props: { readingId: "30", sessionId: "30" },
+      global: {
+        plugins: [chromelessPinia, router, i18n],
+        provide: { [platformClientKey as symbol]: { ...getClient(), platform } },
+        stubs: { PreviewViewer: true, ReadingSpotlight: true, WindowToolbar: true },
+      },
+    })
+    try {
+      expect(chromelessWrapper.get("[data-preview-focus-view] .app-drag").classes()).toContain(closedInset)
+    } finally {
+      chromelessWrapper.unmount()
+      disposePinia(chromelessPinia)
+      window.location.hash = previousHash
+    }
   } finally {
     wrapper.unmount()
     disposePinia(pinia)

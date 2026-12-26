@@ -42,9 +42,9 @@ async function setup(path = "/search") {
 async function settleSearch() { await vi.advanceTimersByTimeAsync(250); await flushPromises() }
 
 test("debounces Team-wide queries, highlights literal text safely, and opens the exact remote message", async () => {
-  const { central, account, wrapper } = await setup()
+  const { central, account, router, wrapper } = await setup()
   central.search.mockResolvedValue({ results: [chat()] })
-  const open = vi.spyOn(account, "openMachineRoute").mockImplementation(() => {})
+  const open = vi.spyOn(router, "push").mockResolvedValue(undefined)
   await wrapper.get("input").setValue("a")
   await vi.advanceTimersByTimeAsync(200)
   await wrapper.get("input").setValue("a+b")
@@ -56,7 +56,8 @@ test("debounces Team-wide queries, highlights literal text safely, and opens the
   expect(wrapper.text()).toContain("<img src=x onerror=alert(1)>")
   expect(wrapper.text()).toContain("Build machine · DeskFleet")
   await wrapper.get("[data-sidebar-search-result]").trigger("click")
-  expect(open).toHaveBeenCalledExactlyOnceWith("remote", { name: "session", params: { sessionId: "30" }, query: { entry: "message-8" } })
+  expect(account.machineId.value).toBe("remote")
+  expect(open).toHaveBeenCalledExactlyOnceWith({ name: "session", params: { sessionId: "30" }, query: { entry: "message-8", machine: "remote", team: "team-1" } })
 })
 
 test("ignores a stale response as soon as the query changes, before its next debounce expires", async () => {
@@ -73,10 +74,10 @@ test("ignores a stale response as soon as the query changes, before its next deb
 })
 
 test("restores filters from a deep link, loads another page, and opens a schedule on its owning machine", async () => {
-  const { central, account, wrapper } = await setup("/search?q=review&kind=schedule")
+  const { central, account, router, wrapper } = await setup("/search?q=review&kind=schedule")
   const task: SearchResult = { kind: "schedule", machineId: "remote", machineName: "Remote", resourceId: "task-1", title: "Review", snippet: "Review the repository", updatedAt: "now" }
   central.search.mockResolvedValueOnce({ results: [task], nextCursor: "page-2" }).mockResolvedValueOnce({ results: [{ ...task, resourceId: "task-2", title: "Second review" }] })
-  const open = vi.spyOn(account, "openMachineRoute").mockImplementation(() => {})
+  const open = vi.spyOn(router, "push").mockResolvedValue(undefined)
   await settleSearch()
   expect(useLayoutStore().sidebarPanel.panel.value).toBe("search")
   expect(central.search).toHaveBeenLastCalledWith("team-1", { q: "review", kind: "schedule", limit: 30 })
@@ -85,7 +86,8 @@ test("restores filters from a deep link, loads another page, and opens a schedul
   expect(central.search).toHaveBeenLastCalledWith("team-1", { q: "review", kind: "schedule", cursor: "page-2", limit: 30 })
   expect(wrapper.findAll("[data-sidebar-search-result]")).toHaveLength(2)
   await wrapper.get("[data-sidebar-search-result]").trigger("click")
-  expect(open).toHaveBeenCalledWith("remote", { name: "schedules", params: { scheduleId: "task-1" } })
+  expect(account.machineId.value).toBe("remote")
+  expect(open).toHaveBeenCalledWith({ name: "schedules", params: { scheduleId: "task-1" }, query: { machine: "remote", team: "team-1" } })
 })
 
 test("clears a previous Team's query and ignores its in-flight results", async () => {

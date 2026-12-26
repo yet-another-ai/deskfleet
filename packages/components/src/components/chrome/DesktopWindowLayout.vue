@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import "dockview-vue/dist/styles/dockview.css"
-import { Columns2, Plus, Rows2, X } from "@lucide/vue"
+import { Columns2, ExternalLink, Plus, Rows2, X } from "@lucide/vue"
 import { StorageSerializers, useLocalStorage, type RemovableRef } from "@vueuse/core"
 import { computed, effectScope, nextTick, onScopeDispose, shallowRef, useSlots, watch } from "vue"
 import { useI18n } from "vue-i18n"
@@ -25,6 +25,7 @@ import {
   activatePanelById,
   addWindowPanel,
   computeOpenCompanionIds,
+  countVisiblePanels,
   effectiveGroup,
   primaryPanel,
   primaryWindow,
@@ -46,12 +47,15 @@ const props = defineProps<{
   defaultActiveId?: string
   pendingActiveId?: string
   showAddMenu: boolean
+  canPopout?: boolean
+  lazyInactiveCompanions?: boolean
   deferRemoval?: (panelId: string) => boolean
   error?: unknown
 }>()
 
 const emit = defineEmits<{
   close: [id: string]
+  popout: [id: string]
   fulfilledRequest: []
   topLeftGroupChange: [groupId: string | undefined]
   dismissError: []
@@ -167,7 +171,17 @@ function tabContextState(params: IDockviewPanelHeaderProps) {
   const hasOtherClosable = panels.some(panel => panel.id !== params.api.id && isPanelClosable(panel.id))
   const hasRightClosable = index >= 0 && panels.slice(index + 1).some(panel => isPanelClosable(panel.id))
   const canSplit = panels.length > 1
-  return { closable, hasOtherClosable, hasRightClosable, canSplit }
+  const canPopoutTab = Boolean(props.canPopout) && (!layout.shellScope.chromeless || countVisiblePanels(api.value) > 1)
+  return { closable, hasOtherClosable, hasRightClosable, canSplit, canPopoutTab }
+}
+
+function popoutTab(params: IDockviewPanelHeaderProps): void {
+  const panelId = params.api.id
+  const item = windowMap.value.get(panelId)
+  if (item?.kind === "companion") {
+    closePanelById(panelId)
+  }
+  queueMicrotask(() => emit("popout", panelId))
 }
 
 function closePanelById(panelId: string): void {
@@ -228,9 +242,10 @@ function applyLayout(current: DockviewApi): void {
       restored: true,
       fallbackActiveId: targetActive,
       deferRemoval: props.deferRemoval,
+      lazyInactiveCompanions: props.lazyInactiveCompanions,
     })
   } else {
-    seedFreshPanels(current, props.windows, targetActive, props.deferRemoval)
+    seedFreshPanels(current, props.windows, targetActive, props.deferRemoval, props.lazyInactiveCompanions)
   }
 
   updateTitlebarGroups()
@@ -260,6 +275,7 @@ function syncWithWindows(): void {
     changed = reconcilePanels(current, props.windows, windowMap.value, {
       fallbackActiveId: props.pendingActiveId ?? props.defaultActiveId,
       deferRemoval: props.deferRemoval,
+      lazyInactiveCompanions: props.lazyInactiveCompanions,
     })
   })
   if (props.pendingActiveId && activatePanelById(current, props.pendingActiveId)) {
@@ -402,7 +418,7 @@ onScopeDispose(() => {
   disposables.splice(0).forEach(disposable => disposable.dispose())
 })
 
-defineExpose({ focus, openTerminalBelow })
+defineExpose({ focus, openTerminalBelow, visiblePanelCount: () => countVisiblePanels(api.value) })
 </script>
 
 <template>
@@ -439,6 +455,10 @@ defineExpose({ focus, openTerminalBelow })
             @close="closeTab(params)"
           />
           <template #menu>
+            <template v-if="canPopout">
+              <UiMenuItem :icon="ExternalLink" :disabled="!tabContextState(params).canPopoutTab" data-tab-action="open-in-new-window" @select="popoutTab(params)">{{ t("agent.openInNewWindow") }}</UiMenuItem>
+              <UiMenuSeparator />
+            </template>
             <UiMenuItem :icon="Columns2" :disabled="!tabContextState(params).canSplit" data-tab-action="split-right" @select="splitTab(params, 'right')">{{ t("contextMenu.splitRight") }}</UiMenuItem>
             <UiMenuItem :icon="Rows2" :disabled="!tabContextState(params).canSplit" data-tab-action="split-down" @select="splitTab(params, 'bottom')">{{ t("contextMenu.splitDown") }}</UiMenuItem>
             <UiMenuSeparator />
@@ -457,12 +477,12 @@ defineExpose({ focus, openTerminalBelow })
       </template>
       <template #prefixHeaderActions="{ group }">
         <div
-          v-if="group.id === topLeftGroupId && (!layout.standaloneSession || toolbarNeedsTrafficLightInset || $slots.prefix)"
+          v-if="group.id === topLeftGroupId && (!layout.shellScope.chromeless || toolbarNeedsTrafficLightInset || $slots.prefix)"
           class="ml-1 flex h-full items-center gap-1 pr-[3px]"
           :class="{ 'pl-20': toolbarNeedsTrafficLightInset }"
           :data-window-toolbar-group="group.id"
         >
-          <WindowToolbar v-if="!layout.standaloneSession || toolbarNeedsTrafficLightInset" :history="false" />
+          <WindowToolbar v-if="!layout.shellScope.chromeless || toolbarNeedsTrafficLightInset" :history="false" />
           <slot name="prefix" />
         </div>
       </template>

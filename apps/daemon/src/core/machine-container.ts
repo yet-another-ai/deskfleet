@@ -308,6 +308,7 @@ export function createMachineContainer(
       }
       const value = remember(schedulesKey.key, new ScheduledTasks(dependsOn.dir, {
         agents: dependsOn.agents, catalog: dependsOn.catalog, providers: dependsOn.providers, authorize,
+        allowHostedReports: async () => (await readRemoteAgentSettings(hostDirectory)).allowSuperAgent,
         isSubscribed: (scheduleId, ownerUserId) => {
           const activeFollowUp = peekRunning(runtimeContainer, followUpKey)
           if (activeFollowUp) return activeFollowUp.hasActiveScheduleSubscriber(scheduleId, ownerUserId)

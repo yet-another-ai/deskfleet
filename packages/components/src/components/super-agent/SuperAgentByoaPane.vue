@@ -1,11 +1,14 @@
 <script setup lang="ts">
 import { Cpu, ExternalLink, Layers3, ListTree, LoaderCircle } from "@lucide/vue"
 import { watchImmediate } from "@vueuse/core"
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef, useTemplateRef, watch } from "vue"
+import { inject, computed, onBeforeUnmount, onMounted, ref, shallowRef, useTemplateRef, watch } from "vue"
 import { useI18n } from "vue-i18n"
+import { routerKey } from "vue-router"
 import type { Machine } from "@deskfleet/client/central"
 import type { SuperAgentByoaTarget, SuperAgentSession } from "@deskfleet/client/super-agent"
 import { useAccountSession } from "../../composables/useAccountSession.ts"
+import { router as appRouter } from "../../router/index.ts"
+import { pushMachineRoute } from "../../services/workspace-agent-navigation.ts"
 import { useAgentSessionRecovery } from "../../composables/useAgentSessionRecovery.ts"
 import { useConversationProjection } from "../../composables/useConversationProjection.ts"
 import { useFileTarget } from "../../composables/useFileTarget.ts"
@@ -23,6 +26,7 @@ import SessionComposer from "../composer/SessionComposer.vue"
 import AgentAuthStatus from "../session/AgentAuthStatus.vue"
 import AgentBacklog from "../session/AgentBacklog.vue"
 import SuperAgentConclusions from "./SuperAgentConclusions.vue"
+import SuperAgentWork from "./SuperAgentWork.vue"
 import { useSuperAgentConclusions } from "../../composables/useSuperAgentConclusions.ts"
 import AgentConversation from "../session/AgentConversation.vue"
 import AgentNotice from "../session/AgentNotice.vue"
@@ -46,6 +50,7 @@ const props = defineProps<{
 }>()
 
 const { t } = useI18n()
+const activeRouter = inject(routerKey, undefined) ?? appRouter
 const client = useMachineClient()
 const account = useAccountSession()
 const fleet = useFleetStore()
@@ -96,9 +101,10 @@ const resourceTarget = useFileTarget(() => props.machine.id)
 const view = computed(() => props.sessionId ? agents.views[props.sessionId] : undefined)
 const snapshot = computed(() => view.value?.snapshot ?? null)
 const projection = useConversationProjection(() => view.value?.events ?? [], snapshot)
+const activity = computed(() => JSON.stringify([props.machine.online, snapshot.value?.session.lastCompletedSeq, snapshot.value?.turns.at(-1)?.state]))
 const { conclusions, error: conclusionError, refresh: refreshConclusions } = useSuperAgentConclusions(
   () => props.teamId, () => props.sessionId, () => props.machine.id,
-  () => JSON.stringify([props.machine.online, snapshot.value?.session.lastCompletedSeq, snapshot.value?.turns.at(-1)?.state]),
+  () => activity.value,
 )
 const readingRevision = computed(() => [projection.value, conclusions.value])
 const usage = computed(() => selectUsage(view.value?.events ?? []))
@@ -263,6 +269,16 @@ defineExpose({
 </script>
 
 <template>
+  <SuperAgentWork
+    @follow="prompt => suggest(prompt + draft)"
+    v-if="sessionId"
+    :team-id="teamId"
+    :machine-id="machine.id"
+    :session-id="sessionId"
+    :activity="activity"
+    :running="!!activeTurn"
+    :archived="!active"
+  />
   <SessionConversationPane
     ref="conversationPane"
     :reading-id="readingId"
@@ -369,7 +385,7 @@ defineExpose({
               v-if="sessionId"
               type="button"
               class="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-ui-text-muted ui-motion hover:bg-ui-hover hover:text-ui-text"
-              @click="account?.openSession(machine.id, sessionId)"
+              @click="pushMachineRoute(activeRouter, account, machine.id, { name: 'session', params: { sessionId } })"
             >
               <ExternalLink :size="12" aria-hidden="true" />{{ t("superAgent.openInSession") }}
             </button>

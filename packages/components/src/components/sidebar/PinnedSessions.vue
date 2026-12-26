@@ -10,6 +10,9 @@ import { useSidebarFilter } from "../../composables/useSidebarFilter.ts"
 import { pinnedSessionOrderGroup, useSidebarOrder } from "../../composables/useSidebarOrder.ts"
 import { useWorkspaceAgentSummary } from "../../composables/useWorkspaceAgentSummary.ts"
 import { sessionUnreadKind, type SessionUnreadKind } from "../../services/agent-conversation.ts"
+import { pushMachineRoute } from "../../services/workspace-agent-navigation.ts"
+import { useFleetStore } from "../../stores/fleet.ts"
+import { useLayoutStore } from "../../stores/layout.ts"
 import { usePinnedSessionsStore, type PinnedSessionItem } from "../../stores/pinned-sessions.ts"
 import SessionContextMenu from "../session/SessionContextMenu.vue"
 import SessionHoverTooltip from "./SessionHoverTooltip.vue"
@@ -21,12 +24,17 @@ import SidebarReorderRow from "./SidebarReorderRow.vue"
 const { t } = useI18n()
 const id = useId()
 const pins = usePinnedSessionsStore()
+const fleet = useFleetStore()
+const layout = useLayoutStore()
 const saSummary = useWorkspaceAgentSummary()
 const account = useAccountSession()
 const route = useRoute()
 const router = useRouter()
 const sessionLabel = useSessionLabel()
-const visiblePins = useArrayFilter(() => pins.items, item => item.archiveState !== "archived")
+const visiblePins = useArrayFilter(() => pins.items, item =>
+  item.archiveState !== "archived"
+  && layout.shellScope.allowsPin(item, id => fleet.findSession(id)?.workspace),
+)
 const sidebarFilter = useSidebarFilter()
 const sidebarOrder = useSidebarOrder()
 const filteredPins = computed(() => {
@@ -57,8 +65,7 @@ function active(machineId: string, sessionId: string): boolean {
     && (!account || account.machineId.value === machineId)
 }
 function open(machineId: string, sessionId: string): void {
-  if (account) account.openSession(machineId, sessionId)
-  else void router.push({ name: "session", params: { sessionId } })
+  pushMachineRoute(router, account, machineId, { name: "session", params: { sessionId } })
 }
 </script>
 

@@ -12,8 +12,6 @@ export const BUNDLED_REMOTE_CONTROL_MINI_URL = `${RENDERER_SCHEME}://${RENDERER_
 
 export const MAIN_IPC_CHANNEL = "deskfleet:eventa:main"
 export const MAIN_IPC_ERROR_CHANNEL = "deskfleet:eventa:main:error"
-export const WINDOW_IPC_CHANNEL = "deskfleet:eventa:window"
-export const WINDOW_IPC_ERROR_CHANNEL = "deskfleet:eventa:window:error"
 export const TRANSFER_MINI_IPC_CHANNEL = "deskfleet:eventa:transfer-mini"
 export const TRANSFER_MINI_IPC_ERROR_CHANNEL = "deskfleet:eventa:transfer-mini:error"
 export const REMOTE_CONTROL_MINI_IPC_CHANNEL = "deskfleet:eventa:remote-control-mini"

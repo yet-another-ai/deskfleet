@@ -6,6 +6,8 @@ use serde_json::{Value, json};
 use std::collections::HashSet;
 use uuid::Uuid;
 
+mod git_review;
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ReportSource {
@@ -225,6 +227,7 @@ fn validate_assignments(assignments: &[Assignment]) -> Result<()> {
                 "Use unique assignment keys and known earlier prerequisites. Each independent verification must depend on one implementation",
             ));
         }
+        git_review::validate_context(b, &assignments[..idx])?;
         if b.base_branch
             .as_deref()
             .is_some_and(|s| s.trim().is_empty())
@@ -443,6 +446,11 @@ impl Objective {
             self.blocker_branch = Some(self.branches[i].plan.key.clone());
             return;
         };
+        if let Err(error) = self.check_checkout(&self.branches[i], &e) {
+            self.blocker = Some(error.message.to_string());
+            self.blocker_branch = Some(self.branches[i].plan.key.clone());
+            return;
+        }
         if self.branches[i].plan.role == Role::Verify {
             let Some(implementation) = self.branches.iter().position(|b| {
                 b.plan.role == Role::Implement
@@ -639,7 +647,7 @@ impl Objective {
                 .filter(|p| b.plan.depends_on.contains(&p.plan.key))
                 .filter_map(Branch::evidence)
                 .collect();
-            let prompt = format!(
+            let mut prompt = format!(
                 concat!(
                     "Assigned scope: {}\nAcceptance criteria (revision {}): {}\n",
                     "Shared user constraints:\n{}\nPrerequisite reports: {}\nFindings requiring correction: {}\n",
@@ -654,16 +662,40 @@ impl Objective {
                 json!(deps),
                 a.feedback.as_deref().unwrap_or("none")
             );
+            let review_revision = match self.prepare_git_review(&b.plan, &mut prompt) {
+                Ok(revision) => revision,
+                Err(error) => {
+                    self.blocker = Some(error.message.to_string());
+                    self.blocker_branch = Some(b.plan.key.clone());
+                    continue;
+                }
+            };
             let mut args = json!({"requestId":a.request_id,"prompt":prompt});
-            let desired_spec = AttemptSessionSpec::from_plan(&b.plan);
-            let prior_reusable = b.attempts.iter().rev().skip(1).find_map(|p| {
-                let e = p.evidence.as_ref()?;
-                (e.worker["machineId"] == b.plan.machine_id && p.session_spec == desired_spec)
-                    .then_some((p, e))
-            });
-            let op = if let Some((p, e)) = prior_reusable {
-                args["sessionId"] = e.worker["sessionId"].clone();
-                args["supersedesRequestId"] = json!(p.request_id);
+            // Only the last command can be replaced, even when its report was
+            // rejected. An in-flight attempt is fenced separately on retry.
+            let previous = b
+                .attempts
+                .iter()
+                .rev()
+                .skip(1)
+                .find(|p| p.command.is_some())
+                .filter(|p| p.stop_status.is_none());
+            if let Some(prev) = previous {
+                args["supersedesRequestId"] = json!(prev.request_id);
+            }
+            // A correction sent to an existing Session already has a bound
+            // target even if it failed to produce valid evidence. A Git
+            // reviewer always needs a fresh checkout of the new revision.
+            let reusable = previous
+                .filter(|p| review_revision.is_none() && p.session_spec == a.session_spec)
+                .and_then(|p| {
+                    p.evidence
+                        .as_ref()
+                        .and_then(|e| e.worker["sessionId"].as_str())
+                        .or_else(|| p.command.as_ref()?["arguments"]["sessionId"].as_str())
+                });
+            let op = if let Some(session) = reusable {
+                args["sessionId"] = json!(session);
                 args["delivery"] = json!("backlog");
                 // session_send also enforces the directory guard; keep the override.
                 if b.plan.allow_concurrent_directory == Some(true)
@@ -679,25 +711,13 @@ impl Objective {
                 "send"
             } else {
                 let context = b.plan.effective_context();
-                // Only supersede via the create command when the prior attempt remains
-                // current (completed with evidence/outcome). In-flight priors are
-                // stopped via stop_status before this command returns;
-                // dispatchAssignment rejects superseding an already-stopped assignment.
-                if let Some(prev) = b
-                    .attempts
-                    .iter()
-                    .rev()
-                    .skip(1)
-                    .find(|p| p.command.is_some())
-                    && prev.stop_status.is_none()
-                {
-                    args["supersedesRequestId"] = json!(prev.request_id);
-                }
                 args["provider"] = json!(b.plan.provider);
                 args["workspaceId"] = json!(b.plan.workspace_id);
                 args["title"] = json!(b.plan.key);
                 args["context"] = json!(context);
-                if let Some(base_branch) = &b.plan.base_branch {
+                if let Some(revision) = review_revision {
+                    args["reviewRevision"] = json!(revision);
+                } else if let Some(base_branch) = &b.plan.base_branch {
                     args["baseBranch"] = json!(base_branch);
                 }
                 if let Some(configuration) = &b.plan.configuration {

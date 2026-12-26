@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import type { SessionWindowRequest } from "../../stores/layout.ts"
+import type { PreviewWindowPayload } from "../../sdk/preview.ts"
 import AgentResourceViewer from "../../components/session/AgentResourceViewer.vue"
 import PreviewViewer from "../../components/session/PreviewViewer.vue"
 
-defineProps<{ request: SessionWindowRequest }>()
+defineProps<{ request: PreviewWindowPayload }>()
 </script>
 
 <template>

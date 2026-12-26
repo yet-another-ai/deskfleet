@@ -14,7 +14,7 @@ import { builtinDesktopAccountPlugins, builtinDesktopCorePlugins } from "../plug
 import { centralApiSdkKey } from "../sdk/account.ts"
 import { createScopedPluginMainEventa, pluginMainEventaKey } from "../sdk/eventa.ts"
 import { desktopThemeSdkKey } from "../sdk/themes.ts"
-import { DESKTOP_MAIN_SYSTEM_SDK_KEYS, desktopLifecycleSystemKey, httpCentralSystemKey, mainIpcSystemKey, windowIpcSystemKey } from "../sdk/system/index.ts"
+import { DESKTOP_MAIN_SYSTEM_SDK_KEYS, desktopLifecycleSystemKey, httpCentralSystemKey, mainIpcSystemKey } from "../sdk/system/index.ts"
 import { provideAppearance } from "./appearance.ts"
 import { provideApplication } from "./application.ts"
 import { provideLocalApplications } from "./applications.ts"
@@ -32,7 +32,7 @@ import { KeepAwakeController } from "./keep-awake.ts"
 import {
   auvBinaryCoreKey, auvPermissionsCoreKey, DESKTOP_MAIN_CORE_PRIVATE_KEYS, exitPromptCoreKey,
   attachRemoteControlMiniRendererCoreKey, attachTransferMiniRendererCoreKey, keepAwakeCoreKey, localAgentCoreKey,
-  mainIpcCoreKey, notificationSettingsCoreKey, privacyScreenCoreKey, remoteControlMiniIpcCoreKey, transferMiniIpcCoreKey, updatesCoreKey, windowIpcCoreKey,
+  mainIpcCoreKey, notificationSettingsCoreKey, privacyScreenCoreKey, remoteControlMiniIpcCoreKey, transferMiniIpcCoreKey, updatesCoreKey,
 } from "./keys.ts"
 import type { BackgroundLifecycle } from "./lifecycle.ts"
 import { LocalAgentController, type LocalAgentRuntime } from "./local-agent-controller.ts"
@@ -72,7 +72,6 @@ function pickKeys<U extends Record<string, ProvidedKey<string, any, any>>>(units
 export interface DesktopCoreContainerOptions {
   readonly lifecycle: BackgroundLifecycle
   readonly mainIpc: MainIpcContext
-  readonly windowIpc: MainIpcContext
   readonly transferMiniIpc?: () => MainIpcContext
   readonly attachTransferMiniRenderer?: (window: BrowserWindow) => void
   readonly remoteControlMiniIpc?: () => MainIpcContext
@@ -100,14 +99,12 @@ export function createDesktopCoreContainer(options: DesktopCoreContainerOptions)
   const workspaceDirectory = options.workspaceDirectory ?? daemonDirectory
 
   const mainIpc = provide(container, mainIpcCoreKey, () => options.mainIpc)
-  const windowIpc = provide(container, windowIpcCoreKey, () => options.windowIpc)
   provide(container, transferMiniIpcCoreKey, () => options.transferMiniIpc ?? (() => getTransferMiniIpc()))
   provide(container, attachTransferMiniRendererCoreKey, () => options.attachTransferMiniRenderer ?? attachTransferMiniRenderer)
   provide(container, remoteControlMiniIpcCoreKey, () => options.remoteControlMiniIpc ?? (() => getRemoteControlMiniIpc()))
   provide(container, attachRemoteControlMiniRendererCoreKey, () => options.attachRemoteControlMiniRenderer ?? attachRemoteControlMiniRenderer)
   const lifecycle = provide(container, desktopLifecycleSystemKey, () => options.lifecycle)
   provide(container, mainIpcSystemKey, { dependsOn: { ipc: mainIpcCoreKey }, build: ({ dependsOn }) => dependsOn.ipc })
-  provide(container, windowIpcSystemKey, { dependsOn: { ipc: windowIpcCoreKey }, build: ({ dependsOn }) => dependsOn.ipc })
   provide(container, pluginMainEventaKey, {
     instances: "per-container",
     dependsOn: { mainIpc: mainIpcCoreKey },
@@ -171,7 +168,7 @@ export function createDesktopCoreContainer(options: DesktopCoreContainerOptions)
   const onboarding = provideOnboarding(container, { userData: options.userData, platform })
 
   const units = {
-    mainIpc, windowIpc, lifecycle, application,
+    mainIpc, lifecycle, application,
     appearanceController: appearance.controller, appearance: appearance.ipc,
     keepAwake, privacyScreen, googleTag,
     windowsDesktopServiceController: windowsDesktopService.controller, windowsDesktopService: windowsDesktopService.ipc,

@@ -1,5 +1,7 @@
 import { readJournalFinalReport } from "../super-agent/report-journal.ts"
 import { trustedDelegation, verifyResult } from "./results.ts"
+import { checkoutRevision } from "./review-checkout.ts"
+import type { DaemonCatalog } from "../machine/catalog.ts"
 import { z } from "zod"
 import type { AgentActor, AgentCommand, AgentInput, AgentSnapshot } from "@deskfleet/protocol/agent"
 import type { AgentSessions } from "../agent/sessions.ts"
@@ -11,7 +13,7 @@ const reportPage = z.strictObject({
 })
 const delivery = z.strictObject({
   sessionId: z.string().min(1), exchangeId: z.string().min(1), text: z.string().min(1).nullable(),
-  proof: z.object({ requestId: z.uuid(), inputId: z.string(), turnId: z.string(), question: z.boolean().optional(), elicitationId: z.string().min(1).optional(), answerReceiptId: z.string().nullish(), reportPage: reportPage.optional() }).nullish(),
+  proof: z.object({ requestId: z.uuid(), inputId: z.string(), turnId: z.string(), question: z.boolean().optional(), elicitationId: z.string().min(1).optional(), answerReceiptId: z.string().nullish(), reportPage: reportPage.optional(), checkCheckout: z.boolean().optional() }).nullish(),
   assignmentRequestId: z.uuid().nullish(),
   returning: z.boolean(),
   continueInputId: z.string().nullish(),
@@ -53,7 +55,7 @@ export async function shouldHoldSessionExchange(journal: AgentJournal, snapshot:
 }
 
 export async function deliverSessionExchange(agents: AgentSessions, from: DelegationSource, local: boolean,
-  allowCrossWorkspace: boolean, raw: unknown, actor: AgentActor): Promise<unknown> {
+  allowCrossWorkspace: boolean, raw: unknown, actor: AgentActor, catalog?: Pick<DaemonCatalog, "sessionWorktree">): Promise<unknown> {
   const message = delivery.parse(raw)
   const snapshot = await agents.journal.read(message.sessionId)
   if (local) {
@@ -84,6 +86,15 @@ export async function deliverSessionExchange(agents: AgentSessions, from: Delega
     const chars = Array.from(report)
     const end = start + 6000
     return { found: true, text: chars.slice(start, end).join(""), offset: start, nextOffset: end < chars.length ? end : null }
+  }
+  if (message.text === null && message.proof?.checkCheckout && catalog) {
+    // The server freezes the first successful observation. Let failed reads
+    // reject delivery so SessionResultDelivery can retry this same turn.
+    const revision = await checkoutRevision(catalog, snapshot, message.proof.turnId)
+    // A next turn may have started while Git was reading the worktree.
+    if (revision && (await agents.journal.read(message.sessionId)).turns.at(-1)?.id === message.proof.turnId) {
+      return { authorized: true, checkoutRevision: revision }
+    }
   }
   if (message.text === null) return { authorized: true }
   if (hasEndedExecution(snapshot)) return { retained: true }
