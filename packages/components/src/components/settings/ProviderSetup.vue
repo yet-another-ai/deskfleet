@@ -108,7 +108,6 @@ async function probe(installed = false): Promise<void> {
   const provider = providerInput(current)
   const request = ++revision
   probing.value = true
-  const previousStatus = result.value?.status
   result.value = null
   probeError.value = null
   try {
@@ -116,10 +115,14 @@ async function probe(installed = false): Promise<void> {
     const found = await props.probe(installed ? { ...provider, binaryPath: undefined } : provider)
     if (request !== revision || disposed) return
     result.value = found
-    // Only clear a custom path that was already unusable. A working pin must survive Reinstall.
-    // Keep the discovered path as a placeholder only — do not copy it into Binary Path.
-    if (installed && found.status === "found" && provider.binaryPath
-      && (previousStatus === "missing" || previousStatus === "invalid")) emit("binaryPath", "")
+    // After install rediscovery, drop a custom pin only when it no longer resolves.
+    // Re-check the pin itself: Reinstall must not clear a still-working path, and must
+    // not keep a path the installer removed. Keep discovery as a placeholder only.
+    if (installed && found.status === "found" && provider.binaryPath) {
+      const pinned = await props.probe(provider)
+      if (request !== revision || disposed) return
+      if (pinned.status !== "found") emit("binaryPath", "")
+    }
     emit("resolved", found.status === "found" ? found.binaryPath : undefined)
     if (installed && found.status !== "found") error.value = t("providers.setup.installNotFound")
   } catch (reason) {
