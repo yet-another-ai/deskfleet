@@ -48,7 +48,7 @@ impl<T> LatestFrame<T> {
 
     /// Drop any pending frame without closing the slot.
     ///
-    /// Used after macOS privacy-exclusion filter updates so a black cover
+    /// Used before macOS privacy-exclusion filter updates so a black cover
     /// frame captured under the previous filter is not delivered next.
     pub(crate) fn discard(&self) {
         let replaced = {

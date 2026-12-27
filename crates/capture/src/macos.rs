@@ -629,6 +629,11 @@ impl MacOSStream {
             )
         };
 
+        // Drop frames captured under the previous filter before switching.
+        // Do this before the update completion waits, so a recovery frame
+        // published under the new filter is not discarded afterward.
+        self.video.discard();
+
         let (tx, rx) = mpsc::channel::<Result<(), CaptureError>>();
         let handler = RcBlock::new(move |error: *mut NSError| {
             if error.is_null() {
@@ -649,9 +654,6 @@ impl MacOSStream {
         match rx.recv() {
             Ok(Ok(())) => {
                 self.privacy_exclusions.lock().window_ids = window_ids;
-                // Drop any frame captured under the previous filter so the
-                // next poll waits for content that excludes the privacy cover.
-                self.video.discard();
             }
             Ok(Err(error)) => {
                 tracing::warn!(%error, "failed to update privacy exclusion filter");
