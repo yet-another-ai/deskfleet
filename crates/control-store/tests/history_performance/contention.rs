@@ -296,9 +296,11 @@ async fn receipt_only_upload_requires_neither_json_document_nor_search_projectio
         "commands":[command("12","completed")]
     }))
     .unwrap();
-    let (watermark, notifications) = f.store.sync_machine_history(&f.auth, page).await.unwrap();
+    let (watermark, notifications, invalidate) =
+        f.store.sync_machine_history(&f.auth, page).await.unwrap();
     assert_eq!(watermark, "0");
     assert!(notifications.is_empty());
+    assert!(!invalidate);
     assert_eq!(
         f.store.history_progress(&f.auth).await.unwrap()[0]["receiptRevision"],
         "7"

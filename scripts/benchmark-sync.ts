@@ -119,24 +119,59 @@ async function latency(machine: SyncMachine) {
   await journal.commit(await journal.session(bulk.id), { events })
   await until(history, rows => rows.length > 0, "history backfill start")
   const loop = monitorEventLoopDelay({ resolution: 5 })
-  const samples: number[] = []
+  // Payload-free stage timings: journal commit, client read/apply, and
+  // concurrent history upload progress for each title sample.
+  const samples: {
+    total: number
+    journal: number
+    historyPages: number
+    reads: number
+    changes: number
+    readMs: number
+    applyMs: number
+    elapsedMs: number
+  }[] = []
   loop.enable()
   try {
     for (let i = 0; i < 20; i++) {
       const title = "Write " + i
+      const pagesBefore = history().length
+      const obsBefore = clients.map(client => client.observations.length)
       const start = performance.now()
+      let journalEnd = start
       await journal.serial(live.id, async () => {
         const current = await journal.session(live.id)
         const session = { ...current, title }
         await journal.commit(current, { session, events: [journal.event(live.id, "session", session)] })
+        journalEnd = performance.now()
       })
       await until(() => clients.every(c => c.seen.has(title)), Boolean, "S11 " + title, 5000)
-      samples.push(Math.max(...clients.map(c => c.seen.get(title)!)) - start)
+      const total = Math.max(...clients.map(c => c.seen.get(title)!)) - start
+      const observed = clients.flatMap((client, index) => client.observations.slice(obsBefore[index]!))
+      samples.push({
+        total,
+        journal: journalEnd - start,
+        historyPages: history().length - pagesBefore,
+        reads: observed.length,
+        changes: observed.reduce((sum, row) => sum + row.changes, 0),
+        readMs: Math.max(0, ...observed.map(row => row.readMs)),
+        applyMs: Math.max(0, ...observed.map(row => row.applyMs)),
+        elapsedMs: Math.max(0, ...observed.map(row => row.elapsedMs)),
+      })
     }
   } finally { loop.disable() }
-  const p95 = samples.sort((a, b) => a - b)[Math.ceil(samples.length * .95) - 1]!
+  const totals = samples.map(row => row.total).sort((a, b) => a - b)
+  const p95 = totals[Math.ceil(totals.length * .95) - 1]!
+  const p95Sample = samples.find(row => row.total === p95) ?? samples.at(-1)!
   const p99 = loop.percentile(99) / 1e6
-  console.log("S11", { updates: samples.length, p95, eventLoopDelayP99: p99, uploadsDuringWrites: history().length })
+  console.log("S11", {
+    updates: samples.length, p95, eventLoopDelayP99: p99, uploadsDuringWrites: history().length,
+    p95Stages: {
+      journal: p95Sample.journal, historyPages: p95Sample.historyPages, reads: p95Sample.reads,
+      changes: p95Sample.changes, readMs: p95Sample.readMs, applyMs: p95Sample.applyMs,
+      elapsedMs: p95Sample.elapsedMs,
+    },
+  })
   assert(history().length > 1, "backfill stalled during live publication")
   assert(p95 < 500 && p99 < 50, "S11 latency budget exceeded")
   await drained(machine)
@@ -145,8 +180,9 @@ async function latency(machine: SyncMachine) {
   assert(history().length >= 60)
   assert.equal(history().reduce((n, page) => n + page.count, 0), events.length)
 
-  // A background reader receives both head/history invalidations for one
-  // mutation. On foreground it should issue one changes GET and one scoped GET.
+  // A background reader may receive head and snapshot history invalidations
+  // for one mutation. On foreground it should issue one changes GET and one
+  // scoped GET.
   await delay(250)
   for (const client of clients) {
     client.reader.pause(true)

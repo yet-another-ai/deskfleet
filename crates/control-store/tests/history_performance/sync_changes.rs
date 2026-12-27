@@ -80,43 +80,42 @@ async fn journal_covers_only_new_inventory_heads_history_receipts_and_tombstones
     let receipt = json!({"sessionId":"1","snapshotSeq":"1","events":[],"receiptRevision":"1"});
     let archive =
         json!({"sessionId":"1","snapshot":snapshot("1","2","archived"),"events":[event("2")]});
-    for (i, upload) in [initial, events, commands, receipt, archive]
-        .into_iter()
-        .enumerate()
-    {
-        f.upload(upload.clone()).await;
-        f.upload(upload).await;
-        assert_eq!(f.page(None, None, 1).await["cursor"], (i + 4).to_string());
+    // Snapshot and receipt uploads invalidate viewers. Event-watermark-only
+    // continuation pages advance history without a durable sync row.
+    for upload in [&initial, &events, &commands, &receipt, &archive] {
+        f.upload((*upload).clone()).await;
+        f.upload((*upload).clone()).await;
     }
+    assert_eq!(f.page(None, None, 1).await["cursor"], "7");
     f.catalog(&["2"]).await;
     let rest = f.page(Some("2"), Some(epoch), 256).await;
     assert_eq!(
         rest,
         json!({
-            "epoch":epoch,"cursor":"9","through":"9",
+            "epoch":epoch,"cursor":"8","through":"8",
             "changes":[
                 {"seq":"3","sessionId":"2"},{"seq":"4","sessionId":"1"},
                 {"seq":"5","sessionId":"1"},{"seq":"6","sessionId":"1"},
-                {"seq":"7","sessionId":"1"},{"seq":"8","sessionId":"1"},{"seq":"9"}
+                {"seq":"7","sessionId":"1"},{"seq":"8"}
             ]
         })
     );
     assert_eq!(
-        f.page(Some("9"), Some(epoch), 1).await,
+        f.page(Some("8"), Some(epoch), 1).await,
         f.page(None, None, 1).await
     );
-    for (after, previous) in [("10", epoch), ("2", "another-registration")] {
+    for (after, previous) in [("9", epoch), ("2", "another-registration")] {
         assert_eq!(
             f.page(Some(after), Some(previous), 1).await,
-            json!({"epoch":epoch,"cursor":"9","through":"9","changes":[],"reset":true})
+            json!({"epoch":epoch,"cursor":"8","through":"8","changes":[],"reset":true})
         );
     }
     f.store
         .database()
-        .execute_unprepared("DELETE FROM cp_sync_changes WHERE seq IN (5,9)")
+        .execute_unprepared("DELETE FROM cp_sync_changes WHERE seq IN (5,8)")
         .await
         .unwrap();
-    for after in ["3", "8"] {
+    for after in ["3", "7"] {
         assert_eq!(f.page(Some(after), Some(epoch), 256).await["reset"], true);
     }
     f.close().await;

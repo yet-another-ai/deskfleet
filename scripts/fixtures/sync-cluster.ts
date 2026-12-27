@@ -9,7 +9,7 @@ import type { AgentSessionSummary } from "../../packages/client/src/central.ts"
 import type { CentralTransport } from "../../packages/client/src/central-transport.ts"
 import type { CatalogSnapshot } from "../../packages/client/src/catalog.ts"
 import { HttpCentralClient } from "../../packages/client/src/http-central.ts"
-import { RegistrationSync } from "../../packages/client/src/registration-sync.ts"
+import { RegistrationSync, type SyncObservation } from "../../packages/client/src/registration-sync.ts"
 import { BackendAgent } from "./backend-agent.ts"
 import { until } from "./backend-peer.ts"
 import { startBackendFixture } from "./backend-server.ts"
@@ -64,7 +64,12 @@ export class SyncLink implements CentralTransport {
 }
 
 function replica(api: HttpCentralClient, link: SyncLink, team: string, owner: string) {
-  const reader = new RegistrationSync((team, id, position) => api.syncChanges(team, id, position), () => owner)
+  const observations: SyncObservation[] = []
+  const reader = new RegistrationSync(
+    (team, id, position) => api.syncChanges(team, id, position),
+    () => owner,
+    sample => { observations.push(sample) },
+  )
   const summaries = new Map<string, AgentSessionSummary>()
   const catalogs = new Map<string, CatalogSnapshot>()
   const seen = new Map<string, number>()
@@ -91,7 +96,7 @@ function replica(api: HttpCentralClient, link: SyncLink, team: string, owner: st
       }
     })
   }
-  return { api, link, reader, summaries, catalogs, seen, state, watch }
+  return { api, link, reader, summaries, catalogs, seen, state, watch, observations }
 }
 
 export type SyncCluster = Awaited<ReturnType<typeof startSyncCluster>>
