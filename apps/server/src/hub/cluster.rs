@@ -33,9 +33,15 @@ impl Cluster {
     }
 }
 pub(crate) struct Router(JoinHandle<()>);
+impl Router {
+    /// Stop inbox delivery and lease renewal. Idempotent with [`Drop`].
+    pub(crate) fn abort(&self) {
+        self.0.abort();
+    }
+}
 impl Drop for Router {
     fn drop(&mut self) {
-        self.0.abort();
+        self.abort();
     }
 }
 pub(super) async fn connect(store: ControlStore) -> Result<(Hub, Router)> {

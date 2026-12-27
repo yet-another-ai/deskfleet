@@ -489,6 +489,118 @@ async fn postgres_same_node_replacement_retires_forwarded_rpc_before_socket_clea
 
 #[tokio::test]
 #[ignore = "requires a real PostgreSQL TEST_DATABASE_URL"]
+async fn postgres_shutdown_releases_node_lease_and_closes_local_sockets() {
+    let fixture = Fixture::new().await;
+    let mut daemon = Socket::daemon(&fixture.target, &fixture.machine.id, "owned").await;
+    assert!(
+        fixture
+            .source
+            .hub
+            .online(&fixture.machine.id)
+            .await
+            .unwrap()
+    );
+    let target_node = fixture
+        .target
+        .store
+        .machine_route(&fixture.machine.id)
+        .await
+        .unwrap()
+        .expect("daemon route")
+        .node_id;
+
+    fixture.target.shutdown().await;
+
+    assert_eq!(daemon.stopped().await, 1012);
+    assert!(
+        fixture
+            .source
+            .store
+            .machine_route(&fixture.machine.id)
+            .await
+            .unwrap()
+            .is_none(),
+        "graceful shutdown must drop the node lease immediately"
+    );
+    assert!(
+        !fixture
+            .source
+            .hub
+            .online(&fixture.machine.id)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !fixture
+            .source
+            .store
+            .publish_node(&target_node, &json!({"ping": true}))
+            .await
+            .unwrap(),
+        "released nodes must not accept inbox traffic"
+    );
+    fixture.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires a real PostgreSQL TEST_DATABASE_URL"]
+async fn postgres_cross_instance_reconnect_retires_pending_rpc_on_caller() {
+    let fixture = Fixture::new().await;
+    let mut old = Socket::daemon(&fixture.target, &fixture.machine.id, "old").await;
+    let (old_id, replacement) = {
+        let request =
+            fixture
+                .source
+                .hub
+                .request(&fixture.machine.id, "terminalList", json!({}), None);
+        tokio::pin!(request);
+        let old_id = tokio::select! {
+            result = &mut request => panic!("RPC completed before daemon response: {result:?}"),
+            message = old.next() => match message {
+                ControlMessage::Request { id, .. } => id,
+                message => panic!("unexpected daemon message: {message:?}"),
+            },
+        };
+
+        // Daemon lands on the calling instance. Claim must broadcast Replace so the
+        // caller's pending waiter fails fast instead of waiting for RPC timeout.
+        let replacement =
+            Socket::daemon(&fixture.source, &fixture.machine.id, "replacement").await;
+        assert_eq!(old.stopped().await, 1012);
+        let error = tokio::time::timeout(WAIT, request)
+            .await
+            .expect("route replacement retires the caller's pending RPC")
+            .unwrap_err();
+        assert_eq!(error.status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(error.code, "machine_offline");
+        (old_id, replacement)
+    };
+
+    fixture
+        .target
+        .hub
+        .response(&fixture.machine.id, "old", &old_id, Ok(json!([])))
+        .await;
+    assert!(
+        !fixture
+            .target
+            .hub
+            .remove_daemon(&fixture.machine.id, "old")
+            .await
+    );
+    assert!(replacement.shutdown.borrow().is_none());
+    assert!(
+        fixture
+            .source
+            .hub
+            .is_current(&fixture.machine.id, "replacement")
+            .await
+    );
+    fixture.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires a real PostgreSQL TEST_DATABASE_URL"]
 async fn postgres_database_failure_does_not_fall_back_to_local_daemon_authority() {
     let fixture = Fixture::new().await;
     let mut daemon = Socket::daemon(&fixture.source, &fixture.machine.id, "local").await;

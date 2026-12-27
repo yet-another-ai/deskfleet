@@ -36,6 +36,9 @@ struct Client {
 }
 struct Pending {
     registration_id: String,
+    /// Target API node that owned the daemon route when the RPC was sent.
+    /// Used to retire stranded cross-instance waiters when that route changes.
+    node_id: String,
     connection_id: String,
     response: oneshot::Sender<Result<Value>>,
 }
@@ -197,14 +200,13 @@ impl Hub {
                 return Err(error.into());
             }
         };
-        if let Some(previous) = previous.filter(|r| r.node_id != cluster.id) {
-            self.publish(
-                &previous.node_id,
-                &Envelope::Replace {
-                    registration_id: registration_id.into(),
-                    connection_id: previous.connection_id,
-                },
-            )
+        // Notify every live sibling—not only the previous owner—so cross-instance
+        // callers waiting on the old connection fail fast instead of until RPC timeout.
+        if let Some(previous) = previous.filter(|r| r.connection_id != connection_id) {
+            self.broadcast(Envelope::Replace {
+                registration_id: registration_id.into(),
+                connection_id: previous.connection_id,
+            })
             .await?;
         }
         // A concurrent reconnect may have won while this registration awaited SQL.
@@ -329,6 +331,7 @@ impl Hub {
                 id.clone(),
                 Pending {
                     registration_id: registration_id.into(),
+                    node_id: route.node_id.clone(),
                     connection_id: route.connection_id.clone(),
                     response: send,
                 },
