@@ -26,7 +26,7 @@ function history(cached = false) {
   const showTail = vi.fn((_id: string, tail?: AgentEvent[]) => { view.events = tail ?? events.slice(6) })
   const reader = useAgentHistoryWindow({
     online: () => true,
-    views: shallowRef({ "30": view }), anchors: new Map(), pendingRepair: () => undefined,
+    views: shallowRef({ "30": view }), anchors: new Map(), repairTail: () => undefined,
     journal: { ordered: () => events.slice(6), journalTail: () => events.at(-1)!.seq, previewAfter: () => [], showTail },
     cache: { readPage: async () => cached ? events.slice(0, 6) : undefined, writePage },
     range: (id, active) => ({ id, active, committed: new Map(), staged: new Map(), page }),

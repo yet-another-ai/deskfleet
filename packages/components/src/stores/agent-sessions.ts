@@ -171,7 +171,7 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
     },
     // A reply can still be decompressing when the first live event arrives.
     // The awaiting open owns gap repair until its snapshot becomes authoritative.
-    readHistory: id => subscribing.has(view(id)) || inactive(id) ? Promise.resolve() : readHistory(id, undefined, true), isDisposed,
+    readHistory: id => subscribing.has(view(id)) || inactive(id) ? Promise.resolve() : readHistory(id, undefined, "live"), isDisposed,
   })
   const { journal, journalTail, liveEvents, advance, remember, flushDisplay, clearPreviews, eventReceived, previewReceived, discardPendingDisplay, forgetJournal } = historyJournal
   const { retain, activate, forget, enforceBudget, inactive } = useHistoryRetention({
@@ -506,7 +506,9 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
     }
   }
   const { pageHistory, finishPrint, cancelPages, scanHistory, setHistoryAnchor } = useAgentHistoryWindow({
-    views, journal: historyJournal, cache, anchors, range: historyRange, pendingRepair: id => reads.get(id),
+    views, journal: historyJournal, cache, anchors, range: historyRange,
+    repairTail: (id, missingCheckpoint) => missingCheckpoint && !inactive(id) && !subscribing.has(view(id))
+      ? readHistory(id, undefined, "page") : reads.get(id),
     online: () => state.value === "connected" || !!api.history?.available(),
   })
   async function checkpoint(id: string, history?: typeof api.history) {
@@ -516,7 +518,7 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
     const through = sequenceCompare(lastEventSeq, snapshot.session.lastEventSeq) < 0 ? lastEventSeq : snapshot.session.lastEventSeq
     return { snapshot, through }
   }
-  function readHistory(id: string, availableThrough?: string, liveRepair = false): Promise<void> {
+  function readHistory(id: string, availableThrough?: string, repair?: "live" | "page"): Promise<void> {
     const existing = reads.get(id)
     if (existing) return existing
     const current = view(id)
@@ -526,8 +528,8 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
     // A missing live notification may beat the repair RPC. Release its
     // readers immediately and invalidate the late reply, including errors.
     // Subscription, replica and actionable control reads still own completion.
-    const target = journalTail(id)
-    const live = liveRepair && current.historySeq === current.snapshotSeq && sequenceCompare(target, current.historySeq) > 0
+    const target = maxSequence(current.snapshotSeq, journalTail(id))!
+    const live = (repair === "page" || (repair === "live" && current.historySeq === current.snapshotSeq)) && sequenceCompare(target, current.historySeq) > 0
       ? Promise.withResolvers<void>() : undefined
     const stop = live && watch(() => current.historySeq, seq => {
       if (!active() || seq !== current.snapshotSeq || seq !== journalTail(id) || sequenceCompare(seq, target) < 0) return
@@ -602,7 +604,7 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
           // The new subscription may cover events that arrived during repair.
           staged.clear()
           reads.delete(id)
-          return readHistory(id)
+          return readHistory(id, undefined, repair)
         }
       }
       current.error = null
@@ -610,7 +612,9 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
     })()
     const reading: Promise<void> = (live ? Promise.race([request, live.promise]) : request).catch(reason => {
       if (caughtUp) return
-      if (!disposed && views.value[id] === current) {
+      // Reader-initiated repairs use the page's own retry action. An
+      // abandoned page must never block the whole Session on a late error.
+      if (repair !== "page" && !disposed && views.value[id] === current) {
         if (start === current.historySeq) remember(ordered(), { id, complete: false })
         current.error = messageOf(reason)
         current.relayDeniedReason = reason instanceof RelayConnectionError ? reason.relayDeniedReason : undefined

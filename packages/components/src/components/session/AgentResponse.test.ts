@@ -1,7 +1,8 @@
 import { flushPromises, mount, type VueWrapper } from "@vue/test-utils"
-import { defineComponent, h, type PropType } from "vue"
+import { defineComponent, h, ref, type PropType } from "vue"
 import { afterEach, expect, test, vi } from "vitest"
 import { i18n } from "../../i18n/index.ts"
+import { hasLaterHistoryKey } from "../../composables/useConversationViewport.ts"
 import type { ConversationResponse, ConversationStep, ConversationTool } from "../../services/agent-conversation.ts"
 import { pendingPreviewLocate } from "../../stores/previews.ts"
 import { agentElicitation, agentInput, agentPermission } from "../../test/agent.ts"
@@ -155,6 +156,24 @@ test.each([false, true])("a tool-ending response exposes its progress and final 
   expect(view.get('[data-conversation-entry="result"] button').attributes("aria-expanded")).toBe("true")
   expect(view.text()).toContain("All checks passed.")
   expect(view.find('[aria-label="Running"]').exists()).toBe(false)
+})
+
+test("a history page ending inside a tool group only opens the final result once its turn end is loaded", async () => {
+  const turn = { id: "70", state: "completed" as const }
+  const tools = [tool("read"), tool("result", { rawOutput: "Export rows" })].map(step => ({ ...step, turnId: turn.id }))
+  const view = mount(AgentConversation, {
+    props: { turns: [turn], projection: tools },
+    global: { plugins: [i18n], provide: { [hasLaterHistoryKey]: ref(true) } },
+  })
+  wrappers.push(view)
+  await flushPromises()
+  expect(view.get("[data-activity-trigger]").attributes("aria-expanded")).toBe("false")
+  expect(view.text()).not.toContain("Export rows")
+
+  await view.setProps({ projection: [...tools, { kind: "turn", id: "turn-70", turn }] })
+  await flushPromises()
+  expect(view.get("[data-activity-trigger]").attributes("aria-expanded")).toBe("true")
+  expect(view.text()).toContain("Export rows")
 })
 
 test("a completed response containing only one tool exposes its output without a click", async () => {
