@@ -15,11 +15,9 @@ export const useLayoutStore = defineStore("layout", () => {
   const sidebarOrder = markRaw(createSidebarOrder())
   const hiddenWorkspaces = markRaw(createHiddenWorkspaces())
   const sidebarFolders = markRaw(createSidebarFolders())
-  const platformClient = usePlatformClient()
   const initialDescriptor = resolveInitialWindowDescriptor(
     window.location.hash,
     router.currentRoute.value,
-    platformClient.mobile,
   )
   const shellScope = computed(() => createShellScope(initialDescriptor))
 

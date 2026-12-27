@@ -10,6 +10,7 @@ import { useWorkspaceAgentMode } from "./services/workspace-agent-navigation.ts"
 import { useAgentSessionsStore } from "./stores/agent-sessions.ts"
 import { focusPreview } from "./stores/previews.ts"
 import { mockSuperAgentApi } from "./test/super-agent.ts"
+import { useLayoutStore } from "./stores/layout.ts"
 import { usePinnedSessionsStore } from "./stores/pinned-sessions.ts"
 import { catalogFixture, sessionWorktreeId, mainWorktreeId, sessionId, workspaceId } from "./test/catalog.ts"
 import { fakeCentral, machineFixture } from "./test/central.ts"
@@ -868,6 +869,26 @@ test("Session menus open new windows on desktop, web, and multi-window mobile wh
   expect(openSessionWindow).toHaveBeenCalledExactlyOnceWith({ sessionId, machineId: "local-daemon" })
   expect(openSpy).toHaveBeenCalledTimes(4)
   ipad.unmount()
+
+  // Capacitor secondary scenes still report mobile:true; the chromeless hash must keep
+  // sidebar chrome off and block infinite nested "Open in New Window" actions.
+  const mobileChildPinia = hydrate()
+  const mobileChild = await mountApp(
+    `/sessions/${sessionId}?window=chromeless&team=team-1&machine=local-daemon`,
+    mobileChildPinia,
+    true,
+  )
+  expect(useLayoutStore(mobileChildPinia).shellScope).toMatchObject({
+    chromeless: true,
+    showGlobalNavigation: false,
+    teamId: "team-1",
+    machineId: "local-daemon",
+  })
+  expect(mobileChild.find("aside [data-sidebar-scroll-area]").exists()).toBe(false)
+  expect(mobileChild.find('[aria-label="Hide sidebar"]').exists()).toBe(false)
+  await new DOMWrapper(document.body).get('[aria-label="Session actions"]').trigger("click"); await flushPromises()
+  expect(new DOMWrapper(document.body).find('[data-session-action="open-in-new-window"]').exists()).toBe(false)
+  mobileChild.unmount()
 })
 
 test("Owner Agent mode opens the unified SessionView composer for new sessions with machine/workspace selection and mounts Owner Agent conversations inside WindowManager", async () => {

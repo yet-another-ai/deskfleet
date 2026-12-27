@@ -5,7 +5,6 @@ import type { Machine } from "@deskfleet/client/central"
 import App from "../../App.vue"
 import type { AccountSession } from "../../composables/useAccountSession.ts"
 import { useMachineRuntimes } from "../../composables/useMachineRuntimes.ts"
-import { usePlatformClient } from "../../composables/usePlatformClient.ts"
 import { router as appRouter } from "../../router/index.ts"
 import { resolveInitialWindowDescriptor } from "../../services/shell-scope.ts"
 import { routeMachineId } from "../../services/workspace-agent-navigation.ts"
@@ -14,7 +13,6 @@ import { routeMachineId } from "../../services/workspace-agent-navigation.ts"
 const props = defineProps<{ session: AccountSession; machine: Machine }>()
 const emit = defineEmits<{ ready: [machineId: string] }>()
 const activeRouter = inject(routerKey, undefined) ?? appRouter
-const platformClient = usePlatformClient()
 const runtimes = useMachineRuntimes()!
 const root = useTemplateRef<HTMLElement>("root")
 let unmount: (() => void) | undefined
@@ -34,23 +32,23 @@ onMounted(async () => {
   const route = activeRouter.currentRoute.value
   const descriptor = resolveInitialWindowDescriptor(window.location.hash, route)
   const owner = routeMachineId(route)
-  if (descriptor) {
-    if (platformClient.mobile) {
-      const { window: _w, team: _t, machine: _m, workspaceId: _ws, defaultWorkspace: _dw, panel: _p, panelState: _ps, panelRef: _pr, ...restQuery } = route.query
-      await activeRouter.replace({ path: route.path, query: restQuery })
-    }
-  } else if (owner) {
-    const redirect = props.session.syncRouteOwner(route)
-    if (props.session.machineId.value !== props.machine.id) return
-    if (redirect) await activeRouter.replace(redirect)
-    else if (redirect === false) await activeRouter.replace("/")
-  } else if (!route.meta.fullWindow && route.name !== "super-agent" && route.name !== "new-project") {
-    if (route.name === "search") {
-      if (route.fullPath === "/search" && props.session.searchPath.value !== "/search") {
-        await activeRouter.replace(props.session.searchPath.value)
+  // Keep explicit window descriptors in the live URL. Capacitor secondary scenes
+  // report mobile:true and only get a one-shot native session bootstrap, so
+  // stripping window/team/machine would reopen as full chrome after reload.
+  if (!descriptor) {
+    if (owner) {
+      const redirect = props.session.syncRouteOwner(route)
+      if (props.session.machineId.value !== props.machine.id) return
+      if (redirect) await activeRouter.replace(redirect)
+      else if (redirect === false) await activeRouter.replace("/")
+    } else if (!route.meta.fullWindow && route.name !== "super-agent" && route.name !== "new-project") {
+      if (route.name === "search") {
+        if (route.fullPath === "/search" && props.session.searchPath.value !== "/search") {
+          await activeRouter.replace(props.session.searchPath.value)
+        }
+      } else if (route.name !== "remote-desktops" && route.name !== "schedules" && route.name !== "archived-sessions") {
+        await activeRouter.replace("/")
       }
-    } else if (route.name !== "remote-desktops" && route.name !== "schedules" && route.name !== "archived-sessions") {
-      await activeRouter.replace("/")
     }
   }
   if (disposed || !root.value || props.session.machineId.value !== props.machine.id || runtimes.opened.get(props.machine.id) !== runtime) return

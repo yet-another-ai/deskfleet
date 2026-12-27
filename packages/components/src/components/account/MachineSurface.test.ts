@@ -204,4 +204,25 @@ test("workspace-scoped window mounts runtime without touching global client befo
   expect(current.mountRuntime).toHaveBeenCalledTimes(2)
 })
 
+test("mobile chromeless scenes keep window descriptors in the URL so reload retains scope", async () => {
+  const savedClient = getClient()
+  configureClient({ ...savedClient, mobile: true })
+  const path = "/sessions/30?window=chromeless&team=team-1&machine=m1"
+  window.location.hash = `#${path}`
+  cleanups.push(() => {
+    window.location.hash = ""
+    configureClient(savedClient)
+  })
+
+  const current = await fixture(path, false)
+  expect(current.mountRuntime).toHaveBeenCalledExactlyOnceWith(App, current.view.element)
+  expect(router.currentRoute.value.fullPath).toBe(path)
+  expect(router.currentRoute.value.query).toMatchObject({
+    window: "chromeless",
+    team: "team-1",
+    machine: "m1",
+  })
+  expect(vi.mocked(router.replace).mock.calls).toEqual([])
+})
+
 afterEach(() => { useWorkspaceAgentMode().value = false })

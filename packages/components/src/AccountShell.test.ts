@@ -776,8 +776,10 @@ test("standalone Session window selects its Team and Machine and opens focused w
   await router.replace("/sessions/30?window=chromeless&team=7&machine=102")
   mountShell(fake.central, "web", true)
   await settled(() => expect(view!.text()).toContain("Message from 102"))
-  expect(page().find("aside [data-sidebar-scroll-area]").exists()).toBe(true)
-  expect(router.currentRoute.value.query.window).toBeUndefined()
+  // Capacitor secondary scenes still report mobile:true; keep chromeless
+  // descriptors in the URL so reload/scene restore does not fall back to full chrome.
+  expect(page().find("aside [data-sidebar-scroll-area]").exists()).toBe(false)
+  expect(router.currentRoute.value.query).toMatchObject({ window: "chromeless", team: "7", machine: "102" })
 })
 
 test("full AccountShell sidebar round-trip hides, persists across reopen, reveals per machine, and unhides with same-name workspaces on two machines", async () => {
