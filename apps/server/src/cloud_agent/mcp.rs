@@ -47,7 +47,7 @@ static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
         "Dispatch each ready command using only action=dispatch, objectiveId and the returned arguments.requestId. ",
         "Retry a lost receipt with the same dispatch. Advance on worker reports or reconnect. ",
         "Use report to inspect evidence, retry to reassign a blocked or failed branch by assignmentKey, ",
-        "revise with expectedRevision and updated criteria and sharedConstraints, stop to cancel, ",
+        "revise with expectedRevision and updated criteria and sharedConstraints, stop with expectedRevision to cancel, ",
         "list to find previous objectives. At awaiting_owner, accept with expectedRevision and conclusion. ",
         "Acceptance publishes the final answer directly in the conversation.",
     ).into();
@@ -117,6 +117,7 @@ struct ForwardedPrincipal {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Principal {
+    issuer: Option<String>,
     authenticator: String,
     principal_id: String,
     principal_type: String,
@@ -133,6 +134,29 @@ pub(super) struct Delegation {
     pub(super) login_id: String,
     pub(super) team_id: String,
     pub(super) session_id: String,
+}
+
+impl Delegation {
+    fn require_human(&self) -> Result<()> {
+        if self
+            .user_request_hash
+            .as_deref()
+            .is_none_or(|hash| hash.trim().is_empty())
+        {
+            return Err(ApiError::forbidden());
+        }
+        Ok(())
+    }
+
+    fn source(&self) -> remote_mcp::Source<'_> {
+        remote_mcp::Source {
+            login_id: Some(&self.login_id),
+            team_id: &self.team_id,
+            session_id: &self.session_id,
+            machine_id: None,
+            super_agent: true,
+        }
+    }
 }
 
 fn current_caller(req: &HttpRequest) -> Result<Principal> {
@@ -183,6 +207,17 @@ pub(super) async fn handle(
                 "serverInfo":{"name":"deskfleet","version":env!("CARGO_PKG_VERSION")}})
         }
         "ping" => json!({}),
+        "deskfleet/work/control" => {
+            let (login, scope) = authorize_principal(current_caller(&req)?, &state).await?;
+            scope.require_human()?;
+            remote_mcp::control_work(
+                &state,
+                &scope.source(),
+                &api::actor(&login),
+                &body["params"],
+            )
+            .await?
+        }
         "deskfleet/work" => {
             let (login, scope) = authorize_principal(current_caller(&req)?, &state).await?;
             let work = remote_mcp::published_work(
@@ -214,7 +249,11 @@ async fn authorize_principal(
     caller: Principal,
     state: &AppState,
 ) -> Result<(super::AuthSession, Delegation)> {
-    let scope = caller.attributes;
+    let mut scope = caller.attributes;
+    if caller.issuer.as_deref() == Some("deskfleet-worker") {
+        scope.user_request_hash = None;
+        scope.user_request_key = None;
+    }
     let login = state.store.delegated_login(&scope.login_id).await?;
     if login.user.id != caller.principal_id {
         return Err(ApiError::unauthorized());
@@ -231,7 +270,15 @@ fn authorize_origin(operation: RemoteMcpOperation, human_proof: Option<&str>) ->
     // Only the gateway can attest that the current delivery came from a person.
     if matches!(
         operation,
-        RemoteMcpOperation::ScheduleCreate
+        RemoteMcpOperation::SessionCreate
+            | RemoteMcpOperation::SessionSend
+            | RemoteMcpOperation::SessionCancel
+            | RemoteMcpOperation::SessionStop
+            | RemoteMcpOperation::SessionArchive
+            | RemoteMcpOperation::SessionRestore
+            | RemoteMcpOperation::SessionDelete
+            | RemoteMcpOperation::SessionFork
+            | RemoteMcpOperation::ScheduleCreate
             | RemoteMcpOperation::ScheduleUpdate
             | RemoteMcpOperation::ScheduleDelete
             | RemoteMcpOperation::ScheduleRun
@@ -257,6 +304,14 @@ async fn call_tool(
     };
     authorize_origin(tool.operation, scope.user_request_hash.as_deref())?;
     let target = if tool.operation == RemoteMcpOperation::TeamObjective {
+        // Automatic review and reconciliation use authorized stored commands.
+        // Choosing a replacement or cancelling work needs a human delivery.
+        if matches!(
+            call.arguments.get("action").and_then(Value::as_str),
+            Some("stop" | "retry")
+        ) {
+            scope.require_human()?;
+        }
         // The retry machine is part of the plan, not an MCP relay address.
         if let Err(error) =
             super::human_input::bind(state, &login.user.id, &scope, &mut call.arguments).await
@@ -272,13 +327,7 @@ async fn call_tool(
             _ => return Ok(rpc_error(id, -32602, "Invalid machineId")),
         }
     };
-    let source = remote_mcp::Source {
-        login_id: Some(&login.id),
-        team_id: &scope.team_id,
-        session_id: &scope.session_id,
-        machine_id: None,
-        super_agent: true,
-    };
+    let source = scope.source();
     let result = match remote_mcp::dispatch(
         state,
         source,
@@ -301,8 +350,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn worker_notifications_can_list_schedules_but_cannot_change_or_run_them() {
+    fn worker_notifications_cannot_dispatch_or_cancel_direct_work_or_change_schedules() {
         for operation in [
+            RemoteMcpOperation::SessionCreate,
+            RemoteMcpOperation::SessionSend,
+            RemoteMcpOperation::SessionCancel,
+            RemoteMcpOperation::SessionStop,
+            RemoteMcpOperation::SessionArchive,
+            RemoteMcpOperation::SessionRestore,
+            RemoteMcpOperation::SessionDelete,
+            RemoteMcpOperation::SessionFork,
             RemoteMcpOperation::ScheduleCreate,
             RemoteMcpOperation::ScheduleUpdate,
             RemoteMcpOperation::ScheduleDelete,

@@ -7,17 +7,21 @@ mod work;
 
 const CHECKOUT: &str = "0123456789abcdef0123456789abcdef01234567";
 
+#[derive(Default)]
+struct WorkerJournal {
+    inputs: HashMap<String, Value>,
+    stops: usize,
+    hold_status: Option<tokio::sync::oneshot::Sender<(String, String, Value)>>,
+}
+
 /// Records the effect before returning its receipt, like the target daemon journal.
 /// The first implementation receipt for each request is deliberately lost.
 async fn target(
     state: &AppState,
     registration: &MachineRegistration,
     lose_receipt: bool,
-) -> (
-    Arc<Mutex<HashMap<String, Value>>>,
-    tokio::task::JoinHandle<()>,
-) {
-    let inputs = Arc::new(Mutex::new(HashMap::new()));
+) -> (Arc<Mutex<WorkerJournal>>, tokio::task::JoinHandle<()>) {
+    let inputs = Arc::new(Mutex::new(WorkerJournal::default()));
     let journal = Arc::clone(&inputs);
     let (out, mut incoming) = crate::hub::outbox::testing::channel(32);
     let (shutdown, _) = tokio::sync::watch::channel(None);
@@ -48,10 +52,13 @@ async fn target(
                 Some("sessionCreate" | "sessionSend") => {
                     let request = args["requestId"].as_str().unwrap().to_owned();
                     let mut journal = journal.lock().unwrap();
-                    let first = !journal.contains_key(&request);
-                    let input = journal.entry(request).or_insert_with(|| args.clone());
+                    let first = !journal.inputs.contains_key(&request);
+                    let input = journal
+                        .inputs
+                        .entry(request)
+                        .or_insert_with(|| args.clone());
                     assert_eq!(input, args, "retry must replay the exact instruction");
-                    if first && lose_receipt {
+                    if first && (lose_receipt || args["prompt"] == work::LOST_DISPATCH) {
                         Err(ApiError::bad(
                             "test transport dropped the committed receipt",
                         ))
@@ -64,15 +71,27 @@ async fn target(
                     }
                 }
                 Some("sessionAssignmentStatus") => {
-                    let journal = journal.lock().unwrap();
+                    let mut journal = journal.lock().unwrap();
+                    if let Some(hold) = journal.hold_status.take() {
+                        hold.send((id.clone(), rpc, args["requestIds"].clone()))
+                            .unwrap();
+                        continue;
+                    }
                     Ok(Value::Array(args["requestIds"].as_array().unwrap().iter()
-                        .filter(|request| journal.contains_key(request.as_str().unwrap()))
-                        .map(|request| json!({"requestId":request,"sessionId":"worker","status":"needs_you","inputKind":"permission"}))
+                        .filter(|request| journal.inputs.contains_key(request.as_str().unwrap()))
+                        .map(|request| {
+                            match journal.inputs[request.as_str().unwrap()]["prompt"].as_str() {
+                                Some(work::LOST_DISPATCH) => json!({"requestId":request,"sessionId":"worker","status":"working"}),
+                                Some(work::MISMATCHED_SESSION) => json!({"requestId":request,"sessionId":"other","status":"waiting"}),
+                                _ => json!({"requestId":request,"sessionId":"worker","status":"needs_you","inputKind":"permission"}),
+                            }
+                        })
                         .collect()))
                 }
                 Some("sessionAssignmentStop") => {
-                    let mut entries = journal.lock().unwrap();
-                    let status = match entries.get_mut(args["requestId"].as_str().unwrap()) {
+                    let mut journal = journal.lock().unwrap();
+                    journal.stops += 1;
+                    let status = match journal.inputs.get_mut(args["requestId"].as_str().unwrap()) {
                         Some(input)
                             if input["prompt"]
                                 .as_str()
@@ -205,7 +224,16 @@ impl Conversation<'_> {
             }
             let mut principal = json!({"authenticator":"deskfleet","principalType":"user","principalId":self.user,
                 "attributes":{"loginId":self.login,"teamId":self.team,"sessionId":self.session}});
-            if let Some(hash) = user_request_hash {
+            // Interactive mutations model a human turn. Stored dispatch,
+            // reconciliation and status checks still run without this proof.
+            let interactive = matches!(
+                op,
+                Op::SessionCreate | Op::SessionSend | Op::SessionCancel | Op::SessionStop
+            ) || op == Op::TeamObjective
+                && matches!(args["action"].as_str(), Some("stop" | "retry"));
+            if let Some(hash) = user_request_hash
+                .or_else(|| interactive.then(|| human_request_hash("Manage this task")))
+            {
                 principal["attributes"]["userRequestHash"] = json!(hash);
             }
             test::TestRequest::post().uri("/api/super-agent/mcp")
@@ -437,8 +465,8 @@ async fn postgres_objective_cross_machine_review_survives_disconnect_and_replay(
                     .await
                     .is_err()
             );
-            assert!(imp_journal.lock().unwrap().is_empty());
-            assert!(rev_journal.lock().unwrap().is_empty());
+            assert!(imp_journal.lock().unwrap().inputs.is_empty());
+            assert!(rev_journal.lock().unwrap().inputs.is_empty());
         }
         assert!(
             owner
@@ -457,7 +485,7 @@ async fn postgres_objective_cross_machine_review_survives_disconnect_and_replay(
                 "sessionId":"worker","inputId":"101","objectiveId":id,"requestId":fix["arguments"]["requestId"]})
             );
         }
-        assert_eq!(imp_journal.lock().unwrap().len(), index + 1);
+        assert_eq!(imp_journal.lock().unwrap().inputs.len(), index + 1);
         let token = raw["token"].as_str().unwrap();
         let machine = owner.machine.map(|(machine, _)| machine);
         let (status, work) =
@@ -483,7 +511,7 @@ async fn postgres_objective_cross_machine_review_survives_disconnect_and_replay(
         }
         if owner.machine.is_none() {
             assert_eq!(
-                rev_journal.lock().unwrap().len(),
+                rev_journal.lock().unwrap().inputs.len(),
                 index + 1,
                 "a delivered implementation should release one stored review without a model call"
             );
@@ -573,7 +601,7 @@ async fn postgres_objective_cross_machine_review_survives_disconnect_and_replay(
             visible_conclusions(&state, token, &team.id, owner.session, machine).await,
             (200, results)
         );
-        assert_eq!(rev_journal.lock().unwrap().len(), index + 1);
+        assert_eq!(rev_journal.lock().unwrap().inputs.len(), index + 1);
     }
     assert_eq!(
         received.lock().unwrap().len(),
@@ -593,8 +621,10 @@ async fn postgres_objective_cross_machine_review_survives_disconnect_and_replay(
             if dispatched {
                 assert!(owner.assign(fetched).await.unwrap_err().contains("dropped"));
             }
-            let size = imp_journal.lock().unwrap().len();
-            let stopped = owner.objective(&id, "stop", json!({})).await;
+            let size = imp_journal.lock().unwrap().inputs.len();
+            let stopped = owner
+                .objective(&id, "stop", json!({"expectedRevision":ready["revision"]}))
+                .await;
             assert_eq!(stopped["status"], "stopped");
             let status = if dispatched {
                 "stopped"
@@ -609,7 +639,7 @@ async fn postgres_objective_cross_machine_review_survives_disconnect_and_replay(
                 owner.assign(fetched).await.is_err(),
                 "a command fetched before stop must be fenced at dispatch"
             );
-            assert_eq!(imp_journal.lock().unwrap().len(), size);
+            assert_eq!(imp_journal.lock().unwrap().inputs.len(), size);
             if dispatched {
                 coder.report(owner, request, "delivered").await;
                 let waits = owner
@@ -817,6 +847,12 @@ async fn postgres_objective_cross_machine_review_survives_disconnect_and_replay(
         .await
         .unwrap();
     let member_login = store.new_session(&member.id).await.unwrap();
+    let reader = Conversation {
+        user: &member.id,
+        login: member_login["sessionId"].as_str().unwrap(),
+        ..cloud
+    };
+    work::check_task_control(&cloud, &reader, &review.machine_id, &rev_journal).await;
     for owner in [&cloud, &own] {
         assert_eq!(
             visible_resource(

@@ -52,6 +52,8 @@ struct Binding {
     request_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     review_objective: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    continued_from: Option<String>,
     input: Value,
 }
 
@@ -191,7 +193,7 @@ pub(super) async fn bind_assignment(
     op: RemoteMcpOperation,
     target: &MachineRegistration,
     args: &Value,
-    review_objective: Option<&str>,
+    binding: super::DispatchBinding<'_>,
 ) -> Result<()> {
     let owner = source_address(state, source, actor).await?;
     let mut args = args.clone();
@@ -218,7 +220,16 @@ pub(super) async fn bind_assignment(
                 .unwrap_or_default()
                 .into(),
             request_id: request_id(&args)?,
-            review_objective: review_objective.map(str::to_owned),
+            review_objective: match binding {
+                super::DispatchBinding::ReviewSource(key) => Some(key.to_owned()),
+                _ => None,
+            },
+            continued_from: match binding {
+                super::DispatchBinding::ExistingRegistration { continued_from, .. } => {
+                    continued_from.map(str::to_owned)
+                }
+                _ => None,
+            },
             input: args,
         },
     )
@@ -257,7 +268,7 @@ pub(super) async fn authorize_worker_answer(
     Ok(())
 }
 
-/// Called only for attempts owned by a persisted Team objective. First fence
+/// Called for a verified standalone assignment or stored objective attempt. Fence
 /// dispatch and owner wakes in the database, then ask the exact registration
 /// to withdraw/cancel by the original creator's authenticated request ID.
 pub(super) async fn stop_objective_assignment(
@@ -287,6 +298,7 @@ pub(super) async fn stop_objective_assignment(
         operation: "stopped".into(),
         request_id: request.to_owned(),
         review_objective: None,
+        continued_from: None,
         input: json!({}),
     };
     let row = state
@@ -728,6 +740,7 @@ pub(super) async fn handle(
                         operation: "local".into(),
                         request_id: id,
                         review_objective: None,
+                        continued_from: None,
                         input: json!({"inputId":field(args,"inputId")?,"localDispatch":args["localDispatch"]}),
                     },
                 )

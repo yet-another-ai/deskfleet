@@ -17,7 +17,7 @@ export function rows(value: unknown) {
   return value.map(object)
 }
 
-async function request(ctx: Context, method: string, params: Payload) {
+export async function request(ctx: Context, method: string, params: Payload) {
   const response = object(await gateway("/api/super-agent/mcp", ctx.session, {
     jsonrpc: "2.0", id: 1, method, params,
   }, ctx.abortSignal))

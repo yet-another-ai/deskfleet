@@ -10,6 +10,10 @@ pub(super) const WORKER_DELIVERED: &str =
 pub(super) const COMPLETED: &str = "The smoke worker accepted the task.";
 pub(super) const FOLLOW_UP: &str = "Send the follow-up to the same worker.";
 pub(super) const CONTINUED: &str = "The worker accepted the follow-up.";
+pub(super) const AFTER_REPORT: &str = "Ask my original worker to check A14 again.";
+pub(super) const CHECK_AGAIN: &str = "Recheck revision A14.";
+pub(super) const RECHECKED: &str = "The original worker accepted the verification request.";
+pub(super) const RECHECK_INPUT: &str = "recheck-fixture-input";
 pub(super) const PLAN: &str = "Plan the fixture review. Keep it read-only.";
 pub(super) const PLANNED: &str = "Review planned and preference saved.";
 const NOTE: &str = "Prefer bullet points for fixture summaries.";
@@ -33,6 +37,35 @@ pub(super) async fn chat(body: web::Json<Value>, machine_id: web::Data<String>) 
         .map(|item| item["content"].to_string());
     let (delta, reason) = match result {
         result if user.contains(PLAN) => plan(result, machine_id.get_ref()),
+        _ if user.contains(AFTER_REPORT) => {
+            // An older tool reply in this shared conversation belongs to a
+            // different member. Only the current turn may choose the task.
+            let latest = messages
+                .iter()
+                .rev()
+                .take_while(|m| m["role"] != "user")
+                .find(|m| m["role"] == "tool")
+                .map(|m| m["content"].to_string());
+            match latest {
+                None => call("read", "work_status", json!({})),
+                Some(text) if text.contains(DISPATCH_ID) && text.contains("reported") => call(
+                    "continue",
+                    "continue_work",
+                    json!({"requestId": DISPATCH_ID, "prompt": CHECK_AGAIN}),
+                ),
+                Some(text)
+                    if text.contains(RECHECK_INPUT)
+                        && text.contains("submitted")
+                        && text.contains("accepted-fixture-session") =>
+                {
+                    (json!({"content": RECHECKED}), "stop")
+                }
+                _ => (
+                    json!({"content": "Unexpected task control result."}),
+                    "stop",
+                ),
+            }
+        }
         _ if user.contains(WORKER_FINDING) => {
             let context = body["messages"].to_string();
             let content = if context.contains("Conversation work at the start of this turn")

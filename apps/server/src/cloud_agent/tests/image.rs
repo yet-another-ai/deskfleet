@@ -191,6 +191,7 @@ async fn dispatch_session() {
     assert_eq!(params["operation"], "sessionSend");
     assert_eq!(params["arguments"]["sessionId"], "accepted-fixture-session");
     assert_eq!(params["arguments"]["prompt"], "Continue the fixture task");
+    let member_request = &params["arguments"]["requestId"];
     state
         .hub
         .response(
@@ -210,36 +211,47 @@ async fn dispatch_session() {
         .await
         .unwrap()
         .device_id;
-    let hub = state.hub.clone();
-    let proof_registration = machine.id.clone();
-    let worker = tokio::spawn(async move {
+    let mut recheck = None;
+    let worker = async {
         while let Some(ControlMessage::Request {
-            id, method, params, ..
+            id: rpc,
+            method,
+            params,
+            actor,
         }) = inbox.recv().await
         {
             assert_eq!(method, "remoteMcp");
-            if params["operation"] == "sessionAssignmentStatus" {
-                assert_eq!(
-                    params["arguments"]["requestIds"],
-                    json!([model::DISPATCH_ID])
-                );
-                hub.response(&proof_registration, "fixture", &id, Ok(json!([{
-                    "requestId": model::DISPATCH_ID, "sessionId":"accepted-fixture-session","status":"waiting"
-                }])))
+            assert_eq!(actor.unwrap().user_id, user.id);
+            assert_eq!(params["source"]["sessionId"], id);
+            let args = &params["arguments"];
+            let receipt = match params["operation"].as_str() {
+                Some("sessionAssignmentStatus") => {
+                    assert_eq!(args["requestIds"], json!([model::DISPATCH_ID]));
+                    json!([{
+                        "requestId": model::DISPATCH_ID, "sessionId":"accepted-fixture-session","status":"waiting"
+                    }])
+                }
+                Some("sessionExchangeDelivery") => {
+                    assert_eq!(args["sessionId"], "accepted-fixture-session");
+                    json!({"authorized":true})
+                }
+                Some("sessionSend") => {
+                    assert_eq!(args["sessionId"], "accepted-fixture-session");
+                    assert_eq!(args["prompt"], model::CHECK_AGAIN);
+                    assert_ne!(args["requestId"], model::DISPATCH_ID);
+                    assert_ne!(&args["requestId"], member_request);
+                    let request = args["requestId"].as_str().unwrap().to_owned();
+                    assert!(recheck.replace(request).is_none(), "duplicate continuation");
+                    json!({"sessionId":args["sessionId"], "inputId":model::RECHECK_INPUT})
+                }
+                operation => panic!("unexpected worker operation {operation:?}"),
+            };
+            state
+                .hub
+                .response(&machine.id, "fixture", &rpc, Ok(receipt))
                 .await;
-                continue;
-            }
-            assert_eq!(params["operation"], "sessionExchangeDelivery");
-            assert_eq!(params["arguments"]["sessionId"], "accepted-fixture-session");
-            hub.response(
-                &proof_registration,
-                "fixture",
-                &id,
-                Ok(json!({"authorized":true})),
-            )
-            .await;
         }
-    });
+    };
     let result = json!({
         "sessionId":"accepted-fixture-session","userId":user.id,"deviceId":device,
         "operation":"sessionResult","arguments":{
@@ -247,24 +259,52 @@ async fn dispatch_session() {
             "inputId":"101","turnId":"202","turnState":"completed","result":model::WORKER_FINDING
         }
     });
-    for _ in 0..2 {
-        client
-            .post(format!("http://{address}/api/daemon/mcp"))
-            .bearer_auth(&credential)
-            .json(&result)
+    let exercise = async {
+        for _ in 0..2 {
+            client
+                .post(format!("http://{address}/api/daemon/mcp"))
+                .bearer_auth(&credential)
+                .json(&result)
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap();
+        }
+        let resumed = wait_for_reply(&client, &stream_url, &auth, model::WORKER_DELIVERED).await;
+        assert!(resumed.contains("deskfleet-worker"));
+        assert_eq!(
+            admitted_deliveries(&resumed),
+            admitted_deliveries(&stream) + 1
+        );
+        // Use only the original request ID for the follow-up. The gateway must
+        // resolve its worker even after another member used the same Session.
+        let delivery = client
+            .post(format!("{sessions}/{id}/messages"))
+            .header("Authorization", &auth)
+            .json(&json!({"operationId": uuid::Uuid::new_v4(), "message": model::AFTER_REPORT}))
             .send()
             .await
-            .unwrap()
-            .error_for_status()
             .unwrap();
-    }
-    let resumed = wait_for_reply(&client, &stream_url, &auth, model::WORKER_DELIVERED).await;
-    assert!(resumed.contains("deskfleet-worker"));
-    assert_eq!(
-        admitted_deliveries(&resumed),
-        admitted_deliveries(&stream) + 1
+        assert_eq!(delivery.status(), reqwest::StatusCode::ACCEPTED);
+        let delivery: Value = delivery.json().await.unwrap();
+        let final_stream = wait_for_reply(&client, &stream_url, &auth, model::RECHECKED).await;
+        assert_sender(&final_stream, &delivery["deliveryId"], &user.id);
+        assert_eq!(
+            admitted_deliveries(&final_stream),
+            admitted_deliveries(&resumed) + 1
+        );
+        final_stream
+    };
+    let final_stream = tokio::select! {
+        () = worker => panic!("fixture lost its control connection"),
+        stream = exercise => stream,
+    };
+    let receipt = recheck.expect("expected one assignment follow-up");
+    assert!(
+        final_stream.contains(&receipt),
+        "missing follow-up request ID"
     );
-    worker.abort();
     handle.stop(false).await;
     drop(state);
     database.close().await;
@@ -295,6 +335,7 @@ async fn wait_for_reply(
                 "Unexpected planning result:",
                 "No memory in the new conversation.",
                 "Missing worker delivery or task context.",
+                "Unexpected task control result.",
             ] {
                 assert!(!stream.contains(failure), "{failure}");
             }

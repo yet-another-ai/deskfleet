@@ -122,40 +122,65 @@ impl ControlStore {
                 .exec(&tx)
                 .await?;
         }
-        tx.execute(
-            Query::insert()
-                .into_table(entries::Entity)
-                .columns([
-                    C::Id,
-                    C::TeamId,
-                    C::UserId,
-                    C::OwnerKey,
-                    C::RecipientKey,
-                    C::Binding,
-                    C::UpdatedAt,
-                    C::WaitingTurnId,
-                    C::WaitingInputId,
-                ])
-                .values_panic([
-                    id.into(),
-                    team_id.into(),
-                    user_id.into(),
-                    owner.into(),
-                    recipient.into(),
-                    binding.clone().into(),
-                    now_ms().into(),
-                    binding["input"]["waitContext"]["turnId"]
-                        .as_str()
-                        .map(String::from)
-                        .into(),
-                    binding["input"]["waitContext"]["inputId"]
-                        .as_str()
-                        .map(String::from)
-                        .into(),
-                ])
-                .on_conflict(OnConflict::column(C::Id).do_nothing().to_owned()),
-        )
-        .await?;
+        let inserted = tx
+            .execute(
+                Query::insert()
+                    .into_table(entries::Entity)
+                    .columns([
+                        C::Id,
+                        C::TeamId,
+                        C::UserId,
+                        C::OwnerKey,
+                        C::RecipientKey,
+                        C::Binding,
+                        C::UpdatedAt,
+                        C::WaitingTurnId,
+                        C::WaitingInputId,
+                    ])
+                    .values_panic([
+                        id.into(),
+                        team_id.into(),
+                        user_id.into(),
+                        owner.into(),
+                        recipient.into(),
+                        binding.clone().into(),
+                        now_ms().into(),
+                        binding["input"]["waitContext"]["turnId"]
+                            .as_str()
+                            .map(String::from)
+                            .into(),
+                        binding["input"]["waitContext"]["inputId"]
+                            .as_str()
+                            .map(String::from)
+                            .into(),
+                    ])
+                    .on_conflict(OnConflict::column(C::Id).do_nothing().to_owned()),
+            )
+            .await?;
+        // Serialize the first follow-up against a concurrent stop or replacement
+        // after the live Worker probe. A bound input has its own lifetime on replay.
+        if inserted.rows_affected() == 1
+            && let Some(parent) = binding["continuedFrom"].as_str()
+        {
+            if parent == id || previous_id.is_some() || binding["kind"] != "assignment" {
+                return Err(Error::Invalid("invalid follow-up assignment"));
+            }
+            let prior = entries::Entity::find_by_id(parent)
+                .filter(C::TeamId.eq(team_id))
+                .filter(C::UserId.eq(user_id))
+                .filter(C::OwnerKey.eq(owner))
+                .filter(C::SupersededBy.is_null())
+                .lock(LockType::Share)
+                .one(&tx)
+                .await?
+                .ok_or(Error::Conflict("original assignment is no longer active"))?;
+            if prior.binding["kind"] != "assignment"
+                || prior.binding["recipient"]["registrationId"]
+                    != binding["recipient"]["registrationId"]
+            {
+                return Err(Error::Conflict("follow-up destination changed"));
+            }
+        }
         let row = entries::Entity::find_by_id(id)
             .filter(C::TeamId.eq(team_id))
             .filter(C::UserId.eq(user_id))

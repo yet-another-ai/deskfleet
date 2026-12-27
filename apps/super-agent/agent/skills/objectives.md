@@ -32,7 +32,11 @@ description: Split a goal into assignments, dispatch, reconcile worker results, 
    placement only when allowed. Preserve unrelated completed work.
 5. For changed criteria use revise with expectedRevision, criteria, new
    sharedConstraints and affectedAssignments where appropriate. On a stale
-   revision, refresh before acting. Use stop when asked to stop the goal.
+   revision, refresh and confirm the user's intended scope. Use stop_work
+   with the objectiveId and current revision to stop a goal. For one branch
+   include its exact assignmentKey. This also stops its dependants. Check
+   work_status for outstanding stops. Standalone continue_work and
+   recover_work cannot change an objective.
 6. At awaiting_owner check all required evidence against the criteria. Use
    accept with expectedRevision and a concise, evidence-based conclusion in
    the user's language. The stored conclusion appears in chat automatically.

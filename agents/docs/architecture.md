@@ -198,7 +198,10 @@ and its searchable MCP connection. It loads the sender's current task summary
 at turn start. `deskfleet/work` and the Team work endpoint share a projection of
 objective revisions, assignment receipts and live Worker status. The target
 registration verifies the original submission before returning a Worker link
-or a pending input type. The conversation retains the final decision. See
+or a pending input type. The private `deskfleet/work/control` method uses
+the sender's task IDs for follow-ups, recovery and stops. The server resolves
+the original registration and checks the current delivery's human authority.
+The conversation retains the final decision. See
 [Super Agent delegation](super-agent-delegation.md) for the ownership rules.
 
 Eve's notes provider calls the private memory endpoint using the same current

@@ -607,9 +607,9 @@ impl Objective {
         Ok(())
     }
 
-    pub fn stop(&mut self, key: Option<&str>) -> Result<()> {
+    pub fn stop(&mut self, key: Option<&str>) -> Result<HashSet<String>> {
         if self.conclusion.is_some() {
-            return Ok(());
+            return Ok(HashSet::new());
         }
         if let Some(key) = key {
             if !self.branches.iter().any(|b| b.plan.key == key) {
@@ -631,7 +631,7 @@ impl Objective {
                 a.invalidate();
             }
         }
-        Ok(())
+        Ok(stopped)
     }
     /// Freeze the authorized target and input before exposing the operation ID to the caller.
     pub fn bind_commands(&mut self, local: Option<&str>) {
