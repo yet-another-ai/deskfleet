@@ -21,21 +21,41 @@ export function eligibleWorkspaceAclRoot(root: string): string | undefined {
   return root
 }
 
+/**
+ * Resolve a preferred relative path only through real directories/files.
+ * Intermediate Junctions or symlinks are refused so sampling cannot leave the workspace tree.
+ */
+export function resolveContainedSample(root: string, relative: string): string | undefined {
+  let current = root
+  const parts = relative.split(/[/\\]/u).filter(Boolean)
+  for (let index = 0; index < parts.length; index++) {
+    current = join(current, parts[index]!)
+    try {
+      const info = lstatSync(current)
+      if (index < parts.length - 1) {
+        if (!info.isDirectory()) return undefined
+      } else if (!info.isDirectory() && !info.isFile()) {
+        return undefined
+      }
+    } catch { return undefined }
+  }
+  return current
+}
+
 /** Prefer key nested trees, then BFS files/directories until the sample budget is spent. */
 export function* iterateWorkspaceSamples(root: string, budget = SAMPLE_BUDGET): Generator<string> {
   const seen = new Set<string>([root.toLowerCase()])
   const queue = [root]
   for (const relative of PREFERRED_SAMPLES) {
-    const path = join(root, relative)
+    const path = resolveContainedSample(root, relative)
+    if (!path) continue
+    const key = path.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    yield path
     try {
-      const info = lstatSync(path)
-      if (!info.isDirectory() && !info.isFile()) continue
-      const key = path.toLowerCase()
-      if (seen.has(key)) continue
-      seen.add(key)
-      yield path
-      if (info.isDirectory()) queue.push(path)
-    } catch { /* preferred path may be absent */ }
+      if (lstatSync(path).isDirectory()) queue.push(path)
+    } catch { /* disappeared between resolve and enqueue */ }
   }
   let probed = 0
   while (queue.length && probed < budget) {
@@ -43,6 +63,7 @@ export function* iterateWorkspaceSamples(root: string, budget = SAMPLE_BUDGET): 
     let children
     try { children = opendirSync(directory) } catch { continue }
     try {
+      // Dirent type checks do not follow links, so Junction/symlink children stay outside the sample.
       for (let entry; (entry = children.readSync()) && probed < budget;) {
         if (!entry.isDirectory() && !entry.isFile()) continue
         const path = join(directory, entry.name)

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { realpathSync } from "node:fs"
+import { realpathSync, symlinkSync } from "node:fs"
 import { mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from "node:fs/promises"
 import { createRequire } from "node:module"
 import { tmpdir } from "node:os"
@@ -8,7 +8,7 @@ import { join } from "node:path"
 import test, { type TestContext } from "node:test"
 import { pathToFileURL } from "node:url"
 import { sourceDshRuntime } from "./index.ts"
-import { apply, eligibleWorkspaceAclRoot, iterateWorkspaceSamples, prepareWorkspace } from "./windows-acl.ts"
+import { apply, eligibleWorkspaceAclRoot, iterateWorkspaceSamples, prepareWorkspace, resolveContainedSample } from "./windows-acl.ts"
 
 const pwsh = "C:\\Program Files\\PowerShell\\7\\pwsh.exe"
 const windows = { skip: process.platform !== "win32", timeout: 60_000 }
@@ -207,6 +207,22 @@ test("iterateWorkspaceSamples prefers nested git objects and walks past depth 1"
   assert.ok(samples.some(path => path === join(root, "nested", "deep") || path === join(root, "nested", "deep", "file.txt")),
     "BFS must reach nested depth beyond the first directory level")
   assert.ok(samples.length <= 96 + 3, "preferred paths plus budget must stay bounded")
+})
+
+test("preferred samples refuse redirected .git Junctions and symlinks", async t => {
+  const fixture = await realpath(await mkdtemp(join(tmpdir(), "df-dsh-redirect-")))
+  t.after(() => rm(fixture, { recursive: true, force: true }))
+  const root = join(fixture, "workspace")
+  const external = join(fixture, "external-git")
+  await mkdir(root)
+  await mkdir(join(external, "objects"), { recursive: true })
+  symlinkSync(external, join(root, ".git"), "dir")
+  assert.equal(resolveContainedSample(root, ".git"), undefined)
+  assert.equal(resolveContainedSample(root, join(".git", "objects")), undefined)
+  const samples = [...iterateWorkspaceSamples(root, 96)]
+  assert.ok(!samples.some(path => path.includes("external-git")), "must not sample through redirected .git")
+  assert.ok(!samples.includes(join(root, ".git")))
+  assert.ok(!samples.includes(join(root, ".git", "objects")))
 })
 
 test("DSH prepares ACL on the real path of a Junction workspace", windows, async t => {
