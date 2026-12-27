@@ -1,11 +1,8 @@
-import { execFile } from "node:child_process"
 import { lstat, realpath, rm } from "node:fs/promises"
 import { createRequire } from "node:module"
 import { isAbsolute, join, relative, sep } from "node:path"
-import { promisify } from "node:util"
 import { validateRemovableArtifacts } from "@deskfleet/protocol/worktree-preferences"
-
-const execFileAsync = promisify(execFile)
+import { checkIgnoredPaths, gitText } from "../git/client.ts"
 
 const remove = (() => {
   if (process.versions.electron) {
@@ -25,8 +22,8 @@ export interface WorktreeArtifactCleanupResult {
 }
 export interface CleanupWorktreeArtifactsOptions {
   gitStatusPorcelain?: (worktreeReal: string) => Promise<string>
-  /** Return true when the repository-relative artifact path is Git-ignored. */
-  isPathIgnored?: (worktreeReal: string, artifactPath: string) => Promise<boolean>
+  /** Return true when the resolved absolute artifact path is Git-ignored. */
+  isPathIgnored?: (worktreeReal: string, absolutePath: string) => Promise<boolean>
 }
 
 const norm = (value: string) => {
@@ -77,25 +74,6 @@ function pathOverlaps(candidate: string, target: string): boolean {
   return candidate === target || candidate.startsWith(`${target}/`) || target.startsWith(`${candidate}/`)
 }
 
-async function gitStdout(cwd: string, args: string[]): Promise<{ stdout: string; code: number }> {
-  try {
-    const { stdout } = await execFileAsync("git", ["-C", cwd, ...args], {
-      encoding: "utf8",
-      windowsHide: true,
-      timeout: 15_000,
-      maxBuffer: 1024 * 1024,
-      env: { ...process.env, LC_ALL: "C", GIT_TERMINAL_PROMPT: "0" },
-    })
-    return { stdout: stdout.replace(/\r?\n$/u, ""), code: 0 }
-  } catch (error) {
-    const err = error as NodeJS.ErrnoException & { code?: number | string; stdout?: string }
-    if (typeof err.code === "number") {
-      return { stdout: typeof err.stdout === "string" ? err.stdout.replace(/\r?\n$/u, "") : "", code: err.code }
-    }
-    throw error
-  }
-}
-
 async function resolveSafeTarget(worktreeReal: string, artifactPath: string): Promise<string | Exclude<ArtifactCleanupSkipReason, "tracked-changes" | "not-ignored">> {
   let current = worktreeReal
   for (const segment of artifactPath.split("/")) {
@@ -108,6 +86,11 @@ async function resolveSafeTarget(worktreeReal: string, artifactPath: string): Pr
   if (!targetReal) return "missing"
   const rel = relative(worktreeReal, targetReal)
   return rel && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel) ? targetReal : "escapes-worktree"
+}
+
+async function pathIsIgnored(worktreeReal: string, absolutePath: string): Promise<boolean> {
+  const ignored = await checkIgnoredPaths(worktreeReal, [absolutePath])
+  return ignored.has(absolutePath)
 }
 
 /**
@@ -127,18 +110,17 @@ export async function cleanupWorktreeArtifacts(
   const worktreeReal = await realpath(worktreePath).catch((e: NodeJS.ErrnoException) => (e.code === "ENOENT" ? null : Promise.reject(e)))
   if (!worktreeReal) return result
 
+  // gitText fails closed on non-zero status; never treat a failed status as an empty tree.
   const porcelain = options.gitStatusPorcelain
     ? await options.gitStatusPorcelain(worktreeReal)
-    : (await gitStdout(worktreeReal, [
+    : await gitText(worktreeReal, [
       "status", "--porcelain=v1", "-z",
       "--untracked-files=all", "--ignored=matching", "--ignore-submodules=none",
-    ])).stdout
+    ])
   const status = parsePorcelainStatusPaths(porcelain)
   const tracked = status.trackedChanges.map(norm)
   const untracked = status.untracked.map(norm)
-
-  const isIgnored = options.isPathIgnored ?? (async (cwd, path) =>
-    (await gitStdout(cwd, ["check-ignore", "-q", "--", path])).code === 0)
+  const isIgnored = options.isPathIgnored ?? pathIsIgnored
 
   for (const artifactPath of validated) {
     const target = norm(artifactPath)
@@ -155,7 +137,7 @@ export async function cleanupWorktreeArtifacts(
       result.skipped.push({ path: artifactPath, reason: "not-ignored" })
       continue
     }
-    if (!(await isIgnored(worktreeReal, artifactPath))) {
+    if (!(await isIgnored(worktreeReal, resolved))) {
       result.skipped.push({ path: artifactPath, reason: "not-ignored" })
       continue
     }

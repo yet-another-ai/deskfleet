@@ -2,16 +2,50 @@ import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
 import { access, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { join, relative } from "node:path"
 import test, { type TestContext } from "node:test"
 import { promisify } from "node:util"
 import { cleanupWorktreeArtifacts, parsePorcelainStatusPaths, parseTrackedChangedPaths } from "./artifact-cleanup.ts"
 import { ManagedSessionWorktrees, type ManagedSessionCatalog } from "./session-worktrees.ts"
 
 const exec = promisify(execFile)
-const git = async (cwd: string, ...args: string[]) => (await exec("git", ["-C", cwd, ...args], { encoding: "utf8" })).stdout
+
+function gitEnv(): NodeJS.ProcessEnv {
+  const env = { ...process.env }
+  for (const name of Object.keys(env)) {
+    if (/^GIT_/iu.test(name) || /^SSH_ASKPASS$/iu.test(name)) delete env[name]
+  }
+  return {
+    ...env,
+    LC_ALL: "C",
+    GIT_TERMINAL_PROMPT: "0",
+    GIT_ALLOW_PROTOCOL: "https:ssh:file",
+  }
+}
+
+const git = async (cwd: string, ...args: string[]) =>
+  (await exec("git", ["-C", cwd, ...args], { encoding: "utf8", env: gitEnv() })).stdout
+
 const gitStatusPorcelain = (cwd: string) =>
   git(cwd, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored=matching", "--ignore-submodules=none")
+
+const isPathIgnored = async (cwd: string, absolutePath: string) => {
+  // Test double for production checkIgnoredPaths (in-process, no pathspec magic).
+  // check-ignore does not honor GIT_LITERAL_PATHSPECS; keep paths filesystem-relative.
+  const relativePath = relative(cwd, absolutePath).replaceAll("\\", "/")
+  try {
+    await exec("git", ["-C", cwd, "check-ignore", "-q", "--", relativePath], {
+      encoding: "utf8",
+      env: gitEnv(),
+    })
+    return true
+  } catch (error) {
+    if ((error as { code?: number }).code === 1) return false
+    throw error
+  }
+}
+
+const cleanupOptions = { gitStatusPorcelain, isPathIgnored }
 
 async function createFixture(context: TestContext) {
   const dir = await realpath(await mkdtemp(join(tmpdir(), "df-artifact-cleanup-")))
@@ -79,7 +113,7 @@ test("deletes only Git-ignored authorized paths and preserves untracked user fil
   const [result] = await managed.cleanupRemovableArtifacts(
     "1",
     ["target", "node_modules", "notes", "missing"],
-    { gitStatusPorcelain },
+    cleanupOptions,
   )
   assert.deepEqual(result, {
     removed: ["target", "node_modules"],
@@ -104,7 +138,7 @@ test("skips targets containing uncommitted tracked changes", async context => {
   await mkdir(join(worktreePath, "target"), { recursive: true })
   await writeFile(join(worktreePath, "target", "bin.out"), "ok\n")
 
-  const result = await cleanupWorktreeArtifacts(worktreePath, ["dist", "target"], { gitStatusPorcelain })
+  const result = await cleanupWorktreeArtifacts(worktreePath, ["dist", "target"], cleanupOptions)
   assert.deepEqual(result, { removed: ["target"], skipped: [{ path: "dist", reason: "tracked-changes" }], failed: [] })
   assert.equal(await readFile(join(worktreePath, "dist", "tracked.txt"), "utf8"), "modified\n")
 })
@@ -114,9 +148,26 @@ test("skips non-ignored paths even when listed in removableArtifacts", async con
   await mkdir(join(worktreePath, "notes"), { recursive: true })
   await writeFile(join(worktreePath, "notes", "important.md"), "user notes\n")
 
-  const result = await cleanupWorktreeArtifacts(worktreePath, ["notes"], { gitStatusPorcelain })
+  const result = await cleanupWorktreeArtifacts(worktreePath, ["notes"], cleanupOptions)
   assert.deepEqual(result, { removed: [], skipped: [{ path: "notes", reason: "not-ignored" }], failed: [] })
   assert.equal(await readFile(join(worktreePath, "notes", "important.md"), "utf8"), "user notes\n")
+})
+
+test("failed git status does not delete artifacts", async context => {
+  const { worktreePath } = await createFixture(context)
+  await mkdir(join(worktreePath, "target"), { recursive: true })
+  await writeFile(join(worktreePath, "target", "bin.out"), "keep\n")
+
+  await assert.rejects(
+    cleanupWorktreeArtifacts(worktreePath, ["target"], {
+      gitStatusPorcelain: async () => {
+        throw Object.assign(new Error("git status failed"), { code: 128 })
+      },
+      isPathIgnored: async () => true,
+    }),
+    /git status failed/u,
+  )
+  assert.equal(await readFile(join(worktreePath, "target", "bin.out"), "utf8"), "keep\n")
 })
 
 test("blocks direct and intermediate symlink escapes outside the worktree", async context => {
@@ -128,7 +179,7 @@ test("blocks direct and intermediate symlink escapes outside the worktree", asyn
   await symlink(outside, join(worktreePath, "linked-target"), type)
   await symlink(outside, join(worktreePath, "linked-parent"), type)
 
-  const result = await cleanupWorktreeArtifacts(worktreePath, ["linked-target", "linked-parent/nested"], { gitStatusPorcelain })
+  const result = await cleanupWorktreeArtifacts(worktreePath, ["linked-target", "linked-parent/nested"], cleanupOptions)
   assert.deepEqual(result, {
     removed: [],
     skipped: [{ path: "linked-target", reason: "symlink" }, { path: "linked-parent/nested", reason: "symlink" }],
