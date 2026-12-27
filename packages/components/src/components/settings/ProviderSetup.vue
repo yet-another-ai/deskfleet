@@ -115,17 +115,16 @@ async function probe(installed = false): Promise<void> {
     const found = await props.probe(installed ? { ...provider, binaryPath: undefined } : provider)
     if (request !== revision || disposed) return
     result.value = found
-    // After install rediscovery, drop a custom pin only when it no longer resolves.
-    // Isolate this check so a pin probe failure cannot erase a successful install.
-    // Clear the pin before emitting resolved: Binary Path updates reset the placeholder.
+    // After install rediscovery, drop a custom pin only when recheck proves it unusable.
+    // Isolate this check so a pin probe exception cannot erase install success or clear a
+    // still-valid pin. Clear before emitting resolved: Binary Path updates reset the placeholder.
     if (installed && found.status === "found" && provider.binaryPath) {
       try {
         const pinned = await props.probe(provider)
         if (request !== revision || disposed) return
         if (pinned.status !== "found") emit("binaryPath", "")
       } catch {
-        if (request !== revision || disposed) return
-        emit("binaryPath", "")
+        // Inconclusive: keep the pin. A thrown probe is not evidence that it stopped working.
       }
     }
     emit("resolved", found.status === "found" ? found.binaryPath : undefined)
