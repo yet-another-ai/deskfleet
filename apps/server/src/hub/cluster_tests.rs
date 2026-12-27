@@ -540,13 +540,32 @@ async fn postgres_stalled_critical_delivery_closes_its_client_without_fencing_th
         )
         .await
         .unwrap();
+    let user = f
+        .store
+        .verified_user("stall@fixture.test", "Owner")
+        .await
+        .unwrap();
+    let team = f.store.create_team(&user.id, "Stall").await.unwrap();
+    let (machine, _) = f
+        .store
+        .enroll(
+            &user.id,
+            &team.id,
+            "Machine",
+            &uuid::Uuid::new_v4().to_string(),
+            "1",
+            serde_json::json!({}),
+            &deskfleet_control_store::secret(),
+        )
+        .await
+        .unwrap();
     let (daemon_sender, mut daemon_messages) = super::super::mpsc::channel(8);
     let (daemon_shutdown, daemon_stopped) = watch::channel(None);
     f.hub
         .add_daemon(
-            "daemon",
-            "team",
-            "machine",
+            &machine.id,
+            &machine.team_id,
+            &machine.machine_id,
             "daemon-socket",
             daemon_sender,
             daemon_shutdown,
@@ -596,12 +615,14 @@ async fn postgres_stalled_critical_delivery_closes_its_client_without_fencing_th
         Some(ControlMessage::Ping)
     ));
     assert!(matches!(
-        tokio::time::timeout(Duration::from_secs(2), healthy_messages.recv()).await.unwrap(),
+        tokio::time::timeout(Duration::from_secs(2), healthy_messages.recv())
+            .await
+            .unwrap(),
         Some(ControlMessage::CatalogChanged { session_id: Some(id), .. }) if id == "session"
     ));
     f.publish(&Envelope::Request {
         source: f.node().into(),
-        registration_id: "daemon".into(),
+        registration_id: machine.id.clone(),
         connection_id: "daemon-socket".into(),
         expires_at: deskfleet_control_store::now_ms() + 60_000,
         message: ControlMessage::Request {
