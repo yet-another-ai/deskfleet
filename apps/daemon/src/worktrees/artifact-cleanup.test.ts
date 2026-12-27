@@ -5,12 +5,13 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test, { type TestContext } from "node:test"
 import { promisify } from "node:util"
-import { cleanupWorktreeArtifacts, parseTrackedChangedPaths } from "./artifact-cleanup.ts"
+import { cleanupWorktreeArtifacts, parsePorcelainStatusPaths, parseTrackedChangedPaths } from "./artifact-cleanup.ts"
 import { ManagedSessionWorktrees, type ManagedSessionCatalog } from "./session-worktrees.ts"
 
 const exec = promisify(execFile)
 const git = async (cwd: string, ...args: string[]) => (await exec("git", ["-C", cwd, ...args], { encoding: "utf8" })).stdout
-const gitStatusPorcelain = (cwd: string) => git(cwd, "status", "--porcelain=v1", "-z", "--untracked-files=no", "--ignore-submodules=none")
+const gitStatusPorcelain = (cwd: string) =>
+  git(cwd, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored=matching", "--ignore-submodules=none")
 
 async function createFixture(context: TestContext) {
   const dir = await realpath(await mkdtemp(join(tmpdir(), "df-artifact-cleanup-")))
@@ -49,18 +50,24 @@ async function createFixture(context: TestContext) {
   return { dir, source, catalog, managed: new ManagedSessionWorktrees(catalog, machine), worktreePath }
 }
 
-test("parseTrackedChangedPaths handles porcelain -z entries including renames and copies", () => {
+test("parsePorcelainStatusPaths classifies tracked, untracked, ignored, and rename entries", () => {
   assert.deepEqual(
-    parseTrackedChangedPaths(" M src/app.ts\0R  dist/new.js\0dist/old.js\0C  out/copy.js\0out/orig.js\0"),
-    ["src/app.ts", "dist/new.js", "dist/old.js", "out/copy.js", "out/orig.js"],
+    parsePorcelainStatusPaths(" M src/app.ts\0R  dist/new.js\0dist/old.js\0?? notes/a.md\0!! target/\0"),
+    {
+      trackedChanges: ["src/app.ts", "dist/new.js", "dist/old.js"],
+      untracked: ["notes/a.md"],
+      ignored: ["target/"],
+    },
   )
   assert.deepEqual(parseTrackedChangedPaths(""), [])
 })
 
-test("deletes only explicitly authorized paths and never treats .gitignore as consent", async context => {
+test("deletes only Git-ignored authorized paths and preserves untracked user files", async context => {
   const { managed, worktreePath } = await createFixture(context)
   await writeFile(join(worktreePath, "source.txt"), "local edit\n")
   await writeFile(join(worktreePath, "notes.txt"), "untracked\n")
+  await mkdir(join(worktreePath, "notes"), { recursive: true })
+  await writeFile(join(worktreePath, "notes", "important.md"), "keep me\n")
   await writeFile(join(worktreePath, ".env"), "SECRET=keep\n")
   await mkdir(join(worktreePath, "build"), { recursive: true })
   await writeFile(join(worktreePath, "build", "keep.bin"), "ignored\n")
@@ -69,12 +76,24 @@ test("deletes only explicitly authorized paths and never treats .gitignore as co
   await mkdir(join(worktreePath, "node_modules", "pkg"), { recursive: true })
   await writeFile(join(worktreePath, "node_modules", "pkg", "index.js"), "mod\n")
 
-  const [result] = await managed.cleanupRemovableArtifacts("1", ["target", "node_modules", "missing"], { gitStatusPorcelain })
-  assert.deepEqual(result, { removed: ["target", "node_modules"], skipped: [{ path: "missing", reason: "missing" }], failed: [] })
+  const [result] = await managed.cleanupRemovableArtifacts(
+    "1",
+    ["target", "node_modules", "notes", "missing"],
+    { gitStatusPorcelain },
+  )
+  assert.deepEqual(result, {
+    removed: ["target", "node_modules"],
+    skipped: [
+      { path: "notes", reason: "not-ignored" },
+      { path: "missing", reason: "missing" },
+    ],
+    failed: [],
+  })
   await assert.rejects(access(join(worktreePath, "target")), { code: "ENOENT" })
   await assert.rejects(access(join(worktreePath, "node_modules")), { code: "ENOENT" })
   assert.equal(await readFile(join(worktreePath, "source.txt"), "utf8"), "local edit\n")
   assert.equal(await readFile(join(worktreePath, "notes.txt"), "utf8"), "untracked\n")
+  assert.equal(await readFile(join(worktreePath, "notes", "important.md"), "utf8"), "keep me\n")
   assert.equal(await readFile(join(worktreePath, ".env"), "utf8"), "SECRET=keep\n")
   assert.equal(await readFile(join(worktreePath, "build", "keep.bin"), "utf8"), "ignored\n")
 })
@@ -88,6 +107,16 @@ test("skips targets containing uncommitted tracked changes", async context => {
   const result = await cleanupWorktreeArtifacts(worktreePath, ["dist", "target"], { gitStatusPorcelain })
   assert.deepEqual(result, { removed: ["target"], skipped: [{ path: "dist", reason: "tracked-changes" }], failed: [] })
   assert.equal(await readFile(join(worktreePath, "dist", "tracked.txt"), "utf8"), "modified\n")
+})
+
+test("skips non-ignored paths even when listed in removableArtifacts", async context => {
+  const { worktreePath } = await createFixture(context)
+  await mkdir(join(worktreePath, "notes"), { recursive: true })
+  await writeFile(join(worktreePath, "notes", "important.md"), "user notes\n")
+
+  const result = await cleanupWorktreeArtifacts(worktreePath, ["notes"], { gitStatusPorcelain })
+  assert.deepEqual(result, { removed: [], skipped: [{ path: "notes", reason: "not-ignored" }], failed: [] })
+  assert.equal(await readFile(join(worktreePath, "notes", "important.md"), "utf8"), "user notes\n")
 })
 
 test("blocks direct and intermediate symlink escapes outside the worktree", async context => {

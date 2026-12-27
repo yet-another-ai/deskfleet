@@ -184,3 +184,45 @@ test("project config merges allowed overrides and blocks privilege escalation", 
   await writeFile(projectConfigPath(repo), JSON.stringify({ remoteAgents: { allowOperate: true } }))
   await assert.rejects(readEffectiveHostSettings(host, repo), /cannot be overridden by project config/u)
 })
+
+test("untrusted workspaces ignore project config overrides that could escalate cleanup", async context => {
+  const directory = await mkdtemp(join(tmpdir(), "df-project-untrusted-"))
+  context.after(() => rm(directory, { recursive: true, force: true }))
+  const host = join(directory, "daemon")
+  const repo = join(directory, "repo")
+  await mkdir(repo, { recursive: true })
+
+  await patchHostSettings(host, {
+    "worktrees.cleanup.settledDays": 6,
+    "worktrees.cleanup.removableArtifacts": [],
+    "worktrees.cleanup.keepLocalChanges": "all",
+  })
+  await patchProjectConfig(repo, {
+    "worktrees.cleanup.settled": true,
+    "worktrees.cleanup.settledDays": 0,
+    "worktrees.cleanup.removableArtifacts": ["notes", "target"],
+    "worktrees.branchNaming": "session",
+  })
+
+  const trusted = await readEffectiveHostSettings(host, repo, { workspaceTrusted: true })
+  assert.equal(trusted.worktrees.cleanup.settledDays, 0)
+  assert.deepEqual(trusted.worktrees.cleanup.removableArtifacts, ["notes", "target"])
+  assert.equal(trusted.worktrees.branchNaming, "session")
+  assert.equal(trusted.worktrees.cleanup.keepLocalChanges, "all")
+
+  const untrusted = await readEffectiveHostSettings(host, repo, { workspaceTrusted: false })
+  assert.equal(untrusted.worktrees.cleanup.settledDays, 6)
+  assert.deepEqual(untrusted.worktrees.cleanup.removableArtifacts, [])
+  assert.equal(untrusted.worktrees.branchNaming, "semantic")
+  assert.equal(untrusted.worktrees.cleanup.keepLocalChanges, "all")
+
+  // keepLocalChanges remains host-only even when a project file tries to weaken it.
+  await writeFile(projectConfigPath(repo), JSON.stringify({
+    worktrees: { cleanup: { keepLocalChanges: "none", settledDays: 0, removableArtifacts: ["notes"] } },
+  }))
+  await assert.rejects(readEffectiveHostSettings(host, repo, { workspaceTrusted: true }), /cannot be overridden by project config/u)
+  const stillProtected = await readEffectiveHostSettings(host, repo, { workspaceTrusted: false })
+  assert.equal(stillProtected.worktrees.cleanup.keepLocalChanges, "all")
+  assert.equal(stillProtected.worktrees.cleanup.settledDays, 6)
+  assert.deepEqual(stillProtected.worktrees.cleanup.removableArtifacts, [])
+})

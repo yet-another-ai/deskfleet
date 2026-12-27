@@ -134,13 +134,14 @@ export class DaemonCatalog {
 
   checkoutGithubBranches = checkoutGithubBranches
 
-  getWorktreePreferences(projectDirectory?: string) {
-    return readEffectiveWorktreePreferences(this.#hostDirectory, projectDirectory)
+  getWorktreePreferences(projectDirectory?: string, options?: { workspaceTrusted?: boolean }) {
+    return readEffectiveWorktreePreferences(this.#hostDirectory, projectDirectory, options)
   }
 
   async sessionWorktreePreferences(sessionId: string) {
     const worktree = await this.sessionWorktree(sessionId)
-    return this.getWorktreePreferences(worktree?.directories[0]?.path)
+    const workspaceTrusted = await this.isSessionWorkspaceTrusted(sessionId)
+    return this.getWorktreePreferences(worktree?.directories[0]?.path, { workspaceTrusted })
   }
 
   async inspectSessionWorktreeCleanup(sessionId: string, protection: LocalChangesProtection) {
@@ -161,6 +162,7 @@ export class DaemonCatalog {
   /** Release generated files while retaining the Session's catalog and history. */
   async archiveSessionWorktree(sessionId: string): Promise<void> {
     if (!this.#sessions) throw new Error("Local catalog is not available")
+    const workspaceTrusted = await this.isSessionWorkspaceTrusted(sessionId)
     const { cleanup } = await this.sessionWorktreePreferences(sessionId)
     if (cleanup.archived) {
       await this.#sessions.prepareArchive(sessionId)
@@ -169,7 +171,7 @@ export class DaemonCatalog {
     await this.#sessions.retainArchive(sessionId)
     if (cleanup.archived) {
       const results = await this.#sessions.cleanupRemovableArtifacts(sessionId, async worktreePath => {
-        const effective = await this.getWorktreePreferences(worktreePath)
+        const effective = await this.getWorktreePreferences(worktreePath, { workspaceTrusted })
         return effective.cleanup.archived ? effective.cleanup.removableArtifacts : []
       })
       for (const result of results) {
