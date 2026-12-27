@@ -94,7 +94,7 @@ identical.
 | `specs/client_session_creation.qnt` | 1 draft, 1 creation, independent navigation and first delivery | 6 steps |
 | `specs/client_session_dependencies.qnt` | 1 contiguous reader, a lost command response, an older page and a pending save | 6 steps |
 | `specs/ui_session_intent.qnt` | 2 routes, a quota decision, confirmation, configuration and last-active writes | 6 steps |
-| `specs/ui_session_viewport.qnt` | 1 retained row, a clamped scroll before layout, 3 measured heights and a reversing wheel | 6 steps |
+| `specs/ui_session_viewport.qnt` | 1 retained message, a changed response key, a clamped scroll before layout, 3 measured heights and a reversing wheel | 6 steps |
 | `specs/ui_git.qnt` | 2 repositories, a checkout, commit, push, status and diff | 6 steps |
 | `specs/ui_transfer.qnt` | 2 directories and 2 independent transfers | 6 steps |
 | `specs/ui_catalog.qnt` | Inventory and summary reads, a draft and independent archive rows | 6 steps |

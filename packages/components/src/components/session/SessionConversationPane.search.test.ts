@@ -213,7 +213,7 @@ test("a wheel prepend preserves the visible row when the browser clamps the firs
   expect(rowTop()).toBe(before)
 })
 
-test("paging through one response at the physical bottom keeps the newly appended text below the reader", async () => {
+test.each(["append", "remove plan", "trim first chunk"])("paging through one response keeps new text below the reader on %s", async change => {
   let height = 680
   let measure: (() => void) | undefined
   vi.stubGlobal("ResizeObserver", class {
@@ -243,16 +243,38 @@ test("paging through one response at the physical bottom keeps the newly appende
   const chunk = (seq: number) => agentEvent(seq, "acp", { sessionId: "provider", update: {
     sessionUpdate: "agent_message_chunk", content: { type: "text", text: `Paragraph ${seq}\n\n` },
   } })
-  view.events = [chunk(2)]
+  const removePlan = change === "remove plan"
+  const trim = change === "trim first chunk"
+  view.events = trim ? [chunk(1), chunk(2)] : [chunk(2)]
+  if (removePlan) {
+    view.snapshot.session.lastEventSeq = view.historySeq = view.snapshotSeq = "4"
+    view.events.unshift(agentEvent(1, "acp", { sessionId: "provider", update: {
+      sessionUpdate: "plan_update", plan: { type: "markdown", planId: "a", content: "Plan" },
+    } }))
+  }
   await flushPromises()
   const viewport = root.element
+  if (trim) expect(root.get("[data-conversation-row]").attributes("data-conversation-row")).toBe("response-message-1")
+  if (removePlan) {
+    expect(root.get("[data-conversation-row]").attributes("data-conversation-row")).toBe("response-plan-1")
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      if (this.dataset.conversationEntry !== "message-2") return new DOMRect()
+      const planHeight = view.hasLater ? 64 : 0
+      return new DOMRect(0, planHeight - viewport.scrollTop, 600, height - planHeight)
+    })
+  }
   Object.defineProperty(viewport, "scrollHeight", { get: () => height })
   viewport.scrollTop = 280
   await root.trigger("scroll")
   await flushPromises()
-  pageHistory.mockClear().mockImplementationOnce(async () => {
+  pageHistory.mockClear().mockImplementationOnce(async (_, _target, _prepare, mayPublish) => {
+    if (mayPublish?.() === false) return false
     height += 950
-    view.events.push(chunk(3))
+    if (trim) view.events.shift()
+    if (removePlan) view.events.push(agentEvent(3, "acp", { sessionId: "provider", update: {
+      sessionUpdate: "plan_removed", planId: "a",
+    } }))
+    view.events.push(chunk(removePlan ? 4 : 3))
     view.hasLater = false
     return true
   })
@@ -262,7 +284,8 @@ test("paging through one response at the physical bottom keeps the newly appende
   await vi.waitFor(() => expect(root.get<HTMLElement>("ol").element.style.paddingTop).toBe("1630px"))
   expect(pageHistory).toHaveBeenCalledExactlyOnceWith("30", "later", undefined, expect.any(Function))
   expect(root.findAll("[data-conversation-row]")).toHaveLength(1)
-  expect(viewport.scrollTop).toBe(280)
+  expect(root.get("[data-conversation-row]").attributes("data-conversation-row")).toBe("response-message-2")
+  expect(viewport.scrollTop).toBe(removePlan ? 216 : 280)
   expect(pane.find("[data-scroll-to-bottom]").exists()).toBe(true)
 })
 

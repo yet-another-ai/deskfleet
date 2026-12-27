@@ -35,7 +35,7 @@ module ui_session_viewport {
     v.phase == "reading" or v.phase == "cancelled",
     val target = if (v.kind == "earlier") v.logical + estimated else v.logical
     v' = if (v.phase == "cancelled") v.with("phase", "done")
-      else v.with("phase", "patch").with("logical", target).with("top", clamp(target, v.limit)),
+      else v.with("phase", "patch").with("baseline", v.top).with("logical", target).with("top", clamp(target, v.limit)),
   }
 
   // Actual measured growth can be smaller or larger than the estimate.
@@ -47,11 +47,18 @@ module ui_session_viewport {
     v' = v.with("phase", "measured").with("origin", if (prepend) -growth else 0)
       .with("limit", v.limit + growth).with("logical", target),
   }
-  // settlePage retries the intended offset against the committed range
-  // before the browser can deliver the queued scroll event.
+  // A later plan removal changes the response key. Its message survives,
+  // but the virtualizer can compensate the entire growth as a new row.
+  action rekey(removed: int): bool = all {
+    v.phase == "patch", v.kind == "later",
+    v' = v.with("phase", "measured").with("kind", "rekey").with("origin", removed)
+      .with("limit", v.limit + 950).with("logical", v.logical + 950),
+  }
+  // On a rekey, settle against the saved message position corrected for
+  // the removed prefix. Otherwise retry the virtualizer's intended offset.
   action settle = all {
     v.phase == "measured",
-    val y = clamp(v.logical, v.limit)
+    val y = clamp(if (v.kind == "rekey") v.baseline - v.origin else v.logical, v.limit)
     v' = v.with("phase", "queued").with("top", y).with("baseline", y),
   }
 
@@ -75,7 +82,7 @@ module ui_session_viewport {
   }
   action step = any {
     request("earlier"), request("later"), reverse, publish,
-    measure(2820), measure(3880), measure(677), settle, mount,
+    measure(2820), measure(3880), measure(677), rekey(0), rekey(64), settle, mount,
     scroll(0), scroll(-70), scroll(17),
     all { v.phase == "done", v' = v },
   }
@@ -94,6 +101,9 @@ module ui_session_viewport {
     .then(measure(3880)).then(settle).then(scroll(17)).expect(v.top == 3897)
   run same_response = init.then(request("later")).then(publish)
     .then(measure(677)).then(settle).then(scroll(0)).expect(v.top == 3558 and v.limit == 4235)
+  run rekey_response = init.then(request("later")).then(publish).then(rekey(64))
+    .expect(v.logical == v.limit).then(settle).expect(v.top == 3494)
+    .then(scroll(17)).expect(v.top == 3511 and not(v.following))
   run initial_layout = init.then(mount).then(scroll(0)).expect(v.following and v.top == v.limit)
   run combined_wheel = init.then(mount).then(scroll(17)).expect(not(v.following) and v.top == 63)
 }

@@ -6,7 +6,7 @@ import type { useAgentSessionsStore } from "../stores/agent-sessions.ts"
 import type { HistoryDestination, PreparePage } from "../stores/agent-history-window.ts"
 import type { AgentSessionView } from "../stores/agent-sessions-shared.ts"
 import type { ConversationReading } from "../stores/conversation-reading.ts"
-import { followingConversationKey, hasLaterHistoryKey, printingConversationKey, transcriptNavigationKey, type TranscriptNavigation } from "./useConversationViewport.ts"
+import { capturePageOffset, followingConversationKey, hasLaterHistoryKey, printingConversationKey, transcriptNavigationKey, type TranscriptNavigation } from "./useConversationViewport.ts"
 import { findTranscriptTarget } from "./useTranscriptLocate.ts"
 
 export interface ConversationHistory {
@@ -115,9 +115,9 @@ export function useConversationHistory(
     const previousError = source.view.pageError
     const towardLive = target === "later" || (target === "fill" && source.view.hasLater)
     const join = target === "earlier" ? source.view.events[0]?.seq : target === "later" ? source.view.events.at(-1)?.seq : undefined
-    const joinRow = navigation.value?.rows.value.at(target === "earlier" ? 0 : -1)?.id
+    const joinRow = navigation.value?.rows.value.at(target === "earlier" ? 0 : -1)
     const root = scroller.value
-    const prepend = target === "earlier" && joinRow && root ? { fromEnd: root.scrollHeight - root.scrollTop } : undefined
+    let offset: (() => number) | undefined
     let success: boolean
     if (target !== "all") {
       const adjacent = target === "earlier" || target === "later" || target === "fill"
@@ -128,7 +128,7 @@ export function useConversationHistory(
       try {
         success = await source.store.pageHistory(id, target, source.prepare, () => {
           if (pendingEdge !== request || request.cancelled || current !== generation || root !== scroller.value || !active()) return false
-          if (prepend) prepend.fromEnd = root.scrollHeight - root.scrollTop
+          if (joinRow && (target === "earlier" || target === "later")) offset = capturePageOffset(root, target, joinRow)
           return true
         })
         // Once published, the viewport still needs its joining edge even
@@ -145,8 +145,8 @@ export function useConversationHistory(
     if (!success && source.view.pageError && source.view.pageError !== previousError) retry = () => page(target)
     if (success && (target === "earlier" || target === "later")) {
       const overlaps = source.view.events.some(event => event.seq === join)
-      const retained = navigation.value?.rows.value.some(entry => entry.id === joinRow)
-      await navigation.value?.settlePage(!overlaps ? target : retained ? undefined : prepend ?? target)
+      const retained = navigation.value?.rows.value.some(entry => entry.id === joinRow?.id)
+      await navigation.value?.settlePage(!overlaps ? target : retained ? undefined : offset)
     }
     if (success && towardLive && root && !pendingEdge && current === generation && source.view === history()?.view) {
       followIfAtBottom(root)

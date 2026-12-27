@@ -4,7 +4,30 @@ import { computed, inject, nextTick, onScopeDispose, ref, useTemplateRef, watch,
 import type { TranscriptEntry } from "../services/agent-conversation.ts"
 import { rememberRowHeight, type ConversationReading } from "../stores/conversation-reading.ts"
 
-type PageAnchor = "earlier" | "later" | { fromEnd: number }
+type PageAnchor = "earlier" | "later" | (() => number)
+
+/** Fallback when a page retains the joining event but changes its row key. */
+export function capturePageOffset(root: HTMLElement, direction: "earlier" | "later", row: TranscriptEntry) {
+  if (direction === "earlier") {
+    const fromEnd = root.scrollHeight - root.scrollTop
+    return () => root.scrollHeight - fromEnd
+  }
+  // A later plan_removed can remove the first step of a long response.
+  // Keep the surviving message in place even if content above it shrinks.
+  const top = root.scrollTop
+  const step = row.kind === "response" ? row.steps.at(-1) : undefined
+  if (!step) return () => top
+  const selector = `[data-conversation-entry="${CSS.escape(step.id)}"]`
+  const offset = () => {
+    const rect = root.querySelector(selector)?.getBoundingClientRect()
+    if (rect?.height) return rect.top - root.getBoundingClientRect().top
+  }
+  const before = offset()
+  return () => {
+    const after = offset()
+    return before === undefined || after === undefined ? top : root.scrollTop + after - before
+  }
+}
 
 export interface TranscriptNavigation {
   rows: Readonly<Ref<TranscriptEntry[]>>
@@ -71,11 +94,7 @@ export function useConversationViewport(
     // Track its joining edge through the first measurements of the new rows.
     if (anchor === "earlier") virtualizer.value.scrollToEnd()
     if (anchor === "later") virtualizer.value.scrollToOffset(0)
-    // A prepend inside a response changes its first chunk (and key).
-    // The old suffix is intact, so keep its distance from the bottom.
-    if (typeof anchor === "object" && viewport.value) {
-      virtualizer.value.scrollToOffset(viewport.value.scrollHeight - anchor.fromEnd)
-    }
+    if (typeof anchor === "function" && viewport.value) virtualizer.value.scrollToOffset(anchor())
     // A shorter list can clamp scrollTop without calling scrollToFn.
     virtualTop = viewport.value?.scrollTop
   }
