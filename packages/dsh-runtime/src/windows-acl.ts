@@ -1,10 +1,61 @@
 import { lstatSync, opendirSync, realpathSync } from "node:fs"
 import { createRequire } from "node:module"
 import { tmpdir } from "node:os"
-import { join, parse } from "node:path"
+import { join, win32 } from "node:path"
 import { pathToFileURL } from "node:url"
 
 export const windowsAclPlugin = import.meta.url
+
+/** Bound independently of checkout size. Prefer nested writable trees depth-1 sampling misses. */
+const SAMPLE_BUDGET = 96
+const PREFERRED_SAMPLES = [".git", join(".git", "objects"), "target"]
+
+/**
+ * Canonical fixed-drive workspace roots are eligible for ACL prep.
+ * Callers must pass `realpathSync.native(workspace)` so Junction, symlink,
+ * Dev Drive mount, and 8.3 short-name inputs prepare their real directory.
+ */
+export function eligibleWorkspaceAclRoot(root: string): string | undefined {
+  const drive = win32.parse(root).root
+  if (root === drive || !/^[a-z]:\\$/iu.test(drive)) return undefined
+  return root
+}
+
+/** Prefer key nested trees, then BFS files/directories until the sample budget is spent. */
+export function* iterateWorkspaceSamples(root: string, budget = SAMPLE_BUDGET): Generator<string> {
+  const seen = new Set<string>([root.toLowerCase()])
+  const queue = [root]
+  for (const relative of PREFERRED_SAMPLES) {
+    const path = join(root, relative)
+    try {
+      const info = lstatSync(path)
+      if (!info.isDirectory() && !info.isFile()) continue
+      const key = path.toLowerCase()
+      if (seen.has(key)) continue
+      seen.add(key)
+      yield path
+      if (info.isDirectory()) queue.push(path)
+    } catch { /* preferred path may be absent */ }
+  }
+  let probed = 0
+  while (queue.length && probed < budget) {
+    const directory = queue.shift()!
+    let children
+    try { children = opendirSync(directory) } catch { continue }
+    try {
+      for (let entry; (entry = children.readSync()) && probed < budget;) {
+        if (!entry.isDirectory() && !entry.isFile()) continue
+        const path = join(directory, entry.name)
+        const key = path.toLowerCase()
+        if (seen.has(key)) continue
+        seen.add(key)
+        probed++
+        yield path
+        if (entry.isDirectory()) queue.push(path)
+      }
+    } finally { children.closeSync() }
+  }
+}
 
 interface ShellCall {
   name: string
@@ -146,21 +197,14 @@ function windowsSecurity(backend: string, workspaceSid: string) {
     const standing = state.low && state.entries.some(entry => entry[0] === 0 && entry.subarray(8).equals(capability))
     if (!standing && !withHandle(root, WRITE_OWNER, () => true)) return "repair"
     // DSH caches the root even if Windows could not propagate its Low label.
-    // Bound the probe independently of the checkout size. A disappearing or
-    // locked child is not evidence that the workspace needs new permissions.
-    const children = opendirSync(root)
-    try {
-      for (let count = 0; count < 64; count++) {
-        const child = children.readSync()
-        if (!child) break
-        if (!child.isDirectory() && !child.isFile()) continue
-        const path = join(root, child.name)
-        try {
-          const info = withHandle(path, READ_CONTROL, read)
-          if (info?.owned && !info.low && (standing || !withHandle(path, WRITE_OWNER, () => true))) return "repair"
-        } catch { /* best-effort child sample */ }
-      }
-    } finally { children.closeSync() }
+    // Prefer nested writable trees, then BFS within a fixed budget. A disappearing
+    // or locked child is not evidence that the workspace needs new permissions.
+    for (const path of iterateWorkspaceSamples(root)) {
+      try {
+        const info = withHandle(path, READ_CONTROL, read)
+        if (info?.owned && !info.low && (standing || !withHandle(path, WRITE_OWNER, () => true))) return "repair"
+      } catch { /* best-effort child sample */ }
+    }
     return standing ? "ready" : "uninitialized"
   }
 
@@ -203,9 +247,11 @@ function windowsSecurity(backend: string, workspaceSid: string) {
 /** Only the bundled ACP process calls this, before dispatching the first confined shell. */
 export async function prepareWorkspace(entryPoint: string, workspace: string, approve: (reason: string) => Promise<boolean>, signal: AbortSignal) {
   signal.throwIfAborted()
-  const root = realpathSync.native(workspace)
-  const drive = parse(root).root
-  if (root === drive || !/^[a-z]:\\$/iu.test(drive) || root.toLowerCase() !== workspace.toLowerCase()) return
+  // Resolve Junctions, symlinks, Dev Drive mounts, and short names first. Compare
+  // against the drive root only — never require the input string to already be canonical.
+  const root = eligibleWorkspaceAclRoot(realpathSync.native(workspace))
+  if (!root) return
+  const drive = win32.parse(root).root
   const backend = createRequire(entryPoint).resolve("@deepseek-ai/dsh-sandbox-windows-acl")
   const { isTempRootInsideWorkspace, AclWriteGrant, workspaceWriteSid } = await import(pathToFileURL(backend).href)
   if (isTempRootInsideWorkspace(root, tmpdir())) return

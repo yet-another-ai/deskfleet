@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
+import { realpathSync } from "node:fs"
 import { mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from "node:fs/promises"
 import { createRequire } from "node:module"
 import { tmpdir } from "node:os"
@@ -7,7 +8,7 @@ import { join } from "node:path"
 import test, { type TestContext } from "node:test"
 import { pathToFileURL } from "node:url"
 import { sourceDshRuntime } from "./index.ts"
-import { apply, prepareWorkspace } from "./windows-acl.ts"
+import { apply, eligibleWorkspaceAclRoot, iterateWorkspaceSamples, prepareWorkspace } from "./windows-acl.ts"
 
 const pwsh = "C:\\Program Files\\PowerShell\\7\\pwsh.exe"
 const windows = { skip: process.platform !== "win32", timeout: 60_000 }
@@ -178,5 +179,57 @@ test("DSH detects a child that kept its Medium label during the first grant", wi
   const { root } = await workspace(t, "full")
   acl(join(root, "existing"), "/setintegritylevel", "(OI)(CI)M")
   const run = await shell(t, root, async () => "rejected", async () => assert.fail("unverified command ran"))
+  await assert.rejects(run(), /declined/)
+})
+
+test("eligibleWorkspaceAclRoot accepts canonical fixed-drive roots and rejects drive roots", () => {
+  // Junction/symlink/short-name inputs are normalized by the caller before this check.
+  // Eligibility must not require the original workspace string to equal the real path.
+  assert.equal(eligibleWorkspaceAclRoot("E:\\projects\\repo"), "E:\\projects\\repo")
+  assert.equal(eligibleWorkspaceAclRoot("C:\\work\\deskfleet"), "C:\\work\\deskfleet")
+  assert.equal(eligibleWorkspaceAclRoot("D:\\"), undefined)
+  assert.equal(eligibleWorkspaceAclRoot("C:\\"), undefined)
+  assert.equal(eligibleWorkspaceAclRoot("\\\\server\\share\\repo"), undefined)
+  assert.equal(eligibleWorkspaceAclRoot("/home/user/repo"), undefined)
+})
+
+test("iterateWorkspaceSamples prefers nested git objects and walks past depth 1", async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "df-dsh-sample-")))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  for (let index = 0; index < 80; index++) {
+    await mkdir(join(root, `sibling-${String(index).padStart(3, "0")}`))
+  }
+  await mkdir(join(root, ".git", "objects"), { recursive: true })
+  await mkdir(join(root, "nested", "deep"), { recursive: true })
+  await writeFile(join(root, "nested", "deep", "file.txt"), "nested")
+  const samples = [...iterateWorkspaceSamples(root, 96)]
+  assert.ok(samples.some(path => path === join(root, ".git", "objects")), "preferred .git/objects missing")
+  assert.ok(samples.some(path => path === join(root, "nested", "deep") || path === join(root, "nested", "deep", "file.txt")),
+    "BFS must reach nested depth beyond the first directory level")
+  assert.ok(samples.length <= 96 + 3, "preferred paths plus budget must stay bounded")
+})
+
+test("DSH prepares ACL on the real path of a Junction workspace", windows, async t => {
+  const { root, probe } = await workspace(t, "modify")
+  const parent = await realpath(await mkdtemp(join(tmpdir(), "df-dsh-junc-")))
+  t.after(() => rm(parent, { recursive: true, force: true }))
+  const link = join(parent, "via-junction")
+  execFileSync("cmd.exe", ["/c", `mklink /J "${link}" "${root}"`], { windowsHide: true })
+  assert.notEqual(link.toLowerCase(), root.toLowerCase())
+  assert.equal(realpathSync.native(link).toLowerCase(), root.toLowerCase())
+  let requests = 0
+  await prepareWorkspace(entryPoint, link, async () => { requests++; return true }, t.signal)
+  assert.equal(requests, 1)
+  assert.deepEqual(probe(), [true, true, true, false])
+})
+
+test("DSH detects an unlabeled nested .git objects tree beyond many siblings", windows, async t => {
+  const { root } = await workspace(t, "full")
+  for (let index = 0; index < 80; index++) {
+    await mkdir(join(root, `sibling-${String(index).padStart(3, "0")}`))
+  }
+  await mkdir(join(root, ".git", "objects"), { recursive: true })
+  acl(join(root, ".git", "objects"), "/setintegritylevel", "(OI)(CI)M")
+  const run = await shell(t, root, async () => "rejected", async () => assert.fail("unverified nested tree ran"))
   await assert.rejects(run(), /declined/)
 })
