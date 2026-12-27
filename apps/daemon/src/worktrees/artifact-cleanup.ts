@@ -24,6 +24,8 @@ export interface CleanupWorktreeArtifactsOptions {
   gitStatusPorcelain?: (worktreeReal: string) => Promise<string>
   /** Return true when the resolved absolute artifact path is Git-ignored. */
   isPathIgnored?: (worktreeReal: string, absolutePath: string) => Promise<boolean>
+  /** Return true when any tracked file exists at or under the artifact path. */
+  hasTrackedFiles?: (worktreeReal: string, artifactPath: string) => Promise<boolean>
 }
 
 const norm = (value: string) => {
@@ -93,10 +95,16 @@ async function pathIsIgnored(worktreeReal: string, absolutePath: string): Promis
   return ignored.has(absolutePath)
 }
 
+/** True when the index still tracks any path at or under the artifact (clean or dirty). */
+async function pathHasTrackedFiles(worktreeReal: string, artifactPath: string): Promise<boolean> {
+  const listed = await gitText(worktreeReal, ["ls-files", "-z", "--", artifactPath], { literalPaths: true })
+  return listed.split("\0").some(entry => entry.length > 0)
+}
+
 /**
  * Remove only listed build artifacts that Git reports as ignored.
- * Authorization requires both an explicit removableArtifacts entry and Git-ignore
- * consent; untracked user files and tracked changes are never deleted.
+ * Authorization requires an explicit removableArtifacts entry, Git-ignore consent,
+ * and zero tracked / non-ignored untracked entries underneath.
  */
 export async function cleanupWorktreeArtifacts(
   worktreePath: string,
@@ -121,6 +129,7 @@ export async function cleanupWorktreeArtifacts(
   const tracked = status.trackedChanges.map(norm)
   const untracked = status.untracked.map(norm)
   const isIgnored = options.isPathIgnored ?? pathIsIgnored
+  const hasTracked = options.hasTrackedFiles ?? pathHasTrackedFiles
 
   for (const artifactPath of validated) {
     const target = norm(artifactPath)
@@ -134,6 +143,11 @@ export async function cleanupWorktreeArtifacts(
       continue
     }
     if (untracked.some(c => pathOverlaps(c, target))) {
+      result.skipped.push({ path: artifactPath, reason: "not-ignored" })
+      continue
+    }
+    // checkIgnoredPaths is --no-index; reject any indexed path underneath as well.
+    if (await hasTracked(worktreeReal, artifactPath)) {
       result.skipped.push({ path: artifactPath, reason: "not-ignored" })
       continue
     }

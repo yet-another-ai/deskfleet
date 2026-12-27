@@ -45,7 +45,13 @@ const isPathIgnored = async (cwd: string, absolutePath: string) => {
   }
 }
 
-const cleanupOptions = { gitStatusPorcelain, isPathIgnored }
+const hasTrackedFiles = async (cwd: string, artifactPath: string) => {
+  const listed = await git(cwd, "-c", "core.quotepath=false", "ls-files", "-z", "--", artifactPath)
+  // GIT_LITERAL_PATHSPECS for the production path; tests use ordinary relative paths.
+  return listed.split("\0").some(entry => entry.length > 0)
+}
+
+const cleanupOptions = { gitStatusPorcelain, isPathIgnored, hasTrackedFiles }
 
 async function createFixture(context: TestContext) {
   const dir = await realpath(await mkdtemp(join(tmpdir(), "df-artifact-cleanup-")))
@@ -164,10 +170,19 @@ test("failed git status does not delete artifacts", async context => {
         throw Object.assign(new Error("git status failed"), { code: 128 })
       },
       isPathIgnored: async () => true,
+      hasTrackedFiles: async () => false,
     }),
     /git status failed/u,
   )
   assert.equal(await readFile(join(worktreePath, "target", "bin.out"), "utf8"), "keep\n")
+})
+
+test("skips paths that still contain tracked files even when ignore rules match", async context => {
+  const { worktreePath } = await createFixture(context)
+  // dist/tracked.txt is committed; --no-index ignore matching must not authorize deleting it.
+  const result = await cleanupWorktreeArtifacts(worktreePath, ["dist"], cleanupOptions)
+  assert.deepEqual(result, { removed: [], skipped: [{ path: "dist", reason: "not-ignored" }], failed: [] })
+  assert.equal(await readFile(join(worktreePath, "dist", "tracked.txt"), "utf8"), "committed\n")
 })
 
 test("blocks direct and intermediate symlink escapes outside the worktree", async context => {
