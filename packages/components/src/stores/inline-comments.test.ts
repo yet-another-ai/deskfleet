@@ -178,15 +178,56 @@ test("mergePersistedDrafts keeps live submitted threads while syncing remote dra
   )
   expect(merged.s1?.map(thread => thread.id).sort()).toEqual(["draft-remote", "submitted"])
 
-  // Cleared storage / omitted sessions are authoritative draft deletions.
-  const cleared = mergePersistedDrafts({ s1: [submitted, localDraft] }, {})
+  // Storage key removed: drop all persistable drafts, keep live submitted threads.
+  const cleared = mergePersistedDrafts({ s1: [submitted, localDraft] }, {}, { cleared: true })
   expect(cleared.s1?.map(thread => thread.id)).toEqual(["submitted"])
+
+  // Empty tombstone for a session drops that session's drafts only.
+  const tombstoned = mergePersistedDrafts(
+    { s1: [submitted, localDraft] },
+    { s1: [] },
+  )
+  expect(tombstoned.s1?.map(thread => thread.id)).toEqual(["submitted"])
+
+  // Partial peer writes must not erase drafts for sessions they omit.
   const otherSessionOnly = mergePersistedDrafts(
     { s1: [submitted, localDraft] },
     { s2: [remoteDraft] },
   )
-  expect(otherSessionOnly.s1?.map(thread => thread.id)).toEqual(["submitted"])
+  expect(otherSessionOnly.s1?.map(thread => thread.id).sort()).toEqual(["draft-local", "submitted"])
   expect(otherSessionOnly.s2?.map(thread => thread.id)).toEqual(["draft-remote"])
+})
+
+test("clearing the last draft for a session writes a tombstone so peers observe the deletion", () => {
+  const store = useInlineCommentsStore()
+  const first = store.createThread({
+    sessionId: "s1",
+    label: "plan.md · L1",
+    uri: "u1",
+    quote: "q1",
+    body: "Keep me",
+    anchor: { kind: "blocks", targetKey: "t1", startIndex: 0, endIndex: 0, startLine: 1, endLine: 1 },
+  })
+  const second = store.createThread({
+    sessionId: "s2",
+    label: "plan.md · L2",
+    uri: "u2",
+    quote: "q2",
+    body: "Delete me",
+    anchor: { kind: "blocks", targetKey: "t2", startIndex: 1, endIndex: 1, startLine: 2, endLine: 2 },
+  })
+  store.removeThread("s2", second.id)
+  expect(JSON.parse(localStorage.getItem(INLINE_COMMENTS_STORAGE_KEY)!)).toEqual({
+    s1: [expect.objectContaining({ id: first.id })],
+    s2: [],
+  })
+  expect(sanitizePersistedThreads(
+    JSON.parse(localStorage.getItem(INLINE_COMMENTS_STORAGE_KEY)!),
+    { keepTombstones: true },
+  )).toEqual({
+    s1: [expect.objectContaining({ id: first.id })],
+    s2: [],
+  })
 })
 
 test("useSessionDraft submits pending inline comment threads and preserves them as draft on failure", async () => {

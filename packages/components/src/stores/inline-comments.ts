@@ -30,8 +30,15 @@ function isCommentThread(value: unknown): value is CommentThread {
     && thread.anchor !== undefined
 }
 
-/** Keep draft threads across reloads; drop empty drafts and already-submitted history. */
-export function sanitizePersistedThreads(raw: unknown): Record<string, CommentThread[]> {
+/**
+ * Keep draft threads across reloads; drop empty drafts and already-submitted history.
+ * When `keepTombstones` is set, empty session arrays are retained so peers can
+ * observe per-session deletions without treating omitted keys as clears.
+ */
+export function sanitizePersistedThreads(
+  raw: unknown,
+  options: { keepTombstones?: boolean } = {},
+): Record<string, CommentThread[]> {
   if (!raw || typeof raw !== "object") return {}
   const next: Record<string, CommentThread[]> = {}
   for (const [sessionId, threads] of Object.entries(raw as Record<string, unknown>)) {
@@ -41,6 +48,7 @@ export function sanitizePersistedThreads(raw: unknown): Record<string, CommentTh
       return thread.status === "draft" && hasCommentBody(thread)
     })
     if (kept.length) next[sessionId] = kept
+    else if (options.keepTombstones) next[sessionId] = []
   }
   return next
 }
@@ -54,21 +62,18 @@ function readPersistedThreads(): Record<string, CommentThread[]> {
   }
 }
 
-function writePersistedThreads(value: Record<string, CommentThread[]>): void {
-  const next = sanitizePersistedThreads(value)
-  if (Object.keys(next).length) localStorage.setItem(INLINE_COMMENTS_STORAGE_KEY, JSON.stringify(next))
-  else localStorage.removeItem(INLINE_COMMENTS_STORAGE_KEY)
-}
-
 /**
- * Merge a remote draft snapshot into the live catalog. The incoming map is the
- * full persisted draft set (including `{}` when storage was cleared), so missing
- * persistable drafts are deletions. Submitted/resolved/empty threads that exist
- * only in memory are preserved.
+ * Merge a remote draft snapshot into the live catalog without dropping
+ * submitted/resolved/empty threads that exist only in memory.
+ *
+ * Persistable drafts are removed when `cleared` (storage key deleted) or when
+ * the session appears in `incoming` (including as an empty tombstone). Sessions
+ * omitted from a partial peer write are left alone.
  */
 export function mergePersistedDrafts(
   current: Record<string, CommentThread[]>,
   incoming: Record<string, CommentThread[]>,
+  options: { cleared?: boolean } = {},
 ): Record<string, CommentThread[]> {
   const sessionIds = new Set([...Object.keys(current), ...Object.keys(incoming)])
   const next: Record<string, CommentThread[]> = {}
@@ -79,8 +84,7 @@ export function mergePersistedDrafts(
     const byId = new Map<string, CommentThread>()
     for (const thread of local) {
       const persistableDraft = thread.status === "draft" && hasCommentBody(thread)
-      // Incoming is the authoritative draft catalog; drop drafts it no longer lists.
-      if (persistableDraft && !remoteIds.has(thread.id)) continue
+      if (persistableDraft && !remoteIds.has(thread.id) && (options.cleared || sessionId in incoming)) continue
       byId.set(thread.id, thread)
     }
     for (const thread of remoteDrafts) {
@@ -104,6 +108,25 @@ export const useInlineCommentsStore = defineStore("inline-comments", () => {
   const pendingLocate = shallowRef<CommentLocateRequest | null>(null)
   let pulseTimer: ReturnType<typeof setTimeout> | undefined
   let writingStorage = false
+  // Sessions this window last wrote with drafts; used to emit [] tombstones.
+  let persistedDraftSessions = new Set(Object.keys(threadsBySession.value))
+
+  function writePersistedThreads(value: Record<string, CommentThread[]>): void {
+    const drafts = sanitizePersistedThreads(value)
+    if (!Object.keys(drafts).length) {
+      localStorage.removeItem(INLINE_COMMENTS_STORAGE_KEY)
+      persistedDraftSessions = new Set()
+      return
+    }
+    // Tombstone sessions that previously had drafts so peers drop them; omit
+    // sessions this window never persisted so stale writers cannot erase unseen drafts.
+    const next: Record<string, CommentThread[]> = { ...drafts }
+    for (const sessionId of persistedDraftSessions) {
+      if (!(sessionId in next)) next[sessionId] = []
+    }
+    localStorage.setItem(INLINE_COMMENTS_STORAGE_KEY, JSON.stringify(next))
+    persistedDraftSessions = new Set(Object.keys(drafts))
+  }
 
   watch(threadsBySession, (value) => {
     writingStorage = true
@@ -113,12 +136,13 @@ export const useInlineCommentsStore = defineStore("inline-comments", () => {
 
   useEventListener(window, "storage", (event: StorageEvent) => {
     if (writingStorage || event.key !== INLINE_COMMENTS_STORAGE_KEY) return
+    const cleared = event.newValue === null
     let incoming: Record<string, CommentThread[]> = {}
     if (event.newValue) {
-      try { incoming = sanitizePersistedThreads(JSON.parse(event.newValue)) }
+      try { incoming = sanitizePersistedThreads(JSON.parse(event.newValue), { keepTombstones: true }) }
       catch { return }
     }
-    threadsBySession.value = mergePersistedDrafts(threadsBySession.value, incoming)
+    threadsBySession.value = mergePersistedDrafts(threadsBySession.value, incoming, { cleared })
   })
 
   const threadsForSession = (sessionId: string) => threadsBySession.value[sessionId] ?? []
