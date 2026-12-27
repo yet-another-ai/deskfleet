@@ -9,7 +9,10 @@ import { MUX_FRAME_BYTES, MUX_HEADER_BYTES, MUX_WINDOW_BYTES } from "../../packa
 
 const sessionId = "shell"
 // Force the producer to exhaust stream credit and resume on consumption.
-const page = [{ seq: "1", text: "x".repeat(2 * MUX_WINDOW_BYTES) }]
+const gatePage = [{ seq: "1", text: "x".repeat(2 * MUX_WINDOW_BYTES) }]
+// Non-gate comparisons keep Agent traffic constant without saturating the peer.
+const comparePage = [{ seq: "1", text: "x".repeat(4 * 1024) }]
+let historyPage = gatePage
 
 /** Only the journal and PTY are fixtures. Keep ACP and terminal framing, request
  * queues, credit and acknowledgement paths live on the file transfer's peer. */
@@ -21,7 +24,7 @@ export function acceptMixedStream(stream: MuxStream) {
       onEvent: () => () => {},
       async handle(method) {
         assert.equal(method, "_deskfleet/session/history")
-        return page
+        return historyPage
       },
     }, { kind: "user", userId: "benchmark" }, data => stream.send(data), failed, MUX_FRAME_BYTES - MUX_HEADER_BYTES)
     return {
@@ -56,11 +59,16 @@ function distribution(samples: number[]) {
   return { count: sorted.length, p99Ms: sorted[Math.ceil(sorted.length * .99) - 1]!, maxMs: sorted.at(-1)! }
 }
 
-export async function mixedLoad(registry: MachineMuxRegistry, target: MuxTarget) {
+export type TerminalScenario = "none" | "silent" | "typing" | "closed"
+
+type MixedRunner = (direction: string, transfer: () => Promise<void>) => Promise<void>
+
+async function prepareMixed(registry: MachineMuxRegistry, target: MuxTarget, scenario: TerminalScenario) {
   const agent = await registry.open(target, "agent")
-  const terminal = await registry.open(target, "terminal")
-  assert.ok(agent && terminal, "Mixed traffic requires fixed4-v1")
-  let ready = false, received = 0, issued = 0, history = 0, requested = 0
+  assert.ok(agent, "Mixed traffic requires fixed4-v1")
+  let terminal = scenario === "none" ? undefined : await registry.open(target, "terminal")
+  if (scenario !== "none") assert.ok(terminal, "Mixed traffic requires fixed4-v1")
+  let ready = scenario === "none", received = 0, issued = 0, history = 0, requested = 0
   let failure: unknown, line = ""
   let sent: number[] = [], latencies: number[] = [], gaps: number[] = [], last = 0
   function failed(error: unknown) { failure ??= error }
@@ -73,7 +81,8 @@ export async function mixedLoad(registry: MachineMuxRegistry, target: MuxTarget)
     }
     if (failure) throw failure
   }
-  agent.onClose = terminal.onClose = error => failed(error ?? new Error("Mux stream closed"))
+  agent.onClose = error => failed(error ?? new Error("Mux stream closed"))
+  if (terminal) terminal.onClose = error => failed(error ?? new Error("Mux stream closed"))
   agent.onData = data => {
     assert.ok(data instanceof Uint8Array)
     line += Buffer.from(data).toString()
@@ -82,48 +91,132 @@ export async function mixedLoad(registry: MachineMuxRegistry, target: MuxTarget)
     line = ""
     assert.equal(message.id, history + 1)
     if (message.id === 1) assert.equal(message.result.protocolVersion, 1)
-    else assert.deepEqual(message.result, page)
+    else assert.deepEqual(message.result, historyPage)
     history++
   }
-  terminal.onData = data => {
-    const message = JSON.parse(String(data))
-    if (message.event) {
-      if (message.event.kind === "ready") ready = true
-      return
+  if (terminal) {
+    terminal.onData = data => {
+      const message = JSON.parse(String(data))
+      if (message.event) {
+        if (message.event.kind === "ready") ready = true
+        return
+      }
+      assert.equal(message.error, undefined)
+      if (message.id === 0) return
+      const now = performance.now()
+      assert.equal(message.id, received + 1)
+      received++
+      gaps.push(now - last)
+      last = now
+      latencies.push(now - sent[latencies.length]!)
     }
-    assert.equal(message.error, undefined)
-    if (message.id === 0) return
-    const now = performance.now()
-    assert.equal(message.id, received + 1)
-    received++
-    gaps.push(now - last)
-    last = now
-    latencies.push(now - sent[latencies.length]!)
   }
   const rpc = (method: string, params: object) => agent.send(Buffer.from(JSON.stringify({ jsonrpc: "2.0", id: ++requested, method, params }) + "\n"))
   await rpc("initialize", { protocolVersion: 1 })
-  await terminal.send(JSON.stringify({ id: 0, method: "attach", params: { sessionId } }))
-  await until(() => ready && history === 1)
-
-  return async (direction: string, transfer: () => Promise<void>) => {
-    const initial = history
-    sent = []; latencies = []; gaps = []
-    last = performance.now()
-    const timer = setInterval(() => {
-      if (failure) return
+  if (terminal) {
+    await terminal.send(JSON.stringify({ id: 0, method: "attach", params: { sessionId } }))
+    await until(() => ready && history === 1)
+    if (scenario === "closed") {
+      terminal.onClose = undefined
+      terminal.close()
+      terminal = undefined
+    }
+  } else {
+    await until(() => history === 1)
+  }
+  return {
+    failed, until, rpc,
+    metrics: () => ({ received, issued, history, requested, sent, latencies, gaps }),
+    resetMetrics() { sent = []; latencies = []; gaps = []; last = performance.now() },
+    issueInput() {
+      assert.ok(terminal)
       sent.push(performance.now())
       void terminal.send(JSON.stringify({ id: ++issued, method: "input", params: { sessionId, data: "eA==" } })).catch(failed)
-      if (requested === history) void rpc("_deskfleet/session/history", { sessionId, afterSeq: "0" }).catch(failed)
+    },
+  }
+}
+
+/** Active mixed load used by the Linux TURN gate: 16 ms terminal input plus Agent history. */
+export async function mixedLoad(registry: MachineMuxRegistry, target: MuxTarget): Promise<MixedRunner> {
+  historyPage = gatePage
+  const mixed = await prepareMixed(registry, target, "typing")
+  return async (direction, transfer) => {
+    const initial = mixed.metrics().history
+    mixed.resetMetrics()
+    const timer = setInterval(() => {
+      mixed.issueInput()
+      const { requested, history } = mixed.metrics()
+      if (requested === history) void mixed.rpc("_deskfleet/session/history", { sessionId, afterSeq: "0" }).catch(mixed.failed)
     }, 16)
     try { await transfer() }
     finally { clearInterval(timer) }
-    const during = gaps.length, historyDuring = history - initial
-    await until(() => received === issued && requested === history)
-    const receiveGaps = distribution(gaps), roundTrip = distribution(latencies)
+    const during = mixed.metrics().gaps.length, historyDuring = mixed.metrics().history - initial
+    await mixed.until(() => {
+      const { received, issued, requested, history } = mixed.metrics()
+      return received === issued && requested === history
+    })
+    const receiveGaps = distribution(mixed.metrics().gaps), roundTrip = distribution(mixed.metrics().latencies)
     console.log(JSON.stringify({ event: "mixed-mux", direction, historyPages: historyDuring, during, receiveGaps, roundTrip }))
     assert.ok(historyDuring > 0 && during >= 20, "Insufficient history or terminal progress under load")
-    assert.equal(received, issued)
+    assert.equal(mixed.metrics().received, mixed.metrics().issued)
     assert.ok(receiveGaps.p99Ms < 1000, "Interactive p99 gap exceeded 1000 ms")
     assert.ok(roundTrip.maxMs < 5000, "Interactive traffic stalled for 5 seconds")
+  }
+}
+
+/** Non-gate comparison: constant Agent load with none/silent/typing/closed terminal states. */
+export async function terminalScenarioLoad(registry: MachineMuxRegistry, target: MuxTarget, scenario: TerminalScenario): Promise<MixedRunner> {
+  historyPage = comparePage
+  const mixed = await prepareMixed(registry, target, scenario)
+  return async (direction, transfer) => {
+    const initial = mixed.metrics().history
+    mixed.resetMetrics()
+    let firstResumeMs: number | undefined
+    let transferFinished = false
+    const historyTimer = setInterval(() => {
+      const { requested, history } = mixed.metrics()
+      if (requested === history) void mixed.rpc("_deskfleet/session/history", { sessionId, afterSeq: "0" }).catch(mixed.failed)
+    }, 16)
+    let typingTimer: ReturnType<typeof setInterval> | undefined
+    const transferPromise = transfer().finally(() => { transferFinished = true })
+    if (scenario === "typing") {
+      const idleStarted = performance.now()
+      // Remain silent while bulk traffic is in flight, then measure the first keystroke.
+      while (!transferFinished && performance.now() - idleStarted < 250) await delay(10)
+      if (!transferFinished) {
+        mixed.resetMetrics()
+        mixed.issueInput()
+        await mixed.until(() => mixed.metrics().received >= 1 || transferFinished)
+        firstResumeMs = mixed.metrics().latencies[0]
+        if (firstResumeMs !== undefined) {
+          console.log(JSON.stringify({ event: "terminal-resume", direction, scenario, firstInputRoundTripMs: firstResumeMs, idleBeforeResumeMs: performance.now() - idleStarted }))
+        }
+        typingTimer = setInterval(() => { if (!transferFinished) mixed.issueInput() }, 16)
+      }
+    }
+    try { await transferPromise }
+    finally {
+      clearInterval(historyTimer)
+      if (typingTimer) clearInterval(typingTimer)
+    }
+    const historyDuring = mixed.metrics().history - initial
+    if (scenario === "typing") {
+      await mixed.until(() => {
+        const { received, issued, requested, history } = mixed.metrics()
+        return received === issued && requested === history
+      })
+      const { gaps, latencies, received, issued } = mixed.metrics()
+      const receiveGaps = gaps.length ? distribution(gaps) : undefined
+      const roundTrip = latencies.length ? distribution(latencies) : undefined
+      console.log(JSON.stringify({ event: "mixed-mux", direction, scenario, historyPages: historyDuring, during: gaps.length, receiveGaps, roundTrip, firstInputRoundTripMs: firstResumeMs }))
+      assert.ok(historyDuring > 0, "Insufficient history progress under load")
+      assert.equal(received, issued)
+      if (receiveGaps) assert.ok(receiveGaps.p99Ms < 1000, "Interactive p99 gap exceeded 1000 ms")
+      if (roundTrip) assert.ok(roundTrip.maxMs < 5000, "Interactive traffic stalled for 5 seconds")
+    } else {
+      await mixed.until(() => mixed.metrics().requested === mixed.metrics().history)
+      console.log(JSON.stringify({ event: "mixed-mux", direction, scenario, historyPages: historyDuring, during: 0 }))
+      assert.ok(historyDuring > 0, "Insufficient history progress under load")
+    }
   }
 }

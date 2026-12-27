@@ -1,5 +1,5 @@
 import { afterEach, expect, test, vi } from "vitest"
-import { MuxConnection, type MuxStream } from "./connection.ts"
+import { MuxConnection, MUX_TERMINAL_IDLE_MS, type MuxStream } from "./connection.ts"
 import { MUX_BULK_WINDOW_BYTES, MUX_FRAME_BYTES, MUX_HEADER_BYTES, MUX_LABELS, MUX_MAX_STREAMS, MUX_MESSAGE_BYTES, MUX_STREAM_QUEUE_BYTES, MUX_WINDOW_BYTES, decodeMuxControl, decodeMuxFrame, encodeMuxControl, encodeMuxFrame, muxFrameCost, type MuxLane } from "@deskfleet/protocol/mux"
 
 const connections: MuxConnection[] = []
@@ -124,6 +124,9 @@ test.each(["local", "remote"])("paces file sends until %s terminal close release
   const fixture = pair()
   const files = fixture.client.open("files"), terminal = fixture.client.open("terminal")
   await Promise.all([files.ready, terminal.ready])
+  // Typing activates shared-window pacing; an idle attached terminal does not.
+  await terminal.send("active")
+  await settle()
   // No receiver is installed yet, so no consumption credit can arrive.
   const sends = Array.from({ length: 4 }, () => files.send(new Uint8Array(65468)))
   await settle()
@@ -137,10 +140,53 @@ test.each(["local", "remote"])("paces file sends until %s terminal close release
   expect(files.bufferedAmount).toBe(0)
 })
 
+test("an idle attached terminal leaves the negotiated bulk window available", async () => {
+  const fixture = pair()
+  const files = fixture.client.open("files"), terminal = fixture.client.open("terminal")
+  await Promise.all([files.ready, terminal.ready])
+  const sends = Array.from({ length: 4 }, () => files.send(new Uint8Array(65468)))
+  await settle()
+  const bulkBytes = () => fixture.packets.filter(packet => packet.lane === "bulk").reduce((sum, packet) => sum + packet.data.length, 0)
+  expect(bulkBytes()).toBe(4 * 65536)
+  await Promise.all(sends)
+  expect(files.bufferedAmount).toBe(0)
+  expect(terminal.state).toBe("open")
+})
+
+test("resumed terminal typing re-applies pacing and idle expiry releases it", async () => {
+  vi.useFakeTimers()
+  try {
+    const fixture = pair()
+    const files = fixture.client.open("files"), terminal = fixture.client.open("terminal")
+    await Promise.all([files.ready, terminal.ready])
+    const bulkBytes = () => fixture.packets.filter(packet => packet.lane === "bulk").reduce((sum, packet) => sum + packet.data.length, 0)
+    const first = Array.from({ length: 4 }, () => files.send(new Uint8Array(65468)))
+    await settle()
+    expect(bulkBytes()).toBe(4 * 65536)
+    await Promise.all(first)
+    await terminal.send("resume")
+    await settle()
+    // Prior unacknowledged bulk already exceeds the shared window, so pacing blocks.
+    const paced = Array.from({ length: 4 }, () => files.send(new Uint8Array(65468)))
+    await settle()
+    expect(bulkBytes()).toBe(4 * 65536)
+    expect(files.bufferedAmount).toBeGreaterThan(0)
+    await vi.advanceTimersByTimeAsync(MUX_TERMINAL_IDLE_MS)
+    await settle()
+    await Promise.all(paced)
+    expect(bulkBytes()).toBe(8 * 65536)
+    expect(files.bufferedAmount).toBe(0)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
 test.each(["agent", "files"] as const)("the largest valid %s message can drain while a terminal is attached", async purpose => {
   const fixture = pair()
   const stream = fixture.client.open(purpose), terminal = fixture.client.open("terminal")
   await Promise.all([stream.ready, terminal.ready])
+  await terminal.send("active")
+  await settle()
   // Reject oversize data before spending sequence or queue capacity.
   await expect(stream.send(new Uint8Array(MUX_MESSAGE_BYTES + 1))).rejects.toThrow("64 KiB")
   await stream.send(new Uint8Array(MUX_MESSAGE_BYTES))
