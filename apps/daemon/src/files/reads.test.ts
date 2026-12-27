@@ -5,12 +5,13 @@ import { syncBuiltinESMExports } from "node:module"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test, { type TestContext } from "node:test"
+import { setImmediate as nextTurn } from "node:timers/promises"
 import { FILE_CHUNK_BYTES, FILE_MAX_OPEN_READS } from "@deskfleet/protocol/files"
-import { FilesService } from "./service.ts"
+import { FILE_TRANSFER_IDLE_MS, FilesService } from "./service.ts"
 
-async function fixture(context: TestContext, bytes = Buffer.alloc(FILE_CHUNK_BYTES * 2 + 3, 42)) {
+async function fixture(context: TestContext, bytes = Buffer.alloc(FILE_CHUNK_BYTES * 2 + 3, 42), options?: { idleMs?: number }) {
   const directory = await realpath(await mkdtemp(join(tmpdir(), "deskfleet-file-reads-")))
-  const path = join(directory, "source.bin"), service = new FilesService()
+  const path = join(directory, "source.bin"), service = new FilesService(undefined, undefined, undefined, undefined, options)
   await writeFile(path, bytes)
   const file = (await service.call("stat", { path })).value
   const handles: FileHandle[] = [], originalOpen = fs.promises.open
@@ -107,4 +108,52 @@ test("read sessions are path-bound, bounded per peer, and all close with the end
   assert.equal(handles.length, FILE_MAX_OPEN_READS)
   await service.close()
   assert.ok(handles.every(handle => handle.fd === -1))
+})
+
+test("idle read sessions expire, close their handles, and free the open-read cap", async context => {
+  context.mock.timers.enable({ apis: ["setTimeout"] })
+  const { path, service, handles } = await fixture(context, undefined, { idleMs: FILE_TRANSFER_IDLE_MS })
+  const opened = await Promise.all(Array.from({ length: FILE_MAX_OPEN_READS }, () => service.call("openRead", { path })))
+  await assert.rejects(service.call("openRead", { path }), { code: "busy" })
+  assert.equal(handles.length, FILE_MAX_OPEN_READS)
+  context.mock.timers.tick(FILE_TRANSFER_IDLE_MS - 1)
+  await assert.rejects(service.call("openRead", { path }), { code: "busy" })
+  context.mock.timers.tick(1)
+  await nextTurn()
+  // Drain the shared file queue so idle releases finish before the next open.
+  await service.call("stat", { path })
+  assert.ok(handles.every(handle => handle.fd === -1))
+  await assert.rejects(service.call("read", { path, readId: opened[0]!.value.readId, offset: 0, length: 1 }), { code: "not_found" })
+  const { readId } = (await service.call("openRead", { path })).value
+  await service.call("closeRead", { readId })
+})
+
+test("chunk activity renews a read session's idle lease", async context => {
+  context.mock.timers.enable({ apis: ["setTimeout"] })
+  const { path, service, file, handles } = await fixture(context, undefined, { idleMs: FILE_TRANSFER_IDLE_MS })
+  const { readId } = (await service.call("openRead", { path })).value
+  context.mock.timers.tick(FILE_TRANSFER_IDLE_MS - 1)
+  await service.call("read", { path, readId, offset: 0, length: 1, modifiedAt: file.modifiedAt })
+  context.mock.timers.tick(FILE_TRANSFER_IDLE_MS - 1)
+  await service.call("stat", { path })
+  assert.equal(handles[0]!.fd >= 0, true)
+  await service.call("read", { path, readId, offset: 1, length: 1, modifiedAt: file.modifiedAt })
+  context.mock.timers.tick(FILE_TRANSFER_IDLE_MS)
+  await nextTurn()
+  await service.call("stat", { path })
+  assert.equal(handles[0]!.fd, -1)
+  await assert.rejects(service.call("read", { path, readId, offset: 0, length: 1 }), { code: "not_found" })
+  assert.equal((await service.call("closeRead", { readId })).value, null)
+})
+
+test("a failing read attempt still renews the idle lease before throwing", async context => {
+  context.mock.timers.enable({ apis: ["setTimeout"] })
+  const { directory, path, service, handles } = await fixture(context, undefined, { idleMs: FILE_TRANSFER_IDLE_MS })
+  const { readId } = (await service.call("openRead", { path })).value
+  context.mock.timers.tick(FILE_TRANSFER_IDLE_MS - 1)
+  await assert.rejects(service.call("read", { path: join(directory, "other.bin"), readId, offset: 0, length: 1 }), { code: "invalid" })
+  context.mock.timers.tick(FILE_TRANSFER_IDLE_MS - 1)
+  await service.call("stat", { path })
+  assert.equal(handles[0]!.fd >= 0, true)
+  await service.call("closeRead", { readId })
 })

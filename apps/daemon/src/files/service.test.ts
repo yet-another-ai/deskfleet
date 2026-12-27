@@ -6,8 +6,9 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import test, { type TestContext } from "node:test"
+import { setImmediate as nextTurn } from "node:timers/promises"
 import { FILE_CHUNK_BYTES } from "@deskfleet/protocol/files"
-import { FilesService } from "./service.ts"
+import { FILE_TRANSFER_IDLE_MS, FilesService } from "./service.ts"
 import { SessionAttachments } from "../agent/attachments.ts"
 
 test("scheme-less Windows drive pathnames convert through fileURLToPath", () => {
@@ -19,7 +20,7 @@ test("scheme-less Windows drive pathnames convert through fileURLToPath", () => 
   assert.doesNotMatch("/projects/image.png", /^\/[a-z]:[\\/]/iu)
 })
 
-async function fixture(context: TestContext) {
+async function fixture(context: TestContext, options?: { idleMs?: number }) {
   const directory = await realpath(await mkdtemp(join(tmpdir(), "deskfleet-files-")))
   const attachments = join(directory, "session-attachments")
   const service = new FilesService(async id => {
@@ -31,7 +32,7 @@ async function fixture(context: TestContext) {
   }, async draftId => {
     assert.equal(draftId, "550e8400-e29b-41d4-a716-446655440000")
     return join(attachments, ".drafts", draftId)
-  })
+  }, undefined, options)
   context.after(async () => { await service.close(); await rm(directory, { recursive: true, force: true }) })
   return { directory, attachments, service }
 }
@@ -125,6 +126,60 @@ test("staging rejects traversal, out-of-order writes and cleans cancellation", a
   await service.close()
   assert.deepEqual(await readdir(directory), [])
   await assert.rejects(service.call("list", { path: directory }), { code: "closed" })
+})
+
+test("idle uploads expire staging and free the active-transfer cap after abandoned starts", async context => {
+  context.mock.timers.enable({ apis: ["setTimeout"] })
+  const { directory, service } = await fixture(context, { idleMs: FILE_TRANSFER_IDLE_MS })
+  const started = await Promise.all(Array.from({ length: 32 }, (_, index) =>
+    service.call("begin", { directory, name: `abandoned-${index}.bin`, kind: "file", conflict: "ask" })))
+  assert.equal(started.length, 32)
+  await assert.rejects(service.call("begin", { directory, name: "overflow.bin", kind: "file", conflict: "ask" }), {
+    code: "busy",
+    message: /Too many active transfers/,
+  })
+  assert.equal((await readdir(directory)).filter(name => name.startsWith(".deskfleet-transfer-")).length, 32)
+  context.mock.timers.tick(FILE_TRANSFER_IDLE_MS - 1)
+  await assert.rejects(service.call("begin", { directory, name: "still-full.bin", kind: "file", conflict: "ask" }), { code: "busy" })
+  context.mock.timers.tick(1)
+  await nextTurn()
+  await service.call("list", { path: directory })
+  assert.deepEqual(await readdir(directory), [])
+  const recovered = (await service.call("begin", { directory, name: "recovered.bin", kind: "file", conflict: "ask" })).value
+  assert.equal(recovered.skipped, false)
+  await service.call("abort", { transferId: recovered.transferId })
+})
+
+test("upload chunk activity renews the idle lease instead of aborting a live transfer", async context => {
+  context.mock.timers.enable({ apis: ["setTimeout"] })
+  const { directory, service } = await fixture(context, { idleMs: FILE_TRANSFER_IDLE_MS })
+  const { transferId } = (await service.call("begin", { directory, name: "live.bin", kind: "file", conflict: "ask" })).value
+  context.mock.timers.tick(FILE_TRANSFER_IDLE_MS - 1)
+  await service.call("write", { transferId, path: "", offset: 0 }, Buffer.from("chunk"))
+  context.mock.timers.tick(FILE_TRANSFER_IDLE_MS - 1)
+  await service.call("list", { path: directory })
+  assert.equal((await readdir(directory)).filter(name => name.startsWith(".deskfleet-transfer-")).length, 1)
+  await service.call("finish", { transferId, path: "", size: 5 })
+  context.mock.timers.tick(FILE_TRANSFER_IDLE_MS)
+  await nextTurn()
+  await service.call("list", { path: directory })
+  assert.deepEqual(await readdir(directory), [])
+  await assert.rejects(service.call("commit", { transferId }), { code: "not_found" })
+})
+
+test("failed writes and idempotent mkdir still renew the upload idle lease", async context => {
+  context.mock.timers.enable({ apis: ["setTimeout"] })
+  const { directory, service } = await fixture(context, { idleMs: FILE_TRANSFER_IDLE_MS })
+  const { transferId } = (await service.call("begin", { directory, name: "folder", kind: "directory", conflict: "ask" })).value
+  await service.call("mkdir", { transferId, path: "nested" })
+  context.mock.timers.tick(FILE_TRANSFER_IDLE_MS - 1)
+  await service.call("mkdir", { transferId, path: "nested" })
+  context.mock.timers.tick(FILE_TRANSFER_IDLE_MS - 1)
+  await assert.rejects(service.call("write", { transferId, path: "nested/file.bin", offset: 1 }, Buffer.from("x")), /offset/)
+  context.mock.timers.tick(FILE_TRANSFER_IDLE_MS - 1)
+  await service.call("list", { path: directory })
+  assert.equal((await readdir(directory)).filter(name => name.startsWith(".deskfleet-transfer-")).length, 1)
+  await service.call("abort", { transferId })
 })
 
 test("conflicts ask by default, skip, rename or explicitly replace", async context => {

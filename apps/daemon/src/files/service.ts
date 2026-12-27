@@ -1,16 +1,19 @@
 import { readdir } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import type { FileCallOptions, FileEndpoint, FileMethod, FileMethods, FileReply } from "@deskfleet/protocol/files"
+import { type FileIdleOptions } from "./idle.ts"
 import { absolutePath, defaultDirectory, fileEntry, fileError, fileRoots, sessionResourcePath } from "./paths.ts"
 import { FileReads } from "./reads.ts"
 import { FileUploads } from "./uploads.ts"
+
+export { FILE_TRANSFER_IDLE_MS } from "./idle.ts"
 
 /** Machine-local file access shared by authorized peers and the local desktop host. */
 export class FilesService implements FileEndpoint {
   readonly #sessionDirectory?: (sessionId: string) => Promise<string>
   readonly #attachmentGrant?: (path: string) => string
   readonly #uploads: FileUploads
-  readonly #reads = new FileReads()
+  readonly #reads: FileReads
   #running: Promise<unknown> = Promise.resolve()
   #closed = false
 
@@ -19,10 +22,20 @@ export class FilesService implements FileEndpoint {
     sessionAttachmentDirectory?: (sessionId: string) => Promise<string>,
     draftAttachmentDirectory?: (draftId: string) => Promise<string>,
     attachmentGrant?: (path: string) => string,
+    options: FileIdleOptions = {},
   ) {
     this.#attachmentGrant = attachmentGrant
     this.#sessionDirectory = sessionDirectory
-    this.#uploads = new FileUploads(sessionAttachmentDirectory, draftAttachmentDirectory)
+    const idle: FileIdleOptions = {
+      idleMs: options.idleMs,
+      now: options.now,
+      enqueue: work => {
+        if (this.#closed) return
+        this.#running = this.#running.then(work).catch(() => {})
+      },
+    }
+    this.#reads = new FileReads(idle)
+    this.#uploads = new FileUploads(sessionAttachmentDirectory, draftAttachmentDirectory, idle)
   }
 
   ownsCleanup(method: unknown, params: Record<string, unknown> | undefined, owner: string): boolean {
@@ -92,6 +105,9 @@ export class FilesService implements FileEndpoint {
 
   async close(): Promise<void> {
     this.#closed = true
+    // Drop idle timers before draining so expiry cannot enqueue after this await starts.
+    this.#reads.disarmIdle()
+    this.#uploads.disarmIdle()
     await this.#running
     await Promise.all([this.#reads.close(), this.#uploads.close()])
   }
