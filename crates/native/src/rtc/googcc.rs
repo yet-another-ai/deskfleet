@@ -3,6 +3,7 @@
 
 mod history;
 mod transport;
+mod twcc;
 
 use std::collections::HashMap;
 use std::sync::{Arc, mpsc};
@@ -19,12 +20,12 @@ use goog_cc::{
     units::{DataRate, TimeDelta, Timestamp},
 };
 use parking_lot::Mutex;
-use rtc::interceptor::Acknowledgement;
 use tokio::sync::watch;
 
 use super::{INITIAL_BITRATE_BPS, PYROWAVE_INITIAL_BITRATE_BPS, VideoCodec};
 use history::History;
 use transport::Transport;
+use twcc::Acknowledgement;
 
 type ProbeKey = (Instant, u32, u16);
 

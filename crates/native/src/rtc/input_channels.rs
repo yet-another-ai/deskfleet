@@ -21,11 +21,11 @@ impl Peer {
             .pc
             .create_data_channel(
                 DESKTOP_POINTER_CHANNEL,
-                Some(RTCDataChannelInit {
-                    ordered: false,
-                    max_retransmits: Some(0),
-                    ..Default::default()
-                }),
+                Some(
+                    RTCDataChannelInit::default()
+                        .with_ordered(false)
+                        .with_max_retransmits(0),
+                ),
             )
             .await?;
         if let Err(error) =

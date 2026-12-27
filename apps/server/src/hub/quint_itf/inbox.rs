@@ -25,12 +25,11 @@ async fn run(states: &[Value]) {
         .unwrap();
 
     let (controls, mut deliveries) = mpsc::channel(1);
-    let mut stalled = None;
     let mut barrier = None;
     let mut delivered = false;
     let mut refreshed = BTreeSet::new();
     for (prev, state) in states.iter().zip(&states[1..]) {
-        // Reset the cooperative scheduling budget before polling a gated send.
+        // Let the per-viewer delivery task run and reset the budget for the fence poll.
         tokio::task::yield_now().await;
         match state["op"].as_str().unwrap() {
             "command" => {
@@ -44,20 +43,18 @@ async fn run(states: &[Value]) {
                 )
                 .await
                 .unwrap();
-                let mut send = Box::pin(hub.dispatch(deliveries.try_recv().unwrap().envelope));
-                if state["stalled"] == true {
-                    assert!(futures_util::poll!(&mut send).is_pending());
-                    stalled = Some(send);
-                } else {
-                    send.await.unwrap();
-                    delivered = matches!(slow.try_recv(), Ok(ControlMessage::Pong));
+                // Dispatch must finish even while Ping fills the slow socket.
+                hub.dispatch(deliveries.try_recv().unwrap().envelope)
+                    .await
+                    .unwrap();
+                if state["stalled"] == false {
+                    delivered = matches!(slow.recv().await, Some(ControlMessage::Pong));
                 }
             }
             "release" => {
                 assert!(matches!(slow.try_recv(), Ok(ControlMessage::Ping)));
-                if let Some(send) = stalled.take() {
-                    send.await.unwrap();
-                    delivered = matches!(slow.try_recv(), Ok(ControlMessage::Pong));
+                if state["control"] == true {
+                    delivered = matches!(slow.recv().await, Some(ControlMessage::Pong));
                 }
             }
             "hint" => {

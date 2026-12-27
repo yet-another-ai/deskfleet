@@ -1,5 +1,53 @@
 use super::*;
 
+/// Match the viewer WebSocket outbox command budget so a healthy socket can
+/// accept a revoke burst without being closed, while a stalled socket cannot
+/// retain an unbounded backlog behind `CRITICAL_SEND_TIMEOUT`.
+const CLIENT_DELIVERY_QUEUE: usize = 128;
+const CRITICAL_SEND_TIMEOUT: Duration = Duration::from_secs(30);
+
+#[derive(Clone)]
+pub(super) struct ClientDelivery {
+    queue: tokio::sync::mpsc::Sender<ControlMessage>,
+}
+
+/// Drain critical viewer messages on a dedicated task so a full outbound socket
+/// can wait up to [`CRITICAL_SEND_TIMEOUT`] without head-of-line blocking other
+/// clients or daemon `Request`/`Response` envelopes on this API node.
+pub(super) fn spawn_client_delivery(
+    sender: Sender,
+    shutdown: watch::Sender<Option<u16>>,
+) -> ClientDelivery {
+    let (tx, mut rx) = tokio::sync::mpsc::channel(CLIENT_DELIVERY_QUEUE);
+    tokio::spawn(async move {
+        while let Some(message) = rx.recv().await {
+            deliver_client(sender.clone(), shutdown.clone(), message).await;
+        }
+    });
+    ClientDelivery { queue: tx }
+}
+
+fn enqueue_client(
+    sender: &Sender,
+    deliveries: &ClientDelivery,
+    shutdown: &watch::Sender<Option<u16>>,
+    message: ControlMessage,
+) {
+    // Hints and ICE candidates never wait on CRITICAL_SEND_TIMEOUT. Keep them
+    // on the outbox's coalescing/drop paths so negotiation and refresh traffic
+    // are not delayed behind a blocked critical send for this socket.
+    if !outbox::waits_for_capacity(&message) {
+        let _ = sender.try_send(message);
+        return;
+    }
+    // Serialize only capacity-waiting commands per socket. Overflow means this
+    // viewer is already deeper than its outbound command budget.
+    if deliveries.queue.try_send(message).is_err() {
+        tracing::warn!("client control delivery queue saturated");
+        let _ = shutdown.send(Some(1012));
+    }
+}
+
 /// Bound shutdown and renew safety-net database work below lease/heartbeat budgets.
 const DATABASE_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -157,18 +205,22 @@ impl Hub {
                             clients
                                 .values()
                                 .filter(|client| audience.matches(login, &client.user_id))
-                                .map(|client| (client.sender.clone(), client.shutdown.clone()))
+                                .map(|client| {
+                                    (
+                                        client.sender.clone(),
+                                        client.deliveries.clone(),
+                                        client.shutdown.clone(),
+                                    )
+                                })
                         })
                         .collect::<Vec<_>>()
                 };
-                // Hints coalesce immediately. A critical event may wait for its
-                // own socket, without holding routes or stalling other viewers.
-                futures_util::future::join_all(
-                    deliveries.into_iter().map(|(sender, shutdown)| {
-                        deliver_client(sender, shutdown, message.clone())
-                    }),
-                )
-                .await;
+                // Hand off critical waits to each viewer's serial delivery task.
+                // A stalled socket waits up to CRITICAL_SEND_TIMEOUT there without
+                // blocking other clients or daemon envelopes on this node.
+                for (sender, deliveries, shutdown) in deliveries {
+                    enqueue_client(&sender, &deliveries, &shutdown, message.clone());
+                }
             }
             Envelope::Revoke { peers, reason } => {
                 let deliveries = {
@@ -201,6 +253,7 @@ impl Hub {
                                 if client.user_id == peer.actor.user_id {
                                     deliveries.push((
                                         client.sender.clone(),
+                                        client.deliveries.clone(),
                                         client.shutdown.clone(),
                                         message.clone(),
                                     ));
@@ -210,12 +263,9 @@ impl Hub {
                     }
                     deliveries
                 };
-                futures_util::future::join_all(
-                    deliveries.into_iter().map(|(sender, shutdown, message)| {
-                        deliver_client(sender, shutdown, message)
-                    }),
-                )
-                .await;
+                for (sender, deliveries, shutdown, message) in deliveries {
+                    enqueue_client(&sender, &deliveries, &shutdown, message);
+                }
             }
             Envelope::Disconnect { audience } => {
                 let routes = self.inner.lock().await;
@@ -475,7 +525,7 @@ async fn deliver_client(
     shutdown: watch::Sender<Option<u16>>,
     message: ControlMessage,
 ) {
-    if tokio::time::timeout(Duration::from_secs(30), sender.send(message))
+    if tokio::time::timeout(CRITICAL_SEND_TIMEOUT, sender.send(message))
         .await
         .is_err()
     {

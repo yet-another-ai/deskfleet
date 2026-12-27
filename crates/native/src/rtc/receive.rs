@@ -128,10 +128,9 @@ impl VideoReceiver {
         };
         let ssrc = self.ssrc.ok_or(PeerError::MissingTrack("received video"))?;
         track
-            .write_rtcp(vec![Box::new(PictureLossIndication {
-                sender_ssrc: 0,
-                media_ssrc: ssrc,
-            })])
+            .write_rtcp(vec![Box::new(
+                PictureLossIndication::default().with_media_ssrc(ssrc),
+            )])
             .await?;
         Ok(())
     }

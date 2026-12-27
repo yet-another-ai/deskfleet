@@ -213,7 +213,8 @@ async fn deliver(hub: &Hub) -> Result<()> {
     // One bounded FIFO retains the order of all commands, grants and
     // revocations. Only stateless catalog and roster invalidations can pass
     // an occupied control sink. Presence carries state and stays ordered.
-    // Both sides share the lease lifetime, with no detached delivery tasks.
+    // Client fan-out waits on per-socket delivery tasks so a stalled viewer
+    // cannot head-of-line block daemon Request/Response on this node.
     let (tx, mut rx) = mpsc::channel::<OrderedDelivery>(32);
     let controls = async {
         while let Some(OrderedDelivery { envelope, fence }) = rx.recv().await {

@@ -540,6 +540,38 @@ async fn postgres_stalled_critical_delivery_closes_its_client_without_fencing_th
         )
         .await
         .unwrap();
+    let user = f
+        .store
+        .verified_user("stall@fixture.test", "Owner")
+        .await
+        .unwrap();
+    let team = f.store.create_team(&user.id, "Stall").await.unwrap();
+    let (machine, _) = f
+        .store
+        .enroll(
+            &user.id,
+            &team.id,
+            "Machine",
+            &uuid::Uuid::new_v4().to_string(),
+            "1",
+            serde_json::json!({}),
+            &deskfleet_control_store::secret(),
+        )
+        .await
+        .unwrap();
+    let (daemon_sender, mut daemon_messages) = super::super::mpsc::channel(8);
+    let (daemon_shutdown, daemon_stopped) = watch::channel(None);
+    f.hub
+        .add_daemon(
+            &machine.id,
+            &machine.team_id,
+            &machine.machine_id,
+            "daemon-socket",
+            daemon_sender,
+            daemon_shutdown,
+        )
+        .await
+        .unwrap();
     let sender = f.hub.inner.lock().await.clients["login"]["socket"]
         .sender
         .clone();
@@ -560,8 +592,8 @@ async fn postgres_stalled_critical_delivery_closes_its_client_without_fencing_th
             .unwrap(),
         Some(ControlMessage::PeerRevoked { .. })
     ));
-    // This hint arrives in a later poll while revocation is still waiting
-    // on the full socket. A second control message must stay in its FIFO.
+    // While revocation waits on the full socket, later envelopes for other
+    // audiences and daemon RPCs must still make progress on this node.
     f.publish(&Envelope::Notify {
         audience: Audience::Login("healthy".into()),
         message: ControlMessage::Ping,
@@ -576,12 +608,43 @@ async fn postgres_stalled_critical_delivery_closes_its_client_without_fencing_th
         },
     })
     .await;
+    // Hints bypass the per-client critical FIFO, so CatalogChanged may arrive
+    // before Ping even though Ping was published first.
+    let mut saw_ping = false;
+    let mut saw_catalog = false;
+    for _ in 0..2 {
+        match tokio::time::timeout(Duration::from_secs(2), healthy_messages.recv())
+            .await
+            .unwrap()
+        {
+            Some(ControlMessage::Ping) => saw_ping = true,
+            Some(ControlMessage::CatalogChanged {
+                session_id: Some(id),
+                ..
+            }) if id == "session" => saw_catalog = true,
+            other => panic!("unexpected healthy delivery while stalled: {other:?}"),
+        }
+    }
+    assert!(saw_ping && saw_catalog);
+    f.publish(&Envelope::Request {
+        source: f.node().into(),
+        registration_id: machine.id.clone(),
+        connection_id: "daemon-socket".into(),
+        expires_at: deskfleet_control_store::now_ms() + 60_000,
+        message: ControlMessage::Request {
+            id: "unblocked-request".into(),
+            method: "catalogList".into(),
+            params: serde_json::json!({}),
+            actor: None,
+        },
+    })
+    .await;
     assert!(matches!(
-        tokio::time::timeout(Duration::from_secs(2), healthy_messages.recv()).await.unwrap(),
-        Some(ControlMessage::CatalogChanged { session_id: Some(id), .. }) if id == "session"
+        tokio::time::timeout(Duration::from_secs(2), daemon_messages.recv())
+            .await
+            .unwrap(),
+        Some(ControlMessage::Request { ref id, .. }) if id == "unblocked-request"
     ));
-    // Logout is a barrier for later invalidations, including those fetched
-    // before the pending control sink has retired.
     f.publish(&Envelope::Disconnect {
         audience: Audience::Login("departed".into()),
     })
@@ -593,9 +656,15 @@ async fn postgres_stalled_critical_delivery_closes_its_client_without_fencing_th
         },
     })
     .await;
-    tokio::time::sleep(Duration::from_secs(6)).await;
-    assert!(healthy_messages.try_recv().is_err());
+    assert!(matches!(
+        tokio::time::timeout(Duration::from_secs(2), healthy_messages.recv())
+            .await
+            .unwrap(),
+        Some(ControlMessage::MachinesChanged { .. })
+    ));
     assert!(f.stopped.borrow().is_none());
+    assert!(healthy_stopped.borrow().is_none());
+    assert!(daemon_stopped.borrow().is_none());
     assert_eq!(
         *tokio::time::timeout(Duration::from_secs(30), f.stopped.wait_for(Option::is_some))
             .await
@@ -604,18 +673,7 @@ async fn postgres_stalled_critical_delivery_closes_its_client_without_fencing_th
         Some(1012)
     );
     assert!(healthy_stopped.borrow().is_none());
-    assert!(matches!(
-        tokio::time::timeout(Duration::from_secs(2), healthy_messages.recv())
-            .await
-            .unwrap(),
-        Some(ControlMessage::Ping)
-    ));
-    assert!(matches!(
-        tokio::time::timeout(Duration::from_secs(2), healthy_messages.recv())
-            .await
-            .unwrap(),
-        Some(ControlMessage::MachinesChanged { .. })
-    ));
+    assert!(daemon_stopped.borrow().is_none());
     assert!(f.hub.cluster.as_ref().unwrap().ready());
     f.close().await;
 }

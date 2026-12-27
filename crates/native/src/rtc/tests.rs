@@ -1,5 +1,6 @@
 use super::*;
 
+mod dtls;
 mod quint_itf;
 mod turn_relay;
 mod weak_network;
@@ -308,6 +309,8 @@ async fn headless_peers_exchange_binary_and_text_then_close() {
     let left = Peer::new(PeerConfig::default()).await.unwrap();
     let right = Peer::new(PeerConfig::default()).await.unwrap();
     connect(&left, &right).await;
+    dtls::assert_version(&left, DtlsVersion::V1_3).await;
+    dtls::assert_version(&right, DtlsVersion::V1_3).await;
 
     let binary = Bytes::from_static(&[0, 0xff, b'a']);
     left.send_data("operations", binary.clone()).await.unwrap();
@@ -542,18 +545,10 @@ async fn media_tracks_send_h265_and_opus_without_capture() {
         picture_loss_indication::PictureLossIndication,
     };
     let requests: Vec<Box<dyn rtc::rtcp::Packet>> = vec![
-        Box::new(PictureLossIndication {
-            sender_ssrc: 0,
-            media_ssrc: video_ssrc,
-        }),
-        Box::new(FullIntraRequest {
-            sender_ssrc: 0,
-            media_ssrc: 0,
-            fir: vec![FirEntry {
-                ssrc: video_ssrc,
-                sequence_number: 1,
-            }],
-        }),
+        Box::new(PictureLossIndication::default().with_media_ssrc(video_ssrc)),
+        Box::new(FullIntraRequest::default().with_fir(vec![
+            FirEntry::default().with_ssrc(video_ssrc).with_sequence_number(1),
+        ])),
     ];
     for request in requests {
         video_track
@@ -609,10 +604,9 @@ async fn media_tracks_use_the_payload_type_from_the_remote_offer() {
         let mut media = webrtc::peer_connection::MediaEngine::default();
         media
             .register_codec(
-                RTCRtpCodecParameters {
-                    rtp_codec: codecs::video_capability(codec),
-                    payload_type: 125,
-                },
+                RTCRtpCodecParameters::default()
+                    .with_rtp_codec(codecs::video_capability(codec))
+                    .with_payload_type(125),
                 RtpCodecKind::Video,
             )
             .unwrap();

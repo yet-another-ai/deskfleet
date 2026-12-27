@@ -220,6 +220,19 @@ handshake; SDP carries certificate fingerprints and ICE parameters, not those
 keys. See [RFC 8831](https://www.rfc-editor.org/rfc/rfc8831.html#section-5) and
 [RFC 5764](https://www.rfc-editor.org/rfc/rfc5764.html#section-4.2).
 
+Native peers prefer DTLS 1.3 with X25519MLKEM768, a hybrid of X25519 and
+ML-KEM-768. Listing it first makes the DTLS client send a hybrid key share
+in its initial handshake. Browser clients use their own WebRTC stack.
+Peers without a common hybrid group can negotiate X25519, P-256 or P-384.
+Peers limited to DTLS 1.2 use classical key exchange. These choices happen
+within DTLS, with no application retry after a failed handshake.
+
+Only the negotiated hybrid exchange provides post-quantum key establishment.
+DTLS 1.3 alone does not establish which group was used. Certificate signatures
+remain classical, and every connection still verifies the fingerprint from
+authenticated signaling. The [native negotiation tests](../../crates/native/src/rtc/tests/dtls.rs)
+exercise both roles against peers restricted to hybrid or classical groups.
+
 TURN forwards the already protected peer packets and is not a DTLS endpoint.
 Relay credentials authorize relay use, not Session access or decryption.
 Use the same identity checks for direct and relayed paths; a relay-only test

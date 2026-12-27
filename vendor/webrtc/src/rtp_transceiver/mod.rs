@@ -189,7 +189,7 @@ pub trait RtpTransceiver: crate::sealed::Sealed + Send + Sync + 'static {
     /// Also returns an error if the transceiver has been stopped.
     async fn set_direction(&self, direction: RTCRtpTransceiverDirection) -> Result<()>;
     /// Returns the current direction negotiated for this transceiver.
-    async fn current_direction(&self) -> Result<RTCRtpTransceiverDirection>;
+    async fn current_direction(&self) -> Result<Option<RTCRtpTransceiverDirection>>;
     /// Permanently stops the transceiver.
     ///
     /// Irreversible: the transceiver sends and receives no further media. Triggers
@@ -313,7 +313,7 @@ impl RtpTransceiver for RtpTransceiverImpl {
             .rtp_transceiver(self.id)
             .ok_or(Error::ErrRTPTransceiverNotExisted)?
             .mid()
-            .clone())
+            .map(str::to_owned))
     }
 
     async fn sender(&self) -> Result<Option<Arc<dyn RtpSender>>> {
@@ -365,7 +365,7 @@ impl RtpTransceiver for RtpTransceiverImpl {
         Ok(())
     }
 
-    async fn current_direction(&self) -> Result<RTCRtpTransceiverDirection> {
+    async fn current_direction(&self) -> Result<Option<RTCRtpTransceiverDirection>> {
         let pc = self.peer_connection()?;
         let mut peer_connection = pc.core.lock().await;
 
@@ -474,18 +474,15 @@ mod tests {
             "current".to_owned(),
             "current".to_owned(),
             RtpCodecKind::Video,
-            vec![RTCRtpEncodingParameters {
-                rtp_coding_parameters: RTCRtpCodingParameters {
-                    ssrc: Some(1234),
-                    ..Default::default()
-                },
-                codec: RTCRtpCodec {
-                    mime_type: "video/VP8".to_owned(),
-                    clock_rate: 90000,
-                    ..Default::default()
-                },
-                ..Default::default()
-            }],
+            vec![
+                RTCRtpEncodingParameters::default()
+                    .with_rtp_coding_parameters(RTCRtpCodingParameters::default().with_ssrc(1234))
+                    .with_codec(
+                        RTCRtpCodec::default()
+                            .with_mime_type("video/VP8".to_owned())
+                            .with_clock_rate(90000),
+                    ),
+            ],
         );
         let id: RTCRtpTransceiverId = core
             .add_track(track.clone())
