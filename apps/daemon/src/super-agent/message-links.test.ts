@@ -22,6 +22,7 @@ class MemorySuperStore implements SuperStateStore {
     const value = this.#rows.get(userId)
     return value ? structuredClone(value) : undefined
   }
+  peek(userId: string) { return this.#rows.get(userId) }
   async update<R>(userId: string, initial: () => SuperUserState, edit: (state: SuperUserState) => R): Promise<R> {
     const state = this.get(userId) ?? initial()
     const result = edit(state)

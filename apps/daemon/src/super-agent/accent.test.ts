@@ -21,6 +21,7 @@ class MemoryState implements SuperStateStore {
   saveDelayMs = 0
 
   get(uid: string) { return structuredClone(this.data.get(uid)) }
+  peek(uid: string) { return this.data.get(uid) }
   users() { return [...this.data.keys()] }
   update<T>(uid: string, init: () => SuperUserState, edit: (state: SuperUserState) => T): Promise<T> {
     const next = this.#pending.then(async () => {

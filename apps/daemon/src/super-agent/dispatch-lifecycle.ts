@@ -7,7 +7,7 @@ import { projectWorkers } from "./history.ts"
 import { effectiveCoordinatorProfile } from "./profiles.ts"
 import { executeGit, GitPolicyError } from "../git/execution.ts"
 import { inspectHistoricalWorker } from "./target.ts"
-import { bumpVisibleSeq, errorText, missingCoordinatorProvider, missingWorkerProvider, note, roomFor, type DispatchIntent, type SuperRoom } from "./state.ts"
+import { bumpVisibleSeq, errorText, missingCoordinatorProvider, missingWorkerProvider, note, observeUserState, roomFor, type DispatchIntent, type SuperRoom } from "./state.ts"
 import { activeTurn, deliverSuperIntent, inspectDispatchRetryOutcome, ownedPendingRequests, projectSuperEvents, resolveWorkingIntentInputs, syncTicketSnapshotStatus, type SuperEventProjectionFeedback } from "./worker.ts"
 import { answerFromAssignment, questionAssignment, submitWorkerAnswer, workerQuestion, workerQuestionOwner, type WorkerQuestion } from "./worker-question.ts"
 import { observeWorkerInputs, stopWorkspaceDispatch, withdrawDispatch } from "./stop.ts"
@@ -34,7 +34,7 @@ export class SuperDispatchLifecycle {
   }
 
   reconcileFeedback(sessionId: string, filterUid?: string) {
-    for (const uid of reconcilePendingWorkerFeedback({ sessionId, filterUid, sessions: this.#rt.workerSessions, getState: id => this.#rt.deps.store.get(id), hub: this.#rt.feedback, attribution: this.#rt.attribution })) this.replay(uid, sessionId)
+    for (const uid of reconcilePendingWorkerFeedback({ sessionId, filterUid, sessions: this.#rt.workerSessions, getState: id => observeUserState(this.#rt.deps.store, id), hub: this.#rt.feedback, attribution: this.#rt.attribution })) this.replay(uid, sessionId)
   }
 
   /** Reconcile previously unknown delivery only from durable evidence. This method cannot send work. */

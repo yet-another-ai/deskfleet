@@ -2,7 +2,6 @@ import type { AgentActor, AgentSessionRecord } from "@deskfleet/protocol/agent"
 import { isValidAccentSlot, type SuperHistory, type SuperMachineSummary, type SuperSnapshot, type SuperWorkspaceId, type SuperWorkspaceSummary } from "@deskfleet/protocol/super-agent"
 import type { FollowUpAuthReceipt, FollowUpRunsPage, FollowUpSourceRecord, FollowUpSourcesResponse, SuperFeedbackProcessResult, SuperFeedbackPush, SuperFeedbackSubscribeResult, SuperWorkerReportReceipt } from "@deskfleet/protocol/super-agent"
 import { projectWorkers } from "./history.ts"
-import { roomFor } from "./state.ts"
 import { leaveArchivedTicket, ticketLifecycle } from "./archive.ts"
 import { backfillRoomTicketAccents, releaseTicketAccentOccupancy, restoreTicketAccentOccupancy, roomNeedsTicketAccentBackfill, syncRoomAccentOccupancy } from "./accent.ts"
 import { parseSuperFeedbackSubscribe } from "./feedback-helpers.ts"
@@ -11,6 +10,7 @@ import { knownWorkspace, SuperAgentRuntime, type SuperAgentDependencies } from "
 import { SuperDispatchLifecycle } from "./dispatch-lifecycle.ts"
 import { SuperRouteScheduler } from "./route-scheduler.ts"
 import { handleSuperRequest, type SuperHandlerContext, type SuperUserActor } from "./service-handlers.ts"
+import { observeUserState, roomFor } from "./state.ts"
 
 export type { SuperUserState } from "./state.ts"
 export type { SuperFollowUpHost } from "./service-runtime.ts"
@@ -92,7 +92,7 @@ export class SuperAgentService {
       if (event.kind === "acp") {
         const watchers = this.#rt.watchers.get(event.sessionId)
         if (!watchers?.size) return
-        for (const uid of observeLiveWorkerAcpEvent({ event, watchers, sessions: this.#rt.workerSessions, getState: id => this.#rt.deps.store.get(id), hub: this.#rt.feedback, attribution: this.#rt.attribution })) this.#lifecycle.replay(uid, event.sessionId)
+        for (const uid of observeLiveWorkerAcpEvent({ event, watchers, sessions: this.#rt.workerSessions, getState: id => observeUserState(this.#rt.deps.store, id), hub: this.#rt.feedback, attribution: this.#rt.attribution })) this.#lifecycle.replay(uid, event.sessionId)
         return
       }
       if (event.kind === "turn" || event.kind === "input") this.#lifecycle.reconcileFeedback(event.sessionId)
@@ -145,7 +145,7 @@ export class SuperAgentService {
     this.#unsubscribePreview = this.#rt.deps.agents.onPreview?.(preview => {
       const watchers = this.#rt.watchers.get(preview.sessionId)
       if (!watchers?.size) return
-      observeLiveWorkerPreview({ preview, watchers, sessions: this.#rt.workerSessions, getState: id => this.#rt.deps.store.get(id), hub: this.#rt.feedback, attribution: this.#rt.attribution })
+      observeLiveWorkerPreview({ preview, watchers, sessions: this.#rt.workerSessions, getState: id => observeUserState(this.#rt.deps.store, id), hub: this.#rt.feedback, attribution: this.#rt.attribution })
     })
     for (const session of await this.#rt.deps.agents.journal.list()) {
       if (!this.#rt.workerSessions.has(session.id)) this.#rt.workerSessions.set(session.id, session)

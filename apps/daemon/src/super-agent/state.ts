@@ -117,8 +117,18 @@ export interface SuperUserState {
 }
 export interface SuperStateStore {
   get(userId: string): SuperUserState | undefined
+  /**
+   * Read-only view for observation hot paths. Must not be mutated.
+   * Falls back to {@link get} when a store only provides isolated snapshots.
+   */
+  peek?(userId: string): SuperUserState | undefined
   update<R>(userId: string, initial: () => SuperUserState, edit: (state: SuperUserState) => R): Promise<R>
   users(): string[]
+}
+
+/** Prefer a non-cloning peek for read-only streaming observation; clone only when peek is unavailable. */
+export function observeUserState(store: SuperStateStore, userId: string): SuperUserState | undefined {
+  return store.peek?.(userId) ?? store.get(userId)
 }
 export const emptyState = (): SuperUserState => ({ rooms: [], intents: [] })
 export function roomFor(state: SuperUserState, workspaceId: SuperWorkspaceId, defaultProvider = ""): SuperRoom {

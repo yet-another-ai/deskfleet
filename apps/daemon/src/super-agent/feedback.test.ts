@@ -27,7 +27,10 @@ const now = () => new Date().toISOString()
 class CountingMemoryStore implements SuperStateStore {
   data = new Map<string, SuperUserState>()
   writes = 0
-  get(uid: string) { return structuredClone(this.data.get(uid)) }
+  gets = 0
+  peeks = 0
+  get(uid: string) { this.gets++; return structuredClone(this.data.get(uid)) }
+  peek(uid: string) { this.peeks++; return this.data.get(uid) }
   users() { return [...this.data.keys()] }
   async update<T>(uid: string, init: () => SuperUserState, edit: (state: SuperUserState) => T) {
     const next = this.get(uid) || init()
@@ -157,6 +160,78 @@ function createFixture(options: { enableReplyFeedback?: boolean } = {}) {
     setRoute: (fn: typeof route) => { route = fn },
   }
 }
+
+test("streaming ACP and preview observation peeks the live ledger instead of cloning it per token", async t => {
+  const f = createFixture()
+  // Inflate the in-memory ledger so a mistaken structuredClone per token would be expensive and observable.
+  await f.store.update("alice", emptyState, state => {
+    const fat = "x".repeat(8 * 1024)
+    for (let i = 0; i < 24; i++) {
+      const room = roomFor(state, `idle-room-${i}`, "codex")
+      for (let j = 0; j < 8; j++) {
+        room.messages.push(note(room, fat, { id: `idle-msg-${i}-${j}`, role: "user", state: "answered" }))
+        room.tickets.push({
+          id: `idle-ticket-${i}-${j}`, title: fat.slice(0, 40), scope: fat.slice(0, 40), summary: fat,
+          provider: "codex", status: "stopped", updatedAt: now(),
+        })
+      }
+    }
+    for (let i = 0; i < 200; i++) {
+      state.intents.push({
+        id: `idle-intent-${i}`, roomId: `idle-room-${i % 24}`, messageId: `idle-msg-0-${i % 8}`,
+        ticketId: `idle-ticket-${i % 24}-${i % 8}`, actor, operation: "submit", prompt: fat,
+        provider: "codex", createId: `c-${i}`, submitId: `s-${i}`, phase: "sent",
+      })
+    }
+  })
+
+  const service = f.createService()
+  await service.init()
+  t.after(() => service.close())
+  await service.subscribeFeedback({ workspaceId }, actor, () => {})
+
+  await service.handle("_deskfleet/super-agent/send", { workspaceId, messageId: "req-stream-hot", text: "Stream progress without cloning" }, actor)
+  await until(() => f.store.peek("alice")?.intents.some(i => i.messageId === "req-stream-hot" && i.phase === "sent") === true, "stream dispatch sent")
+  const intent = f.store.peek("alice")!.intents.find(i => i.messageId === "req-stream-hot")!
+  const sessionId = intent.sessionId!
+  const snap = f.sessions.get(sessionId)!
+  const turn = { id: "turn-stream-hot", sessionId, runGeneration: 1, dispatchCommandId: "d-hot", initialInputId: intent.inputId!, startedAt: now(), state: "running" as const }
+  snap.turns.push(turn)
+  f.emit(sessionId, "turn", turn, { turnId: turn.id, inputId: intent.inputId })
+
+  f.store.gets = 0
+  f.store.peeks = 0
+  const chunks = 40
+  for (let i = 0; i < chunks; i++) {
+    f.emit(sessionId, "acp", {
+      sessionId: snap.session.providerSessionId!,
+      update: {
+        sessionUpdate: "agent_message_chunk",
+        messageId: "msg-hot",
+        content: { type: "text", text: `token-${i} ` },
+        _meta: { codex: { phase: "commentary" } },
+      } as never,
+    }, { turnId: turn.id, inputId: intent.inputId })
+  }
+  f.emitPreview({
+    sessionId, streamId: "stream-hot", baseSeq: String(f.events.get(sessionId)!.length), offset: 0,
+    events: [{
+      sessionId, kind: "acp", turnId: turn.id, createdAt: now(),
+      payload: {
+        sessionId: snap.session.providerSessionId!,
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          messageId: "msg-hot",
+          content: { type: "text", text: "preview-tail" },
+          _meta: { codex: { phase: "commentary" } },
+        } as never,
+      },
+    }],
+  })
+
+  assert.ok(f.store.peeks >= chunks + 1, `expected peek on each streaming observation, got ${f.store.peeks}`)
+  assert.equal(f.store.gets, 0, "streaming ACP/preview must not clone the full ledger via get()")
+})
 
 test("WP1/WP3: Worker A -> tool -> milestone B -> final C delivers B while running and C once without concatenating ABC", async t => {
   const f = createFixture()
