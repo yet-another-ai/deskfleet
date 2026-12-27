@@ -64,6 +64,39 @@ async fn high_rate_history_hints_coalesce_without_occupying_command_capacity() {
 }
 
 #[tokio::test]
+async fn pending_session_hints_stay_narrow_in_order_until_a_machine_refresh_is_needed() {
+    let (send, mut receive) = channel(128);
+    for id in ["z", "a", "z", "b", "c", "d", "e", "f", "g"] {
+        send.try_send(catalog("team", "machine", Some(id))).unwrap();
+    }
+    for id in ["z", "a", "b", "c", "d", "e", "f", "g"] {
+        assert!(matches!(message(&mut receive).await,
+            ControlMessage::CatalogChanged { session_id: Some(actual), .. } if actual == id));
+    }
+    assert!(receive.try_recv().is_err());
+
+    for count in [2, 9, 100] {
+        for id in 0..count {
+            send.try_send(catalog("team", "machine", Some(&id.to_string())))
+                .unwrap();
+        }
+        if count == 2 {
+            send.try_send(catalog("team", "machine", None)).unwrap();
+        }
+        send.try_send(catalog("team", "machine", Some("late")))
+            .unwrap();
+        assert!(matches!(
+            message(&mut receive).await,
+            ControlMessage::CatalogChanged {
+                session_id: None,
+                ..
+            }
+        ));
+        assert!(receive.try_recv().is_err());
+    }
+}
+
+#[tokio::test]
 async fn catalog_coalescing_broadens_sessions_and_keeps_team_machine_scope() {
     let (send, mut receive) = channel(4);
     send.try_send(catalog("first", "machine", Some("one")))

@@ -295,8 +295,13 @@ impl ControlStore {
             == 1)
     }
 
-    /// Each live process receives its own copy; the caller handles local delivery.
-    pub async fn broadcast_nodes(&self, exclude_node: &str, payload: &Value) -> Result<()> {
+    /// Fan a single committed batch out to every other live process. Keep one
+    /// row per envelope and assign IDs in publication order for each inbox.
+    pub async fn broadcast_nodes(&self, exclude_node: &str, payloads: Vec<Value>) -> Result<()> {
+        if payloads.is_empty() {
+            return Ok(());
+        }
+        let batch = (0_i64..).zip(payloads);
         self.db
             .execute(
                 Query::insert()
@@ -305,11 +310,13 @@ impl ControlStore {
                     .select_from(
                         Query::select()
                             .column(nodes::Column::Id)
-                            .expr(Expr::val(payload.clone()))
+                            .column(("batch", "column2"))
                             .from(nodes::Entity)
+                            .from_values(batch, "batch")
                             .and_where(Expr::col(nodes::Column::Id).ne(exclude_node))
                             .and_where(Expr::col(nodes::Column::LeaseUntil).gt(clock_timestamp()))
-                            .lock(LockType::KeyShare)
+                            .order_by(("batch", "column1"), Order::Asc)
+                            .lock_with_tables(LockType::KeyShare, [nodes::Entity])
                             .to_owned(),
                     )
                     .expect("two selected message columns"),

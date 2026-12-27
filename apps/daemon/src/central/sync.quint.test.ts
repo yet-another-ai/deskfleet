@@ -59,7 +59,7 @@ for (const { file, steps } of quintTraces<Step>("daemon_central_sync")) test(`Qu
   let history: ReturnType<typeof gate> | undefined
   let hold = "", sent = 0
   let posting: ReturnType<typeof gate> | undefined
-  const sync = new CentralSync(agents, directory, providers, async (path, body) => {
+  const sync = new CentralSync(agents, directory, providers, async (path, body, signal) => {
     if (path === "/api/daemon/history") {
       uploads++
       history = gate()
@@ -74,8 +74,16 @@ for (const { file, steps } of quintTraces<Step>("daemon_central_sync")) test(`Qu
     const lane = snapshot ? "catalog" : "session"
     if (lane === hold) {
       sent = Number(snapshot ? snapshot.workspaces[0]!.name : updates[0]!.session.lastEventSeq)
-      posting = gate()
-      await posting.promise
+      const pending = posting = gate()
+      const cancel = () => {
+        posting = undefined
+        hold = ""
+        sent = 0
+        pending.reject(new Error("Metadata POST cancelled"))
+      }
+      signal?.addEventListener("abort", cancel, { once: true })
+      try { await pending.promise }
+      finally { signal?.removeEventListener("abort", cancel) }
     }
     if (snapshot) {
       published = Number(snapshot.workspaces[0]!.name)
@@ -135,6 +143,7 @@ for (const { file, steps } of quintTraces<Step>("daemon_central_sync")) test(`Qu
       case "retry":
         await tick(5_000)
         await tick(250)
+        if (admission && !newHead) await tick(40)
         break
       default: assert.fail("Unknown operation " + step.op)
     }

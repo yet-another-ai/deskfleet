@@ -3,7 +3,8 @@ import { randomUUID } from "node:crypto"
 import test, { type TestContext } from "node:test"
 import { openInMemoryCatalog } from "@deskfleet/native"
 import { AgentJournal, timestamp, type AgentPersistence } from "./store.ts"
-import type { AgentEvent, AgentPreview } from "@deskfleet/protocol/agent"
+import { markSessionRead } from "./session-metadata.ts"
+import type { AgentCommand, AgentEvent, AgentPreview, AgentSnapshot } from "@deskfleet/protocol/agent"
 import type { AgentSessions } from "./sessions.ts"
 import type { DaemonCatalog } from "../machine/catalog.ts"
 import type { AgentProviders } from "../providers/providers.ts"
@@ -88,20 +89,25 @@ test("domain operations flush preceding text before reading their durable sequen
   assert.deepEqual(await f.journal.history(f.session.id, f.session.lastEventSeq), f.events)
 })
 
-test("central synchronization observes only durable history and does not shorten the text window", async t => {
-  const f = await fixture(t)
-  await f.stream("not yet persisted")
-  const uploads: { events: AgentEvent[] }[] = []
-  const sync = new CentralSync({ journal: f.journal, onEvent: f.journal.onEvent.bind(f.journal) } as AgentSessions,
-    { snapshot: async () => ({}), onChange: () => () => {} } as unknown as DaemonCatalog,
+function observeUploads(t: TestContext, journal: AgentJournal) {
+  const uploads: { events: AgentEvent[]; commands: AgentCommand[]; snapshot?: AgentSnapshot }[] = []
+  const sync = new CentralSync({ journal, onEvent: journal.onEvent.bind(journal) } as AgentSessions,
+    { snapshot: async () => ({ sessionIds: (await journal.list()).map(row => row.id) }), onChange: () => () => {} } as unknown as DaemonCatalog,
     { metadata: () => ({}), onChanged: () => () => {} } as unknown as AgentProviders,
     async (path, value) => {
       if (!path.endsWith("history")) return {}
-      const upload = value as { events: AgentEvent[]; snapshot?: { session: { lastEventSeq: string } } }
+      const upload = value as typeof uploads[number]
       uploads.push(upload)
       return { lastEventSeq: upload.events.at(-1)?.seq ?? upload.snapshot!.session.lastEventSeq }
-    }, async () => false)
+    }, async () => false, undefined, undefined, false, async ids => JSON.parse(await journal.native.agentSyncIndex(ids)))
   t.after(() => sync.close())
+  return { sync, uploads }
+}
+
+test("central synchronization observes only durable history and does not shorten the text window", async t => {
+  const f = await fixture(t)
+  await f.stream("not yet persisted")
+  const { sync, uploads } = observeUploads(t, f.journal)
   sync.enable()
   await sync.flush()
   assert.equal(f.writes(), 0)
@@ -109,6 +115,59 @@ test("central synchronization observes only durable history and does not shorten
   await f.journal.serial(f.session.id, async () => {})
   await sync.flush()
   assert.ok(uploads.at(-1)!.events.some(event => event.kind === "acp"))
+})
+
+test("a committed Session publishes its provisioning state before the first event", async t => {
+  const { journal, events } = await fixture(t)
+  const { sync, uploads } = observeUploads(t, journal)
+  sync.enable()
+  await sync.flush()
+  uploads.length = 0
+  const operationId = randomUUID()
+  const created = await journal.create({
+    id: await journal.id(), operationId, actor: journal.actor(), method: "_deskfleet/session/create",
+    params: {}, isCanonical: true, status: "accepted", receivedAt: timestamp(),
+  }, undefined, "Provisioning", "directory", "codex")
+  await sync.flush()
+  assert.deepEqual(events, [])
+  assert.equal(uploads.length, 1)
+  assert.equal(uploads[0]!.snapshot?.session.id, created.id)
+  assert.equal(uploads[0]!.snapshot?.session.lifecycle, "provisioning")
+  assert.deepEqual(uploads[0]!.events, [])
+  assert.deepEqual(uploads[0]!.commands.map(command => command.operationId), [operationId])
+})
+
+test("a repeated read mark publishes its committed receipt without advancing history", async t => {
+  const f = await fixture(t)
+  const sessionId = f.session.id
+  const mark = async (): Promise<AgentCommand> => ({
+    id: await f.journal.id(), operationId: randomUUID(), sessionId,
+    actor: { kind: "user", userId: "alice" }, method: "_deskfleet/session/read",
+    params: { throughSeq: "1" }, isCanonical: true, status: "accepted", receivedAt: timestamp(),
+  })
+  const { sync, uploads } = observeUploads(t, f.journal)
+  const receipts: string[] = []
+  const unsubscribe = f.journal.onReceipt(id => receipts.push(id))
+  await f.stream("first")
+  const initial = await markSessionRead(f.journal, await mark(), () => false)
+  assert.deepEqual(receipts, [], "The Session event already wakes synchronization")
+  sync.enable()
+  await sync.flush()
+  uploads.length = 0
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+
+  const repeat = await mark()
+  f.failWrite()
+  await assert.rejects(markSessionRead(f.journal, repeat, () => false), /disk unavailable/)
+  assert.deepEqual(receipts, [])
+  await markSessionRead(f.journal, repeat, () => false)
+  unsubscribe()
+  assert.deepEqual(receipts, [sessionId])
+  assert.deepEqual(await f.journal.history(sessionId, initial.session.lastEventSeq), [])
+  t.mock.timers.tick(250)
+  await sync.flush()
+  assert.deepEqual(uploads.map(upload => upload.commands.map(command => command.operationId)), [[repeat.operationId]])
+  assert.deepEqual(uploads[0]!.events, [])
 })
 
 test("failed timed persistence retains the preview without publishing durable events", async t => {

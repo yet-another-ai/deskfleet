@@ -269,8 +269,24 @@ async fn inbox_fans_out_to_live_nodes_and_delivers_late_committing_lower_ids() {
     let second = fixture.node().await;
     let expired = fixture.node().await;
     fixture.expire(&expired).await;
-    let broadcast = json!({"event": "membership_removed"});
-    store.broadcast_nodes(&sender, &broadcast).await.unwrap();
+    let broadcast: Vec<_> = (0..100).rev().map(|id| json!({"sessionId":id})).collect();
+    store
+        .broadcast_nodes(&sender, broadcast.clone())
+        .await
+        .unwrap();
+    // All 100 hints for both receivers become visible in the same commit.
+    let commits: i64 = store
+        .database()
+        .query_one_raw(Statement::from_string(
+            DbBackend::Postgres,
+            "SELECT COUNT(DISTINCT xmin::text) AS commits FROM cp_realtime_messages",
+        ))
+        .await
+        .unwrap()
+        .unwrap()
+        .try_get("", "commits")
+        .unwrap();
+    assert_eq!(commits, 1);
     assert!(
         store
             .take_node_messages(&sender, 10)
@@ -279,12 +295,12 @@ async fn inbox_fans_out_to_live_nodes_and_delivers_late_committing_lower_ids() {
             .is_empty()
     );
     assert_eq!(
-        store.take_node_messages(&first, 10).await.unwrap(),
-        vec![broadcast.clone()]
+        store.take_node_messages(&first, 128).await.unwrap(),
+        broadcast
     );
     assert_eq!(
-        store.take_node_messages(&second, 10).await.unwrap(),
-        vec![broadcast]
+        store.take_node_messages(&second, 128).await.unwrap(),
+        broadcast
     );
     assert!(
         store

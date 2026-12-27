@@ -2,6 +2,7 @@
 use super::*;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::{
+    sync::mpsc,
     task::JoinHandle,
     time::{Instant, MissedTickBehavior},
 };
@@ -60,17 +61,27 @@ impl Hub {
         Ok(cluster.store.publish_node(node, &payload).await?)
     }
     pub(super) async fn broadcast(&self, envelope: Envelope) -> Result<()> {
+        self.broadcast_batch(vec![envelope]).await
+    }
+    pub(super) async fn broadcast_batch(&self, envelopes: Vec<Envelope>) -> Result<()> {
         if let Some(cluster) = &self.cluster {
             cluster.ensure_ready()?;
-            let payload = serde_json::to_value(&envelope).map_err(|_| ApiError::internal())?;
-            if let Err(error) = cluster.store.broadcast_nodes(&cluster.id, &payload).await {
+            let payloads = envelopes
+                .iter()
+                .map(serde_json::to_value)
+                .collect::<std::result::Result<Vec<_>, _>>()
+                .map_err(|_| ApiError::internal())?;
+            if let Err(error) = cluster.store.broadcast_nodes(&cluster.id, payloads).await {
                 cluster.healthy.store(false, Ordering::Release);
                 let _registration = self.registration.lock().await;
                 self.fail_local().await;
                 return Err(error.into());
             }
         }
-        self.dispatch(envelope).await
+        for envelope in envelopes {
+            self.dispatch(envelope).await?;
+        }
+        Ok(())
     }
 }
 // Keep ownership renewal independent of the amount of work in one consumed
@@ -137,6 +148,39 @@ async fn renew(hub: &Hub) -> Result<()> {
 }
 
 async fn deliver(hub: &Hub) -> Result<()> {
+    // One bounded FIFO retains the order of all commands, grants and
+    // revocations. Only stateless catalog and roster invalidations can pass
+    // an occupied control sink. Presence carries state and stays ordered.
+    // Both sides share the lease lifetime, with no detached delivery tasks.
+    let (tx, mut rx) = mpsc::channel::<OrderedDelivery>(32);
+    let controls = async {
+        while let Some(OrderedDelivery { envelope, fence }) = rx.recv().await {
+            dispatch(hub, envelope).await;
+            if let Some(fence) = fence {
+                let _ = fence.send(());
+            }
+        }
+    };
+    tokio::select! {
+        result = poll_inbox(hub, tx) => result,
+        () = controls => Err(ApiError::internal()),
+    }
+}
+
+struct OrderedDelivery {
+    envelope: Envelope,
+    fence: Option<oneshot::Sender<()>>,
+}
+
+async fn dispatch(hub: &Hub, envelope: Envelope) {
+    // Delivery owns its individual sink deadlines and cleanup. An outer
+    // timeout could lose a stalled-client revocation just before shutdown.
+    if let Err(error) = hub.dispatch(envelope).await {
+        tracing::warn!(code = %error.code, "realtime inbox delivery failed");
+    }
+}
+
+async fn poll_inbox(hub: &Hub, controls: mpsc::Sender<OrderedDelivery>) -> Result<()> {
     let cluster = hub.cluster.as_ref().ok_or_else(ApiError::internal)?;
     let mut interval = tokio::time::interval(POLL);
     interval.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -159,11 +203,30 @@ async fn deliver(hub: &Hub) -> Result<()> {
                     continue;
                 }
             };
-            // Delivery owns its individual sink deadlines and their cleanup.
-            // An outer timeout could cancel a stalled-client revocation just
-            // before it closes that socket, silently losing the control event.
-            if let Err(error) = hub.dispatch(envelope).await {
-                tracing::warn!(code = %error.code, "realtime inbox delivery failed");
+            if matches!(
+                &envelope,
+                Envelope::Notify {
+                    message: ControlMessage::CatalogChanged { .. }
+                        | ControlMessage::MachinesChanged { .. },
+                    ..
+                }
+            ) {
+                dispatch(hub, envelope).await;
+            } else {
+                // Do not allow even a refresh to overtake logout or removal.
+                let (fence, wait) = if matches!(envelope, Envelope::Disconnect { .. }) {
+                    let (tx, rx) = oneshot::channel();
+                    (Some(tx), Some(rx))
+                } else {
+                    (None, None)
+                };
+                controls
+                    .send(OrderedDelivery { envelope, fence })
+                    .await
+                    .map_err(|_| ApiError::internal())?;
+                if let Some(wait) = wait {
+                    wait.await.map_err(|_| ApiError::internal())?;
+                }
             }
             tokio::task::yield_now().await;
         }

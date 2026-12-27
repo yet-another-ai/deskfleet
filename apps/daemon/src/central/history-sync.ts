@@ -77,6 +77,7 @@ export class HistorySync {
   readonly #pending = new Set<string>()
   readonly #retryAfter = new Map<string, number>()
   readonly #retrySeparately = new Set<string>()
+  readonly #retired = new Set<string>()
   #continuations: Replay[] = []
   #recapture = false
 
@@ -89,6 +90,14 @@ export class HistorySync {
   }
 
   changed(id: string): void { this.#pending.add(id) }
+
+  // Admission itself is a wakeup. A provisioned Session can have durable
+  // events before the registration starts observing its journal.
+  reconcile(previous: ReadonlySet<string>, members: ReadonlySet<string>): void {
+    for (const id of members) if (!previous.has(id)) this.#pending.add(id)
+    for (const id of previous) if (!members.has(id)) this.#retired.add(id)
+    for (const id of this.#pending) if (!members.has(id)) this.#pending.delete(id)
+  }
 
   #failed(id: string): void {
     this.#pending.add(id)
@@ -108,6 +117,7 @@ export class HistorySync {
     this.#events.clear()
     this.#snapshots.clear()
     this.#commands.clear()
+    this.#retired.clear()
     this.#continuations = []
     this.#recapture = false
     const present = new Set(rows.map(row => row.session.id))
@@ -118,11 +128,13 @@ export class HistorySync {
     for (const { session, commandRevision } of rows) {
       const p = byId.get(session.id)
       if (!p || BigInt(p.lastEventSeq) > BigInt(session.lastEventSeq) || BigInt(p.snapshotSeq) > BigInt(session.lastEventSeq)) {
+        this.#pending.add(session.id)
         changed.push(session.id)
         continue
       }
       this.#events.set(session.id, p.lastEventSeq)
       this.#snapshots.set(session.id, p.snapshotSeq)
+      if (p.lastEventSeq !== session.lastEventSeq) this.#pending.add(session.id)
       if (p.snapshotSeq !== session.lastEventSeq) {
         this.#pending.add(session.id)
         changed.push(session.id)
@@ -135,22 +147,39 @@ export class HistorySync {
     return changed
   }
 
-  async flush(sessions: AgentSessionRecord[], manual = true): Promise<void> {
-    const present = new Set(sessions.map(session => session.id))
-    const queued = this.#continuations.filter(item => present.has(item.id))
+  // A complete read (including an explicit shutdown drain) compares all
+  // watermarks. Automatic passes reuse the acknowledged membership by
+  // reference and touch only dirty IDs and unfinished pages.
+  async flush(sessions: AgentSessionRecord[] | ReadonlySet<string>, manual = true): Promise<void> {
+    const present = Array.isArray(sessions) ? new Set(sessions.map(session => session.id)) : sessions
+    // The catalog can change while a batch awaits I/O. Only the owner of
+    // the next pass may discard cursors referenced by the previous one.
+    const queued = this.#continuations.filter(item => present.has(item.id) && !this.#retired.has(item.id))
+    for (const id of this.#retired) {
+      this.#events.delete(id)
+      this.#commands.delete(id)
+      this.#snapshots.delete(id)
+      this.#retrySeparately.delete(id)
+      this.#retryAfter.delete(id)
+      if (!present.has(id)) this.#pending.delete(id)
+    }
+    this.#retired.clear()
     const busy = new Set(queued.map(item => item.id))
     this.#continuations = []
     for (const id of this.#retryAfter.keys()) if (!present.has(id)) this.#retryAfter.delete(id)
-    const ids = sessions.filter(session => {
-      if (busy.has(session.id)) return false
-      if (!manual && (this.#retryAfter.get(session.id) ?? 0) > Date.now()) return false
-      const seq = this.#events.get(session.id)
-      return !seq || BigInt(session.lastEventSeq) > BigInt(seq) || this.#pending.has(session.id)
-    }).map(session => session.id)
+    if (Array.isArray(sessions)) {
+      for (const { id, lastEventSeq } of sessions) {
+        const seq = this.#events.get(id)
+        if (!busy.has(id) && (!seq || BigInt(lastEventSeq) > BigInt(seq))) this.#pending.add(id)
+      }
+    }
+    const ids = [...this.#pending].filter(id => present.has(id) && !busy.has(id)
+      && (manual || (this.#retryAfter.get(id) ?? 0) <= Date.now()))
     const errors: unknown[] = []
     let remaining: Replay[] = queued
     for (let start = 0; start < ids.length && this.#enabled(); start += SESSION_BATCH) {
-      const batch = ids.slice(start, start + SESSION_BATCH)
+      const batch = ids.slice(start, start + SESSION_BATCH).filter(id => !this.#retired.has(id))
+      if (!batch.length) continue
       for (const id of batch) {
         this.#pending.delete(id)
         this.#retryAfter.delete(id)
@@ -170,16 +199,17 @@ export class HistorySync {
         if (!batch[0]!.cursor) {
           while (i < round.length && !round[i]!.cursor && batch.length < SESSION_BATCH) batch.push(round[i++]!)
         }
-        await this.#continue(batch, remaining, errors)
+        const active = batch.filter(item => !this.#retired.has(item.id))
+        if (active.length) await this.#continue(active, remaining, errors)
       }
     }
     this.#continuations = remaining
     // A queued Session may have changed after its fixed capture. The lane
     // consumed that wakeup while finishing the old pages, so schedule it again.
     for (const { id } of remaining) busy.delete(id)
-    const changed = sessions.filter(session => busy.has(session.id) && !this.#retryAfter.has(session.id)
-      && (this.#pending.has(session.id) || BigInt(session.lastEventSeq) > BigInt(this.#events.get(session.id) ?? "0")))
-    this.#recapture = changed.length > 0
+    this.#recapture = [...busy].some(id => this.#pending.has(id) && !this.#retryAfter.has(id))
+      || (Array.isArray(sessions) && sessions.some(({ id, lastEventSeq }) => busy.has(id) && !this.#retryAfter.has(id)
+        && BigInt(lastEventSeq) > BigInt(this.#events.get(id) ?? "0")))
     if (manual && this.#recapture && this.#enabled()) await this.flush(sessions)
     if (errors.length) throw errors[0]
   }
@@ -236,7 +266,9 @@ export class HistorySync {
 
   async #publish(pages: Page[], remaining: Replay[], errors: unknown[]): Promise<void> {
     const restart: string[] = []
-    for (const group of groups(pages, this.#retrySeparately)) {
+    for (const batch of groups(pages, this.#retrySeparately)) {
+      const group = batch.filter(page => !this.#retired.has(page.replay.id))
+      if (!group.length) continue
       if (!this.#enabled()) {
         for (const { replay } of group) this.#pending.add(replay.id)
         continue

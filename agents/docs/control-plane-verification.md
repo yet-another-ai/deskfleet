@@ -102,9 +102,13 @@ identical.
 | `specs/ui_renderer_bytes.qnt` | Bounded response and attachment conversion | 6 steps |
 | `specs/ui_renderer_persistence.qnt` | Competing unread marker updates and teardown | 6 steps |
 | `specs/client_session_inventory.qnt` | 2 Sessions, a full read and a filtered read, 3 versions of one row | 6 steps |
+| `specs/client_session_progress.qnt` | A final hint during a checkpoint or page, a failed scoped read and an unrelated successful one | 6 steps |
 | `specs/client_workspace_catalog.qnt` | 2 Workspaces, 1 pending creation and 1 pending read | 6 steps |
 | `specs/client_remote_pin.qnt` | 1 saved pin, 1 outstanding read and a Machine leaving and rejoining | 6 steps |
 | `specs/daemon_central_sync.qnt` | 1 catalog, 1 admitted Session, 1 new Session, a pending metadata POST and a stalled history POST | 6 steps |
+| `specs/daemon_sync_epochs.qnt` | A held catalog POST, a new Session, replacement deadline, reconnect and stale response | 6 steps |
+| `specs/daemon_history_round.qnt` | 2 unfinished cursors, a third pending upload, deletion and recapture | 6 steps |
+| `specs/server_inbox_progress.qnt` | A blocked control delivery, a disconnect barrier and three Sessions sharing a two-slot hint budget | 6 steps |
 
 Deadlines are actions (`reservation_due`, `authorization_due`, `setup_due`,
 `link_dead`), not counters. Changing a duration in the prose leaves the model
@@ -187,11 +191,37 @@ and passing test names fail preflight.
 | [Session inventory](../../packages/components/src/test/session-inventory-replay.ts) | Membership, title, event sequence, activity and archive state when filtered and full lists arrive in either order. |
 | [Remote pin](../../packages/components/src/stores/pinned-sessions.test.ts) | Saved title, visible item and read count across removal, re-registration, archive and further hints. |
 | [Central sync](../../apps/daemon/src/central/sync.quint.test.ts) | Catalog acknowledgement before a new Session head, published versions, outstanding sends and history attempts under a simulated clock. The [scheduler tests](../../apps/daemon/src/central/sync.test.ts) also check repeated failures. |
+| [Sync epochs and history rounds](../../apps/daemon/src/central/live-sync.test.ts) | Sends before a held response settles, cancellation, admitted IDs, event cursors, retries and journal list reads. |
+| [Session progress](../../packages/components/src/test/session-progress-replay.ts) | Ordered visible events, read count and scope-specific recovery after an overlapping hint or failure. |
 | [Session history](../../packages/components/src/test/session-history-replay.ts) | Outstanding read, snapshot and history cursors, attachment, errors, event continuity and projected reply order. |
 | [Session reader](../../packages/components/src/test/session-reader-replay.ts) | Subscription counts, reader ownership, draft settlement, errors and visible sequences across route changes, lookup, jump and wheel input. |
 | [Session submission](../../packages/components/src/test/session-submission.quint.test.ts) | Reference reads, pending drafts, operation IDs, retry parameters and cleared text across remounts and response loss. |
 | [Session creation](../../packages/components/src/test/session-submission.quint.test.ts) | Count creations and first deliveries while navigation and submission complete or fail in either order. |
 | [Session dependencies](../../packages/components/src/stores/agent-sessions.test.ts) | Open a readable tail with an outstanding lookup. Compare the draft, operation, displayed sequence and page preparation count before and after an event, lookup failure or cache write. |
+
+### Sync progress checks
+
+The daemon clock advances while the old transport is still blocked. A reconnect
+must start sending an admitted head within two 40 ms scheduling windows when
+the new requests complete immediately. A newer catalog can overtake a stalled
+one on the same connection. With 2,000 indexed Sessions, one active journal
+must catch up and accept another event without a registration-wide list read
+after bootstrap. These are dispatch and work bounds under synthetic I/O.
+
+The inbox model uses a reduced pending hint limit. Its implementation checks
+are [socket queue tests](../../apps/server/src/hub/outbox_tests.rs) and
+[PostgreSQL delivery tests](../../apps/server/src/hub/cluster_tests.rs).
+They exercise the actual eight-ID limit, a blocked client, control ordering,
+the disconnect barrier and the batch audience. The Rust tests run separately
+from ITF replay.
+
+For a cross-machine latency investigation, correlate the originating commit
+with catalog admission, head commit, hint delivery, the viewer's summary
+response and the first rendered update. Track the contiguous history cursor
+separately. Compare quiet traffic, concurrent history catch-up and reconnects
+at the same network latency. Record p50, p95, p99, missed final updates and
+list rows read. A simulated dispatch deadline cannot measure network latency,
+database wait, an entirely lost notification or renderer paint time.
 
 ### Session history replay
 

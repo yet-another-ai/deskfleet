@@ -761,6 +761,23 @@ timestamp. Those tombstones survive stale history and catalog replay; physical
 history cleanup is deferred. Session creation can retry history synchronization
 after its ID has reached the central catalog.
 
+The daemon retires outstanding catalog, head and resumable history sends on
+disconnect. A replacement connection can bootstrap before an old response
+returns. Only the current send can acknowledge membership or consume a dirty
+head, and only if its local change token still matches. When a new revision
+waits behind a catalog or head send for 500 ms, the scheduler cancels that send
+and schedules the latest state. It waits for a success before allowing another
+replacement. Schedules and hosted reports retain ordered delivery.
+
+The initial index compares local and Central progress for the registration.
+Automatic history passes reuse the admitted ID set and visit only dirty IDs,
+unfinished pages and due retries. Allocation and a receipt committed without
+an event wake that Session independently of provider startup. A membership
+change can retire IDs while a page is being sent. The next pass removes
+their cursors after the active pass has released them. Explicit drains
+still read the journal list. A fresh handshake recovers from a lost reply
+using the committed event, snapshot and receipt watermarks separately.
+
 The catalog transaction maintains `cp_catalog_members` per registration.
 Before the first complete inventory, uploads serialize with catalog writes.
 Afterward, a key-share lock preserves registration identity while the Session
@@ -786,6 +803,14 @@ omits the ID, or an acknowledged deletion, still clears it. Metadata follows the
 newest observed Session event sequence even while an older conversation snapshot
 or missing history pages are loading, so titles and archive state cannot regress
 during reconciliation.
+
+When a refresh reaches an offline reader already loading a checkpoint, the
+reader coalesces those hints into one follow-up check after that load. An
+unchanged partial checkpoint does not trigger polling. After transport retries
+are exhausted, transient summary failures stay pending by registration and
+Session. Retries back off from 500 ms to 30 seconds, with up to four concurrent
+retries per store. A new hint can satisfy the retry early. A missing filtered
+row gets at most three background rechecks and cannot establish deletion.
 
 Session metadata also owns shared unread state. Each live turn that finishes,
 is cancelled, fails, or is interrupted records its terminal event sequence in

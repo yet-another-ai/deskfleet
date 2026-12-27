@@ -35,6 +35,7 @@ import { useAgentDraftConfiguration } from "./agent-sessions-draft-configuration
 import { useAgentSessionGit } from "./agent-sessions-git.ts"
 import { useAgentSessionJournal } from "./agent-sessions-journal.ts"
 import { useAgentSessionOperations } from "./agent-sessions-operations.ts"
+import { transientRefreshFailure, useSessionRefreshRetries } from "./agent-sessions-retries.ts"
 import { useAgentUsageCache } from "./agent-sessions-usage.ts"
 
 export type { AgentSelection, AgentSessionView, PendingAgentOperation, SessionConversationPreview, SubmittedAgentDraft } from "./agent-sessions-shared.ts"
@@ -106,6 +107,7 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
   // Create and fork can return before either Central inventory has seen the ID.
   const awaitingReplication = new Set<string>()
   const loads = new Map<string, Promise<void>>()
+  const afterLoad = new WeakMap<Promise<void>, Promise<void>>()
   const subscribing = new WeakSet<AgentSessionView>()
   const subscribed = new Map<string, { mode: "full" | "control" }>()
   const reads = new Map<string, Promise<void>>()
@@ -119,6 +121,7 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
   const refreshes = new Map<string | undefined, {
     pending: boolean
     background: boolean
+    retryAttempt: number
     inventory?: SessionRefreshOptions["inventory"]
     targets: Set<string | undefined>
     done: Promise<void>
@@ -126,7 +129,8 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
   // A full list and a scoped read can finish in either order. Only keep
   // the request order for IDs shared by overlapping reads.
   const appliedRefresh = new Map<string, number>()
-  let refreshFailed = false
+  const refreshRetries = useSessionRefreshRetries((key, attempt) => requestRefresh(key, { background: true }, attempt))
+  let refreshFailed: { key: string | undefined } | undefined
   let latestRefresh = 0
   let reconcilingList: Promise<void> | null = null
   let activeSessionId: string | undefined
@@ -292,7 +296,7 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
 
   const client = new AgentClient(api, (next, detail, relayReason) => {
     state.value = next
-    refreshFailed = false
+    refreshFailed = undefined
     error.value = detail ?? null
     relayDeniedReason.value = relayReason
     if (next === "error" || next === "idle") {
@@ -382,21 +386,28 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
     return client.call<AgentMethods[M]["result"]>(method, requestParams)
   }
   function refresh(sessionId?: string, options?: SessionRefreshOptions): Promise<void> {
+    return requestRefresh(sessionId, options, 0)
+  }
+  function requestRefresh(sessionId: string | undefined, options: SessionRefreshOptions | undefined, retryAttempt: number): Promise<void> {
+    if (disposed || (sessionId && deletedSessions.has(sessionId))) return Promise.resolve()
     // Central reads are scoped. Daemon hints share an inventory read, so keep
     // their original targets to avoid reopening an unrelated conversation.
     const key = api.history ? sessionId : undefined
+    refreshRetries.cancel(key)
     const active = refreshes.get(key)
     if (active) {
       active.pending = true
       active.background &&= options?.background === true
+      active.retryAttempt = retryAttempt
       active.inventory = options?.inventory
       active.targets.add(sessionId)
       return active.done
     }
-    const entry = { pending: true, background: options?.background === true, inventory: options?.inventory, targets: new Set([sessionId]), done: Promise.resolve() }
+    const entry = { pending: true, background: options?.background === true, retryAttempt, inventory: options?.inventory, targets: new Set([sessionId]), done: Promise.resolve() }
     refreshes.set(key, entry)
     const owned = () => !disposed && refreshes.get(key) === entry
     entry.done = (async () => {
+      let reader: Promise<void> | undefined
       try {
         while (entry.pending && owned()) {
           const attempt = ++latestRefresh
@@ -404,21 +415,37 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
           entry.pending = false
           entry.background = true
           try {
-            await refreshList(key, attempt, background, owned, entry.inventory)
-            if (owned() && attempt === latestRefresh && refreshFailed) {
-              refreshFailed = false
+            const result = await refreshList(key, attempt, background, owned, entry.inventory)
+            if (!owned()) return
+            if (refreshFailed && refreshFailed.key === key) {
+              refreshFailed = undefined
               error.value = null
               relayDeniedReason.value = undefined
             }
+            // Absence may be real. Allow a short replication delay without
+            // polling a deleted Session or reopening it on every retry.
+            if (result === "missing" && !entry.pending && background) {
+              if (entry.retryAttempt < 3) refreshRetries.schedule(key, entry.retryAttempt)
+              if (entry.retryAttempt) continue
+            }
           } catch (reason) {
-            if (owned() && attempt === latestRefresh && !entry.pending && state.value !== "error") {
-              refreshFailed = true
+            if (!owned() || entry.pending) continue
+            if (api.history && transientRefreshFailure(reason)) {
+              refreshRetries.schedule(key, entry.retryAttempt)
+              if (background && entry.retryAttempt < 3) continue
+            }
+            if (attempt === latestRefresh && state.value !== "error") {
+              refreshFailed = { key }
               error.value = messageOf(reason)
               relayDeniedReason.value = reason instanceof RelayConnectionError ? reason.relayDeniedReason : undefined
             }
+            if (entry.retryAttempt) continue
           }
+          // A stream of hints can keep the next list request pending. Do
+          // not require that stream to fall silent before repairing a gap.
+          if (!entry.pending || api.history) reader = refreshReader(entry.targets)
         }
-        if (!owned()) return
+        return reader
       } finally {
         if (refreshes.get(key) === entry) refreshes.delete(key)
         // Other Sessions can be continuously busy. Release ordering state
@@ -427,18 +454,37 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
           for (const id of appliedRefresh.keys()) if (!refreshes.has(id)) appliedRefresh.delete(id)
         } else if (!refreshes.has(undefined)) appliedRefresh.delete(key)
       }
-      const id = activeSessionId
-      if (id && sessions.value[id] && (entry.targets.has(undefined) || entry.targets.has(id))) {
-        const current = views.value[id]
-        if (subscribed.get(id)?.mode === "full" && current?.snapshot && !current.error
-          && current.historySeq === current.snapshotSeq && sequenceCompare(current.snapshotSeq, journalTail(id)) >= 0
-          && sequenceCompare(current.snapshotSeq, sessions.value[id].lastEventSeq) >= 0) return
-        await open(id, false)
-      }
     })()
     return entry.done
   }
-  async function refreshList(sessionId: string | undefined, attempt: number, background: boolean, owned: () => boolean, inventory?: SessionRefreshOptions["inventory"]): Promise<void> {
+  function refreshReader(targets: Set<string | undefined>): Promise<void> | undefined {
+    const id = activeSessionId
+    if (!id || (!targets.has(undefined) && !targets.has(id))) return
+    const current = views.value[id]
+    // A load already in progress owns an older replica checkpoint. A
+    // progress hint needs one fresh check after that load settles, even
+    // when the Session head did not change. Never poll a stationary tail.
+    const loading = loads.get(id)
+    if (!loading) return repairReader(id)
+    const pending = afterLoad.get(loading)
+    if (pending) return pending
+    const next = loading.then(() => {
+      if (disposed || id !== activeSessionId || views.value[id] !== current) return
+      return repairReader(id)
+    })
+    afterLoad.set(loading, next)
+    return next
+  }
+  function repairReader(id: string): Promise<void> | undefined {
+    const session = sessions.value[id]
+    if (!session) return
+    const current = views.value[id]
+    if (subscribed.get(id)?.mode === "full" && current?.snapshot && !current.error
+      && current.historySeq === current.snapshotSeq && sequenceCompare(current.snapshotSeq, journalTail(id)) >= 0
+      && sequenceCompare(current.snapshotSeq, session.lastEventSeq) >= 0) return
+    return open(id, false)
+  }
+  async function refreshList(sessionId: string | undefined, attempt: number, background: boolean, owned: () => boolean, inventory?: SessionRefreshOptions["inventory"]): Promise<"missing" | undefined> {
     const before = sessionId ? undefined : new Map(Object.values(sessions.value).map(session => [session.id, session.lastEventSeq]))
     const readOptions = background ? { background: true } : undefined
     const history = api.history
@@ -466,7 +512,7 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
       }
     }
     // A filtered miss says nothing about deletion or cache membership.
-    if (!before) return
+    if (!before) return records.length ? undefined : "missing"
     const listed = new Set(records.map(session => session.id))
     const missing = [...before.keys()].filter(id => !listed.has(id))
     const catalogSessions = new Set<string>()
@@ -1047,6 +1093,7 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
     await mutation("_deskfleet/session/delete", { sessionId })
   })
   function forgetSession(sessionId: string): void {
+    refreshRetries.cancel(sessionId)
     unsubscribe(sessionId, "all")
     cancelPages(sessionId)
     forget(sessionId)

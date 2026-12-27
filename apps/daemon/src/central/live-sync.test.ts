@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import test, { type TestContext } from "node:test"
 import { setImmediate } from "node:timers/promises"
+import { quintTraces } from "../../../../scripts/quint-traces.ts"
 import type { AgentSessionRecord } from "@deskfleet/protocol/agent"
 import type { AgentSessions } from "../agent/sessions.ts"
 import type { HistoryCursor } from "../agent/store.ts"
@@ -24,22 +25,29 @@ function fixture(t: TestContext) {
   const uploads: string[] = [], heads: string[] = [], catalogs: string[][] = []
   const progress: HistoryProgress[] = []
   const reads: Record<string, HistoryCursor>[] = []
+  const scans: number[] = []
   const hooks = {
-    inventory: async () => {},
+    index: async () => {},
+    snapshot: async () => {},
+    inventory: async (_signal?: AbortSignal) => {},
+    heads: async () => {},
     history: async (_id: string, _seq: string) => {},
   }
   let emit!: (event: {sessionId: string; kind: string; payload: AgentSessionRecord}) => void
+  let receipt: ((id: string) => void) | undefined
+  let receiptRevision = "8"
   let revision = 0
   const events = (id: string, after: string) =>
     Array.from({ length: Math.min(200, Number(rows.get(id)!.lastEventSeq) - Number(after)) },
       (_, i) => ({ sessionId: id, seq: String(Number(after) + i + 1) }))
   const journal = {
+    onReceipt: (callback: typeof receipt) => { receipt = callback; return () => { receipt = undefined } },
     id: async () => String(++revision), identity: { originId: "origin" },
-    list: async () => [...rows.values()],
+    list: async () => { scans.push(rows.size); return [...rows.values()] },
     historyCaptures: async (cursors: Record<string, HistoryCursor>) => {
       reads.push(cursors)
       return Object.entries(cursors).map(([id, cursor]) => ({
-        snapshot: {session: rows.get(id)}, events: events(id, cursor.afterSeq), revision: "8", commands: [],
+        snapshot: {session: rows.get(id)}, events: events(id, cursor.afterSeq), revision: receiptRevision, commands: [],
       }))
     },
     historyPages: async (cursors: Record<string, string>) =>
@@ -50,19 +58,26 @@ function fixture(t: TestContext) {
   } as unknown as AgentSessions
   const catalog = {
     onChange: () => () => {},
-    snapshot: async () => ({
-      sessionIds: [...rows.keys()], sessionArchiveStates: Object.fromEntries(rows),
-    }),
+    snapshot: async () => {
+      const snapshot = {sessionIds: [...rows.keys()], sessionArchiveStates: Object.fromEntries(rows)}
+      await hooks.snapshot()
+      return snapshot
+    },
   } as unknown as DaemonCatalog
   const providers = { metadata: () => ({}), onChanged: () => () => {} } as unknown as AgentProviders
   let members: string[] = []
+  let acceptedRevision = 0
   const early: string[] = []
-  const sync = new CentralSync(agents, catalog, providers, async (path, body) => {
+  const sync = new CentralSync(agents, catalog, providers, async (path, body, signal) => {
     if (path === "/api/daemon/catalog") {
-      const { snapshot, progressOrigin } = body as { snapshot: {sessionIds: string[]}; progressOrigin?: string }
+      const { snapshot, progressOrigin, revision } = body as { snapshot: {sessionIds: string[]}; progressOrigin?: string; revision: string }
       catalogs.push(snapshot.sessionIds)
-      await hooks.inventory()
-      members = snapshot.sessionIds
+      await hooks.inventory(signal)
+      // A delayed response cannot roll back the server's revision fence.
+      if (Number(revision) > acceptedRevision) {
+        acceptedRevision = Number(revision)
+        members = snapshot.sessionIds
+      }
       return progressOrigin === "origin" ? {progress} : {}
     }
     if (path === "/api/daemon/session-heads") {
@@ -70,6 +85,7 @@ function fixture(t: TestContext) {
         if (!members.includes(session.id)) early.push(session.id)
         heads.push(session.id + "/" + session.lastEventSeq)
       }
+      await hooks.heads()
       return {}
     }
     const send = async ({sessionId, events, receiptRevision}: {
@@ -82,8 +98,11 @@ function fixture(t: TestContext) {
       return { sessionId, lastEventSeq: seq }
     }
     return Array.isArray(body) ? Promise.all(body.map(send)) : send(body as Parameters<typeof send>[0])
-  }, async () => false, undefined, undefined, false, async () =>
-    [...rows.values()].map(session => ({session, commandRevision: "8", turns: [], permissions: [], elicitations: []})))
+  }, async () => false, undefined, undefined, false, async ids => {
+    const selected = ids.length ? ids.flatMap(id => rows.has(id) ? [rows.get(id)!] : []) : [...rows.values()]
+    await hooks.index()
+    return selected.map(session => ({session, commandRevision: receiptRevision, turns: [], permissions: [], elicitations: []}))
+  })
   t.after(async () => {
     sync.disable()
     t.mock.timers.tick(30_000)
@@ -94,8 +113,64 @@ function fixture(t: TestContext) {
     emit({sessionId: id, kind, payload: rows.get(id)!})
   }
   const tick = async (ms: number) => { t.mock.timers.tick(ms); await setImmediate() }
-  return {rows, uploads, heads, catalogs, early, sync, change, hooks, progress, reads, tick}
+  const commitReceipt = (id: string) => { receiptRevision = "9"; receipt?.(id) }
+  return {rows, uploads, heads, catalogs, early, sync, change, hooks, progress, reads, scans, tick, commitReceipt}
 }
+
+test("allocation during a held bootstrap publishes the provisioning Session before startup", async t => {
+  const f = fixture(t)
+  const index = gate()
+  f.hooks.index = () => index.promise
+  f.sync.enable()
+  await f.tick(40)
+  f.rows.set("2", { ...session("2"), lifecycle: "provisioning" })
+  f.commitReceipt("2")
+  index.resolve()
+  await setImmediate()
+  await f.tick(40)
+  await f.tick(40)
+  assert.deepEqual(f.catalogs.at(-1), ["1", "2"])
+  assert.ok(f.heads.includes("2/1"))
+  await f.tick(250)
+  assert.ok(f.uploads.includes("2/1/9"))
+  assert.equal(f.catalogs.length, 2, "the first successful admission must not trigger a redundant snapshot")
+  assert.deepEqual(f.early, [])
+})
+
+test("a receipt-only commit wakes just that Session without a new head or a reconnect", async t => {
+  const f = fixture(t)
+  f.progress.push({ sessionId: "1", lastEventSeq: "1", snapshotSeq: "1", receiptRevision: "8" })
+  f.sync.enable()
+  await f.tick(40)
+  await f.tick(250)
+  f.commitReceipt("1")
+  await f.tick(250)
+  assert.deepEqual(f.reads, [{ "1": { afterSeq: "1", afterRevision: "8" } }])
+  assert.deepEqual(f.uploads, ["1/1/9"])
+  assert.deepEqual(f.heads, [])
+  assert.deepEqual(f.scans, [])
+})
+
+test("one active Session among 2,000 catches up and streams without relisting the journal", async t => {
+  const f = fixture(t)
+  for (let i = 1; i <= 2000; i++) {
+    const id = String(i)
+    const seq = i === 1 ? "1001" : "1"
+    f.rows.set(id, session(id, seq))
+    // A current snapshot does not mean all event pages arrived.
+    f.progress.push({ sessionId: id, lastEventSeq: "1", snapshotSeq: seq, receiptRevision: "8" })
+  }
+  f.sync.enable()
+  await f.tick(40)
+  await f.tick(250)
+  for (let i = 0; i < 4; i++) await f.tick(0)
+  assert.equal(f.uploads.at(-1), "1/1001")
+  f.change("1", "1002", "turn")
+  await f.tick(250)
+  assert.equal(f.uploads.at(-1), "1/1002/8")
+  assert.deepEqual(f.reads.map(Object.keys), [["1"], ["1"]])
+  assert.deepEqual(f.scans, [])
+})
 
 for (const fail of [false, true]) {
   test("inventory and live activity overtake 60 history pages, final failure=" + fail, async t => {
@@ -136,6 +211,88 @@ for (const fail of [false, true]) {
     assert.deepEqual(f.early, [])
   })
 }
+
+interface RoundStep {
+  op: string
+  bound: number
+  firstSent: number
+  secondSent: number
+  attempts: number
+}
+
+async function heldRound(t: TestContext) {
+  const f = fixture(t)
+  for (const id of ["1", "2"]) f.rows.set(id, session(id, "600"))
+  f.rows.set("3", session("3"))
+  f.progress.push({ sessionId: "3", lastEventSeq: "1", snapshotSeq: "1", receiptRevision: "8" })
+  f.sync.enable()
+  await f.tick(40)
+  await f.tick(250)
+  assert.deepEqual(f.uploads, ["1/200/8", "2/200/8", "1/400", "2/400"])
+
+  // Both continuations are now owned by the pass sending Session 3.
+  const upload = gate()
+  f.hooks.history = async id => { if (id === "3") await upload.promise }
+  f.change("3", "2", "turn")
+  await f.tick(0)
+  assert.equal(f.uploads.at(-1), "3/2/8")
+  f.hooks.history = async () => {}
+  return { f, upload }
+}
+
+for (const { file, steps } of quintTraces<RoundStep>("daemon_history_round")) test(`Quint history round ${file}`, async t => {
+  const { f, upload } = await heldRound(t)
+  const last = (id: string) => Number(f.uploads.findLast(row => row.startsWith(id + "/"))?.split("/")[1])
+  for (const step of steps) {
+    switch (step.op) {
+      case "removeFirst":
+      case "removeSecond":
+        f.rows.delete(step.op === "removeFirst" ? "1" : "2")
+        f.sync.changed()
+        await f.tick(40)
+        break
+      case "append": f.change("2", String(step.bound), "turn"); break
+      case "accept": upload.resolve(); await setImmediate(); break
+      case "fail": upload.reject(new Error("lost third Session")); await setImmediate(); break
+      case "drain": await f.tick(0); await f.tick(5_000); await f.tick(250); break
+      default: assert.fail(step.op)
+    }
+    assert.deepEqual(f.scans, [])
+    assert.deepEqual(f.early, [])
+    assert.equal(last("1"), step.firstSent, step.op)
+    assert.equal(last("2"), step.secondSent, step.op)
+    assert.equal(f.uploads.filter(row => row.startsWith("3/")).length, step.attempts)
+  }
+})
+
+test("deleting one queued Session while another upload is pending preserves its neighbors' history", async t => {
+  const { f, upload } = await heldRound(t)
+  f.rows.delete("1")
+  f.sync.changed()
+  await f.tick(40)
+  assert.deepEqual(f.catalogs.at(-1), ["2", "3"])
+  upload.resolve()
+  await f.tick(0)
+  await f.tick(5_000)
+  await f.tick(250)
+  assert.deepEqual(f.uploads.slice(5), ["2/600"])
+  assert.deepEqual(f.early, [])
+  assert.deepEqual(f.scans, [])
+})
+
+test("membership alone admits an already populated journal without a second local event", async t => {
+  const f = fixture(t)
+  f.sync.enable()
+  await f.tick(40)
+  await f.tick(250)
+  f.rows.set("2", session("2", "5"))
+  f.sync.changed()
+  await f.tick(40)
+  await f.tick(250)
+  assert.deepEqual(f.uploads, ["1/1/8", "2/5/8"])
+  assert.deepEqual(f.early, [])
+  assert.deepEqual(f.scans, [])
+})
 
 test("neither an in-flight catalog nor a history-only pass can upload an unknown ID", async t => {
   const f = fixture(t)
@@ -184,6 +341,127 @@ test("restart, a lost receipt ACK and a server rollback use independent durable 
   await f.sync.flush()
   assert.deepEqual(f.reads.at(-1), {"1": {afterSeq: "0", afterRevision: "8", snapshotSeq: "1"}})
 })
+
+interface EpochStep {
+  op: string
+  version: number
+  visible: number
+  held: boolean
+  retired: boolean
+  admitted: boolean
+}
+
+for (const { file, steps } of quintTraces<EpochStep>("daemon_sync_epochs")) test(`Quint sync epochs ${file}`, async t => {
+  const f = fixture(t)
+  f.sync.enable()
+  await f.tick(40)
+  await f.tick(250)
+  const old = gate()
+  let signal: AbortSignal | undefined
+  f.hooks.inventory = current => { signal = current; return old.promise }
+  f.sync.changed()
+  await f.tick(40)
+  f.hooks.inventory = async () => {}
+  assert.ok(signal)
+  let version = 0
+  for (const step of steps) {
+    switch (step.op) {
+      case "write":
+        version++
+        f.change("2", String(version), version === 1 ? "session" : "turn")
+        await f.tick(40)
+        break
+      case "disconnect": f.sync.disable(); break
+      case "reconnect": f.sync.enable(); break
+      case "deadline": await f.tick(500); break
+      case "accept": old.resolve(); await setImmediate(); break
+      case "reject": old.reject(new Error("lost ACK")); await setImmediate(); break
+      default: assert.fail(step.op)
+    }
+    if (step.op !== "write" && step.op !== "disconnect") {
+      await f.tick(40)
+      await f.tick(40)
+    }
+    const visible = Number(f.heads.findLast(head => head.startsWith("2/"))?.slice(2) ?? 0)
+    assert.deepEqual(f.early, [], step.op)
+    assert.equal(version, step.version)
+    if (step.held) assert.equal(signal.aborted, step.retired, step.op)
+    assert.equal(f.catalogs.some(ids => ids.includes("2")), step.admitted, step.op)
+    assert.equal(visible, step.visible, step.op)
+  }
+})
+
+test("a catalog snapshot completing after disconnect cannot start a POST", async t => {
+  const f = fixture(t)
+  const snapshot = gate()
+  let started = false
+  f.hooks.snapshot = () => { started = true; return snapshot.promise }
+  f.sync.enable()
+  await f.tick(40)
+  f.sync.disable()
+  snapshot.resolve()
+  await setImmediate()
+  assert.ok(started)
+  assert.deepEqual(f.catalogs, [])
+})
+
+for (const reconnect of [true, false]) {
+  test(reconnect ? "reconnect publishes a new head within 80ms despite an outstanding catalog POST"
+    : "a new Session overtakes a stalled catalog POST within one second", async t => {
+    const f = fixture(t)
+    f.sync.enable()
+    await f.tick(40)
+    await f.tick(250)
+    const old = gate()
+    f.hooks.inventory = () => old.promise
+    f.sync.changed()
+    await f.tick(40)
+    f.hooks.inventory = async () => {}
+    if (reconnect) { f.sync.disable(); f.sync.enable() }
+    f.change("2", "1")
+    // The old transport deliberately ignores cancellation.
+    for (let elapsed = 0; elapsed < (reconnect ? 80 : 1_000); elapsed += 40) await f.tick(40)
+    const published = f.catalogs.at(-1)
+    if (!reconnect) await f.tick(40)
+    const sent = f.heads.includes("2/1")
+    old.resolve()
+    await setImmediate()
+    assert.deepEqual(f.catalogs.slice(0, 2), [["1"], ["1"]])
+    assert.deepEqual(published, ["1", "2"])
+    assert.ok(sent)
+
+    // A late ACK for the old membership must not force a fresh inventory.
+    const count = f.catalogs.length
+    f.change("2", "2", "turn")
+    await f.tick(40)
+    await f.tick(40)
+    assert.ok(f.heads.includes("2/2"))
+    assert.equal(f.catalogs.length, count)
+    assert.deepEqual(f.early, [])
+  })
+}
+
+for (const lane of ["heads", "history"] as const) {
+  test(`reconnect resumes ${lane} before its previous POST returns`, async t => {
+    const f = fixture(t)
+    const old = gate()
+    f.hooks[lane] = () => old.promise
+    f.sync.enable()
+    await f.tick(40)
+    await f.tick(250)
+    f.sync.disable()
+    f.hooks[lane] = async () => {}
+    f.sync.enable()
+    f.change("1", "2", "turn")
+    await f.tick(40)
+    await f.tick(40)
+    await f.tick(250)
+    const beforeRelease = lane === "heads" ? [...f.heads] : [...f.uploads]
+    old.resolve()
+    await setImmediate()
+    assert.deepEqual(beforeRelease, lane === "heads" ? ["1/1", "1/2"] : ["1/1/8", "1/2/8"])
+  })
+}
 
 test("a reconnect and live updates do not wait on a timed-out history POST", async t => {
   const f = fixture(t)
