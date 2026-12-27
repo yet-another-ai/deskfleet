@@ -244,15 +244,10 @@ watchImmediate([() => props.sessionId, () => fleet.targetId, () => account?.team
   connectionErrorOpen.value = false
   onCleanup(() => {
     if (id) agents.releaseHistory(id)
-    // Leave mid-recovery shares queued so the matching Session surface can retry,
-    // unless a newer share is already waiting.
     const failed = failedIncomingShare.value
     if (!failed || failed.target.sessionId !== id || failed.target.machineId !== machineId || failed.target.teamId !== teamId) return
     failedIncomingShare.value = undefined
-    if (!pendingSessionShare.value) setPendingSessionShare(failed.target)
-    else if (pendingSessionShare.value.shareId !== failed.target.shareId) {
-      void incomingShare?.discard(failed.target.shareId).catch(() => {})
-    }
+    requeueOrDiscardShare(failed.target)
   })
   if (id) {
     baseRevisions.value = undefined
@@ -400,6 +395,15 @@ const visibleFailedShare = computed(() => {
 function discardShareStaging(shareId: string): void {
   void incomingShare?.discard(shareId).catch(() => {})
 }
+/** Prefer keeping a newer pending share; otherwise re-queue so Retry remains possible. */
+function requeueOrDiscardShare(target: PendingSessionShare): void {
+  const pending = pendingSessionShare.value
+  if (!pending) {
+    setPendingSessionShare(target)
+    return
+  }
+  if (pending.shareId !== target.shareId) discardShareStaging(target.shareId)
+}
 async function consumeIncomingShare(): Promise<void> {
   if (consumingIncomingShare.value || busy.value || !props.sessionId) return
   const target = takePendingSessionShare(account?.teamId.value, fleet.targetId, props.sessionId)
@@ -435,7 +439,7 @@ async function consumeIncomingShare(): Promise<void> {
     discardShareStaging(target.shareId)
   } catch (reason) {
     if (!disposed && running.value === owner) failedIncomingShare.value = { target, error: reason }
-    else setPendingSessionShare(target)
+    else requeueOrDiscardShare(target)
   } finally {
     consumingIncomingShare.value = false
   }
@@ -547,6 +551,10 @@ function restoreSessionMenuFocus(event: Event): void { event.preventDefault(); s
       <FirstTaskGuide v-if="!sessionId" ref="firstTaskGuide" :draft-key="draftKey" :creating="sending" @suggest="composer?.focus()" />
       <template v-else>
         <ErrorNotice v-if="draftError && !location" :error="draftError" />
+        <ErrorNotice v-if="visibleFailedShare && !location" data-share-failed :error="visibleFailedShare.error">
+          <UiButton type="button" size="sm" :disabled="busy || consumingIncomingShare" data-share-retry @click="retryIncomingShare">{{ t("share.retryAttach") }}</UiButton>
+          <UiButton type="button" size="sm" variant="ghost" :disabled="consumingIncomingShare" data-share-discard @click="discardFailedIncomingShare">{{ t("share.discardAttach") }}</UiButton>
+        </ErrorNotice>
         <p v-if="view?.loading" class="m-auto flex items-center gap-2 text-sm text-ui-text-muted" role="status"><LoaderCircle :size="16" :stroke-width="2" class="animate-spin" aria-hidden="true" />{{ t('agent.loading') }}</p>
         <template v-else-if="snapshot">
           <AgentConversation :events="view!.events" :snapshot="snapshot" :projection="projection" :optimistic-input="agents.optimisticInputs[sessionId]" :resource-target="resourceTarget" :notices="agents.notices[sessionId]" :disabled="!active || !connected || busy || !!view?.syncing || !!view?.error" :can-fork="canFork && !view?.hasLater" :fork-disabled="forkDisabled || !location?.machine.online || busy || !!pendingFork" :locate-entry="focusedEntry" @fork="forkOpen = true" @dismiss-notice="agents.dismissNotice(sessionId!, $event)">
@@ -576,7 +584,7 @@ function restoreSessionMenuFocus(event: Event): void { event.preventDefault(); s
         <UiButton type="button" :disabled="running.has(operation.operationId)" @click="action(() => checkOperation(operation.operationId), operation.operationId)">{{ t('agent.checkResult') }}</UiButton>
       </ErrorNotice>
       <ErrorNotice v-if="draftError && (!sessionId || !!location) && !pending.some(operation => operation.error === draftErrorMessage)" :error="draftError" />
-      <ErrorNotice v-if="visibleFailedShare" data-share-failed :error="visibleFailedShare.error">
+      <ErrorNotice v-if="visibleFailedShare && location" data-share-failed :error="visibleFailedShare.error">
         <UiButton type="button" size="sm" :disabled="busy || consumingIncomingShare" data-share-retry @click="retryIncomingShare">{{ t("share.retryAttach") }}</UiButton>
         <UiButton type="button" size="sm" variant="ghost" :disabled="consumingIncomingShare" data-share-discard @click="discardFailedIncomingShare">{{ t("share.discardAttach") }}</UiButton>
       </ErrorNotice>

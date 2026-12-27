@@ -13,7 +13,7 @@ import type { AccountSession } from "../composables/useAccountSession.ts"
 import { platformClientKey } from "../composables/usePlatformClient.ts"
 import { i18n } from "../i18n/index.ts"
 import { incomingShareApiKey, pluginContainerInjectionKey } from "../sdk/index.ts"
-import { setPendingSessionShare } from "../services/incoming-share.ts"
+import { pendingSessionShare, setPendingSessionShare } from "../services/incoming-share.ts"
 import { useAgentSessionsStore } from "../stores/agent-sessions.ts"
 import { agentSnapshot } from "../test/agent.ts"
 import SessionView from "./SessionView.vue"
@@ -151,4 +151,48 @@ test("a later share discards the previous failed share's staging", async () => {
   expect(discard).toHaveBeenCalledWith("share-old")
   expect(discard).toHaveBeenCalledWith("share-new")
   expect(view.find("[data-share-failed]").exists()).toBe(false)
+})
+
+test("in-flight share failure requeues when nothing newer is pending", async () => {
+  let rejectUpload!: (error: Error) => void
+  const uploadAttachment = vi.fn(() => new Promise<never>((_, reject) => { rejectUpload = reject }))
+  const { discard, view, submit } = await mountSessionView({ shareId: "share-leave", uploadAttachment })
+  await vi.waitFor(() => expect(uploadAttachment).toHaveBeenCalledOnce())
+  await view.setProps({ sessionId: "31" })
+  await flushPromises()
+  rejectUpload(new Error("Upload interrupted"))
+  await flushPromises()
+  expect(submit).not.toHaveBeenCalled()
+  expect(discard).not.toHaveBeenCalled()
+  expect(pendingSessionShare.value?.shareId).toBe("share-leave")
+})
+
+test("in-flight share failure discards staging when a newer share is already pending", async () => {
+  let rejectUpload!: (error: Error) => void
+  const uploadAttachment = vi.fn(() => new Promise<never>((_, reject) => { rejectUpload = reject }))
+  const { discard, view, submit } = await mountSessionView({ shareId: "share-old-inflight", uploadAttachment })
+  await vi.waitFor(() => expect(uploadAttachment).toHaveBeenCalledOnce())
+  setPendingSessionShare({
+    shareId: "share-newer",
+    teamId: "team-1",
+    machineId: "m1",
+    sessionId: "30",
+    files: [{ id: "file-2", name: "notes.txt", size: 5, mimeType: "text/plain", path: "/@shared/share-newer/notes.txt" }],
+    message: "Newer share",
+  })
+  await view.setProps({ sessionId: "31" })
+  await flushPromises()
+  rejectUpload(new Error("Upload interrupted"))
+  await flushPromises()
+  expect(submit).not.toHaveBeenCalled()
+  expect(discard).toHaveBeenCalledWith("share-old-inflight")
+  expect(pendingSessionShare.value?.shareId).toBe("share-newer")
+})
+
+test("shows share recovery without a session location", async () => {
+  const uploadAttachment = vi.fn(async () => { throw new Error("Upload interrupted") })
+  const { view } = await mountSessionView({ shareId: "share-no-location", uploadAttachment })
+  await vi.waitFor(() => expect(view.get("[data-share-failed]").text()).toContain("Upload interrupted"))
+  expect(view.get("[data-share-retry]").exists()).toBe(true)
+  expect(view.get("[data-share-discard]").exists()).toBe(true)
 })
