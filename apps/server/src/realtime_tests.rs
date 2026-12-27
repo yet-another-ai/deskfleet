@@ -564,8 +564,7 @@ async fn postgres_cross_instance_reconnect_retires_pending_rpc_on_caller() {
 
         // Daemon lands on the calling instance. Claim must broadcast Replace so the
         // caller's pending waiter fails fast instead of waiting for RPC timeout.
-        let replacement =
-            Socket::daemon(&fixture.source, &fixture.machine.id, "replacement").await;
+        let replacement = Socket::daemon(&fixture.source, &fixture.machine.id, "replacement").await;
         assert_eq!(old.stopped().await, 1012);
         let error = tokio::time::timeout(WAIT, request)
             .await
