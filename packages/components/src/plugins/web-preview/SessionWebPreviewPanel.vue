@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import type { PortForward, PortsApi } from "@deskfleet/client/ports"
-import { Code2, ExternalLink, Globe, LoaderCircle, RotateCw } from "@lucide/vue"
+import { ExternalLink, Globe, LoaderCircle, RotateCw } from "@lucide/vue"
 import { useElementSize, useEventListener, useIntervalFn, useTimeoutFn, watchImmediate } from "@vueuse/core"
 import { ProgressIndicator, ProgressRoot } from "reka-ui"
-import { computed, onScopeDispose, ref, useTemplateRef, watch } from "vue"
+import { computed, ref, useTemplateRef, watch } from "vue"
 import { useI18n } from "vue-i18n"
 import ErrorNotice from "../../components/common/ErrorNotice.vue"
 import UiButton from "../../components/common/UiButton.vue"
@@ -62,16 +62,8 @@ const { start: hideProgressLater, stop: cancelHideProgress } = useTimeoutFn(() =
 const viewport = ref<WebPreviewViewport>({ mode: "responsive" })
 const fitToStage = ref(true)
 const stageRef = useTemplateRef<HTMLElement>("stageRef")
-const iframeRef = useTemplateRef<HTMLIFrameElement>("iframeRef")
 const { width: stageWidth, height: stageHeight } = useElementSize(stageRef)
 const drag = ref<{ x: number; y: number; w: number; h: number; scale: number } | null>(null)
-
-const devTools = client.application?.devtools
-const devToolsOpen = ref(false)
-if (devTools) {
-  void devTools.isOpen().then(open => { devToolsOpen.value = open }).catch(() => {})
-  onScopeDispose(devTools.onChanged(open => { devToolsOpen.value = open }))
-}
 
 const account = useAccountSession()
 const machine = computed(() =>
@@ -260,17 +252,6 @@ function openExternal(): void {
   else window.open(url, "_blank", "noopener,noreferrer")
 }
 
-async function toggleDevTools(): Promise<void> {
-  if (!devTools) return
-  const rect = iframeRef.value?.getBoundingClientRect()
-  const point = rect && rect.width > 0 && rect.height > 0 ? { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 } : undefined
-  try {
-    devToolsOpen.value = await devTools.toggle(point)
-  } catch (error) {
-    console.error("Could not toggle web preview DevTools", error)
-  }
-}
-
 function startCornerResize(event: PointerEvent): void {
   if (event.button !== 0 || viewport.value.mode !== "fixed") return
   event.preventDefault()
@@ -300,9 +281,6 @@ function onCornerKeydown(event: KeyboardEvent): void {
         <UiButton v-if="addressDirty && addressInput.trim()" type="submit" size="sm" variant="primary" data-web-preview-go class="h-8 shrink-0 px-2.5 text-xs">{{ t('webPreview.open') }}</UiButton>
       </form>
       <WebPreviewViewportMenu :viewport="viewport" :fit-to-stage="fitToStage" :scale="fixedScale" :disabled="!actualUrl" @update:viewport="viewport = $event" @update:fit-to-stage="fitToStage = $event" />
-      <UiButton v-if="devTools" variant="ghost" size="icon" :label="devToolsOpen ? t('webPreview.closeDevTools') : t('webPreview.openDevTools')" :disabled="!actualUrl" :aria-pressed="devToolsOpen" :class="devToolsOpen && 'ui-nav-active'" data-web-preview-devtools @click="toggleDevTools">
-        <Code2 :size="15" :stroke-width="1.75" aria-hidden="true" />
-      </UiButton>
       <UiButton variant="ghost" size="icon" :label="t('webPreview.openExternal')" :disabled="!actualUrl" data-web-preview-external @click="openExternal">
         <ExternalLink :size="15" :stroke-width="1.75" aria-hidden="true" />
       </UiButton>
@@ -354,7 +332,7 @@ function onCornerKeydown(event: KeyboardEvent): void {
           :class="viewport.mode === 'fixed' ? 'overflow-hidden rounded-[5px]' : 'h-full w-full'"
           :style="viewport.mode === 'fixed' ? { width: `${viewport.width}px`, height: `${viewport.height}px`, transform: fixedScale < 1 ? `scale(${fixedScale})` : undefined, transformOrigin: 'top left' } : undefined"
         >
-          <iframe ref="iframeRef" :key="iframeKey" :src="actualUrl" :title="title" sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-downloads" data-web-preview-iframe class="block h-full w-full border-0 bg-white" @load="finishPageLoad" @error="finishPageLoad" />
+          <iframe :key="iframeKey" :src="actualUrl" :title="title" sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-downloads" data-web-preview-iframe class="block h-full w-full border-0 bg-white" @load="finishPageLoad" @error="finishPageLoad" />
         </div>
         <div v-if="drag" class="absolute inset-0 z-10" aria-hidden="true" />
         <button v-if="viewport.mode === 'fixed'" type="button" data-web-preview-resize="corner" :aria-label="t('webPreview.resizeViewport')" class="absolute -bottom-2 -right-2 z-20 h-3.5 w-3.5 cursor-nwse-resize touch-none select-none rounded-full border border-ui-surface bg-ui-border ui-motion hover:bg-ui-accent focus-visible:bg-ui-accent focus-visible:outline-none" @pointerdown="startCornerResize" @keydown="onCornerKeydown" />

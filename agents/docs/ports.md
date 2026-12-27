@@ -235,9 +235,13 @@ and Capacitor mobile clients.
 Pages render inside a unified sandboxed `<iframe>` (`allow-scripts`,
 `allow-same-origin`, `allow-forms`, `allow-modals`, `allow-downloads`; omitting
 top-navigation and popups). Same-origin path updates navigate the live iframe in
-place, a top progress bar reflects tunnel and page loading, the toolbar adjusts
-viewport size without reloading the iframe, and Desktop exposes a DevTools
-toggle via Electron application IPC (disabled on mobile/Web).
+place, a top progress bar reflects tunnel and page loading, and the toolbar
+adjusts viewport size without reloading the iframe. Web Preview does not expose
+a DevTools toggle: `application.devtools` opens Chromium DevTools for the host
+DeskFleet renderer `webContents`, not the preview iframe, so a toolbar control
+would inspect DeskFleet itself. Guest-app inspection belongs in an isolated
+Electron `WebContentsView` (or the system browser via Open External) once that
+hosting path exists.
 
 - **Desktop (Electron)** keeps `webviewTag` disabled, restricts framed HTTP
   origins in CSP `frame-src` to `localhost` and `127.0.0.1` (remote `[::1]`

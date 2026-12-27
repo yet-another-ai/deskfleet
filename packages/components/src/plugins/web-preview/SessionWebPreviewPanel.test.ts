@@ -56,16 +56,7 @@ async function setup(options: SetupOptions = {}) {
   })
   const stopMock = vi.fn(async (id: string) => { activeForwards.delete(id) })
   const openExternalMock = vi.fn(async () => {})
-  let devToolsState = false
-  const devToolsListeners = new Set<(open: boolean) => void>()
-  const devToolsToggleMock = vi.fn(async () => {
-    devToolsState = !devToolsState
-    return devToolsState
-  })
-  const emitDevToolsChanged = (open: boolean) => {
-    devToolsState = open
-    for (const listener of devToolsListeners) listener(open)
-  }
+  const devToolsToggleMock = vi.fn(async () => true)
 
   const ports: PortsApi = {
     start: startMock,
@@ -80,13 +71,12 @@ async function setup(options: SetupOptions = {}) {
     ...(options.withDevTools ? {
       application: {
         restart: vi.fn(async () => {}),
+        // Host application.devtools still exists for DeskFleet shell inspect menus,
+        // but Web Preview must not expose a toolbar that opens that host webContents.
         devtools: {
-          isOpen: vi.fn(async () => devToolsState),
+          isOpen: vi.fn(async () => false),
           toggle: devToolsToggleMock,
-          onChanged: (listener: (open: boolean) => void) => {
-            devToolsListeners.add(listener)
-            return () => { devToolsListeners.delete(listener) }
-          },
+          onChanged: () => () => {},
         },
       },
     } : {}),
@@ -135,7 +125,6 @@ async function setup(options: SetupOptions = {}) {
     stopMock,
     openExternalMock,
     devToolsToggleMock,
-    emitDevToolsChanged,
   }
 }
 
@@ -302,36 +291,16 @@ test("shows loading progress bar, preserves iframe node across same-origin navig
   }
 })
 
-test("toggles Electron DevTools on desktop and hides button when unavailable", async () => {
+test("does not expose a Web Preview DevTools control that would open host Electron DevTools", async () => {
+  // Previews render in an in-page iframe, so application.devtoolsToggle targets the DeskFleet
+  // host renderer webContents — never a guest preview. The toolbar must not offer that control.
   const desktop = await setup({ local: true, initialUrl: "http://localhost:5173", withDevTools: true })
-  vi.spyOn(desktop.wrapper.get("[data-web-preview-iframe]").element, "getBoundingClientRect").mockReturnValue({
-    x: 100, y: 80, left: 100, top: 80, width: 400, height: 300, right: 500, bottom: 380, toJSON: () => ({}),
-  })
-  const btn = desktop.wrapper.get("[data-web-preview-devtools]")
-  expect(btn.attributes("aria-pressed")).toBe("false")
-
-  await btn.trigger("click")
-  await flushPromises()
-  expect(desktop.devToolsToggleMock).toHaveBeenCalledWith({ x: 300, y: 230 })
-  expect(btn.attributes("aria-pressed")).toBe("true")
-  desktop.emitDevToolsChanged(false)
-  await flushPromises()
-  expect(btn.attributes("aria-pressed")).toBe("false")
+  expect(desktop.wrapper.find("[data-web-preview-devtools]").exists()).toBe(false)
+  expect(desktop.wrapper.find("[data-web-preview-iframe]").exists()).toBe(true)
+  expect(desktop.devToolsToggleMock).not.toHaveBeenCalled()
 
   const mobile = await setup({ platform: "web", mobile: true, local: false, initialUrl: "http://localhost:5173" })
   expect(mobile.wrapper.find("[data-web-preview-devtools]").exists()).toBe(false)
-})
-
-test("logs an error instead of silently swallowing DevTools toggle failures", async () => {
-  const error = new Error("devtools failed")
-  const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {})
-  const desktop = await setup({ local: true, initialUrl: "http://localhost:5173", withDevTools: true })
-  desktop.devToolsToggleMock.mockRejectedValueOnce(error)
-
-  await desktop.wrapper.get("[data-web-preview-devtools]").trigger("click")
-  await flushPromises()
-
-  expect(errorSpy).toHaveBeenCalledWith("Could not toggle web preview DevTools", error)
 })
 
 test("reused panel navigates same-origin paths without restarting tunnel and reloads on explicit repeat navigation", async () => {
