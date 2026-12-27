@@ -1001,6 +1001,29 @@ test("the Session shortcut opens a new shell in a window below Chat", async () =
 })
 
 
+test("discovery cannot block a new Session or replace its saved choices at send time", async () => {
+  const saved = { provider: "codex", model: "orbit", reasoningEffort: "high", mode: "agent" }
+  useAgentSessionsStore(pinia).draftConfiguration = { ...saved }
+  const read = deferred<void>()
+  const original = transport.call.getMockImplementation()!
+  transport.call.mockImplementation(async (method, params) => {
+    if (method === "_deskfleet/agent/configuration" && params.preview) await read.promise
+    return original(method, params)
+  })
+  await wrapper.get("textarea").setValue("Use my saved model")
+  await wrapper.get("[data-agent-configuration-trigger]").trigger("click")
+  await flushPromises()
+  try {
+    expect(transport.call).toHaveBeenCalledWith("_deskfleet/agent/configuration", expect.objectContaining({ ...saved, preview: true }))
+    const send = wrapper.get<HTMLButtonElement>('[aria-label="Send"]')
+    expect(send.element.disabled).toBe(false)
+    await send.trigger("click")
+    await flushPromises()
+    expect(transport.call).toHaveBeenCalledWith("_deskfleet/session/create", expect.objectContaining(saved))
+  } finally { read.resolve(); await flushPromises() }
+  expect(transport.call.mock.calls.filter(([method]) => method === "_deskfleet/input/submit")).toHaveLength(1)
+})
+
 test("the selected model, effort and native mode reach a newly created Session through the agent channel", async () => {
   const original = transport.call.getMockImplementation()!
   let model = "sequoia"

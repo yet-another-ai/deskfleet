@@ -39,6 +39,12 @@ let generation = 0
 let disposed = false
 let refreshing = false
 let dirty = false
+const pendingDestinations = new Set<string>()
+function directoryKey(target: FileTarget, path: string): string {
+  return target.kind === "local"
+    ? JSON.stringify(["local", target.grantId, path])
+    : JSON.stringify(["machine", target.teamId, target.machineId, path])
+}
 function clearSelection(): void { emit("selection", []) }
 function select(entry: FileEntry): void {
   const next = new Set(selected.value)
@@ -48,6 +54,7 @@ function select(entry: FileEntry): void {
 async function navigate(path?: string, chosen?: FileListing): Promise<void> {
   const current = ++generation
   refreshing = dirty = false
+  pendingDestinations.clear()
   requestedPath = path
   loading.value = true; error.value = undefined
   emit("location", undefined); clearSelection()
@@ -55,11 +62,13 @@ async function navigate(path?: string, chosen?: FileListing): Promise<void> {
     const next = chosen ?? await props.api.list(target.value, path)
     if (disposed || current !== generation) return
     listing.value = next
+    dirty ||= pendingDestinations.has(directoryKey(target.value, next.path))
     emit("location", { target: target.value, path: next.path })
   } catch (reason) {
     if (!disposed && current === generation) error.value = reason
   } finally {
     if (current === generation) {
+      pendingDestinations.clear()
       loading.value = false
       if (dirty && !error.value) void refreshDirectory()
     }
@@ -75,14 +84,16 @@ async function choose(): Promise<void> {
 // Completion is an invalidation of the destination, never a navigation.
 // Preserve the visible list and coalesce further hints during a read.
 function invalidate(destination: FileLocation): void {
-  const here = target.value, there = destination.target
-  if (here.kind === "machine"
-    ? there.kind !== "machine" || here.machineId !== there.machineId || here.teamId !== there.teamId
-    : there.kind !== "local" || here.grantId !== there.grantId) return
-  const path = loading.value ? requestedPath : listing.value?.path
-  if (path !== undefined && path !== destination.path) return
+  const key = directoryKey(destination.target, destination.path)
+  // The initial listing supplies the local grant and default directory.
+  // Compare only against the resolved location for this navigation.
+  if (loading.value) {
+    pendingDestinations.add(key)
+    return
+  }
+  if (!listing.value || key !== directoryKey(target.value, listing.value.path)) return
   dirty = true
-  if (!loading.value && !refreshing && !error.value) void refreshDirectory()
+  if (!refreshing && !error.value) void refreshDirectory()
 }
 defineExpose({ invalidate })
 
@@ -126,7 +137,7 @@ watch(() => props.resetKey, () => {
 })
 onMounted(() => { void navigate(props.initialPath) })
 watch(hidden, clearSelection)
-onBeforeUnmount(() => { disposed = true; ++generation })
+onBeforeUnmount(() => { disposed = true; ++generation; pendingDestinations.clear() })
 </script>
 
 <template>

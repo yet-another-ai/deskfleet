@@ -22,7 +22,9 @@ function workspacePaths(catalog: CatalogSnapshot): Set<string> {
 
 const message = (reason: unknown) => reason instanceof Error ? reason.message : String(reason)
 
-/** A dismissed dialog can resume its job until the owning registration is disposed. */
+/** createMachineRuntimes owns one Pinia and a fixed client per (Team, Machine).
+ * Switching tabs keeps that pair alive for the original job. Changing Team or
+ * removing the registration disposes it, including requests waiting to start. */
 export const useWorkspaceImportsStore = defineStore("workspace-imports", () => {
   const client = useMachineClient()
   const jobs = new Map<string, ImportJob>()

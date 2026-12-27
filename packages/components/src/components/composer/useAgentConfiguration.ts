@@ -183,7 +183,9 @@ export function useAgentConfiguration(target: () => { workspaceId?: string; sess
       }
     }
     refreshingRequest = silent ? currentRequest : null
-    changing.value = !!choices || refresh || (!sessionId && hasAgentSelection(selection.value ?? {}))
+    // Discovery can revalidate saved choices while create snapshots them.
+    // Only an explicit edit or reload can require a different selection.
+    changing.value = !!choices || refresh
     if (!silent) loading.value = true
     const changingModel = choices?.model !== undefined && choices.reasoningEffort === undefined && choices.mode === undefined
     requestedModel.value = !sessionId && changingModel && configuration.value?.models?.options.some(option => option.id === choices.model) ? choices.model : undefined

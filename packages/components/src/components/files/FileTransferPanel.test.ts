@@ -62,6 +62,30 @@ test("a completion received before the initial queue snapshot still refreshes it
   expect(view.get('[data-transfer-id="transfer-1"]').text()).toContain(i18n.global.t("files.state.completed"))
 })
 
+test.each([
+  { grantId: local.grantId, path: local.path, refresh: true },
+  { grantId: "another-grant", path: local.path, refresh: false },
+  { grantId: local.grantId, path: "/Users/other", refresh: false },
+  { grantId: undefined, path: local.path, refresh: false },
+])("a local download during the first listing matches the returned grant and path ($grantId, $path)", async ({ grantId, path, refresh }) => {
+  const pending = deferred<FileListing>()
+  const download = { ...task, source: task.destination, destination: { target: { kind: "local" as const, grantId }, path } }
+  const { view, api, update } = setup({
+    transfers: async () => [download],
+    list: vi.fn(async value => value.kind === "machine" ? remote : value.grantId ? local : pending.promise),
+  })
+  await flushPromises()
+  const list = vi.mocked(api.list).mockClear()
+  update([{ ...download, state: "completed" }, { ...download, id: "another", state: "completed" }])
+  await flushPromises()
+  expect(list).not.toHaveBeenCalled()
+  pending.resolve({ ...local, entries: [] })
+  await flushPromises()
+  if (refresh) expect(list).toHaveBeenCalledExactlyOnceWith({ kind: "local", grantId: local.grantId }, local.path)
+  else expect(list).not.toHaveBeenCalled()
+  expect(view.find('[role="checkbox"][aria-label="Select assets"]').exists()).toBe(refresh)
+})
+
 test("same-directory completions merge into one follow-up read and revalidate the current selection", async () => {
   const report = { name: "report.txt", path: "D:\\output\\report.txt", kind: "file" as const, size: 5, modifiedAt: 1 }
   const folder = { ...remote, entries: [report] }

@@ -157,7 +157,7 @@ test("dismissal keeps the job, deduplicates aliases and shows independent row ou
   expect(reopened.text()).toContain("2 Workspaces imported")
 })
 
-test("leaving the machine stops queued imports after both active requests settle", async () => {
+test("disposing a registration stops queued imports after both active requests settle", async () => {
   vi.mocked(client.providers.discoverWorkspaces).mockResolvedValue({ supported: true, candidates: [
     ...candidates, { name: "Third", path: "/code/third", source: "config.toml" },
   ], warnings: [] })

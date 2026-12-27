@@ -7,6 +7,7 @@ module ui_catalog {
     available: int, offset: int, rendered: int,
     latest: int, draft: int, sent: int, committed: int, name: int, trust: int, failed: int,
     intent: int, restore: str, owner: int, deletion: str, navigated: int, revoked: bool,
+    menu: str, row: int, menuOwner: int,
   }
   var r: State
   action init = r' = {
@@ -14,6 +15,7 @@ module ui_catalog {
     available: 0, offset: 0, rendered: 0,
     latest: 0, draft: 0, sent: 0, committed: 0, name: 0, trust: 0, failed: 0,
     intent: 0, restore: "idle", owner: -1, deletion: "idle", navigated: -1, revoked: false,
+    menu: "idle", row: 0, menuOwner: -1,
   }
   // Independent summaries can arrive before either the roster or inventory.
   // A missing row in summaries alone does not confirm its deletion.
@@ -70,11 +72,27 @@ module ui_catalog {
       .with("navigated", if (r.mounted and r.owner == r.intent) r.intent else -1)
       .with("revoked", not(r.mounted) or r.owner != r.intent),
   }
+  // The archive page owns one navigation target. Each context menu owns
+  // its confirmation even when a different row invalidates navigation.
+  action menu_restore = all {
+    r.mounted, r.restore != "confirm", r.menu == "idle",
+    r' = r.with("intent", r.intent + 1).with("menu", "checking").with("menuOwner", r.row),
+  }
+  action choose_row(same: bool): bool = all {
+    r.mounted, r.restore != "confirm", r.menu != "confirm",
+    r' = r.with("intent", r.intent + 1).with("row", if (same) r.row + 1 else r.row),
+  }
+  action menu_quota = all {
+    r.menu == "checking",
+    r' = r.with("menu", if (r.mounted and r.menuOwner == r.row) "confirm" else "cancelled"),
+  }
   action leave = r' = r.with("mounted", false).with("rendered", 0).with("name", 0)
     .with("restore", if (r.restore == "confirm") "cancelled" else r.restore)
+    .with("menu", if (r.menu == "confirm") "cancelled" else r.menu)
   action step = any {
     roster, inventory, summaries, scroll(2000), scroll(9998), edit, submit, settle(true), settle(false),
     request_restore, quota(false), quota(true), confirm_restore, confirm_delete, deleted(true), deleted(false), restored, leave,
+    menu_restore, choose_row(true), choose_row(false), menu_quota,
   }
   val inv_omission = r.retained or (r.inventory and r.summaries)
   val inv_window = r.rendered <= 64 and r.rendered + r.offset <= r.available
@@ -83,6 +101,8 @@ module ui_catalog {
   val inv_presentation = not(r.mounted) or r.name == (if (r.sent > 0) r.sent else r.committed)
   val inv_route = r.navigated == -1 or (not(r.revoked) and r.navigated == r.owner and r.restore == "done")
   val inv_dialog = r.restore != "confirm" or (r.mounted and r.intent == r.owner)
+  val inv_menu_owner = r.menu != "confirm" or (r.mounted and r.menuOwner == r.row)
+  val inv_menu_progress = r.menu != "cancelled" or not(r.mounted) or r.menuOwner != r.row
 
   run before_roster = init.then(summaries).expect(r.retained and r.rendered > 0)
     .then(scroll(9998)).expect(r.rendered == 2).then(inventory).expect(not(r.retained))
@@ -97,4 +117,10 @@ module ui_catalog {
     .expect(r.restore == "cancelled")
   run stale_restore = init.then(request_restore).then(quota(true)).then(confirm_restore)
     .then(confirm_delete).then(restored).expect(r.navigated == -1 and r.deletion == "sent")
+  run other_menu = init.then(menu_restore).then(choose_row(false)).then(menu_quota)
+    .expect(r.menu == "confirm")
+  run reused_menu = init.then(menu_restore).then(choose_row(true)).then(choose_row(true))
+    .then(menu_quota).expect(r.menu == "cancelled")
+  run menu_retires_navigation = init.then(request_restore).then(quota(true)).then(confirm_restore)
+    .then(menu_restore).then(restored).then(menu_quota).expect(r.navigated == -1 and r.menu == "confirm")
 }

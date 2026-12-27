@@ -4,7 +4,7 @@ import { Archive, ArchiveRestore, ArrowUpRight, Copy, ExternalLink, Mail, Pencil
 import { onLongPress, useTimeoutFn } from "@vueuse/core"
 import { formatWorkerReference } from "@deskfleet/client/worker-reference"
 import { DialogTitle } from "reka-ui"
-import { computed, onBeforeUnmount, ref, useTemplateRef } from "vue"
+import { computed, onBeforeUnmount, ref, useTemplateRef, watch } from "vue"
 import { useI18n } from "vue-i18n"
 import { useAccountSession } from "../../composables/useAccountSession.ts"
 import { isActiveSessionLimitError, useActiveSessionLimit } from "../../composables/useActiveSessionLimit.ts"
@@ -74,9 +74,18 @@ const error = ref<string>()
 const peeking = ref(false)
 let suppressClickUntil = 0
 
+let choice = 0
+watch([() => props.sessionId, machineId, () => account?.teamId.value, () => props.archiveState], () => {
+  choice++
+  dialog.value = undefined
+})
+function beginChoice() {
+  const owner = ++choice
+  return edits.beginIntent(() => !disposed && owner === choice)
+}
 async function choose(action: "rename" | "archive" | "restore"): Promise<void> {
   if (props.disabled || operation.value?.pending || (action !== "rename" && (!props.context || acting.value))) return
-  const current = edits.beginIntent()
+  const current = beginChoice()
   const id = props.sessionId
   menu.value?.focusTrigger()
   error.value = undefined
@@ -84,10 +93,10 @@ async function choose(action: "rename" | "archive" | "restore"): Promise<void> {
   if (action === "restore") {
     try {
       const blocked = await sessionLimit.isReached()
-      if (disposed || !current() || props.sessionId !== id || props.disabled || acting.value) return
+      if (!current() || props.sessionId !== id || props.disabled || acting.value) return
       restoreLimitBlocked.value = blocked
     } catch (reason) {
-      if (current() && !disposed) edits.lifecycle.set(id, { draft: action, pending: false, error: String(reason) })
+      if (current()) edits.lifecycle.set(id, { draft: action, pending: false, error: String(reason) })
       return
     }
   }
@@ -132,11 +141,11 @@ async function confirmLifecycle(): Promise<void> {
   dialog.value = undefined
   if (props.disabled || !props.context || acting.value || (action !== "restore" && action !== "archive")) return
   const id = props.sessionId
-  const current = edits.beginIntent()
+  const current = beginChoice()
   try {
     await edits.submit(edits.lifecycle, id, action, () => agents[action](id))
   } catch (reason) {
-    if (current() && !disposed && props.sessionId === id && isActiveSessionLimitError(reason)) {
+    if (current() && props.sessionId === id && isActiveSessionLimitError(reason)) {
       edits.lifecycle.delete(id)
       restoreLimitBlocked.value = true
       dialog.value = "restore"

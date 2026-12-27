@@ -28,10 +28,11 @@ export const useCatalogEditsStore = defineStore("catalog-edits", () => {
   let intent = 0
   onScopeDispose(() => { disposed = true })
 
-  // A late capacity check or completion must not move focus after a new choice.
-  function beginIntent(): () => boolean {
+  // A new choice always retires automatic page navigation. Row dialogs
+  // have their own owners and can finish independently of other rows.
+  function beginIntent(ownsDialog?: () => boolean): () => boolean {
     const current = ++intent
-    return () => !disposed && intent === current
+    return () => !disposed && (ownsDialog ? ownsDialog() : intent === current)
   }
 
   async function submit<T>(rows: Map<string, Attempt<T>>, id: string, draft: T, save: () => Promise<void>): Promise<void> {

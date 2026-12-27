@@ -46,7 +46,7 @@ module ui_session_intent {
   }
   action step = any {
     click, navigate, decide(true, false), decide(true, true), decide(false, false),
-    configure("read"), configure("edit"), configure("idle"), query, submit, finish(true), finish(false),
+    configure("read"), configure("readSaved"), configure("edit"), configure("idle"), query, submit, finish(true), finish(false),
   }
   val inv_same_target = r.written == "" or (r.owner == r.written and r.started == r.writtenAt)
   val inv_dialog_owned = r.restore != "confirm" or (r.selected == r.owner and r.started == r.epoch)
@@ -59,6 +59,7 @@ module ui_session_intent {
   run dismiss_confirmation = init.then(click).then(decide(true, true)).then(navigate).expect(r.restore == "cancelled")
   run quota_unchanged = init.then(click).then(decide(true, false)).expect(r.written == "A")
   run check_during_discovery = init.then(configure("read")).then(query).then(submit).expect(r.sends == 1)
+  run saved_draft_during_discovery = init.then(configure("readSaved")).then(submit).expect(r.sends == 1)
   run confirmed_selection = init.then(configure("edit")).then(submit).then(configure("idle")).then(submit).expect(r.sends == 1)
   run metadata_coalesces = init.then(submit).then(submit).then(submit).then(finish(false)).then(finish(true))
     .expect(r.sends == 3 and r.published == 3)
