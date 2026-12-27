@@ -16,10 +16,15 @@ pub(super) struct Cluster {
     pub(super) store: ControlStore,
     pub(super) id: String,
     healthy: Arc<AtomicBool>,
+    /// Permanent process exit. Recovery must not recreate the node lease.
+    stopped: Arc<AtomicBool>,
 }
 impl Cluster {
     pub(super) fn ready(&self) -> bool {
-        self.healthy.load(Ordering::Acquire)
+        self.healthy.load(Ordering::Acquire) && !self.stopped()
+    }
+    pub(super) fn stopped(&self) -> bool {
+        self.stopped.load(Ordering::Acquire)
     }
     pub(super) fn ensure_ready(&self) -> Result<()> {
         if self.ready() {
@@ -31,12 +36,39 @@ impl Cluster {
     pub(super) fn mark_unhealthy(&self) {
         self.healthy.store(false, Ordering::Release);
     }
+    pub(super) fn mark_stopped(&self) {
+        self.stopped.store(true, Ordering::Release);
+        self.healthy.store(false, Ordering::Release);
+    }
 }
-pub(crate) struct Router(JoinHandle<()>);
+pub(crate) struct Router {
+    handle: std::sync::Mutex<Option<JoinHandle<()>>>,
+    stopped: Arc<AtomicBool>,
+}
 impl Router {
+    fn take_handle(&self) -> Option<JoinHandle<()>> {
+        self.handle
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+    }
+
     /// Stop inbox delivery and lease renewal. Idempotent with [`Drop`].
     pub(crate) fn abort(&self) {
-        self.0.abort();
+        self.stopped.store(true, Ordering::Release);
+        if let Some(handle) = self.take_handle() {
+            handle.abort();
+        }
+    }
+
+    /// Abort the router task and wait for it to finish so recovery cannot
+    /// re-register the node after shutdown releases it.
+    pub(crate) async fn stop(&self) {
+        self.stopped.store(true, Ordering::Release);
+        if let Some(handle) = self.take_handle() {
+            handle.abort();
+            let _ = handle.await;
+        }
     }
 }
 impl Drop for Router {
@@ -47,6 +79,7 @@ impl Drop for Router {
 pub(super) async fn connect(store: ControlStore) -> Result<(Hub, Router)> {
     let id = uuid::Uuid::new_v4().to_string();
     store.register_node(&id).await?;
+    let stopped = Arc::new(AtomicBool::new(false));
     let hub = Hub {
         inner: Default::default(),
         registration: Default::default(),
@@ -54,9 +87,13 @@ pub(super) async fn connect(store: ControlStore) -> Result<(Hub, Router)> {
             store,
             id,
             healthy: Arc::new(AtomicBool::new(true)),
+            stopped: stopped.clone(),
         }),
     };
-    let router = Router(tokio::spawn(run(hub.clone())));
+    let router = Router {
+        handle: std::sync::Mutex::new(Some(tokio::spawn(run(hub.clone())))),
+        stopped,
+    };
     Ok((hub, router))
 }
 impl Hub {
@@ -98,18 +135,37 @@ async fn run(hub: Hub) {
         return;
     };
     loop {
+        if cluster.stopped() {
+            return;
+        }
         let result = async {
             if !cluster.ready() {
+                if cluster.stopped() {
+                    return Ok(());
+                }
                 let _registration = hub.registration.lock().await;
+                if cluster.stopped() {
+                    return Ok(());
+                }
                 // Every socket was fenced before recovery. Clear the old routes
                 // and inbox before accepting registrations for the renewed node.
                 database("release_node", cluster.store.release_node(&cluster.id)).await?;
+                if cluster.stopped() {
+                    return Ok(());
+                }
                 database("register_node", cluster.store.register_node(&cluster.id)).await?;
+                if cluster.stopped() {
+                    let _ = cluster.store.release_node(&cluster.id).await;
+                    return Ok(());
+                }
                 cluster.healthy.store(true, Ordering::Release);
             }
             with_heartbeat(deliver(&hub), HEARTBEAT, || renew(&hub)).await
         }
         .await;
+        if cluster.stopped() {
+            return;
+        }
         if let Err(error) = result {
             if cluster.healthy.swap(false, Ordering::AcqRel) {
                 tracing::warn!(

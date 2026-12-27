@@ -36,9 +36,6 @@ struct Client {
 }
 struct Pending {
     registration_id: String,
-    /// Target API node that owned the daemon route when the RPC was sent.
-    /// Used to retire stranded cross-instance waiters when that route changes.
-    node_id: String,
     connection_id: String,
     response: oneshot::Sender<Result<Value>>,
 }
@@ -176,17 +173,33 @@ impl Hub {
                 routes.retire_daemon(registration_id, daemon)
             })
         };
-        let result = self
+        let claimed = self
             .claim_daemon_route(registration_id, connection_id)
             .await;
         drop(registration);
         self.fail_forwarded_requests(forwarded).await;
-        result
+        // Broadcast after releasing the registration gate: broadcast_batch may
+        // take that same non-reentrant lock when PostgreSQL publish fails.
+        let replaced = claimed?;
+        if let Some(previous_connection) = replaced {
+            self.broadcast(Envelope::Replace {
+                registration_id: registration_id.into(),
+                connection_id: previous_connection,
+            })
+            .await?;
+        }
+        Ok(())
     }
 
-    async fn claim_daemon_route(&self, registration_id: &str, connection_id: &str) -> Result<()> {
+    /// Claims the route under the caller's registration lock and returns the
+    /// previous connection id that siblings must retire, if any.
+    async fn claim_daemon_route(
+        &self,
+        registration_id: &str,
+        connection_id: &str,
+    ) -> Result<Option<String>> {
         let Some(cluster) = &self.cluster else {
-            return Ok(());
+            return Ok(None);
         };
         let claimed = cluster
             .store
@@ -200,15 +213,6 @@ impl Hub {
                 return Err(error.into());
             }
         };
-        // Notify every live sibling—not only the previous owner—so cross-instance
-        // callers waiting on the old connection fail fast instead of until RPC timeout.
-        if let Some(previous) = previous.filter(|r| r.connection_id != connection_id) {
-            self.broadcast(Envelope::Replace {
-                registration_id: registration_id.into(),
-                connection_id: previous.connection_id,
-            })
-            .await?;
-        }
         // A concurrent reconnect may have won while this registration awaited SQL.
         if !self.is_current(registration_id, connection_id).await {
             self.remove_local_daemon(registration_id, connection_id)
@@ -219,7 +223,9 @@ impl Hub {
                 .await?;
             return Err(ApiError::unavailable());
         }
-        Ok(())
+        Ok(previous
+            .filter(|route| route.connection_id != connection_id)
+            .map(|route| route.connection_id))
     }
     pub(crate) async fn remove_daemon(&self, registration_id: &str, connection_id: &str) -> bool {
         let removed = self
@@ -331,7 +337,6 @@ impl Hub {
                 id.clone(),
                 Pending {
                     registration_id: registration_id.into(),
-                    node_id: route.node_id.clone(),
                     connection_id: route.connection_id.clone(),
                     response: send,
                 },

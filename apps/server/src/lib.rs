@@ -130,7 +130,7 @@ impl AppState {
     /// Stop realtime routing, close local control sockets, and release this
     /// process's PostgreSQL node lease so surviving instances stop routing to it.
     pub async fn shutdown(&self) {
-        self.routing.abort();
+        self.routing.stop().await;
         self.hub.shutdown().await;
     }
 }

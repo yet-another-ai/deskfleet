@@ -72,7 +72,6 @@ async fn replace_retires_pending_rpc_without_local_daemon() {
         "rpc".into(),
         Pending {
             registration_id: "registration".into(),
-            node_id: "dead-node".into(),
             connection_id: "old".into(),
             response: send,
         },
@@ -103,7 +102,6 @@ async fn replace_for_other_connection_leaves_unrelated_pending_rpc() {
         "rpc".into(),
         Pending {
             registration_id: "registration".into(),
-            node_id: "node".into(),
             connection_id: "keep".into(),
             response: send,
         },
@@ -173,6 +171,30 @@ async fn local_shutdown_closes_sockets_and_retires_pending_rpc() {
     assert_eq!(error.code, "machine_offline");
     assert!(hub.inner.lock().await.daemons.is_empty());
     assert!(hub.inner.lock().await.pending.is_empty());
+}
+
+#[tokio::test]
+#[ignore = "requires a real PostgreSQL TEST_DATABASE_URL"]
+async fn postgres_shutdown_rejects_new_daemon_before_actix_stop() {
+    let store =
+        ControlStore::connect(&std::env::var("TEST_DATABASE_URL").expect("set TEST_DATABASE_URL"))
+            .await
+            .unwrap();
+    let (hub, router) = Hub::connect(store.clone()).await.unwrap();
+    router.stop().await;
+    hub.shutdown().await;
+
+    let (send, mut messages) = mpsc::channel(1);
+    let (shutdown, stopped) = watch::channel(None);
+    let error = hub
+        .add_daemon("registration", "team", "machine", "late", send, shutdown)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "machine_offline");
+    assert!(stopped.borrow().is_none());
+    assert!(messages.try_recv().is_err());
+    assert!(hub.inner.lock().await.daemons.is_empty());
+    store.close().await.unwrap();
 }
 
 #[tokio::test]
@@ -270,12 +292,17 @@ async fn postgres_hub_shutdown_releases_node_before_lease_expiry() {
     .await
     .unwrap();
 
-    router.abort();
+    router.stop().await;
     hub.shutdown().await;
 
     assert_eq!(*stopped.borrow(), Some(1012));
     assert!(store.machine_route(&machine.id).await.unwrap().is_none());
-    assert!(!store.publish_node(&node, &json!({"gone": true})).await.unwrap());
+    assert!(
+        !store
+            .publish_node(&node, &json!({ "gone": true }))
+            .await
+            .unwrap()
+    );
     store.close().await.unwrap();
 }
 

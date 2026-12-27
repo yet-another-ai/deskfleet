@@ -1,5 +1,8 @@
 use super::*;
 
+/// Bound shutdown database work below the container stop grace window.
+const SHUTDOWN_DATABASE_TIMEOUT: Duration = Duration::from_secs(5);
+
 impl Hub {
     pub(super) async fn send_request(
         &self,
@@ -305,9 +308,13 @@ impl Hub {
         routes.forwarded.clear();
     }
 
-    /// Close local control sockets, notify siblings about replaced daemon routes,
-    /// and drop this process's PostgreSQL realtime node registration.
+    /// Close local control sockets, drop this process's PostgreSQL node lease,
+    /// then best-effort notify siblings about replaced daemon routes.
     pub(crate) async fn shutdown(&self) {
+        // Refuse new registrations immediately while Actix may still accept sockets.
+        if let Some(cluster) = &self.cluster {
+            cluster.mark_stopped();
+        }
         let replacements = {
             let _registration = self.registration.lock().await;
             let mut routes = self.inner.lock().await;
@@ -332,79 +339,64 @@ impl Hub {
             routes.forwarded.clear();
             replacements
         };
-        for (registration_id, connection_id) in replacements {
-            if let Err(error) = self
-                .broadcast(Envelope::Replace {
+        let Some(cluster) = &self.cluster else {
+            return;
+        };
+        // Release the lease before optional sibling notify so a slow broadcast
+        // cannot consume the container stop grace window.
+        match tokio::time::timeout(
+            SHUTDOWN_DATABASE_TIMEOUT,
+            cluster.store.release_node(&cluster.id),
+        )
+        .await
+        {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => tracing::warn!(
+                error = %error,
+                "failed to release realtime node during shutdown"
+            ),
+            Err(_) => tracing::warn!("timed out releasing realtime node during shutdown"),
+        }
+        if replacements.is_empty() {
+            return;
+        }
+        let payloads = replacements
+            .into_iter()
+            .filter_map(|(registration_id, connection_id)| {
+                serde_json::to_value(Envelope::Replace {
                     registration_id,
                     connection_id,
                 })
-                .await
-            {
-                tracing::warn!(
-                    code = %error.code,
-                    "failed to broadcast daemon route retirement during shutdown"
-                );
+                .ok()
+            })
+            .collect::<Vec<_>>();
+        // Bypass broadcast_batch: cluster is already stopped, so ensure_ready fails.
+        match tokio::time::timeout(
+            SHUTDOWN_DATABASE_TIMEOUT,
+            cluster.store.broadcast_nodes(&cluster.id, payloads),
+        )
+        .await
+        {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => tracing::warn!(
+                error = %error,
+                "failed to broadcast daemon route retirement during shutdown"
+            ),
+            Err(_) => {
+                tracing::warn!("timed out broadcasting daemon route retirement during shutdown")
             }
-        }
-        if let Some(cluster) = &self.cluster {
-            if let Err(error) = cluster.store.release_node(&cluster.id).await {
-                tracing::warn!(
-                    error = %error,
-                    "failed to release realtime node during shutdown"
-                );
-            }
-            cluster.mark_unhealthy();
         }
     }
 
     pub(super) async fn sweep(&self) {
         let now = deskfleet_control_store::now_ms();
-        let targets = {
-            let mut routes = self.inner.lock().await;
-            routes.pending.retain(|_, pending| !pending.response.is_closed());
-            routes.forwarded.retain(|_, pending| pending.expires_at > now);
-            routes
-                .pending
-                .iter()
-                .map(|(id, pending)| {
-                    (
-                        id.clone(),
-                        pending.registration_id.clone(),
-                        pending.node_id.clone(),
-                        pending.connection_id.clone(),
-                    )
-                })
-                .collect::<Vec<_>>()
-        };
-        if targets.is_empty() || self.cluster.is_none() {
-            return;
-        }
-        let machines = targets
-            .iter()
-            .map(|(_, registration_id, _, _)| registration_id.clone())
-            .collect::<Vec<_>>();
-        let Ok(current) = self.machine_routes(&machines).await else {
-            return;
-        };
         let mut routes = self.inner.lock().await;
-        for (id, registration_id, node_id, connection_id) in targets {
-            let still_current = current.get(&registration_id).is_some_and(|route| {
-                route.node_id == node_id && route.connection_id == connection_id
-            });
-            if still_current {
-                continue;
-            }
-            if let Some(pending) = routes.pending.remove(&id) {
-                if pending.registration_id == registration_id
-                    && pending.node_id == node_id
-                    && pending.connection_id == connection_id
-                {
-                    let _ = pending.response.send(Err(ApiError::unavailable()));
-                } else {
-                    routes.pending.insert(id, pending);
-                }
-            }
-        }
+        routes
+            .pending
+            .retain(|_, pending| !pending.response.is_closed());
+        routes
+            .forwarded
+            .retain(|_, pending| pending.expires_at > now);
     }
 }
 
@@ -421,8 +413,7 @@ impl Routes {
         }
         self.forwarded
             .extract_if(|_, request| {
-                request.registration_id == registration_id
-                    && request.connection_id == connection_id
+                request.registration_id == registration_id && request.connection_id == connection_id
             })
             .collect()
     }
