@@ -128,7 +128,7 @@ export function useConversationHistory(
       try {
         success = await source.store.pageHistory(id, target, source.prepare, () => {
           if (pendingEdge !== request || request.cancelled || current !== generation || root !== scroller.value || !active()) return false
-          if (joinRow && (target === "earlier" || target === "later")) offset = capturePageOffset(root, target)
+          if (joinRow && (target === "earlier" || target === "later")) offset = capturePageOffset(root, target, joinRow)
           return true
         })
         // Once published, the viewport still needs its joining edge even
