@@ -1457,7 +1457,8 @@
     "accessibilityRequesting": "マウスとキーボードを操作するためのアクセシビリティ権限を要求中…",
     "accessibilityDenied": "macOS の「システム設定」→「プライバシーとセキュリティ」→「アクセシビリティ」でマウスとキーボードの操作を許可してから、DeskFleet を完全に終了して再起動してください。",
     "accessibilityError": "マウスとキーボードを操作するためのアクセシビリティ権限を要求できませんでした。DeskFleet を完全に終了して再起動し、もう一度お試しください。",
-    "agents": "エージェント"
+    "agents": "エージェント",
+    "sessionDefaults": "新規セッションの既定値"
   },
   "notification": {
     "taskCompleted": "タスクが完了しました",

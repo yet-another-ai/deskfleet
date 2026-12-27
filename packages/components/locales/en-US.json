@@ -1457,7 +1457,8 @@
     "accessibilityRequesting": "Requesting Accessibility access for mouse and keyboard control…",
     "accessibilityDenied": "Allow mouse and keyboard control in macOS System Settings → Privacy & Security → Accessibility, then fully quit and reopen DeskFleet.",
     "accessibilityError": "Could not request Accessibility access for mouse and keyboard control. Fully quit and reopen DeskFleet to retry.",
-    "agents": "Agents"
+    "agents": "Agents",
+    "sessionDefaults": "New session defaults"
   },
   "notification": {
     "taskCompleted": "Task completed",

@@ -1457,7 +1457,8 @@
     "accessibilityRequesting": "正在请求用于鼠标和键盘控制的辅助功能权限…",
     "accessibilityDenied": "请在 macOS 系统设置 → 隐私与安全性 → 辅助功能中允许鼠标和键盘控制，然后完全退出并重新打开 DeskFleet。",
     "accessibilityError": "无法请求用于鼠标和键盘控制的辅助功能权限。请完全退出并重新打开 DeskFleet 后重试。",
-    "agents": "Agents"
+    "agents": "Agents",
+    "sessionDefaults": "新会话默认值"
   },
   "notification": {
     "taskCompleted": "任务已完成",

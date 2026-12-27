@@ -14,6 +14,7 @@ import type {
   SessionToolApprovalDefault,
 } from "@deskfleet/protocol/session-defaults"
 import type { SuperCoordinatorOptions } from "@deskfleet/protocol/super-agent"
+import { useWorkspaceAgentMode } from "../../services/workspace-agent-navigation.ts"
 import { useAgentSessionsStore } from "../../stores/agent-sessions.ts"
 import ConfirmDialog from "../common/ConfirmDialog.vue"
 import UiButton from "../common/UiButton.vue"
@@ -32,6 +33,8 @@ const props = defineProps<{
 
 const { t, te } = useI18n()
 const agents = useAgentSessionsStore()
+const workspaceAgentMode = useWorkspaceAgentMode()
+const showCoordinator = computed(() => workspaceAgentMode.value)
 const resolvedHeadingId = computed(() => props.headingId ?? "new-session-defaults-heading")
 
 const saved = shallowRef<SessionDefaultsSnapshot | null>(null)
@@ -137,7 +140,10 @@ const permissionModeOptions = computed(() => {
 const validationWarnings = computed(() => {
   const reasons = saved.value?.validation.reasons
   if (!reasons) return []
-  return (["coordinator", "executor", "permissionMode", "toolApproval"] as const)
+  const categories = showCoordinator.value
+    ? (["coordinator", "executor", "permissionMode", "toolApproval"] as const)
+    : (["executor", "permissionMode", "toolApproval"] as const)
+  return categories
     .filter(category => Boolean(reasons[category]))
     .map(category => ({ category, message: reasons[category]! }))
 })
@@ -196,7 +202,10 @@ const pendingUpdate = computed<SessionDefaultsUpdate | null>(() => {
     : (baseline.toolApproval !== undefined ? "manual" : null)
 
   const update: SessionDefaultsUpdate = {}
-  if (!sameJson(nextCoordinator, baseline.coordinator ?? null)) update.coordinator = nextCoordinator
+  // Keep coordinator edits out of classic-mode saves so Owner Agent defaults stay intact.
+  if (showCoordinator.value && !sameJson(nextCoordinator, baseline.coordinator ?? null)) {
+    update.coordinator = nextCoordinator
+  }
   if (!sameJson(nextExecutor, baseline.executor ?? null)) update.executor = nextExecutor
   if (!sameJson(nextPermissionMode, baseline.permissionMode ?? null)) update.permissionMode = nextPermissionMode
   if (toolApproval.value !== currentSavedToolApproval()) {
@@ -208,7 +217,12 @@ const pendingUpdate = computed<SessionDefaultsUpdate | null>(() => {
 const hasAnySavedDefaults = computed(() => {
   const defaults = saved.value?.defaults
   if (!defaults) return false
-  return Boolean(defaults.coordinator || defaults.executor || defaults.permissionMode || defaults.toolApproval)
+  return Boolean(
+    (showCoordinator.value && defaults.coordinator)
+    || defaults.executor
+    || defaults.permissionMode
+    || defaults.toolApproval,
+  )
 })
 
 async function refreshDefaults(): Promise<void> {
@@ -388,8 +402,14 @@ watchImmediate(
 )
 
 watch(
-  () => [coordinatorProvider.value, coordinatorModel.value, props.disabled] as const,
-  ([provider, model]) => {
+  () => [showCoordinator.value, coordinatorProvider.value, coordinatorModel.value, props.disabled] as const,
+  ([visible, provider, model]) => {
+    if (!visible) {
+      coordinatorCatalog.value = null
+      coordinatorCatalogError.value = ""
+      coordinatorCatalogLoading.value = false
+      return
+    }
     void probeCoordinator(provider, model === DEFAULT_VALUE ? undefined : model)
   },
 )
@@ -445,7 +465,8 @@ async function confirmEnableAutoApprove(): Promise<void> {
 async function clearAllDefaults(): Promise<void> {
   if (saving.value || loading.value || props.disabled) return
   await commitUpdate({
-    coordinator: null,
+    // Preserve hidden Owner Agent coordinator defaults while classic mode is active.
+    ...(showCoordinator.value ? { coordinator: null } : {}),
     executor: null,
     permissionMode: null,
     toolApproval: null,
@@ -483,8 +504,8 @@ async function clearAllDefaults(): Promise<void> {
 
     <form v-else :aria-labelledby="resolvedHeadingId" @submit.prevent="onSubmit">
       <div class="ui-card divide-y divide-ui-border-strong">
-        <!-- 1. Default Coordinator Model -->
-        <fieldset class="m-0 border-0 p-0" data-session-defaults-group="coordinator">
+        <!-- 1. Default Coordinator Model (Owner Agent only) -->
+        <fieldset v-if="showCoordinator" class="m-0 border-0 p-0" data-session-defaults-group="coordinator">
           <legend class="sr-only">{{ t("sessionDefaults.coordinator.title") }}</legend>
           <SettingsRow
             :label="t('sessionDefaults.coordinator.title')"
