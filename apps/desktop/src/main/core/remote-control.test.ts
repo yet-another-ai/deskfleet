@@ -3,6 +3,9 @@ import type { CentralApi, CentralEvent, TeamMember } from "@deskfleet/client/cen
 import type { ActiveDesktopController } from "@deskfleet/protocol/control"
 import { createRemoteControlPersonResolver, createRemoteControlMiniWindowHost } from "./remote-control.ts"
 
+// The host test supplies its own controller and never opens a native window.
+vi.mock("electron", () => ({}))
+
 const controller: ActiveDesktopController = {
   peerId: "peer-1", teamId: "team-1", userId: "user-1", deviceId: "device-1", expiresAt: "2026-12-17T00:00:00.000Z",
 }

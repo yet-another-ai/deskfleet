@@ -1,12 +1,15 @@
 import { defaultRangeExtractor, elementScroll, measureElement, useVirtualizer, type Range } from "@tanstack/vue-virtual"
 import { useEventListener, useResizeObserver } from "@vueuse/core"
-import { computed, inject, onScopeDispose, ref, useTemplateRef, watch, type InjectionKey, type Ref } from "vue"
+import { computed, inject, nextTick, onScopeDispose, ref, useTemplateRef, watch, type InjectionKey, type Ref } from "vue"
 import type { TranscriptEntry } from "../services/agent-conversation.ts"
 import { rememberRowHeight, type ConversationReading } from "../stores/conversation-reading.ts"
+
+type PageAnchor = "earlier" | "later" | { fromEnd: number }
 
 export interface TranscriptNavigation {
   rows: Readonly<Ref<TranscriptEntry[]>>
   reveal: (id: string) => Promise<boolean>
+  settlePage: (anchor?: PageAnchor) => Promise<void>
   takeVirtualTop: () => number | undefined
 }
 export const transcriptNavigationKey: InjectionKey<Ref<TranscriptNavigation | undefined>> = Symbol("transcript navigation")
@@ -40,6 +43,32 @@ export function useConversationViewport(
     const top = virtualTop
     virtualTop = undefined
     return top
+  }
+  async function settlePage(anchor?: PageAnchor) {
+    if (anchor !== undefined && enabled.value) {
+      // During a wheel gesture measureElement defers to ResizeObserver. A
+      // first measurement after landing would apply the entire height of a
+      // newly keyed response as another scroll adjustment.
+      const instance = virtualizer.value
+      const ids = keys.value
+      list.value?.querySelectorAll<HTMLLIElement>(":scope > li[data-index]").forEach(row => {
+        const height = row.offsetHeight
+        if (height) instance.resizeItem(instance.indexFromElement(row), height)
+      })
+      await nextTick()
+      if (!viewport.value || ids !== keys.value) return
+    }
+    // A disjoint window has no retained key for the virtualizer to anchor.
+    // Track its joining edge through the first measurements of the new rows.
+    if (anchor === "earlier") virtualizer.value.scrollToEnd()
+    if (anchor === "later") virtualizer.value.scrollToOffset(0)
+    // A prepend inside a response changes its first chunk (and key).
+    // The old suffix is intact, so keep its distance from the bottom.
+    if (typeof anchor === "object" && viewport.value) {
+      virtualizer.value.scrollToOffset(viewport.value.scrollHeight - anchor.fromEnd)
+    }
+    // A shorter list can clamp scrollTop without calling scrollToFn.
+    virtualTop = viewport.value?.scrollTop
   }
   useEventListener("beforeprint", () => { nativePrint.value = true })
   useEventListener("afterprint", () => { nativePrint.value = false })
@@ -135,7 +164,7 @@ export function useConversationViewport(
     return new Promise<boolean>(resolve => revealIndex(rows.value.findIndex(entry => entry.id === id), resolve))
   }
   if (navigation) {
-    const handle = { rows, reveal, takeVirtualTop }
+    const handle = { rows, reveal, settlePage, takeVirtualTop }
     navigation.value = handle
     onScopeDispose(() => { if (navigation.value === handle) navigation.value = undefined })
   }

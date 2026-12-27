@@ -26,7 +26,7 @@ export interface AgentSessionView {
   hasLater?: boolean
   paging?: boolean
   printing?: boolean
-  pageError?: string
+  pageError?: { message: string; direction?: "earlier" | "later" }
   /** Last contiguous event available while reading a lagging Central replica. */
   retainedThrough?: string
   snapshotSeq: string

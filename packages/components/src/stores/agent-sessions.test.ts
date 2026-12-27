@@ -2441,7 +2441,7 @@ for (const { file, steps } of historyTraces()) test(`Quint Session history ${fil
     agentEvent(end, "turn", snapshot.turns[0]!),
   ]
   for (const event of events) event.turnId = input.turnId
-  const peer = historyPeer(steps, events)
+  const peer = historyPeer(steps, events, snapshot, receive)
   accelerated = ranges = true
   platformClient.agent.history = {
     available: peer.online, list: async () => [], snapshot: async () => snapshot,
@@ -2651,6 +2651,113 @@ test("a backlog receipt inside the previous answer is never a restore or search 
   await store.scanHistory("30", events => { batches.push(events[0]!.seq); return true })
   // Turn seven was queued mid-way through turn six.
   expect(batches).toEqual(["1", "15"])
+})
+
+test.each([600, 1800])("reaching the other edge of a %i px page supersedes a slow prepend", async height => {
+  accelerated = true
+  pagedSession()
+  const store = useAgentSessionsStore()
+  await store.open("30")
+  await store.pageHistory("30", { seq: "80" })
+  const view = store.views["30"]!
+  const last = view.events.at(-1)!.seq
+  const root = document.createElement("div")
+  Object.defineProperties(root, { clientHeight: { value: 600 }, scrollHeight: { value: height } })
+  const slow = deferred<void>()
+  const prepare = vi.fn().mockReturnValueOnce(slow.promise)
+  let history!: ReturnType<typeof useConversationHistory>
+  const wrapper = mount(defineComponent({
+    setup() {
+      history = useConversationHistory(() => ({ view, store, prepare }), ref(root), ref(false))
+      return () => null
+    },
+  }))
+  try {
+    const earlier = history.page("earlier")
+    await flushPromises()
+    expect(prepare).toHaveBeenCalledTimes(1)
+    history.edge("later", new WheelEvent("wheel", { deltaY: 120 }))
+    if (height > 600) {
+      expect(prepare).toHaveBeenCalledTimes(1)
+      root.scrollTop = height - 600
+      history.edge("later")
+    }
+    await flushPromises()
+    expect(view.events.some(event => Number(event.seq) === Number(last) + 1)).toBe(true)
+    expect(view.paging).toBe(false)
+    const newer = view.events
+    slow.resolve()
+    expect(await earlier).toBe(false)
+    expect(view.events).toBe(newer)
+    expect(view.pageError).toBeUndefined()
+  } finally { slow.resolve(); wrapper.unmount() }
+})
+
+test.each(["reversal", "resize", "reversal after resize"])("a %s while paging within one row preserves the reader's intent", async change => {
+  accelerated = true
+  pagedSession()
+  const store = useAgentSessionsStore()
+  await store.open("30")
+  const view = store.views["30"]!
+  const original = view.events
+  const root = document.createElement("div")
+  let height = 4000
+  Object.defineProperties(root, { clientHeight: { value: 600 }, scrollHeight: { get: () => height } })
+  let history!: ReturnType<typeof useConversationHistory>
+  const wrapper = mount(defineComponent({
+    setup() {
+      history = useConversationHistory(() => ({
+        view, store, prepare: async () => {
+          if (change !== "reversal") height += 200
+          root.scrollTop = 200
+          history.edge("later")
+          if (change === "reversal after resize") {
+            root.scrollTop = 350
+            history.edge("later")
+          }
+        },
+      }), ref(root), ref(false))
+      return () => null
+    },
+  }))
+  try {
+    store.setHistoryAnchor("30", original[0]!.seq)
+    expect(await history.page("earlier")).toBe(change === "resize")
+    expect(view.paging).toBe(false)
+    expect(root.scrollTop).toBe(change === "reversal after resize" ? 350 : 200)
+    if (change === "resize") expect(view.events[0]!.seq).toBe("79")
+    else expect(view.events).toBe(original)
+    expect(view.pageError).toBeUndefined()
+    expect(view.hasEarlier).toBe(true)
+  } finally { wrapper.unmount() }
+})
+
+test("paging earlier keeps the prepared paged response and the turns below the anchor", async () => {
+  accelerated = ranges = true
+  const { snapshot, events, load } = pagedSession(4)
+  events.length = 0
+  for (const [index, turn] of snapshot.turns.entries()) {
+    const input = snapshot.inputs[index]!
+    const start = events.length + 1
+    input.acceptedSeq = String(start)
+    const answer = textChunk(start + 1, index === 0 ? "x".repeat(100_000) : "latest")
+    events.push(...[agentEvent(start, "input", input), answer, agentEvent(start + 2, "turn", turn)]
+      .map(event => ({ ...event, turnId: turn.id })))
+  }
+  snapshot.session.lastEventSeq = String(events.length)
+  load.mockResolvedValueOnce(events.slice(3))
+  const store = useAgentSessionsStore()
+  await store.open("30")
+  const view = store.views["30"]!
+  expect(view.events).toEqual(events.slice(3))
+  store.setHistoryAnchor("30", "4")
+  let prepared: readonly AgentEvent[] = []
+  expect(await store.pageHistory("30", "earlier", async page => { prepared = page })).toBe(true)
+  expect(prepared[1]?.historyPart?.count).toBeGreaterThan(1)
+  expect(view.events.map(event => event.seq)).toEqual(events.map(event => event.seq))
+  expect(view.events).toEqual(prepared)
+  expect(view.hasEarlier).toBe(false)
+  expect(view.hasLater).toBe(false)
 })
 
 test("paging cannot skip a turn larger than the byte budget in either direction, even in a short Session", async () => {
@@ -2879,6 +2986,21 @@ test("late subscribe and page completions cannot replace a new visit or start a 
   expect(store.views["30"]!.events.at(-1)).toEqual(permission)
 })
 
+test("reopening a retained Session clears the previous reader's page error", async () => {
+  accelerated = true
+  const { load } = pagedSession()
+  const store = useAgentSessionsStore()
+  await store.open("30")
+  const view = store.views["30"]!
+  load.mockRejectedValueOnce(new Error("Page unavailable"))
+  expect(await store.pageHistory("30", "earlier")).toBe(false)
+  expect(view.pageError).toEqual({ message: "Page unavailable", direction: "earlier" })
+  await store.open("31")
+  await store.open("30")
+  expect(store.views["30"]).toBe(view)
+  expect(view.pageError).toBeUndefined()
+})
+
 test("a failed page retains the old reader, and release ignores a late retry", async () => {
   accelerated = true
   const { events, load } = pagedSession()
@@ -2888,7 +3010,7 @@ test("a failed page retains the old reader, and release ignores a late retry", a
   const previous = current.events
   load.mockRejectedValueOnce(new Error("Page unavailable"))
   expect(await store.pageHistory("30", "earlier")).toBe(false)
-  expect(current).toMatchObject({ pageError: "Page unavailable", error: null, historySeq: "96" })
+  expect(current).toMatchObject({ pageError: { message: "Page unavailable", direction: "earlier" }, error: null, historySeq: "96" })
   expect(current.events).toBe(previous)
   const pending = deferred<AgentEvent[]>()
   load.mockReturnValueOnce(pending.promise)

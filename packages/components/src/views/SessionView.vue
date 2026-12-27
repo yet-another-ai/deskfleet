@@ -193,13 +193,12 @@ const draftKey = computed(() => {
   if (!target) return "draft"
   return target.workspace ? `workspace:${target.workspace.id}` : `machine:${target.machine.id}`
 })
-const { draft, attachments, mentions, canSubmitDraft, submitToSession, createAndSubmit } = useSessionDraft(draftKey, resourceTarget)
+const { draft, attachments, mentions, canSubmitDraft, canSubmitToSession, submitToSession, createAndSubmit } = useSessionDraft(draftKey, resourceTarget)
 const baseBranch = ref<string>()
 const baseRevisions = ref<GitPreparationSnapshot["baseRevisions"]>()
 const workingDirectory = ref<string>()
 const composer = useTemplateRef<InstanceType<typeof SessionComposer>>("composer")
 const firstTaskGuide = useTemplateRef<InstanceType<typeof FirstTaskGuide>>("firstTaskGuide")
-const unresolvedSubmission = computed(() => !!props.sessionId && Object.values(agents.operations).some(operation => operation.sessionId === props.sessionId && operation.text === draft.value))
 const pending = computed(() => props.sessionId ? Object.values(agents.operations).filter(operation => operation.sessionId === props.sessionId && operation.error) : [])
 const applicationTarget = computed(() => props.sessionId && client.platform !== "web" && location.value?.machine.local && client.applications && snapshot.value?.session.lifecycle === "ready" && (active.value || snapshot.value.session.context === "directory") && location.value.worktree && location.value.worktree.directories.length > 0
   ? { api: client.applications, machineId: location.value.machine.id, worktreeId: location.value.worktree.id } : undefined)
@@ -221,7 +220,7 @@ const history = computed(() => view.value ? { view: view.value, store: agents, p
 const scrollRevision = computed(() => [view.value?.events[0]?.seq, view.value?.events.length, view.value?.syncing])
 const faces = useSessionFaces(() => props.sessionId)
 const composerDisabled = computed(() => props.sessionId
-  ? !connected.value || !!view.value?.syncing || !!view.value?.error || snapshot.value?.session.lifecycle !== "ready" || unresolvedSubmission.value || (run.value?.state !== "running" && !canResume.value)
+  ? !canSubmitToSession(props.sessionId)
   : !location.value?.machine.online || !providers.ready || !providers.selectedId)
 const paneMotion = computed(() => {
   const current = motion.value
@@ -275,6 +274,7 @@ async function restoreInlineSession(): Promise<void> {
 }
 function submit(delivery: "backlog" | "steer"): void {
   if (props.sessionId) {
+    if (composerDisabled.value) return
     const id = props.sessionId
     void action(() => submitToSession(id, delivery, activeTurn.value?.id))
     return
@@ -523,7 +523,7 @@ function restoreSessionMenuFocus(event: Event): void { event.preventDefault(); s
         :dismissible="hasConnectionErrorIcon"
         @close="closeConnectionError"
       >
-        <UiButton type="button" :disabled="agents.state === 'connecting'" @click="action(() => agents.open(sessionId!))">{{ t('agent.reconnect') }}</UiButton>
+        <UiButton type="button" :disabled="agents.state === 'connecting'" @click="agents.open(sessionId!)">{{ t('agent.reconnect') }}</UiButton>
       </ErrorNotice>
       <ErrorNotice v-for="operation in pending" :key="operation.operationId" :title="t('agent.operationPending')" description="" :error="operation.error">
         <UiButton type="button" :disabled="busy" @click="action(() => checkOperation(operation.operationId))">{{ t('agent.checkResult') }}</UiButton>
@@ -549,7 +549,7 @@ function restoreSessionMenuFocus(event: Event): void { event.preventDefault(); s
       </template>
     </template>
     <template #composer>
-      <SessionComposer v-if="active" ref="composer" v-model="draft" v-model:attachments="attachments" v-model:mentions="mentions" v-model:context="sessionContext" v-model:base-branch="baseBranch" v-model:base-revisions="baseRevisions" v-model:cwd="workingDirectory" :location="location" :connection-status="connectionStatus" :connection-error-open="connectionErrorOpen" :usage="sessionId ? usage : undefined" :disabled="composerDisabled" :submitting="busy || (!!sessionId && !!agents.preparingDrafts[sessionId])" :show-target="!sessionId" :active-turn="!!activeTurn" :can-steer="canSteer" :can-cancel="!!sessionId && !!activeTurn && activeTurn.state !== 'cancelling' && connected && !busy && !view?.syncing && !view?.error" @submit="submit" @cancel="sessionId && activeTurn && action(() => agents.cancel(sessionId!, activeTurn!.id))" @toggle-connection-error="connectionErrorOpen = !connectionErrorOpen" />
+      <SessionComposer v-if="active" ref="composer" v-model="draft" v-model:attachments="attachments" v-model:mentions="mentions" v-model:context="sessionContext" v-model:base-branch="baseBranch" v-model:base-revisions="baseRevisions" v-model:cwd="workingDirectory" :location="location" :connection-status="connectionStatus" :connection-error-open="connectionErrorOpen" :usage="sessionId ? usage : undefined" :disabled="composerDisabled" :backlog-only="view?.loading || view?.syncing" :submitting="busy || (!!sessionId && !!agents.preparingDrafts[sessionId])" :show-target="!sessionId" :active-turn="!!activeTurn" :can-steer="canSteer" :can-cancel="!!sessionId && !!activeTurn && activeTurn.state !== 'cancelling' && connected && !busy && !view?.syncing && !view?.error" @submit="submit" @cancel="sessionId && activeTurn && action(() => agents.cancel(sessionId!, activeTurn!.id))" @toggle-connection-error="connectionErrorOpen = !connectionErrorOpen" />
     </template>
   </SessionConversationPane>
   <RenameSessionDialog v-if="sessionId && renameOpen && snapshot" :key="sessionId" :title="snapshot.session.title" :disabled="!location?.machine.online" :confirm="title => agents.rename(sessionId!, title)" @close="renameOpen = false" />

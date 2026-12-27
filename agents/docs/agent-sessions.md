@@ -1607,8 +1607,17 @@ JSON and includes a 2 MiB live suffix, a 2.25 MiB reader, a 2 MiB staged
 replacement, both in-flight reads, volatile previews and a display batch.
 The limit measures event data separately from snapshots, indexes and
 renderer heap usage. Automatic paging to fill a short viewport only adds
-events that fit alongside the displayed history. Scroll adjustments that keep a row in place
-after a page change or a new measurement do not trigger edge paging.
+events that fit alongside the displayed history. An explicit scroll crosses
+pages at the viewport edge. Wheel, keyboard and touch gestures there can
+page even if a short window has no scrollbar. Leaving the edge during a
+read cancels the swap. Scroll adjustments after a page change or a new
+measurement do not trigger edge paging.
+The journal publishes an already fitted page without cutting it again from
+the live end. A prepend normally retains the visible row. If prepending
+chunks changes the response row key but preserves the whole suffix, the
+reader keeps its distance from the end. When a long response cannot fit,
+the windows meet at the next event and the reader lands at the adjoining
+edge of the new window.
 Explicit paging in either direction keeps the next adjacent event in view
 even if an old input anchor or a complete turn would exclude it. Moving
 the anchor while that page loads takes precedence.

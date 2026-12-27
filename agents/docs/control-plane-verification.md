@@ -88,7 +88,7 @@ identical.
 | `specs/recovery_admission.qnt` | 1 client, 1 Team/Machine, 2 recovery generations | 10 steps |
 | `specs/peer_creation_failure.qnt` | 1 grant, 1 primary failure, independent revoke/notice failures | 4 steps |
 | `specs/client_message_channel.qnt` | 1 client channel, 2 successive attempts with distinct grant IDs | 8 steps |
-| `specs/client_session_history.qnt` | 1 Session, 1 reader, 5 or 30 events, a partial replica and a disk preview | 6 steps |
+| `specs/client_session_history.qnt` | 1 Session, 1 reader, 5, 6 or 30 events, a partial replica and a disk preview | 6 steps |
 | `specs/client_session_inventory.qnt` | 2 Sessions, a full read and a filtered read, 3 versions of one row | 6 steps |
 | `specs/client_workspace_catalog.qnt` | 2 Workspaces, 1 pending creation and 1 pending read | 6 steps |
 | `specs/client_remote_pin.qnt` | 1 saved pin, 1 outstanding read and a Machine leaving and rejoining | 6 steps |
@@ -184,10 +184,12 @@ three. The reader can acknowledge three, page back to the input, and follow
 the daemon through event five after reconnecting. An empty first suffix
 leaves the cursor unchanged until a forward read supplies the missing events.
 
-The long-turn fixture checks the adjacent event in both directions and
-allows the reader to retain extra context within its byte budget.
+Replay checks both ends of the displayed window separately from the live
+journal cursor. The long-turn fixture crosses between events 14 and 15 in
+both directions. The two-turn fixture anchors the second input at event 4.
+The first answer has a paged body, but all six events fit together. Paging
+back must publish both turns and keep the reader attached.
 
-The history model abstracts the long turn as two overlapping windows.
 The replays cover finite traces. SQL row sizing, real network timing, DOM
 layout and arbitrary page cuts still need integration tests.
 

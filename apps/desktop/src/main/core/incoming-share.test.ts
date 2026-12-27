@@ -13,6 +13,9 @@ import {
   stripIncomingShareArgs,
 } from "./incoming-share.ts"
 
+// The share handlers run without the Electron IPC host in these tests.
+vi.mock("electron", () => ({}))
+
 const BATCH_ID = "DeskFleetShare-11111111-2222-3333-4444-555555555555"
 const roots: string[] = []
 afterEach(async () => {

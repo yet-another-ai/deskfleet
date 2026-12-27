@@ -142,7 +142,7 @@ const promotedInputIds = computed(() => promotedPendingInputs(snapshot.value, vi
 const readingId = computed(() => JSON.stringify(["super-agent-byoa", props.teamId, props.machine.id, props.sessionId ?? "new"]))
 
 const draftKey = computed(() => props.sessionId ?? `super-agent-new:${props.machine.id}`)
-const { draft, attachments, mentions, canSubmitDraft, submitToSession, createAndSubmit } = useSessionDraft(draftKey, resourceTarget)
+const { draft, attachments, mentions, canSubmitDraft, pendingSubmission, canSubmitToSession, submitToSession, createAndSubmit } = useSessionDraft(draftKey, resourceTarget)
 
 interface PendingByoaSession {
   sessionId: string
@@ -190,7 +190,7 @@ async function runAction(operation: () => Promise<unknown>): Promise<void> {
 }
 
 async function submit(delivery: "backlog" | "steer"): Promise<void> {
-  if (busy.value || !canSubmitDraft()) return
+  if (busy.value || composerDisabled.value || !canSubmitDraft()) return
   if (!props.sessionId) {
     const providerId = props.target?.providerId
     if (!providerId || !props.machine.online) return
@@ -237,7 +237,7 @@ async function submit(delivery: "backlog" | "steer"): Promise<void> {
   await runAction(async () => {
     const currentDraft = draft.value
     const currentAttachments = attachments.value
-    const providerId = snapshot.value?.session.provider ?? effectiveProviderId.value
+    const providerId = snapshot.value?.session.provider ?? agents.sessions[sessionId]?.provider ?? effectiveProviderId.value
     if (!await submitToSession(sessionId, delivery, activeTurn.value?.id, providerId)) return
     if (account && providerId) {
       const updated = await account.central.registerSuperAgentMachineSession(props.teamId, {
@@ -256,10 +256,7 @@ const contextLabel = computed(() => t("superAgent.byoaRunningOn", { machine: pro
 
 const composerDisabled = computed(() => {
   if (!props.machine.online) return true
-  if (props.sessionId) {
-    const lifecycle = snapshot.value?.session.lifecycle
-    return !connected.value || !!view.value?.syncing || !!view.value?.error || (lifecycle !== "ready" && lifecycle !== "provisioning")
-  }
+  if (props.sessionId) return !canSubmitToSession(props.sessionId, { allowProvisioning: true })
   return !props.target?.providerId
 })
 
@@ -332,7 +329,10 @@ defineExpose({
         <UiButton v-if="canConfigure" size="sm" @click="onOpenConfig">{{ t("superAgent.configure") }}</UiButton>
         <UiButton v-if="canConfigure && hostedConfigured" size="sm" @click="onSwitchToCloud">{{ t("superAgent.switchToCloud") }}</UiButton>
       </AgentNotice>
-      <ErrorNotice v-if="draftError" :error="draftError" />
+      <ErrorNotice v-if="pendingSubmission?.error" :title="t('agent.operationPending')" :error="pendingSubmission.error">
+        <UiButton type="button" :disabled="busy || !connected" @click="runAction(() => agents.checkOperation(pendingSubmission!.operationId))">{{ t("agent.checkResult") }}</UiButton>
+      </ErrorNotice>
+      <ErrorNotice v-else-if="draftError" :error="draftError" />
       <ErrorNotice
         v-if="showConnectionError"
         :title="t('agent.disconnected')"
@@ -343,7 +343,7 @@ defineExpose({
         :dismissible="hasConnectionErrorIcon"
         @close="closeConnectionError"
       >
-        <UiButton type="button" size="sm" :disabled="agents.state === 'connecting'" @click="runAction(() => agents.open(sessionId!))">{{ t("agent.reconnect") }}</UiButton>
+        <UiButton type="button" size="sm" :disabled="agents.state === 'connecting'" @click="agents.open(sessionId!)">{{ t("agent.reconnect") }}</UiButton>
       </ErrorNotice>
       <template v-if="sessionId && snapshot">
         <AgentNotice v-if="!active" :text="t(archiveState === 'archiving' ? 'agent.archiving' : 'agent.archived')" />
@@ -369,6 +369,7 @@ defineExpose({
         :connection-error-open="connectionErrorOpen"
         :usage="sessionId ? usage : undefined"
         :disabled="composerDisabled"
+        :backlog-only="view?.loading || view?.syncing"
         :submitting="busy || (!!sessionId && !!agents.preparingDrafts[sessionId])"
         :active-turn="!!activeTurn"
         :can-steer="canSteer"

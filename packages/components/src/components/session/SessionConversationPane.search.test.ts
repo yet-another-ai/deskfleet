@@ -113,7 +113,149 @@ test("a cached preview waits for the authoritative suffix before restoring the r
   expect(wrapper!.get("[data-session-scroll-viewport]").element.scrollTop).toBe(17)
 })
 
-test.each([750, 730])("a prepend does not page back when the first scroll event reports %i px", async top => {
+async function shortHistory() {
+  const snapshot = agentSnapshot()
+  const input = agentInput({ state: "delivered", acceptedSeq: "2" })
+  snapshot.inputs = [input]
+  snapshot.session.lastEventSeq = "3"
+  const view = reactive({
+    snapshot, events: [agentEvent(2, "input", input)], loading: false, error: null,
+    historySeq: "3", snapshotSeq: "3", hasEarlier: true, hasLater: true, paging: false,
+  })
+  const pageHistory = vi.fn<ConversationHistory["store"]["pageHistory"]>().mockResolvedValue(true)
+  const setHistoryAnchor = vi.fn<ConversationHistory["store"]["setHistoryAnchor"]>()
+  const pane = await mountPane([], "30", { view, store: { pageHistory, finishPrint: vi.fn(), scanHistory: vi.fn(), setHistoryAnchor } })
+  const root = pane.get<HTMLElement>("[data-session-scroll-viewport]")
+  return { view, pane, root, pageHistory, setHistoryAnchor }
+}
+
+async function wheelToLastPage(height: number) {
+  const reading = useConversationReadingStore().session("30")
+  reading.scroll = { top: 0, bottom: false, anchor: { row: "input-40", seq: "2", offset: 0 } }
+  const { view, pane, root, pageHistory, setHistoryAnchor } = await shortHistory()
+  const row = root.get("[data-conversation-row]").element
+  vi.spyOn(row, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 400, 80))
+  Object.defineProperties(root.element, {
+    clientHeight: { value: 600 }, scrollHeight: { get: () => view.hasLater ? 600 : height },
+  })
+  pageHistory.mockImplementationOnce(async () => {
+    const input = agentInput({ id: "41", state: "delivered", acceptedSeq: "3" })
+    view.snapshot.inputs.push(input)
+    view.events.push(agentEvent(3, "input", input))
+    view.hasLater = false
+    return true
+  })
+  await root.trigger("wheel", { deltaY: 70 })
+  await flushPromises()
+  expect(pageHistory).toHaveBeenCalledWith("30", "later", undefined, expect.any(Function))
+  expect(setHistoryAnchor).toHaveBeenCalledWith("30", "2")
+  return { pane, root, reading, setHistoryAnchor }
+}
+
+test("reaching a short last page resumes following and clears the reading anchor without a scroll event", async () => {
+  const { pane, reading, setHistoryAnchor } = await wheelToLastPage(600)
+  expect(pane.find("[data-scroll-to-bottom]").exists()).toBe(false)
+  expect(reading.scroll).toMatchObject({ top: 0, bottom: true })
+  expect(reading.scroll?.anchor).toBeUndefined()
+  expect(setHistoryAnchor).toHaveBeenLastCalledWith("30", undefined)
+})
+
+test("a taller last page keeps the reader at the join until they scroll to the bottom", async () => {
+  const { pane, root, reading } = await wheelToLastPage(1800)
+  expect(pane.find("[data-scroll-to-bottom]").exists()).toBe(true)
+  expect(root.element.scrollTop).toBe(0)
+  expect(reading.scroll?.bottom).toBe(false)
+})
+
+test("a wheel can leave a short page and reverse at the joining edge without a scroll event", async () => {
+  const { view, pane, root, pageHistory } = await shortHistory()
+  let height = 600
+  Object.defineProperties(root.element, { clientHeight: { value: 600 }, scrollHeight: { get: () => height } })
+  await root.trigger("wheel", { deltaY: -70 })
+  expect(pageHistory).toHaveBeenCalledExactlyOnceWith("30", "earlier", undefined, expect.any(Function))
+  height = 1800
+  root.element.scrollTop = 1200
+  await root.trigger("wheel", { deltaY: -70 })
+  await root.trigger("wheel", { deltaY: 70, ctrlKey: true })
+  expect(pageHistory).toHaveBeenCalledTimes(1)
+  await root.trigger("wheel", { deltaY: 70 })
+  expect(pageHistory).toHaveBeenNthCalledWith(2, "30", "later", undefined, expect.any(Function))
+  view.paging = true
+  await root.trigger("wheel", { deltaY: 70 })
+  expect(pageHistory).toHaveBeenCalledTimes(2)
+  expect(pane.text()).not.toContain("Restoring conversation")
+})
+
+test("wheel paging waits for a nested tool output to reach the requested edge", async () => {
+  const { root, pageHistory } = await shortHistory()
+  const output = document.createElement("div")
+  output.style.overflowY = "auto"
+  Object.defineProperties(output, { clientHeight: { value: 100 }, scrollHeight: { value: 500 } })
+  root.element.append(output)
+  const wheel = (deltaY: number) => output.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY }))
+  output.scrollTop = 180
+  wheel(-70)
+  wheel(70)
+  expect(pageHistory).not.toHaveBeenCalled()
+  output.scrollTop = 0
+  wheel(-70)
+  await flushPromises()
+  output.scrollTop = 400
+  wheel(70)
+  expect(pageHistory.mock.calls.map(call => call[1])).toEqual(["earlier", "later"])
+})
+
+test("jumping to the attached live end cancels a pending prepend before the spring runs", async () => {
+  const { root, view, pane, pageHistory } = await shortHistory()
+  view.hasLater = false
+  const pending = Promise.withResolvers<boolean>()
+  pageHistory.mockReturnValueOnce(pending.promise)
+  await root.trigger("wheel", { deltaY: -70 })
+  const mayPublish = pageHistory.mock.calls[0]![3]!
+  expect(mayPublish()).toBe(true)
+  await pane.get("[data-scroll-to-bottom]").trigger("click")
+  expect(mayPublish()).toBe(false)
+  expect(pageHistory).toHaveBeenCalledTimes(1)
+  pending.resolve(false)
+  await flushPromises()
+})
+
+test("a short transcript accepts paging keys and vertical swipes without stealing control keys", async () => {
+  const { root, pageHistory } = await shortHistory()
+  const button = document.createElement("button")
+  root.element.append(button)
+  button.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: " " }))
+  await root.trigger("keydown", { key: "ArrowUp", metaKey: true })
+  expect(pageHistory).not.toHaveBeenCalled()
+  await root.trigger("keydown", { key: "PageUp" })
+  await root.trigger("keydown", { key: "PageDown" })
+  for (const clientY of [200, 0]) {
+    await root.trigger("touchstart", { touches: [{ clientX: 10, clientY: 100 }] })
+    await root.trigger("touchmove", { touches: [{ clientX: 10, clientY }] })
+    await root.trigger("touchend", { touches: [] })
+  }
+  expect(pageHistory.mock.calls.map(call => call[1])).toEqual(["earlier", "later", "earlier", "later"])
+})
+
+test("dragging a text selection on a short page does not replace the selected content", async () => {
+  const { root, pageHistory } = await shortHistory()
+  const text = document.createTextNode("Keep this selection")
+  root.element.append(text)
+  const selection = window.getSelection()!
+  try {
+    await root.trigger("touchstart", { touches: [{ clientX: 10, clientY: 100 }] })
+    const range = document.createRange()
+    range.setStart(text, 0)
+    range.setEnd(text, text.length)
+    selection.addRange(range)
+    await root.trigger("touchmove", { touches: [{ clientX: 10, clientY: 200 }] })
+    await root.trigger("touchend", { touches: [] })
+    expect(selection.toString()).toBe(text.data)
+    expect(pageHistory).not.toHaveBeenCalled()
+  } finally { selection.removeAllRanges() }
+})
+
+test.each([700, 680])("a prepend does not page back when the first scroll event reports %i px", async top => {
   const snapshot = agentSnapshot()
   const events = [1, 2, 3].map(seq => {
     const input = agentInput({ id: String(seq), state: "delivered", acceptedSeq: String(seq) })
@@ -133,20 +275,25 @@ test.each([750, 730])("a prepend does not page back when the first scroll event 
   useConversationReadingStore().session("30").rowHeights.set("input-1", 676)
   const pane = await mountPane([], "30", { view, store: { pageHistory, finishPrint: vi.fn(), scanHistory: vi.fn(), setHistoryAnchor: vi.fn() } })
   const root = pane.get<HTMLElement>("[data-session-scroll-viewport]")
-  Object.defineProperties(root.element, { clientHeight: { value: 600 }, scrollHeight: { value: 1376 } })
+  Object.defineProperties(root.element, { clientHeight: { value: 600 }, scrollHeight: { value: 1300 } })
   root.element.scrollTop = 100
   await root.trigger("scroll")
   root.element.scrollTop = 50
   await root.trigger("scroll")
+  expect(pageHistory).not.toHaveBeenCalled()
+  root.element.scrollTop = 0
+  await root.trigger("scroll")
   await flushPromises()
-  expect(root.element.scrollTop).toBe(750)
+  expect(root.element.scrollTop).toBe(700)
   // The browser may coalesce the adjustment and a further upward scroll.
   root.element.scrollTop = top
   await root.trigger("scroll")
-  expect(pageHistory).toHaveBeenCalledExactlyOnceWith("30", "earlier")
-  root.element.scrollTop = 770
+  expect(pageHistory).toHaveBeenCalledExactlyOnceWith("30", "earlier", undefined, expect.any(Function))
+  root.element.scrollTop = 660
   await root.trigger("scroll")
-  expect(pageHistory).toHaveBeenNthCalledWith(2, "30", "later")
+  root.element.scrollTop = 700
+  await root.trigger("scroll")
+  expect(pageHistory).toHaveBeenNthCalledWith(2, "30", "later", undefined, expect.any(Function))
 })
 
 test("Ctrl+F expands collapsed thoughts, navigates matches, and manages CSS highlights", async () => {

@@ -14,12 +14,13 @@ interface Options {
   journal: Pick<ReturnType<typeof useAgentSessionJournal>, "journalTail" | "ordered" | "showTail" | "previewAfter">
   cache?: Pick<ConversationCache, "readPage" | "writePage">
   anchors: Map<string, string>
+  pendingRepair(id: string): Promise<void> | undefined
   range(id: string, active: () => boolean): HistoryRange
 }
 
 /** Reader pages never populate the live journal or run command side effects. */
-export function useAgentHistoryWindow({ views, journal, cache, anchors, range }: Options) {
-  const requests = new Map<string, symbol>()
+export function useAgentHistoryWindow({ views, journal, cache, anchors, pendingRepair, range }: Options) {
+  const requests = new Map<string, { mayPublish?: () => boolean }>()
   const printing = new Map<string, Pick<AgentSessionView, "events" | "hasEarlier" | "hasLater" | "historyAfter">>()
 
   function openRange(id: string, active: () => boolean): HistoryRange {
@@ -117,22 +118,27 @@ export function useAgentHistoryWindow({ views, journal, cache, anchors, range }:
     finishPrint(id)
     anchors.delete(id)
     const current = views.value[id]
-    if (current) current.paging = false
+    if (current) {
+      current.paging = false
+      // The retained window outlives the pane that owns the retry action.
+      current.pageError = undefined
+    }
   }
 
-  async function pageHistory(id: string, destination: HistoryDestination, prepare?: PreparePage): Promise<boolean> {
+  async function pageHistory(id: string, destination: HistoryDestination, prepare?: PreparePage, mayPublish?: () => boolean): Promise<boolean> {
     const current = views.value[id]
     if (!current?.snapshot || current.loading || current.syncing || current.error || current.printing) return false
     const fill = destination === "fill"
     const target = fill ? (current.hasLater ? "later" : "earlier") : destination
     const adjacent = target === "earlier" || target === "later"
-    if (adjacent && (current.paging || !(target === "earlier" ? current.hasEarlier : current.hasLater))) return false
-    const token = Symbol()
+    if (adjacent && !(target === "earlier" ? current.hasEarlier : current.hasLater)) return false
+    // A reversed gesture can invalidate a page while its disk read is still
+    // in flight. Only that obsolete request may be replaced by another edge.
+    if (adjacent && current.paging && requests.get(id)?.mayPublish?.() !== false) return false
+    const token = { mayPublish }
     requests.set(id, token)
     const active = () => views.value[id] === current && requests.get(id) === token
-    const end = current.historySeq
     const initialAnchor = anchors.get(id)
-    const snapshot = current.snapshot
     current.paging = true
     current.pageError = undefined
     try {
@@ -141,6 +147,18 @@ export function useAgentHistoryWindow({ views, journal, cache, anchors, range }:
         journal.showTail(id)
         return true
       }
+      // Later commits can be in the journal while the event immediately
+      // after this page is still missing. Join the live read before choosing
+      // the next turn boundaries, without issuing a second repair.
+      if (target === "later" && current.events.at(-1)?.seq === current.historySeq) {
+        const repair = pendingRepair(id)
+        if (repair) {
+          try { await repair } catch { return false } // The live read owns its error.
+          if (!active() || mayPublish?.() === false || !current.snapshot) return false
+        }
+      }
+      const end = current.historySeq
+      const snapshot = current.snapshot
       if (target === "all") {
         // Freeze the preview at the scan watermark. It may commit while
         // historical pages load, and must appear exactly once in print.
@@ -194,13 +212,13 @@ export function useAgentHistoryWindow({ views, journal, cache, anchors, range }:
         }
       }
       const slice = await segment(read, from, to, target === "earlier" ? "tail" : target === "later" ? "head" : target)
-      if (!read.active()) return false
+      if (!read.active() || mayPublish?.() === false) return false
       const boundaries = new Set(edges)
       // First bound the incoming turns *toward* the reader. If the nearest
       // turn is huge, taking the far end would skip it on both directions.
-      let expanded = slice
+      let incoming = slice, expanded = slice
       if (adjacent) {
-        const incoming = fill ? slice : await fitHistoryPage(boundaries, slice, target === "later", read.active)
+        if (!fill) incoming = await fitHistoryPage(boundaries, slice, target === "later", read.active)
         if (!read.active()) return false
         expanded = target === "earlier" ? incoming.concat(visible) : visible.concat(incoming)
       }
@@ -216,12 +234,18 @@ export function useAgentHistoryWindow({ views, journal, cache, anchors, range }:
         next = await fitHistoryPage(boundaries, expanded, fromStart, read.active, anchor)
         if (!read.active()) return false
         if (fill && next.length <= visible.length) return false
-        // A turn boundary or an input anchor can cut away the entire
-        // adjacent part of a long response. Keep the nearest unseen event.
-        releaseAnchor = !!adjacentEvent && anchor === initialAnchor && !next.includes(adjacentEvent)
-        if (releaseAnchor) {
-          next = await fitHistoryPage(boundaries, expanded, fromStart, read.active, adjacentEvent!.seq)
-          if (!read.active()) return false
+        // Chunks of one response project to a single row keyed by its first
+        // event. Overlapping two different slices of that row loses the
+        // reading position. At a hard cut, meet exactly at the existing edge
+        // instead of repeating text or truncating a previously complete turn.
+        releaseAnchor = false
+        if (adjacentEvent && anchor === initialAnchor && next !== expanded) {
+          const join = fromStart ? to : from
+          const cut = fromStart ? next.at(-1)!.seq : beforeEvent(next[0]!)
+          if (!boundaries.has(join) || !boundaries.has(cut) || !next.includes(adjacentEvent)) {
+            next = incoming
+            releaseAnchor = true
+          }
         }
         if (!adjacent && !next.some(event => event.seq === target.seq)) {
           const stop = edges.findIndex(seq => sequenceCompare(seq, target.seq) >= 0)
@@ -232,6 +256,9 @@ export function useAgentHistoryWindow({ views, journal, cache, anchors, range }:
         if (prepare) await prepare(next, current.snapshot, read.active, next.at(-1)?.seq === end)
         if (!read.active()) return false
       } while (adjacent && next !== expanded && anchor !== anchors.get(id))
+      // A reader can reverse within the same tall response without changing
+      // its sequence anchor. A late page must not take over that viewport.
+      if (mayPublish?.() === false) return false
       const last = next.at(-1)?.seq
       if (!last) return false
       if (releaseAnchor && anchor === anchors.get(id)) anchors.delete(id)
@@ -240,17 +267,20 @@ export function useAgentHistoryWindow({ views, journal, cache, anchors, range }:
         && current.historySeq === journal.journalTail(id)) {
         // Never drop commits or previews that arrived while awaiting a page.
         const newer = current.historySeq === end ? [] : journal.ordered(id).filter(event => sequenceCompare(event.seq, end) > 0)
-        journal.showTail(id, newer.length ? next.concat(newer) : next)
+        journal.showTail(id, newer.length ? next.concat(newer) : next, end)
       } else {
         // A gap or a live trim during a fill must not detach a tail reader.
         if (fill && target === "earlier") return false
+        if (target === "later" && last === from) return false
         current.hasEarlier = next[0]!.seq !== "1"
         current.hasLater = true
         current.events = next
       }
       return true
     } catch (error) {
-      if (active()) current.pageError = messageOf(error)
+      if (active() && mayPublish?.() !== false) {
+        current.pageError = { message: messageOf(error), direction: adjacent ? target : undefined }
+      }
       return false
     } finally {
       if (active()) {

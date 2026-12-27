@@ -68,11 +68,15 @@ export function useAgentSessionJournal(options: AgentSessionJournalOptions) {
     const older = readerPrefixLength(current)
     return older ? toRaw(current.events).slice(0, older).concat(live) : live
   }
-  function showTail(id: string, displayed = readerTail(id, view(id))): void {
+  function showTail(id: string, displayed = readerTail(id, view(id)), preparedThrough?: string): void {
     const current = view(id)
     visiblePreviews.delete(id)
     const end = displayed.at(-1)?.seq
-    if (current.snapshot && displayed.length) displayed = fitHistory(current.snapshot, displayed, false, options.anchors.get(id), readerBytes)
+    // A prepared reader page already fits. Trimming from the live end again
+    // can undo the page just read. Fit concurrent commits after that page.
+    if (current.snapshot && end && end !== preparedThrough) {
+      displayed = fitHistory(current.snapshot, displayed, !!preparedThrough, preparedThrough ?? options.anchors.get(id), readerBytes)
+    }
     let older = 0
     for (const event of displayed) {
       if (journal(id).has(event.seq)) break
