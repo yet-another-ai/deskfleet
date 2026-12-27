@@ -19,7 +19,7 @@ jobs:
     runs-on: ${{ inputs.os }}
     # Leave room for cold Windows Rust builds (Renovate-scale dependency
     # churn) plus the remaining desktop suites, smoke steps, and cache upload.
-    timeout-minutes: ${{ startsWith(inputs.os, 'windows-') && 75 || 30 }}
+    timeout-minutes: ${{ startsWith(inputs.os, 'windows-') && 75 || startsWith(inputs.os, 'ubuntu-') && 45 || 30 }}
     outputs:
       cache_write_pending: ${{ steps.setup_build.outputs.cache-write-pending }}
     steps:
@@ -67,6 +67,16 @@ jobs:
           sudo chown root:root "$electron_sandbox"
           sudo chmod 4755 "$electron_sandbox"
           xvfb-run -a mise run desktop:smoke-proxy
+
+      - name: Gate production Vapor conversation paging, streaming and tab switches
+        if: runner.os == 'Linux'
+        run: xvfb-run -a mise exec -- node scripts/benchmark-conversation.ts --gate
+
+      - name: Exercise Agent and Terminal in Electron
+        if: runner.os == 'Linux'
+        run: |
+          xvfb-run -a --server-args="-screen 0 1280x1024x24 -noreset" mise run desktop:smoke-agent
+          xvfb-run -a --server-args="-screen 0 1280x1024x24 -noreset" mise run desktop:smoke-terminal
 
       - name: Verify Electron backend proxy transport (Windows and macOS)
         if: runner.os != 'Linux'

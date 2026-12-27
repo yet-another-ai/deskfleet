@@ -31,8 +31,23 @@ satisfies its invariants. The TypeScript and Rust tests remain the evidence
 for the implementation. A counterexample becomes a named `run` in the model.
 It becomes an implementation test only when that trace can occur in the
 running code. The repository does not generate TypeScript or Rust from Quint.
-The [sync replay](#sync-replay) also checks nine models against the renderer
-and daemon. Other models rely on independent implementation tests.
+The [replay suite](#sync-replay) binds 20 models to TypeScript or Rust.
+A [standalone inventory](../../scripts/spec-bindings.ts) records the other
+42 models. Preflight compares that inventory with the difference between
+model files and replay registrations. New models need an adapter. Remove a
+standalone entry when adding its replay or retiring its last invariant.
+
+The inventory retains distinct ownership and failure schedules for account
+changes, credentials, runtime resources, native input, control-plane jobs
+and user intents. These still run in the simulator. Two former UI models
+now have implementation coverage in their place. The [conversation tests](../../packages/components/src/components/session/SessionConversationPane.search.test.ts)
+exercise clamped writes and reversed paging alongside the Electron benchmark.
+The [workspace summary tests](../../packages/components/src/composables/useWorkspaceAgentSummary.test.ts)
+check coalesced markers, concurrent windows, Team switches and teardown.
+
+Model asynchronous admission, delivery and completion as distinct actions
+where work may interleave. Include competing callers and destinations in
+routing scenarios. Keep browser layout arithmetic in rendering tests.
 
 ## Toolchain
 
@@ -77,7 +92,7 @@ identical.
 | File | Constants | Verify bound |
 | --- | --- | --- |
 | `specs/grant_lifecycle.qnt` | 1 client, 1 daemon, 2 peers | 6 steps |
-| `specs/route_fence.qnt` | 2 API nodes, 1 registration, 2 peers | 6 steps |
+| `specs/route_fence.qnt` | 2 API nodes, 2 machines, 2 peers | 6 steps |
 | `specs/rpc_replacement.qnt` | 1 registration, 2 sockets on one API node, 2 RPCs with local or forwarded callers | 10 steps |
 | `specs/mux_streams.qnt` | 1 peer, 2 logical streams | 6 steps |
 | `specs/link_liveness.qnt` | 1 client socket, 1 daemon socket, 1 peer, 2 identities each | 6 steps |
@@ -94,14 +109,12 @@ identical.
 | `specs/client_session_creation.qnt` | 1 draft, 1 creation, independent navigation and first delivery | 6 steps |
 | `specs/client_session_dependencies.qnt` | 1 contiguous reader, a lost command response, an older page and a pending save | 6 steps |
 | `specs/ui_session_intent.qnt` | 2 routes, a quota decision, confirmation, configuration and last-active writes | 6 steps |
-| `specs/ui_session_viewport.qnt` | 1 retained message, a changed response key, a clamped scroll before layout, 3 measured heights and a reversing wheel | 6 steps |
 | `specs/ui_git.qnt` | 2 repositories, a checkout, commit, push, status and diff | 6 steps |
 | `specs/ui_transfer.qnt` | 2 directories and 2 independent transfers | 6 steps |
 | `specs/ui_catalog.qnt` | Inventory and summary reads, a draft and independent archive rows | 6 steps |
 | `specs/ui_batch.qnt` | Provider refresh and bounded import or close jobs | 6 steps |
 | `specs/ui_renderer.qnt` | A query, delayed page and replaceable virtual row | 6 steps |
 | `specs/ui_renderer_bytes.qnt` | Bounded response and attachment conversion | 6 steps |
-| `specs/ui_renderer_persistence.qnt` | Competing unread marker updates and teardown | 6 steps |
 | `specs/client_session_inventory.qnt` | 2 Sessions, a full read and a filtered read, 3 versions of one row | 6 steps |
 | `specs/client_session_progress.qnt` | A final hint during a checkpoint or page, a failed scoped read and an unrelated successful one | 6 steps |
 | `specs/client_workspace_catalog.qnt` | 2 Workspaces, 1 pending creation and 1 pending read | 6 steps |
@@ -204,6 +217,32 @@ and passing test names fail preflight.
 | [Session creation](../../packages/components/src/test/session-submission.quint.test.ts) | Count creations and first deliveries while navigation and submission complete or fail in either order. |
 | [Session dependencies](../../packages/components/src/stores/agent-sessions.test.ts) | Open a readable tail with an outstanding lookup. Compare the draft, operation, displayed sequence and page preparation count before and after an event, lookup failure or cache write. |
 
+### Transport replay
+
+Run `mise exec -- node scripts/replay-specs.ts --rust` with a disposable
+PostgreSQL `TEST_DATABASE_URL`. The backend job runs this separately from
+the TypeScript preflight. The [Rust reader](../../scripts/quint-traces.rs)
+decodes ITF integers, sets and string-keyed maps. Action and target labels
+distinguish rejected stale replies from retries with identical states. A
+terminal `.fail()` contributes only metadata. Quint verifies that disabled
+transition and the adapters replay the preceding states. The runner compares
+every expected trace name with completed replays, including sampled files.
+
+| Model | Production boundary and observation |
+| --- | --- |
+| [route_fence](../../apps/server/src/hub/quint_itf/routes.rs) | Two Hubs share PostgreSQL. Replay SQL claims, late cleanup, lease loss, a second machine on node 2, Team isolation, ordered snapshots and requests waiting during replacement. |
+| [rpc_replacement](../../apps/server/src/hub/quint_itf/rpc.rs) | Pause between local installation and SQL publication. Check local and forwarded waiters, late replies, actual inbox responses and caller settlement at each step. |
+| [server_inbox_progress](../../apps/server/src/hub/quint_itf/inbox.rs) | Fill one viewer's socket while passing narrow and coalesced hints to another. The second viewer can disconnect before the first socket drains. The disconnect still fences later hints. |
+| [grant_lifecycle](../../apps/server/src/hub/quint_itf/grants.rs) | Exercise reservation and activation, stored actor and transport, immutable offer and answer, ICE buffering, visibility across socket loss, expiry and revocation. |
+| mux_streams | [Native loopback](../../crates/native/src/rtc/tests/quint_itf.rs) checks four physical SCTP lanes through signaling changes and peer shutdown. The [registry](../../packages/client/src/mux-client.test.ts) replays the same traces for logical stream independence, grant fallback and revocation. |
+| [recovery_admission](../../packages/client/src/http-central-recovery.test.ts) | Exercise HTTP admission through signaling probes and concurrent roster changes in TypeScript preflight. |
+
+Server traces use isolated schemas and control when envelopes and lease
+changes reach the Hub. They exercise the resulting ownership changes.
+Actual polling, database failure injection and connection deadlines have
+separate integration tests. Local claim secrets, accepted work and setup
+timers are daemon responsibilities outside the Rust grant projection.
+
 ### Sync progress checks
 
 Convergence assumes a finite backlog and a successful round after writes
@@ -274,8 +313,8 @@ The inbox model uses a reduced pending hint limit. Its implementation checks
 are [socket queue tests](../../apps/server/src/hub/outbox_tests.rs) and
 [PostgreSQL delivery tests](../../apps/server/src/hub/cluster_tests.rs).
 They exercise the actual eight-ID limit, a blocked client, control ordering,
-the disconnect barrier and the batch audience. The Rust tests run separately
-from ITF replay.
+the disconnect barrier and the batch audience. The inbox replay uses a
+two-slot fixture to exercise overflow on the third distinct hint.
 
 For a cross-machine latency investigation, correlate the originating commit
 with catalog admission, head commit, hint delivery, the viewer's summary
@@ -396,19 +435,19 @@ Named runs use the same identifiers as the invariants they witness:
 | `local_claim_is_single_use` | `apps/daemon/src/control/local-channel.test.ts` rejects a second `localOpen` of a live claim. The model additionally checks that closing the socket does not make the secret reusable; a renewal is a new grant. |
 | `expiry_leaves_accepted_work_running` | The local-channel test retains the shell across IPC reconnect. Server and client tests cover grant close separately from session lifetime. |
 
-`changed_offer_keeps_binding`, `transports_are_not_interchangeable`, and
-`relay_refresh_keeps_expiry` are model runs first. Add an implementation test
-only when a verifier trace shows the current server, daemon, or client can
-perform that transition.
+The [grant replay](../../apps/server/src/hub/quint_itf/grants.rs) checks
+offer immutability, the transport and the stored lease deadline after each
+transition. The daemon tests retain ownership of local secret consumption.
 
 ## Route fence
 
 `specs/route_fence.qnt` is the multi-instance control connection. Each API
 node has its own lease, routing health, and connection identity. PostgreSQL
 holds the current route, the immutable offer and answer, and the bounded early-ICE list. The
-daemon queue has a reserved reconciliation slot. One registration is in
-scope; another Team's connection is a distinct route and cannot replace this
-one.
+daemon queue has a reserved reconciliation slot. A second machine in the
+same Team stays on node 2. Every step checks whether that machine can still
+receive a request. The same public machine in another Team has a distinct
+registration and cannot replace the first Team's route.
 
 | Action | Rule |
 | --- | --- |
@@ -440,6 +479,7 @@ Named runs: `stale_identity_cannot_fence_the_new_route`,
 `coalesce_keeps_snapshot_position`, `early_ice_cannot_block_the_answer`,
 `overflow_fails_the_peer_only`, `lost_negotiation_opens_a_new_peer`,
 `failed_envelope_keeps_authority`, `expired_request_is_not_enqueued`,
+`displaced_request_is_not_enqueued`, `sibling_survives_other_node_loss`,
 `release_failure_stays_offline_across_renewal`,
 `release_failure_allows_healthy_node_replacement`, and
 `presence_failure_keeps_the_registration`.
@@ -454,9 +494,9 @@ Named runs: `stale_identity_cannot_fence_the_new_route`,
 | `release_failure_stays_offline_across_renewal`, `release_failure_allows_healthy_node_replacement` | `apps/server/src/hub.rs` `remove_daemon` marks its node's realtime routing unhealthy when `release_machine_route` fails, and `apps/server/src/hub/cluster.rs` `renew` refuses a node that is not ready. `Hub::add_daemon` checks the receiving node's independent health before claiming the route. |
 | `presence_failure_keeps_the_registration` | `apps/server/src/websocket.rs` keeps a committed daemon registration when the presence notification fails. |
 
-The identity, lease, and lost-inbox runs are model runs until a trace shows
-the hub or peer routes can apply a stale identity, use a socket after lease
-loss, or rewrite a binding after a dropped inbox message.
+The [route replay](../../apps/server/src/hub/quint_itf/routes.rs) also
+checks the selected socket when a request reaches the gate after a new
+route has displaced it. A live replacement cannot inherit that request.
 
 ## In-flight RPCs during socket replacement
 
@@ -898,8 +938,9 @@ A pull request or `main` push is `specs_only` when every changed path is
 either `specs/*.qnt` or already classified as documentation outside `docs/`.
 Website edits retain their static build and deployment. That class runs
 preflight, including `spec:test` and `spec:replay`, and skips static checks, the platform and
-Android and iOS test jobs, backend integration, Build, the Nix server image,
-and Linux packages. Website deployment also skips the class because it produces
+Android and iOS test jobs, Build, the Nix server image, and Linux packages.
+Changes to the five Rust-replayed models also select backend integration
+on ready pull requests and pushes. Website deployment skips the class because it produces
 no website artifact. `Gate` treats those skips like a documentation-only
 skip. `scripts/ci-docs-only.test.ts` covers the class.
 

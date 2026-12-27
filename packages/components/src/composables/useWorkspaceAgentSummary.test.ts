@@ -325,3 +325,27 @@ test("batches seen markers and merges newer reads and archive states from anothe
     localStorage.clear()
   }
 })
+
+test("changing Teams flushes the previous unread marker and preserves both identities", async () => {
+  const { scope, session, store } = await fixture()
+  vi.useFakeTimers()
+  const storage = "deskfleet.workspace-agent.unread"
+  const key = (team: string) => JSON.stringify(["https://fleet.example", "user-1", team, machine.id, "ws-1"])
+  const marker = (order: number) => ({ order, key: "k" + order, messageId: "m" + order })
+  localStorage.clear()
+  try {
+    await store.markVisibleSeen(machine.id, "ws-1", marker(3))
+    session.teamId.value = "team-2"
+    store.resetScope()
+    expect(JSON.parse(localStorage.getItem(storage)!)[key("team-1")].lastRead).toEqual(marker(3))
+    await store.markVisibleSeen(machine.id, "ws-1", marker(1))
+    scope.stop()
+    expect(JSON.parse(localStorage.getItem(storage)!)).toMatchObject({
+      [key("team-1")]: { lastRead: marker(3) },
+      [key("team-2")]: { lastRead: marker(1) },
+    })
+  } finally {
+    scope.stop()
+    localStorage.clear()
+  }
+})

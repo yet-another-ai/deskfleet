@@ -19,9 +19,13 @@ async function main(): Promise<void> {
       })
       try {
         window.webContents.setFrameRate(60)
+        const rendererErrors: string[] = []
         const capturePrefix = "__deskfleet_scrollback_capture__:"
         window.webContents.on("console-message", event => {
-          if (event.level === "error") console.error(event.message)
+          if (event.level === "error") {
+            console.error(event.message)
+            rendererErrors.push(event.message)
+          }
           if (!config.capture || !event.message.startsWith(capturePrefix)) return
           const name = event.message.slice(capturePrefix.length)
           void (async () => {
@@ -64,20 +68,40 @@ async function main(): Promise<void> {
             : `window.runConversationBenchmark(${JSON.stringify(options)}, true)`),
           new Promise((_, reject) => { const timer = setTimeout(() => reject(new Error("Benchmark exceeded 180 seconds")), 180_000); timer.unref() }),
         ])
-        if (config.scroll === "wheel") {
+        const gate = config.scroll === "gate"
+        if (gate || config.scroll === "wheel") {
           const contents = window.webContents
           if (!contents.debugger.isAttached()) contents.debugger.attach("1.3")
+          if (gate) {
+            await contents.debugger.sendCommand("HeapProfiler.collectGarbage")
+            result.initialHeap = await contents.debugger.sendCommand("Runtime.getHeapUsage")
+            await contents.executeJavaScript("window.startStream()")
+            for (let index = 0; index < 24; index++) {
+              const terminal = index % 2 === 0
+              const point = await contents.executeJavaScript(`window.tabTarget(${terminal})`)
+              for (const type of ["mousePressed", "mouseReleased"]) {
+                await contents.debugger.sendCommand("Input.dispatchMouseEvent", { type, ...point, button: "left", clickCount: 1 })
+              }
+              await contents.executeJavaScript(`window.switched(${terminal})`)
+            }
+            await contents.executeJavaScript("window.streamFinished()")
+            if (rendererErrors.length) throw new Error("Renderer reported an error while streaming")
+          }
           let gestures = 0
           for (const deltaY of [-result.wheelDelta, result.wheelDelta]) {
             for (let n = 0; ; n++) {
-              if (n === 250) throw new Error(`Wheel failed to reach the ${deltaY < 0 ? "start" : "end"}`)
+              if (n === (gate ? 600 : 250)) throw new Error(`Wheel failed to reach the ${deltaY < 0 ? "start" : "end"}`)
               await contents.debugger.sendCommand("Input.dispatchMouseEvent", {
-                type: "mouseWheel", x: 640, y: 400, deltaX: 0, deltaY, pointerType: "mouse",
+                type: "mouseWheel", x: gate ? 160 : 640, y: 400, deltaX: 0, deltaY, pointerType: "mouse",
               })
               const sample = await contents.executeJavaScript(`window.checkWheel(${deltaY})`)
               if (sample.wheels !== ++gestures) throw new Error("Missing native wheel event")
               if (sample.reached) { Object.assign(result, sample); break }
             }
+          }
+          if (gate) {
+            if (rendererErrors.length) throw new Error("Renderer reported an error during paging")
+            Object.assign(result, await contents.executeJavaScript("window.finished()"))
           }
         }
         if (config.trace) await contentTracing.stopRecording(resolve(config.output, `${turns}-${round + 1}.pftrace`))

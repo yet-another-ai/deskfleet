@@ -116,14 +116,20 @@ async function exerciseGitChanges(phase: "initial" | "live" | "restore"): Promis
   }
   const view = diff("README.md", "unstaged")!
   const aside = changes()!
-  const content = view.querySelector<HTMLElement>(".git-diff-content [data-reka-scroll-area-viewport]")!
+  // The virtualized cards share one scroll viewport. Their headers stick to
+  // its top while the patch scrolls, including cards below the first one.
+  const content = view.closest<HTMLElement>("[data-git-cards] [data-reka-scroll-area-viewport]")
+  if (!content) throw new Error("Git cards viewport was missing")
   const header = view.querySelector("header")!
-  const headerTop = header.getBoundingClientRect().top
-  content.scrollTop = 100
-  if (content.scrollTop !== 100 || view.scrollHeight > view.clientHeight + 1 || Math.abs(header.getBoundingClientRect().top - headerTop) > 1 || view.getBoundingClientRect().bottom > aside.getBoundingClientRect().bottom + 1) {
-    throw new Error("Long Git diffs must scroll inside the patch while the header stays visible within the Changes panel")
+  const previous = content.scrollTop
+  const top = content.getBoundingClientRect().top
+  const offset = view.getBoundingClientRect().top - top + previous
+  content.scrollTop = offset + 100
+  await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+  if (view.getBoundingClientRect().top > top - 98 || Math.abs(header.getBoundingClientRect().top - top) > 2 || content.getBoundingClientRect().bottom > aside.getBoundingClientRect().bottom + 1) {
+    throw new Error("Long Git diffs must scroll while their sticky headers stay visible within the Changes panel")
   }
-  content.scrollTop = 0
+  content.scrollTop = previous
 }
 
 // Evaluate in the production renderer with its production sandboxed preload.
@@ -432,10 +438,12 @@ async function exerciseAgent(context: AgentSmokeContext): Promise<AgentSmokeResu
 
     const command = api.platform === "win32" ? "echo DF_CWD:%CD%" : "printf 'DF_%s:%s\\n' CWD \"$(pwd -P)\""
     const clipboard = new DataTransfer()
-    clipboard.setData("text/plain", command + "\r")
+    clipboard.setData("text/plain", command)
     const input = shellSurface()!.querySelector<HTMLTextAreaElement>(".xterm-helper-textarea")!
     require(!input.readOnly, "The Session shell must accept input")
     input.dispatchEvent(new ClipboardEvent("paste", { clipboardData: clipboard, bubbles: true, cancelable: true }))
+    // Shells with bracketed paste treat a pasted newline as literal text.
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, bubbles: true, cancelable: true }))
     await until(() => screen().includes(`DF_CWD:${shell.cwd}`), "Shell reports its Session Worktree directory")
 
     document.querySelector<HTMLAnchorElement>('a[href="#/"]')!.click()

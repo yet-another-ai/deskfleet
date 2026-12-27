@@ -1,16 +1,16 @@
-// A busy critical sink, one healthy viewer and a possible disconnect.
+// One viewer's critical delivery is stalled. Hints and the disconnect
+// target a different viewer and do not wait for that socket to drain.
 // Model two narrow hints as the small bound for the socket's eight slots.
-// The control FIFO has space for one more envelope before backpressure.
 module server_inbox_progress {
   type Inbox = {
-    op: str, stalled: bool, control: bool, delivered: bool,
+    op: str, hint_id: int, stalled: bool, control: bool, delivered: bool,
     barrier: bool, closed: bool, pending: Set[int], wide: bool,
     dirty: Set[int], refreshed: Set[int],
   }
   var r: Inbox
 
   action init = r' = {
-    op: "init", stalled: true, control: false, delivered: false,
+    op: "init", hint_id: 0, stalled: true, control: false, delivered: false,
     barrier: false, closed: false, pending: Set(), wide: false,
     dirty: Set(), refreshed: Set(),
   }
@@ -23,7 +23,7 @@ module server_inbox_progress {
     not(r.closed), not(r.barrier),
     val ids = r.pending.union(Set(id))
     val wide = r.wide or ids.size() > 2
-    r' = r.with("op", "hint").with("dirty", r.dirty.union(Set(id)))
+    r' = r.with("op", "hint").with("hint_id", id).with("dirty", r.dirty.union(Set(id)))
       .with("pending", if (wide) Set() else ids).with("wide", wide),
   }
   action deliverHints = all {
@@ -41,7 +41,7 @@ module server_inbox_progress {
     r' = r.with("op", "release").with("stalled", false).with("delivered", r.control),
   }
   action close = all {
-    r.barrier, not(r.stalled), not(r.closed),
+    r.barrier, not(r.closed),
     r' = r.with("op", "close").with("closed", true).with("dirty", Set())
       .with("pending", Set()).with("wide", false),
   }
@@ -51,8 +51,8 @@ module server_inbox_progress {
   }
   action step = any { command, hint(1), hint(2), hint(3), deliverHints, disconnect, release, close, quiet }
 
-  val inv_order = not(r.delivered) or (r.control and not(r.stalled))
-  val inv_fence = not(r.closed) or (r.barrier and not(r.stalled) and r.delivered == r.control and r.pending == Set() and not(r.wide))
+  val inv_order = r.delivered == (r.control and not(r.stalled))
+  val inv_fence = not(r.closed) or (r.barrier and r.pending == Set() and not(r.wide))
   val inv_coverage = r.wide or r.dirty.subseteq(r.pending)
   val inv_budget = r.pending.size() <= 2 and (not(r.wide) or r.pending == Set())
   val inv_progress = r.op != "hints" or r.dirty == Set()
@@ -65,4 +65,6 @@ module server_inbox_progress {
     .then(deliverHints).expect(r.refreshed == Set(1, 2, 3))
   run disconnect_barrier = init.then(command).then(disconnect).then(release).then(close)
     .expect(r.delivered and r.closed)
+  run disconnect_while_stalled = init.then(command).then(disconnect).then(close)
+    .expect(r.closed and r.stalled and not(r.delivered)).then(release).expect(r.delivered)
 }

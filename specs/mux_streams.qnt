@@ -23,6 +23,9 @@ module mux_streams {
     signaling: bool,
   }
 
+  // ITF inputs distinguish stale deliveries and retries even when state is unchanged.
+  var op: str
+  var target: str
   var grant: GrantView
   var mode: Mode
   var stream: str -> Stream
@@ -30,12 +33,14 @@ module mux_streams {
   pure val shut: Stream = { open: false }
 
   action init: bool = all {
+    op' = "init", target' = "",
     grant' = { actor: "u1", actions: "use", expiry: 1, accepted: false, accepted_work: false },
     mode' = { peer_open: false, profile: "", legacy_ok: false, business: false, released: false, signaling: true },
     stream' = Map("s1" -> shut, "s2" -> shut),
   }
 
   action choose_fixed4: bool = all {
+    op' = "choose_fixed4", target' = "",
     mode.profile == "",
     not(mode.released),
     mode' = mode.with("profile", "fixed4").with("peer_open", true),
@@ -44,6 +49,7 @@ module mux_streams {
   }
 
   action open_as(id: str): bool = all {
+    op' = "open_as", target' = id,
     mode.profile == "fixed4",
     mode.peer_open,
     not(stream.get(id).open),
@@ -58,6 +64,7 @@ module mux_streams {
   }
 
   action close_as(id: str): bool = all {
+    op' = "close_as", target' = id,
     stream.get(id).open,
     mode.peer_open,
     stream' = stream.set(id, shut),
@@ -71,6 +78,7 @@ module mux_streams {
   }
 
   action accept_work: bool = all {
+    op' = "accept_work", target' = "",
     mode.peer_open,
     not(grant.accepted),
     grant' = grant.with("accepted", true).with("accepted_work", true),
@@ -79,6 +87,7 @@ module mux_streams {
   }
 
   action revoke_peer: bool = all {
+    op' = "revoke_peer", target' = "",
     mode.signaling,
     mode.peer_open,
     mode' = mode.with("peer_open", false).with("released", true),
@@ -87,6 +96,7 @@ module mux_streams {
   }
 
   action authorization_due: bool = all {
+    op' = "authorization_due", target' = "",
     mode.peer_open,
     mode' = mode.with("peer_open", false).with("released", true),
     stream' = Map("s1" -> shut, "s2" -> shut),
@@ -95,6 +105,7 @@ module mux_streams {
 
   /// An explicit unsupported-profile rejection may select the legacy peer before business traffic.
   action unsupported_profile: bool = all {
+    op' = "unsupported_profile", target' = "",
     mode.profile == "",
     not(mode.business),
     not(mode.released),
@@ -105,6 +116,7 @@ module mux_streams {
 
   /// Authentication, revocation, a network timeout, or malformed traffic does not select legacy.
   action auth_failure: bool = all {
+    op' = "auth_failure", target' = "",
     mode.profile != "legacy",
     mode.profile != "failed",
     not(mode.business),
@@ -114,6 +126,7 @@ module mux_streams {
   }
 
   action business_request: bool = all {
+    op' = "business_request", target' = "",
     not(mode.business),
     (mode.profile == "fixed4" and mode.peer_open) or mode.profile == "legacy",
     mode' = mode.with("business", true),
@@ -122,6 +135,7 @@ module mux_streams {
   }
 
   action signaling_down: bool = all {
+    op' = "signaling_down", target' = "",
     mode.signaling,
     mode' = mode.with("signaling", false),
     grant' = grant,
@@ -129,6 +143,7 @@ module mux_streams {
   }
 
   action signaling_up: bool = all {
+    op' = "signaling_up", target' = "",
     not(mode.signaling),
     mode' = mode.with("signaling", true),
     grant' = grant,
