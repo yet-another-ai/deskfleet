@@ -1,6 +1,7 @@
 import type { DeskfleetDesktopApi } from "@deskfleet/client/desktop-api"
 import { getClient } from "@deskfleet/client/platform"
 import { flushPromises, mount } from "@vue/test-utils"
+import { createPinia } from "pinia"
 import { afterAll, beforeAll, expect, test, vi } from "vitest"
 import type { FilesApi, FileResourceRequest } from "@deskfleet/client/files"
 import { platformClientKey } from "../../composables/usePlatformClient.ts"
@@ -12,6 +13,7 @@ import * as mermaidService from "../../plugins/mermaid/mermaid.ts"
 import { createTestUiShell, type TestUiShellContext } from "../../test/ui-shell.ts"
 import AgentMarkdown from "./AgentMarkdown.vue"
 import AgentResourceViewer from "./AgentResourceViewer.vue"
+import PreviewViewer from "./PreviewViewer.vue"
 
 let uiShell: TestUiShellContext | undefined
 beforeAll(async () => {
@@ -174,6 +176,69 @@ test("shows loading progress while reading, hides download until loaded, and tri
   click.mockRestore()
   createUrl.mockRestore()
   revokeUrl.mockRestore()
+})
+
+function mobileHost(files: Partial<FilesApi>) {
+  const client = getClient()
+  return {
+    plugins: [createPinia(), i18n],
+    provide: { [platformClientKey as symbol]: { ...client, platform: "web", mobile: true, files: { ...client.files, ...files } } },
+    stubs: { Teleport: { inheritAttrs: false, template: "<slot />" } },
+  }
+}
+
+test.each(["dialog", "tab"] as const)("mobile %s downloads retain the displayed bytes through failure and retry", async mode => {
+  const data = new TextEncoder().encode("shown")
+  const resolveResource = vi.fn().mockResolvedValue({ name: "notes.txt", path: "/work/notes.txt", kind: "file" })
+  const readResource = vi.fn().mockResolvedValue({ data, name: "notes.txt", mimeType: "text/plain" })
+  const saveBytes = vi.fn().mockRejectedValueOnce(new Error("Disk full")).mockResolvedValueOnce("/Chosen/notes.txt")
+  const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {})
+  const view = mount(AgentResourceViewer, {
+    props: { request: { ...request, uri: "notes.txt" }, mode },
+    global: mobileHost({ resolveResource, readResource, saveBytes }), attachTo: document.body,
+  })
+  await flushPromises()
+  expect(saveBytes).not.toHaveBeenCalled()
+  await view.get('[data-preview-action="download"]').trigger("click")
+  await flushPromises()
+  expect(saveBytes).toHaveBeenCalledExactlyOnceWith("notes.txt", data)
+  expect(view.get('[role="alert"]').text()).toBe("Disk full")
+  expect(view.get("pre code").text()).toBe("shown")
+  await view.get('[data-preview-action="download"]').trigger("click")
+  await flushPromises()
+  expect(view.find('[role="alert"]').exists()).toBe(false)
+  expect(saveBytes).toHaveBeenCalledTimes(2)
+  expect(readResource).toHaveBeenCalledOnce()
+  expect(click).not.toHaveBeenCalled()
+  view.unmount()
+})
+
+test("mobile attachments without a resource request use the host file picker even for unsupported formats", async () => {
+  const file = { name: "output.bin", mimeType: "application/octet-stream", data: new Uint8Array([0, 255]) }
+  const saveBytes = vi.fn().mockResolvedValue(null)
+  const view = mount(AgentResourceViewer, { props: { file }, global: mobileHost({ saveBytes }), attachTo: document.body })
+  await flushPromises()
+  const message = view.get('[role="alert"]').text()
+  await view.get('[data-preview-action="download"]').trigger("click")
+  await flushPromises()
+  expect(saveBytes).toHaveBeenCalledExactlyOnceWith(file.name, file.data)
+  expect(view.get('[role="alert"]').text()).toBe(message)
+  view.unmount()
+})
+
+test("a mobile inline image downloads the data URL as a named image", async () => {
+  const content = "data:image/png;base64,AP8="
+  vi.mocked(fetch).mockResolvedValueOnce(new Response(new Uint8Array([0, 255]), { headers: { "content-type": "image/png" } }))
+  const saveBytes = vi.fn().mockResolvedValue("/Chosen/Image.png")
+  const view = mount(PreviewViewer, {
+    props: { kind: "image", content, title: "Image" },
+    global: mobileHost({ saveBytes }), attachTo: document.body,
+  })
+  await view.get('[data-preview-action="download"]').trigger("click")
+  await flushPromises()
+  expect(fetch).toHaveBeenCalledWith(content)
+  expect(saveBytes).toHaveBeenCalledExactlyOnceWith("Image.png", new Uint8Array([0, 255]))
+  view.unmount()
 })
 
 test.each(["dialog", "tab"] as const)("keeps oversized files downloadable through the scoped transfer queue in %s mode", async mode => {

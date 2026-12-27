@@ -1,3 +1,4 @@
+import { Capacitor } from "@capacitor/core"
 import type { LocalFilesEndpoint } from "@deskfleet/client/browser-files"
 import {
   FILE_CHUNK_BYTES,
@@ -67,7 +68,9 @@ export class CapacitorFilesEndpoint implements LocalFilesEndpoint {
     this.#check()
   }
 
-  async choose(): Promise<FileListing | null> {
+  async choose(purpose?: "download"): Promise<FileListing | null> {
+    // HarmonyOS only exposes the app's Documents root. Keep explicit folder browsing separate.
+    if (purpose === "download" && Capacitor.getPlatform() === "ohos") return (await this.call("list", {})).value
     try {
       await this.#ready()
       const result = await this.#plugin.filesChooseDirectory({ id: this.#id })

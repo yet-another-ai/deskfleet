@@ -12,7 +12,7 @@ import { useOpenInNewWindow } from "../../composables/useOpenInNewWindow.ts"
 import { useOptionalMachineClient, usePlatformClient } from "../../composables/usePlatformClient.ts"
 import { useUiShell } from "../../core/container.ts"
 import { router } from "../../router/index.ts"
-import { agentResourceContextKey, isFileResource, revealResourceLabel, type AgentResourceContext } from "../../services/agent-resources.ts"
+import { agentResourceContextKey, downloadPreview, isFileResource, revealResourceLabel, type AgentResourceContext } from "../../services/agent-resources.ts"
 import { markdownBlockRanges } from "../../services/markdown-blocks.ts"
 import {
   conversationEntryIdKey,
@@ -523,21 +523,26 @@ async function locateOriginal(): Promise<void> {
   await locatePreviewInMainView(target, src)
 }
 
-function download(): void {
-  const href = url.value || ensureBlobUrl()
-  if (!href) return
-  const link = document.createElement("a")
-  link.href = href
-  link.download = resolvedName.value ?? title.value
-  link.click()
+function download(): Promise<void> {
+  return runAction(() => downloadPreview(client, {
+    name: resolvedName.value ?? title.value,
+    data: activeBytes.value,
+    mimeType: resolvedMime.value,
+    url: () => url.value || ensureBlobUrl(),
+  }, t("files.resourceUnavailable")))
 }
 
 async function runResourceAction(method: "openResource" | "revealResource"): Promise<void> {
   const handler = filesApi.value?.[method]
   if (!isLocalFile.value || !handler) return
+  return runAction(() => handler(request.value!))
+}
+
+async function runAction(task: () => Promise<void>): Promise<void> {
+  const version = loadGeneration
   actionError.value = undefined
-  try { await handler(request.value!) }
-  catch (reason) { if (!disposed) actionError.value = reason instanceof Error ? reason.message : String(reason) }
+  try { await task() }
+  catch (reason) { if (!disposed && version === loadGeneration) actionError.value = reason instanceof Error ? reason.message : String(reason) }
 }
 
 function sendHtmlPreview(event: Event): void {

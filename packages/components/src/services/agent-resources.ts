@@ -1,5 +1,5 @@
 import type { ComputedRef, InjectionKey } from "vue"
-import type { DeskfleetDesktopApi } from "@deskfleet/client/desktop-api"
+import type { DeskfleetDesktopApi, HostApi } from "@deskfleet/client/desktop-api"
 import type { FileTarget } from "@deskfleet/client/files"
 
 export interface AgentResourceContext { target: FileTarget; sessionId: string }
@@ -7,6 +7,56 @@ export const agentResourceContextKey: InjectionKey<ComputedRef<AgentResourceCont
 
 export function revealResourceLabel(platform: DeskfleetDesktopApi["platform"], t: (key: string) => string): string {
   return t(platform === "darwin" ? "files.showInFinder" : platform === "win32" ? "files.showInExplorer" : "files.showInFileManager")
+}
+
+const mediaExtensions = new Map([
+  ["image/svg+xml", "svg"], ["image/vnd.microsoft.icon", "ico"], ["image/x-icon", "ico"],
+  ["audio/mpeg", "mp3"], ["audio/mp4", "m4a"], ["video/quicktime", "mov"], ["application/pdf", "pdf"],
+])
+
+function downloadName(name: string, mimeType?: string): string {
+  // A Markdown title can contain path separators and characters Android providers rewrite.
+  const clean = name.trim().replace(/[\\/:*?"<>|\p{Cc}]/gu, "_").replace(/[.\s]+$/u, "") || "download"
+  const suffix = clean.match(/\.[^.\s]{1,16}$/u)?.[0]
+  const mime = mimeType?.split(";", 1)[0]?.trim().toLowerCase() ?? ""
+  const extension = mediaExtensions.get(mime) ?? mime.match(/^(?:image|audio|video)\/([a-z0-9]{1,16})$/u)?.[1]
+  const ending = suffix ?? (extension ? "." + extension : "")
+  const stem = suffix ? clean.slice(0, -suffix.length) : clean
+  // Leave space for a collision suffix without splitting a Unicode character.
+  const encoder = new TextEncoder()
+  const { read } = encoder.encodeInto(stem, new Uint8Array(240 - encoder.encode(ending).length))
+  return stem.slice(0, read) + ending
+}
+
+export async function downloadPreview(
+  client: HostApi,
+  preview: { name: string; data?: Uint8Array; mimeType?: string; url(): string | undefined },
+  unavailable: string,
+): Promise<void> {
+  if (!client.mobile) {
+    const href = preview.url()
+    if (!href) throw new Error(unavailable)
+    const link = document.createElement("a")
+    link.href = href
+    link.download = preview.name
+    link.click()
+    return
+  }
+
+  // WebView blob URLs belong to the renderer. Only hand network URLs to the OS browser.
+  let { data, mimeType } = preview
+  if (!data) {
+    const href = preview.url()
+    if (href && /^https?:\/\//iu.test(href) && client.openExternal) return client.openExternal(href)
+    if (!href || !/^(?:blob|data):/iu.test(href)) throw new Error(unavailable)
+    const response = await fetch(href)
+    if (!response.ok) throw new Error(unavailable)
+    mimeType ??= response.headers.get("content-type") ?? undefined
+    data = new Uint8Array(await response.arrayBuffer())
+  }
+  if (!client.files?.saveBytes) throw new Error(unavailable)
+  const path = await client.files.saveBytes(downloadName(preview.name, mimeType), data)
+  if (path) client.haptic?.("activate")
 }
 
 /** Editor locations are parsed before decoding so encoded separators stay in filenames. */

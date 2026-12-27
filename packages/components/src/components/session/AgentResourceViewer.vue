@@ -8,7 +8,7 @@ import { useI18n } from "vue-i18n"
 import type { FileResource, FileResourceRequest, FilesApi } from "@deskfleet/client/files"
 import { useUiShell } from "../../core/container.ts"
 import { usePlatformClient } from "../../composables/usePlatformClient.ts"
-import { agentResourceContextKey, fileResourceLines, revealResourceLabel } from "../../services/agent-resources.ts"
+import { agentResourceContextKey, downloadPreview, fileResourceLines, revealResourceLabel } from "../../services/agent-resources.ts"
 import { decodeUtf8Text, formatNeedsText, resolvePreviewFormat, type PreviewSource } from "../../services/preview.ts"
 import { useLayoutStore } from "../../stores/layout.ts"
 import { locatePreviewInMainView } from "../../stores/previews.ts"
@@ -48,7 +48,9 @@ const previewMime = ref<string>()
 const previewBytes = shallowRef<Uint8Array>()
 const downloadUrl = ref<string>()
 const loadPercent = ref<number>()
-const error = ref<string>()
+const loadError = ref<string>()
+const actionError = ref<string>()
+const error = computed(() => actionError.value ?? loadError.value)
 const loading = ref(true)
 let disposed = false
 
@@ -59,12 +61,12 @@ const hasPrimaryAction = computed(() => hasFileActions.value && (canOpenResource
 const primaryActionLabel = computed(() => t(canOpenResource.value ? "files.openResource" : "files.downloadResource"))
 const revealLabel = computed(() => revealResourceLabel(client.platform, t))
 const displayTitle = computed(() => entry.value?.name ?? props.title ?? uri)
-const fileReady = computed(() => !loading.value && entry.value?.kind === "file" && !error.value)
+const fileReady = computed(() => hasFileActions.value && !loadError.value)
 
 async function open(): Promise<void> {
   const api = filesApi.value
   if (!props.file && !(api && request)) {
-    error.value = t("files.resourceUnavailable")
+    loadError.value = t("files.resourceUnavailable")
     loading.value = false
     return
   }
@@ -89,31 +91,36 @@ async function open(): Promise<void> {
       const decoded = needsText ? decodeUtf8Text(file.data) : undefined
       if (decoded !== undefined) content.value = decoded
       if (!format && decoded === undefined) {
-        error.value = t((canOpenResource.value || canRevealResource.value) ? "files.previewUnavailableLocal" : "files.previewUnavailable")
+        loadError.value = t((canOpenResource.value || canRevealResource.value) ? "files.previewUnavailableLocal" : "files.previewUnavailable")
       }
     }
   } catch (reason) {
-    if (!disposed) error.value = reason instanceof Error ? reason.message : String(reason)
+    if (!disposed) loadError.value = reason instanceof Error ? reason.message : String(reason)
   } finally {
     if (!disposed) loading.value = false
   }
 }
 
 async function runAction(task: () => Promise<unknown>): Promise<void> {
+  actionError.value = undefined
   try { await task() }
-  catch (reason) { if (!disposed) error.value = reason instanceof Error ? reason.message : String(reason) }
+  catch (reason) { if (!disposed) actionError.value = reason instanceof Error ? reason.message : String(reason) }
 }
 
 async function fileAction(): Promise<void> {
   if (entry.value?.kind !== "file") return
   if (request && canOpenResource.value) return runAction(() => filesApi.value!.openResource!(request))
-  if (request && !previewBytes.value) return runAction(() => filesApi.value?.saveResource(request) ?? Promise.resolve())
-  if (!previewBytes.value) return
-  downloadUrl.value ??= URL.createObjectURL(new Blob([new Uint8Array(previewBytes.value)], { type: previewMime.value }))
-  const link = document.createElement("a")
-  link.href = downloadUrl.value
-  link.download = entry.value.name
-  link.click()
+  const data = previewBytes.value
+  if (!data) {
+    if (request) return runAction(() => filesApi.value!.saveResource(request))
+    return
+  }
+  const { name } = entry.value
+  const mimeType = previewMime.value
+  return runAction(() => downloadPreview(client, {
+    name, data, mimeType,
+    url: () => downloadUrl.value ??= URL.createObjectURL(new Blob([new Uint8Array(data)], { type: mimeType })),
+  }, t("files.resourceUnavailable")))
 }
 
 function revealResource(): Promise<void> | undefined {

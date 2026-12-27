@@ -489,12 +489,21 @@ For authorized local files, the actions are **Open** and **Show in Finder**
 of **Download**. Main resolves the Session resource again, checks that its target
 is still local, and opens the canonical file path in the default application or
 reveals it in the system file manager. Both remain available when the format
-cannot be previewed, and neither copies the file or enqueues a transfer. Browser clients and remote files keep
-the download action, which saves already loaded bytes through a browser download,
-including files with unsupported preview formats. If the file resolves but its
-preview cannot load, the action remains available and selects a local destination
-for a normal transfer queue item. That transfer rechecks file access through the
-same scoped file endpoint. Media loading failures retain a visible retry action.
+cannot be previewed, and neither copies the file or enqueues a transfer.
+
+**Download** saves the bytes already loaded for the preview, including attachments
+and unsupported file formats. Web browsers and Electron use a download link.
+On iOS and Android, the native folder picker selects the destination. HarmonyOS
+uses the app's Documents folder. The mobile file endpoint stages and commits the
+bytes in bounded chunks, keeping both files on a name conflict. A successful
+save triggers haptic feedback where supported. Cancelling the picker skips the
+write. The WebView reads inline data and Blob URLs locally and hands direct
+HTTP(S) links to the system browser.
+
+If the file resolves but its preview cannot load, the action remains available
+and selects a local destination for a normal transfer queue item. That transfer
+rechecks file access through the same scoped file endpoint. Media loading
+failures retain a visible retry action.
 Inline, focused, tab, and separate-window previews retain the original resource
 request's Team, Machine, Session, and URI. Local directory grants belong to one
 renderer document and are not serialized into another window's URL.

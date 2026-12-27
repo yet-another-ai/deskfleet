@@ -109,6 +109,11 @@ The existing session list opens by default. Switch on **Settings → Preferences
 On iOS, **Settings → Appearance → Text size** adjusts interface text from 85% to 150%
 and saves the selection on the device. Choose 100% to restore the default.
 
+**Account security** opens the configured Web account page in the system browser
+through the native bridge. On iOS, WebKit's **Save Image** action uses the host
+app's add-only Photos usage description. Preview downloads use the
+[mobile file endpoint](../../agents/docs/files.md#mobile-local-folders).
+
 On iPadOS (or any iOS device where `UIApplication.supportsMultipleScenes` is enabled)
 and on Android, the native apps support multiple windows (Split View / Slide Over /
 Stage Manager on iPadOS; split-screen, multi-instance, and desktop windowing on Android),

@@ -1,5 +1,5 @@
-import { beforeEach, expect, test, vi } from "vitest"
-import type { HttpCentralClient } from "@deskfleet/client/http-central"
+import { afterEach, beforeEach, expect, test, vi } from "vitest"
+import { HttpCentralClient } from "@deskfleet/client/http-central"
 import { capacitorClientOptions } from "./capacitor-auth.ts"
 
 const mocks = vi.hoisted(() => ({
@@ -18,6 +18,37 @@ vi.mock("@deskfleet/capacitor-bridge", () => ({ DeskFleetBridge: mocks }))
 beforeEach(() => {
   vi.clearAllMocks()
   vi.stubGlobal("localStorage", { getItem: () => null, setItem: () => {}, removeItem: () => {} })
+})
+afterEach(() => { vi.unstubAllGlobals() })
+
+test.each(["ios", "android", "ohos"])("account security uses the native browser after loading the web URL on %s", async platform => {
+  mocks.platform = platform
+  const open = vi.fn(() => null)
+  vi.stubGlobal("window", { open })
+  const serverUrl = "https://api.example"
+  const options = capacitorClientOptions(serverUrl)
+  const client = new HttpCentralClient({
+    account: options.account!,
+    persist: options.persist!,
+    authorize: options.authorize!,
+    openExternal: options.openExternal,
+    fetch: async () => Response.json({ webUrl: "https://web.example" }),
+  })
+  try {
+    await client.openAccountSettings()
+    expect(mocks.openExternal).toHaveBeenCalledExactlyOnceWith({ url: "https://web.example/auth/account" })
+    mocks.openExternal.mockRejectedValueOnce(new Error("Failed to open URL"))
+    await expect(client.openAccountSettings()).rejects.toThrow("Failed to open URL")
+    expect(open).not.toHaveBeenCalled()
+  } finally {
+    await client.dispose()
+  }
+})
+
+test("external pages reject non-web schemes before calling the native bridge", async () => {
+  const options = capacitorClientOptions("https://api.example")
+  await expect(options.openExternal!("file:///private")).rejects.toThrow("Invalid external URL")
+  expect(mocks.openExternal).not.toHaveBeenCalled()
 })
 
 function mockClient(attempt: string, loginVerifier: string) {

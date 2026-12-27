@@ -82,6 +82,8 @@ export interface FilesApi {
   openResource?(request: FileResourceRequest): Promise<void>
   revealResource?(request: FileResourceRequest): Promise<void>
   saveResource(request: FileResourceRequest): Promise<string | null>
+  /** Save the displayed bytes locally. Returns the published path, or null on picker cancellation. */
+  saveBytes?(name: string, data: Uint8Array): Promise<string | null>
   uploadAttachment?(request: FileAttachmentUploadRequest, options?: FileAttachmentUploadOptions): Promise<FileAttachmentUploadResult>
 }
 export const FILES_IPC_CHANNEL = "deskfleet:files"

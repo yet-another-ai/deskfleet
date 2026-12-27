@@ -1,5 +1,43 @@
-import { expect, test } from "vitest"
-import { fileResourceLines, isFileResource } from "./agent-resources.ts"
+import { getClient } from "@deskfleet/client/platform"
+import { expect, test, vi } from "vitest"
+import { downloadPreview, fileResourceLines, isFileResource } from "./agent-resources.ts"
+
+test("mobile network previews open in the system browser without fetching through the file bridge", async () => {
+  const openExternal = vi.fn().mockResolvedValue(undefined)
+  const client = { ...getClient(), mobile: true, openExternal }
+  const preview = { name: "Image", url: () => "https://example.org/preview.jpg" }
+  await downloadPreview(client, preview, "Unavailable")
+  expect(openExternal).toHaveBeenCalledExactlyOnceWith("https://example.org/preview.jpg")
+  await expect(downloadPreview(client, { ...preview, url: () => "file:///private" }, "Unavailable")).rejects.toThrow("Unavailable")
+  expect(openExternal).toHaveBeenCalledOnce()
+})
+
+test("mobile blob downloads use a single filename and preserve binary bytes", async () => {
+  const saveBytes = vi.fn().mockResolvedValue(null)
+  const client = getClient()
+  const data = new Uint8Array([1, 2, 255])
+  vi.mocked(fetch).mockResolvedValueOnce(new Response(data, { headers: { "content-type": "audio/mpeg" } }))
+  await downloadPreview({ ...client, mobile: true, files: { ...client.files!, saveBytes } }, {
+    name: "Clip: a/b | b?... ", url: () => "blob:recording",
+  }, "Unavailable")
+  expect(saveBytes).toHaveBeenCalledExactlyOnceWith("Clip_ a_b _ b_.mp3", data)
+})
+
+test("mobile downloads keep a long filename's extension and acknowledge only committed files", async () => {
+  const client = getClient()
+  const saveBytes = vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce("/Documents/file.png")
+  const haptic = vi.fn()
+  const host = { ...client, mobile: true, files: { ...client.files!, saveBytes }, haptic }
+  const preview = { name: "图".repeat(100) + ".png", data: new Uint8Array(), url: vi.fn() }
+  await downloadPreview(host, preview, "Unavailable")
+  expect(haptic).not.toHaveBeenCalled()
+  await downloadPreview(host, preview, "Unavailable")
+  const name = saveBytes.mock.calls[0]![0]
+  expect(name).toMatch(/^图+\.png$/u)
+  expect(new TextEncoder().encode(name).length).toBeLessThanOrEqual(240)
+  expect(haptic).toHaveBeenCalledExactlyOnceWith("activate")
+  expect(preview.url).not.toHaveBeenCalled()
+})
 
 test.each([
   "main.ts:0", "main.ts:2:0", "main.ts:0:2", "main.ts:02", "main.ts:2:03",
