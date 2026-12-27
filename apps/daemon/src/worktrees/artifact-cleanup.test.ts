@@ -5,7 +5,12 @@ import { tmpdir } from "node:os"
 import { join, relative } from "node:path"
 import test, { type TestContext } from "node:test"
 import { promisify } from "node:util"
-import { cleanupWorktreeArtifacts, parsePorcelainStatusPaths, parseTrackedChangedPaths } from "./artifact-cleanup.ts"
+import {
+  cleanupWorktreeArtifacts,
+  parsePorcelainStatusPaths,
+  parseTrackedChangedPaths,
+  trackedFilesLsFilesArgs,
+} from "./artifact-cleanup.ts"
 import { ManagedSessionWorktrees, type ManagedSessionCatalog } from "./session-worktrees.ts"
 
 const exec = promisify(execFile)
@@ -46,8 +51,8 @@ const isPathIgnored = async (cwd: string, absolutePath: string) => {
 }
 
 const hasTrackedFiles = async (cwd: string, artifactPath: string) => {
-  const listed = await git(cwd, "-c", "core.quotepath=false", "ls-files", "-z", "--", artifactPath)
-  // GIT_LITERAL_PATHSPECS for the production path; tests use ordinary relative paths.
+  const { args } = trackedFilesLsFilesArgs(artifactPath)
+  const listed = await git(cwd, "-c", "core.quotepath=false", ...args)
   return listed.split("\0").some(entry => entry.length > 0)
 }
 
@@ -219,6 +224,26 @@ test("tracked-file probe uses the realpath-relative artifact spelling", async co
     },
   })
   assert.deepEqual(seen, ["target"])
+})
+
+test("tracked-file probe uses :(icase) pathspecs on case-insensitive platforms", () => {
+  assert.deepEqual(trackedFilesLsFilesArgs("dist", "linux"), {
+    args: ["ls-files", "-z", "--", "dist"],
+    literalPaths: true,
+  })
+  assert.deepEqual(trackedFilesLsFilesArgs("dist", "darwin"), {
+    args: ["ls-files", "-z", "--", ":(icase)dist", ":(icase)dist/**"],
+    literalPaths: false,
+  })
+  assert.deepEqual(trackedFilesLsFilesArgs("dist", "win32"), {
+    args: ["ls-files", "-z", "--", ":(icase)dist", ":(icase)dist/**"],
+    literalPaths: false,
+  })
+  // Paths containing ":" cannot use magic pathspecs safely; keep literal matching.
+  assert.deepEqual(trackedFilesLsFilesArgs("C:dist", "win32"), {
+    args: ["ls-files", "-z", "--", "C:dist"],
+    literalPaths: true,
+  })
 })
 
 test("blocks direct and intermediate symlink escapes outside the worktree", async context => {

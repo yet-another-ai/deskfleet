@@ -95,13 +95,32 @@ async function pathIsIgnored(worktreeReal: string, absolutePath: string): Promis
   return ignored.has(absolutePath)
 }
 
+function canUseIcasePathspec(artifactPath: string): boolean {
+  // Removable artifacts already forbid globs; also require no pathspec magic for :(icase).
+  return !artifactPath.includes(":")
+}
+
+/** Build `git ls-files` argv for the tracked-file probe (exported for tests). */
+export function trackedFilesLsFilesArgs(
+  artifactPath: string,
+  platform: NodeJS.Platform = process.platform,
+): { args: string[], literalPaths: boolean } {
+  const caseInsensitive = platform === "win32" || platform === "darwin"
+  if (caseInsensitive && canUseIcasePathspec(artifactPath)) {
+    // Disk and index spellings can diverge after a case-only rename; match either.
+    return {
+      args: ["ls-files", "-z", "--", `:(icase)${artifactPath}`, `:(icase)${artifactPath}/**`],
+      literalPaths: false,
+    }
+  }
+  return { args: ["ls-files", "-z", "--", artifactPath], literalPaths: true }
+}
+
 /** True when the index still tracks any path at or under the artifact (clean or dirty). */
 async function pathHasTrackedFiles(worktreeReal: string, artifactPath: string): Promise<boolean> {
   // Small buffer: we only need existence. Overflow is treated as tracked presence by the caller.
-  const listed = await gitText(worktreeReal, ["ls-files", "-z", "--", artifactPath], {
-    literalPaths: true,
-    maxBuffer: 64 * 1024,
-  })
+  const { args, literalPaths } = trackedFilesLsFilesArgs(artifactPath)
+  const listed = await gitText(worktreeReal, args, { literalPaths, maxBuffer: 64 * 1024 })
   return listed.split("\0").some(entry => entry.length > 0)
 }
 
@@ -155,7 +174,7 @@ export async function cleanupWorktreeArtifacts(
       result.skipped.push({ path: artifactPath, reason: "not-ignored" })
       continue
     }
-    // Use the realpath-relative spelling so case-insensitive checkouts match the index.
+    // Prefer the on-disk spelling; pathHasTrackedFiles case-folds on win/darwin.
     const repoRelative = relative(worktreeReal, resolved).replaceAll("\\", "/")
     // checkIgnoredPaths is --no-index; reject any indexed path underneath as well.
     let trackedPresent: boolean
