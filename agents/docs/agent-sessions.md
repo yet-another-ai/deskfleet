@@ -1656,15 +1656,25 @@ JSON and includes a 2 MiB live suffix, a 2.25 MiB reader, a 2 MiB staged
 replacement, both in-flight reads, volatile previews and a display batch.
 The limit measures event data separately from snapshots, indexes and
 renderer heap usage. Automatic paging to fill a short viewport only adds
-events that fit alongside the displayed history. An explicit scroll crosses
-pages at the viewport edge. Wheel, keyboard and touch gestures there can
-page even if a short window has no scrollbar. Leaving the edge during a
-read cancels the swap. Scroll adjustments after a page change or a new
+events that fit alongside the displayed history. Scrolling within one
+viewport of either end starts the adjacent read. A whole-turn join can
+publish immediately if the fitted window still contains every visible row
+when the read finishes. A split turn or a cut through the viewport waits
+for the physical edge. Wheel, keyboard and touch gestures there can page
+even if a short window has no scrollbar. Reversing during a read cancels
+the swap. Scroll adjustments after a page change or a new
 measurement do not trigger edge paging. Jumping to the latest message
 supersedes an outstanding search or reading-position lookup even if the
 window is already attached. A failed lookup leaves both edges usable.
 The journal publishes an already fitted page without cutting it again from
-the live end. A prepend normally retains the visible row. If prepending
+the live end. For unmeasured prompts and final replies the virtualizer
+estimates height from the available width and a bounded sample of the
+visible text. Measured heights take precedence. A prepend normally retains
+the visible row. The virtualizer keeps that row in place through later
+measurements of the preceding rows, including while the reader scrolls up
+into the bottom of a long reply. It retries clamped adjustments after
+Vue commits the new list height. A shrinking scroll range that pushes the
+reader up to the new bottom does not resume live following. If prepending
 chunks changes the response row key but preserves the whole suffix, the
 reader keeps its distance from the end. When a long response cannot fit,
 the windows meet at the next event and the reader lands at the adjoining

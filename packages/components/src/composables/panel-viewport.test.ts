@@ -14,7 +14,11 @@ afterEach(() => {
 
 function transcript() {
   const rows = shallowRef(Array.from({ length: 80 }, (_, i) => ({ id: String(i), kind: "input" as const, input: agentInput() })))
-  const { visible, height, measure } = useConversationViewport(rows, shallowRef(createConversationReading()), row => row.id, () => undefined)
+  // Both panels start with measured 80px rows. Keep the target index
+  // independent of the estimates for prompts that have never been mounted.
+  const reading = createConversationReading()
+  for (const row of rows.value) reading.rowHeights.set(row.id, 80)
+  const { visible, height, measure } = useConversationViewport(rows, shallowRef(reading), row => row.id, () => undefined)
   return () => h("ol", { ref: "transcript", style: { height: height.value } }, visible.value.map(({ entry, index }) =>
     h("li", { key: entry.id, ref: measure, "data-index": index, "data-conversation-row": entry.id })))
 }

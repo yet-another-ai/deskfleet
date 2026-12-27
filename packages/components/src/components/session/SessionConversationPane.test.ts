@@ -109,7 +109,7 @@ test.each([0, 12])("a queued bottom restore survives a taller layout unless the 
   }
 })
 
-test("a small scroll away from the bottom keeps its position through a transcript resize and new revision", async () => {
+test.each(["grow", "clamp"])("a reader who scrolled up stays detached through a resize (%s) and new revision", async change => {
   let resizeTranscript!: () => void
   const NativeResizeObserver = window.ResizeObserver
   vi.spyOn(window, "ResizeObserver").mockImplementation(class extends NativeResizeObserver {
@@ -143,6 +143,13 @@ test("a small scroll away from the bottom keeps its position through a transcrip
     await viewport.trigger("scroll")
     viewport.element.scrollTop -= 12
     await viewport.trigger("scroll")
+    if (change === "clamp") {
+      // A shorter transcript pushes scrollTop up to its new maximum.
+      height -= 300
+      viewport.element.scrollTop = height - viewport.element.clientHeight
+      await viewport.trigger("scroll")
+      expect(wrapper.find("[data-scroll-to-bottom]").exists()).toBe(true)
+    }
     height += 300
     resizeTranscript()
     await wrapper.setProps({ revision: 1 })

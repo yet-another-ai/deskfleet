@@ -68,9 +68,9 @@ async function main(): Promise<void> {
           const contents = window.webContents
           if (!contents.debugger.isAttached()) contents.debugger.attach("1.3")
           let gestures = 0
-          for (const deltaY of [-180, 180]) {
+          for (const deltaY of [-result.wheelDelta, result.wheelDelta]) {
             for (let n = 0; ; n++) {
-              if (n === 40) throw new Error(`Wheel failed to reach the ${deltaY < 0 ? "start" : "end"}`)
+              if (n === 250) throw new Error(`Wheel failed to reach the ${deltaY < 0 ? "start" : "end"}`)
               await contents.debugger.sendCommand("Input.dispatchMouseEvent", {
                 type: "mouseWheel", x: 640, y: 400, deltaX: 0, deltaY, pointerType: "mouse",
               })

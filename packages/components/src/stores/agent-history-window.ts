@@ -9,6 +9,10 @@ import type { useAgentSessionJournal } from "./agent-sessions-journal.ts"
 
 export type HistoryDestination = "earlier" | "later" | "fill" | "latest" | "all" | { seq: string }
 export type PreparePage = (events: readonly AgentEvent[], snapshot: AgentSnapshot, active: () => boolean, followsLive: boolean) => Promise<void>
+// A whole-turn extension can evict rows at the far edge. A partial turn
+// can also re-key the joining row, even when all its events still fit.
+export type PageChange = "replace" | { first: string; last: string }
+type MayPublish = (change?: PageChange) => boolean
 interface Options {
   views: Ref<Record<string, AgentSessionView>>
   journal: Pick<ReturnType<typeof useAgentSessionJournal>, "journalTail" | "ordered" | "showTail" | "previewAfter">
@@ -21,7 +25,7 @@ interface Options {
 
 /** Reader pages never populate the live journal or run command side effects. */
 export function useAgentHistoryWindow({ views, journal, cache, anchors, online, repairTail, range }: Options) {
-  const requests = new Map<string, { mayPublish?: () => boolean }>()
+  const requests = new Map<string, { mayPublish?: MayPublish }>()
   const printing = new Map<string, Pick<AgentSessionView, "events" | "hasEarlier" | "hasLater" | "historyAfter">>()
 
   function openRange(id: string, active: () => boolean): HistoryRange {
@@ -132,7 +136,7 @@ export function useAgentHistoryWindow({ views, journal, cache, anchors, online, 
     }
   }
 
-  async function pageHistory(id: string, destination: HistoryDestination, prepare?: PreparePage, mayPublish?: () => boolean): Promise<boolean> {
+  async function pageHistory(id: string, destination: HistoryDestination, prepare?: PreparePage, mayPublish?: MayPublish): Promise<boolean> {
     const current = views.value[id]
     if (!current?.snapshot || current.loading || current.syncing || current.error || current.printing) return false
     const fill = destination === "fill"
@@ -246,8 +250,9 @@ export function useAgentHistoryWindow({ views, journal, cache, anchors, online, 
       // page on the next render, even if the reader never moved.
       const fromStart = fill ? target === "later" : target === "earlier"
       const adjacentEvent = destination === "earlier" ? slice.at(-1) : destination === "later" ? slice[0] : undefined
+      const join = fromStart ? to : from
       // An anchor moved by the user during preparation must survive a cut.
-      let next: AgentEvent[], anchor: string | undefined, releaseAnchor: boolean
+      let next: AgentEvent[], anchor: string | undefined, releaseAnchor: boolean, change: PageChange | undefined
       do {
         anchor = adjacent ? anchors.get(id) : undefined
         next = await fitHistoryPage(boundaries, expanded, fromStart, read.active, anchor)
@@ -258,10 +263,11 @@ export function useAgentHistoryWindow({ views, journal, cache, anchors, online, 
         // reading position. At a hard cut, meet exactly at the existing edge
         // instead of repeating text or truncating a previously complete turn.
         releaseAnchor = false
-        if (adjacentEvent && anchor === initialAnchor && next !== expanded) {
-          const join = fromStart ? to : from
+        if (adjacentEvent) {
           const cut = fromStart ? next.at(-1)!.seq : beforeEvent(next[0]!)
-          if (!boundaries.has(join) || !boundaries.has(cut) || !next.includes(adjacentEvent)) {
+          const stable = boundaries.has(join) && (next === expanded || (boundaries.has(cut) && next.includes(adjacentEvent)))
+          change = stable ? { first: next[0]!.seq, last: next.at(-1)!.seq } : "replace"
+          if (!stable && anchor === initialAnchor && next !== expanded) {
             next = incoming
             releaseAnchor = true
           }
@@ -277,7 +283,7 @@ export function useAgentHistoryWindow({ views, journal, cache, anchors, online, 
       } while (adjacent && next !== expanded && anchor !== anchors.get(id))
       // A reader can reverse within the same tall response without changing
       // its sequence anchor. A late page must not take over that viewport.
-      if (mayPublish?.() === false) return false
+      if (mayPublish?.(change) === false) return false
       const last = next.at(-1)?.seq
       if (!last) return false
       if (releaseAnchor && anchor === anchors.get(id)) anchors.delete(id)

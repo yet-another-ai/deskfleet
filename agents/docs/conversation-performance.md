@@ -10,13 +10,28 @@ disclosures.
 ## Check scrolling across page boundaries
 
 Run `mise exec -- node scripts/benchmark-conversation.ts --scroll wheel --rounds 1`
-to send native wheel input through the Session pane in Electron. This check
-starts on a short last turn and prepends six earlier turns. It checks for
-overlapping visible rows between frames, caps displacement at the wheel
-distance with a two-pixel rounding tolerance, and requires all fourteen rows
-in both directions. The return trip must reattach to the live end without a
-button click. The fixture supplies the page locally to isolate layout from
-transport and storage.
+to send native wheel input through the Session pane in Electron. The three
+cases use the real history window with a local journal and range reader.
+The `turns` field counts turns outside the initial window.
+
+1. With all 20 turns resident, 500 px wheel events traverse a 700-paragraph
+   reply. Every paragraph must enter the visible portion of the pane in
+   each direction. Growing and shrinking the status area by 92 px while
+   detached must keep the visible row within two pixels of its position.
+2. One short last turn gains six earlier turns. The adjoining reply has
+   200 Markdown paragraphs so its height can change after the first
+   measurement. The test watches the original input for ten frames after
+   each wheel event. Its displacement during the prepend (`joinDrift`)
+   must stay within two pixels and the pane must stay detached.
+3. With six initial turns and 36 historical turns, a 140 px wheel event
+   follows every two sampled frames. Each range read takes five frames.
+   The reader must cross the 24-turn window limit in both directions
+   without stalling at an intermediate edge.
+
+All cases require overlapping visible rows between frames, cap displacement
+at the wheel distance with a two-pixel rounding tolerance, and require every
+row to appear in each direction. The return trip must reattach to the live
+end without a button click.
 
 ## Run a comparison
 
@@ -507,8 +522,8 @@ ancestors. It checks visible text and hit testing, scroll alignment, retained DO
 and disclosure state. `scrollbackValidation` reports readiness for these actions
 separately from streaming. Add `--capture` to save the four corresponding
 screenshots; captures also occur outside the measured window.
-The harness retains native scroll anchoring, matching `SessionView`; disabling
-it causes rows to drift as newly visible content replaces intrinsic size estimates.
+That earlier harness used native scroll anchoring to handle changes to intrinsic
+size estimates. The virtualized transcript described below now owns its anchor.
 
 ### Before/after verification
 
@@ -557,9 +572,13 @@ records the baseline's benchmark-only changes. The parser/component tests pass
 
 The [Session reader](agent-sessions.md#replay-recovery-and-ui) requests history
 in both directions. TanStack Virtual measures variable-height rows against the
-existing pane viewport. Stable row IDs and end anchoring preserve a reader's
-position across prepends and trimming. Only nearby rows, the last row, focus and
-navigation targets need DOM elements. Large outlines use a separate fixed-height
+existing pane viewport. The virtual list opts out of browser anchoring so
+only the virtualizer compensates for changes above the reader. Its leading
+padding tracks the space above the transcript. The list subtracts that space
+from its own height because the status area already occupies it. Stable row
+IDs and end anchoring preserve the position across prepends and trimming.
+Only nearby rows, the last row, focus and navigation targets need DOM
+elements. Large outlines use a separate fixed-height
 virtualizer. The reading store remembers up to 512 measured heights per Session,
 the visible row and its offset, and disclosure choices. A jump into a remote
 page first loads the corresponding turn, then waits for the virtualizer to
