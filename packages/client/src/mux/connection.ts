@@ -53,6 +53,8 @@ const encoder = new TextEncoder()
 const decoder = new TextDecoder("utf-8", { fatal: true })
 const dataLanes: MuxDataLane[] = ["terminal", "agent", "bulk"]
 const errorOf = (error: unknown) => error instanceof Error ? error : new Error(String(error))
+// Include a minimum-credit final fragment after four full-size frames.
+const SHARED_WINDOW_BYTES = MUX_MESSAGE_BYTES + muxFrameCost(MUX_HEADER_BYTES)
 const CLOSED = "Mux stream is closed"
 
 /** One logical message channel. Closing it aborts pending data, never its siblings. */
@@ -179,7 +181,7 @@ export class MuxConnection {
       if (this.#retired(value.id)) return
       throw new Error("Unknown Mux stream")
     }
-    if (value.type === "close") { this.#finish(state, value.error ? new Error(value.error) : undefined); return }
+    if (value.type === "close") { this.#finish(state, value.error ? new Error(value.error) : undefined); this.#kickAll(); return }
     if (value.type === "opened") {
       if (!state.local || state.stream.state !== "connecting") throw new Error("Unexpected Mux opened response")
       const negotiated = Math.min(state.receiveWindow, value.window ?? MUX_WINDOW_BYTES)
@@ -278,11 +280,19 @@ export class MuxConnection {
 
   #next(lane: MuxDataLane): StreamState | undefined {
     const states = [...this.#streams.values()]
+    const sharedWithTerminal = lane !== "terminal" && states.some(state => state.stream.purpose === "terminal")
     const last = states.findIndex(state => state.stream.id === this.#last.get(lane))
     for (let offset = 1; offset <= states.length; offset++) {
       const state = states[(last + offset) % states.length]!
       const job = state.outgoing[0]
-      if (state.stream.state === "open" && job?.lane === lane && state.credit >= muxFrameCost(job.frames[job.index]!.length)) return state
+      if (state.stream.state !== "open" || job?.lane !== lane) continue
+      const cost = muxFrameCost(job.frames[job.index]!.length)
+      if (state.credit < cost) continue
+      // SCTP can queue an entire bulk window ahead of an interactive input.
+      // Keep the negotiated ceiling, but pace file and Agent data from credit
+      // while a terminal shares this peer. One full message must always fit.
+      if (sharedWithTerminal && state.stream.purpose !== "terminal" && state.sendWindow - state.credit + cost > SHARED_WINDOW_BYTES) continue
+      return state
     }
     return undefined
   }

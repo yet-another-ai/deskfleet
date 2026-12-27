@@ -1,4 +1,4 @@
-// Multi-instance control connection for two API nodes, one registration, and two peers.
+// Multi-instance control connection for two API nodes, two machines, and two peers.
 // Decisions live in agents/docs/architecture.md. This module checks their
 // interleavings; agents/docs/control-plane-verification.md owns the runs below.
 module route_fence {
@@ -51,6 +51,7 @@ module route_fence {
   }
 
   type Side = {
+    sibling: bool,
     epoch: int,
     ice: int,
     answer: bool,
@@ -60,6 +61,9 @@ module route_fence {
     presence: str,
   }
 
+  // ITF inputs distinguish stale deliveries and retries even when state is unchanged.
+  var op: str
+  var target: str
   var route: Route
   var lease: str -> NodeLease
   var peer: str -> Peer
@@ -125,16 +129,22 @@ module route_fence {
       p.with("offer", "o").with("latched_offer", "o").with("offer_latched", true)
     else p
 
+  // A request waiting at the registration gate belongs to its selected socket.
+  pure def fence_waiter(current: Side): Side =
+    if (current.request == "waiting") current.with("request", "retired") else current
+
   action init: bool = all {
+    op' = "init", target' = "",
     route' = { identity: "", holder: "", previous: "", authority: false, link: true, routed: false },
     lease' = Map("n1" -> { live: true, healthy: true }, "n2" -> { live: true, healthy: true }),
     peer' = Map("p1" -> blank, "p2" -> blank),
     queue' = empty_queue,
     capture' = no_capture,
-    side' = { epoch: 1, ice: 0, answer: false, inbox_lost: false, request: "", envelope: "", presence: "" },
+    side' = { sibling: true, epoch: 1, ice: 0, answer: false, inbox_lost: false, request: "", envelope: "", presence: "" },
   }
 
   action replace_as(conn: str, node: str): bool = all {
+    op' = "replace_as", target' = conn,
     lease.get(node).healthy,
     lease.get(node).live,
     conn != route.identity,
@@ -149,7 +159,7 @@ module route_fence {
     peer' = peer,
     queue' = empty_queue,
     capture' = capture,
-    side' = side.with("ice", 0).with("answer", false),
+    side' = fence_waiter(side).with("ice", 0).with("answer", false),
   }
 
   action replace_route: bool = {
@@ -160,6 +170,7 @@ module route_fence {
 
   /// A message or disconnect from the replaced connection does not change the new route.
   action late_as(conn: str): bool = all {
+    op' = "late_as", target' = conn,
     route.previous != "",
     conn == route.previous,
     conn != route.identity,
@@ -177,6 +188,7 @@ module route_fence {
   }
 
   action cleanup_as(conn: str): bool = all {
+    op' = "cleanup_as", target' = conn,
     route.previous != "",
     conn == route.previous,
     conn != route.identity,
@@ -195,6 +207,7 @@ module route_fence {
 
   /// Another Team's connection is a different route and cannot replace this registration.
   action foreign_route: bool = all {
+    op' = "foreign_route", target' = "",
     route.identity != "",
     route' = route,
     lease' = lease,
@@ -205,13 +218,15 @@ module route_fence {
   }
 
   action lease_lost_as(node: str): bool = all {
+    op' = "lease_lost_as", target' = node,
     lease.get(node).live,
     lease' = lease.set(node, lease.get(node).with("live", false)),
     route' = if (route.holder == node) route.with("authority", false).with("link", false) else route,
     peer' = peer,
     queue' = queue,
     capture' = capture,
-    side' = side,
+    val affected = if (route.holder == node) fence_waiter(side) else side
+    side' = if (node == "n2") affected.with("sibling", false) else affected,
   }
 
   action lease_lost: bool = {
@@ -221,6 +236,7 @@ module route_fence {
 
   /// Releasing the route failed. Renewal cannot make that node authoritative again.
   action release_failed: bool = all {
+    op' = "release_failed", target' = "",
     route.routed,
     lease.get(route.holder).healthy,
     route' = route.with("authority", false).with("link", false),
@@ -228,11 +244,12 @@ module route_fence {
     peer' = peer,
     queue' = queue,
     capture' = capture,
-    side' = side,
+    side' = fence_waiter(side).with("sibling", side.sibling and route.holder != "n2"),
   }
 
   /// A lease renewal leaves an unhealthy release unchanged.
   action renew: bool = all {
+    op' = "renew", target' = "",
     route.holder != "",
     not(lease.get(route.holder).healthy),
     lease.get(route.holder).live,
@@ -246,6 +263,7 @@ module route_fence {
 
   /// A failed presence notification leaves the committed registration in place.
   action presence_notify_failed: bool = all {
+    op' = "presence_notify_failed", target' = "",
     route.routed,
     lease.get(route.holder).healthy,
     side.presence == "",
@@ -259,6 +277,7 @@ module route_fence {
 
   /// A failed or malformed inbox envelope leaves the lease and the route in place.
   action envelope_failed: bool = all {
+    op' = "envelope_failed", target' = "",
     route.identity != "",
     side.envelope == "",
     side' = side.with("envelope", "failed"),
@@ -270,6 +289,7 @@ module route_fence {
   }
 
   action link_dead: bool = all {
+    op' = "link_dead", target' = "",
     route.link,
     route.identity != "",
     route' = route.with("link", false),
@@ -277,10 +297,11 @@ module route_fence {
     peer' = peer,
     queue' = queue,
     capture' = capture,
-    side' = side,
+    side' = fence_waiter(side),
   }
 
   action grant_as(id: str): bool = all {
+    op' = "grant_as", target' = id,
     route.authority,
     route.link,
     peer.get(id).phase == "absent",
@@ -299,6 +320,7 @@ module route_fence {
   }
 
   action revoke_db_as(id: str): bool = all {
+    op' = "revoke_db_as", target' = id,
     peer.get(id).phase == "live",
     not(peer.get(id).revoked),
     peer' = peer.set(id, peer.get(id).with("revoked", true)),
@@ -315,6 +337,7 @@ module route_fence {
   }
 
   action expire_db_as(id: str): bool = all {
+    op' = "expire_db_as", target' = id,
     peer.get(id).phase == "live",
     not(peer.get(id).expired),
     peer' = peer.set(id, peer.get(id).with("expired", true)),
@@ -331,6 +354,7 @@ module route_fence {
   }
 
   action enqueue_offer_as(id: str): bool = all {
+    op' = "enqueue_offer_as", target' = id,
     route.authority,
     route.link,
     peer.get(id).phase == "live",
@@ -351,6 +375,7 @@ module route_fence {
   }
 
   action take_snapshot: bool = all {
+    op' = "take_snapshot", target' = "",
     route.authority,
     route.link,
     queue.snap_pos == -1,
@@ -373,7 +398,9 @@ module route_fence {
   }
 
   action coalesce_reconcile: bool = all {
+    op' = "coalesce_reconcile", target' = "",
     route.authority,
+    route.link,
     queue.snap_pos >= 0,
     not(queue.coalesce),
     queue' = queue.with("coalesce", true),
@@ -385,6 +412,7 @@ module route_fence {
   }
 
   action deliver: bool = all {
+    op' = "deliver", target' = "",
     route.authority,
     route.link,
     queue.len > 0,
@@ -406,6 +434,7 @@ module route_fence {
   }
 
   action trickle: bool = all {
+    op' = "trickle", target' = "",
     route.link,
     route.identity != "",
     not(side.answer),
@@ -419,6 +448,7 @@ module route_fence {
   }
 
   action deliver_answer: bool = all {
+    op' = "deliver_answer", target' = "",
     route.authority,
     route.link,
     route.identity != "",
@@ -432,11 +462,13 @@ module route_fence {
   }
 
   action overflow_as(id: str): bool = all {
+    op' = "overflow_as", target' = id,
     route.link,
     route.identity != "",
     side.ice == 2,
     peer.get(id).phase == "live",
-    peer' = peer.set(id, peer.get(id).with("phase", "closed").with("closed_by", "overflow")),
+    peer' = peer.set(id, peer.get(id).with("phase", "closed").with("revoked", true)
+      .with("closed_by", "overflow")),
     route' = route,
     lease' = lease,
     queue' = queue,
@@ -450,6 +482,7 @@ module route_fence {
   }
 
   action drop_inbox_as(id: str): bool = all {
+    op' = "drop_inbox_as", target' = id,
     peer.get(id).offer_latched,
     not(side.inbox_lost),
     side' = side.with("inbox_lost", true),
@@ -466,6 +499,7 @@ module route_fence {
   }
 
   action open_replacement_as(id: str): bool = all {
+    op' = "open_replacement_as", target' = id,
     side.inbox_lost,
     route.authority,
     route.link,
@@ -491,6 +525,7 @@ module route_fence {
 
   /// A cross-instance request waits for the registration gate with its original expiry.
   action await_request: bool = all {
+    op' = "await_request", target' = "",
     route.authority,
     route.link,
     side.request == "",
@@ -503,6 +538,7 @@ module route_fence {
   }
 
   action expire_request: bool = all {
+    op' = "expire_request", target' = "",
     side.request == "waiting",
     side' = side.with("request", "retired"),
     route' = route,
@@ -514,6 +550,7 @@ module route_fence {
 
   /// Opening the gate enqueues a request that is still waiting, and leaves a retired one out.
   action release_gate: bool = all {
+    op' = "release_gate", target' = "",
     (side.request == "waiting" and queue.len < 3) or side.request == "retired",
     queue' = if (side.request == "waiting") enqueue(queue, "req") else queue,
     side' = if (side.request == "waiting") side.with("request", "queued") else side,
@@ -560,6 +597,11 @@ module route_fence {
   val inv_authority_follows_lease: bool =
     if (route.holder == "") not(route.authority)
     else route.authority == (lease.get(route.holder).live and lease.get(route.holder).healthy)
+
+  // Machine B stays on n2 while machine A moves. Only a lost or unhealthy
+  // lease on n2 can stop new requests to B.
+  val inv_sibling_isolation: bool =
+    side.sibling == (lease.get("n2").live and lease.get("n2").healthy)
 
   val inv_inbox: bool =
     (side.request == "" or side.request == "waiting" or side.request == "retired" or side.request == "queued") and
@@ -697,6 +739,20 @@ module route_fence {
         lease.get("n1").live and side.envelope == "failed" and peer.get("p1").phase == "live")
       .then(lease_lost_as("n1"))
       .expect(not(route.authority) and not(lease.get("n1").live) and route.identity == "c1" and side.envelope == "failed")
+  }
+
+  run displaced_request_is_not_enqueued = {
+    init.then(replace_as("c1", "n1")).then(await_request)
+      .then(replace_as("c2", "n2")).then(release_gate)
+      .expect(side.request == "retired" and queue.len == 0 and route.authority)
+  }
+
+  run sibling_survives_other_node_loss = {
+    init.then(replace_as("c1", "n1")).then(lease_lost_as("n1"))
+      .expect(not(route.authority) and side.sibling)
+      .then(replace_as("c2", "n2")).then(cleanup_as("c1"))
+      .expect(route.authority and side.sibling)
+      .then(release_failed).expect(not(route.authority) and not(side.sibling))
   }
 
   run expired_request_is_not_enqueued = {

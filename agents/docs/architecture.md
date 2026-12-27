@@ -307,7 +307,8 @@ An established control socket is not recovered by its close handshake alone: a
 dead peer never answers it and the WebSocket implementation has no closing
 deadline. The daemon and the client signaling socket therefore declare a link
 dead after 60 seconds without traffic. The daemon abandons an unfinished close
-after five seconds and starts retrying at two seconds; the client uses a
+after five seconds and starts retrying at 500 ms to replace a lost route
+within one second on a healthy replica. The client uses a
 two-second close grace and one-second initial retry. Both bound their backoff.
 The daemon reports `connected` false as soon as the link is declared dead, so a
 lost link cannot leave a machine offline until its process restarts.

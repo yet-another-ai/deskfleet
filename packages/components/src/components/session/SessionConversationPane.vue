@@ -212,11 +212,13 @@ async function locateEntry(id: string) {
 }
 
 function writeBottom(el: HTMLElement) {
-  // On a warm mount the virtualizer can adopt this offset without a
-  // measurement correction. Its initial scroll is still queued by Chrome.
   const before = el.scrollTop
   el.scrollTo({ top: el.scrollHeight })
-  if (before !== el.scrollTop) followTop = el.scrollTop
+  if (before === el.scrollTop) return
+  // Chrome can coalesce both writes into one scroll event. Only a virtual
+  // adjustment made after this write can supersede the new bottom.
+  navigation.discardVirtualTop()
+  followTop = el.scrollTop
 }
 
 function restoreReading() {

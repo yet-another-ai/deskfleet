@@ -160,10 +160,9 @@ impl Hub {
         if let Some(cluster) = &self.cluster {
             cluster.ensure_ready()?;
         }
-        let forwarded = {
-            let mut routes = self.inner.lock().await;
-            let previous = routes.daemons.insert(
-                registration_id.into(),
+        let forwarded = self
+            .install_daemon(
+                registration_id,
                 Daemon {
                     team_id: team_id.into(),
                     public_machine_id: public_machine_id.into(),
@@ -171,13 +170,8 @@ impl Hub {
                     sender,
                     shutdown,
                 },
-            );
-            // Replacing the local entry fences the old socket immediately.
-            // Retire its requests here, before its later cleanup sees the replacement.
-            previous.map_or_else(Vec::new, |daemon| {
-                routes.retire_daemon(registration_id, daemon)
-            })
-        };
+            )
+            .await;
         let (claimed, replaced) = self
             .claim_daemon_route(registration_id, connection_id)
             .await;
@@ -201,6 +195,21 @@ impl Hub {
             }
         }
         claimed
+    }
+
+    /// Caller holds the registration gate through SQL publication.
+    async fn install_daemon(
+        &self,
+        registration_id: &str,
+        daemon: Daemon,
+    ) -> Vec<(String, Forwarded)> {
+        let mut routes = self.inner.lock().await;
+        let previous = routes.daemons.insert(registration_id.into(), daemon);
+        // Replacing the local entry fences the old socket immediately.
+        // Retire its requests here, before its later cleanup sees the replacement.
+        previous.map_or_else(Vec::new, |daemon| {
+            routes.retire_daemon(registration_id, daemon)
+        })
     }
 
     /// Claims the route under the caller's registration lock. Returns the claim

@@ -453,7 +453,7 @@ test("platform and backend detectors cover shared actions and build-env paths", 
   }
 })
 
-test("a spec-only pull request and main push skip product suites", context => {
+test("model-only changes select backend CI for Rust replay and skip packaging", context => {
   const cwd = temporary(context)
   const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=CI", "-c", "user.email=ci@example.invalid", "-c", "commit.gpgsign=false", ...args], {
     cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"]
@@ -468,7 +468,7 @@ test("a spec-only pull request and main push skip product suites", context => {
   save("README.md", "docs\n")
   save("source.rs", "source\n")
   const initial = snapshot()
-  save("specs/grant_lifecycle.qnt", "module grant_lifecycle {}\n")
+  save("specs/client_session_history.qnt", "module client_session_history {}\n")
   save("agents/docs/control-plane-verification.md", "plan\n")
   const specs = snapshot()
   const specsOnly = {
@@ -499,9 +499,20 @@ test("a spec-only pull request and main push skip product suites", context => {
   assert.deepEqual(classifyChanges("pull_request", "refs/pull/1/merge", {
     pull_request: { base: { sha: initial }, head: { sha: mixed } }
   }, cwd), { ...websiteAndSpecs, allPlatforms: true, runBackend: true })
+  save("specs/rpc_replacement.qnt", "module rpc_replacement {}\n")
+  const rust = snapshot()
+  assert.deepEqual(classifyChanges("pull_request", "refs/pull/1/merge", {
+    pull_request: { base: { sha: mixed }, head: { sha: rust } }
+  }, cwd), { ...specsOnly, runBackend: true })
+  assert.deepEqual(classifyChanges("push", "refs/heads/main", { before: mixed, after: rust }, cwd), {
+    ...specsOnly, runBackend: true,
+  })
+  for (const name of ["grant_lifecycle", "route_fence", "server_inbox_progress", "mux_streams"]) {
+    assert.equal(isBackendPath(`specs/${name}.qnt`), true)
+  }
 })
 
-test("spec models skip product suites and any other file restores them", () => {
+test("spec-only changes can include engineering docs", () => {
   assert.equal(isSpecPath("specs/grant_lifecycle.qnt"), true)
   assert.equal(isSpecPath("specs/notes.md"), false)
   assert.equal(isSpecPath("apps/daemon/src/grant_lifecycle.qnt"), false)

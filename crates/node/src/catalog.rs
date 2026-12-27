@@ -899,12 +899,15 @@ impl NativeCatalog {
     #[napi]
     pub async fn agent_commit(&self, transaction: String) -> Result<String> {
         let transaction = serde_json::from_str(&transaction).map_err(native_error)?;
-        json(
-            self.catalog
-                .agent_commit(transaction)
-                .await
-                .map_err(native_error)?,
-        )
+        let mut result = self
+            .catalog
+            .agent_commit(transaction)
+            .await
+            .map_err(native_error)?;
+        // AgentJournal publishes the sequenced events. The caller already
+        // holds the session and never consumes a second copy of it.
+        result.session = None;
+        json(result)
     }
 
     #[napi]

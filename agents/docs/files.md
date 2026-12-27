@@ -129,7 +129,15 @@ into frames of at most 16 KiB, including its header, with per-stream credits and
 fair scheduling: interactive Agent and terminal streams retain a 128 KiB window,
 while `files` streams negotiate an 8 MiB window on `open`/`opened` (falling back
 to 128 KiB with older peers) and coalesce queued credit updates on
-the control lane. Browser Mux peers keep interactive lane send buffers at
+the control lane. While a terminal stream is open the sender limits each
+Agent and file stream to 65 KiB of unacknowledged frame credit. This admits a
+full 64 KiB message in four full-size frames and a final frame charged
+1 KiB of credit. Oversized messages fail before enqueue. This keeps SCTP
+from queueing megabytes ahead of input. Existing queued bytes drain normally.
+The limit applies even to an idle terminal and can lower throughput on links
+with a large bandwidth-delay product.
+Closing the last terminal restores the negotiated window in both directions.
+Browser Mux peers keep interactive lane send buffers at
 16 KiB / 32 KiB low/high water and give the bulk lane (and legacy `deskfleet-files`
 DataChannel) 4 MiB / 8 MiB low/high water. These are application message sizes, not UDP packet sizes;
 WebRTC owns SCTP/DTLS fragmentation. See [remote WebRTC transport](architecture.md#remote-webrtc-transport)
@@ -543,8 +551,8 @@ per-round rates and medians. For a larger sample after building the addon, use
 Measurements include queueing through destination commit; data generation,
 connection setup, and hash verification are excluded. Run one benchmark at a
 time and compare the same native build profile; real network rates also depend
-on both machines and the network between them. CI checks bounded overlap,
-ordered writes, and failure/cancellation behavior without timing thresholds.
+on both machines and the network between them. Unit tests cover bounded overlap,
+ordered writes, and failure/cancellation behavior.
 
 For transport isolation, run `mise exec -- node scripts/benchmark-webrtc.ts
 --size-mib 32 --rounds 3`. This connects two native peers on the same host,
@@ -565,3 +573,41 @@ The file harness also accepts `--transport mux|legacy|direct` (`native` aliases
 to inject symmetric simulated latency, and `--profile` to include
 process, filesystem RPC, and native send metrics. RPC latency includes time in
 the endpoint's serialized queue; it is not a measure of disk service time alone.
+
+### Linux TURN and Mux gates
+
+Use the backend CI coturn fixture with its temporary
+`DESKFLEET_TEST_TURN_USERNAME` and `DESKFLEET_TEST_TURN_PASSWORD`. Set
+`DESKFLEET_TEST_TURN_URL` to `turn:127.0.0.1:3478?transport=udp` and run
+
+```sh
+mise exec -- node scripts/benchmark-webrtc.ts --gate --size-mib 4 --rounds 1
+mise exec -- node scripts/benchmark-files.ts --gate --size-mib 1 --rounds 1
+```
+
+Both gates require relay-only ICE and compare open files and sockets in
+`/proc/self/fd` before setup and after cleanup. The raw DataChannel gate
+bounds outstanding data to 64 KiB to avoid overflowing local UDP buffers.
+Each direction must sustain at least 0.5 MiB/s with p99 receive gaps below
+250 ms. A second reliable DataChannel carries protobuf desktop input every
+16 ms during the same transfer. The production daemon input channel decodes
+and orders each packet. A recording sink replaces OS injection. The p99
+input receive gap and delivery latency must each stay below 250 ms.
+
+The file gate puts a UDP proxy between the daemon peer and coturn. After
+stream setup, each direction has a 12 Mbit/s cap, 200 ms queue, up to 40 ms
+of burst jitter and 1% packet loss. Use `--loss-percent 1` through
+`--loss-percent 5` and `--seed 1051` to vary the fault profile. The seed
+controls packet decisions. Native scheduling and retransmissions can change
+the number and timing of packets.
+
+Uploads and downloads share a single `fixed4-v1` connection with repeated
+256 KiB ACP history replies and 16 ms terminal input requests. The journal
+and PTY use fixtures. The channel codecs, Mux credit, native transport and
+filesystem transfers run in process. Each direction requires at least
+0.025 MiB/s, history progress, 20 terminal replies during transfer, p99
+terminal receive gaps below 1 s, and all input acknowledgements within 5 s.
+The gate checks SHA-256, packet loss and forwarded bytes in both directions,
+and rejects staging paths left after peer teardown. Desktop input stays
+outside the four Mux lanes. The separate native TURN smoke also exercises
+desktop video with input.

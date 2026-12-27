@@ -57,11 +57,11 @@ async fn viewer_snapshot_keeps_actionable_inputs_and_omits_old_and_oversized_con
 #[tokio::test]
 #[ignore = "requires a real PostgreSQL TEST_DATABASE_URL"]
 async fn metadata_patch_preserves_detail_and_participants_and_requires_a_committed_base() {
-    let fixture = Fixture::new().await;
-    let (store, machine) = (&fixture.store, &fixture.machine);
+    let mut fixture = Fixture::new().await;
+    let (store, machine) = (&mut fixture.store, &fixture.machine);
 
     let mut original = snapshot("1", "1", "active");
-    original["inputs"] = json!([{"author":{"userId":"10"},"content":"x".repeat(1024*1024)}]);
+    original["inputs"] = json!([{"author":{"userId":"10"},"content":"x".repeat(5 * 1024 * 1024)}]);
     original["permissions"] = json!([{"actor":{"userId":"11"},"request":{"toolCall":"old"}}]);
     original["elicitations"] = json!([{"actor":{"userId":"12"}}]);
     store
@@ -95,10 +95,13 @@ async fn metadata_patch_preserves_detail_and_participants_and_requires_a_committ
             .unwrap(),
         "1"
     );
+    let meter = super::sql_meter::SqlMeter::default();
+    store.set_query_metrics(meter.start());
     let (seq, notifications) = store
         .sync_machine_history(&fixture.auth, upload("2"))
         .await
         .unwrap();
+    meter.finish(16);
     assert_eq!(seq, "2");
     assert_eq!(notifications.len(), 1);
     assert_eq!(notifications[0].title, "Changed");

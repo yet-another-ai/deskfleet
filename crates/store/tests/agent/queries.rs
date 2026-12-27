@@ -424,3 +424,65 @@ async fn history_capture_pages_keep_independent_session_and_receipt_cursors() {
         assert_eq!(events[0].seq.as_i64(), 201);
     }
 }
+
+#[tokio::test]
+async fn acknowledged_metadata_queries_are_bounded_across_large_old_inputs() {
+    use deskfleet_store::HistoryCursor;
+    use sea_orm::{ConnectOptions, Database};
+
+    let file = File::new();
+    let mut local = LocalCatalog::open(&file.0, "query ceilings").await.unwrap();
+    let mut options = ConnectOptions::new("sqlite:");
+    let path = file.0.clone();
+    options.map_sqlx_sqlite_opts(move |opts| opts.filename(&path).read_only(true));
+    let reader = Database::connect(options).await.unwrap();
+    let mut baseline = None;
+    for size in [1, 5 * 1024 * 1024] {
+        let session = create(&local).await.session;
+        let submitted = command(&local, Some(session.id)).await;
+        let mut input = input(&local, &submitted, 1).await;
+        input.content[0]["text"] = json!("x".repeat(size));
+        let mut submit = transaction(&session);
+        submit.events = vec![event(session.id, EventKind::Input, &input)];
+        submit.inputs.push(input);
+        submit.command = Some(submitted);
+        let mut current = local.agent_commit(submit).await.unwrap().session.unwrap();
+        let (_, revision) = local.agent_commands_since(session.id, -1).await.unwrap();
+        let mut rename = transaction(&current);
+        current.title = "Changed".into();
+        rename.session = Some(current.clone());
+        rename
+            .events
+            .push(event(session.id, EventKind::Session, &current));
+        local.agent_commit(rename).await.unwrap();
+
+        let cursor = HistoryCursor {
+            after_seq: 1.into(),
+            snapshot_seq: Some(1.into()),
+            after_revision: revision.into(),
+        };
+        let meter = sql_meter::SqlMeter::default();
+        local.set_query_metrics(meter.start());
+        let capture = local
+            .agent_history_captures([(session.id, cursor)].into())
+            .await
+            .unwrap();
+        let counts = meter
+            .reads(&reader, 12, 8, |row, index| {
+                if let Ok(text) = row.try_get_by_index::<Option<String>>(index) {
+                    text.map_or(0, |s| s.len())
+                } else {
+                    row.try_get_by_index::<i64>(index).unwrap();
+                    size_of::<i64>()
+                }
+            })
+            .await;
+        assert_eq!(*baseline.get_or_insert(counts), counts);
+        assert_eq!(capture[0].snapshot.session.title, "Changed");
+        assert_eq!(capture[0].base_seq.unwrap().as_i64(), 1);
+        assert_eq!(capture[0].events.len(), 1);
+        assert!(serde_json::to_vec(&capture).unwrap().len() < 16 * 1024);
+    }
+    reader.close().await.unwrap();
+    local.close().await.unwrap();
+}

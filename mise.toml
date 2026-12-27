@@ -224,8 +224,14 @@ description = "Measure multi-turn Markdown streaming in the production Electron 
 run = "node scripts/benchmark-conversation.ts"
 
 [tasks."sync:benchmark"]
-description = "Measure registration sync over loopback HTTP with a simulated 50 ms round trip"
+description = "Gate SQLite and PostgreSQL sync under 50 ms RTT and history backfill"
+depends = ["native:debug", "backend:build"]
 run = "node scripts/benchmark-sync.ts"
+
+[tasks."sync:chaos"]
+description = "Verify recovery across two API nodes, daemons and clients under seeded faults"
+depends = ["native:debug", "backend:build"]
+run = "node scripts/chaos-sync.ts"
 
 [tasks."desktop:dev"]
 description = "Run the Electron desktop app with Vite watchers"

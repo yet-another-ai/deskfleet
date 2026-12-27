@@ -2,8 +2,9 @@ import { getClient } from "@deskfleet/client/platform"
 import { mount } from "@vue/test-utils"
 import { createPinia, disposePinia } from "pinia"
 import { expect, test, vi } from "vitest"
-import { nextTick } from "vue"
+import { defineComponent, inject, nextTick, shallowRef } from "vue"
 import { createMemoryHistory, createRouter } from "vue-router"
+import { transcriptNavigationKey } from "../../composables/useConversationViewport.ts"
 import { platformClientKey } from "../../composables/usePlatformClient.ts"
 import { i18n } from "../../i18n/index.ts"
 import { useConversationReadingStore } from "../../stores/conversation-reading.ts"
@@ -81,13 +82,27 @@ test("restores the saved history position when its transcript becomes available"
   }
 })
 
-test.each([0, 12])("a queued bottom restore survives a taller layout unless the reader moved (%i px)", async moved => {
+test.each([
+  ["none", 0], ["none", 12],
+  ["before", 0], ["before", 12],
+  ["after", 0], ["after", 12],
+] as const)("bottom restore with virtual adjustment %s and %i px of reader input", async (adjustment, moved) => {
   const pinia = createPinia()
   const router = createRouter({ history: createMemoryHistory(), routes: [{ path: "/", component: SessionConversationPane }] })
   await router.push("/")
   useConversationReadingStore(pinia).session("30").scroll = { top: 5244, bottom: true }
+  const takeVirtualTop = vi.fn<() => number | undefined>()
+  const Transcript = defineComponent({
+    setup() {
+      inject(transcriptNavigationKey)!.value = {
+        rows: shallowRef([]), reveal: vi.fn(), settlePage: vi.fn(), takeVirtualTop,
+      }
+      return () => null
+    },
+  })
   const wrapper = mount(SessionConversationPane, {
     props: { readingId: "30", loading: true },
+    slots: adjustment === "none" ? {} : { default: Transcript },
     global: { plugins: [pinia, router, i18n], stubs: { ReadingSpotlight: true } },
   })
   try {
@@ -95,13 +110,21 @@ test.each([0, 12])("a queued bottom restore survives a taller layout unless the 
     let height = 633
     Object.defineProperties(root.element, { scrollHeight: { get: () => height }, clientHeight: { value: 600 } })
     vi.spyOn(root.element, "scrollTo").mockImplementation(() => { root.element.scrollTop = height - 600 })
+    function adjust(top: number) {
+      root.element.scrollTop = top
+      takeVirtualTop.mockReturnValueOnce(top)
+    }
+    if (adjustment === "before") adjust(21)
     await wrapper.setProps({ loading: false, ready: true })
     expect(root.element.scrollTop).toBe(33)
-    // The cached row heights become available before the native event.
+    // Chrome can coalesce both writes. A 12 px gesture lands exactly on
+    // the older offset, which must no longer count as a layout adjustment.
     height = 5844
-    root.element.scrollTop -= moved
+    if (adjustment === "after") adjust(45)
+    const top = root.element.scrollTop - moved
+    root.element.scrollTop = top
     await root.trigger("scroll")
-    expect(root.element.scrollTop).toBe(moved ? 33 - moved : 5244)
+    expect(root.element.scrollTop).toBe(moved ? top : 5244)
     expect(wrapper.find("[data-scroll-to-bottom]").exists()).toBe(!!moved)
   } finally {
     wrapper.unmount()

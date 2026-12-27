@@ -26,7 +26,9 @@ const IDLE_TIMEOUT_MS = 60_000
  * not be the only path back to a working connection.
  */
 const CLOSE_GRACE_MS = 5_000
-const RETRY_MIN_MS = 2_000
+// A replacement route retires cross-node RPCs stranded on the previous
+// connection. Retry an authenticated drop promptly, then back off as usual.
+const RETRY_MIN_MS = 500
 const RETRY_MAX_MS = 30_000
 const CLOSE_REPORT_INTERVAL_MS = 60_000
 
