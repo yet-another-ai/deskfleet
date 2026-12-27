@@ -1,6 +1,6 @@
 import { nextTick } from "vue"
 import { mount } from "@vue/test-utils"
-import { expect, test } from "vitest"
+import { expect, test, vi } from "vitest"
 import UiScrollArea from "./UiScrollArea.vue"
 
 function mockScrollMetrics(
@@ -52,10 +52,16 @@ test("exposes viewport element, toggles focusability, and updates edge fade mask
   expect(mask.style.getPropertyValue("--ui-scroll-fade-bottom")).toBe("0px")
 
   await view.setProps({ focusable: false, fade: "top", fadeSize: "sm" })
+  const unusedGeometry = vi.fn(() => 500)
+  Object.defineProperties(viewport, {
+    scrollWidth: { configurable: true, get: unusedGeometry },
+    scrollHeight: { configurable: true, get: unusedGeometry },
+  })
   viewport.scrollTop = 120
   await view.get("[data-test-viewport]").trigger("scroll")
   expect(viewport.hasAttribute("tabindex")).toBe(false)
   expect(mask.style.getPropertyValue("--ui-scroll-fade-top")).toBe("16px")
+  expect(unusedGeometry).not.toHaveBeenCalled()
   expect(mask.style.getPropertyValue("--ui-scroll-fade-bottom")).toBe("0px")
 
   await view.setProps({ fade: "bottom", fadeSize: "md" })
@@ -63,6 +69,7 @@ test("exposes viewport element, toggles focusability, and updates edge fade mask
   await view.get("[data-test-viewport]").trigger("scroll")
   expect(mask.style.getPropertyValue("--ui-scroll-fade-top")).toBe("0px")
   expect(mask.style.getPropertyValue("--ui-scroll-fade-bottom")).toBe("24px")
+  expect(unusedGeometry).toHaveBeenCalled()
 
   view.unmount()
 })

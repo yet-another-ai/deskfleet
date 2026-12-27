@@ -1,5 +1,6 @@
 import { centralRequestFailure, HttpError } from "@deskfleet/client/request-diagnostics"
 import { dispatchAppForeground } from "@deskfleet/client/app-foreground"
+import { client as platformClient } from "@deskfleet/client/platform"
 import { DOMWrapper, flushPromises, mount } from "@vue/test-utils"
 import { createPinia, disposePinia, setActivePinia } from "pinia"
 import { afterEach, beforeEach, expect, test, vi } from "vitest"
@@ -40,9 +41,7 @@ async function setup(options: { yolo?: boolean; online?: boolean } = {}) {
   const fleet = useFleetStore()
   const agents = useAgentSessionsStore()
   const providers = useProvidersStore()
-  vi.spyOn(fleet, "refreshLocal").mockImplementation(async () => {
-    if (options.online) fleet.localDesktopTarget = { ...fleet.localDesktopTarget, online: true }
-  })
+  vi.spyOn(platformClient.desktop, "target").mockResolvedValue({ ...fleet.localDesktopTarget, online: !!options.online })
   vi.spyOn(agents, "refresh").mockResolvedValue()
   vi.spyOn(providers, "refresh").mockResolvedValue()
   vi.spyOn(agents, "open").mockResolvedValue()
@@ -109,6 +108,35 @@ test.each(["connecting", "connected"] as const)("an offline BYOA Session subscri
   agents.state = "connected"
   await flushPromises()
   expect(agents.open).toHaveBeenCalledExactlyOnceWith("byoa-session")
+})
+
+test("BYOA metadata keeps one trailing update without blocking a new message or reclaiming an old selection", async () => {
+  const { central, agents, wrapper, onSessionChange } = await setup({ online: true })
+  const snapshot = agentSnapshot()
+  const sessionId = snapshot.session.id
+  agents.views[sessionId] = { snapshot, events: [], historySeq: "0", snapshotSeq: "0", loading: false, error: null }
+  agents.state = "connected"
+  const submit = vi.spyOn(agents, "submit").mockResolvedValue({ operationId: "new", commandId: "cmd", sessionId })
+  const update = Promise.withResolvers<void>()
+  const trailing = Promise.withResolvers<void>()
+  const result = { sessionId, machineId: "m1", title: "Test", lastActiveAt: 1, engine: "byoa" as const }
+  central.registerSuperAgentMachineSession.mockImplementationOnce(async () => { await update.promise; return result })
+    .mockImplementationOnce(async () => { await trailing.promise; return result })
+  await wrapper.setProps({ sessionId })
+  for (const message of ["first", "second", "third"]) {
+    await wrapper.get("textarea").setValue(message)
+    await wrapper.get(".composer-send").trigger("click")
+    await flushPromises()
+  }
+  expect(submit).toHaveBeenCalledTimes(3)
+  expect(central.registerSuperAgentMachineSession).toHaveBeenCalledOnce()
+  update.resolve()
+  await flushPromises()
+  expect(central.registerSuperAgentMachineSession).toHaveBeenCalledTimes(2)
+  await wrapper.setProps({ sessionId: "another" })
+  trailing.resolve()
+  await flushPromises()
+  expect(onSessionChange).not.toHaveBeenCalled()
 })
 
 test("a connected BYOA Session accepts backlog input while history loads without resending an unresolved draft", async () => {
@@ -424,10 +452,9 @@ test("a late conclusion response cannot cross a BYOA conversation switch", async
 
 test("marks automatic on-mount machine refreshes as background requests", async () => {
   await setup({ online: true })
-  const fleet = useFleetStore()
   const agents = useAgentSessionsStore()
   const providers = useProvidersStore()
-  expect(fleet.refreshLocal).toHaveBeenCalledWith({ background: true })
+  expect(platformClient.desktop.target).toHaveBeenCalledWith({ background: true })
   expect(agents.refresh).toHaveBeenCalledWith(undefined, { background: true })
   expect(providers.refresh).toHaveBeenCalledWith({ background: true })
 })

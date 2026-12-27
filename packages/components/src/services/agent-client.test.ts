@@ -11,6 +11,7 @@ import { createWorkspaceAgentClient } from "./workspace-agent-client.ts"
 import { AgentClient } from "./agent-client.ts"
 import { AgentHistoryStream } from "./agent-history-stream.ts"
 import { AgentMessageDecoder } from "./agent-stream.ts"
+import { decodeAgentReply } from "./agent-reply.ts"
 class TestChannel extends EventTarget {
   binaryType: BinaryType = "arraybuffer"
   bufferedAmountLowThreshold = 0
@@ -154,6 +155,17 @@ test("requests and decodes compressed history", async () => {
   expect(request.params).toMatchObject({ responseEncoding: "gzip" })
   peer.channel.message({ jsonrpc: "2.0", id: request.id, result: { encoding: "gzip", data: gzipSync(JSON.stringify(events)).toString("base64") } })
   await expect(pending).resolves.toEqual(events)
+})
+
+test("inflated replies preserve split Unicode and reject malformed bytes or oversized JSON", async () => {
+  const current = () => true
+  const text = "a".repeat(16382) + "🍏".repeat(70000)
+  const encoded = gzipSync(JSON.stringify(text)).toString("base64")
+  await expect(decodeAgentReply(encoded, current)).resolves.toBe(text)
+  await expect(decodeAgentReply("a!?", current)).rejects.toThrow()
+  await expect(decodeAgentReply(gzipSync(Buffer.from([34, 255, 34])).toString("base64"), current)).rejects.toThrow()
+  const tooLarge = gzipSync(Buffer.alloc(32 * 1024 * 1024 + 1, 32)).toString("base64")
+  await expect(decodeAgentReply(tooLarge, current)).rejects.toThrow("32 MiB")
 })
 
 test("sends serialized UTF-8 frames within negotiated size and resumes after backpressure", async () => {

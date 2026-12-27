@@ -1082,6 +1082,38 @@ test("a lost submission response preserves its operation ID and clears only the 
   expect(mock.call.mock.calls.filter(([method]) => method === "_deskfleet/input/submit")).toHaveLength(1)
 })
 
+test.each(["reopen", "event", "check", "replay"])("a confirmed submission survives a later lost response (%s)", async path => {
+  const store = useAgentSessionsStore()
+  await store.open("30")
+  const response = deferred<never>()
+  mock.call.mockReturnValueOnce(response.promise)
+  store.drafts["30"] = "First"
+  const submission = store.submit("30", "First", "backlog")
+  await flushPromises()
+  const operation = Object.values(store.operations)[0]!
+  const receipt = { operationId: operation.operationId, commandId: "50", sessionId: "30" }
+  const completed: AgentCommand = { id: receipt.commandId, operationId: receipt.operationId, actor, sessionId: "30",
+    method: operation.method, params: operation.params, isCanonical: true, status: "completed", receivedAt: "now" }
+  const full = { ...receipt, inputId: "40" }
+  if (path === "reopen") {
+    const normal = mock.call.getMockImplementation()!
+    mock.call.mockImplementation((method, params) => method === "_deskfleet/command/get" ? { ...completed, result: full } : normal(method, params))
+    await store.open("30")
+  } else if (path === "event") receive(agentEvent(1, "command", completed))
+  else {
+    if (path === "replay") mock.call.mockResolvedValueOnce(null).mockResolvedValueOnce(full)
+    else mock.call.mockResolvedValueOnce(completed)
+    await store.checkOperation(operation.operationId)
+  }
+  await flushPromises()
+  expect(store.operations).toEqual({})
+  expect(store.drafts["30"]).toBe("")
+  store.drafts["30"] = "Second"
+  response.reject(new Error("Lost response"))
+  await expect(submission).resolves.toEqual(path === "reopen" || path === "replay" ? full : receipt)
+  expect(store.drafts["30"]).toBe("Second")
+})
+
 test("explicit check reuses an unknown operation's exact params instead of allocating another input", async () => {
   const store = useAgentSessionsStore(); await store.open("30")
   mock.call.mockRejectedValueOnce(new Error("Lost response"))
@@ -2451,6 +2483,57 @@ test.each([350, 1450])("offline history ends at the available event %i and catch
   } finally { platformClient.agent.history = previous }
 })
 
+interface DependencyStep {
+  op: string
+  first: number
+  draft: string
+  receipt: string
+  event: boolean
+  publications: number
+}
+for (const { file, steps } of quintTraces<DependencyStep>("client_session_dependencies")) test(`Quint Session dependencies ${file}`, async () => {
+  accelerated = ranges = true
+  pagedSession()
+  const save = deferred<void>(), lookup = deferred<AgentCommand>()
+  const writePage = vi.fn(() => save.promise)
+  const { store } = cachedStore({ writePage })
+  mock.state("connected")
+  await store.open("30")
+  store.drafts["30"] = "original"
+  mock.call.mockRejectedValueOnce(new Error("Lost response"))
+  await expect(store.submit("30", "original", "backlog")).rejects.toThrow()
+  const pending = Object.values(store.operations)[0]!
+  const completed: AgentCommand = { id: "50", operationId: pending.operationId, actor, sessionId: "30", method: pending.method,
+    params: pending.params, isCanonical: true, status: "completed", receivedAt: "now" }
+  const peer = mock.call.getMockImplementation()!
+  mock.call.mockImplementation((method, params) => method === "_deskfleet/command/get" ? lookup.promise : peer(method, params))
+  const prepare = vi.fn(async () => {})
+  try {
+    await store.open("30")
+    const view = store.views["30"]!
+    for (const step of steps) {
+      switch (step.op) {
+        case "edit": store.drafts["30"] = "new"; break
+        case "notified": receive(agentEvent(97, "command", completed)); break
+        case "ack": lookup.resolve(completed); break
+        case "timeout": lookup.reject(new Error("Receipt timeout")); break
+        case "wheel": expect(await store.pageHistory("30", "earlier", prepare)).toBe(true); break
+        case "saved": save.resolve(); break
+        case "quota": save.reject(new Error("Quota")); break
+        case "idle": continue
+        default: throw new Error(step.op)
+      }
+      await flushPromises()
+      expect(view.loading || view.syncing || view.error).toBeFalsy()
+      expect(store.drafts["30"]).toBe(step.draft)
+      expect(!!store.operations[pending.operationId]).toBe(!step.event && step.receipt !== "complete")
+      expect(view.events[0]!.seq).toBe(String(step.first))
+      expect(prepare).toHaveBeenCalledTimes(step.publications)
+      expect(writePage).toHaveBeenCalledTimes(step.publications)
+    }
+  } finally { save.resolve(); lookup.reject(new Error("Closed")); await flushPromises() }
+})
+
 for (const { file, steps } of quintTraces<ReaderStep>("client_session_reader")) test(`Quint Session reader ${file}`, async () => {
   accelerated = true
   pagedSession(9)
@@ -3057,6 +3140,67 @@ test("a failed page retains the old reader, and release ignores a late retry", a
   expect(await retry).toBe(false)
   expect(current.events).toBe(previous)
   expect(current.paging).toBe(false)
+})
+
+test("a stuck or failed receipt lookup cannot withhold a contiguous history window", async () => {
+  accelerated = ranges = true
+  pagedSession()
+  const store = useAgentSessionsStore()
+  mock.state("connected")
+  await store.open("30")
+  mock.call.mockRejectedValueOnce(new Error("Lost response"))
+  await expect(store.submit("30", "first", "backlog")).rejects.toThrow("Lost response")
+  const normal = mock.call.getMockImplementation()!
+  const pending = deferred<AgentCommand>()
+  mock.call.mockImplementation((method, params) => method === "_deskfleet/command/get" ? pending.promise : normal(method, params))
+  await store.open("30")
+  const view = store.views["30"]!
+  expect(view).toMatchObject({ historySeq: "96", syncing: false, error: null })
+  expect(await store.pageHistory("30", "earlier")).toBe(true)
+  pending.reject(new Error("Receipt timeout"))
+  await flushPromises()
+  expect(view.error).toBeNull()
+  expect(await store.pageHistory("30", "earlier")).toBe(true)
+  expect(Object.values(store.operations)).toHaveLength(1)
+})
+
+test("online paging bypasses a stalled cache and publishes before persistence", async () => {
+  accelerated = true
+  const { reads, events } = pagedSession()
+  const read = deferred<AgentEvent[]>(), write = deferred<void>()
+  const writePage = vi.fn(() => write.promise)
+  const { store } = cachedStore({ readPage: () => read.promise, writePage })
+  mock.state("connected")
+  await store.open("30")
+  const prepare = vi.fn(async () => {})
+  expect(await store.pageHistory("30", "earlier", prepare)).toBe(true)
+  expect(reads).toEqual(["90", "78"])
+  expect(writePage).toHaveBeenCalledOnce()
+  expect(prepare).toHaveBeenCalledOnce()
+  expect(store.views["30"]!.events[0]!.seq).toBe("79")
+  read.resolve(events.slice(78, 90))
+  write.reject(new Error("Quota"))
+  await flushPromises()
+  expect(prepare).toHaveBeenCalledOnce()
+  expect(store.views["30"]!.pageError).toBeUndefined()
+})
+
+test("concurrent deletes share a receipt and retry the same id after a lost response", async () => {
+  const store = useAgentSessionsStore()
+  await store.open("30")
+  const lost = deferred<null>()
+  mock.call.mockReturnValueOnce(lost.promise)
+  const results = Promise.allSettled([store.remove("30"), store.remove("30")])
+  lost.reject(new Error("Lost response"))
+  expect((await results).map(result => result.status)).toEqual(["rejected", "rejected"])
+  const deletes = () => mock.call.mock.calls.filter(([method]) => method === "_deskfleet/session/delete")
+  expect(deletes()).toHaveLength(1)
+  await expect(store.restore("30")).rejects.toThrow("Lost response")
+  expect(mock.call.mock.calls.some(([method]) => method === "_deskfleet/session/restore")).toBe(false)
+  expect(deletes()).toHaveLength(1)
+  await store.remove("30")
+  expect(deletes()).toEqual([deletes()[0], deletes()[0]])
+  expect(store.views["30"]).toBeUndefined()
 })
 
 test("paging and search reuse cached history locally without overwriting the live tail", async () => {

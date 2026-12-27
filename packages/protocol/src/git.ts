@@ -102,23 +102,23 @@ export interface GitFileDiff extends GitDiffRequest {
   contextTruncated?: boolean
 }
 
-export interface GitStageRequest {
+/** The checkout the user reviewed. Null denotes detached HEAD or an unborn branch. */
+export type GitCheckout = Pick<GitRepositoryStatus, "branch" | "head">
+
+interface GitWriteRequest {
   sessionId: string
   repositoryId: string
+  expectedCheckout?: GitCheckout
+}
+
+export interface GitStageRequest extends GitWriteRequest {
   paths?: string[]
   all?: boolean
 }
 
-export interface GitUnstageRequest {
-  sessionId: string
-  repositoryId: string
-  paths?: string[]
-  all?: boolean
-}
+export type GitUnstageRequest = GitStageRequest
 
-export interface GitCommitRequest {
-  sessionId: string
-  repositoryId: string
+export interface GitCommitRequest extends GitWriteRequest {
   message: string
   amend?: boolean
 }
@@ -129,9 +129,7 @@ export interface GitCommitResult {
   output?: string
 }
 
-export interface GitPushRequest {
-  sessionId: string
-  repositoryId: string
+export interface GitPushRequest extends GitWriteRequest {
   remote?: string
   branch?: string
   setUpstream?: boolean

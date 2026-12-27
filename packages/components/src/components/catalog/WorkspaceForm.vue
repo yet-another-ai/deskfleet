@@ -11,6 +11,8 @@ const props = defineProps<{
   initial?: { name: string; directories: CatalogDirectory[]; trusted?: boolean }
   submitLabel: string
   disabled?: boolean
+  pending?: boolean
+  failure?: string
   browse(path?: string): Promise<DirectoryListing>
   machineName: string
   save(name: string, directories: CatalogDirectory[], trusted: boolean): Promise<void>
@@ -39,7 +41,7 @@ watch(() => directories.value[0]?.path, (path) => {
 })
 
 async function submit(): Promise<void> {
-  if (saving.value || props.disabled) return
+  if (saving.value || props.pending || props.disabled) return
   error.value = null
   if (!name.value.trim()) { error.value = t("catalog.nameRequired"); return }
   if (directories.value.length === 0 || directories.value.some(directory => !directory.path)) {
@@ -66,10 +68,10 @@ async function submit(): Promise<void> {
         <span class="text-xs leading-relaxed text-ui-text-muted">{{ t("catalog.trustWorkspaceHint") }}</span>
       </span>
     </label>
-    <p v-if="error" role="alert" class="m-0 text-sm text-ui-danger">{{ error }}</p>
+    <p v-if="error || failure" role="alert" class="m-0 text-sm text-ui-danger">{{ error || failure }}</p>
     <div class="mt-2 flex justify-end gap-2">
-      <UiButton type="button" :disabled="saving" @click="emit('cancel')">{{ t("catalog.cancel") }}</UiButton>
-      <UiButton variant="primary" type="submit" :loading="saving" :disabled="saving || disabled">{{ saving ? t("catalog.saving") : submitLabel }}</UiButton>
+      <UiButton type="button" @click="emit('cancel')">{{ t(saving || pending ? "common.close" : "catalog.cancel") }}</UiButton>
+      <UiButton variant="primary" type="submit" :loading="saving || pending" :disabled="saving || pending || disabled">{{ saving || pending ? t("catalog.saving") : submitLabel }}</UiButton>
     </div>
   </form>
 </template>

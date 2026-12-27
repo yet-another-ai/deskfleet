@@ -136,6 +136,28 @@ test("commit and push require a trusted workspace and execute local hooks when t
   assert.equal(aheadStatus.repositories[0]!.behind, 0)
 })
 
+test("write preconditions reject a branch switch and a moved tip inside the repository queue", async context => {
+  const base = await fixture(context)
+  const root = join(base, "repo"), remote = join(base, "remote.git")
+  await initRepo(root)
+  await git(base, "init", "--bare", "--initial-branch=main", remote)
+  await git(root, "remote", "add", "origin", remote)
+  const inspection = new GitInspection()
+  const ops = new GitOperations(inspection)
+  const { id: repositoryId, head, branch } = (await inspection.status("1", [root], true)).repositories[0]!
+  const target = { sessionId: "1", repositoryId, expectedCheckout: { branch, head } }
+  await writeFile(join(root, "source.txt"), "changed\n")
+  await git(root, "switch", "-c", "other")
+  await assert.rejects(ops.stage({ ...target, all: true }, [root]), /checkout changed/)
+  await git(root, "switch", "main")
+  await ops.stage({ ...target, all: true }, [root])
+  const result = await ops.commit({ ...target, message: "new tip" }, [root], true)
+  await assert.rejects(ops.push(target, [root], true), /checkout changed/)
+  assert.equal(await git(remote, "branch", "--list"), "")
+  await ops.push({ ...target, expectedCheckout: { branch, head: result.oid } }, [root], true)
+  assert.equal(await git(remote, "rev-parse", "main"), result.oid)
+})
+
 test("stage rejects path traversal and foreign repositories", async context => {
   const root = await fixture(context)
   await initRepo(root)

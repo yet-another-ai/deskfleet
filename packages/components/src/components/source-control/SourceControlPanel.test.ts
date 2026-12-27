@@ -6,6 +6,7 @@ import type { GitCommitDetail, GitCommitFileDiff, GitLogResult, GitStatusSnapsho
 import { i18n } from "../../i18n/index.ts"
 import { router } from "../../router/index.ts"
 import { agentSnapshot } from "../../test/agent.ts"
+import { deferred } from "../../test/desktop-media.ts"
 import SourceControlPanel from "./SourceControlPanel.vue"
 
 const context = ref({
@@ -101,12 +102,13 @@ vi.mock("../../stores/fleet.ts", () => ({ useFleetStore: () => fleet }))
 
 let unmount: (() => void) | undefined
 let pinia: ReturnType<typeof createPinia> | undefined
+const initialStatus = statusSnapshot.value
 
 beforeEach(() => {
   window.localStorage.clear()
   pinia = createPinia()
   context.value.workspace.trusted = false
-  statusSnapshot.value = { ...statusSnapshot.value, workspaceTrusted: false }
+  statusSnapshot.value = initialStatus
   service.sessions["30"] = agentSnapshot().session
   vi.clearAllMocks()
 })
@@ -117,6 +119,51 @@ afterEach(async () => {
   if (pinia) disposePinia(pinia)
   pinia = undefined
   await router.replace("/")
+})
+
+test.each(["stage", "commit", "return", "trust", "log"])("pins commit and push through a delayed %s", async phase => {
+  const gate = deferred<void>()
+  const first = initialStatus.repositories[0]!
+  const staged = phase === "stage" ? [] : first.changes.filter(change => change.kind === "staged")
+  statusSnapshot.value = {
+    ...initialStatus, workspaceTrusted: phase !== "trust",
+    repositories: [
+      { ...first, changes: [...staged, first.changes[1]!] },
+      { ...first, id: "repo-2", root: "/b" },
+    ],
+  }
+  const wrapper = mount(SourceControlPanel, { attachTo: document.body, global: { plugins: [pinia!, i18n] } })
+  unmount = () => wrapper.unmount()
+  await flushPromises()
+  if (phase === "stage") service.gitStage.mockImplementationOnce(async () => { await gate.promise; return null })
+  else if (phase === "trust") fleet.updateWorkspace.mockImplementationOnce(() => gate.promise)
+  else if (phase === "log") service.gitLog.mockImplementationOnce(async () => { await gate.promise; return logResult.value })
+  else service.gitCommit.mockImplementationOnce(async () => { await gate.promise; return { oid: "2".repeat(40), summary: "hello" } })
+  const input = wrapper.get("[data-sc-commit-input]")
+  await input.setValue("hello")
+  await input.trigger("keydown", { key: "Enter", ctrlKey: true, shiftKey: true })
+  await flushPromises()
+  if (phase === "trust") {
+    document.body.querySelector<HTMLButtonElement>("[data-sc-confirm-trust]")!.click()
+    await flushPromises()
+    expect(fleet.updateWorkspace).toHaveBeenCalledOnce()
+  } else if (phase === "stage") expect(service.gitStage).toHaveBeenCalledOnce()
+  else expect(service.gitCommit).toHaveBeenCalledOnce()
+  if (phase === "log") {
+    expect(service.gitLog).toHaveBeenCalledTimes(2)
+    expect(service.gitPush).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      sessionId: "30", repositoryId: "repo-1", expectedCheckout: { branch: "main", head: "2".repeat(40) },
+    }))
+  }
+  const select = wrapper.get("[data-sc-repo-select]")
+  await select.setValue("repo-2")
+  await wrapper.get("[data-sc-commit-input]").setValue("draft in B")
+  if (phase === "return") await select.setValue("repo-1")
+  gate.resolve()
+  await flushPromises()
+  if (phase === "stage" || phase === "trust") expect(service.gitCommit).not.toHaveBeenCalled()
+  if (phase !== "log") expect(service.gitPush).not.toHaveBeenCalled()
+  if (phase !== "return") expect(wrapper.get<HTMLTextAreaElement>("[data-sc-commit-input]").element.value).toBe("draft in B")
 })
 
 test("stages and unstages individual files and renders the commit graph", async () => {
@@ -133,11 +180,11 @@ test("stages and unstages individual files and renders the commit graph", async 
 
   await wrapper.get('[data-sc-file="unstaged.ts"] [data-sc-stage-file]').trigger("click")
   await flushPromises()
-  expect(service.gitStage).toHaveBeenCalledWith({ sessionId: "30", repositoryId: "repo-1", paths: ["unstaged.ts"] })
+  expect(service.gitStage).toHaveBeenCalledWith({ sessionId: "30", repositoryId: "repo-1", expectedCheckout: { branch: "main", head: "1".repeat(40) }, paths: ["unstaged.ts"] })
 
   await wrapper.get('[data-sc-file="staged.ts"] [data-sc-unstage-file]').trigger("click")
   await flushPromises()
-  expect(service.gitUnstage).toHaveBeenCalledWith({ sessionId: "30", repositoryId: "repo-1", paths: ["staged.ts"] })
+  expect(service.gitUnstage).toHaveBeenCalledWith({ sessionId: "30", repositoryId: "repo-1", expectedCheckout: { branch: "main", head: "1".repeat(40) }, paths: ["staged.ts"] })
 
   await wrapper.get('[data-sc-commit="1111111111111111111111111111111111111111"] button').trigger("click")
   await flushPromises()
@@ -165,6 +212,7 @@ test("prompts for workspace trust before committing and retries commit after tru
   expect(service.gitCommit).toHaveBeenCalledWith({
     sessionId: "30",
     repositoryId: "repo-1",
+    expectedCheckout: { branch: "main", head: "1".repeat(40) },
     message: "feat: add source control",
   })
 })
@@ -206,7 +254,7 @@ test("unstages renames with both paths, migrates open preview across stage, and 
   // Unstaging a rename passes both previousPath and path.
   await wrapper.get('[data-sc-file="new-name.ts"] [data-sc-unstage-file]').trigger("click")
   await flushPromises()
-  expect(service.gitUnstage).toHaveBeenCalledWith({ sessionId: "30", repositoryId: "repo-1", paths: ["old-name.ts", "new-name.ts"] })
+  expect(service.gitUnstage).toHaveBeenCalledWith({ sessionId: "30", repositoryId: "repo-1", expectedCheckout: { branch: "main", head: "1".repeat(40) }, paths: ["old-name.ts", "new-name.ts"] })
 
   // Opening unstaged.ts and staging it migrates the open preview to the staged entry.
   await wrapper.get('[data-sc-file="unstaged.ts"] button').trigger("click")

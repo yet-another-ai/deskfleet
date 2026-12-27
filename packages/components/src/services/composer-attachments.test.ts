@@ -1,7 +1,21 @@
 import { expect, test, vi } from "vitest"
 import { MAX_GENERATED_TITLE_LENGTH } from "@deskfleet/protocol/titles"
 import type { FilesApi, FileTarget } from "@deskfleet/client/files"
-import { createMachineFileAttachment, previewPromptContent, workspacePromptAttachments, cancelAttachmentUpload, getAttachmentUploadState, hasIncompleteAttachmentUploads, retryAttachmentUpload, sessionTitleFromDraft, syncAttachmentUploads, type ComposerAttachment } from "./composer-attachments.ts"
+import { bytesToBase64, createMachineFileAttachment, previewPromptContent, workspacePromptAttachments, cancelAttachmentUpload, getAttachmentUploadState, hasIncompleteAttachmentUploads, retryAttachmentUpload, sessionTitleFromDraft, syncAttachmentUploads, type ComposerAttachment } from "./composer-attachments.ts"
+
+test("local attachments encode exactly the selected bytes in modern and fallback WebViews", () => {
+  const bytes = Uint8Array.from({ length: 81928 }, (_, n) => n % 256)
+  for (const end of [1, 81925, 81926, 81927]) {
+    const slice = bytes.subarray(1, end)
+    const expected = Buffer.from(slice).toString("base64")
+    const native = vi.fn(() => expected)
+    Object.defineProperty(slice, "toBase64", { value: native, configurable: true })
+    expect(bytesToBase64(slice)).toBe(expected)
+    expect(native).toHaveBeenCalledOnce()
+    Object.defineProperty(slice, "toBase64", { value: undefined })
+    expect(bytesToBase64(slice)).toBe(expected)
+  }
+})
 
 const pasted = (text: string): ComposerAttachment => ({
   id: "paste-1", kind: "pasted_text", text, lines: text.split(/\r\n|\r|\n/u).length,

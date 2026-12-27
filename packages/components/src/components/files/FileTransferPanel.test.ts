@@ -4,6 +4,7 @@ import { afterEach, expect, test, vi } from "vitest"
 import type { CentralApi, CentralEvent } from "@deskfleet/client/central"
 import type { FileListing, FilesApi, FileTransfer, FileTransferRequest } from "@deskfleet/client/files"
 import { i18n } from "../../i18n/index.ts"
+import { deferred } from "../../test/desktop-media.ts"
 import FileTransferPanel from "./FileTransferPanel.vue"
 
 const client = getHost()
@@ -29,6 +30,109 @@ function setup(overrides: Partial<FilesApi> = {}) {
   return { view: wrapper, api, update, unsubscribe }
 }
 afterEach(() => { wrapper?.unmount(); wrapper = undefined })
+
+test("destination completion preserves an unrelated selection and cannot supersede navigation", async () => {
+  const { view, api, update } = setup()
+  await flushPromises()
+  const pending = deferred<FileListing>()
+  const list = vi.mocked(api.list).mockClear()
+  list.mockReturnValueOnce(pending.promise)
+  await view.get('[role="checkbox"][aria-label="Select assets"]').trigger("click")
+  await view.get('section[aria-label="builder"] nav button:nth-child(2)').trigger("click")
+  await flushPromises()
+  expect(list).toHaveBeenCalledWith(target, remote.parentPath)
+  update([{ ...task, state: "completed" }])
+  await flushPromises()
+  pending.resolve({ ...remote, path: remote.parentPath!, parentPath: null })
+  await flushPromises()
+  expect(view.get('section[aria-label="builder"] [data-current-path]').text()).toBe(remote.parentPath)
+  expect(view.get('[role="checkbox"][aria-label="Select assets"]').attributes("aria-checked")).toBe("true")
+  expect(list).toHaveBeenCalledOnce()
+})
+
+test("a completion received before the initial queue snapshot still refreshes its destination", async () => {
+  const pending = deferred<FileTransfer[]>()
+  const { view, api, update } = setup({ transfers: () => pending.promise })
+  await flushPromises()
+  const list = vi.mocked(api.list).mockClear()
+  update([{ ...task, state: "completed" }])
+  pending.resolve([task])
+  await flushPromises()
+  expect(list).toHaveBeenCalledExactlyOnceWith(target, remote.path)
+  expect(view.get('[data-transfer-id="transfer-1"]').text()).toContain(i18n.global.t("files.state.completed"))
+})
+
+test.each([
+  { grantId: local.grantId, path: local.path, refresh: true },
+  { grantId: "another-grant", path: local.path, refresh: false },
+  { grantId: local.grantId, path: "/Users/other", refresh: false },
+  { grantId: undefined, path: local.path, refresh: false },
+])("a local download during the first listing matches the returned grant and path ($grantId, $path)", async ({ grantId, path, refresh }) => {
+  const pending = deferred<FileListing>()
+  const download = { ...task, source: task.destination, destination: { target: { kind: "local" as const, grantId }, path } }
+  const { view, api, update } = setup({
+    transfers: async () => [download],
+    list: vi.fn(async value => value.kind === "machine" ? remote : value.grantId ? local : pending.promise),
+  })
+  await flushPromises()
+  const list = vi.mocked(api.list).mockClear()
+  update([{ ...download, state: "completed" }, { ...download, id: "another", state: "completed" }])
+  await flushPromises()
+  expect(list).not.toHaveBeenCalled()
+  pending.resolve({ ...local, entries: [] })
+  await flushPromises()
+  if (refresh) expect(list).toHaveBeenCalledExactlyOnceWith({ kind: "local", grantId: local.grantId }, local.path)
+  else expect(list).not.toHaveBeenCalled()
+  expect(view.find('[role="checkbox"][aria-label="Select assets"]').exists()).toBe(refresh)
+})
+
+test("same-directory completions merge into one follow-up read and revalidate the current selection", async () => {
+  const report = { name: "report.txt", path: "D:\\output\\report.txt", kind: "file" as const, size: 5, modifiedAt: 1 }
+  const folder = { ...remote, entries: [report] }
+  const other = { ...task, id: "second" }, last = { ...task, id: "third" }
+  const { view, api, update } = setup({
+    transfers: async () => [task, other, last],
+    list: vi.fn(async value => value.kind === "local" ? local : folder),
+  })
+  await flushPromises()
+  const first = deferred<FileListing>(), second = deferred<FileListing>()
+  const list = vi.mocked(api.list).mockClear().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+  const selected = '[role="checkbox"][aria-label="Select report.txt"]'
+  await view.get(selected).trigger("click")
+  const done = { ...task, state: "completed" as const }
+  update([done, other, last])
+  update([done, { ...other, state: "completed" }, last])
+  update([done, { ...other, state: "completed" }, { ...last, state: "completed" }])
+  await flushPromises()
+  expect(view.get(selected).attributes("aria-checked")).toBe("true")
+  expect(list).toHaveBeenCalledExactlyOnceWith(target, remote.path)
+  first.resolve(folder)
+  await flushPromises()
+  expect(view.get(selected).attributes("aria-checked")).toBe("true")
+  expect(list).toHaveBeenCalledTimes(2)
+  second.resolve(remote)
+  await flushPromises()
+  expect(view.find(selected).exists()).toBe(false)
+  expect(view.get('button[aria-label="Download to this computer"]').attributes("aria-disabled")).toBe("true")
+  expect(list).toHaveBeenCalledTimes(2)
+})
+
+test("only the task being cancelled waits for its cleanup", async () => {
+  const held = deferred<void>()
+  const cancel = vi.fn(async (id: string) => { if (id === task.id) await held.promise })
+  const other = { ...task, id: "second" }
+  const { view, update } = setup({ cancel, transfers: async () => [task, other] })
+  await flushPromises()
+  await view.get('[data-transfer-id="transfer-1"] button').trigger("click")
+  update([{ ...task, state: "cancelled" }, other])
+  await flushPromises()
+  expect(view.get<HTMLButtonElement>('[data-transfer-id="transfer-1"] button').element.disabled).toBe(true)
+  await view.get('[data-transfer-id="second"] button').trigger("click")
+  expect(cancel.mock.calls).toEqual([[task.id], [other.id]])
+  held.resolve()
+  await flushPromises()
+  expect(view.get<HTMLButtonElement>('[data-transfer-id="transfer-1"] button').element.disabled).toBe(false)
+})
 
 test("copies each selected folder as one task into the other pane's actual directory", async () => {
   const { view, api, unsubscribe } = setup()
@@ -102,7 +206,8 @@ test("keeps local access grants through navigation and both transfer directions"
   vi.mocked(api.list).mockImplementation(async value => value.kind === "local" ? chosen : { ...remote, entries: [remoteEntry] })
   update([{ ...task, state: "completed" }])
   await flushPromises()
-  expect(api.list).toHaveBeenCalledWith({ kind: "local", grantId: "chosen-folder" }, local.path)
+  expect(api.list).not.toHaveBeenCalledWith({ kind: "local", grantId: "chosen-folder" }, local.path)
+  expect(api.list).toHaveBeenCalledWith(target, remote.path)
   await view.get('[role="checkbox"][aria-label="Select report.txt"]').trigger("click")
   await view.get('button[aria-label="Download to this computer"]').trigger("click")
   await flushPromises()

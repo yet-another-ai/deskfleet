@@ -11,7 +11,7 @@ import { useI18n } from "vue-i18n"
 import type { FileEntry, FileListing, FileLocation, FilesApi, FileTarget } from "@deskfleet/client/files"
 import { useDropZone } from "../../composables/useDropZone.ts"
 import { fileSize } from "../../services/file-format.ts"
-const props = withDefaults(defineProps<{ api: FilesApi; target: FileTarget; name: string; revision: number; resetKey: number; selection: FileEntry[]; initialPath?: string; selectable?: boolean; droppable?: boolean; dropDisabled?: boolean }>(), { selectable: true, droppable: false, dropDisabled: false })
+const props = withDefaults(defineProps<{ api: FilesApi; target: FileTarget; name: string; revision?: number; resetKey: number; selection: FileEntry[]; initialPath?: string; selectable?: boolean; droppable?: boolean; dropDisabled?: boolean }>(), { selectable: true, droppable: false, dropDisabled: false })
 const emit = defineEmits<{ selection: [entries: FileEntry[]]; location: [location: FileLocation | undefined]; dropFiles: [transfer: DataTransfer, directoryPath?: string] }>()
 const { t } = useI18n()
 const listing = ref<FileListing>()
@@ -37,6 +37,14 @@ const { isOverDropZone, dropTarget: activeDropDirectory } = useDropZone(paneRef,
 let requestedPath: string | undefined
 let generation = 0
 let disposed = false
+let refreshing = false
+let dirty = false
+const pendingDestinations = new Set<string>()
+function directoryKey(target: FileTarget, path: string): string {
+  return target.kind === "local"
+    ? JSON.stringify(["local", target.grantId, path])
+    : JSON.stringify(["machine", target.teamId, target.machineId, path])
+}
 function clearSelection(): void { emit("selection", []) }
 function select(entry: FileEntry): void {
   const next = new Set(selected.value)
@@ -45,6 +53,8 @@ function select(entry: FileEntry): void {
 }
 async function navigate(path?: string, chosen?: FileListing): Promise<void> {
   const current = ++generation
+  refreshing = dirty = false
+  pendingDestinations.clear()
   requestedPath = path
   loading.value = true; error.value = undefined
   emit("location", undefined); clearSelection()
@@ -52,18 +62,71 @@ async function navigate(path?: string, chosen?: FileListing): Promise<void> {
     const next = chosen ?? await props.api.list(target.value, path)
     if (disposed || current !== generation) return
     listing.value = next
+    dirty ||= pendingDestinations.has(directoryKey(target.value, next.path))
     emit("location", { target: target.value, path: next.path })
   } catch (reason) {
     if (!disposed && current === generation) error.value = reason
-  } finally { if (current === generation) loading.value = false }
+  } finally {
+    if (current === generation) {
+      pendingDestinations.clear()
+      loading.value = false
+      if (dirty && !error.value) void refreshDirectory()
+    }
+  }
 }
 async function choose(): Promise<void> {
+  const current = generation
   try {
     const next = await props.api.chooseLocalDirectory()
-    if (next && !disposed) await navigate(next.path, next)
-  } catch (reason) { if (!disposed) error.value = reason }
+    if (next && !disposed && current === generation) await navigate(next.path, next)
+  } catch (reason) { if (!disposed && current === generation) error.value = reason }
 }
-watch(() => props.revision, () => { void navigate(listing.value?.path) })
+// Completion is an invalidation of the destination, never a navigation.
+// Preserve the visible list and coalesce further hints during a read.
+function invalidate(destination: FileLocation): void {
+  const key = directoryKey(destination.target, destination.path)
+  // The initial listing supplies the local grant and default directory.
+  // Compare only against the resolved location for this navigation.
+  if (loading.value) {
+    pendingDestinations.add(key)
+    return
+  }
+  if (!listing.value || key !== directoryKey(target.value, listing.value.path)) return
+  dirty = true
+  if (!refreshing && !error.value) void refreshDirectory()
+}
+defineExpose({ invalidate })
+
+async function refreshDirectory(): Promise<void> {
+  const current = generation
+  const previous = listing.value
+  if (!previous || disposed) return
+  refreshing = true
+  try {
+    do {
+      dirty = false
+      const next = await props.api.list(target.value, previous.path)
+      if (disposed || current !== generation) return
+      if (next.path !== previous.path || next.grantId !== previous.grantId) {
+        await navigate(next.path, next)
+        return
+      }
+      listing.value = next
+      const selectedKinds = new Map(props.selection.map(entry => [entry.path, entry.kind]))
+      if (selectedKinds.size) emit("selection", next.entries.filter(entry => selectedKinds.get(entry.path) === entry.kind))
+    } while (dirty)
+  } catch (reason) {
+    if (disposed || current !== generation) return
+    // A revoked grant must not leave an actionable selection.
+    error.value = reason
+    emit("location", undefined)
+    clearSelection()
+  } finally { if (current === generation) refreshing = false }
+}
+watch(() => props.revision, () => {
+  dirty = true
+  if (!loading.value && !refreshing) void refreshDirectory()
+})
 watch(() => props.resetKey, () => {
   listing.value = undefined
   requestedPath = undefined
@@ -74,7 +137,7 @@ watch(() => props.resetKey, () => {
 })
 onMounted(() => { void navigate(props.initialPath) })
 watch(hidden, clearSelection)
-onBeforeUnmount(() => { disposed = true; ++generation })
+onBeforeUnmount(() => { disposed = true; ++generation; pendingDestinations.clear() })
 </script>
 
 <template>

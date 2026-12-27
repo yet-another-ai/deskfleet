@@ -1,4 +1,4 @@
-import type { AgentCommand, AgentMethods, AgentSessionUpdate, AgentSnapshot } from "@deskfleet/protocol/agent"
+import type { AgentCommand, AgentMethods, AgentReceipt, AgentSessionUpdate, AgentSnapshot } from "@deskfleet/protocol/agent"
 import { isSnapshotReference, returnsSessionUpdate } from "@deskfleet/protocol/agent-command-results"
 import { cloneFnJSON } from "@vueuse/core"
 import { markRaw, ref, type Ref } from "vue"
@@ -15,6 +15,7 @@ interface AgentSessionOperationsOptions {
   draftErrors: Ref<Record<string, string>>
   sessionUpdated(update: AgentSessionUpdate): void
   snapshotReceived(snapshot: AgentSnapshot, method: PendingAgentOperation["method"]): void
+  deleted(id: string): void
   refreshActive(id: string): Promise<void>
 }
 
@@ -22,7 +23,7 @@ interface AgentSessionOperationsOptions {
  * Idempotent command ledger: each mutation keeps its operation identity until the
  * daemon confirms it, so a lost response can be checked or replayed without duplication.
  */
-export function useAgentSessionOperations({ call, drafts, draftAttachments, draftMentions, draftErrors, sessionUpdated, snapshotReceived, refreshActive }: AgentSessionOperationsOptions) {
+export function useAgentSessionOperations({ call, drafts, draftAttachments, draftMentions, draftErrors, sessionUpdated, snapshotReceived, deleted, refreshActive }: AgentSessionOperationsOptions) {
   const operations = ref<Record<string, PendingAgentOperation>>({})
   function completeOperation(operationId: string): void {
     const pending = operations.value[operationId]
@@ -37,6 +38,13 @@ export function useAgentSessionOperations({ call, drafts, draftAttachments, draf
       draftAttachments.value[pending.sessionId] = (draftAttachments.value[pending.sessionId] ?? []).filter(item => !pending.attachmentIds?.includes(item.id))
     }
     delete operations.value[operationId]
+    if (pending.method === "_deskfleet/session/delete" && pending.sessionId) deleted(pending.sessionId)
+  }
+  // A completed command can arrive without an input ID. Its own identifiers
+  // still form a receipt, including when it wins the race with the submit RPC.
+  function completedResult(pending: PendingAgentOperation, command: AgentCommand): unknown {
+    if (pending.method !== "_deskfleet/input/submit" || !pending.sessionId) return command.result
+    return command.result ?? { operationId: pending.operationId, commandId: command.id, sessionId: pending.sessionId } satisfies AgentReceipt
   }
   function commandReceived(command: AgentCommand): void {
     const pending = operations.value[command.operationId]
@@ -52,13 +60,35 @@ export function useAgentSessionOperations({ call, drafts, draftAttachments, draf
       pending.result = command.result
       return
     }
+    if (pending.method === "_deskfleet/input/submit") pending.result = completedResult(pending, command)
     completeOperation(command.operationId)
   }
-  async function reconcileOperations(id: string): Promise<void> {
-    for (const pending of Object.values(operations.value).filter(value => value.sessionId === id)) {
-      const command = await call("_deskfleet/command/get", { operationId: pending.operationId })
-      if (command) commandReceived(command)
+  // Receipt lookups are independent of the reader. A reconnect may replace
+  // a queued lookup, but never the command identity or a newer terminal event.
+  const queued = new Map<string, () => boolean>()
+  const checking = new Map<string, Promise<unknown>>()
+  let running = 0
+  async function drainReceipts(): Promise<void> {
+    running++
+    try {
+      for (const [operationId, current] of queued) {
+        queued.delete(operationId)
+        const pending = operations.value[operationId]
+        if (!pending || !current() || checking.has(operationId)) continue
+        try {
+          const command = await call("_deskfleet/command/get", { operationId })
+          if (command && current() && operations.value[operationId] === pending && !checking.has(operationId)) commandReceived(command)
+        } catch (reason) {
+          if (current() && operations.value[operationId] === pending) pending.error ??= messageOf(reason)
+        }
+      }
+    } finally { running-- }
+  }
+  function reconcileOperations(id: string, current: () => boolean): void {
+    for (const operation of Object.values(operations.value)) {
+      if (operation.sessionId === id) queued.set(operation.operationId, current)
     }
+    while (queued.size && running < 2) void drainReceipts()
   }
   async function mutation<M extends AgentMutationMethod>(
     method: M, params: Omit<AgentMethods[M]["params"], "operationId">, text?: string, submittedDraft?: SubmittedAgentDraft,
@@ -72,11 +102,15 @@ export function useAgentSessionOperations({ call, drafts, draftAttachments, draf
         mentionSnapshot: JSON.stringify(submittedDraft?.mentions ?? draftMentions.value[sessionId] ?? []),
       } : {}),
       workspaceId: "workspaceId" in requestParams ? requestParams.workspaceId as string : undefined, params: requestParams }
+    // Navigation can open this Session and reconcile the receipt before
+    // the original call times out. Do not resurrect a confirmed first draft.
+    const issued = operations.value[operationId]!
     try {
       const result = await call(method, requestParams as AgentMethods[M]["params"])
       completeOperation(operationId)
       return result
     } catch (reason) {
+      if (method === "_deskfleet/input/submit" && issued.result) return issued.result as AgentMethods[M]["result"]
       const pending = operations.value[operationId]
       if (pending?.result && (pending.method === "_deskfleet/session/create" || pending.method === "_deskfleet/session/fork")) {
         const result = await resolveCommandResult(pending.result)
@@ -91,7 +125,14 @@ export function useAgentSessionOperations({ call, drafts, draftAttachments, draf
   async function resolveCommandResult(result: unknown): Promise<unknown> {
     return isSnapshotReference(result) ? call("_deskfleet/session/subscribe", { sessionId: result.sessionId }) : result
   }
-  async function checkOperation(operationId: string, { refreshSession = true } = {}): Promise<unknown> {
+  function checkOperation(operationId: string, options?: { refreshSession?: boolean }): Promise<unknown> {
+    const active = checking.get(operationId)
+    if (active) return active
+    const result = resolveOperation(operationId, options).finally(() => checking.delete(operationId))
+    checking.set(operationId, result)
+    return result
+  }
+  async function resolveOperation(operationId: string, { refreshSession = true } = {}): Promise<unknown> {
     const pending = operations.value[operationId]
     if (!pending) return
     const updateOnly = returnsSessionUpdate(pending.method)
@@ -117,15 +158,16 @@ export function useAgentSessionOperations({ call, drafts, draftAttachments, draf
         throw new Error(command.error ?? command.status)
       }
       if (command?.status === "completed") {
-        pending.result = command.result
-        return await received(command.result)
+        pending.result = completedResult(pending, command)
+        return await received(pending.result)
       }
       // Reuse the exact request identity when the first response was lost. The
       // daemon serializes duplicates, including a request still being accepted.
       const result = await call(pending.method, pending.params as AgentMethods[typeof pending.method]["params"])
+      if (pending.method === "_deskfleet/input/submit") pending.result = result
       return await received(result)
     } finally {
-      if (!updateOnly && refreshSession && pending.sessionId) await refreshActive(pending.sessionId)
+      if (!updateOnly && refreshSession && pending.sessionId && pending.method !== "_deskfleet/session/delete") await refreshActive(pending.sessionId)
     }
   }
   return { operations, completeOperation, commandReceived, mutation, checkOperation, reconcileOperations }

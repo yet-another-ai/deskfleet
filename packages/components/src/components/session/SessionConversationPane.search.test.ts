@@ -87,6 +87,57 @@ test("loads the exact off-window hit, returns to the tail, then updates live mat
   expect(scanHistory).toHaveBeenCalledTimes(1)
 })
 
+test.each(["close", "reverse", "retry"])("search page navigation respects reader intent on %s", async action => {
+  const snapshot = agentSnapshot()
+  const hit = agentInput({ id: "40", state: "delivered", acceptedSeq: "1", content: [{ type: "text", text: "needle" }] })
+  const current = agentInput({ id: "41", state: "delivered", acceptedSeq: "2" })
+  snapshot.inputs = [hit, current]
+  snapshot.session.lastEventSeq = "3"
+  const view = reactive({
+    snapshot, events: [agentEvent(2, "input", current)], loading: false, error: null,
+    historySeq: "3", snapshotSeq: "3", hasEarlier: true, hasLater: true, paging: false,
+    pageError: undefined as { message: string } | undefined,
+  })
+  const pending = Promise.withResolvers<void>()
+  const pageHistory = vi.fn<ConversationHistory["store"]["pageHistory"]>(async (_, target, _prepare, mayPublish) => {
+    if (target === "later") return true
+    view.paging = true
+    await pending.promise
+    view.paging = false
+    if (mayPublish?.() === false) return false
+    if (action === "retry" && !view.pageError) {
+      view.pageError = { message: "Disconnected" }
+      return false
+    }
+    view.pageError = undefined
+    view.events = [agentEvent(1, "input", hit)]
+    return true
+  })
+  const pane = await mountPane([], "30", { view, store: {
+    pageHistory, finishPrint: vi.fn(), scanHistory: async (_, visit) => { visit([agentEvent(1, "input", hit)]) }, setHistoryAnchor: vi.fn(),
+  } })
+  ctrlF(); await flushPromises()
+  const input = pane.get("[data-session-search-bar] input")
+  await input.setValue("needle")
+  await input.trigger("keydown", { key: "Enter" }); await flushPromises()
+  expect(pageHistory).toHaveBeenCalledExactlyOnceWith("30", { seq: "1" }, undefined, expect.any(Function))
+  if (action === "close") await input.trigger("keydown", { key: "Escape" })
+  else if (action === "reverse") {
+    await pane.get("[data-session-scroll-viewport]").trigger("wheel", { deltaY: 70 })
+    expect(pageHistory).toHaveBeenNthCalledWith(2, "30", "later", undefined, expect.any(Function))
+  }
+  pending.resolve()
+  await flushPromises()
+  expect(view.events.map(event => event.seq)).toEqual(["2"])
+  expect(pane.find("[data-search-located]").exists()).toBe(false)
+  if (action === "retry") {
+    await pane.get('[role="status"] button').trigger("click")
+    await flushPromises()
+    expect(view.events.map(event => event.seq)).toEqual(["1"])
+    expect(view.pageError).toBeUndefined()
+  }
+})
+
 test("a cached preview waits for the authoritative suffix before restoring the reader's turn", async () => {
   const snapshot = agentSnapshot()
   const input = agentInput({ id: "40", state: "delivered", acceptedSeq: "2" })
@@ -365,6 +416,15 @@ test("Ctrl+F expands collapsed thoughts, navigates matches, and manages CSS high
   expect(highlights.get(SESSION_SEARCH_HIGHLIGHT_ACTIVE)?.priority).toBe(1)
   expect(highlights.get(SESSION_SEARCH_HIGHLIGHT_ACTIVE)?.ranges).toHaveLength(1)
   expect(scrollIntoView).toHaveBeenCalled()
+
+  const activeRange = highlights.get(SESSION_SEARCH_HIGHLIGHT_ACTIVE)!.ranges[0]!
+  const unchangedRow = view.get('[data-conversation-entry="input-1"]').element
+  const original = highlights.get(SESSION_SEARCH_HIGHLIGHT_ALL)!.ranges.find(range => unchangedRow.contains(range.startContainer))
+  expect(original).toBeDefined()
+  await view.get("[data-session-scroll-viewport]").trigger("scroll")
+  activeRange.startContainer.textContent = "alpha alpha"
+  await vi.waitFor(() => expect(highlights.get(SESSION_SEARCH_HIGHLIGHT_ALL)?.ranges).toHaveLength(3))
+  expect(highlights.get(SESSION_SEARCH_HIGHLIGHT_ALL)?.ranges).toContain(original)
 
   await input.trigger("keydown", { key: "Escape" }); await flushPromises()
   expect(view.find("[data-session-search-bar]").exists()).toBe(false)

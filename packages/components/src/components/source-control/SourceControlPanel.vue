@@ -2,10 +2,11 @@
 import { GitBranch, LoaderCircle, RefreshCw, ShieldCheck, X } from "@lucide/vue"
 import { storeToRefs } from "pinia"
 import { DialogTitle, SplitterGroup, SplitterPanel, SplitterResizeHandle } from "reka-ui"
-import { computed, ref, useTemplateRef, watch } from "vue"
+import { computed, onBeforeUnmount, reactive, ref, shallowRef, useTemplateRef, watch } from "vue"
 import { useI18n } from "vue-i18n"
 import {
   GIT_WORKSPACE_UNTRUSTED_CODE,
+  type GitCheckout,
   type GitCommitDetail,
   type GitCommitFileDiff,
   type GitCommitNode,
@@ -71,22 +72,32 @@ const workspaceTrusted = computed(() => Boolean(snapshot.value?.workspaceTrusted
 const stagedCount = computed(() => activeRepository.value?.changes.filter(item => item.kind === "staged").length ?? 0)
 const unstagedCount = computed(() => activeRepository.value?.changes.filter(item => item.kind === "unstaged" || item.kind === "untracked").length ?? 0)
 
-const commitMessage = ref("")
-const stagingBusy = ref(false)
-const committing = ref(false)
-const pushing = ref(false)
-const actionError = ref<string | null>(null)
-const actionOutput = ref<string | null>(null)
+interface RepositoryAction {
+  draft: string
+  busy?: "stage" | "commit" | "push"
+  error?: string
+  output?: string
+}
+const scope = computed(() => JSON.stringify([
+  fleet.catalogIdentity?.teamId, worktree.value?.machine.id, worktree.value?.workspace?.id, sessionId.value,
+]))
+const actions = new Map<string, RepositoryAction>()
+watch(scope, () => actions.clear(), { flush: "sync" })
+const action = computed(() => {
+  const key = JSON.stringify([scope.value, activeRepository.value?.id])
+  let state = actions.get(key)
+  if (!state) {
+    state = reactive<RepositoryAction>({ draft: "" })
+    actions.set(key, state)
+  }
+  return state
+})
 
 const selectedFile = ref<{ repositoryId: string; change: GitFileChange } | null>(null)
 const selectedFileKey = computed(() => selectedFile.value ? gitDiffCardKey(selectedFile.value.repositoryId, selectedFile.value.change.path, selectedFile.value.change.kind) : null)
 const selectedFileCard = computed(() => selectedFileKey.value ? cards.value.get(selectedFileKey.value) ?? null : null)
 
-watch([activeRepositoryId, sessionId], () => {
-  clearSelectedFile()
-  actionError.value = null
-  actionOutput.value = null
-})
+watch([activeRepositoryId, scope], clearSelectedFile)
 
 watch(activeRepository, (repo) => {
   const current = selectedFile.value
@@ -136,148 +147,117 @@ function toggleFilePreview(change: GitFileChange): void {
   expand(repo.id, change)
 }
 
-async function runStage(paths?: string[], all = false): Promise<void> {
-  const repo = activeRepository.value
-  if (!repo || !sessionId.value || stagingBusy.value) return
-  stagingBusy.value = true
-  actionError.value = null
-  try {
-    await agents.gitStage({ sessionId: sessionId.value, repositoryId: repo.id, ...(all ? { all: true } : { paths }) })
-    await refresh()
-  } catch (reason) {
-    actionError.value = reason instanceof Error ? reason.message : String(reason)
-  } finally {
-    stagingBusy.value = false
-  }
-}
-
-async function runUnstage(paths?: string[], all = false): Promise<void> {
-  const repo = activeRepository.value
-  if (!repo || !sessionId.value || stagingBusy.value) return
-  stagingBusy.value = true
-  actionError.value = null
-  try {
-    await agents.gitUnstage({ sessionId: sessionId.value, repositoryId: repo.id, ...(all ? { all: true } : { paths }) })
-    await refresh()
-  } catch (reason) {
-    actionError.value = reason instanceof Error ? reason.message : String(reason)
-  } finally {
-    stagingBusy.value = false
-  }
-}
-
-type PendingTrustedAction =
+type Write =
   | { kind: "commit"; payload: { message: string; amend: boolean; stageAllIfEmpty: boolean; pushAfter: boolean } }
+  | { kind: "stage" | "unstage"; paths?: string[] }
   | { kind: "push" }
   | { kind: "trust-only" }
-
+interface Intent {
+  epoch: number
+  state: RepositoryAction
+  request: { sessionId: string; repositoryId: string; expectedCheckout: GitCheckout }
+  write: Write
+}
 const trustDialog = useTemplateRef<InstanceType<typeof UiDialog>>("trustDialog")
 const trustDialogOpen = ref(false)
 const trusting = ref(false)
 const trustError = ref<string | null>(null)
-const pendingAction = ref<PendingTrustedAction | null>(null)
+const pendingAction = shallowRef<Intent>()
+let epoch = 0
 
-function promptWorkspaceTrust(action: PendingTrustedAction): void {
-  pendingAction.value = action
+// A checkout can be selected again while an old trust, stage or commit
+// response is pending. Only a continuation of the original intent may write.
+function invalidateIntent(): void {
+  epoch++
+  trustDialogOpen.value = false
+  pendingAction.value = undefined
+  trusting.value = false
+}
+watch([scope, () => activeRepository.value?.id, () => activeRepository.value?.branch, enabled, connected], invalidateIntent, { flush: "sync" })
+onBeforeUnmount(() => { epoch++ })
+
+function promptWorkspaceTrust(intent: Intent): void {
+  pendingAction.value = intent
   trustError.value = null
   trustDialogOpen.value = true
 }
-
 async function confirmWorkspaceTrust(): Promise<void> {
+  const intent = pendingAction.value
   const ws = workspaceLocation.value?.workspace
-  if (!ws || trusting.value) return
+  if (!ws || !intent || intent.epoch !== epoch || trusting.value) return
   trusting.value = true
   trustError.value = null
   try {
     await fleet.updateWorkspace(ws.id, ws.name, ws.directories.map(({ path }) => ({ path })), true)
-    await refresh()
-    const next = pendingAction.value
-    pendingAction.value = null
+    if (pendingAction.value !== intent || intent.epoch !== epoch) return
+    pendingAction.value = undefined
     trustDialog.value?.close()
-    if (next?.kind === "commit") await executeCommit(next.payload)
-    else if (next?.kind === "push") await executePush()
+    if (intent.write.kind === "trust-only") void refresh()
+    else void executeWrite(intent)
   } catch (reason) {
-    trustError.value = reason instanceof Error ? reason.message : String(reason)
+    if (intent.epoch === epoch) trustError.value = reason instanceof Error ? reason.message : String(reason)
   } finally {
-    trusting.value = false
+    if (intent.epoch === epoch) trusting.value = false
   }
 }
 
-function isUntrustedError(reason: unknown): boolean {
-  const text = reason instanceof Error ? reason.message : String(reason)
-  return text.includes(GIT_WORKSPACE_UNTRUSTED_CODE)
-}
-
-async function handleCommit(payload: { message: string; amend: boolean; stageAllIfEmpty: boolean; pushAfter: boolean }): Promise<void> {
-  if (!workspaceTrusted.value && workspaceLocation.value) {
-    promptWorkspaceTrust({ kind: "commit", payload })
-    return
-  }
-  await executeCommit(payload)
-}
-
-async function executeCommit(payload: { message: string; amend: boolean; stageAllIfEmpty: boolean; pushAfter: boolean }): Promise<void> {
+function requestWrite(write: Write): void {
   const repo = activeRepository.value
-  if (!repo || !sessionId.value || committing.value) return
-  committing.value = true
-  actionError.value = null
-  actionOutput.value = null
+  if (!repo || !enabled.value || !connected.value || !sessionId.value || action.value.busy || pendingAction.value) return
+  const expectedCheckout = { branch: repo.branch, head: repo.head }
+  const request = { sessionId: sessionId.value, repositoryId: repo.id, expectedCheckout }
+  const intent = { request, state: action.value, epoch, write }
+  if (write.kind === "trust-only" || ((write.kind === "commit" || write.kind === "push") && !workspaceTrusted.value && workspaceLocation.value)) {
+    promptWorkspaceTrust(intent)
+  } else void executeWrite(intent)
+}
+
+async function executeWrite(intent: Intent): Promise<void> {
+  const { request, state, write } = intent
+  if (intent.epoch !== epoch || state.busy || write.kind === "trust-only") return
+  state.busy = write.kind === "unstage" ? "stage" : write.kind
+  state.error = undefined
+  if (write.kind === "commit") state.output = undefined
+  let next = intent
   try {
-    if (payload.stageAllIfEmpty) {
-      await agents.gitStage({ sessionId: sessionId.value, repositoryId: repo.id, all: true })
-    }
-    const result = await agents.gitCommit({
-      sessionId: sessionId.value,
-      repositoryId: repo.id,
-      message: payload.message,
-      ...(payload.amend ? { amend: true } : {}),
-    })
-    commitMessage.value = ""
-    actionOutput.value = result.output ?? t("sourceControl.commitSuccess", { oid: result.oid.slice(0, 7) })
-    clearSelectedFile()
-    await refresh()
-    await loadLog(false)
-    if (payload.pushAfter) {
-      committing.value = false
-      await executePush()
-    }
-  } catch (reason) {
-    if (isUntrustedError(reason) && workspaceLocation.value) {
-      promptWorkspaceTrust({ kind: "commit", payload })
+    if (write.kind === "stage" || write.kind === "unstage") {
+      const change = { ...request, ...(write.paths ? { paths: write.paths } : { all: true }) }
+      if (write.kind === "stage") await agents.gitStage(change)
+      else await agents.gitUnstage(change)
       return
     }
-    actionError.value = reason instanceof Error ? reason.message : String(reason)
-  } finally {
-    committing.value = false
-  }
-}
-
-async function handlePush(): Promise<void> {
-  if (!workspaceTrusted.value && workspaceLocation.value) {
-    promptWorkspaceTrust({ kind: "push" })
-    return
-  }
-  await executePush()
-}
-
-async function executePush(): Promise<void> {
-  const repo = activeRepository.value
-  if (!repo || !sessionId.value || pushing.value) return
-  pushing.value = true
-  actionError.value = null
-  try {
-    const result = await agents.gitPush({ sessionId: sessionId.value, repositoryId: repo.id })
-    actionOutput.value = result.output ?? t("sourceControl.pushSuccess", { remote: result.remote, branch: result.branch })
-    await refresh()
-    await loadLog(false)
-  } catch (reason) {
-    if (isUntrustedError(reason) && workspaceLocation.value) {
-      promptWorkspaceTrust({ kind: "push" })
-      return
+    if (write.kind === "commit") {
+      const { payload } = write
+      if (payload.stageAllIfEmpty) {
+        await agents.gitStage({ ...request, all: true })
+        if (epoch !== intent.epoch) return
+        next = { ...intent, write: { kind: "commit", payload: { ...payload, stageAllIfEmpty: false } } }
+      }
+      const result = await agents.gitCommit({ ...request, message: payload.message, ...(payload.amend ? { amend: true } : {}) })
+      if (state.draft === payload.message) state.draft = ""
+      state.output = result.output ?? t("sourceControl.commitSuccess", { oid: result.oid.slice(0, 7) })
+      if (epoch !== intent.epoch) return
+      clearSelectedFile()
+      if (!payload.pushAfter || !result.oid) return
+      // Trust may be revoked between writes. Retrying push must never replay the commit.
+      next = {
+        ...intent, write: { kind: "push" },
+        request: { ...request, expectedCheckout: { branch: request.expectedCheckout.branch, head: result.oid } },
+      }
     }
-    actionError.value = reason instanceof Error ? reason.message : String(reason)
+    state.busy = "push"
+    const result = await agents.gitPush(next.request)
+    state.output = result.output ?? t("sourceControl.pushSuccess", { remote: result.remote, branch: result.branch })
+  } catch (reason) {
+    const message = reason instanceof Error ? reason.message : String(reason)
+    if (intent.epoch === epoch && message.includes(GIT_WORKSPACE_UNTRUSTED_CODE) && workspaceLocation.value) promptWorkspaceTrust(next)
+    else state.error = message
   } finally {
-    pushing.value = false
+    state.busy = undefined
+    if (intent.epoch === epoch) {
+      if (write.kind === "stage" || write.kind === "unstage") void refresh()
+      else void refreshAll()
+    }
   }
 }
 
@@ -401,9 +381,9 @@ async function selectCommitFile(oid: string, path: string, previousPath?: string
   }
 }
 
-async function refreshAll(): Promise<void> {
-  await refresh()
-  await loadLog(false)
+function refreshAll(): void {
+  void refresh()
+  void loadLog(false)
 }
 </script>
 
@@ -461,7 +441,8 @@ async function refreshAll(): Promise<void> {
       <SplitterGroup v-else direction="vertical" class="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
         <SplitterPanel id="sc-changes-panel" :order="1" :default-size="56" :min-size="25" class="flex min-h-0 min-w-0 flex-col overflow-hidden">
           <CommitComposer
-            v-model:message="commitMessage"
+            :key="activeRepository.id"
+            v-model:message="action.draft"
             :branch="activeRepository.branch"
             :upstream="activeRepository.upstream"
             :ahead="activeRepository.ahead"
@@ -472,26 +453,26 @@ async function refreshAll(): Promise<void> {
             :agent-working="agentWorking"
             :workspace-trusted="workspaceTrusted"
             :has-workspace="Boolean(workspaceLocation)"
-            :committing="committing"
-            :pushing="pushing"
-            :disabled="!connected || stagingBusy"
-            :error="actionError ?? activeRepository.error ?? error"
-            :output="actionOutput"
-            @commit="handleCommit"
-            @push="handlePush"
-            @trust-workspace="promptWorkspaceTrust({ kind: 'trust-only' })"
+            :committing="action.busy === 'commit'"
+            :pushing="action.busy === 'push'"
+            :disabled="!connected || action.busy === 'stage'"
+            :error="action.error ?? activeRepository.error ?? error"
+            :output="action.output"
+            @commit="payload => requestWrite({ kind: 'commit', payload })"
+            @push="requestWrite({ kind: 'push' })"
+            @trust-workspace="requestWrite({ kind: 'trust-only' })"
           />
 
           <WorkingTreeList
             :repository-id="activeRepository.id"
             :changes="activeRepository.changes"
             :selected-key="selectedFileKey"
-            :busy="stagingBusy || committing || pushing"
+            :busy="!!action.busy"
             :disabled="!connected"
-            @stage="paths => runStage(paths)"
-            @stage-all="runStage(undefined, true)"
-            @unstage="paths => runUnstage(paths)"
-            @unstage-all="runUnstage(undefined, true)"
+            @stage="paths => requestWrite({ kind: 'stage', paths })"
+            @stage-all="requestWrite({ kind: 'stage' })"
+            @unstage="paths => requestWrite({ kind: 'unstage', paths })"
+            @unstage-all="requestWrite({ kind: 'unstage' })"
             @select="toggleFilePreview"
           />
 
@@ -556,7 +537,7 @@ async function refreshAll(): Promise<void> {
       v-slot="{ close }"
       class="w-[26rem]"
       :prevent-close="trusting"
-      @close="trustDialogOpen = false; pendingAction = null"
+      @close="trustDialogOpen = false; pendingAction = undefined"
     >
       <div class="flex items-center gap-2">
         <ShieldCheck :size="18" :stroke-width="1.75" class="shrink-0 text-ui-accent" aria-hidden="true" />

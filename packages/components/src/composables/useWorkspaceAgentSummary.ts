@@ -28,135 +28,13 @@ import {
 } from "../services/workspace-agent-sidebar.ts"
 import type { AccountSession } from "./useAccountSession.ts"
 import { useConnectionResume } from "./useConnectionResume.ts"
+import {
+  machineArchiveStorageKey, mergeDelegatedSeqs, mergeErrorKeys, mergePersistedArchiveStates,
+  useWorkspacePersistence, workspaceUnreadStorageKey, type PersistedWorkspaceUnread, type UnreadScopeIdentity,
+} from "./workspaceAgentPersistence.ts"
 
-const STORAGE_KEY = "deskfleet.workspace-agent.unread"
-const ARCHIVE_STATES_STORAGE_KEY = "deskfleet.workspace-agent.archive-states"
+export { workspaceUnreadStorageKey }
 const SUMMARY_POLL_MS = 15_000
-
-interface PersistedWorkspaceUnread {
-  latestVisible?: SaVisibleMarkerRef
-  lastRead?: SaVisibleMarkerRef
-  activeErrorKeys?: string[]
-  readErrorKeys?: string[]
-  delegatedCompletedSeqs?: Record<string, string>
-}
-
-interface UnreadScopeIdentity {
-  serverUrl?: string
-  userId?: string
-  teamId?: string
-}
-
-function readPersistedStore(): Record<string, PersistedWorkspaceUnread> {
-  try {
-    const raw = window.localStorage.getItem(STORAGE_KEY)
-    if (!raw) return {}
-    const parsed = JSON.parse(raw) as unknown
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
-      ? parsed as Record<string, PersistedWorkspaceUnread>
-      : {}
-  } catch {
-    return {}
-  }
-}
-
-function writePersistedStore(records: Record<string, PersistedWorkspaceUnread>): void {
-  try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(records))
-  } catch {
-    // Storage quota or unavailable storage must not break UI rendering.
-  }
-}
-
-export function workspaceUnreadStorageKey(
-  identity: UnreadScopeIdentity,
-  machineId: string,
-  workspaceId: SuperWorkspaceId,
-): string {
-  return JSON.stringify([identity.serverUrl ?? "", identity.userId ?? "", identity.teamId ?? "", machineId, workspaceId])
-}
-
-function machineArchiveStorageKey(identity: UnreadScopeIdentity, machineId: string): string {
-  return JSON.stringify([identity.serverUrl ?? "", identity.userId ?? "", identity.teamId ?? "", machineId])
-}
-
-const DECIMAL_SEQ = /^\d+$/u
-
-function isValidArchiveState(value: unknown): value is SuperSessionArchiveState {
-  if (!value || typeof value !== "object") return false
-  const record = value as Record<string, unknown>
-  return (record.archiveState === "active" || record.archiveState === "archiving" || record.archiveState === "archived")
-    && typeof record.lastEventSeq === "string"
-    && DECIMAL_SEQ.test(record.lastEventSeq)
-}
-
-function readPersistedArchiveStore(): Record<string, Record<string, SuperSessionArchiveState>> {
-  try {
-    const raw = window.localStorage.getItem(ARCHIVE_STATES_STORAGE_KEY)
-    if (!raw) return {}
-    const parsed = JSON.parse(raw) as unknown
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {}
-    const validated: Record<string, Record<string, SuperSessionArchiveState>> = {}
-    for (const [scopeKey, machineEntries] of Object.entries(parsed as Record<string, unknown>)) {
-      if (!machineEntries || typeof machineEntries !== "object" || Array.isArray(machineEntries)) continue
-      const sessions: Record<string, SuperSessionArchiveState> = {}
-      for (const [sessionId, state] of Object.entries(machineEntries as Record<string, unknown>)) {
-        if (isValidArchiveState(state)) {
-          sessions[sessionId] = { archiveState: state.archiveState, lastEventSeq: state.lastEventSeq }
-        }
-      }
-      if (Object.keys(sessions).length) validated[scopeKey] = sessions
-    }
-    return validated
-  } catch {
-    return {}
-  }
-}
-
-function writePersistedArchiveStore(records: Record<string, Record<string, SuperSessionArchiveState>>): void {
-  try {
-    window.localStorage.setItem(ARCHIVE_STATES_STORAGE_KEY, JSON.stringify(records))
-  } catch {
-    // Storage quota or unavailable storage must not break UI rendering.
-  }
-}
-
-function mergePersistedArchiveStates(
-  incoming: Readonly<Record<string, SuperSessionArchiveState>>,
-  previous?: Readonly<Record<string, SuperSessionArchiveState>>,
-): Record<string, SuperSessionArchiveState> {
-  const merged: Record<string, SuperSessionArchiveState> = {}
-  for (const [sessionId, next] of Object.entries(incoming)) {
-    const prior = previous?.[sessionId]
-    if (prior && BigInt(prior.lastEventSeq) > BigInt(next.lastEventSeq)) {
-      merged[sessionId] = prior
-    } else {
-      merged[sessionId] = { archiveState: next.archiveState, lastEventSeq: next.lastEventSeq }
-    }
-  }
-  return merged
-}
-
-function mergeErrorKeys(a?: readonly string[], b?: readonly string[]): string[] | undefined {
-  const merged = new Set([...(a ?? []), ...(b ?? [])])
-  return merged.size ? [...merged].slice(-200) : undefined
-}
-
-function mergeDelegatedSeqs(
-  a?: Readonly<Record<string, string>>,
-  b?: Readonly<Record<string, string>>,
-): Record<string, string> {
-  const merged: Record<string, string> = {}
-  for (const [sessionId, seq] of Object.entries(a ?? {})) {
-    if (typeof seq === "string" && DECIMAL_SEQ.test(seq)) merged[sessionId] = seq
-  }
-  for (const [sessionId, seq] of Object.entries(b ?? {})) {
-    if (typeof seq !== "string" || !DECIMAL_SEQ.test(seq)) continue
-    const existing = merged[sessionId]
-    if (!existing || BigInt(seq) > BigInt(existing)) merged[sessionId] = seq
-  }
-  return merged
-}
 
 function toViewState(
   ws: SuperWorkspaceSummary,
@@ -223,6 +101,7 @@ export function createWorkspaceAgentSummary(options: {
   identity?: ComputedRef<UnreadScopeIdentity>
 } = {}): WorkspaceAgentSummaryStore {
   const workspaceMode = useWorkspaceAgentMode()
+  const { unread, archives } = useWorkspacePersistence()
   const machines = shallowReactive(new Map<string, MachineSaSummaryRecord>())
   const refreshes = createRefreshQueue()
   const inventories = createRefreshQueue()
@@ -249,11 +128,9 @@ export function createWorkspaceAgentSummary(options: {
   }
 
   function hydratePersistedWorkspaces(machineId: string, identity = currentIdentity()): Record<string, WorkspaceSaViewState> {
-    const store = readPersistedStore()
     const prefix = JSON.stringify([identity.serverUrl ?? "", identity.userId ?? "", identity.teamId ?? "", machineId]).slice(0, -1) + ","
     const hydrated: Record<string, WorkspaceSaViewState> = {}
-    for (const [key, entry] of Object.entries(store)) {
-      if (!key.startsWith(prefix)) continue
+    for (const [key, entry] of unread.entries(prefix)) {
       try {
         const parsed = JSON.parse(key) as [string, string, string, string, SuperWorkspaceId]
         const workspaceId = parsed[4]
@@ -277,7 +154,7 @@ export function createWorkspaceAgentSummary(options: {
     machineId: string,
     identity = currentIdentity(),
   ): Record<string, SuperSessionArchiveState> | undefined {
-    return readPersistedArchiveStore()[machineArchiveStorageKey(identity, machineId)]
+    return archives.get(machineArchiveStorageKey(identity, machineId))
   }
 
   function ensureRecord(machineId: string): MachineSaSummaryRecord {
@@ -298,11 +175,9 @@ export function createWorkspaceAgentSummary(options: {
     summary: SuperWorkspaceSummary,
     identity = currentIdentity(),
   ): WorkspaceSaViewState {
-    const store = readPersistedStore()
     const storageKey = workspaceUnreadStorageKey(identity, machineId, summary.workspaceId)
-    const { view, nextPersisted } = toViewState(summary, store[storageKey])
-    store[storageKey] = nextPersisted
-    writePersistedStore(store)
+    const { view, nextPersisted } = toViewState(summary, unread.get(storageKey))
+    unread.stage(storageKey, nextPersisted)
 
     const existing = ensureRecord(machineId)
     machines.set(machineId, {
@@ -320,24 +195,20 @@ export function createWorkspaceAgentSummary(options: {
     summary: SuperMachineSummary,
     identity = currentIdentity(),
   ): void {
-    const store = readPersistedStore()
     const nextWorkspaces: Record<string, WorkspaceSaViewState> = {}
+    unread.load(summary.workspaces.map(ws => workspaceUnreadStorageKey(identity, machineId, ws.workspaceId)))
     for (const ws of summary.workspaces) {
       const storageKey = workspaceUnreadStorageKey(identity, machineId, ws.workspaceId)
-      const { view, nextPersisted } = toViewState(ws, store[storageKey])
-      store[storageKey] = nextPersisted
+      const { view, nextPersisted } = toViewState(ws, unread.get(storageKey))
+      unread.stage(storageKey, nextPersisted)
       nextWorkspaces[workspaceSummaryKey(ws.workspaceId)] = view
     }
-    writePersistedStore(store)
     const previous = machines.get(machineId)
     let nextArchiveStates = previous?.sessionArchiveStates ?? hydratePersistedArchiveStates(machineId, identity)
     if (summary.sessionArchiveStates !== undefined) {
-      const archiveStore = readPersistedArchiveStore()
       const archiveKey = machineArchiveStorageKey(identity, machineId)
-      const merged = mergePersistedArchiveStates(summary.sessionArchiveStates, nextArchiveStates)
-      if (Object.keys(merged).length) archiveStore[archiveKey] = merged
-      else delete archiveStore[archiveKey]
-      writePersistedArchiveStore(archiveStore)
+      const merged = mergePersistedArchiveStates(summary.sessionArchiveStates, nextArchiveStates, archives.get(archiveKey))
+      archives.stage(archiveKey, merged)
       nextArchiveStates = merged
     }
     machines.set(machineId, {
@@ -366,25 +237,24 @@ export function createWorkspaceAgentSummary(options: {
   ): Promise<void> {
     if (disposed || !machineId) return
     const identity = currentIdentity()
-    const store = readPersistedStore()
     const storageKey = workspaceUnreadStorageKey(identity, machineId, workspaceId)
-    const prev = store[storageKey] ?? {}
+    const prev = unread.get(storageKey) ?? {}
     const nextLastRead = mergeSaMarkerRef(prev.lastRead, marker)
     const nextReadErrors = mergeErrorKeys(prev.readErrorKeys, errorKeys)
     const markerAdvanced = !prev.lastRead
       || (nextLastRead !== undefined && (nextLastRead.order > prev.lastRead.order || nextLastRead.key !== prev.lastRead.key))
-    const errorsAdvanced = (nextReadErrors?.length ?? 0) > (prev.readErrorKeys?.length ?? 0)
+    const errorsAdvanced = errorKeys.some(value => !Array.isArray(prev.readErrorKeys) || !prev.readErrorKeys.includes(value))
 
-    store[storageKey] = {
+    if (markerAdvanced || errorsAdvanced) unread.stage(storageKey, {
       ...prev,
       ...(nextLastRead ? { lastRead: nextLastRead } : {}),
       ...(nextReadErrors?.length ? { readErrorKeys: nextReadErrors } : {}),
-    }
-    writePersistedStore(store)
+    })
 
     const existing = ensureRecord(machineId)
     const wsKey = workspaceSummaryKey(workspaceId)
     const wsPrev = existing.workspaces[wsKey]
+    if (!markerAdvanced && !errorsAdvanced && wsPrev?.lastRead?.key === nextLastRead?.key && wsPrev?.lastRead?.order === nextLastRead?.order) return
     const latestVisible = wsPrev?.latestVisible ?? prev.latestVisible
     const nextView: WorkspaceSaViewState = wsPrev
       ? {
@@ -421,7 +291,7 @@ export function createWorkspaceAgentSummary(options: {
           messageId: nextLastRead.messageId,
           ...(errorKeys.length ? { errorKeys: [...errorKeys] } : {}),
         })
-        if (!disposed && identityKey() === scopeSnapshot) {
+        if (!disposed && identityKey() === scopeSnapshot && machines.get(machineId)?.workspaces[wsKey] === nextView) {
           applyWorkspaceSummary(machineId, updated, identity)
         }
       } catch {
@@ -719,6 +589,8 @@ export function createWorkspaceAgentSummary(options: {
   }
 
   function resetScope(): void {
+    unread.reset()
+    archives.reset()
     scopeGeneration++
     lastInventory.clear()
     inventories.clear()
@@ -727,6 +599,8 @@ export function createWorkspaceAgentSummary(options: {
   }
 
   function dispose(): void {
+    unread.dispose()
+    archives.dispose()
     disposed = true
     for (const cleanup of [...observerCleanups]) cleanup()
     observerCleanups.clear()

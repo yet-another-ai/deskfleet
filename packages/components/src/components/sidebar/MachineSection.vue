@@ -37,6 +37,7 @@ import { machineOrderGroup, sessionOrderGroup, useSidebarOrder, workspaceOrderGr
 import { useWorkspaceAgentSummary } from "../../composables/useWorkspaceAgentSummary.ts"
 import { useAgentSessionsStore } from "../../stores/agent-sessions.ts"
 import { useFleetStore } from "../../stores/fleet.ts"
+import { useCatalogEditsStore } from "../../stores/catalog-edits.ts"
 import { useLayoutStore } from "../../stores/layout.ts"
 import { usePinnedSessionsStore } from "../../stores/pinned-sessions.ts"
 import { useTerminalsStore } from "../../stores/terminals.ts"
@@ -67,6 +68,8 @@ const props = defineProps<{ machine: MachineSummary }>()
 const { t, locale } = useI18n()
 const agents = useAgentSessionsStore()
 const fleet = useFleetStore()
+const edits = useCatalogEditsStore()
+const creation = computed(() => edits.creation.get(props.machine.id))
 const layout = useLayoutStore()
 const pins = usePinnedSessionsStore()
 const terminals = useTerminalsStore()
@@ -566,6 +569,10 @@ const machineSummaryUnknown = computed(() => sidebarSummary.value.unknown)
     </div>
     <div class="sidebar-sticky-fade sidebar-sticky-fade-machine" aria-hidden="true" />
     <WorkspaceCreateDialog v-if="addingWorkspace" @created="workspaceCreated" @cancel="addingWorkspace = false" />
+    <p v-else-if="creation?.error" role="alert" class="mx-2.5 my-1 text-xs text-ui-danger">
+      {{ creation.error }} <button type="button" :disabled="!fleet.canManageCatalog" @click="addingWorkspace = true">{{ t("folderPicker.retry") }}</button>
+    </p>
+    <p v-else-if="creation?.pending" role="status" class="mx-2.5 my-1 truncate text-xs text-ui-text-muted">{{ creation.draft.name }} · {{ t("catalog.saving") }}</p>
 
     <CollapsibleContent as="ul" class="m-0 mt-1 flex list-none flex-col gap-1 p-0">
       <CollapsibleRoot
@@ -699,14 +706,15 @@ const machineSummaryUnknown = computed(() => sidebarSummary.value.unknown)
                   type="button"
                   :data-open-project="projectHome ? '' : undefined"
                   :title="projectHome ? workspace.directories[0]?.path : undefined"
-                  :aria-label="projectHome ? undefined : workspace.name"
+                  :aria-label="projectHome ? undefined : (edits.pendingWorkspaceName(workspace.id) || workspace.name)"
+                  :aria-busy="edits.workspaces.get(workspace.id)?.pending"
                   class="flex min-h-full min-w-0 flex-1 cursor-pointer items-center gap-2.5 pr-1 text-left text-[13px] ui-motion"
                   :class="workspaceActive(workspace.id) ? 'text-current' : (group.hidden ? 'text-ui-text-muted' : 'text-ui-text')"
                   @click="projectHome && openWorkspace(workspace.id)"
                 >
                   <EyeOff v-if="group.hidden" :size="15" :stroke-width="1.75" class="shrink-0 text-ui-text-faint" aria-hidden="true" />
                   <component :is="open ? FolderOpen : Folder" v-else :size="15" :stroke-width="1.75" class="shrink-0" aria-hidden="true" />
-                  <span class="min-w-0 flex-1 truncate">{{ workspace.name }}</span>
+                  <span class="min-w-0 flex-1 truncate">{{ edits.pendingWorkspaceName(workspace.id) || workspace.name }}</span>
                   <span v-if="repeatedNames.has(workspace.name)" class="shrink-0 pr-1 text-xs text-ui-text-muted">#{{ workspace.id }}</span>
                   <span v-if="group.hidden" data-workspace-hidden-badge class="ui-badge shrink-0">{{ t("workspace.hiddenBadge") }}</span>
                   <SessionWorkingIndicator v-if="workspaceIndicator(workspace.id, open)" :state="workspaceIndicator(workspace.id, open)" />

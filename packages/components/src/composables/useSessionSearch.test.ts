@@ -10,7 +10,7 @@ function setup(scan: SessionSearchHistory["scan"]) {
   const snapshot = agentSnapshot()
   snapshot.session.lastEventSeq = "3"
   const revision = ref(0)
-  const revealMatch = vi.fn(async () => { ++revision.value })
+  const revealMatch = vi.fn(async () => { ++revision.value; return true })
   const pane = ref<HTMLElement | null>(null)
   let search!: ReturnType<typeof useSessionSearch>
   const view = mount(defineComponent({
@@ -43,10 +43,10 @@ test("pages through full-history hits without retaining page text or restarting 
       [0, "1", "input-40", undefined], [1, "2", "message-2", undefined],
     ])
     expect(search.markers.value).toHaveLength(2)
-    expect(revealMatch).toHaveBeenCalledWith(expect.objectContaining({ seq: "1" }))
+    expect(revealMatch).toHaveBeenCalledWith(expect.objectContaining({ seq: "1" }), expect.any(Function))
     search.next()
     await flushPromises()
-    expect(revealMatch).toHaveBeenLastCalledWith(expect.objectContaining({ seq: "2", rowId: "response-message-2" }))
+    expect(revealMatch).toHaveBeenLastCalledWith(expect.objectContaining({ seq: "2", rowId: "response-message-2" }), expect.any(Function))
     expect(scan).toHaveBeenCalledTimes(1)
   } finally { view.unmount() }
 })

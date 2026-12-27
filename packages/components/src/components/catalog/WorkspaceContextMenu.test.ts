@@ -7,6 +7,7 @@ import { accountSessionKey } from "../../composables/useAccountSession.ts"
 import { HIDDEN_WORKSPACES_STORAGE_KEY, useHiddenWorkspaces } from "../../composables/useHiddenWorkspaces.ts"
 import { i18n } from "../../i18n/index.ts"
 import { useFleetStore } from "../../stores/fleet.ts"
+import { useCatalogEditsStore } from "../../stores/catalog-edits.ts"
 import WorkspaceContextMenu from "./WorkspaceContextMenu.vue"
 
 const cleanup: (() => void)[] = []
@@ -84,6 +85,31 @@ test("keyboard workspace management edits the clicked workspace and restores row
   expect(update).toHaveBeenCalledExactlyOnceWith("workspace", "Renamed", [{ path: "/code/project" }])
   expect(page().find('[role="dialog"]').exists()).toBe(false)
   await vi.waitFor(() => expect(document.activeElement).toBe(row.element))
+})
+
+test("a pending edit projects only the name and a rejected edit cannot overwrite a newer draft or trust", async () => {
+  const { wrapper, update } = await setup()
+  const edits = useCatalogEditsStore()
+  const slow = Promise.withResolvers<void>()
+  update.mockReturnValueOnce(slow.promise)
+  await openMenu(wrapper)
+  await menuItem("Edit workspace").trigger("click"); await flushPromises()
+  await page().get('input[name="workspace-name"]').setValue("First")
+  await page().get('form').trigger("submit"); await flushPromises()
+  expect(page().find('[role="dialog"]').exists()).toBe(false)
+  expect(edits.pendingWorkspaceName("workspace")).toBe("First")
+  await openMenu(wrapper)
+  expect(menuItem("Delete workspace").attributes("data-disabled")).toBeDefined()
+  await menuItem("Edit workspace").trigger("click"); await flushPromises()
+  await page().get('input[name="workspace-name"]').setValue("Second")
+  await page().get('form').trigger("submit")
+  expect(update).toHaveBeenCalledOnce()
+  await wrapper.setProps({ trusted: true })
+  slow.reject(new Error("Write failed")); await flushPromises()
+  expect(edits.pendingWorkspaceName("workspace")).toBeUndefined()
+  expect(page().get('[role="alert"]').text()).toBe("Write failed")
+  await page().get('form').trigger("submit"); await flushPromises()
+  expect(update).toHaveBeenLastCalledWith("workspace", "Second", [{ path: "/code/project" }])
 })
 
 test("a workspace with sessions asks to delete those sessions too", async () => {

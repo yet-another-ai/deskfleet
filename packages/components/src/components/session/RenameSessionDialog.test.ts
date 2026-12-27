@@ -1,4 +1,5 @@
 import { DOMWrapper, flushPromises, mount, type VueWrapper } from "@vue/test-utils"
+import { createPinia } from "pinia"
 import { afterEach, expect, test, vi } from "vitest"
 import { i18n } from "../../i18n/index.ts"
 import { deferred } from "../../test/desktop-media.ts"
@@ -12,8 +13,8 @@ test("rename selects the current title, rejects blank names, and submits a trimm
   const confirm = vi.fn().mockResolvedValue(undefined)
   wrapper = mount(RenameSessionDialog, {
     attachTo: document.body,
-    props: { title: "Investigate failing checks", confirm },
-    global: { plugins: [i18n] },
+    props: { sessionId: "30", title: "Investigate failing checks", confirm },
+    global: { plugins: [i18n, createPinia()] },
   })
   await flushPromises()
   const dialog = content()
@@ -39,45 +40,47 @@ test("rename selects the current title, rejects blank names, and submits a trimm
 
 test("rename retains the edited title after a failure and allows correcting and retrying it", async () => {
   const confirm = vi.fn().mockRejectedValueOnce(new Error("Connection lost")).mockResolvedValue(undefined)
-  wrapper = mount(RenameSessionDialog, {
+  const state = createPinia()
+  const render = () => mount(RenameSessionDialog, {
     attachTo: document.body,
-    props: { title: "Original title", confirm },
-    global: { plugins: [i18n] },
+    props: { sessionId: "30", title: "Original title", confirm },
+    global: { plugins: [i18n, state] },
   })
+  wrapper = render()
+  await flushPromises()
+  await content().get("input").setValue("First edit")
+  await content().get("form").trigger("submit"); await flushPromises()
+  expect(wrapper.emitted("close")).toHaveLength(1)
+  wrapper.unmount()
+  wrapper = render()
   await flushPromises()
   const dialog = content()
-  await dialog.get("input").setValue("First edit")
-  await dialog.get("form").trigger("submit"); await flushPromises()
   expect(dialog.get('[role="alert"]').text()).toBe("Connection lost")
   expect(dialog.get("input").element.value).toBe("First edit")
   expect(dialog.get("input").attributes("aria-describedby")).toBe(dialog.get('[role="alert"]').attributes("id"))
-  expect(wrapper.emitted("close")).toBeUndefined()
   await dialog.get("input").setValue("Corrected title")
   await dialog.get("form").trigger("submit"); await flushPromises()
   expect(confirm.mock.calls).toEqual([["First edit"], ["Corrected title"]])
   await vi.waitFor(() => expect(wrapper!.emitted("close")).toEqual([[]]))
 })
 
-test("offline and pending rename cannot submit twice or dismiss an in-flight operation", async () => {
+test("offline rename is blocked and a pending rename closes immediately without submitting twice", async () => {
   const result = deferred<void>()
   const confirm = vi.fn(() => result.promise)
   wrapper = mount(RenameSessionDialog, {
     attachTo: document.body,
-    props: { title: "Original title", disabled: true, confirm },
-    global: { plugins: [i18n] },
+    props: { sessionId: "30", title: "Original title", disabled: true, confirm },
+    global: { plugins: [i18n, createPinia()] },
   })
   await flushPromises()
   const dialog = content()
   await dialog.get("form").trigger("submit")
   expect(confirm).not.toHaveBeenCalled()
   await wrapper.setProps({ disabled: false })
-  await dialog.get("form").trigger("submit")
-  await dialog.get("form").trigger("submit")
-  await dialog.trigger("keydown", { key: "Escape" })
+  const form = dialog.get("form")
+  await Promise.all([form.trigger("submit"), form.trigger("submit")])
   expect(confirm).toHaveBeenCalledOnce()
-  expect(dialog.get("input").attributes("disabled")).toBeDefined()
-  expect(dialog.get('[type="submit"]').text()).toBe("Saving…")
-  expect(wrapper.emitted("close")).toBeUndefined()
+  await vi.waitFor(() => expect(wrapper!.emitted("close")).toEqual([[]]))
   result.resolve(); await flushPromises()
   await vi.waitFor(() => expect(wrapper!.emitted("close")).toEqual([[]]))
 })
@@ -86,8 +89,8 @@ test("Escape cancels renaming without changing the session", async () => {
   const confirm = vi.fn()
   wrapper = mount(RenameSessionDialog, {
     attachTo: document.body,
-    props: { title: "Original title", confirm },
-    global: { plugins: [i18n] },
+    props: { sessionId: "30", title: "Original title", confirm },
+    global: { plugins: [i18n, createPinia()] },
   })
   await flushPromises()
   const dialog = content()

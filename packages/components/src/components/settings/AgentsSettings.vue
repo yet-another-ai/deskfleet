@@ -28,11 +28,13 @@ let scopeRevision = 0
 const removing = ref<AgentProviderConfig | null>(null)
 const removePending = ref(false)
 const removeError = ref<string | null>(null)
-const { account, machine, available, snapshot, loading, error, refresh, providerApi } = useProviderSettings(() => {
+const { account, machine, available, snapshot, loading, error, refresh, confirmed, providerApi } = useProviderSettings(() => {
   scopeRevision++
   editor.value = null
   importing.value = null
   importingMcp.value = null
+  removing.value = null
+  removePending.value = false
   pendingImport = null
 })
 onBeforeUnmount(() => { scopeRevision++ })
@@ -49,12 +51,14 @@ async function save(provider: AgentProviderInput): Promise<void> {
   const initial = editor.value?.initial
   if (initial) {
     const { name, binaryPath, env, icon, inheritShellEnvironment } = provider
-    await providerApi.update(initial.id, { name, binaryPath, env, icon, inheritShellEnvironment })
+    const updated = await providerApi.update(initial.id, { name, binaryPath, env, icon, inheritShellEnvironment })
+    if (scope === scopeRevision) confirmed(updated)
   } else {
     const created = await providerApi.create(provider)
-    if (scope === scopeRevision && supportsWorkspaceImport(created)) pendingImport = created
+    if (scope !== scopeRevision) return
+    confirmed(created)
+    if (supportsWorkspaceImport(created)) pendingImport = created
   }
-  if (scope === scopeRevision) await refresh()
 }
 function saved(): void {
   editor.value = null
@@ -67,21 +71,23 @@ function askRemove(provider: AgentProviderConfig): void {
 }
 async function remove(): Promise<void> {
   if (!providerApi || !removing.value || removePending.value) return
+  const scope = scopeRevision, id = removing.value.id
   removePending.value = true
   removeError.value = null
   try {
-    await providerApi.remove(removing.value.id)
+    await providerApi.remove(id)
+    if (scope !== scopeRevision) return
     removeDialog.value?.close()
-    await refresh()
-  } catch (reason) { removeError.value = reason instanceof Error ? reason.message : String(reason) }
-  finally { removePending.value = false }
+    confirmed(id)
+  } catch (reason) { if (scope === scopeRevision) removeError.value = reason instanceof Error ? reason.message : String(reason) }
+  finally { if (scope === scopeRevision) removePending.value = false }
 }
 </script>
 
 <template>
   <div class="mb-6 flex items-center justify-between gap-4">
     <h1 class="ui-page-title">{{ t("settings.agents") }}</h1>
-    <UiButton type="button" :disabled="!available || !snapshot || loading" @click="editor = {}">
+    <UiButton type="button" :disabled="!available || !snapshot" @click="editor = {}">
       <Plus :size="16" :stroke-width="1.75" aria-hidden="true" />{{ t("providers.add") }}
     </UiButton>
   </div>

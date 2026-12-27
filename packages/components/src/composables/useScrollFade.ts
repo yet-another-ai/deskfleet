@@ -35,13 +35,15 @@ export function useScrollFade(
     const enableBottom = mode === true || mode === "y" || mode === "both" || mode === "bottom"
     const enableX = mode === "x" || mode === "both"
 
-    const overflowY = el.scrollHeight - el.clientHeight > EPSILON
-    const overflowX = el.scrollWidth - el.clientWidth > EPSILON
+    const scrollTop = enableTop || enableBottom ? el.scrollTop : 0
+    const maxTop = enableBottom ? el.scrollHeight - el.clientHeight : 0
+    const scrollLeft = enableX ? el.scrollLeft : 0
+    const maxLeft = enableX ? el.scrollWidth - el.clientWidth : 0
 
-    top.value = enableTop && overflowY && el.scrollTop > EPSILON
-    bottom.value = enableBottom && overflowY && el.scrollTop + el.clientHeight < el.scrollHeight - EPSILON
-    left.value = enableX && overflowX && el.scrollLeft > EPSILON
-    right.value = enableX && overflowX && el.scrollLeft + el.clientWidth < el.scrollWidth - EPSILON
+    top.value = enableTop && scrollTop > EPSILON
+    bottom.value = maxTop > EPSILON && scrollTop < maxTop - EPSILON
+    left.value = maxLeft > EPSILON && scrollLeft > EPSILON
+    right.value = maxLeft > EPSILON && scrollLeft < maxLeft - EPSILON
   }
 
   useEventListener(target, "scroll", measure, { passive: true })
@@ -53,7 +55,12 @@ export function useScrollFade(
     },
     measure,
   )
-  useMutationObserver(target, measure, { childList: true, subtree: true, characterData: true })
+  // The conversation's top fade only tracks scrollTop. Streaming text
+  // mutations do not need to force layout for this mask.
+  useMutationObserver(() => {
+    const mode = toValue(options.fade)
+    return mode === false || mode === "top" ? null : toValue(target)
+  }, measure, { childList: true, subtree: true, characterData: true })
   watch([() => toValue(target), () => toValue(options.fade)], measure, { immediate: true, flush: "post" })
 
   const fadeStyle = computed<CSSProperties>(() => {

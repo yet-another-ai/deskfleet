@@ -1,7 +1,46 @@
-import { describe, expect, test } from "vitest"
+import { describe, expect, test, vi } from "vitest"
 import { agentInput } from "../test/agent.ts"
 import type { TranscriptEntry } from "./agent-conversation.ts"
-import { computeSessionSearchMarkers, isWholeWordMatch, searchTranscript, SESSION_SEARCH_MARKER_BUCKETS } from "./session-search.ts"
+import {
+  applySessionSearchHighlights, computeSessionSearchMarkers, isWholeWordMatch, MAX_SESSION_SEARCH_MATCHES,
+  searchTranscript, SESSION_SEARCH_HIGHLIGHT_ALL, SESSION_SEARCH_MARKER_BUCKETS,
+} from "./session-search.ts"
+
+test("a dense DOM walk yields, discards stale work and reuses unchanged rows across navigation", async () => {
+  const highlights = new Map<string, { ranges: Range[] }>()
+  class FakeHighlight { ranges: Range[]; constructor(...ranges: Range[]) { this.ranges = ranges } }
+  vi.stubGlobal("Highlight", FakeHighlight)
+  vi.stubGlobal("CSS", { highlights })
+  const yielded = Promise.withResolvers<void>()
+  const postTask = vi.fn(() => yielded.promise)
+  vi.stubGlobal("scheduler", { postTask })
+  const clock = vi.spyOn(performance, "now").mockReturnValueOnce(0).mockReturnValueOnce(0).mockReturnValue(5)
+  const container = document.createElement("div")
+  container.innerHTML = '<div data-conversation-entry="1">a<span>b</span>ab</div>'
+  const row = container.firstElementChild as HTMLElement
+  row.append("ab".repeat(1024))
+  const cache = new WeakMap<HTMLElement, Range[]>()
+  let active = true
+  try {
+    const stale = applySessionSearchHighlights(container, /ab/g, false, cache, () => active)
+    expect(postTask).toHaveBeenCalledOnce()
+    active = false
+    yielded.resolve()
+    expect(await stale).toBe(false)
+    expect(highlights.size).toBe(0)
+    expect(cache.has(row)).toBe(false)
+    await applySessionSearchHighlights(container, /ab/g, false, cache, () => true)
+    const first = highlights.get(SESSION_SEARCH_HIGHLIGHT_ALL)!.ranges
+    expect(first).toHaveLength(1026)
+    expect(first[0]!.toString()).toBe("ab")
+    expect(first[1]!.startOffset).toBe(0)
+    await applySessionSearchHighlights(container, /ab/g, false, cache, () => true)
+    expect(highlights.get(SESSION_SEARCH_HIGHLIGHT_ALL)!.ranges[0]).toBe(first[0])
+    row.textContent = "ab".repeat(MAX_SESSION_SEARCH_MATCHES + 1)
+    await applySessionSearchHighlights(container, /ab/g, false, new WeakMap(), () => true)
+    expect(highlights.get(SESSION_SEARCH_HIGHLIGHT_ALL)!.ranges).toHaveLength(MAX_SESSION_SEARCH_MATCHES)
+  } finally { clock.mockRestore(); vi.unstubAllGlobals() }
+})
 
 const defaults = { caseSensitive: false, wholeWord: false, regex: false }
 

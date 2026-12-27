@@ -3,6 +3,7 @@ import type { RelayDeniedReason } from "@deskfleet/client/relay"
 import { MessageChannelConnection, type ChannelSession, type ChannelState } from "@deskfleet/client/message-channel-connection"
 import { AGENT_CHANNEL, AGENT_CHUNK_BYTES, AGENT_MESSAGE_BYTES } from "@deskfleet/protocol/agent"
 import { AgentMessageDecoder } from "./agent-stream.ts"
+import { decodeAgentReply } from "./agent-reply.ts"
 
 export type AgentConnectionState = ChannelState
 export type AgentNotification = { method: string; params: unknown }
@@ -103,22 +104,10 @@ export class AgentClient {
       session.historyRanges = object(meta) && object(meta.deskfleet) && meta.deskfleet.historyRanges === true
     }
     if (compress && object(result) && result.encoding === "gzip" && typeof result.data === "string") {
-      const compressed = Uint8Array.from(atob(result.data), char => char.charCodeAt(0))
-      const stream = new Blob([compressed]).stream().pipeThrough(new DecompressionStream("gzip"))
-      const reader = stream.getReader()
-      const chunks: Uint8Array[] = []
-      let size = 0
-      for (;;) {
-        const { done, value } = await reader.read()
-        if (done) break
-        size += value.byteLength
-        if (size > AGENT_MESSAGE_BYTES) { await reader.cancel(); throw new Error("Agent message exceeds the 32 MiB limit") }
-        chunks.push(value)
-      }
+      const decoded = await decodeAgentReply(result.data, () => this.#transport.current === session)
       // Decode may outlive the channel after its JSON-RPC reply left #pending.
       if (this.#transport.current !== session) throw new Error("Agent connection closed")
-      const decoder = new TextDecoder("utf-8", { fatal: true })
-      return JSON.parse(chunks.map(chunk => decoder.decode(chunk, { stream: true })).join("") + decoder.decode()) as T
+      return decoded as T
     }
     return result as T
   }

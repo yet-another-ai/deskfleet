@@ -1,10 +1,11 @@
 import { createPinia } from "pinia"
 import { client as platformClient } from "@deskfleet/client/platform"
 import { flushPromises, mount, type VueWrapper } from "@vue/test-utils"
-import { reactive } from "vue"
+import { reactive, ref } from "vue"
 import { afterEach, beforeEach, expect, test, vi } from "vitest"
 import { AGENT_PROVIDER_TEMPLATES, type AgentProviderConfig, type ProviderSnapshot } from "@deskfleet/protocol/provider"
 import { i18n } from "../../i18n/index.ts"
+import { accountSessionKey } from "../../composables/useAccountSession.ts"
 import type { MachineSummary } from "../../stores/fleet-types.ts"
 import AgentsSettings from "./AgentsSettings.vue"
 
@@ -80,6 +81,55 @@ test("adds a provider and edits its settings without sending a template change",
   await flushPromises()
   expect(update).toHaveBeenCalledExactlyOnceWith("codex", { name: "Renamed", binaryPath: undefined, icon: "gemini", inheritShellEnvironment: true, env: { TEAM: "work" } })
   expect(view.get('[data-provider-id="codex"]').text()).toContain("Renamed")
+})
+
+test("a provider acknowledgement closes the editor even when change and follow-up reads stall", async () => {
+  const view = render()
+  await flushPromises()
+  const stale = Promise.withResolvers<ProviderSnapshot>()
+  const list = vi.mocked(platformClient.providers.list).mockReturnValueOnce(stale.promise).mockRejectedValueOnce(new Error("Offline"))
+  const update = vi.spyOn(platformClient.providers, "update").mockImplementation(async (_, changes) => {
+    changed()
+    changed()
+    return { ...provider, ...changes }
+  })
+  await view.get('[data-provider-id="codex"] [data-provider-open]').trigger("click")
+  await view.get('[name="provider-name"]').setValue("New title")
+  await view.get("form").trigger("submit")
+  await flushPromises()
+  expect(view.find("form").exists()).toBe(false)
+  expect(view.text()).toContain("New title")
+  expect(button(view, "Add provider").attributes("disabled")).toBeUndefined()
+  stale.resolve(structuredClone(snapshot))
+  await flushPromises()
+  expect(view.text()).toContain("New title")
+  expect(view.text()).toContain("Offline")
+  expect(list).toHaveBeenCalledTimes(3)
+  expect(update).toHaveBeenCalledOnce()
+})
+
+test("an old Team's list failure cannot replace the current Team's providers", async () => {
+  const teamId = ref("first")
+  const view = mount(AgentsSettings, { attachTo: document.body, global: {
+    stubs: { teleport: { inheritAttrs: false, template: "<slot />" } },
+    plugins: [createPinia(), i18n],
+    provide: { [accountSessionKey as symbol]: { teamId, machines: ref(fleet.machines), machine: ref(fleet.machines[0]) } },
+  } })
+  wrapper = view
+  await flushPromises()
+  const held = Promise.withResolvers<ProviderSnapshot>()
+  vi.mocked(platformClient.providers.list).mockReturnValueOnce(held.promise)
+  vi.spyOn(platformClient.providers, "update").mockImplementation(async (_, changes) => ({ ...provider, ...changes }))
+  await view.get('[data-provider-open]').trigger("click")
+  await view.get('[name="provider-name"]').setValue("Saved on first")
+  await view.get("form").trigger("submit"); await flushPromises()
+  expect(view.text()).toContain("Saved on first")
+  snapshot.providers[0]!.name = "On second"
+  teamId.value = "second"; await flushPromises()
+  held.reject(new Error("Old team failed")); await flushPromises()
+  expect(view.text()).toContain("On second")
+  expect(view.text()).not.toContain("Old team failed")
+  expect(view.text()).not.toContain("Saved on first")
 })
 
 test("offers workspace import after adding Codex and skipping retains the provider", async () => {

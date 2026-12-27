@@ -13,13 +13,14 @@ interface Options {
   views: Ref<Record<string, AgentSessionView>>
   journal: Pick<ReturnType<typeof useAgentSessionJournal>, "journalTail" | "ordered" | "showTail" | "previewAfter">
   cache?: Pick<ConversationCache, "readPage" | "writePage">
+  online(): boolean
   anchors: Map<string, string>
   pendingRepair(id: string): Promise<void> | undefined
   range(id: string, active: () => boolean): HistoryRange
 }
 
 /** Reader pages never populate the live journal or run command side effects. */
-export function useAgentHistoryWindow({ views, journal, cache, anchors, pendingRepair, range }: Options) {
+export function useAgentHistoryWindow({ views, journal, cache, anchors, online, pendingRepair, range }: Options) {
   const requests = new Map<string, { mayPublish?: () => boolean }>()
   const printing = new Map<string, Pick<AgentSessionView, "events" | "hasEarlier" | "hasLater" | "historyAfter">>()
 
@@ -43,7 +44,13 @@ export function useAgentHistoryWindow({ views, journal, cache, anchors, pendingR
       : []
     if (sequenceCompare(after, floor) >= 0) return live
     const end = sequenceCompare(through, floor) > 0 ? floor : through
-    const cached = await cache?.readPage?.(id, after, end)
+    const lookup = cache?.readPage?.(id, after, end).catch(() => undefined)
+    // Let a local hit avoid a round trip. Online, a congested storage
+    // queue gets at most one frame before the range reader takes over.
+    let timer: number | undefined
+    const cached = lookup && online()
+      ? await Promise.race([lookup, new Promise<undefined>(resolve => { timer = window.setTimeout(resolve, 16) })]).finally(() => window.clearTimeout(timer))
+      : await lookup
     if (!active()) return []
     if (cached) stageHistory(read.staged, cached, direction)
     else {
@@ -65,7 +72,7 @@ export function useAgentHistoryWindow({ views, journal, cache, anchors, pendingR
         deadline = performance.now() + mainThreadBudgetMs
       }
     }
-    if (!cached) await cache?.writePage?.(id, events)
+    if (!cached) void cache?.writePage?.(id, events).catch(() => {})
     return stop === end ? events.concat(live) : events
   }
 

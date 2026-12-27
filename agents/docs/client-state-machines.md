@@ -19,6 +19,27 @@
 
 The account and roster witnesses exercise the same completion orders as their implementation regressions. Browser cookie changes made by another process, OS callback timing, network behavior and third-party authentication require integration evidence beyond these finite models.
 
+## Independent UI work
+
+The numbers identify the December 2026 responsiveness audit. Each row defines
+what can proceed during a slow or failed operation and what still gates a write.
+The [replay suite](control-plane-verification.md#sync-replay) drives real stores
+and draft logic for 03–05. The other UI models check ordering separately from
+the component and service tests. They do not measure latency or prove progress
+while a peer remains unavailable.
+
+| Audit | Interaction and ordering | Quint and implementation evidence |
+| --- | --- | --- |
+| 01, 12 | Capture the repository and checkout before a write. Validate again at the daemon. Push follows a confirmed commit. Status can publish while diffs and log are pending. | [Git](../../specs/ui_git.qnt), [panel](../../packages/components/src/components/source-control/SourceControlPanel.test.ts), [daemon](../../apps/daemon/src/git/operations.test.ts) |
+| 02, 06 | Changing the selection retires a quota decision, including a return to the same Session. A lookup, unrelated backlog action or provider discovery can overlap input. An explicit configuration change still gates it. | [Intent](../../specs/ui_session_intent.qnt), [restore](../../packages/components/src/views/SessionRestore.test.ts), [composer](../../packages/components/src/AgentFlow.test.ts) |
+| 03, 04 | Publish a contiguous range after validating reader ownership. Online reads give the disposable cache 16 ms before requesting the range. A lookup failure stays with the command. Saves remain ordered with removal and owner clearing. | [Reader dependencies](../../specs/client_session_dependencies.qnt), [store](../../packages/components/src/stores/agent-sessions.test.ts), [cache](../../packages/components/src/services/conversation-cache.test.ts) |
+| 05 | The assigned Session owns the first prompt. Navigation failure cannot suppress delivery. A failed send leaves recoverable input and keeps the original operation identity when a command was issued. | [Creation](../../specs/client_session_creation.qnt), [draft](../../packages/components/src/test/session-submission.quint.test.ts) |
+| 07, 13, 17 | Read independent summaries concurrently. Keep edits and archive actions with the original resource. Window archived rows using the current location index. | [Catalog](../../specs/ui_catalog.qnt), [fleet](../../packages/components/src/stores/fleet.test.ts), [archive](../../packages/components/src/views/ArchivedSessionsView.test.ts) |
+| 08, 09 | Bound decoding and search work. Recheck the selected file, query, row and reader at asynchronous boundaries. User scroll can supersede a delayed jump. | [Bytes](../../specs/ui_renderer_bytes.qnt), [navigation](../../specs/ui_renderer.qnt), [search](../../packages/components/src/components/session/SessionConversationPane.search.test.ts) |
+| 10, 11 | Navigation owns the destination. Transfer completion invalidates the affected directory. Each job owns cancellation, commit and cleanup. | [Transfer](../../specs/ui_transfer.qnt), [client](../../packages/client/src/file-transfers.test.ts), [panel](../../packages/components/src/components/files/FileTransferPanel.test.ts) |
+| 14–16 | Merge acknowledged provider saves before refreshing. Recheck live paths when retrying an import. Admit at most two imports or three terminal closes concurrently and keep failures per item. | [Batch](../../specs/ui_batch.qnt), [import](../../packages/components/src/components/settings/ProviderWorkspaceImportDialog.test.ts), [terminal](../../packages/components/src/components/terminal/TerminalWorkspace.test.ts) |
+| 18, 19 | Merge unread markers before storage and drain on teardown. Initial BYOA registration precedes delivery. Later metadata updates coalesce independently of input. | [Persistence](../../specs/ui_renderer_persistence.qnt), [intent](../../specs/ui_session_intent.qnt), [summaries](../../packages/components/src/composables/useWorkspaceAgentSummary.test.ts), [BYOA](../../packages/components/src/components/super-agent/SuperAgentByoaPane.test.ts) |
+
 ## Electron renderer commands
 
 The [preload](../../apps/desktop/src/preload/index.ts) bridges Eventa messages for host services. [Main](../../apps/desktop/src/main/core/ipc.ts) checks the sender frame and renderer URL before dispatch. The [renderer](../../apps/desktop/src/renderer/src/desktop-api.ts) leaves Machine operations to the selected registration. The names below omit the common `deskfleet:` prefix.

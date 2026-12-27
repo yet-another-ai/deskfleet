@@ -1,6 +1,7 @@
 import type { AgentEvent, AgentInput, AgentSnapshot } from "@deskfleet/protocol/agent"
 import { groupTranscript, projectConversation, readableValue, type ConversationStep, type TranscriptEntry } from "./agent-conversation.ts"
 import { isRemoteMcpTool } from "./remote-mcp-tool.ts"
+import { mainThreadBudgetMs, yieldToMain } from "./yield-to-main.ts"
 
 export interface SessionSearchOptions { caseSensitive: boolean; wholeWord: boolean; regex: boolean }
 export interface SessionSearchMatch {
@@ -230,11 +231,12 @@ export function clearSessionSearchHighlights(container?: HTMLElement | null): vo
   CSS.highlights.delete(SESSION_SEARCH_HIGHLIGHT_ACTIVE)
 }
 
-function collectEntryRanges(el: HTMLElement, regex: RegExp, wholeWord: boolean): Range[] {
+function* collectEntryRanges(el: HTMLElement, regex: RegExp, wholeWord: boolean, limit: number): Generator<void, Range[]> {
   const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
   const segments: { node: Text; start: number; end: number }[] = []
-  let buffer = ""
+  let buffer = "", visited = 0
   for (let current = walker.nextNode(); current; current = walker.nextNode()) {
+    if (++visited % 32 === 0) yield
     const node = current as Text, parent = node.parentElement
     if (!node.data.length || !parent || parent.closest("[data-message-actions], [aria-hidden='true'], script, style")) continue
     const owner = parent.closest<HTMLElement>("[data-conversation-entry]")
@@ -243,65 +245,83 @@ function collectEntryRanges(el: HTMLElement, regex: RegExp, wholeWord: boolean):
   }
   if (!segments.length) return []
 
-  const locate = (offset: number, preferEnd: boolean) => {
-    const seg = segments.find(s => preferEnd ? offset <= s.end : offset < s.end) ?? segments.at(-1)!
-    return { node: seg.node, offset: Math.max(0, Math.min(offset - seg.start, seg.node.data.length)) }
-  }
+  // RegExp matches are ordered and non-overlapping. Advance through the text
+  // segments once, taking the next node for a start exactly on a boundary.
+  let index = 0
   const ranges: Range[] = []
   for (const hit of iterateMatches(buffer, regex, wholeWord)) {
-    const start = locate(hit.start, false), end = locate(hit.end, true)
-    try {
-      const range = new Range()
-      range.setStart(start.node, start.offset)
-      range.setEnd(end.node, end.offset)
-      ranges.push(range)
-    } catch { /* DOM changed mid-walk */ }
+    while (segments[index]!.end <= hit.start) ++index
+    const start = segments[index]!
+    while (segments[index]!.end < hit.end) ++index
+    const end = segments[index]!
+    const range = new Range()
+    range.setStart(start.node, hit.start - start.start)
+    range.setEnd(end.node, hit.end - end.start)
+    ranges.push(range)
+    if (ranges.length === limit) break
+    if (ranges.length % 32 === 0) yield
   }
   return ranges
 }
 
-/** Applies CSS Custom Highlight API ranges (or fallback `[data-search-located]` outline) and optionally scrolls into view. */
-export function applySessionSearchHighlights(
+/** A query owns its range cache. Detached virtual rows can be collected, and
+ * a cancelled slice may never replace a newer query's CSS highlights. */
+export async function applySessionSearchHighlights(
   container: HTMLElement,
   regex: RegExp,
   wholeWord: boolean,
+  cache: WeakMap<HTMLElement, Range[]>,
+  current: () => boolean,
   activeMatch?: SessionSearchMatch,
   scrollViewport?: HTMLElement,
-): void {
-  clearSessionSearchHighlights(container)
+): Promise<boolean> {
+  const activeElement = activeMatch && (
+    container.querySelector<HTMLElement>(`[data-conversation-entry="${CSS.escape(activeMatch.entryId)}"]`)
+    ?? container.querySelector<HTMLElement>(`[data-conversation-row="${CSS.escape(activeMatch.rowId)}"]`)
+  )
   const allRanges: Range[] = []
   let activeRange: Range | undefined
-  let activeElement: HTMLElement | undefined
-
-  const collect = (el: HTMLElement, isActive: boolean) => {
-    const ranges = collectEntryRanges(el, regex, wholeWord)
-    allRanges.push(...ranges)
-    if (isActive) {
-      activeElement = el
-      if (ranges.length && activeMatch) activeRange = ranges[Math.min(activeMatch.occurrenceInEntry, ranges.length - 1)]
+  if (hasCustomHighlights()) {
+    let deadline = performance.now() + mainThreadBudgetMs
+    const entries = new Set<HTMLElement>()
+    // Give the active row first claim on the budget, even on a dense page.
+    if (activeElement) entries.add(activeElement)
+    for (const el of container.querySelectorAll<HTMLElement>("[data-conversation-entry]")) entries.add(el)
+    for (const el of entries) {
+      const limit = MAX_SESSION_SEARCH_MATCHES - allRanges.length
+      if (!limit) break
+      let ranges = cache.get(el)
+      if (!ranges) {
+        const walk = collectEntryRanges(el, regex, wholeWord, limit)
+        for (;;) {
+          if (performance.now() >= deadline) {
+            await yieldToMain()
+            if (!current()) return false
+            deadline = performance.now() + mainThreadBudgetMs
+          }
+          const part = walk.next()
+          if (part.done) { ranges = part.value; break }
+        }
+        // A partial result cannot be reused if this row becomes active next.
+        if (ranges.length < limit && el.hasAttribute("data-conversation-entry")) cache.set(el, ranges)
+      }
+      allRanges.push(...(ranges.length > limit ? ranges.slice(0, limit) : ranges))
+      if (activeMatch && el === activeElement) activeRange = ranges[Math.min(activeMatch.occurrenceInEntry, ranges.length - 1)]
     }
   }
-  for (const el of container.querySelectorAll<HTMLElement>("[data-conversation-entry]")) {
-    collect(el, !!activeMatch && el.dataset.conversationEntry === activeMatch.entryId)
-  }
-  if (activeMatch && !activeElement) {
-    const fallback = container.querySelector<HTMLElement>(`[data-conversation-row="${CSS.escape(activeMatch.rowId)}"]`)
-    if (fallback) collect(fallback, true)
-  }
+  if (!current()) return false
+  const rect = scrollViewport && activeRange?.getBoundingClientRect()
+  const scrollTop = scrollViewport && rect && (rect.height > 0 || rect.width > 0)
+    ? rect.top - scrollViewport.getBoundingClientRect().top + scrollViewport.scrollTop - scrollViewport.clientHeight / 2 + rect.height / 2
+    : undefined
 
-  const custom = hasCustomHighlights()
-  if (custom) {
-    if (allRanges.length) { const h = new Highlight(...allRanges); h.priority = 0; CSS.highlights.set(SESSION_SEARCH_HIGHLIGHT_ALL, h) }
-    if (activeRange) { const h = new Highlight(activeRange); h.priority = 1; CSS.highlights.set(SESSION_SEARCH_HIGHLIGHT_ACTIVE, h) }
+  clearSessionSearchHighlights(container)
+  if (allRanges.length) { const h = new Highlight(...allRanges); h.priority = 0; CSS.highlights.set(SESSION_SEARCH_HIGHLIGHT_ALL, h) }
+  if (activeRange) { const h = new Highlight(activeRange); h.priority = 1; CSS.highlights.set(SESSION_SEARCH_HIGHLIGHT_ACTIVE, h) }
+  else if (activeElement) activeElement.dataset.searchLocated = "true"
+  if (scrollViewport) {
+    if (scrollTop === undefined) activeElement?.scrollIntoView({ block: "center", behavior: "instant" })
+    else scrollViewport.scrollTo({ top: Math.max(0, scrollTop), behavior: "instant" })
   }
-  if (activeElement && (!custom || !activeRange)) activeElement.dataset.searchLocated = "true"
-  if (!scrollViewport) return
-
-  const rect = activeRange?.getBoundingClientRect()
-  if (rect && (rect.height > 0 || rect.width > 0)) {
-    const top = rect.top - scrollViewport.getBoundingClientRect().top + scrollViewport.scrollTop
-    scrollViewport.scrollTo({ top: Math.max(0, top - scrollViewport.clientHeight / 2 + rect.height / 2), behavior: "instant" })
-  } else {
-    activeElement?.scrollIntoView({ block: "center", behavior: "instant" })
-  }
+  return true
 }

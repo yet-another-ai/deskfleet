@@ -178,16 +178,15 @@ test("restoring a Session requires confirmation and then opens its conversation"
   expect(page().find('[role="dialog"]').exists()).toBe(false)
 })
 
-test("restore failure remains in the confirmation for retry and cancellation leaves the Session archived", async () => {
+test("restore failure stays on the affected row until retry, which still requires confirmation", async () => {
   const { agents, router, restore } = await render()
   restore.mockRejectedValueOnce(new Error("Machine disconnected"))
   await wrapper!.get(`[data-restore-session="${sessionId}"]`).trigger("click"); await flushPromises()
   await page().get("[data-confirm-restore]").trigger("click"); await flushPromises()
-  expect(page().get('[role="dialog"] [role="alert"] pre').text()).toBe("Machine disconnected")
+  expect(page().get('[data-archived-session] [role="alert"]').text()).toContain("Machine disconnected")
   expect(router.currentRoute.value.name).toBe("archived-sessions")
   expect(agents.sessions[sessionId]!.archiveState).toBe("archived")
-  await page().get('[role="dialog"]').trigger("keydown", { key: "Escape" }); await flushPromises()
-  await vi.waitFor(() => expect(page().find('[role="dialog"]').exists()).toBe(false))
+  expect(page().find('[role="dialog"]').exists()).toBe(false)
   await wrapper!.get(`[data-restore-session="${sessionId}"]`).trigger("click"); await flushPromises()
   expect(page().find('[role="alert"]').exists()).toBe(false)
   await page().get("[data-confirm-restore]").trigger("click"); await flushPromises()
@@ -276,16 +275,48 @@ test("an in-flight restore cannot submit twice or pull the user back after leavi
   const response = deferred<void>()
   restore.mockImplementation(() => response.promise)
   await wrapper!.get(`[data-restore-session="${sessionId}"]`).trigger("click"); await flushPromises()
-  await page().get("[data-confirm-restore]").trigger("click")
-  await page().get("[data-confirm-restore]").trigger("click")
-  await page().get('[role="dialog"]').trigger("keydown", { key: "Escape" }); await flushPromises()
+  const confirm = page().get("[data-confirm-restore]")
+  await confirm.trigger("click")
+  await confirm.trigger("click")
   expect(restore).toHaveBeenCalledOnce()
-  expect(wrapper!.get('nav[aria-label="Machine"] button').attributes("disabled")).toBeDefined()
-  expect(page().find('[role="dialog"]').exists()).toBe(true)
+  expect(wrapper!.get('nav[aria-label="Machine"] button').attributes("disabled")).toBeUndefined()
+  expect(page().find('[role="dialog"]').exists()).toBe(false)
+  expect(wrapper!.get("[data-archived-session]").attributes("aria-busy")).toBe("true")
   await router.push("/"); await flushPromises()
   response.resolve(); await flushPromises()
   expect(router.currentRoute.value.name).toBe("new-session")
   expect(page().find('[role="dialog"]').exists()).toBe(false)
+})
+
+test("a pending deletion leaves other rows usable and cannot dismiss their confirmation", async () => {
+  const { agents, remove } = await render()
+  agents.sessions["32"] = { ...agents.sessions[sessionId]!, id: "32", title: "Another session" }
+  const response = deferred<void>()
+  remove.mockImplementationOnce(() => response.promise)
+  await wrapper!.get(`[data-delete-session="${sessionId}"]`).trigger("click"); await flushPromises()
+  page().get<HTMLButtonElement>("[data-confirm-delete]").element.click()
+  await flushPromises()
+  expect(remove).toHaveBeenCalledExactlyOnceWith(sessionId)
+  expect(wrapper!.get(`[data-delete-session="${sessionId}"]`).attributes("aria-disabled")).toBe("true")
+  await wrapper!.get('[data-restore-session="32"]').trigger("click"); await flushPromises()
+  response.resolve(); await flushPromises()
+  expect(page().find("[data-confirm-restore]").exists()).toBe(true)
+})
+
+test.each([1000, 10000])("only resolves and mounts an initial window of %i archived summaries", async count => {
+  const { agents, fleet } = await render({ empty: true })
+  const find = vi.spyOn(fleet, "findSession")
+  const summary = { ...agentSnapshot().session, workspaceId, archiveState: "archived" as const }
+  agents.sessions = Object.fromEntries(Array.from({ length: count }, (_, index) => {
+    const id = String(index + 1)
+    return [id, { ...summary, id, updatedAt: id.padStart(5, "0") }]
+  }))
+  await flushPromises()
+  const rows = wrapper!.findAll("[data-archived-session]")
+  expect(rows[0]!.attributes("data-archived-session")).toBe(String(count))
+  expect(rows[0]!.attributes("aria-setsize")).toBe(String(count))
+  expect(rows.length).toBeLessThanOrEqual(64)
+  expect(find.mock.calls.length).toBeLessThan(count)
 })
 
 test("archive Machine tabs show the selected machine and allow selecting an offline machine", async () => {

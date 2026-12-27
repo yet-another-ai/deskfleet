@@ -135,6 +135,11 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
 
   const { operations, completeOperation, commandReceived, mutation, checkOperation, reconcileOperations } = useAgentSessionOperations({
     call, drafts, draftAttachments, draftMentions, draftErrors, sessionUpdated, snapshotReceived,
+    deleted(sessionId) {
+      deletedSessions.add(sessionId)
+      refreshes.delete(sessionId)
+      forgetSession(sessionId)
+    },
     async refreshActive(id) {
       // A delayed receipt still settles its draft, but cannot take the reader
       // away from a different Session or reactivate a released history.
@@ -509,6 +514,7 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
   }
   const { pageHistory, finishPrint, cancelPages, scanHistory, setHistoryAnchor } = useAgentHistoryWindow({
     views, journal: historyJournal, cache, anchors, range: historyRange, pendingRepair: id => reads.get(id),
+    online: () => state.value === "connected" || !!api.history?.available(),
   })
   async function checkpoint(id: string, history?: typeof api.history) {
     if (!history) return { snapshot: await call("_deskfleet/session/subscribe", { sessionId: id }) }
@@ -779,7 +785,7 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
       if (disposed || views.value[id] !== current) return
       current.loading = false
       scheduleCacheWrite(id)
-      await reconcileOperations(id)
+      reconcileOperations(id, () => !disposed && generation === connectionGeneration && !deletedSessions.has(id))
     })().catch(async reason => {
       await cached
       await retained
@@ -1011,23 +1017,35 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
     }
     snapshotReceived(await mutation("_deskfleet/session/yolo", { sessionId, enabled }))
   }
-  async function archive(sessionId: string): Promise<void> {
+  // Double clicks and a second surface share the original command. If its
+  // outcome is unknown, consult the ledger before retrying the same intent.
+  const lifecycle = new Map<string, { method: string; done: Promise<void> }>()
+  function changeLifecycle(sessionId: string, method: "_deskfleet/session/archive" | "_deskfleet/session/restore" | "_deskfleet/session/delete", run: () => Promise<void>): Promise<void> {
+    const active = lifecycle.get(sessionId)
+    if (active) return active.method === method ? active.done : active.done.then(() => changeLifecycle(sessionId, method, run))
+    if (deletedSessions.has(sessionId)) return method === "_deskfleet/session/delete" ? Promise.resolve() : Promise.reject(new Error("Session deleted"))
+    const pending = Object.values(operations.value).find(op => op.sessionId === sessionId &&
+      (op.method === "_deskfleet/session/archive" || op.method === "_deskfleet/session/restore" || op.method === "_deskfleet/session/delete"))
+    // A conflicting click cannot implicitly replay a destructive command
+    // whose response was lost. Keep its original Check result action.
+    if (pending && pending.method !== method) return Promise.reject(new Error(pending.error ?? pending.method))
+    const done = (pending ? checkOperation(pending.operationId).then(() => {}) : run()).finally(() => lifecycle.delete(sessionId))
+    lifecycle.set(sessionId, { method, done })
+    return done
+  }
+  const archive = (sessionId: string) => changeLifecycle(sessionId, "_deskfleet/session/archive", async () => {
     const track = captureAnalyticsContext()
     sessionUpdated(await mutation("_deskfleet/session/archive", { sessionId }))
     track("session_action", { action: "archive", outcome: "success" })
-  }
-  async function restore(sessionId: string): Promise<void> {
+  })
+  const restore = (sessionId: string) => changeLifecycle(sessionId, "_deskfleet/session/restore", async () => {
     const track = captureAnalyticsContext()
     const session = sessions.value[sessionId]
     sessionUpdated(await capacityAction("restore", session ? { context: session.context, scope: session.workspaceId ? "workspace" : "machine" } : {}, () => mutation("_deskfleet/session/restore", { sessionId }), track))
-  }
-  async function remove(sessionId: string): Promise<void> {
+  })
+  const remove = (sessionId: string) => changeLifecycle(sessionId, "_deskfleet/session/delete", async () => {
     await mutation("_deskfleet/session/delete", { sessionId })
-    // Only an acknowledged deletion can exclude future snapshots and events.
-    deletedSessions.add(sessionId)
-    refreshes.delete(sessionId)
-    forgetSession(sessionId)
-  }
+  })
   function forgetSession(sessionId: string): void {
     unsubscribe(sessionId, "all")
     cancelPages(sessionId)

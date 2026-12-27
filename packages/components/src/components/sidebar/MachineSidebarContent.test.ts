@@ -1,6 +1,8 @@
 import { flushPromises, mount } from "@vue/test-utils"
 import { createPinia, disposePinia, setActivePinia } from "pinia"
 import { afterEach, expect, test, vi } from "vitest"
+import { client } from "@deskfleet/client/platform"
+import { catalogFixture } from "../../test/catalog.ts"
 import { useAgentSessionsStore } from "../../stores/agent-sessions.ts"
 import { useFleetStore } from "../../stores/fleet.ts"
 import { useProvidersStore } from "../../stores/providers.ts"
@@ -22,9 +24,9 @@ test("marks automatic on-mount machine sidebar refreshes as background requests"
   const agents = useAgentSessionsStore()
   const providers = useProvidersStore()
   const terminals = useTerminalsStore()
-  vi.spyOn(fleet, "refreshLocal").mockImplementation(async () => {
-    fleet.localDesktopTarget = { ...fleet.localDesktopTarget, online: true }
-  })
+  vi.spyOn(client.desktop, "target").mockResolvedValue({ ...fleet.localDesktopTarget, online: true })
+  const inventory = Promise.withResolvers<ReturnType<typeof catalogFixture>>()
+  vi.spyOn(client.catalog, "list").mockReturnValue(inventory.promise)
   vi.spyOn(agents, "refresh").mockResolvedValue()
   vi.spyOn(providers, "refresh").mockResolvedValue()
   vi.spyOn(terminals, "refresh").mockResolvedValue()
@@ -36,8 +38,12 @@ test("marks automatic on-mount machine sidebar refreshes as background requests"
     },
   })
   await flushPromises()
-  expect(fleet.refreshLocal).toHaveBeenCalledWith({ background: true })
+  expect(client.desktop.target).toHaveBeenCalledWith({ background: true })
+  expect(client.catalog.list).toHaveBeenCalledWith({ background: true })
+  expect(fleet.catalog).toBeNull()
   expect(agents.refresh).toHaveBeenCalledWith(undefined, { background: true })
   expect(providers.refresh).toHaveBeenCalledWith({ background: true })
+  inventory.resolve(catalogFixture())
+  await flushPromises()
   wrapper.unmount()
 })

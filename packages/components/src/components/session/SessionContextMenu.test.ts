@@ -6,6 +6,7 @@ import { h } from "vue"
 import { createMemoryHistory, createRouter, RouterLink } from "vue-router"
 import { getClient } from "@deskfleet/client/platform"
 import { platformClientKey } from "../../composables/usePlatformClient.ts"
+import * as limits from "../../composables/useActiveSessionLimit.ts"
 import { i18n } from "../../i18n/index.ts"
 import { agentSnapshot } from "../../test/agent.ts"
 import { useAgentSessionsStore } from "../../stores/agent-sessions.ts"
@@ -232,13 +233,89 @@ test("rename operates on the clicked session, retains failures, and restores row
   await dialog.get("input").setValue("  Payment investigation  ")
   await dialog.get("form").trigger("submit"); await flushPromises()
   expect(rename).toHaveBeenCalledExactlyOnceWith("30", "Payment investigation")
-  expect(dialog.get('[role="alert"]').text()).toBe("Connection lost")
-  expect(dialog.get("input").element.value).toBe("  Payment investigation  ")
+  expect(page().find('[role="dialog"]').exists()).toBe(false)
+  expect(page().get('[role="alert"]').text()).toContain("Connection lost")
+  await page().get('[role="alert"] button').trigger("click"); await flushPromises()
+  const retry = page().get('[role="dialog"]')
+  expect(retry.get("input").element.value).toBe("  Payment investigation  ")
   expect(router.currentRoute.value.params.sessionId).toBe("31")
-  await dialog.get("form").trigger("submit"); await flushPromises()
+  await retry.get("form").trigger("submit"); await flushPromises()
   expect(rename).toHaveBeenCalledTimes(2)
   await vi.waitFor(() => expect(page().find('[role="dialog"]').exists()).toBe(false))
   await vi.waitFor(() => expect(document.activeElement).toBe(row.element))
+})
+
+test("a late rename failure preserves the newer draft while only one request is allowed", async () => {
+  const { row, rename } = await render()
+  const first = Promise.withResolvers<void>()
+  rename.mockReturnValueOnce(first.promise)
+  async function edit(value: string) {
+    await row.trigger("contextmenu", { button: 2 }); await flushPromises()
+    await item("Rename session").trigger("click"); await flushPromises()
+    await page().get("input").setValue(value)
+    await page().get("form").trigger("submit"); await flushPromises()
+  }
+  await edit("First")
+  expect(page().find('[role="dialog"]').exists()).toBe(false)
+  await edit("Second")
+  expect(rename).toHaveBeenCalledExactlyOnceWith("30", "First")
+  first.reject(new Error("Connection lost"))
+  await flushPromises()
+  expect(page().get("input").element.value).toBe("Second")
+  await page().get("form").trigger("submit"); await flushPromises()
+  expect(rename).toHaveBeenLastCalledWith("30", "Second")
+})
+
+test.each(["another row", "same row", "reused row"])("restore quota completion after a new choice (%s)", async choice => {
+  const quota = Promise.withResolvers<boolean>()
+  const limit = vi.spyOn(limits, "useActiveSessionLimit").mockReturnValueOnce({ isReached: () => quota.promise })
+  const { router, row, restore } = await render(false, false, "archived")
+  limit.mockRestore()
+  const other = mount(SessionContextMenu, {
+    attachTo: document.body,
+    props: { sessionId: "32", title: "Other session", context: "directory", archiveState: "active" },
+    slots: { default: () => h("button", "Other session") },
+    global: { plugins: [pinia, router, i18n] },
+  })
+  try {
+    await row.trigger("contextmenu", { button: 2 }); await flushPromises()
+    await item("Restore session").trigger("click"); await flushPromises()
+    expect(page().find('[role="dialog"]').exists()).toBe(false)
+    if (choice === "reused row") {
+      await wrapper!.setProps({ sessionId: "33" })
+      await wrapper!.setProps({ sessionId: "30" })
+    } else {
+      const target = choice === "another row" ? other.get("button") : row
+      await target.trigger("contextmenu", { button: 2 }); await flushPromises()
+      await item("Rename session").trigger("click"); await flushPromises()
+      await page().get('[role="dialog"] input').trigger("keydown", { key: "Escape" }); await flushPromises()
+      await vi.waitFor(() => expect(page().find('[role="dialog"]').exists()).toBe(false))
+    }
+    quota.resolve(false)
+    await flushPromises()
+    if (choice === "another row") {
+      expect(page().get('[role="dialog"]').text()).toContain("Restore this session?")
+      await page().get('[role="dialog"] .ui-button-primary').trigger("click"); await flushPromises()
+      expect(restore).toHaveBeenCalledExactlyOnceWith("30")
+    } else {
+      expect(page().find('[role="dialog"]').exists()).toBe(false)
+      expect(restore).not.toHaveBeenCalled()
+    }
+  } finally { other.unmount() }
+})
+
+test("an archive failure on the row retries through confirmation", async () => {
+  const { row, archive } = await render()
+  archive.mockRejectedValueOnce(new Error("Machine unavailable"))
+  await row.trigger("contextmenu", { button: 2 }); await flushPromises()
+  await item("Archive session").trigger("click"); await flushPromises()
+  await page().get('[role="dialog"] .ui-button-primary').trigger("click"); await flushPromises()
+  expect(page().get('[role="alert"]').text()).toContain("Machine unavailable")
+  await page().get('[role="alert"] button').trigger("click"); await flushPromises()
+  expect(archive).toHaveBeenCalledOnce()
+  await page().get('[role="dialog"] .ui-button-primary').trigger("click"); await flushPromises()
+  expect(archive).toHaveBeenCalledTimes(2)
+  expect(page().find('[role="alert"]').exists()).toBe(false)
 })
 
 test.each([

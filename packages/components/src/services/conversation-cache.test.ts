@@ -140,6 +140,21 @@ test("a failed queued serialization leaves subsequent cache operations usable", 
   } finally { vi.unstubAllGlobals() }
 })
 
+test("a row beyond the read budget cannot displace readable pages", async () => {
+  vi.resetModules()
+  const { createConversationCache } = await import("./conversation-cache.ts")
+  const fake = storage()
+  try {
+    const cache = createConversationCache("owner", "machine")
+    const snapshot = agentSnapshot()
+    await cache.write("30", { snapshot, events: [] })
+    snapshot.session.title = "x".repeat(1024 * 1024)
+    await cache.write("30", { snapshot, events: [] })
+    expect(fake.rows.size).toBe(0)
+    expect(fake.changes).toEqual(['put:["owner","machine","30"]', 'delete:["owner","machine","30"]'])
+  } finally { vi.unstubAllGlobals() }
+})
+
 test("reads overlapping pages independently of the tail and never crosses a gap or scope", async () => {
   vi.resetModules()
   const { createConversationCache, clearConversationOwner } = await import("./conversation-cache.ts")

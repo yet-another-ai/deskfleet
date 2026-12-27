@@ -42,7 +42,7 @@ const pendingProviderName = computed(() => providers.providers.find(provider => 
 const currentProviderName = computed(() => selectedProvider.value?.name ?? providerId.value ?? "")
 const providerUnavailable = computed(() => !!(props.sessionId || props.providerId) && providers.loaded && !selectedProvider.value)
 const periodicTableOpen = ref(false)
-const { configuration, expanded, loading, error, modelName, modelValue, requestedModel, reasoningEffort, modeName, ensureLoaded, toggle, changeModel, changeReasoningEffort, changeMode, changeConfigOption, reload, discover } = useAgentConfiguration(
+const { configuration, expanded, loading, changing, error, modelName, modelValue, requestedModel, reasoningEffort, modeName, ensureLoaded, toggle, changeModel, changeReasoningEffort, changeMode, changeConfigOption, reload, discover } = useAgentConfiguration(
   () => ({ workspaceId: props.workspaceId, sessionId: props.sessionId, providerId: providerId.value }),
   draftSelection,
   () => periodicTableOpen.value && isAntigravity.value,
@@ -52,7 +52,9 @@ watch(isAntigravity, value => { if (!value) periodicTableOpen.value = false }, {
 const currentModelId = computed(() => modelValue.value ?? (!props.sessionId && draftSelection.value.provider === providerId.value ? draftSelection.value.model : undefined))
 const activeGeminiElement = computed(() => isAntigravity.value ? findGemini4ElementById(configuration.value?.models?.options ?? [], currentModelId.value) : null)
 const providerPending = computed(() => !selectedProvider.value && !configuration.value && !providerUnavailable.value)
-watch(loading, value => emit("loading", value), { immediate: true })
+// Reading the menu or discovering completions cannot change delivery.
+const switching = ref(false)
+watch(() => switching.value || (loading.value && changing.value), value => emit("loading", value), { immediate: true, flush: "sync" })
 watch(configuration, value => emit("configuration", value), { immediate: true })
 defineExpose({ discover })
 const root = useTemplateRef<InstanceType<typeof UiDropdownMenu>>("root")
@@ -190,7 +192,9 @@ function choose(control: Control, value: string): void {
 async function confirmSwitch(): Promise<void> {
   const provider = pendingProvider.value
   if (!provider || !props.sessionId) return
-  await agents.switchAgent(props.sessionId, provider)
+  switching.value = true
+  try { await agents.switchAgent(props.sessionId, provider) }
+  finally { switching.value = false }
 }
 function openPeriodicTable(): void {
   if (!isAntigravity.value || props.disabled || !sessionReady.value) return
