@@ -133,6 +133,62 @@ test("a short page accepts an outward wheel while an automatic fill is still pen
   } finally { wrapper.unmount() }
 })
 
+test.each(["earlier", "later"] as const)("a failed locate still allows paging %s", async direction => {
+  const { wrapper, view, history, page, root } = await setup()
+  try {
+    view.hasLater = true
+    page.mockImplementationOnce(async () => { view.pageError = { message: "offline" }; return false })
+    expect(await history.locate("message-2")).toBe(false)
+    Object.defineProperties(root, { clientHeight: { value: 600 }, scrollHeight: { value: 600 } })
+    history.edge(direction, new WheelEvent("wheel", { deltaY: direction === "earlier" ? -70 : 70 }))
+    expect(page.mock.calls.map(call => call[1])).toEqual([{ seq: "2" }, direction])
+  } finally { wrapper.unmount() }
+})
+
+test("a late restore cannot replace the next Session's retry action", async () => {
+  const { wrapper, view, source, history, page } = await setup()
+  try {
+    const read = Promise.withResolvers<boolean>()
+    page.mockReturnValueOnce(read.promise)
+    const old = history.restore({ row: "input-12", seq: "2", offset: -20 })
+    const snapshot = agentSnapshot()
+    snapshot.session.id = "31"
+    const next = reactive<AgentSessionView>({ ...view, snapshot })
+    source.value = { ...source.value!, view: next }
+    await nextTick()
+    page.mockImplementationOnce(async () => {
+      next.pageError = { message: "offline", direction: "earlier" }
+      return false
+    })
+    await history.page("earlier")
+    read.resolve(false)
+    await old
+    await history.retry()
+    expect(page.mock.calls.map(([id, target]) => [id, target])).toEqual([
+      ["30", { seq: "2" }], ["31", "earlier"], ["31", "earlier"],
+    ])
+  } finally { wrapper.unmount() }
+})
+
+test("an upward wheel supersedes a jump to latest waiting on missing events", async () => {
+  const { wrapper, view, history, page, root } = await setup()
+  try {
+    view.hasLater = true
+    const read = Promise.withResolvers<void>()
+    page.mockImplementationOnce(async (_id, _target, _prepare, mayPublish) => {
+      view.paging = true
+      await read.promise
+      return mayPublish?.() !== false
+    }).mockImplementationOnce(async () => { view.paging = false; return true })
+    Object.defineProperties(root, { clientHeight: { value: 600 }, scrollHeight: { value: 600 } })
+    const jump = history.page("latest")
+    history.edge("earlier", new WheelEvent("wheel", { deltaY: -70 }))
+    read.resolve()
+    expect(await jump).toBe(false)
+    expect(page.mock.calls.map(call => call[1])).toEqual(["latest", "earlier"])
+  } finally { wrapper.unmount() }
+})
+
 test("an earlier page error does not block a wheel towards newer events", async () => {
   const { wrapper, view, history, page, root } = await setup()
   try {

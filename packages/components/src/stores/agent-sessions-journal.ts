@@ -8,7 +8,7 @@ import { historyContentPage } from "@deskfleet/protocol/agent-history-content"
 import { useTimeoutFn } from "@vueuse/core"
 import { markRaw, toRaw, type Ref } from "vue"
 import { AgentPreviews } from "../services/agent-preview.ts"
-import { contiguousThrough, readerPrefixLength, replace, sequenceCompare, type AgentSessionView } from "./agent-sessions-shared.ts"
+import { contiguousEvents, contiguousThrough, readerPrefixLength, replace, sequenceCompare, type AgentSessionView } from "./agent-sessions-shared.ts"
 
 interface AgentSessionJournalOptions {
   views: Ref<Record<string, AgentSessionView>>
@@ -56,6 +56,12 @@ export function useAgentSessionJournal(options: AgentSessionJournalOptions) {
     return journalTails.get(id) ?? "0"
   }
   function ordered(id: string): AgentEvent[] {
+    // Before the first cursor, a disconnected reader can still show a
+    // buffered suffix. Never stitch it across an established watermark.
+    const current = views.value[id]
+    if (current && current.historySeq !== "0" && current.historySeq !== journalTail(id)) {
+      return contiguousEvents(journal(id), current.historyAfter ?? "0")
+    }
     return [...journal(id).values()].sort((a, b) => sequenceCompare(a.seq, b.seq))
   }
   function liveEvents(id: string): AgentEvent[] {
@@ -196,9 +202,11 @@ export function useAgentSessionJournal(options: AgentSessionJournalOptions) {
       const current = views.value[history.id]
       if (current && (retainedDisplays.has(history.id) || current.historyAfter === current.historySeq)) changed.set(history.id, [])
     }
-    for (const [id, additions] of changed) {
+    for (const [id, received] of changed) {
       const current = view(id)
+      const previous = current.historySeq
       advance(id)
+      let additions = received
       // Fold original live controls into the authoritative snapshot first.
       // Only the journal and its rendered transcript keep the display page.
       if (!history) for (const [index, event] of additions.entries()) {
@@ -208,6 +216,15 @@ export function useAgentSessionJournal(options: AgentSessionJournalOptions) {
         journal(id).set(event.seq, markRaw(display))
         sizes.set(id, sizes.get(id)! - eventBytes(event) + eventBytes(display))
         additions[index] = display
+      }
+      // Notifications can overtake each other or a repair read. Publish
+      // only the newly contiguous interval, including any events that
+      // were buffered earlier. Ordered live batches keep their fast path.
+      if (!history && current.historySeq !== "0") {
+        if (current.historySeq === previous) continue
+        if (current.historySeq !== journalTail(id) || BigInt(current.historySeq) - BigInt(previous) !== BigInt(received.length)) {
+          additions = contiguousEvents(journal(id), previous)
+        }
       }
       previews.committed(id, current.historySeq)
       const trimmed = trim(id, current, additions)
@@ -228,7 +245,7 @@ export function useAgentSessionJournal(options: AgentSessionJournalOptions) {
       else if (retainedDisplays.has(id)) {
         const merged = new Map(current.events.map(event => [event.seq, event]))
         for (const event of journal(id).values()) merged.set(event.seq, event)
-        current.events = [...merged.values()].sort((a, b) => sequenceCompare(a.seq, b.seq))
+        current.events = contiguousEvents(merged)
       } else {
         current.events = readerTail(id, current)
         visiblePreviews.delete(id)
@@ -238,7 +255,9 @@ export function useAgentSessionJournal(options: AgentSessionJournalOptions) {
     }
   }
   function previewAfter(id: string, after: string): AgentEvent[] {
-    return previews.after(id, after).map(event => markRaw(event))
+    const events = previews.after(id, after)
+    if (events.length && after !== "0" && BigInt(events[0]!.seq) > BigInt(after) + 1n) return []
+    return events.map(event => markRaw(event))
   }
   function takePreview(id: string, after: string): AgentEvent[] {
     const events = previewAfter(id, after)

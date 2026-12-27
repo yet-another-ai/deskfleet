@@ -142,20 +142,25 @@ export function useAgentHistoryWindow({ views, journal, cache, anchors, pendingR
     current.paging = true
     current.pageError = undefined
     try {
-      if (target === "latest") {
-        anchors.delete(id)
-        journal.showTail(id)
-        return true
-      }
       // Later commits can be in the journal while the event immediately
-      // after this page is still missing. Join the live read before choosing
-      // the next turn boundaries, without issuing a second repair.
-      if (target === "later" && current.events.at(-1)?.seq === current.historySeq) {
+      // after this page is still missing. Both a jump and an edge request
+      // must join the live read before attaching to that journal.
+      const atGap = target === "latest" ? current.historySeq !== journal.journalTail(id)
+        : target === "later" && current.events.at(-1)?.seq === current.historySeq
+      if (atGap) {
         const repair = pendingRepair(id)
         if (repair) {
           try { await repair } catch { return false } // The live read owns its error.
           if (!active() || mayPublish?.() === false || !current.snapshot) return false
         }
+      }
+      if (target === "latest") {
+        if (current.historySeq !== journal.journalTail(id)) return false
+        anchors.delete(id)
+        // An attached view may be a disk preview ahead of an empty replica.
+        // Supersede the pending page without replacing that preview.
+        if (current.hasLater) journal.showTail(id)
+        return true
       }
       const end = current.historySeq
       const snapshot = current.snapshot

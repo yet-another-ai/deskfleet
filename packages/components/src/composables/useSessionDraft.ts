@@ -55,18 +55,27 @@ export function useSessionDraft(key: MaybeRefOrGetter<string>, resourceTarget: M
 
   async function submitToSession(sessionId: string, delivery: "backlog" | "steer", turnId?: string, providerId?: string): Promise<boolean> {
     const fileTarget = toValue(resourceTarget)
-    if (agents.preparingDrafts[sessionId] || hasIncompleteAttachmentUploads(attachments.value, fileTarget)) return false
+    if (agents.preparingDrafts[sessionId] || pendingSubmission.value || hasIncompleteAttachmentUploads(attachments.value, fileTarget)) return false
     delete agents.draftErrors[sessionId]
     const currentDraft = draft.value, currentAttachments = attachments.value, currentMentions = mentions.value
     const pendingComments = inlineComments ? inlineComments.pendingThreads(sessionId) : []
     const provider = providerId ?? agents.views[sessionId]?.snapshot?.session.provider ?? agents.sessions[sessionId]?.provider ?? ""
-    const resolved = await resolvePrompt(sessionId, provider, currentDraft, currentAttachments, currentMentions, fileTarget)
-    const commentBlocks = commentThreadsToBlocks(pendingComments)
-    const content: string | AgentInput["content"] = commentBlocks.length
-      ? [...commentBlocks, ...(typeof resolved === "string" ? (resolved.trim() ? [{ type: "text" as const, text: resolved }] : []) : resolved)]
-      : resolved
-    const intent = commandDraft(typeof content === "string" ? content : content.find(block => block.type === "text")?.text ?? "") ? "backlog" : delivery
-    await agents.submit(sessionId, content, intent, intent === "steer" ? turnId : undefined, currentDraft, { mentions: currentMentions, attachmentIds: currentAttachments.map(item => item.id) })
+    // The view can remount while references resolve. Hold the Session until
+    // submit synchronously registers its operation, then let that receipt guard retries.
+    agents.preparingDrafts[sessionId] = true
+    let submission: ReturnType<typeof agents.submit>
+    try {
+      const resolved = await resolvePrompt(sessionId, provider, currentDraft, currentAttachments, currentMentions, fileTarget)
+      const commentBlocks = commentThreadsToBlocks(pendingComments)
+      const content: string | AgentInput["content"] = commentBlocks.length
+        ? [...commentBlocks, ...(typeof resolved === "string" ? (resolved.trim() ? [{ type: "text" as const, text: resolved }] : []) : resolved)]
+        : resolved
+      const intent = commandDraft(typeof content === "string" ? content : content.find(block => block.type === "text")?.text ?? "") ? "backlog" : delivery
+      submission = agents.submit(sessionId, content, intent, intent === "steer" ? turnId : undefined, currentDraft, { mentions: currentMentions, attachmentIds: currentAttachments.map(item => item.id) })
+    } finally {
+      delete agents.preparingDrafts[sessionId]
+    }
+    await submission
     if (pendingComments.length) inlineComments?.markSubmitted(sessionId, pendingComments.map(item => item.id))
     return true
   }

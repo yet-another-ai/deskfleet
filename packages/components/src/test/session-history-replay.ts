@@ -60,7 +60,8 @@ export function historyPeer(steps: Step[], source: AgentEvent[], snapshot: Agent
   async function replay(store: ReturnType<typeof useAgentSessionsStore>) {
     const id = "30"
     let loading: Promise<void> | undefined
-    let later: Promise<boolean> | undefined
+    let reader: Promise<boolean> | undefined
+    let superseded: Promise<boolean> | undefined
     let active = true, settled = false
     for (const step of steps) {
       const before = store.views[id]?.events
@@ -83,7 +84,7 @@ export function historyPeer(steps: Step[], source: AgentEvent[], snapshot: Agent
           request.resolve(step.op === "empty" || step.op === "missing" ? [] : events.slice(step.first - 1, request.end))
           break
         }
-        case "gap": {
+        case "buffer": {
           const input = { ...snapshot.inputs[1]!, id: "2", turnId: "102", acceptedSeq: "7" }
           const turn = { ...snapshot.turns[1]!, id: input.turnId, initialInputId: input.id }
           const live = completedTurn(input, turn, "live answer")
@@ -92,22 +93,51 @@ export function historyPeer(steps: Step[], source: AgentEvent[], snapshot: Agent
           repair = Promise.withResolvers<AgentEvent[]>()
           for (const event of live.slice(1)) receive(event)
           await flushPromises()
+          break
+        }
+        case "live":
+          receive(events[6]!)
+          await flushPromises()
+          expect(!!store.views[id]!.paging).toBe(false)
+          if (reader) expect(await reader).toBe(true)
+          if (superseded) expect(await superseded).toBe(false)
+          repair!.reject(new Error("Late repair failure"))
+          await flushPromises()
+          settled = true
+          break
+        case "gap":
           store.setHistoryAnchor(id, before![0]!.seq)
           expect(await store.pageHistory(id, "earlier")).toBe(true)
           break
-        }
+        case "latest":
+          expect(await store.pageHistory(id, "latest")).toBe(true)
+          break
         case "wait":
-          later = store.pageHistory(id, "later", undefined, () => active).finally(() => { settled = true })
+        case "jump":
+          superseded = reader
+          reader = store.pageHistory(id, step.op === "jump" ? "latest" : "later", undefined, () => active)
           await flushPromises()
-          expect(settled).toBe(false)
+          expect(store.views[id]!.events).toBe(before)
+          expect(store.views[id]!.paging).toBe(true)
           break
         case "reverse":
           active = false
           break
-        case "repair":
-          repair!.resolve(events.slice(6, 7))
-          expect(await later).toBe(active)
-          if (!active) expect(store.views[id]!.events).toBe(before)
+        case "fail":
+        case "repair": {
+          const success = step.op === "repair" && active
+          if (step.op === "fail") repair!.reject(new Error("Repair unavailable"))
+          else repair!.resolve(events.slice(6, 7))
+          expect(await reader).toBe(success)
+          if (superseded) expect(await superseded).toBe(false)
+          if (!success) expect(store.views[id]!.events).toBe(before)
+          expect(store.views[id]!.paging).toBe(false)
+          settled = true
+          break
+        }
+        case "retry":
+          repair = undefined
+          await store.open(id)
           break
         case "earlier":
         case "later":
@@ -134,19 +164,20 @@ export function historyPeer(steps: Step[], source: AgentEvent[], snapshot: Agent
       expect(view.historySeq).toBe(String(step.cursor))
       if (repair) expect(repairReads).toEqual([3])
       expect(!!pending, `outstanding page after ${step.op}`).toBe(reading)
-      const gap = ["gap", "waiting", "reversed"].includes(step.phase)
+      const gap = ["gap", "waiting", "jumping", "reversed", "failed"].includes(step.phase)
       expect(!!view.hasLater).toBe(gap || step.last < step.cursor)
       if (step.phase === "error") expect(view.error).toContain("incomplete")
+      else if (step.phase === "failed") expect(view.error).toBe("Repair unavailable")
       else expect(view.error).toBeNull()
       if (step.phase === "preview") expect(view.events).toEqual(events.slice(2))
-      if (step.phase !== "ready" && !gap) continue
+      if (step.phase !== "ready" && step.phase !== "buffering" && !gap) continue
       const seqs = view.events.map(event => Number(event.seq))
       expect(seqs).toEqual(seqs.map((_, i) => seqs[0]! + i))
       expect([seqs[0], seqs.at(-1)]).toEqual([step.first, step.last])
       const rows = projectConversation(view.events, view.snapshot!)
-      if (opening.op === "anchored" && step.first === 1) {
-        expect(view.events[1]?.historyPart?.count).toBeGreaterThan(1)
-        expect(rows.map(entry => entry.kind)).toEqual(Array.from({ length: step.last / 3 }, () => ["input", "message", "turn"]).flat())
+      if (opening.op === "anchored") {
+        if (step.first === 1) expect(view.events[1]?.historyPart?.count).toBeGreaterThan(1)
+        expect(rows.map(entry => entry.kind)).toEqual(Array.from({ length: seqs.length / 3 }, () => ["input", "message", "turn"]).flat())
         continue
       }
       const message = rows.findIndex(entry => entry.kind === "message")
@@ -158,7 +189,8 @@ export function historyPeer(steps: Step[], source: AgentEvent[], snapshot: Agent
     if (repair && !settled) {
       active = false
       repair.resolve(events.slice(6, 7))
-      await later
+      await reader
+      await superseded
       await flushPromises()
     }
   }

@@ -77,10 +77,10 @@ test("loads the exact off-window hit, returns to the tail, then updates live mat
   const input = bar.get("input")
   await input.setValue("needle")
   await input.trigger("keydown", { key: "Enter" }); await flushPromises()
-  expect(pageHistory).toHaveBeenCalledWith("30", { seq: "2" })
+  expect(pageHistory).toHaveBeenCalledWith("30", { seq: "2" }, undefined, expect.any(Function))
   expect(pane.get("[data-search-located]").text()).toContain("old needle")
   await input.trigger("keydown", { key: "Enter" }); await flushPromises()
-  expect(pageHistory).toHaveBeenLastCalledWith("30", { seq: "3" })
+  expect(pageHistory).toHaveBeenLastCalledWith("30", { seq: "3" }, undefined, expect.any(Function))
   expect(pane.get("[data-search-located]").text()).toContain("new needle")
   view.events.push(message(4, "c", " and a live needle"))
   await vi.waitFor(() => expect(bar.get("[role=status]").text()).toBe("2 of 3"))
@@ -109,7 +109,7 @@ test("a cached preview waits for the authoritative suffix before restoring the r
   view.historySeq = "40"
   view.syncing = false
   await flushPromises()
-  expect(pageHistory).toHaveBeenCalledExactlyOnceWith("30", { seq: "2" })
+  expect(pageHistory).toHaveBeenCalledExactlyOnceWith("30", { seq: "2" }, undefined, expect.any(Function))
   expect(wrapper!.get("[data-session-scroll-viewport]").element.scrollTop).toBe(17)
 })
 
@@ -203,6 +203,44 @@ test("wheel paging waits for a nested tool output to reach the requested edge", 
   output.scrollTop = 400
   wheel(70)
   expect(pageHistory.mock.calls.map(call => call[1])).toEqual(["earlier", "later"])
+})
+
+test("jumping to the attached live end supersedes an unresolved saved position", async () => {
+  const snapshot = agentSnapshot()
+  const old = agentInput({ id: "40", state: "delivered", acceptedSeq: "2" })
+  const live = agentInput({ id: "41", state: "delivered", acceptedSeq: "3" })
+  snapshot.inputs = [old, live]
+  snapshot.session.lastEventSeq = "3"
+  const view = reactive({
+    snapshot, events: [agentEvent(3, "input", live)], loading: false, error: null,
+    historySeq: "3", snapshotSeq: "3", hasEarlier: true, hasLater: false, paging: false,
+  })
+  const read = Promise.withResolvers<void>()
+  const pageHistory = vi.fn<ConversationHistory["store"]["pageHistory"]>(async (_, target, _prepare, mayPublish) => {
+    if (target === "latest") { view.paging = false; return true }
+    view.paging = true
+    await read.promise
+    if (mayPublish?.() === false) return false
+    view.events = [agentEvent(2, "input", old)]
+    view.hasLater = true
+    view.paging = false
+    return true
+  })
+  const reading = useConversationReadingStore().session("30")
+  reading.scroll = { bottom: false, top: 230, anchor: { row: "input-40", seq: "2", offset: -17 } }
+  const pane = await mountPane([], "30", { view, store: {
+    pageHistory, finishPrint: vi.fn(), scanHistory: vi.fn(), setHistoryAnchor: vi.fn(),
+  } })
+  expect(view.paging).toBe(true)
+  await pane.get("[data-scroll-to-bottom]").trigger("click")
+  await flushPromises()
+  const waiting = view.paging
+  read.resolve()
+  await flushPromises()
+  expect(view.events.map(event => event.seq)).toEqual(["3"])
+  expect(waiting).toBe(false)
+  expect(reading.scroll?.bottom).toBe(true)
+  expect(pane.get("[data-session-scroll-viewport]").element.scrollTop).toBe(0)
 })
 
 test("jumping to the attached live end cancels a pending prepend before the spring runs", async () => {
