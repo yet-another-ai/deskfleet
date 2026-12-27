@@ -13,6 +13,7 @@ const root = resolve(import.meta.dirname, "..")
 const requireDesktop = createRequire(resolve(root, "apps/desktop/package.json"))
 const requireComponents = createRequire(resolve(root, "packages/components/package.json"))
 const { values } = parseArgs({ options: {
+  gate: { type: "boolean", default: false },
   turns: { type: "string", default: "0,20,80" }, rounds: { type: "string", default: "3" },
   chunks: { type: "string", default: "120" }, "interval-ms": { type: "string", default: "16" },
   expanded: { type: "boolean", default: false }, scroll: { type: "string", default: "bottom" },
@@ -23,8 +24,18 @@ const { values } = parseArgs({ options: {
   "skip-build": { type: "boolean", default: false }, help: { type: "boolean", default: false },
 } })
 if (values.help) {
-  console.log("Usage: mise exec -- node scripts/benchmark-conversation.ts [--turns 0,20,80] [--rounds 3] [--chunks 120] [--interval-ms 16] [--expanded] [--scroll bottom|history|wheel] [--markdown-renderer vapor|vdom] [--isolated-renderer upstream|upstream-hook|deskfleet] [--corpus prose|rich] [--repeats 1] [--label baseline] [--profile] [--trace] [--capture] [--skip-build]\nBuilds a production Vue renderer in the locked Electron runtime. JSON results, optional CPU profiles, Perfetto traces and scrollback screenshots go to result/conversation/<label>. --scroll wheel verifies rapid scrolling through a long reply, a six-turn prepend, and continuous native scrolling across 36 historical turns in both directions. --isolated-renderer streams a single Markdown message without conversation history. --markdown-renderer changes only the Markdown component group; the rest remains Vapor. --skip-build reuses the previous build for that mode. Compare on the same machine; no timing threshold is asserted.")
+  console.log("Usage: mise exec -- node scripts/benchmark-conversation.ts [--gate] [--turns 0,20,80] [--rounds 3] [--chunks 120] [--interval-ms 16] [--expanded] [--scroll bottom|history|wheel] [--markdown-renderer vapor|vdom] [--isolated-renderer upstream|upstream-hook|deskfleet] [--corpus prose|rich] [--repeats 1] [--label baseline] [--profile] [--trace] [--capture] [--skip-build]\nBuilds a production Vue renderer in the locked Electron runtime. JSON results, optional CPU profiles, Perfetto traces and scrollback screenshots go to result/conversation/<label>. --scroll wheel verifies rapid scrolling through a long reply, a six-turn prepend, and continuous native scrolling across 36 historical turns in both directions. --isolated-renderer streams a single Markdown message without conversation history. --markdown-renderer changes only the Markdown component group; the rest remains Vapor. --skip-build reuses the previous build for that mode. --gate runs the fixed 200-turn Vapor scenario and enforces streaming, tab, paging and heap budgets. Other modes report measurements for local comparison.")
   process.exit(0)
+}
+const gate = values.gate
+if (gate) {
+  assert.ok(!values["isolated-renderer"] && values["markdown-renderer"] === "vapor" && !values.expanded && !values.profile && !values.trace && !values.capture,
+    "--gate requires the unprofiled production Vapor configuration")
+  values.turns = "200"
+  values.rounds = "1"
+  values.chunks = "240"
+  values["interval-ms"] = "16"
+  values.scroll = "gate"
 }
 const isolatedRenderer = values["isolated-renderer"]
 assert.ok(!isolatedRenderer || ["upstream", "upstream-hook", "deskfleet"].includes(isolatedRenderer))
@@ -40,7 +51,7 @@ assert.ok(turns.length && turns.every(n => Number.isSafeInteger(n) && n >= 0 && 
 assert.ok(Number.isSafeInteger(rounds) && rounds >= 1 && rounds <= 20)
 assert.ok(Number.isSafeInteger(chunks) && chunks >= 10 && chunks <= 2000)
 assert.ok(Number.isFinite(intervalMs) && intervalMs >= 1 && intervalMs <= 1000)
-assert.ok(wheel || values.scroll === "bottom" || values.scroll === "history")
+assert.ok(gate || wheel || values.scroll === "bottom" || values.scroll === "history")
 const markdownRenderer = values["markdown-renderer"]
 assert.ok(markdownRenderer === "vapor" || markdownRenderer === "vdom")
 assert.match(values.label, /^[\w-]+$/u)
@@ -82,7 +93,7 @@ if (!values["skip-build"]) {
       if (!filename.endsWith(".vue")) return
       const markdown = markdownComponents.test(filename)
       const rowBoundary = filename.endsWith("/ConversationRowContent.vue")
-      if (!markdown && !rowBoundary && !/\/(?:AgentConversation|AgentResponse|Harness)\.vue$/u.test(filename)) return
+      if (!markdown && !rowBoundary && !/\/(?:AgentConversation|AgentResponse|Harness|Gate|DesktopWindowLayout|TerminalSurface|SessionConversationPane)\.vue$/u.test(filename)) return
       // TypeScript SFCs can emit their compiled component in a ?vue&type=script
       // subrequest; the main .vue module then only re-exports it.
       if (!/\bdefine(?:Vapor)?Component\b|__vapor:\s*true/u.test(code)) return
@@ -126,6 +137,11 @@ if (!values["skip-build"]) {
     "packages/components/benchmarks/conversation/fixture.ts",
     "packages/components/benchmarks/conversation/Harness.vue",
     "packages/components/benchmarks/conversation/WheelHistory.vue",
+    "packages/components/benchmarks/conversation/Gate.vue",
+    "packages/components/benchmarks/conversation/gate-history.ts",
+    "packages/components/src/components/chrome/DesktopWindowLayout.vue",
+    "packages/components/src/components/terminal/TerminalSurface.vue",
+    "packages/components/src/stores/agent-sessions-journal.ts",
     "packages/components/benchmarks/conversation/scrollback.ts",
     "packages/components/benchmarks/conversation/IsolatedMarkdown.vue",
     "packages/components/benchmarks/conversation/main.ts",
@@ -168,17 +184,38 @@ try {
   const env = { ...process.env }
   delete env.ELECTRON_RUN_AS_NODE
   await new Promise<void>((done, reject) => {
-    const child = spawn(requireDesktop("electron"), [electronMain, JSON.stringify({ url, output, turns, rounds, chunks, intervalMs, expanded: values.expanded, scroll: values.scroll, profile: values.profile, trace: values.trace, capture: values.capture, isolated })], { env, windowsHide: true, stdio: "inherit" })
+    const child = spawn(requireDesktop("electron"), [electronMain, JSON.stringify({ url, output, turns, rounds, chunks, intervalMs, expanded: values.expanded, scroll: values.scroll, profile: values.profile, trace: values.trace, capture: values.capture, isolated })], {
+      env, windowsHide: true, stdio: "inherit", timeout: gate ? 240_000 : undefined,
+    })
     child.once("error", reject)
-    child.once("exit", code => code === 0 ? done() : reject(new Error(`Electron benchmark exited ${code}`)))
+    child.once("exit", (code, signal) => code === 0 ? done() : reject(new Error(`Electron benchmark exited ${code ?? signal}`)))
   })
-  const results: Array<{ turns: number; mountMs: number; finalCatchupMs: number; diagramReopenReadyMs: number | null; frameIntervalMs: { p95: number }; eventToFrameMs: { p95: number }; longTasks: { totalMs: number } }> = JSON.parse(await readFile(resolve(output, "results.json"), "utf8"))
+  const raw = JSON.parse(await readFile(resolve(output, "results.json"), "utf8"))
+  if (gate) {
+    assert.equal(raw.length, 1)
+    const sample = raw[0]
+    console.log(JSON.stringify(sample))
+    assert.equal(sample.turns, 200)
+    assert.equal(sample.eventToFrameMs.count, chunks + 1)
+    assert.equal(sample.tabSwitchMs.count, 24)
+    assert.equal(sample.overlappingSwitches, 24, "Tab switches must overlap streaming")
+    assert.ok(sample.earlierPages > 0 && sample.laterPages > 0, "Expected published history pages in both directions")
+    assert.equal(sample.liveJoins, 1, "Expected a measured return to the live journal")
+    assert.ok(sample.longTasks.maxMs < 250, "Renderer task exceeded 250 ms")
+    assert.ok(sample.eventToFrameMs.p95 < 150, "Scheduled event to frame p95 exceeded 150 ms")
+    assert.ok(sample.tabSwitchMs.p95 < 150, "Tab switch p95 exceeded 150 ms")
+    assert.ok(sample.maxAnchorDriftPx <= 2, "Page anchor drift exceeded 2 px")
+    assert.ok(sample.maxWheelDriftPx <= 2, "Wheel displacement differed from the clamped gesture by over 2 px")
+    assert.ok(sample.heap.usedSize < 160 * 1024 * 1024, "Post-GC renderer heap exceeded 160 MiB")
+    assert.ok(sample.heap.usedSize - sample.initialHeap.usedSize < 64 * 1024 * 1024, "Retained heap growth exceeded 64 MiB")
+  }
+  const results: Array<{ turns: number; mountMs: number; finalCatchupMs: number; diagramReopenReadyMs: number | null; frameIntervalMs: { p95: number }; eventToFrameMs: { p95: number }; longTasks: { totalMs: number } }> = raw
   const median = (numbers: number[]) => {
     const sorted = numbers.sort((a, b) => a - b)
     const mid = Math.floor(sorted.length / 2)
     return Number(((sorted.length % 2 ? sorted[mid]! : (sorted[mid - 1]! + sorted[mid]!) / 2)).toFixed(1))
   }
-  for (const count of wheel ? [] : turns) {
+  for (const count of gate || wheel ? [] : turns) {
     const runs = results.filter(result => result.turns === count)
     const diagramReopens = runs.flatMap(result => result.diagramReopenReadyMs == null ? [] : [result.diagramReopenReadyMs])
     console.log(JSON.stringify({ label: values.label, turns: count, rounds: runs.length, medianMountMs: median(runs.map(r => r.mountMs)),

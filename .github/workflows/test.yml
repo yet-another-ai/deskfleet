@@ -9,7 +9,7 @@ on:
         required: false
         default: false
       specs_only:
-        description: Run preflight only, including spec:test, for Quint models and documentation.
+        description: Skip platform tests and static checks for Quint models and documentation.
         type: boolean
         required: false
         default: false
@@ -51,7 +51,7 @@ on:
         required: false
         default: false
       specs_only:
-        description: Run preflight only, including spec:test, for Quint models and documentation.
+        description: Skip platform tests and static checks for Quint models and documentation.
         type: boolean
         required: false
         default: false
@@ -282,7 +282,7 @@ jobs:
     name: PostgreSQL and remote backend
     needs: preflight
     if: >-
-      ${{ inputs.run_backend && !inputs.specs_only && !inputs.draft_pr && !(inputs.docs_only &&
+      ${{ inputs.run_backend && !inputs.draft_pr && !(inputs.docs_only &&
           (github.event_name == 'pull_request' ||
           (github.event_name == 'push' && github.ref == 'refs/heads/main'))) }}
     runs-on: ubuntu-26.04
@@ -326,7 +326,7 @@ jobs:
         uses: ./.github/actions/setup-build
         with:
           github-token: ${{ github.token }}
-          tools: node pnpm rust cmake
+          tools: node pnpm rust cmake npm:@informalsystems/quint
           # Start from the Linux test target directory, which shares most
           # dependencies with the backend packages, but leave writing it to Tests.
           rust-cache: test
@@ -337,6 +337,9 @@ jobs:
 
       - name: Run PostgreSQL and Valkey integration tests
         run: mise run backend:test
+
+      - name: Replay Quint traces against the hub and native peers
+        run: mise exec -- node scripts/replay-specs.ts --rust
 
       - name: Run authenticated remote workflow
         run: mise run backend:smoke
@@ -385,11 +388,14 @@ jobs:
           DESKFLEET_SMOKE_FORCE_RELAY: "1"
         run: xvfb-run -a mise run backend:smoke-clients
 
-      - name: Verify native desktop video and input through TURN over UDP and TCP
+      - name: Gate TURN throughput, mixed streams and native desktop input
         run: |
           DESKFLEET_TEST_TURN_USERNAME="$(( $(date +%s) + 3600 )):desktop-smoke"
           DESKFLEET_TEST_TURN_PASSWORD=$(printf %s "$DESKFLEET_TEST_TURN_USERNAME" | openssl dgst -sha1 -hmac deskfleet-test-relay-secret -binary | openssl base64 -A)
           export DESKFLEET_TEST_TURN_USERNAME DESKFLEET_TEST_TURN_PASSWORD
+          export DESKFLEET_TEST_TURN_URL='turn:127.0.0.1:3478?transport=udp'
+          mise exec -- node scripts/benchmark-webrtc.ts --gate --size-mib 4 --rounds 1
+          mise exec -- node scripts/benchmark-files.ts --gate --size-mib 1 --rounds 1
           for url in 'turn:127.0.0.1:3478?transport=udp' 'turn:127.0.0.1:3479?transport=tcp'; do
             export DESKFLEET_TEST_TURN_URL="$url"
             echo "Testing native desktop with $DESKFLEET_TEST_TURN_URL"

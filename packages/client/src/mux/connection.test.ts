@@ -1,6 +1,6 @@
 import { afterEach, expect, test, vi } from "vitest"
 import { MuxConnection, type MuxStream } from "./connection.ts"
-import { MUX_BULK_WINDOW_BYTES, MUX_FRAME_BYTES, MUX_HEADER_BYTES, MUX_LABELS, MUX_MAX_STREAMS, MUX_STREAM_QUEUE_BYTES, MUX_WINDOW_BYTES, decodeMuxControl, decodeMuxFrame, encodeMuxControl, encodeMuxFrame, muxFrameCost, type MuxLane } from "@deskfleet/protocol/mux"
+import { MUX_BULK_WINDOW_BYTES, MUX_FRAME_BYTES, MUX_HEADER_BYTES, MUX_LABELS, MUX_MAX_STREAMS, MUX_MESSAGE_BYTES, MUX_STREAM_QUEUE_BYTES, MUX_WINDOW_BYTES, decodeMuxControl, decodeMuxFrame, encodeMuxControl, encodeMuxFrame, muxFrameCost, type MuxLane } from "@deskfleet/protocol/mux"
 
 const connections: MuxConnection[] = []
 afterEach(() => { for (const connection of connections.splice(0)) connection.close() })
@@ -88,9 +88,8 @@ test("consumer ACK pressure stalls interactive and bulk streams at their respect
       else { delivered.push((data as Uint8Array).length); await consumed.promise }
     }
   } })
-  const agent = fixture.client.open("agent"), files = fixture.client.open("files"), terminal = fixture.client.open("terminal")
-  await Promise.all([agent.ready, files.ready, terminal.ready])
-  terminal.onData = data => { echoed.push(data) }
+  const agent = fixture.client.open("agent"), files = fixture.client.open("files")
+  await Promise.all([agent.ready, files.ready])
   const agentSending = Array.from({ length: 8 }, () => agent.send(new Uint8Array(32768)))
   let filesSent = 0
   const filesLoop = (async () => {
@@ -107,6 +106,11 @@ test("consumer ACK pressure stalls interactive and bulk streams at their respect
   expect(bulkFrames.reduce((sum, packet) => sum + muxFrameCost(packet.data.length), 0)).toBe(MUX_BULK_WINDOW_BYTES)
   expect(agent.bufferedAmount).toBeGreaterThan(0)
   expect(files.bufferedAmount).toBeGreaterThan(0)
+  // A terminal can also join a connection whose full file window was
+  // already spent. That debt belongs solely to the original file stream.
+  const terminal = fixture.client.open("terminal")
+  await terminal.ready
+  terminal.onData = data => { echoed.push(data) }
   await terminal.send("responsive")
   await vi.waitFor(() => expect(echoed).toEqual(["responsive"]))
   consumed.resolve()
@@ -114,6 +118,41 @@ test("consumer ACK pressure stalls interactive and bulk streams at their respect
   await vi.waitFor(() => expect(delivered).toHaveLength(138))
   expect(agent.bufferedAmount).toBe(0)
   expect(files.bufferedAmount).toBe(0)
+})
+
+test.each(["local", "remote"])("paces file sends until %s terminal close releases the rest of the bulk window", async side => {
+  const fixture = pair()
+  const files = fixture.client.open("files"), terminal = fixture.client.open("terminal")
+  await Promise.all([files.ready, terminal.ready])
+  // No receiver is installed yet, so no consumption credit can arrive.
+  const sends = Array.from({ length: 4 }, () => files.send(new Uint8Array(65468)))
+  await settle()
+  const bulkBytes = () => fixture.packets.filter(packet => packet.lane === "bulk").reduce((sum, packet) => sum + packet.data.length, 0)
+  expect(bulkBytes()).toBe(65536)
+  expect(files.bufferedAmount).toBeGreaterThan(0)
+  if (side === "local") terminal.close()
+  else fixture.accepted.find(stream => stream.id === terminal.id)!.close()
+  await Promise.all(sends)
+  expect(bulkBytes()).toBe(4 * 65536)
+  expect(files.bufferedAmount).toBe(0)
+})
+
+test.each(["agent", "files"] as const)("the largest valid %s message can drain while a terminal is attached", async purpose => {
+  const fixture = pair()
+  const stream = fixture.client.open(purpose), terminal = fixture.client.open("terminal")
+  await Promise.all([stream.ready, terminal.ready])
+  // Reject oversize data before spending sequence or queue capacity.
+  await expect(stream.send(new Uint8Array(MUX_MESSAGE_BYTES + 1))).rejects.toThrow("64 KiB")
+  await stream.send(new Uint8Array(MUX_MESSAGE_BYTES))
+  const next = stream.send(new Uint8Array(MUX_MESSAGE_BYTES))
+  await settle()
+  expect(stream.bufferedAmount).toBeGreaterThan(0)
+  const sizes: number[] = []
+  fixture.accepted.find(peer => peer.id === stream.id)!.onData = data => { sizes.push(data.length) }
+  await next
+  await settle()
+  expect(sizes).toEqual([MUX_MESSAGE_BYTES, MUX_MESSAGE_BYTES])
+  expect(stream.bufferedAmount).toBe(0)
 })
 
 test("coalesces queued receive credits while a control frame is in flight", async () => {

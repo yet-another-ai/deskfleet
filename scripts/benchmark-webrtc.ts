@@ -5,16 +5,20 @@ import { monitorEventLoopDelay, performance } from "node:perf_hooks"
 import { resolve } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import { parseArgs } from "node:util"
-import { createPeer, type IceCandidate, type NativePeer, type PeerConfig } from "../crates/node/index.ts"
+import { createPeer, nativeInfo, type IceCandidate, type NativePeer, type PeerConfig } from "../crates/node/index.ts"
+import { DESKTOP_INPUT_CHANNEL } from "../apps/daemon/src/desktop/input.ts"
+import { desktopInputProbes } from "./fixtures/desktop-input-probes.ts"
+import { testTurn, watchDescriptors } from "./fixtures/benchmark-turn.ts"
 
 const { values } = parseArgs({ options: {
+  gate: { type: "boolean", default: false },
   "size-mib": { type: "string", default: "32" }, rounds: { type: "string", default: "3" },
   "chunk-kib": { type: "string", default: "16" }, window: { type: "string", default: "1" },
   "retry-ms": { type: "string", default: "10" }, addon: { type: "string" },
   label: { type: "string", default: "working-tree" }, help: { type: "boolean", default: false },
 } })
 if (values.help) {
-  console.log("Usage: mise exec -- node scripts/benchmark-webrtc.ts [--size-mib 32] [--rounds 3] [--chunk-kib 16] [--window 1] [--retry-ms 10] [--addon /absolute/deskfleet.node] [--label name]\nMeasures same-host native WebRTC DataChannel delivery in both directions, without disk or the file RPC protocol. SDP and host ICE candidates are exchanged directly with no STUN/TURN. Timing includes receiver copies into a preallocated buffer; setup, allocation, and SHA-256 verification are excluded. The window bounds outstanding send calls, not total transport buffering. JSON lines include throughput, CPU, event-loop delay, send-call latency, and backpressure retries.")
+  console.log("Usage: mise exec -- node scripts/benchmark-webrtc.ts [--gate] [--size-mib 32] [--rounds 3] [--chunk-kib 16] [--window 1] [--retry-ms 10] [--addon /absolute/deskfleet.node] [--label name]\nMeasures same-host native WebRTC DataChannel delivery in both directions, without disk or the file RPC protocol. SDP and host ICE candidates are exchanged directly with no STUN/TURN by default. --gate requires the local test TURN relay and checks throughput, receive gaps, desktop input latency and file descriptor cleanup on Linux. Timing includes receiver copies into a preallocated buffer; setup, allocation, and SHA-256 verification are excluded. The window bounds outstanding send calls, not total transport buffering. JSON lines include throughput, CPU, event-loop delay, send-call latency, and backpressure retries.")
   process.exit(0)
 }
 function integer(value: string, name: string, minimum: number, maximum: number): number {
@@ -63,10 +67,13 @@ function deferred<T>() {
 const failed = deferred<never>()
 void failed.promise.catch(() => {})
 const peers: NativePeer[] = []
+const relayed = new Set<number>()
 const pumps: Promise<void>[] = []
 const candidates: IceCandidate[][] = [[], []]
 const readyForCandidates = [false, false]
 const opened = [deferred<void>(), deferred<void>()]
+const inputOpened = [deferred<void>(), deferred<void>()]
+let probes: Awaited<ReturnType<typeof desktopInputProbes>> | undefined
 const delays = monitorEventLoopDelay({ resolution: 10 })
 let stopping = false
 let receiverIndex = -1
@@ -92,11 +99,19 @@ async function pump(index: number): Promise<void> {
     if (stopping) return
     if (!event) throw new Error(`Peer ${index} closed`)
     if (event.kind === "iceCandidate" && event.candidate) {
-      candidates[1 - index]!.push(event.candidate)
-      console.log(JSON.stringify({ event: "candidate", peer: index, candidate: event.candidate.candidate }))
+      if (values.gate) {
+        assert.match(event.candidate.candidate, / typ relay(?: |$)/u)
+        relayed.add(index)
+      }
+      if (!readyForCandidates[1 - index]) candidates[1 - index]!.push(event.candidate)
+      if (!values.gate) console.log(JSON.stringify({ event: "candidate", peer: index, candidate: event.candidate.candidate }))
       if (readyForCandidates[1 - index]) await remote.addIceCandidate(event.candidate)
     } else if (event.kind === "dataChannelOpen" && event.label === label) opened[index]!.resolve()
-    else if (event.kind === "data" && event.label === label) {
+    else if (event.kind === "dataChannelOpen" && event.label === DESKTOP_INPUT_CHANNEL) inputOpened[index]!.resolve()
+    else if (event.kind === "data" && event.label === DESKTOP_INPUT_CHANNEL) {
+      assert.ok(probes && index === receiverIndex, "Unexpected desktop input")
+      await probes.receive(event)
+    } else if (event.kind === "data" && event.label === label) {
       const now = performance.now()
       if (lastReceiveAt) {
         const gapMs = now - lastReceiveAt
@@ -140,6 +155,7 @@ async function measure(senderIndex: number, round: number): Promise<void> {
   const longestBackpressureStreaks: BackpressureStreak[] = []
   delays.reset()
   const cpu = process.cpuUsage(), utilization = performance.eventLoopUtilization()
+  if (values.gate) probes = await desktopInputProbes(peer, failed.reject)
   const started = performance.now()
   receiveStartedAt = started
   const sending = Promise.all(Array.from({ length: window }, async (_, worker) => {
@@ -148,6 +164,12 @@ async function measure(senderIndex: number, round: number): Promise<void> {
       if (packet >= chunkCount) return
       const offset = packet * chunkBytes, data = source.subarray(offset, Math.min(offset + chunkBytes, bytes))
       const deadline = performance.now() + 10_000
+      // Limit unacknowledged bytes on the loopback relay. An unrestricted
+      // native sender can fill a CI host's UDP buffers in a single burst.
+      while (values.gate && offset + data.length - receivedBytes > 64 * 1024) {
+        if (stopping || performance.now() >= deadline) throw new Error("TURN receive stalled")
+        await delay(1)
+      }
       let streak: BackpressureStreak | undefined
       for (;;) {
         if (stopping) throw new Error("Benchmark stopped")
@@ -185,6 +207,9 @@ async function measure(senderIndex: number, round: number): Promise<void> {
   await bounded(sending, 5 * 60_000, `${direction} send`)
   const sentAt = performance.now()
   await bounded(done.promise, 5 * 60_000, `${direction} receive`)
+  await probes?.finish(direction)
+  probes?.close()
+  probes = undefined
   const elapsedMs = Math.max(sentAt, receivedAt) - started
   const cpuDelta = process.cpuUsage(cpu), loopDelta = performance.eventLoopUtilization(utilization)
   const eventLoopDelay = { p50Ms: delays.percentile(50) / 1e6, p99Ms: delays.percentile(99) / 1e6, maxMs: delays.max / 1e6 }
@@ -206,16 +231,24 @@ async function measure(senderIndex: number, round: number): Promise<void> {
     cpuCores: (cpuDelta.user + cpuDelta.system) / 1000 / elapsedMs, eventLoopUtilization: loopDelta.utilization,
     eventLoopDelay, sha256: expected,
   }))
+  if (values.gate) {
+    assert.ok(measurement.mibPerSecond >= 0.5, `${direction}: TURN throughput below 0.5 MiB/s`)
+    assert.ok(percentile(sortedReceiveGaps, .99) < 250, `${direction}: TURN receive gap p99 exceeded budget`)
+  }
   receiverIndex = -1
 }
 
+const config: PeerConfig = values.gate ? { iceServers: [testTurn()], relayOnly: true } : { iceServers: [] }
+if (values.gate && !addon) nativeInfo() // Initialize the process-wide native runtime before counting descriptors.
+const assertReleased = values.gate ? await watchDescriptors() : undefined
 try {
-  peers.push(await makePeer({ iceServers: [] }))
-  peers.push(await makePeer({ iceServers: [] }))
+  peers.push(await makePeer(config))
+  peers.push(await makePeer(config))
   for (let index = 0; index < peers.length; index++) {
     pumps.push(pump(index).catch(error => { if (!stopping) failed.reject(error) }))
   }
   await peers[0]!.createDataChannel(label)
+  if (values.gate) await peers[0]!.createDataChannel(DESKTOP_INPUT_CHANNEL)
   const offer = await peers[0]!.createOffer()
   const answer = await peers[1]!.answerOffer(offer)
   readyForCandidates[1] = true
@@ -223,11 +256,13 @@ try {
   await peers[0]!.acceptAnswer(answer)
   readyForCandidates[0] = true
   for (const candidate of candidates[0]!.splice(0)) await peers[0]!.addIceCandidate(candidate)
-  await bounded(Promise.all(opened.map(value => value.promise)), 30_000, "DataChannel connection")
+  const required = values.gate ? [...opened, ...inputOpened] : opened
+  await bounded(Promise.all(required.map(value => value.promise)), 30_000, "DataChannel connection")
+  if (values.gate) assert.equal(relayed.size, 2, "Both peers must gather TURN candidates")
   delays.enable()
   console.log(JSON.stringify({ event: "ready", label: values.label, addon: addon ?? "crates/node/deskfleet.node", sizeMiB, rounds,
     chunkBytes, window, retryMs, node: process.versions.node, platform: process.platform, architecture: process.arch,
-    cpu: cpus()[0]?.model, logicalCpus: cpus().length, transport: "native WebRTC same-host, no STUN/TURN",
+    cpu: cpus()[0]?.model, logicalCpus: cpus().length, transport: values.gate ? "native WebRTC TURN-only" : "native WebRTC same-host, no STUN/TURN",
     includes: "send through receipt and receiver memory copy; excludes setup, allocation, SHA-256", integrity: "packet offsets, lengths, duplicates, and SHA-256",
   }))
   for (let round = 1; round <= rounds; round++) {
@@ -244,6 +279,7 @@ try {
   }))
 } finally {
   stopping = true
+  probes?.close()
   delays.disable()
   let closeTimer: ReturnType<typeof setTimeout> | undefined
   try {
@@ -251,4 +287,5 @@ try {
       closeTimer = setTimeout(() => reject(new Error("Peer cleanup timed out")), 10_000)
     })])
   } finally { clearTimeout(closeTimer) }
+  await assertReleased?.()
 }

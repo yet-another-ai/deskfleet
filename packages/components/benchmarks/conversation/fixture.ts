@@ -61,7 +61,7 @@ flowchart LR
 `
 }
 
-export function createFixture(options: BenchmarkOptions) {
+export function createFixture(options: Pick<BenchmarkOptions, "turns" | "chunks">, gate?: { image: string }) {
   let sequence = 0
   const events: AgentEvent[] = []
   const inputs: AgentInput[] = []
@@ -76,6 +76,13 @@ export function createFixture(options: BenchmarkOptions) {
     } }, turnId)
   }
   function tool(turnId: string): AgentEvent {
+    if (gate) {
+      const oldText = Array.from({ length: 128 }, (_, row) => `export const value${row} = ${row}`).join("\n")
+      return event("acp", { sessionId, update: {
+        sessionUpdate: "tool_call", toolCallId: `${turnId}-edit`, title: "Update benchmark source", kind: "edit", status: "completed",
+        content: [{ type: "diff", path: "src/example.ts", oldText, newText: oldText.replaceAll(" = ", " = 1 + ") }],
+      } }, turnId)
+    }
     return event("acp", { sessionId, update: {
       sessionUpdate: "tool_call", toolCallId: `${turnId}-tool`, title: "Read benchmark source", kind: "read", status: "completed",
       rawInput: { path: "src/example.ts" },
@@ -95,6 +102,7 @@ export function createFixture(options: BenchmarkOptions) {
       state: live ? "running" : "completed", startedAt: createdAt,
       ...(!live ? { endedAt: "2026-11-01T00:00:01.000Z" } : {}),
     }
+    if (gate && index % 10 === 0) input.content.push({ type: "image", mimeType: "image/png", data: gate.image })
     inputs.push(input)
     turns.push(turn)
     events.push(event("input", input, turnId))
@@ -105,7 +113,9 @@ export function createFixture(options: BenchmarkOptions) {
     const thought = mixedMarkdown(index + 1000)
     for (let offset = 0; offset < thought.length; offset += 96) events.push(text(thought.slice(offset, offset + 96), turn.id, true))
     events.push(tool(turn.id))
-    const answer = mixedMarkdown(index)
+    // Keep a mix of short and tall visible rows during the full wheel traversal.
+    // Every turn still has a multi-chunk thought and a complete diff.
+    const answer = gate && index % 20 ? `Updated **example.ts** in round ${index}.` : mixedMarkdown(index)
     for (let offset = 0; offset < answer.length; offset += 96) events.push(text(answer.slice(offset, offset + 96), turn.id))
     events.push(event("turn", turn, turn.id))
   }

@@ -1,4 +1,5 @@
 import { afterEach, expect, test, vi } from "vitest"
+import { quintTraces } from "../../../scripts/quint-traces.ts"
 import type { CentralApi, CentralEvent, Machine } from "./central.ts"
 import { MachineMuxRegistry, supportsMachineMux, type MuxPeerFactory } from "./mux-client.ts"
 import { MuxConnection, type MuxStream } from "./mux/connection.ts"
@@ -254,3 +255,67 @@ test("bridge data queued before open is delivered after facade open without bein
   await vi.waitFor(() => expect(order).toEqual(["open", "early"]))
   channel.close()
 })
+
+interface MuxStep {
+  op: string
+  target: "s1" | "s2"
+  mode: { peer_open: boolean; profile: string; signaling: boolean }
+  stream: Record<"s1" | "s2", { open: boolean }>
+}
+
+// Logical streams and fallback belong to the registry. The native replay
+// checks the same traces at the four underlying SCTP channels.
+for (const { file, steps } of quintTraces<MuxStep>("mux_streams")) {
+  test(`Quint Mux streams ${file}`, async () => {
+    vi.useFakeTimers()
+    const f = fixture()
+    const streams = new Map<string, MuxStream>()
+    for (const { op, target: id, mode, stream } of steps) {
+      switch (op) {
+        case "choose_fixed4": {
+          // The registry lazily establishes its peer on the first open.
+          const probe = await f.registry.open(target, "agent")
+          expect(probe?.state).toBe("open")
+          probe!.close()
+          break
+        }
+        case "open_as": {
+          const opened = await f.registry.open(target, id === "s1" ? "agent" : "terminal")
+          expect(opened).toBeDefined()
+          streams.set(id, opened!)
+          break
+        }
+        case "close_as": streams.get(id)!.close(); break
+        case "signaling_down":
+        case "signaling_up": f.emit({ type: "connection", connected: mode.signaling }); break
+        case "unsupported_profile":
+          vi.mocked(f.central.createPeer).mockRejectedValueOnce(new HttpError(400, "unsupported peer purpose", undefined, "invalid_request"))
+          expect(await f.registry.open(target, "terminal")).toBeUndefined()
+          break
+        case "auth_failure":
+          if (f.peers.length) f.emit({ type: "peerRevoked", peerId: "peer-1", reason: "revoked" })
+          vi.mocked(f.central.createPeer).mockRejectedValueOnce(new HttpError(403, "forbidden"))
+          await expect(f.registry.open(target, "terminal")).rejects.toThrow("forbidden")
+          break
+        case "revoke_peer": f.emit({ type: "peerRevoked", peerId: "peer-1", reason: "revoked" }); break
+        case "authorization_due": await vi.advanceTimersByTimeAsync(3_600_001); break
+        case "business_request":
+          if (mode.profile === "legacy") expect(await f.registry.open(target, "terminal")).toBeUndefined()
+          break
+        case "accept_work": break // Durable work belongs to the daemon.
+        default: throw new Error(`Unknown Mux action ${op}`)
+      }
+      expect(f.peers.some(peer => !peer.server.closed)).toBe(mode.peer_open)
+      for (const key of ["s1", "s2"] as const) {
+        const logical = streams.get(key)
+        expect(logical?.state === "open").toBe(stream[key].open)
+        if (logical && stream[key].open) {
+          const echo = Promise.withResolvers<string | Uint8Array>()
+          logical.onData = data => echo.resolve(data)
+          await logical.send(key)
+          expect(await echo.promise).toBe(key)
+        }
+      }
+    }
+  })
+}

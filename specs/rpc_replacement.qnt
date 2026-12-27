@@ -21,18 +21,25 @@ module rpc_replacement {
     old_closed: bool,
     requests: str -> Request,
   }
+  // ITF inputs distinguish stale deliveries and retries even when state is unchanged.
+  var op: str
+  var target: str
   var s: State
 
   pure val idle: Request = {
     caller: "", connection: "", phase: "idle", replied_by: "", reply_route: "",
   }
 
-  action init = s' = {
-    socket: "old", route: "old", published_new: false, old_closed: false,
-    requests: Map("r1" -> idle, "r2" -> idle),
+  action init = all {
+    op' = "init", target' = "",
+    s' = {
+      socket: "old", route: "old", published_new: false, old_closed: false,
+      requests: Map("r1" -> idle, "r2" -> idle),
+    },
   }
 
   action select_as(id: str, caller: str): bool = all {
+    op' = "select_as", target' = id,
     s.route != "",
     s.requests.get(id).phase == "idle",
     s' = s.with("requests", s.requests.set(id, idle.with("caller", caller)
@@ -44,6 +51,7 @@ module rpc_replacement {
   action admit_as(id: str): bool = {
     val request = s.requests.get(id)
     all {
+      op' = "admit_as", target' = id,
       s.socket == s.route,
       request.phase == "selected",
       s' = s.with("requests", s.requests.set(id, request.with("phase",
@@ -57,6 +65,7 @@ module rpc_replacement {
     else request
 
   action replace_socket = all {
+    op' = "replace_socket", target' = "",
     s.socket == "old",
     s' = s.with("socket", "new").with("requests", Map(
       "r1" -> retire(s.requests.get("r1"), s.socket),
@@ -64,6 +73,7 @@ module rpc_replacement {
   }
 
   action publish_route = all {
+    op' = "publish_route", target' = "",
     s.socket == "new", not(s.published_new),
     s' = s.with("route", "new").with("published_new", true),
   }
@@ -73,6 +83,7 @@ module rpc_replacement {
   action forward_offline_as(id: str): bool = {
     val request = s.requests.get(id)
     all {
+      op' = "forward_offline_as", target' = id,
       s.route == "new", request.phase == "forwarding_offline",
       s' = s.with("requests", s.requests.set(id, request.with("phase", "machine_offline"))),
     }
@@ -81,6 +92,7 @@ module rpc_replacement {
   action reply_as(id: str, sender: str): bool = {
     val request = s.requests.get(id)
     all {
+      op' = if (sender == "old") "reply_old" else "reply_new", target' = id,
       request.phase != "idle", request.phase != "selected",
       s' = if (request.phase == "pending" and sender == s.socket and sender == request.connection)
         s.with("requests", s.requests.set(id, request.with("phase", "ok")
@@ -92,6 +104,7 @@ module rpc_replacement {
   // The old socket can release its database route before the new claim wins.
   // It can only delete its own row, even if it finishes after publication.
   action cleanup_previous = all {
+    op' = "cleanup_previous", target' = "",
     s.socket == "new", not(s.old_closed),
     s' = s.with("old_closed", true).with("route", if (s.route == "old") "" else s.route),
   }

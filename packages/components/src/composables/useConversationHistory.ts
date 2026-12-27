@@ -191,6 +191,9 @@ export function useConversationHistory(
     return success
   }
 
+  function discardVirtualTop() {
+    navigation.value?.takeVirtualTop()
+  }
   function scrollDirection(direction?: Direction, followTop?: number) {
     const top = navigation.value?.takeVirtualTop() ?? followTop
     const root = scroller.value
@@ -370,5 +373,5 @@ export function useConversationHistory(
     event.preventDefault()
     void printAll()
   })
-  return { capture, remember, restore, searchHistory, revealMatch, locate, scrollDirection, edge, cancelEdge, measureEdge, page, retry: () => retry?.() }
+  return { capture, remember, restore, searchHistory, revealMatch, locate, discardVirtualTop, scrollDirection, edge, cancelEdge, measureEdge, page, retry: () => retry?.() }
 }
