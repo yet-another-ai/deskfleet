@@ -80,44 +80,83 @@ async fn journal_covers_only_new_inventory_heads_history_receipts_and_tombstones
     let receipt = json!({"sessionId":"1","snapshotSeq":"1","events":[],"receiptRevision":"1"});
     let archive =
         json!({"sessionId":"1","snapshot":snapshot("1","2","archived"),"events":[event("2")]});
-    // Snapshot and receipt uploads invalidate viewers. Event-watermark-only
-    // continuation pages advance history without a durable sync row.
+    // Snapshot, receipt, and command pages publish. An event page that closes
+    // a contiguous gap publishes once; later event-only pages stay quiet.
     for upload in [&initial, &events, &commands, &receipt, &archive] {
         f.upload((*upload).clone()).await;
         f.upload((*upload).clone()).await;
     }
-    assert_eq!(f.page(None, None, 1).await["cursor"], "7");
+    assert_eq!(f.page(None, None, 1).await["cursor"], "8");
     f.catalog(&["2"]).await;
     let rest = f.page(Some("2"), Some(epoch), 256).await;
     assert_eq!(
         rest,
         json!({
-            "epoch":epoch,"cursor":"8","through":"8",
+            "epoch":epoch,"cursor":"9","through":"9",
             "changes":[
                 {"seq":"3","sessionId":"2"},{"seq":"4","sessionId":"1"},
                 {"seq":"5","sessionId":"1"},{"seq":"6","sessionId":"1"},
-                {"seq":"7","sessionId":"1"},{"seq":"8"}
+                {"seq":"7","sessionId":"1"},{"seq":"8","sessionId":"1"},
+                {"seq":"9"}
             ]
         })
     );
     assert_eq!(
-        f.page(Some("8"), Some(epoch), 1).await,
+        f.page(Some("9"), Some(epoch), 1).await,
         f.page(None, None, 1).await
     );
-    for (after, previous) in [("9", epoch), ("2", "another-registration")] {
+    for (after, previous) in [("10", epoch), ("2", "another-registration")] {
         assert_eq!(
             f.page(Some(after), Some(previous), 1).await,
-            json!({"epoch":epoch,"cursor":"8","through":"8","changes":[],"reset":true})
+            json!({"epoch":epoch,"cursor":"9","through":"9","changes":[],"reset":true})
         );
     }
     f.store
         .database()
-        .execute_unprepared("DELETE FROM cp_sync_changes WHERE seq IN (5,8)")
+        .execute_unprepared("DELETE FROM cp_sync_changes WHERE seq IN (5,9)")
         .await
         .unwrap();
-    for after in ["3", "7"] {
+    for after in ["3", "8"] {
         assert_eq!(f.page(Some(after), Some(epoch), 256).await["reset"], true);
     }
+    f.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires a real PostgreSQL TEST_DATABASE_URL"]
+async fn event_pages_publish_only_when_they_close_a_leading_snapshot_gap() {
+    let f = Fixture::new().await;
+    f.catalog(&["1"]).await;
+    let baseline = f.page(None, None, 1).await;
+    let epoch = baseline["epoch"].as_str().unwrap();
+    let after = baseline["cursor"].as_str().unwrap().to_owned();
+    f.upload(json!({
+        "sessionId":"1",
+        "snapshot":snapshot("1","3","active"),
+        "events":[event("1")]
+    }))
+    .await;
+    let after_snapshot = f.page(Some(&after), Some(epoch), 8).await;
+    assert_eq!(
+        after_snapshot["changes"],
+        json!([{"seq": after_snapshot["changes"][0]["seq"].clone(), "sessionId":"1"}])
+    );
+    let cursor = after_snapshot["cursor"].as_str().unwrap().to_owned();
+    // Still behind the snapshot: continuation pages must not grow the journal.
+    f.upload(json!({"sessionId":"1","snapshotSeq":"3","events":[event("2")]}))
+        .await;
+    assert_eq!(
+        f.page(Some(&cursor), Some(epoch), 8).await["changes"],
+        json!([])
+    );
+    // Catching the snapshot publishes once for offline open readers.
+    f.upload(json!({"sessionId":"1","snapshotSeq":"3","events":[event("3")]}))
+        .await;
+    let closed = f.page(Some(&cursor), Some(epoch), 8).await;
+    assert_eq!(
+        closed["changes"],
+        json!([{"seq": closed["changes"][0]["seq"].clone(), "sessionId":"1"}])
+    );
     f.close().await;
 }
 

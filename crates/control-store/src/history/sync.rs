@@ -111,9 +111,9 @@ impl ControlStore {
     }
 
     /// Returns `(lastEventSeq, pushNotifications, invalidateViewers)`.
-    /// `invalidateViewers` is true when a snapshot (sidebar/summary) may have
-    /// changed. Event-watermark-only pages still advance the durable sync
-    /// journal and do not need a live socket hint.
+    /// `invalidateViewers` is true when a snapshot may have changed or when
+    /// contiguous events catch a leading snapshot. Mid-backfill event pages
+    /// advance durable storage without a live socket hint.
     pub async fn sync_machine_history(
         &self,
         auth: &MachineAuth,
@@ -245,9 +245,10 @@ impl ControlStore {
             return Err(Error::HistoryBaseMissing);
         }
         let accepted_snapshot = snapshot.filter(|_| bound >= current_snapshot_seq);
-        // Sidebar and notification summaries are generated from the snapshot.
-        // Event or receipt watermarks alone do not change those projections.
-        let invalidate_viewers = accepted_snapshot.is_some();
+        // Sidebar and notification summaries come from snapshots. Event pages
+        // stay quiet mid-backfill; closing a contiguous gap wakes viewers once.
+        let gap_before = previous_watermark < current_snapshot_seq;
+        let accepted = accepted_snapshot.is_some();
         if let Some(snapshot) = &accepted_snapshot
             && let Some(generation) = snapshot["session"]["admissionGeneration"].as_str()
         {
@@ -524,6 +525,7 @@ impl ControlStore {
         }
         lifecycle::confirm_registration(&tx, machine, token_hash).await?;
         tx.commit().await?;
+        let invalidate_viewers = accepted || (gap_before && watermark >= current_snapshot_seq);
         Ok((watermark.to_string(), notifications, invalidate_viewers))
     }
 }

@@ -78,9 +78,9 @@ async fn ingest(s: &AppState, m: &MachineAuth, b: HistoryUpload) -> Result<Strin
         .map_err(auth::machine_auth_error)?;
     let team_id = m.machine.team_id.clone();
     let machine_id = m.machine.machine_id.clone();
-    // Event-watermark-only pages keep the durable sync journal without a live
-    // hint. Continuous history backfill must not occupy every client reader
-    // while independent Session heads publish.
+    // Mid-backfill event pages stay quiet. Snapshot acceptance and closing a
+    // contiguous event gap still notify so offline open readers can catch up
+    // without occupying every RegistrationSync turn during the flood.
     if invalidate {
         s.notify_team(
             &team_id,
