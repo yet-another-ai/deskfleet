@@ -341,6 +341,9 @@ jobs:
       - name: Run authenticated remote workflow
         run: mise run backend:smoke
 
+      - name: Gate sync amplification and live latency during backfill
+        run: mise run sync:benchmark
+
       - name: Configure Electron sandbox
         run: |
           mise exec -- pnpm --filter @deskfleet/desktop exec install-electron

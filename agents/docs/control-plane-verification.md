@@ -221,12 +221,21 @@ every push and checks both the missing Session and a new Machine within
 4.5 seconds. These budgets cover scheduling and request amplification.
 Production latency depends on actual transport, database and rendering costs.
 
-Run `mise run sync:benchmark` to exercise the HTTP client and reader with
-real timers on loopback. The stub adds 25 ms on each side of a request.
-It sends 100 bursts of 100 duplicate hints, followed by one silent commit
-and a full three-second wait before probing. Percentiles cover the first
-100 writes from request start to summary application. The silent case is
-reported separately. The stub does not measure SQLite, PostgreSQL or paint.
+Run `mise run sync:benchmark` against an isolated `TEST_DATABASE_URL`.
+Two Actix processes share PostgreSQL. A registered daemon persists to SQLite
+and two authenticated clients apply WebSocket hints through RegistrationSync.
+The gate measures response bytes across the native binding and HTTP entity
+bodies, excluding fixture probes. Restart must upload no unchanged history.
+Rename, unread, turn updates and archive each have a 16 KiB limit per boundary
+with a 5 MiB delivered input. A burst of 100 copies of each hint for one
+Session permits two reads when the client resumes and no full Session RPC.
+
+S11 adds 25 ms each way on HTTP while a separate Session uploads 12,000
+events in at least 60 pages. Each of 20 commits must reach both clients.
+The slower projection must stay below 500 ms at p95 and Node event loop
+delay below 50 ms at p99. This measures application of metadata before
+paint. The renderer journal test separately checks the combined 8 MiB
+display and staging budget throughout a 100,000-event turn.
 
 Inspect `performance.getEntriesByName("deskfleet.sync")` in a foreground
 viewer. The bounded measures contain the page size, result, network read,

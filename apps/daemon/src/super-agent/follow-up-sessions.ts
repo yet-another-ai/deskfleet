@@ -467,6 +467,16 @@ export async function migrateSessionSourceWorkspace(
 
 export async function handleOrdinarySessionEvent(ctx: FollowUpProcessorContext, event: AgentEvent): Promise<void> {
   await ctx.waitForTakeoverSync?.()
+  // A subscription elsewhere on the machine does not require reading
+  // this conversation. Scheduled runs can still own a pending request.
+  const store = ctx.deps.followUpStore
+  const record = event.kind === "session" ? event.payload as AgentSessionRecord : undefined
+  const canEnroll = record?.archiveState === "active" && record.lifecycle === "ready"
+    && store.users().some(uid => ctx.isTakeoverActive(uid) && store.getAuth(uid)?.autoEnrollOrdinarySessions !== false)
+  if (!canEnroll && !store.listSources().some(src => src.sourceKind === "session" && src.sourceId === event.sessionId)) {
+    await syncScheduleSessionRequests(ctx, event.sessionId)
+    return
+  }
   let snapshot: AgentSnapshot
   try { snapshot = await ctx.deps.agents.journal.read(event.sessionId) }
   catch (error) {
@@ -476,12 +486,7 @@ export async function handleOrdinarySessionEvent(ctx: FollowUpProcessorContext, 
 
   // 1. Check auto-enrollment for brand-new ordinary sessions created directly by an authorized user
   //    (both workspace-scoped sessions and "New Conversation" sessions matching a project directory).
-  if (event.kind === "session") {
-    const record = event.payload as AgentSessionRecord
-    if (record.archiveState === "active" && record.lifecycle === "ready") {
-      await maybeAutoEnrollOrdinarySession(ctx, snapshot)
-    }
-  }
+  if (canEnroll) await maybeAutoEnrollOrdinarySession(ctx, snapshot)
 
   // 2. Sync pending approvals / questions for scheduled task execution sessions
   //    (including `directory` and `worktree` new-session schedules excluded from ordinary session follow-up).

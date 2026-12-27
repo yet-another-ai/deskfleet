@@ -42,6 +42,14 @@ pub struct LocalCatalog {
 }
 
 impl LocalCatalog {
+    /// Install a connection-local observer for bound statements and timings.
+    pub fn set_query_metrics(
+        &mut self,
+        observe: impl Fn(&sea_orm::metric::Info<'_>) + Send + Sync + 'static,
+    ) {
+        self.catalog.set_query_metrics(observe);
+    }
+
     /// Open a SQLite file, migrate it, and persist the local ownership context.
     ///
     /// The filename is passed through SQLite options rather than URL syntax.

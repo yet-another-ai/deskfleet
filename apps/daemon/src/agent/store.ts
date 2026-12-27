@@ -307,7 +307,8 @@ export class AgentJournal {
     }
     const terminal = (turn: AgentTurn) => ["completed", "cancelled", "interrupted", "failed"].includes(turn.state)
     if (session && changes.turns?.some(terminal)) {
-      const snapshot = current && "session" in current ? current : await this.read(session.id)
+      // Only a transition from a live turn can advance the unread watermark.
+      const snapshot = current && "session" in current ? current : await this.runtime(session.id)
       const finished = new Set(changes.turns.filter(turn => terminal(turn)
         && snapshot.turns.some(previous => previous.id === turn.id && !terminal(previous))).map(turn => turn.id))
       if (finished.size) {
