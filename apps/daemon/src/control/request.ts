@@ -84,6 +84,7 @@ function validateControlParams<M extends ControlMethod>(method: M, value: unknow
       if (!Number.isSafeInteger(params.sequence) || (params.sequence as number) < 1) throw new Error("Invalid local channel acknowledgement")
       break
     case "centralStatus":
+    case "catalogList":
     case "capabilities":
     case "shutdown":
     case "desktopDisconnect":

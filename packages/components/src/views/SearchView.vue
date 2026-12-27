@@ -23,7 +23,8 @@ watch(() => [route.name, route.query.q, route.query.kind] as const, ([name, q, k
   sidebarPanel.panel.value = "search"
   if (typeof q === "string") sidebarPanel.searchQuery.value = q
   sidebarPanel.searchKind.value = readKind(kind)
-  if (layout.compact) layout.sidebarOpen = true
+  // Search lives only in the sidebar panel; open it on desktop and compact so /search is never an empty shell.
+  layout.sidebarOpen = true
 }, { immediate: true })
 </script>
 

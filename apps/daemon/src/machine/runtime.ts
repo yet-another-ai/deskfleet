@@ -2,6 +2,7 @@ import { join } from "node:path"
 import { hostname } from "node:os"
 import type { RunningAgentSession } from "../agent/sessions.ts"
 import type { CentralClient } from "../central/client.ts"
+import type { CatalogSnapshot } from "@deskfleet/protocol/catalog"
 import type { ActiveDesktopController } from "@deskfleet/protocol/control"
 import { centralUrl, type CentralStatus, type EnrollmentTarget, type HostCentralStatus, type MachineEnrollment, type PreparedEnrollment } from "@deskfleet/protocol/central"
 import { loadMachineRegistrations, newMachineDirectory, registrationKey, saveMachineRegistrations, type MachineRegistration } from "./directory.ts"
@@ -102,6 +103,12 @@ export class MachineRuntime {
     const machine = this.#initial?.machine ?? this.#machines.values().next().value?.machine
     if (!machine) throw new Error("Machine service is not ready")
     return machine
+  }
+
+  /** Host desktop Open With resolves directories from this catalog without a Central Team. */
+  async listCatalog(): Promise<Pick<CatalogSnapshot, "machineId" | "workspaces" | "sessions">> {
+    const actor = { kind: "user" as const, userId: "desktop-host", deviceId: "local" }
+    return this.current.operations.handle("catalogList", {}, actor) as Promise<CatalogSnapshot>
   }
 
   /** The caller owns discovery before opening catalogs or migrating the registration index. */

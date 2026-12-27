@@ -128,3 +128,15 @@ test("Enter refreshes unchanged text and cancels an outstanding debounce", async
   await flushPromises()
   expect(central.search).toHaveBeenCalledTimes(2)
 })
+
+test("desktop /search opens a collapsed sidebar so the search input is reachable", async () => {
+  const { router } = await setup("/")
+  const layout = useLayoutStore()
+  layout.sidebarOpen = false
+  expect(layout.sidebarOpen).toBe(false)
+  await router.push("/search?q=review")
+  await flushPromises()
+  expect(layout.sidebarOpen).toBe(true)
+  expect(useLayoutStore().sidebarPanel.panel.value).toBe("search")
+  expect(useLayoutStore().sidebarPanel.searchQuery.value).toBe("review")
+})

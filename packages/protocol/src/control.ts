@@ -187,6 +187,11 @@ export interface ControlMethods {
   centralStatus: { params: Record<string, never>; result: HostCentralStatus }
   centralPrepareEnrollment: { params: EnrollmentTarget; result: PreparedEnrollment }
   centralEnroll: { params: MachineEnrollment; result: CentralStatus }
+  /**
+   * Live local catalog for the desktop host (accountless Open With).
+   * Authenticated control clients only; not a substitute for Team-scoped machine RPC.
+   */
+  catalogList: CatalogMethods["catalogList"]
   localOpen: { params: { peerId: string; token: string; teamId: string; machineId: string }; result: null }
   localSend: { params: { peerId: string; data: string; isString: boolean }; result: null }
   /** One-way credit release on the claiming control socket. */
