@@ -608,18 +608,24 @@ async fn postgres_stalled_critical_delivery_closes_its_client_without_fencing_th
         },
     })
     .await;
-    assert!(matches!(
-        tokio::time::timeout(Duration::from_secs(2), healthy_messages.recv())
+    // Hints bypass the per-client critical FIFO, so CatalogChanged may arrive
+    // before Ping even though Ping was published first.
+    let mut saw_ping = false;
+    let mut saw_catalog = false;
+    for _ in 0..2 {
+        match tokio::time::timeout(Duration::from_secs(2), healthy_messages.recv())
             .await
-            .unwrap(),
-        Some(ControlMessage::Ping)
-    ));
-    assert!(matches!(
-        tokio::time::timeout(Duration::from_secs(2), healthy_messages.recv())
-            .await
-            .unwrap(),
-        Some(ControlMessage::CatalogChanged { session_id: Some(id), .. }) if id == "session"
-    ));
+            .unwrap()
+        {
+            Some(ControlMessage::Ping) => saw_ping = true,
+            Some(ControlMessage::CatalogChanged {
+                session_id: Some(id),
+                ..
+            }) if id == "session" => saw_catalog = true,
+            other => panic!("unexpected healthy delivery while stalled: {other:?}"),
+        }
+    }
+    assert!(saw_ping && saw_catalog);
     f.publish(&Envelope::Request {
         source: f.node().into(),
         registration_id: machine.id.clone(),
