@@ -123,3 +123,53 @@ export function buildMarkdownBlockThreadInput(params: {
     },
   }
 }
+
+/** Build a foundation thread for selected source lines in CodeSourcePreview. */
+export function buildSourceLineThreadInput(params: {
+  target: PreviewCommentTarget
+  lines: readonly { text: string }[]
+  selection: LineCommentSelection
+  body?: string
+}): CreateCommentThreadInput {
+  const { target, selection } = params
+  const range = selection.startIndex === selection.endIndex
+    ? `L${selection.startIndex + 1}`
+    : `L${selection.startIndex + 1}-L${selection.endIndex + 1}`
+  const label = `${target.displayTitle} · ${range}`
+  const excerpt = params.lines.slice(selection.startIndex, selection.endIndex + 1).map(line => line.text.replace(/\r?\n$/u, "")).join("\n")
+  return {
+    sessionId: target.sessionId,
+    label,
+    uri: `deskfleet://comment/source/${encodeURIComponent(label)}`,
+    quote: [`@@ ${target.filePath ?? target.displayTitle} (${range}) @@`, excerpt].join("\n"),
+    body: params.body,
+    anchor: {
+      kind: "lines",
+      targetKey: target.targetKey,
+      startIndex: selection.startIndex,
+      endIndex: selection.endIndex,
+      ...(target.window ? { origin: { kind: "preview", window: target.window } } : {}),
+    },
+  }
+}
+
+/** Prefer an exact-range thread, then a covering thread for a single-index click. */
+export function findIndexedThreadForSelection(
+  threads: readonly CommentThread[],
+  kind: "lines" | "blocks",
+  selection: LineCommentSelection,
+): CommentThread | undefined {
+  const matched = threads.filter(thread => thread.anchor.kind === kind)
+  const exact = matched.find(thread =>
+    thread.anchor.kind === kind
+    && thread.anchor.startIndex === selection.startIndex
+    && thread.anchor.endIndex === selection.endIndex,
+  )
+  if (exact) return exact
+  if (selection.startIndex !== selection.endIndex) return undefined
+  return matched.find(thread =>
+    thread.anchor.kind === kind
+    && selection.startIndex >= thread.anchor.startIndex
+    && selection.startIndex <= thread.anchor.endIndex,
+  )
+}

@@ -34,6 +34,7 @@ afterEach(() => {
   wrapper?.unmount(); composer?.unmount(); host?.remove()
   wrapper = composer = host = null
   hoveredCommentId.value = pulsedCommentId.value = pendingCommentLocate.value = null
+  localStorage.removeItem("deskfleet.inline-comments")
   vi.restoreAllMocks(); vi.useRealTimers()
 })
 
@@ -228,8 +229,9 @@ test("inline Markdown documents open block comment threads without opening a tab
   expect(thread.anchor).toMatchObject({ kind: "blocks", startIndex: 1, endIndex: 1, startLine: 3, endLine: 3 })
 })
 
-test("inline Markdown source selects whole blocks for comments", async () => {
+test("inline Markdown source selects whole blocks as foundation threads instead of silent composer chips", async () => {
   const { pinia, store, target } = setup()
+  const inlineComments = useInlineCommentsStore(pinia)
   await router.push("/sessions/s2")
   const markdown = "# Plan\n\nShip it now.\nWith details.\n"
   wrapper = mount(PreviewViewer, {
@@ -253,10 +255,12 @@ test("inline Markdown source selects whole blocks for comments", async () => {
   await lines[2]!.trigger("click")
   await flushPromises()
 
-  const attachment = store.draftAttachments["s2"]![0] as Extract<ComposerAttachment, { kind: "pasted_text" }>
-  expect(attachment.label).toBe("plan.md · L3-L4")
-  expect(attachment.text).toBe("@@ /workspace/plan.md (L3-L4) @@\nShip it now.\nWith details.")
-  expect(attachment.comment).toMatchObject({ kind: "blocks", startIndex: 1, endIndex: 1, startLine: 3, endLine: 4 })
+  expect(store.draftAttachments["s2"] ?? []).toHaveLength(0)
+  const thread = inlineComments.threadsForSession("s2")[0]!
+  expect(thread.label).toBe("plan.md · L3-L4")
+  expect(thread.quote).toBe("@@ /workspace/plan.md (L3-L4) @@\nShip it now.\nWith details.")
+  expect(thread.anchor).toMatchObject({ kind: "blocks", startIndex: 1, endIndex: 1, startLine: 3, endLine: 4 })
+  expect(wrapper.find("[data-inline-comment-rail]").exists()).toBe(true)
 })
 
 test("SVG, Mermaid, and Source comments extract filePath + elements, expand pre-send payload, and bidirectionally zoom-locate", async () => {
@@ -316,21 +320,29 @@ test("SVG, Mermaid, and Source comments extract filePath + elements, expand pre-
   await flushPromises()
   expect(wrapper.find('[data-preview-action="comment-mode"]').exists()).toBe(false)
   expect(wrapper.get("pre code").element.textContent).toBe(svgText)
+  const inlineComments = useInlineCommentsStore(pinia)
   const lines = wrapper.findAll("[data-source-line-select]")
-  await lines[1]!.trigger("pointerdown", { button: 0 })
-  await lines[3]!.trigger("pointerenter")
-  window.dispatchEvent(new PointerEvent("pointerup"))
-  await lines[2]!.trigger("click")
+  await lines[1]!.trigger("click")
   await flushPromises()
-  expect(store.draftAttachments["s2"]?.slice(1).map(a => ("label" in a ? a.label : ""))).toEqual(["login.svg · L2", "login.svg · L4"])
+  await wrapper.get<HTMLTextAreaElement>("[data-inline-comment-input]").setValue("Tighten transform")
+  await wrapper.get("[data-inline-comment-save]").trigger("click")
+  await flushPromises()
+  await lines[3]!.trigger("click")
+  await flushPromises()
+  await wrapper.get<HTMLTextAreaElement>("[data-inline-comment-input]").setValue("Drop far badge")
+  await wrapper.get("[data-inline-comment-save]").trigger("click")
+  await flushPromises()
+  expect(store.draftAttachments["s2"]).toHaveLength(1)
+  expect(inlineComments.pendingThreads("s2").map(thread => thread.label)).toEqual(["login.svg · L2", "login.svg · L4"])
   expect(wrapper.get("pre [data-line='2']").classes()).toEqual(expect.arrayContaining(["block", "bg-ui-accent/15"]))
-  expect((store.draftAttachments["s2"]![1] as Extract<ComposerAttachment, { kind: "pasted_text" }>).text).toContain("@@ /workspace/app/login.svg (L2) @@")
+  expect(inlineComments.pendingThreads("s2")[0]?.quote).toContain("@@ /workspace/app/login.svg (L2) @@")
 
-  // Mount Composer: test pre-send payload expand button & bidirectional zoom-focus (scale ~1.8) + reverse #1 locate + source line locate
+  // Mount Composer: region attachment + foundation source threads share the composer surface
   composer = mount(SessionComposer, { attachTo: target, props: { location: null, hosted: { sessionId: "s2" }, attachments: store.draftAttachments["s2"]! }, global: { plugins: [pinia, i18n, router] } })
   expect(composer.get("[data-comment-region-badge]").text()).toBe("#1")
   await composer.findAll("[data-attachment-expand]")[0]!.trigger("click")
   expect(composer.get("[data-attachment-payload-text]").text()).toContain("path#cta-icon")
+  expect(composer.findAll("[data-inline-comment-chip]")).toHaveLength(2)
 
   await composer.findAll("[data-comment-locate]")[0]!.trigger("click")
   await flushPromises()
@@ -347,7 +359,7 @@ test("SVG, Mermaid, and Source comments extract filePath + elements, expand pre-
   expect(document.activeElement).toBe(textarea)
 
   scrollSpy.mockClear()
-  await composer.findAll("[data-comment-locate]")[1]!.trigger("click")
+  await composer.findAll("[data-inline-comment-locate]")[0]!.trigger("click")
   await flushPromises()
   expect(scrollSpy).toHaveBeenCalled()
 

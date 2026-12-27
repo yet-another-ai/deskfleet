@@ -113,6 +113,49 @@ export function diffLineWidgetAnchor(lines: readonly GitDiffLine[], endIndex: nu
   return null
 }
 
+/** Find an existing lines thread for a selection, including saved comments (not only empty drafts). */
+export function findDiffThreadForSelection(
+  threads: readonly CommentThread[],
+  selection: GitDiffLineSelection,
+): CommentThread | undefined {
+  const lineThreads = threads.filter(thread => thread.anchor.kind === "lines")
+  const exact = lineThreads.find(thread =>
+    thread.anchor.kind === "lines"
+    && thread.anchor.startIndex === selection.startIndex
+    && thread.anchor.endIndex === selection.endIndex,
+  )
+  if (exact) return exact
+  if (selection.startIndex !== selection.endIndex) return undefined
+  return lineThreads.find(thread =>
+    thread.anchor.kind === "lines"
+    && selection.startIndex >= thread.anchor.startIndex
+    && selection.startIndex <= thread.anchor.endIndex,
+  )
+}
+
+/** Group visible diff threads into DiffView extendData keyed by old/new line numbers. */
+export function buildDiffThreadExtendData(
+  threads: readonly CommentThread[],
+  lines: readonly GitDiffLine[],
+): { oldFile?: Record<string, { data: { threads: CommentThread[] } }>; newFile?: Record<string, { data: { threads: CommentThread[] } }> } {
+  const oldFile: Record<string, { data: { threads: CommentThread[] } }> = {}
+  const newFile: Record<string, { data: { threads: CommentThread[] } }> = {}
+  for (const thread of threads) {
+    if (thread.anchor.kind !== "lines") continue
+    const anchor = diffLineWidgetAnchor(lines, thread.anchor.endIndex)
+    if (!anchor) continue
+    const bucket = anchor.side === "old" ? oldFile : newFile
+    const key = String(anchor.lineNumber)
+    const existing = bucket[key]
+    if (existing) existing.data.threads.push(thread)
+    else bucket[key] = { data: { threads: [thread] } }
+  }
+  return {
+    ...(Object.keys(oldFile).length ? { oldFile } : {}),
+    ...(Object.keys(newFile).length ? { newFile } : {}),
+  }
+}
+
 /** Assign old and new line numbers for a unified diff patch. */
 export function parseGitDiffLines(patch: string | undefined): GitDiffLine[] {
   if (!patch) return []

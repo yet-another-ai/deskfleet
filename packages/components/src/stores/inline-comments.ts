@@ -1,3 +1,4 @@
+import { useStorage } from "@vueuse/core"
 import { defineStore } from "pinia"
 import { ref, shallowRef } from "vue"
 import { getActiveCommentsSdk, getActivePreviewSdk } from "../core/container.ts"
@@ -14,9 +15,51 @@ import type { useLayoutStore } from "./layout.ts"
 
 let locateSeq = 0
 
+export const INLINE_COMMENTS_STORAGE_KEY = "deskfleet.inline-comments"
+
+function isCommentThread(value: unknown): value is CommentThread {
+  if (!value || typeof value !== "object") return false
+  const thread = value as Partial<CommentThread>
+  return typeof thread.id === "string"
+    && typeof thread.sessionId === "string"
+    && typeof thread.label === "string"
+    && typeof thread.uri === "string"
+    && typeof thread.quote === "string"
+    && (thread.status === "draft" || thread.status === "submitted" || thread.status === "resolved")
+    && Array.isArray(thread.messages)
+    && thread.anchor !== undefined
+}
+
+/** Keep draft threads across reloads; drop empty drafts and already-submitted history. */
+export function sanitizePersistedThreads(raw: unknown): Record<string, CommentThread[]> {
+  if (!raw || typeof raw !== "object") return {}
+  const next: Record<string, CommentThread[]> = {}
+  for (const [sessionId, threads] of Object.entries(raw as Record<string, unknown>)) {
+    if (!Array.isArray(threads)) continue
+    const kept = threads.filter((thread): thread is CommentThread => {
+      if (!isCommentThread(thread) || thread.sessionId !== sessionId) return false
+      return thread.status === "draft" && hasCommentBody(thread)
+    })
+    if (kept.length) next[sessionId] = kept
+  }
+  return next
+}
+
 /** Session-scoped store for inline comment threads across Changes and Previews. */
 export const useInlineCommentsStore = defineStore("inline-comments", () => {
-  const threadsBySession = ref<Record<string, CommentThread[]>>({})
+  const threadsBySession = useStorage<Record<string, CommentThread[]>>(
+    INLINE_COMMENTS_STORAGE_KEY,
+    {},
+    undefined,
+    {
+      writeDefaults: false,
+      flush: "sync",
+      serializer: {
+        read: raw => sanitizePersistedThreads(JSON.parse(raw)),
+        write: value => JSON.stringify(sanitizePersistedThreads(value)),
+      },
+    },
+  )
   const activeThreadId = ref<string | null>(null)
   const hoveredThreadId = ref<string | null>(null)
   const pulsedThreadId = ref<string | null>(null)
@@ -37,6 +80,18 @@ export const useInlineCommentsStore = defineStore("inline-comments", () => {
       const { [sessionId]: _removed, ...rest } = threadsBySession.value
       threadsBySession.value = rest
     }
+  }
+
+  /** Move draft/pending threads from a new-session draft key onto the created Session. */
+  function moveSession(fromSessionId: string, toSessionId: string): CommentThread[] {
+    if (fromSessionId === toSessionId) return threadsForSession(toSessionId)
+    const moving = threadsForSession(fromSessionId)
+    if (!moving.length) return []
+    const now = new Date().toISOString()
+    const relocated = moving.map(thread => ({ ...thread, sessionId: toSessionId, updatedAt: now }))
+    writeSession(fromSessionId, [])
+    writeSession(toSessionId, [...threadsForSession(toSessionId), ...relocated])
+    return relocated
   }
 
   function patchThread(sessionId: string, threadId: string, updater: (thread: CommentThread, now: string) => CommentThread | null): CommentThread | undefined {
@@ -192,7 +247,7 @@ export const useInlineCommentsStore = defineStore("inline-comments", () => {
     threadsBySession, activeThreadId, hoveredThreadId, pulsedThreadId, pendingLocate,
     threadsForSession, pendingThreads, threadsForTarget, findThread, isThreadActive, pulseThread,
     createThread, saveDraftBody, addReply, updateMessage, deleteMessage, removeThread,
-    discardIfEmpty, resolveThread, reopenThread, markSubmitted, locateThread, clearLocate,
+    discardIfEmpty, resolveThread, reopenThread, markSubmitted, moveSession, locateThread, clearLocate,
     clearSession: (sessionId: string) => writeSession(sessionId, []),
   }
 })

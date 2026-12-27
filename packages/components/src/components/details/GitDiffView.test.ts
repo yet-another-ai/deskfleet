@@ -11,7 +11,7 @@ import { useInlineCommentsStore } from "../../stores/inline-comments.ts"
 import { agentInput } from "../../test/agent.ts"
 import AgentUserMessage from "../session/AgentUserMessage.vue"
 import GitDiffView from "./GitDiffView.vue"
-import { buildDiffThreadInput, diffLineWidgetAnchor, formatDiffSelectionLabel, indexDiffLines, isCommentableDiffLine, normalizeDiffSelection, parseGitDiffLines, prepareGitDiff, selectedDiffThreadIndices } from "./git-diff-lines"
+import { buildDiffThreadExtendData, buildDiffThreadInput, diffLineWidgetAnchor, findDiffThreadForSelection, formatDiffSelectionLabel, indexDiffLines, isCommentableDiffLine, normalizeDiffSelection, parseGitDiffLines, prepareGitDiff, selectedDiffThreadIndices } from "./git-diff-lines"
 
 const PATCH = [
   "diff --git a/src/app.ts b/src/app.ts", "index 1111111..2222222 100644", "--- a/src/app.ts", "+++ b/src/app.ts",
@@ -34,6 +34,7 @@ afterEach(() => {
   host?.remove()
   host = null
   pendingCommentLocate.value = null
+  localStorage.removeItem("deskfleet.inline-comments")
   vi.restoreAllMocks()
 })
 
@@ -168,12 +169,66 @@ test("anchors threads under deleted lines on the old side and discards empty dra
   await flushPromises()
   expect(comments.threadsForSession("sess-1").map(thread => thread.label)).toEqual(["src/app.ts · L2"])
   expect(wrapper.get("[data-inline-comment-input]").element.closest("tr")?.previousElementSibling?.textContent).toContain("const b = 2")
-  expect(wrapper.findAll("tr[data-state='widget']")).toHaveLength(1)
+  expect(wrapper.findAll("tr[data-state='extend']")).toHaveLength(1)
 
   await wrapper.get("[data-inline-comment-cancel]").trigger("click")
   await flushPromises()
   expect(comments.threadsForSession("sess-1")).toHaveLength(0)
   expect(wrapper.find("[data-inline-comment-thread]").exists()).toBe(false)
+})
+
+test("reopening a saved comment activates the existing thread instead of duplicating it, and keeps both thread widgets visible", async () => {
+  const { wrapper, comments } = await mountDiff()
+  const buttons = wrapper.findAll("td.diff-line-num, td.diff-line-old-num, td.diff-line-new-num")
+  await buttons[2]!.trigger("click")
+  await flushPromises()
+  await wrapper.get<HTMLTextAreaElement>("[data-inline-comment-input]").setValue("First note")
+  await wrapper.get("[data-inline-comment-save]").trigger("click")
+  await flushPromises()
+  const first = comments.threadsForSession("sess-1")[0]!
+
+  await buttons[6]!.trigger("click")
+  await flushPromises()
+  await wrapper.get<HTMLTextAreaElement>("[data-inline-comment-input]").setValue("Second note")
+  await wrapper.get("[data-inline-comment-save]").trigger("click")
+  await flushPromises()
+  expect(comments.threadsForSession("sess-1")).toHaveLength(2)
+  expect(wrapper.findAll("[data-git-inline-comment]")).toHaveLength(2)
+  expect(wrapper.findAll("[data-inline-comment-body]").map(node => node.text())).toEqual(expect.arrayContaining(["First note", "Second note"]))
+
+  await buttons[2]!.trigger("click")
+  await flushPromises()
+  expect(comments.threadsForSession("sess-1")).toHaveLength(2)
+  expect(comments.activeThreadId).toBe(first.id)
+  expect(wrapper.find(`[data-thread-id="${first.id}"]`).exists()).toBe(true)
+})
+
+test("findDiffThreadForSelection matches saved threads and buildDiffThreadExtendData groups by line", () => {
+  const lines = parseGitDiffLines(PATCH)
+  const first = {
+    id: "t1",
+    sessionId: "sess-1",
+    label: "src/app.ts · L2",
+    uri: "u1",
+    quote: "q1",
+    status: "draft" as const,
+    messages: [{ id: "m1", author: "user" as const, body: "Saved", createdAt: "2026-01-01T00:00:00.000Z" }],
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+    anchor: { kind: "lines" as const, targetKey: "git-diff:unstaged:src/app.ts", startIndex: 7, endIndex: 7 },
+  }
+  const second = {
+    ...first,
+    id: "t2",
+    label: "src/app.ts · L12",
+    messages: [],
+    anchor: { kind: "lines" as const, targetKey: "git-diff:unstaged:src/app.ts", startIndex: 12, endIndex: 12 },
+  }
+  expect(findDiffThreadForSelection([first, second], { startIndex: 7, endIndex: 7 })?.id).toBe("t1")
+  expect(findDiffThreadForSelection([first], { startIndex: 9, endIndex: 9 })).toBeUndefined()
+  const extend = buildDiffThreadExtendData([first, second], lines)
+  expect(Object.keys(extend.newFile ?? {})).toEqual(expect.arrayContaining(["2", "12"]))
+  expect(extend.newFile?.["2"]?.data.threads.map(thread => thread.id)).toEqual(["t1"])
 })
 
 test("drag ranges and Shift-click create independent foundation threads", async () => {

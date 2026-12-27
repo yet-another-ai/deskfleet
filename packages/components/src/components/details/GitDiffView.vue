@@ -2,7 +2,7 @@
 import { LoaderCircle } from "@lucide/vue"
 import { useEventListener } from "@vueuse/core"
 import { getActivePinia } from "pinia"
-import { DiffModeEnum, DiffView, SplitSide, type DiffFile } from "@git-diff-view/vue"
+import { DiffModeEnum, DiffView, type DiffFile } from "@git-diff-view/vue"
 import { computed, nextTick, ref, useId, useTemplateRef, watch } from "vue"
 import { useI18n } from "vue-i18n"
 import type { GitFileDiff } from "@deskfleet/protocol/git"
@@ -13,7 +13,7 @@ import { useAppearanceStore } from "../../stores/appearance.ts"
 import { useInlineCommentsStore } from "../../stores/inline-comments.ts"
 import InlineCommentThread from "../common/InlineCommentThread.vue"
 import { gitDiffLineElement, gitDiffLineHighlightStyle, gitDiffLineIndexAt } from "./git-diff-line-view.ts"
-import { buildDiffThreadInput, diffCommentTargetKey, diffLineWidgetAnchor, indexDiffLines, isCommentableDiffLine, normalizeDiffSelection, parseGitDiffLines, prepareGitDiff, selectedDiffThreadIndices } from "./git-diff-lines.ts"
+import { buildDiffThreadExtendData, buildDiffThreadInput, diffCommentTargetKey, findDiffThreadForSelection, indexDiffLines, isCommentableDiffLine, normalizeDiffSelection, parseGitDiffLines, prepareGitDiff, selectedDiffThreadIndices } from "./git-diff-lines.ts"
 import { gitDiffHighlighter } from "./git-diff-highlighter.ts"
 
 const props = withDefaults(defineProps<{
@@ -25,7 +25,9 @@ const props = withDefaults(defineProps<{
   connected: boolean
   viewMode?: "unified" | "split"
   wrap?: boolean
-}>(), { viewMode: "unified", wrap: false })
+  /** When false, the diff is read-only (e.g. historical Commit Graph patches). */
+  commentable?: boolean
+}>(), { viewMode: "unified", wrap: false, commentable: true })
 const { t } = useI18n()
 const activePinia = getActivePinia()
 const inlineComments = activePinia ? useInlineCommentsStore(activePinia) : undefined
@@ -61,19 +63,13 @@ function lineViewOptions() {
   return { file: diffView.value?.getDiffFileInstance(), mode: props.viewMode, lines: lines.value, indexes: lineIndexes.value }
 }
 
-const canComment = computed(() => Boolean(props.diff && !props.diff.binary && props.connected && inlineComments))
+const canComment = computed(() => Boolean(props.commentable && props.diff && !props.diff.binary && props.connected && inlineComments))
 const threads = computed<CommentThread[]>(() => {
   if (!props.diff || !inlineComments) return []
   return inlineComments.threadsForTarget(props.diff.sessionId, diffCommentTargetKey(props.diff))
 })
-const activeThread = computed<CommentThread | undefined>(() => {
-  const id = inlineComments?.activeThreadId
-  const diff = props.diff
-  if (!inlineComments || !id || !diff) return undefined
-  const thread = inlineComments.findThread(diff.sessionId, id)
-  if (!thread || thread.anchor.kind !== "lines" || thread.anchor.targetKey !== diffCommentTargetKey(diff)) return undefined
-  return thread
-})
+const visibleThreads = computed(() => threads.value.filter(thread => thread.status !== "resolved" || inlineComments?.activeThreadId === thread.id))
+const threadExtendData = computed(() => buildDiffThreadExtendData(visibleThreads.value, lines.value))
 const committedIndices = computed(() => (props.diff ? selectedDiffThreadIndices(threads.value, props.diff, lines.value.length) : new Set<number>()))
 
 const drag = ref<{ anchor: number; focus: number } | null>(null)
@@ -99,12 +95,7 @@ function openThreadForSelection(anchorIndex: number, focusIndex: number): void {
   if (!diff || !inlineComments || !canComment.value) return
   const selection = normalizeDiffSelection(lines.value, anchorIndex, focusIndex)
   if (!selection) return
-  const existing = threads.value.find(thread => (
-    !thread.messages.length
-    && thread.anchor.kind === "lines"
-    && thread.anchor.startIndex === selection.startIndex
-    && thread.anchor.endIndex === selection.endIndex
-  ))
+  const existing = findDiffThreadForSelection(threads.value, selection)
   if (existing) {
     inlineComments.activeThreadId = existing.id
     return
@@ -184,19 +175,6 @@ function hoverThread(threadId: string | null): void {
   if (inlineComments) inlineComments.hoveredThreadId = threadId
 }
 
-const inlineWidgetState = ref<{ side: SplitSide; lineNumber: number }>({ side: SplitSide.new, lineNumber: 0 })
-const widgetAnchor = computed(() => {
-  const thread = activeThread.value
-  if (!thread || thread.anchor.kind !== "lines") return null
-  return diffLineWidgetAnchor(lines.value, thread.anchor.endIndex)
-})
-watch(widgetAnchor, (anchor) => {
-  inlineWidgetState.value = anchor
-    ? { side: anchor.side === "old" ? SplitSide.old : SplitSide.new, lineNumber: anchor.lineNumber }
-    : { side: SplitSide.new, lineNumber: 0 }
-}, { immediate: true })
-watch(prepared, () => { inlineWidgetState.value = { ...inlineWidgetState.value } })
-
 watch([pendingCommentLocate, root, diffView, () => lineViewVersion.value, () => lines.value.length], ([request]) => {
   if (!request || !props.diff || !inlineComments) return
   if (request.sessionId !== props.diff.sessionId || request.comment.kind !== "lines" || request.comment.targetKey !== diffCommentTargetKey(props.diff)) return
@@ -260,12 +238,13 @@ const highlightStyle = computed(() => {
         :diff-view-font-size="12"
         :diff-view-highlight="diffFile === undefined || !!diffFile?._getHighlighterName()"
         :register-highlighter="diffFile ? undefined : gitDiffHighlighter"
-        :initial-widget-state="inlineWidgetState"
+        :extend-data="threadExtendData"
         class="git-diff-view"
       >
-        <template #widget>
+        <template #extend="{ data }">
           <div
-            v-if="activeThread"
+            v-for="thread in (data as { threads: CommentThread[] }).threads"
+            :key="thread.id"
             class="m-2"
             data-git-inline-comment
             @pointerdown.stop
@@ -273,20 +252,20 @@ const highlightStyle = computed(() => {
             @pointerenter.stop
           >
             <InlineCommentThread
-              :thread="activeThread"
-              :active="Boolean(inlineComments?.isThreadActive(activeThread.id))"
-              :focused="inlineComments?.activeThreadId === activeThread.id"
-              @save="saveThread(activeThread, $event)"
-              @reply="replyToThread(activeThread, $event)"
-              @edit="(messageId, body) => editThreadMessage(activeThread, messageId, body)"
-              @delete-message="deleteThreadMessage(activeThread, $event)"
-              @delete="deleteThread(activeThread)"
-              @resolve="resolveThread(activeThread)"
-              @reopen="reopenThread(activeThread)"
-              @cancel="cancelThread(activeThread)"
-              @focus="focusThread(activeThread)"
-              @pointerenter="hoverThread(activeThread.id)"
-              @pointerleave="inlineComments?.hoveredThreadId === activeThread.id && hoverThread(null)"
+              :thread="thread"
+              :active="Boolean(inlineComments?.isThreadActive(thread.id))"
+              :focused="inlineComments?.activeThreadId === thread.id"
+              @save="saveThread(thread, $event)"
+              @reply="replyToThread(thread, $event)"
+              @edit="(messageId, body) => editThreadMessage(thread, messageId, body)"
+              @delete-message="deleteThreadMessage(thread, $event)"
+              @delete="deleteThread(thread)"
+              @resolve="resolveThread(thread)"
+              @reopen="reopenThread(thread)"
+              @cancel="cancelThread(thread)"
+              @focus="focusThread(thread)"
+              @pointerenter="hoverThread(thread.id)"
+              @pointerleave="inlineComments?.hoveredThreadId === thread.id && hoverThread(null)"
             />
           </div>
         </template>

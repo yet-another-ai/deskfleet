@@ -5,9 +5,10 @@ import { mount } from "@vue/test-utils"
 import { useSessionDraft } from "../composables/useSessionDraft.ts"
 import { commentThreadsToBlocks, commentThreadToBlocks, formatCommentThreadText } from "../services/inline-comments.ts"
 import { useAgentSessionsStore } from "./agent-sessions.ts"
-import { useInlineCommentsStore } from "./inline-comments.ts"
+import { INLINE_COMMENTS_STORAGE_KEY, sanitizePersistedThreads, useInlineCommentsStore } from "./inline-comments.ts"
 
 beforeEach(() => {
+  localStorage.removeItem(INLINE_COMMENTS_STORAGE_KEY)
   setActivePinia(createPinia())
 })
 
@@ -114,6 +115,37 @@ test("commentThreadToBlocks emits resource and optional image blocks for ACP sub
   expect(commentThreadsToBlocks([thread])).toEqual(blocks)
 })
 
+test("sanitizePersistedThreads keeps only draft threads with bodies and moveSession relocates them", () => {
+  const store = useInlineCommentsStore()
+  const draft = store.createThread({
+    sessionId: "draft-key",
+    label: "plan.md · L3",
+    uri: "deskfleet://comment/blocks/plan",
+    quote: "@@ plan.md (L3) @@\nShip it.",
+    body: "Add rollback note",
+    anchor: { kind: "blocks", targetKey: "preview:plan.md:markdown", startIndex: 1, endIndex: 1, startLine: 3, endLine: 3 },
+  })
+  store.createThread({
+    sessionId: "draft-key",
+    label: "plan.md · L1",
+    uri: "deskfleet://comment/blocks/empty",
+    quote: "@@ plan.md (L1) @@\n# Title",
+    anchor: { kind: "blocks", targetKey: "preview:plan.md:markdown", startIndex: 0, endIndex: 0, startLine: 1, endLine: 1 },
+  })
+  expect(JSON.parse(localStorage.getItem(INLINE_COMMENTS_STORAGE_KEY)!)).toEqual({
+    "draft-key": [expect.objectContaining({ id: draft.id, status: "draft" })],
+  })
+  expect(sanitizePersistedThreads({
+    "draft-key": store.threadsForSession("draft-key"),
+    bad: [{ id: 1 }],
+  })).toEqual({ "draft-key": [expect.objectContaining({ id: draft.id })] })
+
+  const moved = store.moveSession("draft-key", "sess-created")
+  expect(moved.map(thread => thread.sessionId)).toEqual(["sess-created", "sess-created"])
+  expect(store.threadsForSession("draft-key")).toHaveLength(0)
+  expect(store.pendingThreads("sess-created").map(thread => thread.id)).toEqual([draft.id])
+})
+
 test("useSessionDraft submits pending inline comment threads and preserves them as draft on failure", async () => {
   const pinia = createPinia()
   setActivePinia(pinia)
@@ -155,6 +187,56 @@ test("useSessionDraft submits pending inline comment threads and preserves them 
     )
     expect(comments.findThread("s-draft", thread.id)?.status).toBe("submitted")
     expect(comments.pendingThreads("s-draft")).toHaveLength(0)
+  } finally {
+    wrapper.unmount()
+  }
+})
+
+test("createAndSubmit relocates pending draft threads onto the new Session and includes them in the first turn", async () => {
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  const agents = useAgentSessionsStore(pinia)
+  const comments = useInlineCommentsStore(pinia)
+  comments.createThread({
+    sessionId: "workspace:ws-1",
+    label: "plan.md · L3",
+    uri: "deskfleet://comment/blocks/plan",
+    quote: "@@ plan.md (L3) @@\nShip it.",
+    body: "Mention canary",
+    anchor: { kind: "blocks", targetKey: "preview:plan.md:markdown", startIndex: 1, endIndex: 1, startLine: 3, endLine: 3 },
+  })
+  agents.drafts["workspace:ws-1"] = "Ship the plan"
+
+  let api!: ReturnType<typeof useSessionDraft>
+  const Harness = defineComponent({
+    setup() {
+      api = useSessionDraft(() => "workspace:ws-1", () => ({ kind: "local" }))
+      return () => null
+    },
+  })
+  const wrapper = mount(Harness, { global: { plugins: [pinia] } })
+  try {
+    const submitSpy = vi.spyOn(agents, "submit").mockResolvedValue(undefined as never)
+    await api.createAndSubmit({
+      machineId: "machine-1",
+      create: async () => ({ id: "sess-new", provider: "test", lifecycle: "ready" }),
+    })
+    expect(comments.threadsForSession("workspace:ws-1")).toHaveLength(0)
+    expect(comments.findThread("sess-new", comments.threadsForSession("sess-new")[0]!.id)?.status).toBe("submitted")
+    expect(submitSpy).toHaveBeenCalledWith(
+      "sess-new",
+      expect.arrayContaining([
+        expect.objectContaining({
+          type: "resource",
+          resource: expect.objectContaining({ text: expect.stringContaining("Mention canary") }),
+        }),
+        expect.objectContaining({ type: "text", text: "Ship the plan" }),
+      ]),
+      "backlog",
+      undefined,
+      "Ship the plan",
+      { mentions: [], attachmentIds: [] },
+    )
   } finally {
     wrapper.unmount()
   }
