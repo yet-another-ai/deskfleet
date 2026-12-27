@@ -115,3 +115,21 @@ test("disabled application actions do not scan", async () => {
   expect(wrapper.get('button[aria-label="Open default directory with"]').attributes("disabled")).toBeDefined()
   expect(applications.scan).not.toHaveBeenCalled()
 })
+
+test("local accountless Open With launches without a Team selection", async () => {
+  const applications = {
+    scan: vi.fn(async (): Promise<LocalApplication[]> => installed),
+    openWorkspace: vi.fn(async () => {}),
+  }
+  const wrapper = mount(OpenWithMenu, {
+    props: { api: applications, machineId: "local-daemon", workspaceId }, attachTo: document.body,
+    global: { plugins: [i18n] },
+  })
+  cleanup.push(() => wrapper.unmount())
+  await openMenu(wrapper)
+  await choose("VS Code")
+  expect(applications.openWorkspace).toHaveBeenCalledExactlyOnceWith({
+    applicationId: "vscode", machineId: "local-daemon", workspaceId,
+  })
+  expect(page().find('[role="alert"]').exists()).toBe(false)
+})

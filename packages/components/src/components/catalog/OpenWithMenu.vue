@@ -55,10 +55,12 @@ async function launch(application: Application): Promise<void> {
   launching.value = true
   launchError.value = undefined
   try {
-    if (!account?.teamId.value) throw new Error("Select a Team before opening its Workspace")
+    const teamId = account?.teamId.value
+    // Local accountless Electron has no AccountSession; main resolves directories from the local daemon catalog.
+    if (account && !teamId) throw new Error("Select a Team before opening its Workspace")
     await props.api.openWorkspace({
-      teamId: account.teamId.value,
       applicationId: application.id, machineId: props.machineId,
+      ...(teamId === undefined ? {} : { teamId }),
       ...(props.workspaceId === undefined ? {} : { workspaceId: props.workspaceId }),
       ...(props.worktreeId === undefined ? {} : { worktreeId: props.worktreeId }),
       ...(props.directoryIndex === undefined ? {} : { directoryIndex: props.directoryIndex }),

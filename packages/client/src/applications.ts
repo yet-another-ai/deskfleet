@@ -7,8 +7,11 @@ export interface LocalApplication {
 
 export interface OpenWorkspaceRequest {
   applicationId: string
-  /** The client's active central registration, not the daemon's catalog ID. */
-  teamId: string
+  /**
+   * The client's active central registration, not the daemon's catalog ID.
+   * Omit in the local accountless desktop host; main resolves directories from the local daemon catalog.
+   */
+  teamId?: string
   machineId: string
   workspaceId?: string
   worktreeId?: string

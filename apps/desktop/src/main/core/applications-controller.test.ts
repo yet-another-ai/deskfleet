@@ -134,3 +134,33 @@ test("the IPC contract accepts IDs and a directory index without forwarding comm
   expect(f.launcher.open).toHaveBeenCalledOnce()
   await expect(invokeApplications(f.api, "scan", undefined)).resolves.toEqual([{ id: "vscode", name: "VS Code", kind: "editor" }])
 })
+
+test("accountless Open With resolves directories from the local daemon catalog without Central", async () => {
+  const f = setup()
+  delete f.account.user
+  const localCatalog = vi.fn(async () => f.snapshot)
+  const api = new LocalApplicationsController(f.central, f.enrollment, f.launcher, localCatalog)
+  const localRequest = { applicationId: "vscode", machineId: "local-daemon", workspaceId: "12" }
+  await api.openWorkspace(localRequest)
+  expect(localCatalog).toHaveBeenCalledOnce()
+  expect(f.rpc).not.toHaveBeenCalled()
+  expect(f.launcher.open).toHaveBeenCalledExactlyOnceWith("vscode", "/code/project with spaces")
+  await api.openWorkspace({ ...localRequest, worktreeId: "14", workspaceId: undefined })
+  expect(f.launcher.open).toHaveBeenLastCalledWith("vscode", "/generated/session")
+})
+
+test("accountless Open With fails closed when the local catalog reader is absent", async () => {
+  const f = setup()
+  await expect(f.api.openWorkspace({ applicationId: "vscode", machineId: "local-daemon", workspaceId: "12" }))
+    .rejects.toThrow("local machine")
+  expect(f.rpc).not.toHaveBeenCalled()
+  expect(f.launcher.open).not.toHaveBeenCalled()
+})
+
+test("omitted teamId is accepted by the IPC contract", async () => {
+  const f = setup()
+  const localCatalog = vi.fn(async () => f.snapshot)
+  const api = new LocalApplicationsController(f.central, f.enrollment, f.launcher, localCatalog)
+  await invokeApplications(api, "openWorkspace", { applicationId: "vscode", machineId: "local-daemon", workspaceId: "12" })
+  expect(f.launcher.open).toHaveBeenCalledExactlyOnceWith("vscode", "/code/project with spaces")
+})

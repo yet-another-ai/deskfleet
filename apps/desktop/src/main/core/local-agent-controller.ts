@@ -1,6 +1,7 @@
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises"
 import { dirname } from "node:path"
 import type { LocalAgentState, DesktopPermissionKind, DesktopPermissionsState } from "@deskfleet/client/local-agent"
+import type { CatalogSnapshot } from "@deskfleet/protocol/catalog"
 import type { ActiveDesktopController } from "@deskfleet/protocol/control"
 import type { HostedRunningSession } from "@deskfleet/daemon"
 
@@ -10,6 +11,8 @@ export interface LocalAgentRegistrations {
     filter: (registration: { serverUrl: string; teamId: string; machineId: string }) => boolean,
     continuePrompt?: string,
   ): Promise<void>
+  /** Live local catalog for accountless Open With; absent when only session helpers are mocked. */
+  listCatalog?(): Promise<Pick<CatalogSnapshot, "machineId" | "workspaces" | "sessions">>
 }
 
 export interface LocalAgentConnection {

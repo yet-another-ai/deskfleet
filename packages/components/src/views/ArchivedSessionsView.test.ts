@@ -50,6 +50,7 @@ async function render(options: { empty?: boolean; online?: boolean; refresh?: (a
     { path: "/", name: "new-session", component: { template: "<div>New session</div>" } },
     { path: "/sessions/archived", name: "archived-sessions", component: ArchivedSessionsView },
     { path: "/sessions/:sessionId", name: "session", component: { template: "<div>Session conversation</div>" } },
+    { path: "/super-agent", name: "super-agent", component: { template: "<div>Super Agent</div>" } },
   ] })
   await router.push("/sessions/archived")
   wrapper = mount(defineComponent({ render: () => h(RouterView) }), {
@@ -373,4 +374,77 @@ test("restoring an archived Session at the active limit offers archive and upgra
   await dialog.get("[data-upgrade-plan]").trigger("click"); await flushPromises()
   expect(openSettings).toHaveBeenCalledExactlyOnceWith("plans")
   expect(page().find('[role="dialog"]').exists()).toBe(false)
+})
+
+test("lists archived Cloud Super Agent conversations and restores them onto Super Agent", async () => {
+  const fake = fakeCentral()
+  fake.central.superAgentAvailability.mockResolvedValue({ enabled: true })
+  fake.central.superAgentSessions.mockResolvedValue([
+    { sessionId: "cloud-old", title: "Release plan", lastActiveAt: Date.parse("2026-10-28T12:00:00Z"), archived: true },
+    { sessionId: "cloud-live", title: "Active plan", lastActiveAt: Date.parse("2026-10-29T12:00:00Z") },
+    { sessionId: "byoa-old", title: "BYOA archive", lastActiveAt: Date.parse("2026-10-27T12:00:00Z"), archived: true, engine: "byoa", machineId: "local-daemon" },
+  ])
+  account = createAccountSession(fake.central)
+  await flushPromises()
+  const { router, restore } = await render({ empty: true })
+  await flushPromises()
+  expect(fake.central.superAgentSessions).toHaveBeenCalledWith("team-1")
+  expect(wrapper!.findAll("[data-archived-kind='super-agent']").map(row => row.attributes("data-archived-session")))
+    .toEqual(["hosted:cloud-old"])
+  expect(wrapper!.text()).toContain("Release plan")
+  expect(wrapper!.text()).toContain("Cloud")
+  expect(wrapper!.text()).not.toContain("Active plan")
+  expect(wrapper!.text()).not.toContain("BYOA archive")
+
+  await wrapper!.get('a[aria-label="Open Release plan"]').trigger("click"); await flushPromises()
+  expect(router.currentRoute.value).toMatchObject({ name: "super-agent", query: { session: "hosted:cloud-old" } })
+  expect(fake.central.restoreSuperAgentSession).not.toHaveBeenCalled()
+  expect(restore).not.toHaveBeenCalled()
+
+  await router.push("/sessions/archived"); await flushPromises()
+  await wrapper!.get('[data-restore-session="hosted:cloud-old"]').trigger("click"); await flushPromises()
+  await page().get("[data-confirm-restore]").trigger("click"); await flushPromises()
+  expect(fake.central.restoreSuperAgentSession).toHaveBeenCalledExactlyOnceWith("team-1", "cloud-old")
+  expect(router.currentRoute.value).toMatchObject({ name: "super-agent", query: { session: "hosted:cloud-old" } })
+})
+
+test("deletes an archived Cloud Super Agent conversation from Archived sessions", async () => {
+  vi.useFakeTimers()
+  const fake = fakeCentral()
+  fake.central.superAgentAvailability.mockResolvedValue({ enabled: true })
+  fake.central.superAgentSessions.mockResolvedValue([
+    { sessionId: "cloud-old", title: "Old plan", lastActiveAt: 40, archived: true },
+  ])
+  account = createAccountSession(fake.central)
+  await flushPromises()
+  await render({ empty: true })
+  await flushPromises()
+  await wrapper!.get('[data-delete-session="hosted:cloud-old"]').trigger("click"); await flushPromises()
+  const confirm = page().get("[data-confirm-delete]")
+  await confirm.trigger("pointerdown", { button: 0 })
+  vi.advanceTimersByTime(1200)
+  await flushPromises()
+  expect(fake.central.deleteSuperAgentSession).toHaveBeenCalledExactlyOnceWith("team-1", "cloud-old")
+  expect(wrapper!.find("[data-archived-kind='super-agent']").exists()).toBe(false)
+})
+
+test("accountless Archived sessions does not query Cloud Super Agent history", async () => {
+  const fake = fakeCentral()
+  await render()
+  expect(fake.central.superAgentSessions).not.toHaveBeenCalled()
+})
+
+test("Cloud Super Agent restore stays available while the selected machine is offline", async () => {
+  const fake = fakeCentral()
+  fake.central.superAgentAvailability.mockResolvedValue({ enabled: true })
+  fake.central.superAgentSessions.mockResolvedValue([
+    { sessionId: "cloud-old", title: "Offline restore", lastActiveAt: 40, archived: true },
+  ])
+  account = createAccountSession(fake.central)
+  await flushPromises()
+  await render({ empty: true, online: false })
+  await flushPromises()
+  expect(wrapper!.get('[data-restore-session="hosted:cloud-old"]').attributes("aria-disabled")).toBeUndefined()
+  await wrapper!.get('[data-restore-session="hosted:cloud-old"]').trigger("click"); await flushPromises()
+  expect(page().get("[data-confirm-restore]").attributes("disabled")).toBeUndefined()
 })
