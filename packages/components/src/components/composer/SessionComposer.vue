@@ -383,11 +383,12 @@ function itemPreview(item: ComposerAttachment): PreviewDescriptor | undefined {
   if (item.kind === "pasted_text" || item.kind === "github") return undefined
   if (item.kind === "stored_workspace") {
     if (!item.previewDataUrl) return undefined
+    const dataMime = item.previewDataUrl.match(/^data:([^;,]+)[;,]/iu)?.[1]
     return {
       kind: "image",
       content: item.previewDataUrl,
       title: item.name,
-      mimeType: item.name,
+      ...(dataMime ? { mimeType: dataMime } : item.attachmentType === "image" ? { mimeType: item.name } : {}),
       source: { sessionId: props.location?.session?.id, itemId: item.id },
     }
   }

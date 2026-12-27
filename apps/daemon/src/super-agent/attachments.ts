@@ -172,7 +172,11 @@ export class SuperAttachmentStore {
             if (!bytesRead) return { type: "unavailable" }
             offset += bytesRead
           }
-          return { type: "resource_link", data: bytes.toString("base64"), mimeType: block.mimeType ?? "application/octet-stream" }
+          return {
+            type: "resource_link",
+            data: bytes.toString("base64"),
+            mimeType: block.mimeType ?? acceptedVision.get(extname(path).toLowerCase()) ?? "application/octet-stream",
+          }
         } finally { await file.close() }
       }
     } catch {

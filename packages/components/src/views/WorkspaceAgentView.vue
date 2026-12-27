@@ -43,6 +43,7 @@ import { accentSlotOfTicket, attributedTicketsForFeedbackItem, correctionSourceO
 import { sortArchivedWorkspaceItems } from "../services/workspace-archived-items.ts"
 import { buildWorkspaceTranscript, filterFeedbackForFocusedTicket, filterProgressForFocusedTicket, filterWorkspaceRowsByTicket, indexWorkspaceTranscriptLocateTargets, missingWorker, previousUserMessageId, resolveWorkspaceStoppedTurns, stoppableSteps, workspaceMessageRows, type ArchivedSegmentEntry, type InnerTranscriptEntry, type WorkspaceLocateTarget, type WorkspaceReplyProgress as ReplyProgress, type WorkspaceRow } from "../services/workspace-message-timeline.ts"
 import { workspaceAgentRoute, workspaceSessionRoute } from "../services/workspace-agent-navigation.ts"
+import { previewKindFromMime, previewKindFromUri } from "../services/preview.ts"
 import { useAgentSessionsStore } from "../stores/agent-sessions.ts"
 import { useConversationReadingStore } from "../stores/conversation-reading.ts"
 import { useFleetStore } from "../stores/fleet.ts"
@@ -388,10 +389,12 @@ function enterReEdit(source: SuperMessage, stashCurrent: boolean) {
     const token = ++reEditPreviewToken
     const scope = attachmentScope.value
     for (const [index, item] of source.attachments.entries()) {
-      if (item.type !== "image") continue
+      if (item.type !== "image" && !(item.type === "resource_link" && previewKindFromUri(item.name) === "image")) continue
       void read(source.id, index).then(preview => {
         if (viewDisposed || token !== reEditPreviewToken || attachmentScope.value !== scope) return
-        if (preview.type === "image") hydrateReEditImagePreview(source.id, index, `data:${preview.mimeType};base64,${preview.data}`)
+        if (preview.type === "image" || (preview.type === "resource_link" && previewKindFromMime(preview.mimeType) === "image")) {
+          hydrateReEditImagePreview(source.id, index, `data:${preview.mimeType};base64,${preview.data}`)
+        }
       }).catch(() => {})
     }
   }

@@ -20,6 +20,30 @@ const IMAGE_EXTENSIONS: Record<string, string> = {
   "image/vnd.microsoft.icon": ".ico",
 }
 
+const INLINE_IMAGE_EXTENSIONS: Record<string, string> = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".gif": "image/gif",
+  ".webp": "image/webp",
+  ".avif": "image/avif",
+  ".bmp": "image/bmp",
+}
+const INLINE_IMAGE_MIMES = new Set(Object.values(INLINE_IMAGE_EXTENSIONS))
+const MAX_INLINE_IMAGE_BYTES = 8 * 1024 * 1024
+const MAX_INLINE_PROMPT_IMAGE_BYTES = 16 * 1024 * 1024
+
+function isWithin(root: string, candidate: string): boolean {
+  const rel = relative(root, candidate)
+  return Boolean(rel) && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel)
+}
+
+function inlineImageMime(block: Extract<ContentBlock, { type: "resource_link" }>, path: string): string | undefined {
+  const explicit = block.mimeType?.split(";")[0]?.trim().toLowerCase()
+  if (explicit) return INLINE_IMAGE_MIMES.has(explicit) ? explicit : undefined
+  return INLINE_IMAGE_EXTENSIONS[extname(path).toLowerCase()]
+}
+
 function safeFileName(raw: string, fallback: string): string {
   const cleaned = basename(raw.replaceAll("\\", "/")).replace(/[\0-\x1f<>:"/\\|?*]+/gu, "_").trim()
   if (!cleaned || cleaned === "." || cleaned === "..") return fallback
@@ -39,12 +63,14 @@ export class SessionAttachments {
   readonly #selectionSecret = randomBytes(32)
   readonly #directory: string
   readonly #draftsDirectory: string
+  readonly #superAgentDirectory: string
   readonly #legacyDirectory: string | undefined
   #lastSweepAt = 0
 
   constructor(directory: string, legacyDirectory?: string) {
     this.#directory = resolve(directory, "session-attachments")
     this.#draftsDirectory = join(this.#directory, ".drafts")
+    this.#superAgentDirectory = resolve(legacyDirectory ?? directory, "super-agent-attachments")
     const legacy = legacyDirectory ? resolve(legacyDirectory, "session-attachments") : undefined
     this.#legacyDirectory = legacy && legacy !== this.#directory ? legacy : undefined
   }
@@ -154,19 +180,40 @@ export class SessionAttachments {
     return { ...saved, size: data.byteLength }
   }
 
-  /** Materialize unsupported inline blocks into `resource_link` files before provider delivery. */
+  /** Adapt prompt attachments to provider capabilities before delivery without mutating the journal. */
   async preparePrompt(
     sessionId: string,
     content: ContentBlock[],
     capabilities?: { image?: boolean; embeddedContext?: boolean },
   ): Promise<ContentBlock[]> {
     const prepared: ContentBlock[] = []
+    let remainingImageBytes = MAX_INLINE_PROMPT_IMAGE_BYTES
+    let allowedRoots: readonly string[] | undefined
+    const inlineRoots = async (): Promise<readonly string[]> => {
+      if (allowedRoots) return allowedRoots
+      const candidates = [
+        this.#sessionPath(sessionId),
+        ...(this.#legacyDirectory ? [join(this.#legacyDirectory, sessionId)] : []),
+        this.#superAgentDirectory,
+      ]
+      const resolved = await Promise.all(candidates.map(dir => realpath(dir).catch(() => undefined)))
+      allowedRoots = resolved.filter((dir): dir is string => Boolean(dir))
+      return allowedRoots
+    }
     for (const block of content) {
       if (block.type === "image" && !capabilities?.image) {
         const extension = IMAGE_EXTENSIONS[block.mimeType.toLowerCase()] ?? ".bin"
         const saved = await this.write(sessionId, `image${extension}`, Buffer.from(block.data, "base64"))
         prepared.push({ type: "resource_link", uri: saved.uri, name: saved.name, mimeType: block.mimeType, size: saved.size })
         continue
+      }
+      if (block.type === "resource_link" && capabilities?.image && /^file:/iu.test(block.uri)) {
+        const inlined = await this.#inlineImageAttachment(block, inlineRoots, remainingImageBytes)
+        if (inlined) {
+          remainingImageBytes -= inlined.size
+          prepared.push(inlined.block)
+          continue
+        }
       }
       if (block.type === "resource" && "text" in block.resource && !capabilities?.embeddedContext) {
         const saved = await this.write(sessionId, resourceFileName(block.resource.uri), Buffer.from(block.resource.text, "utf8"))
@@ -182,6 +229,38 @@ export class SessionAttachments {
       prepared.push(block)
     }
     return prepared
+  }
+
+  async #inlineImageAttachment(
+    block: Extract<ContentBlock, { type: "resource_link" }>,
+    getRoots: () => Promise<readonly string[]>,
+    remainingImageBytes: number,
+  ): Promise<{ block: Extract<ContentBlock, { type: "image" }>; size: number } | undefined> {
+    const rawPath = (() => { try { return fileURLToPath(block.uri, { windows: process.platform === "win32" }) } catch { return undefined } })()
+    if (!rawPath) return undefined
+    const mimeType = inlineImageMime(block, rawPath)
+    if (!mimeType) return undefined
+    const canonical = await realpath(rawPath).catch(() => undefined)
+    if (!canonical) return undefined
+    const roots = await getRoots()
+    if (!roots.some(root => isWithin(root, canonical))) return undefined
+    const handle = await open(canonical, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)).catch(() => undefined)
+    if (!handle) return undefined
+    try {
+      const info = await handle.stat()
+      if (!info.isFile() || info.size <= 0 || info.size > Math.min(MAX_INLINE_IMAGE_BYTES, remainingImageBytes)) return undefined
+      const bytes = Buffer.alloc(info.size)
+      for (let offset = 0; offset < info.size;) {
+        const { bytesRead } = await handle.read(bytes, offset, info.size - offset, offset)
+        if (!bytesRead) return undefined
+        offset += bytesRead
+      }
+      return { block: { type: "image", mimeType, data: bytes.toString("base64") }, size: info.size }
+    } catch {
+      return undefined
+    } finally {
+      await handle.close()
+    }
   }
 
   async destroy(sessionId: string): Promise<void> {

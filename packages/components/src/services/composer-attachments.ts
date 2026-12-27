@@ -224,16 +224,39 @@ export function bytesToBase64(bytes: Uint8Array): string {
   return parts.join("")
 }
 
+const IMAGE_EXTENSIONS: Record<string, string> = {
+  "image/png": ".png",
+  "image/jpeg": ".jpg",
+  "image/gif": ".gif",
+  "image/webp": ".webp",
+  "image/avif": ".avif",
+  "image/bmp": ".bmp",
+  "image/svg+xml": ".svg",
+  "image/vnd.microsoft.icon": ".ico",
+}
+
+function attachmentFileName(file: File): string {
+  const mime = file.type.split(";")[0]?.trim().toLowerCase() ?? ""
+  const extension = IMAGE_EXTENSIONS[mime]
+  const raw = file.name.trim()
+  if (!raw) return extension ? `image${extension}` : mime.startsWith("image/") ? "image.png" : "attachment"
+  if (extension && !/\.[a-z0-9]+$/iu.test(raw)) return `${raw}${extension}`
+  return raw
+}
+
 export async function attachmentsFromFiles(files: Iterable<File>, current = () => true): Promise<ComposerAttachment[]> {
   const result: ComposerAttachment[] = []
   for (const file of files) {
     const bytes = new Uint8Array(await file.arrayBuffer())
     if (!current()) return []
-    if (file.type.startsWith("image/")) {
-      result.push({ id: crypto.randomUUID(), kind: "image", name: file.name || "image.png", mimeType: file.type || "image/png", data: bytesToBase64(bytes), size: bytes.byteLength })
-    } else {
-      result.push({ id: crypto.randomUUID(), kind: "local_file", name: file.name || "attachment", ...(file.type ? { mimeType: file.type } : {}), size: bytes.byteLength, bytes })
-    }
+    result.push({
+      id: crypto.randomUUID(),
+      kind: "local_file",
+      name: attachmentFileName(file),
+      ...(file.type ? { mimeType: file.type } : {}),
+      size: bytes.byteLength,
+      bytes,
+    })
   }
   return result
 }

@@ -1,7 +1,7 @@
 import { expect, test, vi } from "vitest"
 import { MAX_GENERATED_TITLE_LENGTH } from "@deskfleet/protocol/titles"
 import type { FilesApi, FileTarget } from "@deskfleet/client/files"
-import { bytesToBase64, createMachineFileAttachment, previewPromptContent, workspacePromptAttachments, cancelAttachmentUpload, getAttachmentUploadState, hasIncompleteAttachmentUploads, retryAttachmentUpload, sessionTitleFromDraft, syncAttachmentUploads, type ComposerAttachment } from "./composer-attachments.ts"
+import { attachmentsFromFiles, bytesToBase64, createMachineFileAttachment, previewPromptContent, workspacePromptAttachments, cancelAttachmentUpload, getAttachmentUploadState, hasIncompleteAttachmentUploads, retryAttachmentUpload, sessionTitleFromDraft, syncAttachmentUploads, type ComposerAttachment } from "./composer-attachments.ts"
 
 test("local attachments encode exactly the selected bytes in modern and fallback WebViews", () => {
   const bytes = Uint8Array.from({ length: 81928 }, (_, n) => n % 256)
@@ -89,4 +89,18 @@ test("only workspace submissions include the private files-channel authorization
     uploadedUri: "file:///uploads/clip.mp4", attachmentGrant: "upload-grant" }
   expect(workspacePromptAttachments([picked, upload]).map(block => block._meta?.["deskfleet/attachmentGrant"])).toEqual(["picker-grant", "upload-grant"])
   expect(previewPromptContent("", [picked, upload]).every(block => !block._meta)).toBe(true)
+})
+
+test("attachmentsFromFiles stages images as uploadable local files with image extensions", async () => {
+  const bytes = new Uint8Array([137, 80, 78, 71])
+  const items = await attachmentsFromFiles([
+    new File([bytes], "photo.png", { type: "image/png" }),
+    new File([bytes], "", { type: "image/jpeg" }),
+    new File([bytes], "Screenshot", { type: "image/webp" }),
+  ])
+  expect(items).toEqual([
+    expect.objectContaining({ kind: "local_file", name: "photo.png", mimeType: "image/png", size: 4 }),
+    expect.objectContaining({ kind: "local_file", name: "image.jpg", mimeType: "image/jpeg", size: 4 }),
+    expect.objectContaining({ kind: "local_file", name: "Screenshot.webp", mimeType: "image/webp", size: 4 }),
+  ])
 })

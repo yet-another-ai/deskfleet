@@ -184,15 +184,19 @@ test("visible image and paste previews fetch once, while files open the original
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] })
   const visibility = trackVisibility()
   const state = room({ supportsAttachmentPreviews: true, messages: [message("source", { attachments: [
-    { type: "resource", name: "text/plain" }, { type: "image", name: "image/png" }, { type: "resource_link", name: "notes.txt" },
+    { type: "resource", name: "text/plain" },
+    { type: "image", name: "image/png" },
+    { type: "resource_link", name: "notes.txt" },
+    { type: "resource_link", name: "capture.png" },
   ] })] })
   const { api } = await setup(state)
   const attachments = wrapper.findAll("[data-workspace-attachment]")
-  expect(attachments).toHaveLength(3)
+  expect(attachments).toHaveLength(4)
   const content = [
     { type: "resource" as const, text: "my private paste" },
     { type: "image" as const, data: "iVBORw==", mimeType: "image/png" },
     { type: "resource_link" as const, data: btoa("saved copy"), mimeType: "text/plain" },
+    { type: "resource_link" as const, data: "iVBORw==", mimeType: "image/png" },
   ]
   let finishImage!: () => void
   api.snapshot.mockImplementation(async ({ attachment }) => {
@@ -203,10 +207,11 @@ test("visible image and paste previews fetch once, while files open the original
   const reads = () => api.snapshot.mock.calls.flatMap(([request]) => request.attachment ? [request.attachment.index] : [])
   expect(reads()).toEqual([])
   const show = (index: number, value: boolean) => visibility.get(attachments[index]!.element)!(value)
-  show(0, true); show(1, true); show(2, true)
+  show(0, true); show(1, true); show(2, true); show(3, true)
   await flushPromises()
-  expect(reads()).toEqual([0, 1])
+  expect(reads()).toEqual([0, 1, 3])
   expect(wrapper.get("[data-pasted-resource]").text()).toContain("my private paste")
+  expect(attachments[3]!.get('[data-preview-kind="image"]').attributes("data-preview-content")).toBe("data:image/png;base64,iVBORw==")
   expect(attachments[0]!.findAll("button")).toHaveLength(1)
   const copy = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue()
   await wrapper.get('[data-super-message="source"] button[aria-label="Copy message"]').trigger("click")
@@ -215,19 +220,19 @@ test("visible image and paste previews fetch once, while files open the original
   await flushPromises()
   finishImage()
   await flushPromises()
-  expect(wrapper.find('[data-preview-kind="image"]').exists()).toBe(false)
+  expect(attachments[1]!.find('[data-preview-kind="image"]').exists()).toBe(false)
   show(0, true); show(1, true)
   await vi.advanceTimersByTimeAsync(2000)
   await flushPromises()
-  expect(reads()).toEqual([0, 1])
-  expect(wrapper.get('[data-preview-kind="image"]').attributes("data-preview-content")).toBe("data:image/png;base64,iVBORw==")
+  expect(reads()).toEqual([0, 1, 3])
+  expect(attachments[1]!.get('[data-preview-kind="image"]').attributes("data-preview-content")).toBe("data:image/png;base64,iVBORw==")
   await attachments[2]!.get("button").trigger("click")
   await flushPromises()
   const dialog = new DOMWrapper(document.body).get('[role="dialog"]')
   expect(dialog.text()).toContain("saved copy")
   expect(dialog.find('[data-preview-action="download"]').exists()).toBe(true)
   expect(dialog.find('[data-preview-action="reveal"]').exists()).toBe(false)
-  expect(reads()).toEqual([0, 1, 2])
+  expect(reads()).toEqual([0, 1, 3, 2])
 })
 
 test("renders a project history GitHub attachment through the original card and keeps foreign URIs inert", async () => {
@@ -768,8 +773,16 @@ test("routes a quoted long paste once with its original contents, including a lo
   expect(wrapper.find('[aria-label="Remove quote"]').exists()).toBe(false)
 })
 
-test("an image pasted without a caption is delivered as an image to the project", async () => {
+test("an image pasted without a caption is uploaded and delivered as an image resource_link to the project", async () => {
+  const uploadAttachment = vi.spyOn(getClient().files!, "uploadAttachment").mockImplementation(async request => ({
+    path: `/tmp/.drafts/${request.draftId}/${request.name}`,
+    uri: `file:///tmp/.drafts/${request.draftId}/${request.name}`,
+    name: request.name,
+    size: request.data?.byteLength ?? 0,
+    attachmentGrant: "a".repeat(64),
+  }))
   const { api } = await setup(room({ supportsAttachments: true }))
+  useFleetStore(pinia).localDesktopTarget.online = true
   const bytes = new Uint8Array([137, 80, 78, 71])
   const input = wrapper.get("textarea")
   let finishReading!: (bytes: ArrayBuffer) => void
@@ -781,12 +794,23 @@ test("an image pasted without a caption is delivered as an image to the project"
   await input.setValue("")
   finishReading(bytes.buffer)
   await flushPromises()
-  expect(wrapper.find("[data-attachment-kind=image]").exists()).toBe(true)
+  await vi.waitFor(() => expect(uploadAttachment).toHaveBeenCalledOnce())
+  await flushPromises()
+  expect(wrapper.find("[data-attachment-kind=local_file]").exists()).toBe(true)
+  expect(wrapper.get("[data-attachment-kind=local_file] img").attributes("src")).toMatch(/^blob:/u)
   await wrapper.get(".composer-send").trigger("click")
   await flushPromises()
+  const draftId = uploadAttachment.mock.calls[0]![0].draftId
   expect(api.send).toHaveBeenCalledExactlyOnceWith({
     workspaceId: "A", messageId: expect.any(String), text: "",
-    attachments: [{ type: "image", mimeType: "image/png", data: "iVBORw==" }],
+    attachments: [{
+      type: "resource_link",
+      uri: `file:///tmp/.drafts/${draftId}/screenshot.png`,
+      name: "screenshot.png",
+      mimeType: "image/png",
+      size: 4,
+      _meta: { "deskfleet/attachmentGrant": "a".repeat(64) },
+    }],
   })
 })
 
