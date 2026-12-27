@@ -5,9 +5,10 @@ import { mount } from "@vue/test-utils"
 import { useSessionDraft } from "../composables/useSessionDraft.ts"
 import { commentThreadsToBlocks, commentThreadToBlocks, formatCommentThreadText } from "../services/inline-comments.ts"
 import { useAgentSessionsStore } from "./agent-sessions.ts"
-import { useInlineCommentsStore } from "./inline-comments.ts"
+import { INLINE_COMMENTS_STORAGE_KEY, mergePersistedDrafts, sanitizePersistedThreads, useInlineCommentsStore } from "./inline-comments.ts"
 
 beforeEach(() => {
+  localStorage.removeItem(INLINE_COMMENTS_STORAGE_KEY)
   setActivePinia(createPinia())
 })
 
@@ -114,6 +115,121 @@ test("commentThreadToBlocks emits resource and optional image blocks for ACP sub
   expect(commentThreadsToBlocks([thread])).toEqual(blocks)
 })
 
+test("sanitizePersistedThreads keeps only draft threads with bodies and moveSession relocates them", () => {
+  const store = useInlineCommentsStore()
+  const draft = store.createThread({
+    sessionId: "draft-key",
+    label: "plan.md · L3",
+    uri: "deskfleet://comment/blocks/plan",
+    quote: "@@ plan.md (L3) @@\nShip it.",
+    body: "Add rollback note",
+    anchor: { kind: "blocks", targetKey: "preview:plan.md:markdown", startIndex: 1, endIndex: 1, startLine: 3, endLine: 3 },
+  })
+  store.createThread({
+    sessionId: "draft-key",
+    label: "plan.md · L1",
+    uri: "deskfleet://comment/blocks/empty",
+    quote: "@@ plan.md (L1) @@\n# Title",
+    anchor: { kind: "blocks", targetKey: "preview:plan.md:markdown", startIndex: 0, endIndex: 0, startLine: 1, endLine: 1 },
+  })
+  expect(JSON.parse(localStorage.getItem(INLINE_COMMENTS_STORAGE_KEY)!)).toEqual({
+    "draft-key": [expect.objectContaining({ id: draft.id, status: "draft" })],
+  })
+  expect(sanitizePersistedThreads({
+    "draft-key": store.threadsForSession("draft-key"),
+    bad: [{ id: 1 }],
+  })).toEqual({ "draft-key": [expect.objectContaining({ id: draft.id })] })
+
+  const moved = store.moveSession("draft-key", "sess-created")
+  expect(moved.map(thread => thread.sessionId)).toEqual(["sess-created", "sess-created"])
+  expect(store.threadsForSession("draft-key")).toHaveLength(0)
+  expect(store.pendingThreads("sess-created").map(thread => thread.id)).toEqual([draft.id])
+})
+
+test("mergePersistedDrafts keeps live submitted threads while syncing remote drafts", () => {
+  const submitted = {
+    id: "submitted",
+    sessionId: "s1",
+    label: "plan.md · L1",
+    uri: "u1",
+    quote: "q1",
+    status: "submitted" as const,
+    messages: [{ id: "m1", author: "user" as const, body: "Sent", createdAt: "2026-01-01T00:00:00.000Z" }],
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+    anchor: { kind: "blocks" as const, targetKey: "t1", startIndex: 0, endIndex: 0, startLine: 1, endLine: 1 },
+  }
+  const localDraft = {
+    ...submitted,
+    id: "draft-local",
+    status: "draft" as const,
+    messages: [{ id: "m2", author: "user" as const, body: "Local", createdAt: "2026-01-01T00:00:00.000Z" }],
+    updatedAt: "2026-01-01T00:00:00.000Z",
+  }
+  const remoteDraft = {
+    ...localDraft,
+    id: "draft-remote",
+    messages: [{ id: "m3", author: "user" as const, body: "Remote", createdAt: "2026-01-01T00:01:00.000Z" }],
+    updatedAt: "2026-01-01T00:01:00.000Z",
+  }
+  const merged = mergePersistedDrafts(
+    { s1: [submitted, localDraft] },
+    { s1: [remoteDraft] },
+  )
+  expect(merged.s1?.map(thread => thread.id).sort()).toEqual(["draft-remote", "submitted"])
+
+  // Storage key removed: drop all persistable drafts, keep live submitted threads.
+  const cleared = mergePersistedDrafts({ s1: [submitted, localDraft] }, {}, { cleared: true })
+  expect(cleared.s1?.map(thread => thread.id)).toEqual(["submitted"])
+
+  // Empty tombstone for a session drops that session's drafts only.
+  const tombstoned = mergePersistedDrafts(
+    { s1: [submitted, localDraft] },
+    { s1: [] },
+  )
+  expect(tombstoned.s1?.map(thread => thread.id)).toEqual(["submitted"])
+
+  // Partial peer writes must not erase drafts for sessions they omit.
+  const otherSessionOnly = mergePersistedDrafts(
+    { s1: [submitted, localDraft] },
+    { s2: [remoteDraft] },
+  )
+  expect(otherSessionOnly.s1?.map(thread => thread.id).sort()).toEqual(["draft-local", "submitted"])
+  expect(otherSessionOnly.s2?.map(thread => thread.id)).toEqual(["draft-remote"])
+})
+
+test("clearing the last draft for a session writes a tombstone so peers observe the deletion", () => {
+  const store = useInlineCommentsStore()
+  const first = store.createThread({
+    sessionId: "s1",
+    label: "plan.md · L1",
+    uri: "u1",
+    quote: "q1",
+    body: "Keep me",
+    anchor: { kind: "blocks", targetKey: "t1", startIndex: 0, endIndex: 0, startLine: 1, endLine: 1 },
+  })
+  const second = store.createThread({
+    sessionId: "s2",
+    label: "plan.md · L2",
+    uri: "u2",
+    quote: "q2",
+    body: "Delete me",
+    anchor: { kind: "blocks", targetKey: "t2", startIndex: 1, endIndex: 1, startLine: 2, endLine: 2 },
+  })
+  store.removeThread("s2", second.id)
+  expect(JSON.parse(localStorage.getItem(INLINE_COMMENTS_STORAGE_KEY)!)).toEqual({
+    s1: [expect.objectContaining({ id: first.id })],
+    s2: [],
+  })
+  expect(sanitizePersistedThreads(
+    JSON.parse(localStorage.getItem(INLINE_COMMENTS_STORAGE_KEY)!),
+    { keepTombstones: true },
+  )).toEqual({
+    s1: [expect.objectContaining({ id: first.id })],
+    s2: [],
+  })
+})
+
 test("useSessionDraft submits pending inline comment threads and preserves them as draft on failure", async () => {
   const pinia = createPinia()
   setActivePinia(pinia)
@@ -155,6 +271,56 @@ test("useSessionDraft submits pending inline comment threads and preserves them 
     )
     expect(comments.findThread("s-draft", thread.id)?.status).toBe("submitted")
     expect(comments.pendingThreads("s-draft")).toHaveLength(0)
+  } finally {
+    wrapper.unmount()
+  }
+})
+
+test("createAndSubmit relocates pending draft threads onto the new Session and includes them in the first turn", async () => {
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  const agents = useAgentSessionsStore(pinia)
+  const comments = useInlineCommentsStore(pinia)
+  comments.createThread({
+    sessionId: "workspace:ws-1",
+    label: "plan.md · L3",
+    uri: "deskfleet://comment/blocks/plan",
+    quote: "@@ plan.md (L3) @@\nShip it.",
+    body: "Mention canary",
+    anchor: { kind: "blocks", targetKey: "preview:plan.md:markdown", startIndex: 1, endIndex: 1, startLine: 3, endLine: 3 },
+  })
+  agents.drafts["workspace:ws-1"] = "Ship the plan"
+
+  let api!: ReturnType<typeof useSessionDraft>
+  const Harness = defineComponent({
+    setup() {
+      api = useSessionDraft(() => "workspace:ws-1", () => ({ kind: "local" }))
+      return () => null
+    },
+  })
+  const wrapper = mount(Harness, { global: { plugins: [pinia] } })
+  try {
+    const submitSpy = vi.spyOn(agents, "submit").mockResolvedValue(undefined as never)
+    await api.createAndSubmit({
+      machineId: "machine-1",
+      create: async () => ({ id: "sess-new", provider: "test", lifecycle: "ready" }),
+    })
+    expect(comments.threadsForSession("workspace:ws-1")).toHaveLength(0)
+    expect(comments.findThread("sess-new", comments.threadsForSession("sess-new")[0]!.id)?.status).toBe("submitted")
+    expect(submitSpy).toHaveBeenCalledWith(
+      "sess-new",
+      expect.arrayContaining([
+        expect.objectContaining({
+          type: "resource",
+          resource: expect.objectContaining({ text: expect.stringContaining("Mention canary") }),
+        }),
+        expect.objectContaining({ type: "text", text: "Ship the plan" }),
+      ]),
+      "backlog",
+      undefined,
+      "Ship the plan",
+      { mentions: [], attachmentIds: [] },
+    )
   } finally {
     wrapper.unmount()
   }

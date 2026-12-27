@@ -271,6 +271,7 @@ const adaptedFileDiff = computed<GitFileDiff | null>(() => {
                       :loading="fileDiffLoading"
                       :error="fileDiffError"
                       :connected="connected"
+                      :commentable="false"
                     />
                   </div>
                 </li>

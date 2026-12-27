@@ -1,5 +1,6 @@
+import { useEventListener } from "@vueuse/core"
 import { defineStore } from "pinia"
-import { ref, shallowRef } from "vue"
+import { ref, shallowRef, watch } from "vue"
 import { getActiveCommentsSdk, getActivePreviewSdk } from "../core/container.ts"
 import { pendingCommentLocate, pulseComment, type CommentLocateRequest } from "../composables/useInlineComments.ts"
 import {
@@ -14,14 +15,135 @@ import type { useLayoutStore } from "./layout.ts"
 
 let locateSeq = 0
 
+export const INLINE_COMMENTS_STORAGE_KEY = "deskfleet.inline-comments"
+
+function isCommentThread(value: unknown): value is CommentThread {
+  if (!value || typeof value !== "object") return false
+  const thread = value as Partial<CommentThread>
+  return typeof thread.id === "string"
+    && typeof thread.sessionId === "string"
+    && typeof thread.label === "string"
+    && typeof thread.uri === "string"
+    && typeof thread.quote === "string"
+    && (thread.status === "draft" || thread.status === "submitted" || thread.status === "resolved")
+    && Array.isArray(thread.messages)
+    && thread.anchor !== undefined
+}
+
+/**
+ * Keep draft threads across reloads; drop empty drafts and already-submitted history.
+ * When `keepTombstones` is set, empty session arrays are retained so peers can
+ * observe per-session deletions without treating omitted keys as clears.
+ */
+export function sanitizePersistedThreads(
+  raw: unknown,
+  options: { keepTombstones?: boolean } = {},
+): Record<string, CommentThread[]> {
+  if (!raw || typeof raw !== "object") return {}
+  const next: Record<string, CommentThread[]> = {}
+  for (const [sessionId, threads] of Object.entries(raw as Record<string, unknown>)) {
+    if (!Array.isArray(threads)) continue
+    const kept = threads.filter((thread): thread is CommentThread => {
+      if (!isCommentThread(thread) || thread.sessionId !== sessionId) return false
+      return thread.status === "draft" && hasCommentBody(thread)
+    })
+    if (kept.length) next[sessionId] = kept
+    else if (options.keepTombstones) next[sessionId] = []
+  }
+  return next
+}
+
+function readPersistedThreads(): Record<string, CommentThread[]> {
+  try {
+    const raw = localStorage.getItem(INLINE_COMMENTS_STORAGE_KEY)
+    return raw ? sanitizePersistedThreads(JSON.parse(raw)) : {}
+  } catch {
+    return {}
+  }
+}
+
+/**
+ * Merge a remote draft snapshot into the live catalog without dropping
+ * submitted/resolved/empty threads that exist only in memory.
+ *
+ * Persistable drafts are removed when `cleared` (storage key deleted) or when
+ * the session appears in `incoming` (including as an empty tombstone). Sessions
+ * omitted from a partial peer write are left alone.
+ */
+export function mergePersistedDrafts(
+  current: Record<string, CommentThread[]>,
+  incoming: Record<string, CommentThread[]>,
+  options: { cleared?: boolean } = {},
+): Record<string, CommentThread[]> {
+  const sessionIds = new Set([...Object.keys(current), ...Object.keys(incoming)])
+  const next: Record<string, CommentThread[]> = {}
+  for (const sessionId of sessionIds) {
+    const local = current[sessionId] ?? []
+    const remoteDrafts = incoming[sessionId] ?? []
+    const remoteIds = new Set(remoteDrafts.map(thread => thread.id))
+    const byId = new Map<string, CommentThread>()
+    for (const thread of local) {
+      const persistableDraft = thread.status === "draft" && hasCommentBody(thread)
+      if (persistableDraft && !remoteIds.has(thread.id) && (options.cleared || sessionId in incoming)) continue
+      byId.set(thread.id, thread)
+    }
+    for (const thread of remoteDrafts) {
+      const existing = byId.get(thread.id)
+      if (!existing || thread.updatedAt >= existing.updatedAt) byId.set(thread.id, thread)
+    }
+    const merged = [...byId.values()]
+    if (merged.length) next[sessionId] = merged
+  }
+  return next
+}
+
 /** Session-scoped store for inline comment threads across Changes and Previews. */
 export const useInlineCommentsStore = defineStore("inline-comments", () => {
-  const threadsBySession = ref<Record<string, CommentThread[]>>({})
+  // In-memory catalog holds the full live set. Persistence only snapshots draft
+  // threads with bodies, and storage events merge without wiping live state.
+  const threadsBySession = ref<Record<string, CommentThread[]>>(readPersistedThreads())
   const activeThreadId = ref<string | null>(null)
   const hoveredThreadId = ref<string | null>(null)
   const pulsedThreadId = ref<string | null>(null)
   const pendingLocate = shallowRef<CommentLocateRequest | null>(null)
   let pulseTimer: ReturnType<typeof setTimeout> | undefined
+  let writingStorage = false
+  // Sessions this window last wrote with drafts; used to emit [] tombstones.
+  let persistedDraftSessions = new Set(Object.keys(threadsBySession.value))
+
+  function writePersistedThreads(value: Record<string, CommentThread[]>): void {
+    const drafts = sanitizePersistedThreads(value)
+    if (!Object.keys(drafts).length) {
+      localStorage.removeItem(INLINE_COMMENTS_STORAGE_KEY)
+      persistedDraftSessions = new Set()
+      return
+    }
+    // Tombstone sessions that previously had drafts so peers drop them; omit
+    // sessions this window never persisted so stale writers cannot erase unseen drafts.
+    const next: Record<string, CommentThread[]> = { ...drafts }
+    for (const sessionId of persistedDraftSessions) {
+      if (!(sessionId in next)) next[sessionId] = []
+    }
+    localStorage.setItem(INLINE_COMMENTS_STORAGE_KEY, JSON.stringify(next))
+    persistedDraftSessions = new Set(Object.keys(drafts))
+  }
+
+  watch(threadsBySession, (value) => {
+    writingStorage = true
+    try { writePersistedThreads(value) }
+    finally { writingStorage = false }
+  }, { deep: true, flush: "sync" })
+
+  useEventListener(window, "storage", (event: StorageEvent) => {
+    if (writingStorage || event.key !== INLINE_COMMENTS_STORAGE_KEY) return
+    const cleared = event.newValue === null
+    let incoming: Record<string, CommentThread[]> = {}
+    if (event.newValue) {
+      try { incoming = sanitizePersistedThreads(JSON.parse(event.newValue), { keepTombstones: true }) }
+      catch { return }
+    }
+    threadsBySession.value = mergePersistedDrafts(threadsBySession.value, incoming, { cleared })
+  })
 
   const threadsForSession = (sessionId: string) => threadsBySession.value[sessionId] ?? []
   const pendingThreads = (sessionId: string) => threadsForSession(sessionId).filter(isPendingCommentThread)
@@ -37,6 +159,18 @@ export const useInlineCommentsStore = defineStore("inline-comments", () => {
       const { [sessionId]: _removed, ...rest } = threadsBySession.value
       threadsBySession.value = rest
     }
+  }
+
+  /** Move draft/pending threads from a new-session draft key onto the created Session. */
+  function moveSession(fromSessionId: string, toSessionId: string): CommentThread[] {
+    if (fromSessionId === toSessionId) return threadsForSession(toSessionId)
+    const moving = threadsForSession(fromSessionId)
+    if (!moving.length) return []
+    const now = new Date().toISOString()
+    const relocated = moving.map(thread => ({ ...thread, sessionId: toSessionId, updatedAt: now }))
+    writeSession(fromSessionId, [])
+    writeSession(toSessionId, [...threadsForSession(toSessionId), ...relocated])
+    return relocated
   }
 
   function patchThread(sessionId: string, threadId: string, updater: (thread: CommentThread, now: string) => CommentThread | null): CommentThread | undefined {
@@ -192,7 +326,7 @@ export const useInlineCommentsStore = defineStore("inline-comments", () => {
     threadsBySession, activeThreadId, hoveredThreadId, pulsedThreadId, pendingLocate,
     threadsForSession, pendingThreads, threadsForTarget, findThread, isThreadActive, pulseThread,
     createThread, saveDraftBody, addReply, updateMessage, deleteMessage, removeThread,
-    discardIfEmpty, resolveThread, reopenThread, markSubmitted, locateThread, clearLocate,
+    discardIfEmpty, resolveThread, reopenThread, markSubmitted, moveSession, locateThread, clearLocate,
     clearSession: (sessionId: string) => writeSession(sessionId, []),
   }
 })

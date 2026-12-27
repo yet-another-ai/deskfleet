@@ -3,7 +3,7 @@ import { useEventListener, useMutationObserver, useResizeObserver } from "@vueus
 import type { FilesApi } from "@deskfleet/client/files"
 import { getActivePinia } from "pinia"
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, ref, shallowRef, useTemplateRef, watch } from "vue"
-import { buildMarkdownBlockThreadInput, type CommentThread } from "../../services/inline-comments.ts"
+import { buildMarkdownBlockThreadInput, findIndexedThreadForSelection, type CommentThread } from "../../services/inline-comments.ts"
 import { markdownBlockMatches, markdownBlockRanges, MAX_MARKDOWN_COMMENT_BLOCKS } from "../../services/markdown-blocks.ts"
 import type { PreviewCommentTarget } from "../../services/preview.ts"
 import { useInlineCommentsStore } from "../../stores/inline-comments.ts"
@@ -74,7 +74,7 @@ function openThreadForSelection(startIndex: number, endIndex: number): void {
   const target = props.commentTarget
   if (!target || !inlineComments || !blocks.value.length) return
   const start = clampBlock(Math.min(startIndex, endIndex)), end = clampBlock(Math.max(startIndex, endIndex))
-  const existing = threads.value.find(t => !t.messages.length && t.anchor.kind === "blocks" && t.anchor.startIndex === start && t.anchor.endIndex === end)
+  const existing = findIndexedThreadForSelection(threads.value, "blocks", { startIndex: start, endIndex: end })
   if (existing) { inlineComments.activeThreadId = existing.id; return }
   for (const thread of threads.value) inlineComments.discardIfEmpty(target.sessionId, thread.id)
   inlineComments.createThread(buildMarkdownBlockThreadInput({ target, source: props.text, blocks: blocks.value, selection: { startIndex: start, endIndex: end } }))

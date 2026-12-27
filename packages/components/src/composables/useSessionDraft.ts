@@ -7,7 +7,7 @@ import { usePlatformClient } from "./usePlatformClient.ts"
 import { hasIncompleteAttachmentUploads, hasSubmittableText, previewPromptContent, sessionTitleFromDraft, type ComposerAttachment } from "../services/composer-attachments.ts"
 import { commandDraft, type ComposerMention } from "../services/composer-mentions.ts"
 import { buildComposerPrompt } from "../services/composer-prompt.ts"
-import { commentThreadsToBlocks } from "../services/inline-comments.ts"
+import { commentThreadsToBlocks, isPendingCommentThread } from "../services/inline-comments.ts"
 import { useAgentSessionsStore } from "../stores/agent-sessions.ts"
 import { useInlineCommentsStore } from "../stores/inline-comments.ts"
 
@@ -82,9 +82,12 @@ export function useSessionDraft(key: MaybeRefOrGetter<string>, resourceTarget: M
 
   async function createAndSubmit(options: CreateWithDraftOptions): Promise<void> {
     const sourceKey = toValue(key), text = draft.value, currentAttachments = attachments.value, currentMentions = mentions.value, fileTarget = resourceTarget && toValue(resourceTarget)
-    if (!hasSubmittableText(text, currentAttachments) || hasIncompleteAttachmentUploads(currentAttachments, fileTarget)) return
+    const pendingComments = inlineComments ? inlineComments.pendingThreads(sourceKey) : []
+    if ((!hasSubmittableText(text, currentAttachments) && !pendingComments.length) || hasIncompleteAttachmentUploads(currentAttachments, fileTarget)) return
     const submittedDraft = { mentions: currentMentions, attachmentIds: currentAttachments.map(item => item.id) }
-    const title = sessionTitleFromDraft(text, currentAttachments)
+    const title = pendingComments.length && !hasSubmittableText(text, currentAttachments)
+      ? sessionTitleFromDraft(pendingComments[0]!.label, currentAttachments)
+      : sessionTitleFromDraft(text, currentAttachments)
     // A new-session surface can remount while creation or route resolution
     // is still in flight. Only the original owner can dispatch this draft.
     if (agents.preparingDrafts[sourceKey]) return
@@ -100,11 +103,25 @@ export function useSessionDraft(key: MaybeRefOrGetter<string>, resourceTarget: M
       preparingSessionId = id
       agents.preparingDrafts[id] = true
       await options.afterCreate?.(id, title)
+      const relocatedComments = inlineComments ? inlineComments.moveSession(sourceKey, id) : []
+      const pendingForSession = relocatedComments.filter(isPendingCommentThread)
       const canStartPrompt = created.lifecycle === "ready" || created.lifecycle === "provisioning"
       if (canStartPrompt) {
         const userId = account?.account.value.user?.id
         const author: AgentActor = userId ? { kind: "user", userId, sourceMachine: { originId: "", id: options.machineId } } : { kind: "local_token", sourceMachine: { originId: "", id: options.machineId } }
-        agents.optimisticInputs[id] = { id: "optimistic", sessionId: id, submissionCommandId: "", author, content: previewPromptContent(text, currentAttachments), acceptedSeq: "0", state: "pending", requestedDelivery: "backlog", createdAt: new Date().toISOString() }
+        const commentBlocks = commentThreadsToBlocks(pendingForSession)
+        const preview = previewPromptContent(text, currentAttachments)
+        agents.optimisticInputs[id] = {
+          id: "optimistic",
+          sessionId: id,
+          submissionCommandId: "",
+          author,
+          content: commentBlocks.length ? [...commentBlocks, ...preview] : preview,
+          acceptedSeq: "0",
+          state: "pending",
+          requestedDelivery: "backlog",
+          createdAt: new Date().toISOString(),
+        }
       } else {
         agents.drafts[id] = text; agents.draftAttachments[id] = currentAttachments; agents.draftMentions[id] = currentMentions
       }
@@ -118,10 +135,15 @@ export function useSessionDraft(key: MaybeRefOrGetter<string>, resourceTarget: M
       const deliver = async () => {
         try {
           if (!canStartPrompt) return
-          const content = await resolvePrompt(id, created.provider, text, currentAttachments, currentMentions, fileTarget)
+          const resolved = await resolvePrompt(id, created.provider, text, currentAttachments, currentMentions, fileTarget)
+          const commentBlocks = commentThreadsToBlocks(pendingForSession)
+          const content: string | AgentInput["content"] = commentBlocks.length
+            ? [...commentBlocks, ...(typeof resolved === "string" ? (resolved.trim() ? [{ type: "text" as const, text: resolved }] : []) : resolved)]
+            : resolved
           const submission = agents.submit(id, content, "backlog", undefined, text, submittedDraft)
           releasePreparation()
           await submission
+          if (pendingForSession.length) inlineComments?.markSubmitted(id, pendingForSession.map(item => item.id))
         } catch (reason) {
           delete agents.optimisticInputs[id]
           if (!agents.drafts[id]) agents.drafts[id] = text

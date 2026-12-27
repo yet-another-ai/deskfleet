@@ -2,7 +2,7 @@
 import { LoaderCircle } from "@lucide/vue"
 import { useEventListener } from "@vueuse/core"
 import { getActivePinia } from "pinia"
-import { DiffModeEnum, DiffView, SplitSide, type DiffFile } from "@git-diff-view/vue"
+import { DiffModeEnum, DiffView, type DiffFile } from "@git-diff-view/vue"
 import { computed, nextTick, ref, useId, useTemplateRef, watch } from "vue"
 import { useI18n } from "vue-i18n"
 import type { GitFileDiff } from "@deskfleet/protocol/git"
@@ -13,7 +13,7 @@ import { useAppearanceStore } from "../../stores/appearance.ts"
 import { useInlineCommentsStore } from "../../stores/inline-comments.ts"
 import InlineCommentThread from "../common/InlineCommentThread.vue"
 import { gitDiffLineElement, gitDiffLineHighlightStyle, gitDiffLineIndexAt } from "./git-diff-line-view.ts"
-import { buildDiffThreadInput, diffCommentTargetKey, diffLineWidgetAnchor, indexDiffLines, isCommentableDiffLine, normalizeDiffSelection, parseGitDiffLines, prepareGitDiff, selectedDiffThreadIndices } from "./git-diff-lines.ts"
+import { buildDiffThreadExtendData, buildDiffThreadInput, diffCommentTargetKey, findDiffThreadForSelection, indexDiffLines, isCommentableDiffLine, normalizeDiffSelection, parseGitDiffLines, prepareGitDiff, selectedDiffThreadIndices } from "./git-diff-lines.ts"
 import { gitDiffHighlighter } from "./git-diff-highlighter.ts"
 
 const props = withDefaults(defineProps<{
@@ -25,7 +25,9 @@ const props = withDefaults(defineProps<{
   connected: boolean
   viewMode?: "unified" | "split"
   wrap?: boolean
-}>(), { viewMode: "unified", wrap: false })
+  /** When false, the diff is read-only (e.g. historical Commit Graph patches). */
+  commentable?: boolean
+}>(), { viewMode: "unified", wrap: false, commentable: true })
 const { t } = useI18n()
 const activePinia = getActivePinia()
 const inlineComments = activePinia ? useInlineCommentsStore(activePinia) : undefined
@@ -61,19 +63,18 @@ function lineViewOptions() {
   return { file: diffView.value?.getDiffFileInstance(), mode: props.viewMode, lines: lines.value, indexes: lineIndexes.value }
 }
 
-const canComment = computed(() => Boolean(props.diff && !props.diff.binary && props.connected && inlineComments))
+// Existing threads stay editable on a stale/disconnected diff; only new selections
+// require a live connection so comments stay anchored to current line numbers.
+const canMutateThreads = computed(() => Boolean(props.commentable && props.diff && !props.diff.binary && inlineComments))
+const canComment = computed(() => Boolean(canMutateThreads.value && props.connected))
 const threads = computed<CommentThread[]>(() => {
-  if (!props.diff || !inlineComments) return []
+  // Read-only surfaces (Commit Graph) must not bind shared session threads whose
+  // patch indices belong to a different diff with the same path/kind key.
+  if (!props.commentable || !props.diff || !inlineComments) return []
   return inlineComments.threadsForTarget(props.diff.sessionId, diffCommentTargetKey(props.diff))
 })
-const activeThread = computed<CommentThread | undefined>(() => {
-  const id = inlineComments?.activeThreadId
-  const diff = props.diff
-  if (!inlineComments || !id || !diff) return undefined
-  const thread = inlineComments.findThread(diff.sessionId, id)
-  if (!thread || thread.anchor.kind !== "lines" || thread.anchor.targetKey !== diffCommentTargetKey(diff)) return undefined
-  return thread
-})
+const visibleThreads = computed(() => threads.value.filter(thread => thread.status !== "resolved" || inlineComments?.activeThreadId === thread.id))
+const threadExtendData = computed(() => buildDiffThreadExtendData(visibleThreads.value, lines.value))
 const committedIndices = computed(() => (props.diff ? selectedDiffThreadIndices(threads.value, props.diff, lines.value.length) : new Set<number>()))
 
 const drag = ref<{ anchor: number; focus: number } | null>(null)
@@ -96,19 +97,15 @@ function isActiveLine(index: number): boolean {
 
 function openThreadForSelection(anchorIndex: number, focusIndex: number): void {
   const diff = props.diff
-  if (!diff || !inlineComments || !canComment.value) return
+  if (!diff || !inlineComments || !canMutateThreads.value) return
   const selection = normalizeDiffSelection(lines.value, anchorIndex, focusIndex)
   if (!selection) return
-  const existing = threads.value.find(thread => (
-    !thread.messages.length
-    && thread.anchor.kind === "lines"
-    && thread.anchor.startIndex === selection.startIndex
-    && thread.anchor.endIndex === selection.endIndex
-  ))
+  const existing = findDiffThreadForSelection(threads.value, selection)
   if (existing) {
     inlineComments.activeThreadId = existing.id
     return
   }
+  if (!canComment.value) return
   for (const thread of threads.value) inlineComments.discardIfEmpty(diff.sessionId, thread.id)
   inlineComments.createThread(buildDiffThreadInput(diff, lines.value, selection))
 }
@@ -119,8 +116,9 @@ function lineIndexAt(target: EventTarget | null): number | undefined {
 
 function onDiffClick(event: MouseEvent): void {
   const index = lineIndexAt(event.target)
-  if (index === undefined || !canComment.value || !isCommentableDiffLine(lines.value[index])) return
+  if (index === undefined || !canMutateThreads.value || !isCommentableDiffLine(lines.value[index])) return
   if (event.shiftKey && lastAnchor.value !== null) {
+    if (!canComment.value) return
     const anchor = lastAnchor.value
     lastAnchor.value = index
     openThreadForSelection(anchor, index)
@@ -154,28 +152,28 @@ watch(() => [props.diff?.repositoryId, props.diff?.path, props.diff?.kind] as co
 })
 
 function saveThread(thread: CommentThread, body: string): void {
-  if (props.diff && inlineComments) inlineComments.saveDraftBody(props.diff.sessionId, thread.id, body)
+  if (canMutateThreads.value && props.diff && inlineComments) inlineComments.saveDraftBody(props.diff.sessionId, thread.id, body)
 }
 function replyToThread(thread: CommentThread, body: string): void {
-  if (props.diff && inlineComments) inlineComments.addReply(props.diff.sessionId, thread.id, body)
+  if (canMutateThreads.value && props.diff && inlineComments) inlineComments.addReply(props.diff.sessionId, thread.id, body)
 }
 function editThreadMessage(thread: CommentThread | undefined, messageId: string, body: string): void {
-  if (props.diff && inlineComments && thread) inlineComments.updateMessage(props.diff.sessionId, thread.id, messageId, body)
+  if (canMutateThreads.value && props.diff && inlineComments && thread) inlineComments.updateMessage(props.diff.sessionId, thread.id, messageId, body)
 }
 function deleteThreadMessage(thread: CommentThread, messageId: string): void {
-  if (props.diff && inlineComments) inlineComments.deleteMessage(props.diff.sessionId, thread.id, messageId)
+  if (canMutateThreads.value && props.diff && inlineComments) inlineComments.deleteMessage(props.diff.sessionId, thread.id, messageId)
 }
 function deleteThread(thread: CommentThread): void {
-  if (props.diff && inlineComments) inlineComments.removeThread(props.diff.sessionId, thread.id)
+  if (canMutateThreads.value && props.diff && inlineComments) inlineComments.removeThread(props.diff.sessionId, thread.id)
 }
 function resolveThread(thread: CommentThread): void {
-  if (props.diff && inlineComments) inlineComments.resolveThread(props.diff.sessionId, thread.id)
+  if (canMutateThreads.value && props.diff && inlineComments) inlineComments.resolveThread(props.diff.sessionId, thread.id)
 }
 function reopenThread(thread: CommentThread): void {
-  if (props.diff && inlineComments) inlineComments.reopenThread(props.diff.sessionId, thread.id)
+  if (canMutateThreads.value && props.diff && inlineComments) inlineComments.reopenThread(props.diff.sessionId, thread.id)
 }
 function cancelThread(thread: CommentThread): void {
-  if (props.diff && inlineComments) inlineComments.discardIfEmpty(props.diff.sessionId, thread.id)
+  if (canMutateThreads.value && props.diff && inlineComments) inlineComments.discardIfEmpty(props.diff.sessionId, thread.id)
 }
 function focusThread(thread: CommentThread): void {
   if (inlineComments) inlineComments.activeThreadId = thread.id
@@ -184,21 +182,8 @@ function hoverThread(threadId: string | null): void {
   if (inlineComments) inlineComments.hoveredThreadId = threadId
 }
 
-const inlineWidgetState = ref<{ side: SplitSide; lineNumber: number }>({ side: SplitSide.new, lineNumber: 0 })
-const widgetAnchor = computed(() => {
-  const thread = activeThread.value
-  if (!thread || thread.anchor.kind !== "lines") return null
-  return diffLineWidgetAnchor(lines.value, thread.anchor.endIndex)
-})
-watch(widgetAnchor, (anchor) => {
-  inlineWidgetState.value = anchor
-    ? { side: anchor.side === "old" ? SplitSide.old : SplitSide.new, lineNumber: anchor.lineNumber }
-    : { side: SplitSide.new, lineNumber: 0 }
-}, { immediate: true })
-watch(prepared, () => { inlineWidgetState.value = { ...inlineWidgetState.value } })
-
 watch([pendingCommentLocate, root, diffView, () => lineViewVersion.value, () => lines.value.length], ([request]) => {
-  if (!request || !props.diff || !inlineComments) return
+  if (!request || !props.commentable || !props.diff || !inlineComments) return
   if (request.sessionId !== props.diff.sessionId || request.comment.kind !== "lines" || request.comment.targetKey !== diffCommentTargetKey(props.diff)) return
   const thread = inlineComments.findThread(props.diff.sessionId, request.id)
   if (!thread) return
@@ -260,12 +245,13 @@ const highlightStyle = computed(() => {
         :diff-view-font-size="12"
         :diff-view-highlight="diffFile === undefined || !!diffFile?._getHighlighterName()"
         :register-highlighter="diffFile ? undefined : gitDiffHighlighter"
-        :initial-widget-state="inlineWidgetState"
+        :extend-data="threadExtendData"
         class="git-diff-view"
       >
-        <template #widget>
+        <template #extend="{ data }">
           <div
-            v-if="activeThread"
+            v-for="thread in (data as { threads: CommentThread[] }).threads"
+            :key="thread.id"
             class="m-2"
             data-git-inline-comment
             @pointerdown.stop
@@ -273,20 +259,20 @@ const highlightStyle = computed(() => {
             @pointerenter.stop
           >
             <InlineCommentThread
-              :thread="activeThread"
-              :active="Boolean(inlineComments?.isThreadActive(activeThread.id))"
-              :focused="inlineComments?.activeThreadId === activeThread.id"
-              @save="saveThread(activeThread, $event)"
-              @reply="replyToThread(activeThread, $event)"
-              @edit="(messageId, body) => editThreadMessage(activeThread, messageId, body)"
-              @delete-message="deleteThreadMessage(activeThread, $event)"
-              @delete="deleteThread(activeThread)"
-              @resolve="resolveThread(activeThread)"
-              @reopen="reopenThread(activeThread)"
-              @cancel="cancelThread(activeThread)"
-              @focus="focusThread(activeThread)"
-              @pointerenter="hoverThread(activeThread.id)"
-              @pointerleave="inlineComments?.hoveredThreadId === activeThread.id && hoverThread(null)"
+              :thread="thread"
+              :active="Boolean(inlineComments?.isThreadActive(thread.id))"
+              :focused="inlineComments?.activeThreadId === thread.id"
+              @save="saveThread(thread, $event)"
+              @reply="replyToThread(thread, $event)"
+              @edit="(messageId, body) => editThreadMessage(thread, messageId, body)"
+              @delete-message="deleteThreadMessage(thread, $event)"
+              @delete="deleteThread(thread)"
+              @resolve="resolveThread(thread)"
+              @reopen="reopenThread(thread)"
+              @cancel="cancelThread(thread)"
+              @focus="focusThread(thread)"
+              @pointerenter="hoverThread(thread.id)"
+              @pointerleave="inlineComments?.hoveredThreadId === thread.id && hoverThread(null)"
             />
           </div>
         </template>

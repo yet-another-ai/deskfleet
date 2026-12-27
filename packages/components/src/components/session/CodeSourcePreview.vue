@@ -1,24 +1,20 @@
 <script setup lang="ts">
 import { Plus } from "@lucide/vue"
+import { useEventListener } from "@vueuse/core"
+import { getActivePinia } from "pinia"
 import { splitLines } from "shiki/core"
 import { computed, nextTick, onMounted, ref, useTemplateRef, watch } from "vue"
 import { useI18n } from "vue-i18n"
-import {
-  focusComposerInput,
-  markdownBlockCommentAttachment,
-  pendingCommentLocate,
-  pulseComment,
-  selectedCommentBlockIndices,
-  selectedCommentLineIndices,
-  syncBlockCommentAttachments,
-  syncLineCommentAttachments,
-  useBlockCommentSelection,
-  useCommentSessionStore,
-  useLineCommentSelection,
-} from "../../composables/useInlineComments.ts"
+import { normalizeLineSelection, pendingCommentLocate } from "../../composables/useInlineComments.ts"
 import { fileCodeLanguage, highlighter } from "../../services/code-highlight.ts"
-import { countLines } from "../../services/composer-attachments.ts"
+import {
+  buildMarkdownBlockThreadInput,
+  buildSourceLineThreadInput,
+  findIndexedThreadForSelection,
+  type CommentThread,
+} from "../../services/inline-comments.ts"
 import type { PreviewCommentTarget } from "../../services/preview.ts"
+import { useInlineCommentsStore } from "../../stores/inline-comments.ts"
 import UiScrollArea from "../common/UiScrollArea.vue"
 
 const props = defineProps<{
@@ -34,11 +30,13 @@ const props = defineProps<{
 }>()
 
 const { t } = useI18n()
-const agents = useCommentSessionStore()
+const inlineComments = getActivePinia() ? useInlineCommentsStore() : undefined
 const lineElement = ref<HTMLElement>()
 const hoveredLine = ref<number | null>(null)
 const root = useTemplateRef<HTMLElement>("root")
 const scrollRef = useTemplateRef<InstanceType<typeof UiScrollArea>>("scroll")
+const drag = ref<{ anchor: number; focus: number } | null>(null)
+const lastAnchor = ref<number | null>(null)
 const fileLanguage = computed(() => props.filename ? fileCodeLanguage(props.filename) : undefined)
 const lines = computed(() => splitLines(props.content, true).filter(([text]) => text).map(([text]) => ({
   text,
@@ -58,7 +56,7 @@ const highlightedLines = computed(() => {
   }
 })
 
-const canComment = computed(() => Boolean(props.commentTarget && agents))
+const canComment = computed(() => Boolean(props.commentTarget && inlineComments))
 const blockMode = computed(() => Boolean(props.blockRanges?.length))
 const lineBlocks = computed(() => {
   const ranges = props.blockRanges
@@ -70,84 +68,128 @@ const lineBlocks = computed(() => {
   }
   return map
 })
-const committedIndices = computed(() =>
-  props.commentTarget && agents ? selectedCommentLineIndices(agents.draftAttachments[props.commentTarget.sessionId] ?? [], props.commentTarget.targetKey, lines.value.length) : new Set<number>(),
-)
-const committedBlocks = computed(() =>
-  props.commentTarget && agents ? selectedCommentBlockIndices(agents.draftAttachments[props.commentTarget.sessionId] ?? [], props.commentTarget.targetKey, props.blockRanges?.length ?? 0) : new Set<number>(),
-)
-const currentAttachments = () => (props.commentTarget && agents ? agents.draftAttachments[props.commentTarget.sessionId] ?? [] : [])
-
-const { isLineSelected, isLineActive, onLinePointerDown, onLinePointerEnter, onLineClick } = useLineCommentSelection({
-  enabled: () => canComment.value && !blockMode.value,
-  lineCount: () => lines.value.length,
-  committedIndices,
-  resetSource: () => [props.commentTarget?.targetKey, props.content] as const,
-  attachments: currentAttachments,
-  targetKey: () => props.commentTarget?.targetKey,
-  root,
-  findLine: (el, i) => el.querySelectorAll<HTMLElement>("[data-source-line-select]")[i],
-  commitIndices(next) {
-    const target = props.commentTarget
-    if (!target || !agents) return
-    agents.draftAttachments[target.sessionId] = syncLineCommentAttachments({
-      current: agents.draftAttachments[target.sessionId] ?? [], targetKey: target.targetKey, lineCount: lines.value.length, indices: next,
-      buildAttachment: (sel, id = crypto.randomUUID()) => {
-        const range = sel.startIndex === sel.endIndex ? `L${sel.startIndex + 1}` : `L${sel.startIndex + 1}-L${sel.endIndex + 1}`, label = `${target.displayTitle} · ${range}`
-        const text = [`@@ ${target.filePath ?? target.displayTitle} (${range}) @@`, ...lines.value.slice(sel.startIndex, sel.endIndex + 1).map(l => l.text.replace(/\r?\n$/u, ""))].join("\n")
-        return { id, kind: "pasted_text", label, uri: `deskfleet://comment/source/${encodeURIComponent(label)}`, text, lines: countLines(text), comment: { kind: "lines", targetKey: target.targetKey, ...(target.window && { origin: { kind: "preview", window: target.window } }), ...sel } }
-      },
-    })
-    if (next.size) focusComposerInput()
-  },
+const threads = computed<CommentThread[]>(() => {
+  const target = props.commentTarget
+  if (!target || !inlineComments) return []
+  return inlineComments.threadsForTarget(target.sessionId, target.targetKey)
 })
-
-const { isBlockSelected, isBlockActive, onBlockPointerDown, onBlockPointerEnter, onBlockClick } = useBlockCommentSelection({
-  enabled: () => canComment.value && blockMode.value,
-  blockCount: () => props.blockRanges?.length ?? 0,
-  committedIndices: committedBlocks,
-  resetSource: () => [props.commentTarget?.targetKey, props.content, props.blockRanges] as const,
-  attachments: currentAttachments,
-  targetKey: () => props.commentTarget?.targetKey,
-  commitIndices(next) {
-    const target = props.commentTarget
-    if (!target || !agents || !props.blockRanges) return
-    agents.draftAttachments[target.sessionId] = syncBlockCommentAttachments({
-      current: agents.draftAttachments[target.sessionId] ?? [],
-      targetKey: target.targetKey,
-      blockCount: props.blockRanges.length,
-      indices: next,
-      buildAttachment: (selection, id) => markdownBlockCommentAttachment({ target, source: props.content, blocks: props.blockRanges ?? [], selection, id }),
-    })
-    if (next.size) focusComposerInput()
-  },
+const committedIndices = computed(() => {
+  const indices = new Set<number>()
+  if (blockMode.value) {
+    for (const thread of threads.value) {
+      if (thread.anchor.kind !== "blocks" || thread.status === "resolved") continue
+      for (let i = Math.max(0, thread.anchor.startIndex); i <= Math.min((props.blockRanges?.length ?? 1) - 1, thread.anchor.endIndex); i++) indices.add(i)
+    }
+  } else {
+    for (const thread of threads.value) {
+      if (thread.anchor.kind !== "lines" || thread.status === "resolved") continue
+      for (let i = Math.max(0, thread.anchor.startIndex); i <= Math.min(lines.value.length - 1, thread.anchor.endIndex); i++) indices.add(i)
+    }
+  }
+  if (drag.value) {
+    const start = Math.min(drag.value.anchor, drag.value.focus)
+    const end = Math.max(drag.value.anchor, drag.value.focus)
+    for (let i = start; i <= end; i++) indices.add(i)
+  }
+  return indices
 })
 
 const blockAt = (index: number) => lineBlocks.value?.[index] ?? -1
+const clampBlock = (index: number) => Math.max(0, Math.min((props.blockRanges?.length ?? 1) - 1, index))
 const hoveredBlock = computed(() => blockMode.value && hoveredLine.value !== null ? blockAt(hoveredLine.value) : -1)
-const rowSelected = (index: number) => blockMode.value ? blockAt(index) >= 0 && isBlockSelected(blockAt(index)) : isLineSelected(index)
-const rowActive = (index: number) => blockMode.value ? blockAt(index) >= 0 && isBlockActive(blockAt(index)) : isLineActive(index)
+
+function isUnitSelected(unit: number): boolean {
+  return committedIndices.value.has(unit)
+}
+function isUnitActive(unit: number): boolean {
+  if (!inlineComments) return false
+  return threads.value.some(thread => {
+    if (!inlineComments.isThreadActive(thread.id)) return false
+    if (blockMode.value) {
+      return thread.anchor.kind === "blocks" && unit >= thread.anchor.startIndex && unit <= thread.anchor.endIndex
+    }
+    return thread.anchor.kind === "lines" && unit >= thread.anchor.startIndex && unit <= thread.anchor.endIndex
+  })
+}
+
+const rowSelected = (index: number) => blockMode.value ? blockAt(index) >= 0 && isUnitSelected(blockAt(index)) : isUnitSelected(index)
+const rowActive = (index: number) => blockMode.value ? blockAt(index) >= 0 && isUnitActive(blockAt(index)) : isUnitActive(index)
 const rowHover = (index: number) => blockMode.value ? blockAt(index) === hoveredBlock.value : hoveredLine.value === index
 const rowLabel = (index: number) => blockMode.value
   ? t("files.addBlockComment", { block: props.blockRanges?.[blockAt(index)]?.startLine ?? index + 1 })
   : t("panel.addLineComment", { line: index + 1 })
 
+function openThreadForSelection(startIndex: number, endIndex: number): void {
+  const target = props.commentTarget
+  if (!target || !inlineComments) return
+  if (blockMode.value) {
+    if (!props.blockRanges?.length) return
+    const start = clampBlock(Math.min(startIndex, endIndex)), end = clampBlock(Math.max(startIndex, endIndex))
+    const existing = findIndexedThreadForSelection(threads.value, "blocks", { startIndex: start, endIndex: end })
+    if (existing) { inlineComments.activeThreadId = existing.id; return }
+    for (const thread of threads.value) inlineComments.discardIfEmpty(target.sessionId, thread.id)
+    inlineComments.createThread(buildMarkdownBlockThreadInput({
+      target,
+      source: props.content,
+      blocks: props.blockRanges,
+      selection: { startIndex: start, endIndex: end },
+    }))
+    return
+  }
+  const selection = normalizeLineSelection(lines.value.length, startIndex, endIndex)
+  if (!selection) return
+  const existing = findIndexedThreadForSelection(threads.value, "lines", selection)
+  if (existing) { inlineComments.activeThreadId = existing.id; return }
+  for (const thread of threads.value) inlineComments.discardIfEmpty(target.sessionId, thread.id)
+  inlineComments.createThread(buildSourceLineThreadInput({ target, lines: lines.value, selection }))
+}
+
 function gutterDown(index: number, event: PointerEvent): void {
-  if (!blockMode.value) return onLinePointerDown(index, event)
-  const block = blockAt(index)
-  if (block >= 0) onBlockPointerDown(block, event)
+  if (event.button !== 0 || event.shiftKey || !canComment.value) return
+  event.preventDefault()
+  if (blockMode.value) {
+    const block = blockAt(index)
+    if (block < 0) return
+    drag.value = { anchor: block, focus: block }
+    return
+  }
+  drag.value = { anchor: index, focus: index }
 }
 function gutterEnter(index: number): void {
   hoveredLine.value = index
-  if (!blockMode.value) return onLinePointerEnter(index)
-  const block = blockAt(index)
-  if (block >= 0) onBlockPointerEnter(block)
+  if (!drag.value) return
+  if (blockMode.value) {
+    const block = blockAt(index)
+    if (block >= 0) drag.value.focus = block
+    return
+  }
+  drag.value.focus = index
 }
 function gutterClick(index: number, event: MouseEvent): void {
-  if (!blockMode.value) return onLineClick(index, event)
-  const block = blockAt(index)
-  if (block >= 0) onBlockClick(block, event)
+  if (!canComment.value) return
+  if (blockMode.value) {
+    const block = blockAt(index)
+    if (block < 0) return
+    openThreadForSelection(event.shiftKey && lastAnchor.value !== null ? lastAnchor.value : block, block)
+    lastAnchor.value = block
+    return
+  }
+  openThreadForSelection(event.shiftKey && lastAnchor.value !== null ? lastAnchor.value : index, index)
+  lastAnchor.value = index
 }
+useEventListener("pointerup", () => {
+  const current = drag.value
+  drag.value = null
+  if (current && current.anchor !== current.focus) {
+    lastAnchor.value = current.focus
+    openThreadForSelection(current.anchor, current.focus)
+  }
+})
+useEventListener("pointercancel", () => { drag.value = null })
+watch(() => [props.commentTarget?.targetKey, props.content, props.blockRanges] as const, () => {
+  drag.value = null
+  lastAnchor.value = null
+})
 
 const rowBg = (index: number) =>
   rowActive(index)
@@ -182,13 +224,13 @@ function viewport(): HTMLElement | null {
 
 function topLine(): number | undefined {
   const element = viewport()
-  const lines = root.value?.querySelectorAll<HTMLElement>("[data-line]")
-  if (!element || !lines?.length) return undefined
+  const lineNodes = root.value?.querySelectorAll<HTMLElement>("[data-line]")
+  if (!element || !lineNodes?.length) return undefined
   const target = element.scrollTop + 8
-  let low = 0, high = lines.length - 1, found = 0
+  let low = 0, high = lineNodes.length - 1, found = 0
   while (low <= high) {
     const mid = (low + high) >> 1
-    if (lines[mid]!.offsetTop <= target) { found = mid; low = mid + 1 } else high = mid - 1
+    if (lineNodes[mid]!.offsetTop <= target) { found = mid; low = mid + 1 } else high = mid - 1
   }
   return found + 1
 }
@@ -200,15 +242,19 @@ function scrollToLine(line: number): void {
   element.scrollTop = Math.max(0, target.offsetTop - Math.floor(element.clientHeight / 3))
 }
 
-// A composer comment can be located from the block index even after the cursor moved away.
-watch([pendingCommentLocate, () => props.blockRanges], ([request]) => {
+watch([pendingCommentLocate, () => props.blockRanges, () => props.commentTarget?.targetKey], ([request]) => {
   const target = props.commentTarget
-  if (!request || !target || request.comment.kind !== "blocks" || request.comment.targetKey !== target.targetKey) return
-  const block = props.blockRanges?.[request.comment.startIndex]
-  if (!block) return
-  scrollToLine(block.startLine)
-  pulseComment(request.id)
-  if (pendingCommentLocate.value?.seq === request.seq) pendingCommentLocate.value = null
+  if (!request || !target || !inlineComments || request.comment.targetKey !== target.targetKey) return
+  if (request.comment.kind === "blocks") {
+    const block = props.blockRanges?.[request.comment.startIndex]
+    if (!block) return
+    scrollToLine(block.startLine)
+  } else if (request.comment.kind === "lines") {
+    scrollToLine(request.comment.startIndex + 1)
+  } else return
+  inlineComments.activeThreadId = request.id
+  inlineComments.pulseThread(request.id)
+  inlineComments.clearLocate(request.seq)
 }, { immediate: true, flush: "post" })
 
 defineExpose({

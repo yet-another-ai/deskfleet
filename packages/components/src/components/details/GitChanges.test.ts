@@ -84,6 +84,7 @@ beforeEach(() => {
 afterEach(() => {
   for (const wrapper of wrappers.splice(0)) wrapper.unmount()
   pendingCommentLocate.value = null
+  localStorage.removeItem("deskfleet.inline-comments")
 })
 
 test("lists each checkout once, separates staged and unstaged versions, and expands each diff card", async () => {
