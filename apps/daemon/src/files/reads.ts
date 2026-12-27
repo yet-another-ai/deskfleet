@@ -100,6 +100,9 @@ export class FileReads {
     const readId = owned ? (await this.open(params, owner)).readId : text(params.readId, "read ID")
     const session = this.#sessions.get(readId)
     if (!session || session.owner !== owner) throw fileError("File read was not found", "not_found")
+    // Renew before work so a queued attempt still defeats an idle expiry that
+    // fired while this call waited on the shared file queue.
+    this.#touch(readId, session)
     try {
       if (absolutePath(params.path) !== session.path) throw fileError("File read path does not match its session", "invalid")
       if (params.modifiedAt !== undefined && params.modifiedAt !== session.modifiedAt) throw fileError("Source file changed during transfer", "changed")
@@ -109,7 +112,6 @@ export class FileReads {
       // No bytes leave the endpoint until the path still identifies the original
       // file with the metadata captured when this read session opened.
       await this.#validate(session)
-      this.#touch(readId, session)
       return { value: { bytes: bytesRead }, data: buffer.subarray(0, bytesRead) }
     } finally { if (owned) await this.release({ readId }, owner) }
   }

@@ -142,8 +142,11 @@ export class FileUploads {
   }
 
   #get(id: unknown, owner?: string): Upload {
-    const upload = this.#uploads.get(text(id, "transfer ID"))
+    const transferId = text(id, "transfer ID")
+    const upload = this.#uploads.get(transferId)
     if (!upload || upload.owner !== owner) throw fileError("Transfer was not found", "not_found")
+    // Renew on lookup so failed or no-op mutations still prove the caller is alive.
+    this.#touch(transferId, upload)
     return upload
   }
 
@@ -162,7 +165,6 @@ export class FileUploads {
     if (!upload.directories.has(parent)) throw fileError("Create the parent directory first", "invalid")
     await mkdir(path)
     upload.directories.add(key)
-    this.#touch(params.transferId, upload)
     return null
   }
 
@@ -193,7 +195,6 @@ export class FileUploads {
       written += bytesWritten
       file.bytes += bytesWritten
     }
-    this.#touch(params.transferId, upload)
     return { bytes: written }
   }
 
@@ -205,7 +206,6 @@ export class FileUploads {
     await file.handle?.close()
     file.handle = undefined
     file.finished = true
-    this.#touch(params.transferId, upload)
     return null
   }
 

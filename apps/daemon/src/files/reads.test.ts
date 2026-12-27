@@ -145,3 +145,15 @@ test("chunk activity renews a read session's idle lease", async context => {
   await assert.rejects(service.call("read", { path, readId, offset: 0, length: 1 }), { code: "not_found" })
   assert.equal((await service.call("closeRead", { readId })).value, null)
 })
+
+test("a failing read attempt still renews the idle lease before throwing", async context => {
+  context.mock.timers.enable({ apis: ["setTimeout"] })
+  const { directory, path, service, handles } = await fixture(context, undefined, { idleMs: FILE_TRANSFER_IDLE_MS })
+  const { readId } = (await service.call("openRead", { path })).value
+  context.mock.timers.tick(FILE_TRANSFER_IDLE_MS - 1)
+  await assert.rejects(service.call("read", { path: join(directory, "other.bin"), readId, offset: 0, length: 1 }), { code: "invalid" })
+  context.mock.timers.tick(FILE_TRANSFER_IDLE_MS - 1)
+  await service.call("stat", { path })
+  assert.equal(handles[0]!.fd >= 0, true)
+  await service.call("closeRead", { readId })
+})

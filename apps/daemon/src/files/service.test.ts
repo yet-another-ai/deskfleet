@@ -167,6 +167,21 @@ test("upload chunk activity renews the idle lease instead of aborting a live tra
   await assert.rejects(service.call("commit", { transferId }), { code: "not_found" })
 })
 
+test("failed writes and idempotent mkdir still renew the upload idle lease", async context => {
+  context.mock.timers.enable({ apis: ["setTimeout"] })
+  const { directory, service } = await fixture(context, { idleMs: FILE_TRANSFER_IDLE_MS })
+  const { transferId } = (await service.call("begin", { directory, name: "folder", kind: "directory", conflict: "ask" })).value
+  await service.call("mkdir", { transferId, path: "nested" })
+  context.mock.timers.tick(FILE_TRANSFER_IDLE_MS - 1)
+  await service.call("mkdir", { transferId, path: "nested" })
+  context.mock.timers.tick(FILE_TRANSFER_IDLE_MS - 1)
+  await assert.rejects(service.call("write", { transferId, path: "nested/file.bin", offset: 1 }, Buffer.from("x")), /offset/)
+  context.mock.timers.tick(FILE_TRANSFER_IDLE_MS - 1)
+  await service.call("list", { path: directory })
+  assert.equal((await readdir(directory)).filter(name => name.startsWith(".deskfleet-transfer-")).length, 1)
+  await service.call("abort", { transferId })
+})
+
 test("conflicts ask by default, skip, rename or explicitly replace", async context => {
   const { directory, service } = await fixture(context)
   const path = join(directory, "result.txt")
