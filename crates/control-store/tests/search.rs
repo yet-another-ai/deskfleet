@@ -531,6 +531,11 @@ async fn migration_backfills_existing_stable_history_once_and_keeps_streaming_bo
     // recreating migration 19's read models and their change triggers.
     f.store
         .database()
+        .execute_unprepared(include_str!("../src/sync_history_projection_down.sql"))
+        .await
+        .unwrap();
+    f.store
+        .database()
         .execute_unprepared(include_str!("../src/sync_changes_down.sql"))
         .await
         .unwrap();
@@ -546,7 +551,7 @@ async fn migration_backfills_existing_stable_history_once_and_keeps_streaming_bo
         .unwrap();
     f.store
         .database()
-        .execute_unprepared("DELETE FROM cp_migrations WHERE version IN (19,22,54)")
+        .execute_unprepared("DELETE FROM cp_migrations WHERE version IN (19,22,54,55)")
         .await
         .unwrap();
     deskfleet_control_store::schema::migrate(f.store.database())
