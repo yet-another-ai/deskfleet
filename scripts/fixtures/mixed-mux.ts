@@ -184,9 +184,10 @@ export async function terminalScenarioLoad(registry: MachineMuxRegistry, target:
       // Remain silent while bulk traffic is in flight, then measure the first keystroke.
       while (!transferFinished && performance.now() - idleStarted < 250) await delay(10)
       if (!transferFinished) {
+        const receivedBefore = mixed.metrics().received
         mixed.resetMetrics()
         mixed.issueInput()
-        await mixed.until(() => mixed.metrics().received >= 1 || transferFinished)
+        await mixed.until(() => mixed.metrics().received > receivedBefore || transferFinished)
         firstResumeMs = mixed.metrics().latencies[0]
         if (firstResumeMs !== undefined) {
           console.log(JSON.stringify({ event: "terminal-resume", direction, scenario, firstInputRoundTripMs: firstResumeMs, idleBeforeResumeMs: performance.now() - idleStarted }))

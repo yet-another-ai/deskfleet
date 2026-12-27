@@ -340,6 +340,9 @@ export class MuxConnection {
         // is completely sent, even when it uses a different physical lane.
         const nextLane = state.outgoing[0]?.lane
         if (nextLane && nextLane !== lane) this.#kick(nextLane)
+        // Queued terminal output can keep pacing past the idle timer. When that
+        // drain clears the last job after the grace period, wake paced lanes.
+        if (state.stream.purpose === "terminal" && !this.#terminalPacing()) this.#kickAll()
       }
     }
   }

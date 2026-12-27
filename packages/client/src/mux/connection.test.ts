@@ -181,6 +181,43 @@ test("resumed terminal typing re-applies pacing and idle expiry releases it", as
   }
 })
 
+test("draining terminal output after the idle timer wakes paced bulk sends", async () => {
+  vi.useFakeTimers()
+  try {
+    let releaseTerminal: (() => void) | undefined
+    const fixture = pair({
+      send: async (packet, deliver) => {
+        if (packet.from === "client" && packet.lane === "terminal") {
+          await new Promise<void>(resolve => { releaseTerminal = resolve })
+        }
+        deliver()
+      },
+    })
+    const files = fixture.client.open("files"), terminal = fixture.client.open("terminal")
+    await Promise.all([files.ready, terminal.ready])
+    const bulkBytes = () => fixture.packets.filter(packet => packet.lane === "bulk").reduce((sum, packet) => sum + packet.data.length, 0)
+    const terminalSend = terminal.send("queued")
+    await settle()
+    expect(releaseTerminal).toBeTypeOf("function")
+    const paced = Array.from({ length: 4 }, () => files.send(new Uint8Array(65468)))
+    await settle()
+    expect(bulkBytes()).toBe(65536)
+    expect(files.bufferedAmount).toBeGreaterThan(0)
+    await vi.advanceTimersByTimeAsync(MUX_TERMINAL_IDLE_MS)
+    await settle()
+    // Idle timer already fired, but queued terminal output still holds pacing.
+    expect(bulkBytes()).toBe(65536)
+    releaseTerminal!()
+    await terminalSend
+    await settle()
+    await Promise.all(paced)
+    expect(bulkBytes()).toBe(4 * 65536)
+    expect(files.bufferedAmount).toBe(0)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
 test.each(["agent", "files"] as const)("the largest valid %s message can drain while a terminal is attached", async purpose => {
   const fixture = pair()
   const stream = fixture.client.open(purpose), terminal = fixture.client.open("terminal")
