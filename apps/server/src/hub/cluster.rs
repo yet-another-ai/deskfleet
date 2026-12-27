@@ -265,35 +265,44 @@ async fn poll_inbox(hub: &Hub, controls: mpsc::Sender<OrderedDelivery>) -> Resul
                     continue;
                 }
             };
-            if matches!(
-                &envelope,
-                Envelope::Notify {
-                    message: ControlMessage::CatalogChanged { .. }
-                        | ControlMessage::TerminalsChanged { .. }
-                        | ControlMessage::MachinesChanged { .. },
-                    ..
-                }
-            ) {
-                dispatch(hub, envelope).await;
-            } else {
-                // Do not allow even a refresh to overtake logout or removal.
-                let (fence, wait) = if matches!(envelope, Envelope::Disconnect { .. }) {
-                    let (tx, rx) = oneshot::channel();
-                    (Some(tx), Some(rx))
-                } else {
-                    (None, None)
-                };
-                controls
-                    .send(OrderedDelivery { envelope, fence })
-                    .await
-                    .map_err(|_| ApiError::internal())?;
-                if let Some(wait) = wait {
-                    wait.await.map_err(|_| ApiError::internal())?;
-                }
-            }
+            enqueue(hub, &controls, envelope).await?;
             tokio::task::yield_now().await;
         }
     }
+}
+
+async fn enqueue(
+    hub: &Hub,
+    controls: &mpsc::Sender<OrderedDelivery>,
+    envelope: Envelope,
+) -> Result<()> {
+    if matches!(
+        &envelope,
+        Envelope::Notify {
+            message: ControlMessage::CatalogChanged { .. }
+                | ControlMessage::TerminalsChanged { .. }
+                | ControlMessage::MachinesChanged { .. },
+            ..
+        }
+    ) {
+        dispatch(hub, envelope).await;
+    } else {
+        // Do not allow even a refresh to overtake logout or removal.
+        let (fence, wait) = if matches!(envelope, Envelope::Disconnect { .. }) {
+            let (tx, rx) = oneshot::channel();
+            (Some(tx), Some(rx))
+        } else {
+            (None, None)
+        };
+        controls
+            .send(OrderedDelivery { envelope, fence })
+            .await
+            .map_err(|_| ApiError::internal())?;
+        if let Some(wait) = wait {
+            wait.await.map_err(|_| ApiError::internal())?;
+        }
+    }
+    Ok(())
 }
 
 /// Keep both futures alive across heartbeats: renewing a lease must not cancel
@@ -317,6 +326,10 @@ where
         result = keep_alive => result,
     }
 }
+
+#[cfg(test)]
+#[path = "quint_itf/mod.rs"]
+mod quint_itf;
 
 #[cfg(test)]
 #[path = "cluster_tests.rs"]

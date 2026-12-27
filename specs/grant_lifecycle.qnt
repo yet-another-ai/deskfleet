@@ -40,6 +40,9 @@ module grant_lifecycle {
     fingerprint_latched: bool,
   }
 
+  // ITF inputs distinguish stale deliveries and retries even when state is unchanged.
+  var op: str
+  var target: str
   var grant: str -> Grant
   var binding: str -> Binding
   var signaling: bool
@@ -100,6 +103,7 @@ module grant_lifecycle {
     g.phase == "reserved" or g.phase == "bound" or g.phase == "answered" or g.phase == "established"
 
   action init: bool = all {
+    op' = "init", target' = "",
     grant' = Map("p1" -> blank, "p2" -> blank),
     binding' = Map("p1" -> unbound, "p2" -> unbound),
     signaling' = true,
@@ -107,6 +111,7 @@ module grant_lifecycle {
   }
 
   action request_with(id: str, transport: str, actor: str): bool = all {
+    op' = "request_with", target' = id,
     signaling,
     grant.get(id).phase == "absent",
     grant' = grant.set(id, reserve(transport, actor)),
@@ -125,6 +130,7 @@ module grant_lifecycle {
   }
 
   action activate_as(id: str): bool = all {
+    op' = "activate_as", target' = id,
     grant.get(id).reservation_open,
     grant.get(id).phase == "reserved",
     not(grant.get(id).activated),
@@ -145,6 +151,7 @@ module grant_lifecycle {
   }
 
   action lapse_as(id: str): bool = all {
+    op' = "lapse_as", target' = id,
     grant.get(id).reservation_open,
     not(grant.get(id).activated),
     grant.get(id).phase == "reserved",
@@ -168,6 +175,7 @@ module grant_lifecycle {
   }
 
   action submit_offer_as(id: str, offer: str): bool = all {
+    op' = "submit_offer_as", target' = id,
     signaling,
     grant.get(id).transport == "webrtc",
     grant.get(id).activated,
@@ -194,6 +202,7 @@ module grant_lifecycle {
   }
 
   action submit_answer_as(id: str): bool = all {
+    op' = "submit_answer_as", target' = id,
     signaling,
     grant.get(id).phase == "bound",
     grant.get(id).transport == "webrtc",
@@ -212,6 +221,7 @@ module grant_lifecycle {
   }
 
   action establish_as(id: str): bool = all {
+    op' = "establish_as", target' = id,
     grant.get(id).phase == "answered",
     not(grant.get(id).inbox_lost),
     not(grant.get(id).sealed),
@@ -227,6 +237,7 @@ module grant_lifecycle {
   }
 
   action claim_as(id: str): bool = all {
+    op' = "claim_as", target' = id,
     grant.get(id).transport == "local",
     grant.get(id).activated,
     grant.get(id).claims == 0,
@@ -245,6 +256,7 @@ module grant_lifecycle {
   }
 
   action trickle_as(id: str): bool = all {
+    op' = "trickle_as", target' = id,
     signaling,
     grant.get(id).transport == "webrtc",
     grant.get(id).activated,
@@ -263,6 +275,7 @@ module grant_lifecycle {
   }
 
   action relay_as(id: str): bool = all {
+    op' = "relay_as", target' = id,
     grant.get(id).transport == "webrtc",
     grant.get(id).expiry_cap == 1,
     grant.get(id).phase == "established",
@@ -279,6 +292,7 @@ module grant_lifecycle {
   }
 
   action signaling_down: bool = all {
+    op' = "signaling_down", target' = "",
     signaling,
     signaling' = false,
     grant' = grant,
@@ -287,6 +301,7 @@ module grant_lifecycle {
   }
 
   action signaling_up: bool = all {
+    op' = "signaling_up", target' = "",
     not(signaling),
     signaling' = true,
     grant' = grant,
@@ -296,6 +311,7 @@ module grant_lifecycle {
 
   /// The notice is applied when the control connection can deliver it.
   action revoke_as(id: str): bool = all {
+    op' = "revoke_as", target' = id,
     signaling,
     grant.get(id).activated,
     not(grant.get(id).sealed),
@@ -311,6 +327,7 @@ module grant_lifecycle {
   }
 
   action authorization_due_as(id: str): bool = all {
+    op' = "authorization_due_as", target' = id,
     grant.get(id).activated,
     not(grant.get(id).sealed),
     grant' = grant.set(id, close_grant(grant.get(id)).with("expired", true)),
@@ -325,6 +342,7 @@ module grant_lifecycle {
   }
 
   action setup_due_as(id: str): bool = all {
+    op' = "setup_due_as", target' = id,
     grant.get(id).transport == "webrtc",
     grant.get(id).activated,
     not(grant.get(id).sealed),
@@ -341,6 +359,7 @@ module grant_lifecycle {
   }
 
   action disconnected_grace_as(id: str): bool = all {
+    op' = "disconnected_grace_as", target' = id,
     grant.get(id).phase == "established",
     not(grant.get(id).grace),
     not(grant.get(id).sealed),
@@ -356,6 +375,7 @@ module grant_lifecycle {
   }
 
   action recovery_due_as(id: str): bool = all {
+    op' = "recovery_due_as", target' = id,
     grant.get(id).grace,
     grant.get(id).phase == "established",
     grant' = grant.set(id, close_grant(grant.get(id))),
@@ -370,6 +390,7 @@ module grant_lifecycle {
   }
 
   action failed_immediate_as(id: str): bool = all {
+    op' = "failed_immediate_as", target' = id,
     grant.get(id).phase == "established",
     not(grant.get(id).sealed),
     grant' = grant.set(id, close_grant(grant.get(id))),
@@ -388,6 +409,7 @@ module grant_lifecycle {
     nondet new_id = oneOf(peer_ids)
     nondet transport = oneOf(transports)
     all {
+      op' = "resume_page", target' = new_id,
       signaling,
       old_id != new_id,
       grant.get(old_id).sealed,
@@ -400,6 +422,7 @@ module grant_lifecycle {
   }
 
   action accept_as(id: str): bool = all {
+    op' = "accept_as", target' = id,
     grant.get(id).phase == "established",
     not(grant.get(id).sealed),
     not(grant.get(id).accepted),
@@ -415,6 +438,7 @@ module grant_lifecycle {
   }
 
   action drop_inbox_as(id: str): bool = all {
+    op' = "drop_inbox_as", target' = id,
     grant.get(id).phase == "bound" or grant.get(id).phase == "answered",
     not(grant.get(id).inbox_lost),
     grant' = grant.set(id, grant.get(id).with("inbox_lost", true)),
@@ -429,6 +453,7 @@ module grant_lifecycle {
   }
 
   action duplicate_as(id: str): bool = all {
+    op' = "duplicate_as", target' = id,
     binding.get(id).fingerprint_latched,
     binding.get(id).offer != "",
     grant' = grant,

@@ -3,14 +3,14 @@
 // The control FIFO has space for one more envelope before backpressure.
 module server_inbox_progress {
   type Inbox = {
-    op: str, stalled: bool, control: bool, delivered: bool,
+    op: str, hint_id: int, stalled: bool, control: bool, delivered: bool,
     barrier: bool, closed: bool, pending: Set[int], wide: bool,
     dirty: Set[int], refreshed: Set[int],
   }
   var r: Inbox
 
   action init = r' = {
-    op: "init", stalled: true, control: false, delivered: false,
+    op: "init", hint_id: 0, stalled: true, control: false, delivered: false,
     barrier: false, closed: false, pending: Set(), wide: false,
     dirty: Set(), refreshed: Set(),
   }
@@ -23,7 +23,7 @@ module server_inbox_progress {
     not(r.closed), not(r.barrier),
     val ids = r.pending.union(Set(id))
     val wide = r.wide or ids.size() > 2
-    r' = r.with("op", "hint").with("dirty", r.dirty.union(Set(id)))
+    r' = r.with("op", "hint").with("hint_id", id).with("dirty", r.dirty.union(Set(id)))
       .with("pending", if (wide) Set() else ids).with("wide", wide),
   }
   action deliverHints = all {

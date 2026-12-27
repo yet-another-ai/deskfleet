@@ -70,15 +70,20 @@ DEB/RPM validation also runs after packaging builds in `ci.yml`.
   Kotlin, ArkTS (`.ets`), or mobile resource XML/JSON keep Linux and the
   corresponding mobile checks but skip desktop Windows and macOS. Project files
   and the shared bridge retain desktop coverage.
-  `specs_only` changes
-  run preflight only. Daily scheduled runs and manual dispatches always run the
+  `specs_only` changes run preflight. The five
+  [Rust replay models](../../scripts/spec-bindings.ts) also select backend
+  integration on ready pull requests and pushes. The separate nightly
+  [symbolic verification workflow](../../.github/workflows/spec-verify.yml)
+  runs `mise run spec:verify`. Daily scheduled runs and manual dispatches of CI run the
   full matrix and all integration suites. Once Preflight passes, active platform
   tests run in parallel. Linux uses `mise run test`, including the renderer Vitest
   project. macOS and Windows use `mise run ci:test:platform`: the same Rust, daemon,
   script, and desktop main/shared/client checks, without repeating the happy-dom renderer
-  project.   Windows tests have a 75-minute job deadline to accommodate cold Rust
+  project. Windows tests have a 75-minute job deadline to accommodate cold Rust
   builds after large dependency updates, the remaining desktop suites, smoke
-  steps, and cache upload. Linux and macOS tests have a 30-minute deadline.
+  steps, and cache upload. macOS has a 30-minute deadline. Linux has 45 minutes
+  including the [Vapor performance gate](conversation-performance.md#ci-performance-gate)
+  and `desktop:smoke-agent` and `desktop:smoke-terminal` under Xvfb.
   The Windows job exercises the release key generator and signer with a
   temporary ML-DSA-65 key. Rust verifies the resulting desktop service manifest
   and checks that tampering is rejected. Run it locally with
@@ -89,10 +94,13 @@ DEB/RPM validation also runs after packaging builds in `ci.yml`.
   (under Xvfb on Linux). Local `mise run test` still runs both Vitest projects on every OS. It supports
   reusable calls and manual runs. When backend paths change, a separate Linux job runs
   real PostgreSQL integration tests, Valkey-backed Team TURN collection tests, and the
-  owned-account/two-daemon remote workflow against the same pinned PostgreSQL 18.6 and
-  Valkey images as local development, both directly and with relay-only peers through
+  owned-account/two-daemon remote workflow against PostgreSQL 19 and Valkey,
+  both directly and with relay-only peers through
   an isolated coturn container. It also validates the development Compose configuration.
-  The same job drives the built Web and Electron clients under Xvfb through
+  The job also replays [Rust ITF traces](control-plane-verification.md#transport-replay),
+  runs `sync:benchmark` and `sync:chaos`, and checks TURN throughput, mixed
+  streams under UDP impairment and descriptor cleanup. It drives the built
+  Web and Electron clients under Xvfb through
   actual login, remote execution, archive/restore, and offline history flows.
   It installs Electron's Linux sandbox helper with root ownership and mode 4755
   before launching the clients.
@@ -874,7 +882,9 @@ Files under `specs/` are executable models, not documentation. A change that is
 only those models, or those models plus repository documentation outside
 `docs/`, is `specs_only`.
 `scripts/ci-docs-only.ts` sets that class, preflight runs `spec:test` and `spec:replay`, and
-static checks, runtime suites, and packaging are skipped. `Gate` accepts the
+static checks, platform suites, and packaging are skipped. Changes to Rust
+replay models also select the backend job for PostgreSQL and native loopback
+[ITF replay](control-plane-verification.md#transport-replay). `Gate` accepts the
 packaging skip because `run_build` is false. Website deployment also skips this
 class because no artifact was built. Any website edit under `docs/` retains
 the static build and deployment. The class is specified in
