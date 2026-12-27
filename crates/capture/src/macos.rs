@@ -41,8 +41,8 @@ use crate::error::CaptureError;
 use crate::frame::{Frame, PixelFormat};
 use crate::latest_frame::LatestFrame;
 use crate::privacy_exclusion::{
-    PRIVACY_EXCLUSION_REFRESH_INTERVAL, is_privacy_screen_title,
-    privacy_exclusion_refresh_due, privacy_window_ids_changed,
+    PRIVACY_EXCLUSION_REFRESH_INTERVAL, is_privacy_screen_title, privacy_exclusion_refresh_due,
+    privacy_window_ids_changed,
 };
 use crate::surface::NativeSurface;
 use crate::types::{CaptureConfig, Display};
