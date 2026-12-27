@@ -65,7 +65,9 @@ function lineViewOptions() {
 
 const canComment = computed(() => Boolean(props.commentable && props.diff && !props.diff.binary && props.connected && inlineComments))
 const threads = computed<CommentThread[]>(() => {
-  if (!props.diff || !inlineComments) return []
+  // Read-only surfaces (Commit Graph) must not bind shared session threads whose
+  // patch indices belong to a different diff with the same path/kind key.
+  if (!props.commentable || !props.diff || !inlineComments) return []
   return inlineComments.threadsForTarget(props.diff.sessionId, diffCommentTargetKey(props.diff))
 })
 const visibleThreads = computed(() => threads.value.filter(thread => thread.status !== "resolved" || inlineComments?.activeThreadId === thread.id))
@@ -145,28 +147,28 @@ watch(() => [props.diff?.repositoryId, props.diff?.path, props.diff?.kind] as co
 })
 
 function saveThread(thread: CommentThread, body: string): void {
-  if (props.diff && inlineComments) inlineComments.saveDraftBody(props.diff.sessionId, thread.id, body)
+  if (canComment.value && props.diff && inlineComments) inlineComments.saveDraftBody(props.diff.sessionId, thread.id, body)
 }
 function replyToThread(thread: CommentThread, body: string): void {
-  if (props.diff && inlineComments) inlineComments.addReply(props.diff.sessionId, thread.id, body)
+  if (canComment.value && props.diff && inlineComments) inlineComments.addReply(props.diff.sessionId, thread.id, body)
 }
 function editThreadMessage(thread: CommentThread | undefined, messageId: string, body: string): void {
-  if (props.diff && inlineComments && thread) inlineComments.updateMessage(props.diff.sessionId, thread.id, messageId, body)
+  if (canComment.value && props.diff && inlineComments && thread) inlineComments.updateMessage(props.diff.sessionId, thread.id, messageId, body)
 }
 function deleteThreadMessage(thread: CommentThread, messageId: string): void {
-  if (props.diff && inlineComments) inlineComments.deleteMessage(props.diff.sessionId, thread.id, messageId)
+  if (canComment.value && props.diff && inlineComments) inlineComments.deleteMessage(props.diff.sessionId, thread.id, messageId)
 }
 function deleteThread(thread: CommentThread): void {
-  if (props.diff && inlineComments) inlineComments.removeThread(props.diff.sessionId, thread.id)
+  if (canComment.value && props.diff && inlineComments) inlineComments.removeThread(props.diff.sessionId, thread.id)
 }
 function resolveThread(thread: CommentThread): void {
-  if (props.diff && inlineComments) inlineComments.resolveThread(props.diff.sessionId, thread.id)
+  if (canComment.value && props.diff && inlineComments) inlineComments.resolveThread(props.diff.sessionId, thread.id)
 }
 function reopenThread(thread: CommentThread): void {
-  if (props.diff && inlineComments) inlineComments.reopenThread(props.diff.sessionId, thread.id)
+  if (canComment.value && props.diff && inlineComments) inlineComments.reopenThread(props.diff.sessionId, thread.id)
 }
 function cancelThread(thread: CommentThread): void {
-  if (props.diff && inlineComments) inlineComments.discardIfEmpty(props.diff.sessionId, thread.id)
+  if (canComment.value && props.diff && inlineComments) inlineComments.discardIfEmpty(props.diff.sessionId, thread.id)
 }
 function focusThread(thread: CommentThread): void {
   if (inlineComments) inlineComments.activeThreadId = thread.id
@@ -176,7 +178,7 @@ function hoverThread(threadId: string | null): void {
 }
 
 watch([pendingCommentLocate, root, diffView, () => lineViewVersion.value, () => lines.value.length], ([request]) => {
-  if (!request || !props.diff || !inlineComments) return
+  if (!request || !props.commentable || !props.diff || !inlineComments) return
   if (request.sessionId !== props.diff.sessionId || request.comment.kind !== "lines" || request.comment.targetKey !== diffCommentTargetKey(props.diff)) return
   const thread = inlineComments.findThread(props.diff.sessionId, request.id)
   if (!thread) return

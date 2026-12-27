@@ -203,6 +203,24 @@ test("reopening a saved comment activates the existing thread instead of duplica
   expect(wrapper.find(`[data-thread-id="${first.id}"]`).exists()).toBe(true)
 })
 
+test("commentable=false keeps historical diffs from binding or mutating shared threads", async () => {
+  const lines = parseGitDiffLines(PATCH)
+  const input = buildDiffThreadInput(makeDiff({ kind: "branch" }), lines, { startIndex: 7, endIndex: 7 })
+  const { wrapper, comments } = await mountDiff({
+    diff: makeDiff({ kind: "branch" }),
+    commentable: false,
+  }, ({ comments }) => {
+    comments.createThread({ ...input, body: "Branch review note" })
+  })
+  expect(comments.threadsForSession("sess-1")).toHaveLength(1)
+  expect(wrapper.find("[data-git-inline-comment]").exists()).toBe(false)
+  const buttons = wrapper.findAll("td.diff-line-num, td.diff-line-old-num, td.diff-line-new-num")
+  await buttons[2]!.trigger("click")
+  await flushPromises()
+  expect(comments.threadsForSession("sess-1")).toHaveLength(1)
+  expect(wrapper.find("[data-inline-comment-input]").exists()).toBe(false)
+})
+
 test("findDiffThreadForSelection matches saved threads and buildDiffThreadExtendData groups by line", () => {
   const lines = parseGitDiffLines(PATCH)
   const first = {

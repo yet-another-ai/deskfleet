@@ -1,6 +1,6 @@
-import { useStorage } from "@vueuse/core"
+import { useEventListener } from "@vueuse/core"
 import { defineStore } from "pinia"
-import { ref, shallowRef } from "vue"
+import { ref, shallowRef, watch } from "vue"
 import { getActiveCommentsSdk, getActivePreviewSdk } from "../core/container.ts"
 import { pendingCommentLocate, pulseComment, type CommentLocateRequest } from "../composables/useInlineComments.ts"
 import {
@@ -45,26 +45,79 @@ export function sanitizePersistedThreads(raw: unknown): Record<string, CommentTh
   return next
 }
 
+function readPersistedThreads(): Record<string, CommentThread[]> {
+  try {
+    const raw = localStorage.getItem(INLINE_COMMENTS_STORAGE_KEY)
+    return raw ? sanitizePersistedThreads(JSON.parse(raw)) : {}
+  } catch {
+    return {}
+  }
+}
+
+function writePersistedThreads(value: Record<string, CommentThread[]>): void {
+  const next = sanitizePersistedThreads(value)
+  if (Object.keys(next).length) localStorage.setItem(INLINE_COMMENTS_STORAGE_KEY, JSON.stringify(next))
+  else localStorage.removeItem(INLINE_COMMENTS_STORAGE_KEY)
+}
+
+/**
+ * Merge remote draft snapshots into the live catalog without dropping
+ * submitted/resolved/empty threads that exist only in memory.
+ */
+export function mergePersistedDrafts(
+  current: Record<string, CommentThread[]>,
+  incoming: Record<string, CommentThread[]>,
+): Record<string, CommentThread[]> {
+  const sessionIds = new Set([...Object.keys(current), ...Object.keys(incoming)])
+  const next: Record<string, CommentThread[]> = {}
+  for (const sessionId of sessionIds) {
+    const local = current[sessionId] ?? []
+    const remoteDrafts = incoming[sessionId] ?? []
+    const remoteIds = new Set(remoteDrafts.map(thread => thread.id))
+    const byId = new Map<string, CommentThread>()
+    for (const thread of local) {
+      const persistableDraft = thread.status === "draft" && hasCommentBody(thread)
+      // Another window owns the persisted draft set for this session: drop drafts it removed.
+      if (persistableDraft && sessionId in incoming && !remoteIds.has(thread.id)) continue
+      byId.set(thread.id, thread)
+    }
+    for (const thread of remoteDrafts) {
+      const existing = byId.get(thread.id)
+      if (!existing || thread.updatedAt >= existing.updatedAt) byId.set(thread.id, thread)
+    }
+    const merged = [...byId.values()]
+    if (merged.length) next[sessionId] = merged
+  }
+  return next
+}
+
 /** Session-scoped store for inline comment threads across Changes and Previews. */
 export const useInlineCommentsStore = defineStore("inline-comments", () => {
-  const threadsBySession = useStorage<Record<string, CommentThread[]>>(
-    INLINE_COMMENTS_STORAGE_KEY,
-    {},
-    undefined,
-    {
-      writeDefaults: false,
-      flush: "sync",
-      serializer: {
-        read: raw => sanitizePersistedThreads(JSON.parse(raw)),
-        write: value => JSON.stringify(sanitizePersistedThreads(value)),
-      },
-    },
-  )
+  // In-memory catalog holds the full live set. Persistence only snapshots draft
+  // threads with bodies, and storage events merge without wiping live state.
+  const threadsBySession = ref<Record<string, CommentThread[]>>(readPersistedThreads())
   const activeThreadId = ref<string | null>(null)
   const hoveredThreadId = ref<string | null>(null)
   const pulsedThreadId = ref<string | null>(null)
   const pendingLocate = shallowRef<CommentLocateRequest | null>(null)
   let pulseTimer: ReturnType<typeof setTimeout> | undefined
+  let writingStorage = false
+
+  watch(threadsBySession, (value) => {
+    writingStorage = true
+    try { writePersistedThreads(value) }
+    finally { writingStorage = false }
+  }, { deep: true, flush: "sync" })
+
+  useEventListener(window, "storage", (event: StorageEvent) => {
+    if (writingStorage || event.key !== INLINE_COMMENTS_STORAGE_KEY) return
+    let incoming: Record<string, CommentThread[]> = {}
+    if (event.newValue) {
+      try { incoming = sanitizePersistedThreads(JSON.parse(event.newValue)) }
+      catch { return }
+    }
+    threadsBySession.value = mergePersistedDrafts(threadsBySession.value, incoming)
+  })
 
   const threadsForSession = (sessionId: string) => threadsBySession.value[sessionId] ?? []
   const pendingThreads = (sessionId: string) => threadsForSession(sessionId).filter(isPendingCommentThread)

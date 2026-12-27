@@ -5,7 +5,7 @@ import { mount } from "@vue/test-utils"
 import { useSessionDraft } from "../composables/useSessionDraft.ts"
 import { commentThreadsToBlocks, commentThreadToBlocks, formatCommentThreadText } from "../services/inline-comments.ts"
 import { useAgentSessionsStore } from "./agent-sessions.ts"
-import { INLINE_COMMENTS_STORAGE_KEY, sanitizePersistedThreads, useInlineCommentsStore } from "./inline-comments.ts"
+import { INLINE_COMMENTS_STORAGE_KEY, mergePersistedDrafts, sanitizePersistedThreads, useInlineCommentsStore } from "./inline-comments.ts"
 
 beforeEach(() => {
   localStorage.removeItem(INLINE_COMMENTS_STORAGE_KEY)
@@ -144,6 +144,39 @@ test("sanitizePersistedThreads keeps only draft threads with bodies and moveSess
   expect(moved.map(thread => thread.sessionId)).toEqual(["sess-created", "sess-created"])
   expect(store.threadsForSession("draft-key")).toHaveLength(0)
   expect(store.pendingThreads("sess-created").map(thread => thread.id)).toEqual([draft.id])
+})
+
+test("mergePersistedDrafts keeps live submitted threads while syncing remote drafts", () => {
+  const submitted = {
+    id: "submitted",
+    sessionId: "s1",
+    label: "plan.md · L1",
+    uri: "u1",
+    quote: "q1",
+    status: "submitted" as const,
+    messages: [{ id: "m1", author: "user" as const, body: "Sent", createdAt: "2026-01-01T00:00:00.000Z" }],
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+    anchor: { kind: "blocks" as const, targetKey: "t1", startIndex: 0, endIndex: 0, startLine: 1, endLine: 1 },
+  }
+  const localDraft = {
+    ...submitted,
+    id: "draft-local",
+    status: "draft" as const,
+    messages: [{ id: "m2", author: "user" as const, body: "Local", createdAt: "2026-01-01T00:00:00.000Z" }],
+    updatedAt: "2026-01-01T00:00:00.000Z",
+  }
+  const remoteDraft = {
+    ...localDraft,
+    id: "draft-remote",
+    messages: [{ id: "m3", author: "user" as const, body: "Remote", createdAt: "2026-01-01T00:01:00.000Z" }],
+    updatedAt: "2026-01-01T00:01:00.000Z",
+  }
+  const merged = mergePersistedDrafts(
+    { s1: [submitted, localDraft] },
+    { s1: [remoteDraft] },
+  )
+  expect(merged.s1?.map(thread => thread.id).sort()).toEqual(["draft-remote", "submitted"])
 })
 
 test("useSessionDraft submits pending inline comment threads and preserves them as draft on failure", async () => {
