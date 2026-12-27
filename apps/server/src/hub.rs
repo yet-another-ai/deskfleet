@@ -753,6 +753,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn revoke_burst_does_not_close_a_healthy_viewer() {
+        let hub = Hub::default();
+        let (send, mut receive) = mpsc::channel(128);
+        let (shutdown, stopped) = watch::channel(None);
+        hub.add_client("login", "user", "connection", send, shutdown)
+            .await
+            .unwrap();
+        let peers = (0..64)
+            .map(|index| {
+                serde_json::from_value(serde_json::json!({
+                    "peerId": format!("peer-{index}"),
+                    "serverId": "server",
+                    "teamId": "team",
+                    "actor": {"kind": "user", "userId": "user", "deviceId": "device"},
+                    "targetMachine": {
+                        "id": "machine",
+                        "originId": "origin",
+                        "localMachineId": "machine"
+                    },
+                    "transport": "webrtc",
+                    "purpose": "agent",
+                    "actions": [],
+                    "issuedAt": "now",
+                    "expiresAt": "later"
+                }))
+                .unwrap()
+            })
+            .collect::<Vec<_>>();
+        hub.revoke(peers, "logout").await.unwrap();
+        flush_client_delivery().await;
+        assert_eq!(*stopped.borrow(), None);
+        for index in 0..64 {
+            let Some(ControlMessage::PeerRevoked { peer_id, .. }) = receive.recv().await else {
+                panic!("expected PeerRevoked {index}");
+            };
+            assert_eq!(peer_id, format!("peer-{index}"));
+        }
+        assert_eq!(*stopped.borrow(), None);
+    }
+
+    #[tokio::test]
     async fn stalled_client_backpressure_does_not_block_other_clients_or_daemon_rpc() {
         let hub = Hub::default();
         let (daemon, mut daemon_messages) = mpsc::channel(1);

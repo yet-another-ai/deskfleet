@@ -281,11 +281,6 @@ fn is_candidate(message: &ControlMessage) -> bool {
     matches!(message, ControlMessage::PeerEvent { event, .. } if event["kind"] == "iceCandidate")
 }
 
-/// Critical commands may wait for socket capacity; hints and ICE candidates do not.
-pub(crate) fn waits_for_capacity(message: &ControlMessage) -> bool {
-    !is_hint(message) && !is_candidate(message)
-}
-
 fn same_hint(previous: &ControlMessage, incoming: &ControlMessage) -> bool {
     match (previous, incoming) {
         (

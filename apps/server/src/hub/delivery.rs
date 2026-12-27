@@ -1,24 +1,24 @@
 use super::*;
 
-/// Bound in-flight critical deliveries per viewer socket. Overflow means the
-/// socket is already deeper than its outbound command budget and should be
-/// retired instead of stalling the shared cross-instance control consumer.
-const CLIENT_DELIVERY_QUEUE: usize = 32;
 const CRITICAL_SEND_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Clone)]
 pub(super) struct ClientDelivery {
-    queue: tokio::sync::mpsc::Sender<ControlMessage>,
+    queue: tokio::sync::mpsc::UnboundedSender<ControlMessage>,
 }
 
-/// Drain critical viewer messages on a dedicated task so a full outbound socket
-/// can wait up to [`CRITICAL_SEND_TIMEOUT`] without head-of-line blocking other
-/// clients or daemon `Request`/`Response` envelopes on this API node.
+/// Drain viewer messages on a dedicated task so a full outbound socket can wait
+/// up to [`CRITICAL_SEND_TIMEOUT`] without head-of-line blocking other clients
+/// or daemon `Request`/`Response` envelopes on this API node.
+///
+/// The queue is unbounded so a healthy socket can accept a large `Revoke` burst
+/// without being closed, while still preserving per-socket FIFO order for both
+/// critical commands and later hints/candidates.
 pub(super) fn spawn_client_delivery(
     sender: Sender,
     shutdown: watch::Sender<Option<u16>>,
 ) -> ClientDelivery {
-    let (tx, mut rx) = tokio::sync::mpsc::channel(CLIENT_DELIVERY_QUEUE);
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     tokio::spawn(async move {
         while let Some(message) = rx.recv().await {
             deliver_client(sender.clone(), shutdown.clone(), message).await;
@@ -27,25 +27,9 @@ pub(super) fn spawn_client_delivery(
     ClientDelivery { queue: tx }
 }
 
-fn enqueue_client(
-    sender: &Sender,
-    deliveries: &ClientDelivery,
-    shutdown: &watch::Sender<Option<u16>>,
-    message: ControlMessage,
-) {
-    // Hints and ICE candidates never wait on CRITICAL_SEND_TIMEOUT. Keep them
-    // off the serial wait queue so a burst cannot saturate it or delay later
-    // critical deliveries for this socket.
-    if !outbox::waits_for_capacity(&message) {
-        let _ = sender.try_send(message);
-        return;
-    }
-    // Always serialize critical traffic through the per-socket task so a later
-    // message cannot overtake one that is already waiting on backpressure.
-    if deliveries.queue.try_send(message).is_err() {
-        tracing::warn!("client control delivery queue saturated");
-        let _ = shutdown.send(Some(1012));
-    }
+fn enqueue_client(deliveries: &ClientDelivery, message: ControlMessage) {
+    // Receiver drop means the viewer is already gone.
+    let _ = deliveries.queue.send(message);
 }
 
 /// Bound shutdown and renew safety-net database work below lease/heartbeat budgets.
@@ -205,21 +189,15 @@ impl Hub {
                             clients
                                 .values()
                                 .filter(|client| audience.matches(login, &client.user_id))
-                                .map(|client| {
-                                    (
-                                        client.sender.clone(),
-                                        client.deliveries.clone(),
-                                        client.shutdown.clone(),
-                                    )
-                                })
+                                .map(|client| client.deliveries.clone())
                         })
                         .collect::<Vec<_>>()
                 };
-                // Hand off critical waits to each viewer's serial delivery task.
-                // A stalled socket waits up to CRITICAL_SEND_TIMEOUT there without
-                // blocking other clients or daemon envelopes on this node.
-                for (sender, deliveries, shutdown) in deliveries {
-                    enqueue_client(&sender, &deliveries, &shutdown, message.clone());
+                // Hand off to each viewer's serial delivery task. A stalled socket
+                // waits up to CRITICAL_SEND_TIMEOUT there without blocking other
+                // clients or daemon envelopes on this node.
+                for deliveries in deliveries {
+                    enqueue_client(&deliveries, message.clone());
                 }
             }
             Envelope::Revoke { peers, reason } => {
@@ -251,20 +229,15 @@ impl Hub {
                         for clients in routes.clients.values() {
                             for client in clients.values() {
                                 if client.user_id == peer.actor.user_id {
-                                    deliveries.push((
-                                        client.sender.clone(),
-                                        client.deliveries.clone(),
-                                        client.shutdown.clone(),
-                                        message.clone(),
-                                    ));
+                                    deliveries.push((client.deliveries.clone(), message.clone()));
                                 }
                             }
                         }
                     }
                     deliveries
                 };
-                for (sender, deliveries, shutdown, message) in deliveries {
-                    enqueue_client(&sender, &deliveries, &shutdown, message);
+                for (deliveries, message) in deliveries {
+                    enqueue_client(&deliveries, message);
                 }
             }
             Envelope::Disconnect { audience } => {
