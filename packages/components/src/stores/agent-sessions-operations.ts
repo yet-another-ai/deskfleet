@@ -84,9 +84,10 @@ export function useAgentSessionOperations({ call, drafts, draftAttachments, draf
       }
     } finally { running-- }
   }
-  function reconcileOperations(id: string, current: () => boolean): void {
+  function reconcileOperations(id: string | undefined, current: (sessionId: string) => boolean): void {
     for (const operation of Object.values(operations.value)) {
-      if (operation.sessionId === id) queued.set(operation.operationId, current)
+      const target = operation.sessionId
+      if (target && (!id || target === id)) queued.set(operation.operationId, () => current(target))
     }
     while (queued.size && running < 2) void drainReceipts()
   }

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { randomUUID } from "node:crypto"
 import test, { type TestContext } from "node:test"
-import { openInMemoryCatalog } from "@deskfleet/native"
+import { openInMemoryCatalog, type NativeCatalog } from "@deskfleet/native"
 import { AgentJournal, timestamp, type AgentPersistence } from "./store.ts"
 import { markSessionRead } from "./session-metadata.ts"
 import type { AgentCommand, AgentEvent, AgentPreview, AgentSnapshot } from "@deskfleet/protocol/agent"
@@ -89,19 +89,32 @@ test("domain operations flush preceding text before reading their durable sequen
   assert.deepEqual(await f.journal.history(f.session.id, f.session.lastEventSeq), f.events)
 })
 
-function observeUploads(t: TestContext, journal: AgentJournal) {
+function observeUploads(t: TestContext, journal: AgentJournal, native?: NativeCatalog) {
   const uploads: { events: AgentEvent[]; commands: AgentCommand[]; snapshot?: AgentSnapshot }[] = []
+  const heads: string[] = [], catalogs: string[][] = []
   const sync = new CentralSync({ journal, onEvent: journal.onEvent.bind(journal) } as AgentSessions,
-    { snapshot: async () => ({ sessionIds: (await journal.list()).map(row => row.id) }), onChange: () => () => {} } as unknown as DaemonCatalog,
+    {
+      snapshot: async () => ({ ...await native?.snapshot(), sessionIds: (await journal.list()).map(row => row.id) }),
+      onChange: () => () => {},
+    } as unknown as DaemonCatalog,
     { metadata: () => ({}), onChanged: () => () => {} } as unknown as AgentProviders,
     async (path, value) => {
+      if (native && path.endsWith("catalog")) {
+        const { snapshot } = value as {snapshot: {workspaces: {name: string}[]}}
+        catalogs.push(snapshot.workspaces.map(row => row.name).sort())
+      }
+      if (path.endsWith("session-heads")) {
+        const rows = value as Pick<AgentSnapshot, "session">[]
+        for (const { session } of rows) heads.push(session.lastEventSeq)
+        return { accepted: rows.map(row => row.session.id) }
+      }
       if (!path.endsWith("history")) return {}
       const upload = value as typeof uploads[number]
       uploads.push(upload)
       return { lastEventSeq: upload.events.at(-1)?.seq ?? upload.snapshot!.session.lastEventSeq }
     }, async () => false, undefined, undefined, false, async ids => JSON.parse(await journal.native.agentSyncIndex(ids)))
   t.after(() => sync.close())
-  return { sync, uploads }
+  return { sync, uploads, catalogs, heads }
 }
 
 test("central synchronization observes only durable history and does not shorten the text window", async t => {
@@ -115,6 +128,46 @@ test("central synchronization observes only durable history and does not shorten
   await f.journal.serial(f.session.id, async () => {})
   await sync.flush()
   assert.ok(uploads.at(-1)!.events.some(event => event.kind === "acp"))
+})
+
+test("the SQLite outbox repairs a completely silent workspace, head, history and receipt write", async t => {
+  const { journal, native, session } = await fixture(t)
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] })
+  const { sync, uploads, catalogs, heads } = observeUploads(t, journal, native)
+  sync.enable()
+  await sync.flush()
+  assert.equal(await native.agentSyncOutbox("-1", 128), "[]")
+  uploads.length = heads.length = catalogs.length = 0
+
+  // This writer shares SQLite but has no subscribers. No manual flush,
+  // socket reconnect or later domain notification can rescue these writes.
+  const silent = new AgentJournal(native)
+  await silent.init()
+  await native.createWorkspace("Silent", [{ path: process.cwd() }])
+  await silent.commit(session, { events: [silent.event(session.id, "session", session)] })
+  const poll = async () => {
+    for (let i = 0; i < 100; i++) {
+      t.mock.timers.tick(40)
+      // Yield to outstanding native I/O on the same SQLite connection.
+      if (await native.agentSyncOutbox("-1", 128) === "[]") return
+    }
+    assert.fail("SQLite work was not acknowledged")
+  }
+  await poll()
+  assert.deepEqual(catalogs, [["Silent", "Streaming"]])
+  assert.deepEqual(heads, ["1"])
+  assert.deepEqual(uploads.map(upload => upload.events.map(event => event.seq)), [["1"]])
+  const operationId = randomUUID()
+  await markSessionRead(silent, {
+    id: await silent.id(), operationId, sessionId: session.id,
+    actor: {kind: "user", userId: "alice"}, method: "_deskfleet/session/read",
+    params: {throughSeq: "0"}, isCanonical: true, status: "accepted", receivedAt: timestamp(),
+  }, () => false)
+  await poll()
+  assert.deepEqual(uploads.at(-1)!.commands.map(command => command.operationId), [operationId])
+  assert.deepEqual(uploads.at(-1)!.events, [])
+  assert.deepEqual(heads, ["1"])
+  assert.equal(catalogs.length, 1)
 })
 
 test("a committed Session publishes its provisioning state before the first event", async t => {

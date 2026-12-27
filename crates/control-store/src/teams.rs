@@ -615,7 +615,7 @@ async fn team_policy(
         .transpose()?;
     Ok(TeamPolicy::new(role))
 }
-fn member_query(user_id: &str, team_id: i64) -> sea_orm::sea_query::SelectStatement {
+pub(crate) fn member_query(user_id: &str, team_id: i64) -> sea_orm::sea_query::SelectStatement {
     Query::select()
         .from(members::Entity)
         .join(

@@ -6,6 +6,7 @@ import { computed, onBeforeUnmount, reactive, ref, shallowRef, watch } from "vue
 import { useI18n } from "vue-i18n"
 import { useRoute, useRouter } from "vue-router"
 import { useAccountSession } from "../../composables/useAccountSession.ts"
+import { onReplicaEvent } from "../../composables/useRegistrationSync.ts"
 import { scheduleSyncRevision } from "../../composables/useScheduledTasks.ts"
 import { machineOrderGroup, useSidebarOrder } from "../../composables/useSidebarOrder.ts"
 import { pushMachineRoute } from "../../services/workspace-agent-navigation.ts"
@@ -182,7 +183,7 @@ watch(scheduleSyncRevision, () => {
   void refreshAll(true)
 })
 
-const unsubscribe = account?.central.onEvent(event => {
+const unsubscribe = account && onReplicaEvent(account, event => {
   if (event.type !== "catalogChanged" || event.teamId !== account.teamId.value) return
   const machine = machines.value.find(m => m.id === event.machineId)
   if (machine && isOpen(machine)) void loadMachine(machine, true)

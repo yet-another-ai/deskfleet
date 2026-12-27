@@ -26,6 +26,7 @@ mod site;
 mod site_usage;
 mod storage_cleanup;
 mod super_agent;
+mod sync_changes;
 mod team_turn;
 mod teams;
 mod turn_settings;

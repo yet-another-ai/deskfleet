@@ -55,6 +55,22 @@ async function expectRequest(fetch: Mock<typeof globalThis.fetch>, index: number
   return request
 }
 
+test("scopes watermark probes and preserves opaque feed epochs and decimal cursor precision", async () => {
+  const f = setup()
+  const epoch = "first:2/+&"
+  const cursor = "9007199254740993"
+  const result = { epoch, cursor, through: cursor, changes: [] }
+  f.responses.push({ machines: [] }, result, result)
+  expect(await f.client.syncWatermarks("team /1")).toEqual({ machines: [] })
+  expect(await f.client.syncChanges("team /1", "3/4")).toEqual(result)
+  expect(await f.client.syncChanges("team /1", "3/4", { epoch, after: cursor })).toEqual(result)
+  const root = "https://fleet.example/api/teams/team%20%2F1"
+  const feed = root + "/machines/3%2F4/sync/changes?limit=128"
+  await expectRequest(f.fetch, 1, root + "/sync/watermarks", { method: "GET" })
+  await expectRequest(f.fetch, 2, feed, { method: "GET" })
+  await expectRequest(f.fetch, 3, feed + "&epoch=first%3A2%2F%2B%26&after=" + cursor)
+})
+
 test("exchanges the callback code with its client verifier and exposes account data without the token", async () => {
   const f = setup()
   f.responses.push({ authorizationUrl: "https://login.example", loginVerifier: "verifier" }, { token: "new-token", user: { id: "u1", name: "Ada" } }, { user: { id: "u1", name: "Ada" } })

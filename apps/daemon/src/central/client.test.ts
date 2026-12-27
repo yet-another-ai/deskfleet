@@ -164,7 +164,7 @@ test("read and signaling RPCs do not republish catalogs; resource events still s
       journal: {
         id: journalIds(),
         identity: { originId: "origin", machineId: "local" },
-        native: { agentSyncIndex: async () => "[]" },
+        native: { agentSyncIndex: async () => "[]", agentSyncOutbox: async () => "[]" },
         list: async () => hasSession ? [snapshot().session] : [], read: async () => snapshot(),
         historyCaptures: async () => [{ snapshot: snapshot(), commands: [], revision: "-1", events: [{ sessionId: "session", seq: "1" }] }],
         history: async () => [{ sessionId: "session", seq: "1" }],

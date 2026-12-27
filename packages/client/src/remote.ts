@@ -21,7 +21,7 @@ const managementReads = new Set<string>(["_deskfleet/agent/configuration", "_des
 export type ReadSidebarSession = (teamId: string, machineId: string, sessionId: string) => ReturnType<CentralApi["sessions"]>
 
 /** One opened machine owns this adapter until its account/Team scope is released. */
-export function remoteMachineClient(host: HostApi, central: CentralApi, machine: Machine, options: { local?: boolean; rosterReady?: boolean; readSidebarSession?: ReadSidebarSession } = {}): { api: DeskfleetDesktopApi; refreshCatalog(): void; updateMachine(value: Machine, rosterRefreshed?: boolean): void; setLocal(local: boolean): void; dispose(): void } {
+export function remoteMachineClient(host: HostApi, central: CentralApi, machine: Machine, options: { local?: boolean; rosterReady?: boolean; managedSync?: boolean; readSidebarSession?: ReadSidebarSession } = {}): { api: DeskfleetDesktopApi; refreshCatalog(): void; invalidateCatalog(): void; updateMachine(value: Machine, rosterRefreshed?: boolean): void; setLocal(local: boolean): void; dispose(): void } {
   const user = withCentralRequestTrigger(central, "user")
   const automatic = withCentralRequestTrigger(central, "background")
   const snapshotWithProgress = (sessionId: string) => central.session(machine.teamId, machine.id, sessionId, true)
@@ -88,6 +88,10 @@ export function remoteMachineClient(host: HostApi, central: CentralApi, machine:
       awaitingRoster = true
       notifyWriteAvailability()
     } else if (event.type === "catalogChanged" && event.teamId === machine.teamId && event.machineId === machine.id) {
+      if (options.managedSync) {
+        if (!event.sessionId) catalogRead = undefined
+        return
+      }
       if (!inventoryHints.size) queueMicrotask(() => {
         const batch = [...inventoryHints]
         inventoryHints.clear()
@@ -272,6 +276,7 @@ export function remoteMachineClient(host: HostApi, central: CentralApi, machine:
   return {
     api,
     refreshCatalog,
+    invalidateCatalog() { catalogRead = undefined },
     // A refreshed roster repairs presence events missed during signaling loss,
     // without replacing the adapter or revoking its still-authorized peers.
     updateMachine(value, rosterRefreshed = false) {

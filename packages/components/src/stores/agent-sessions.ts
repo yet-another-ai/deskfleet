@@ -1,4 +1,5 @@
 import { useConversationCache } from "../services/conversation-cache.ts"
+import { previewSessionLimit, useMachinePreview, type SidebarSession } from "../services/machine-preview.ts"
 import type { CatalogSnapshot } from "@deskfleet/client/catalog"
 import { AgentHistoryStream } from "../services/agent-history-stream.ts"
 import { pageBytes, previewTail, recentHistoryStart, restoreHistory, stageHistory, type HistoryRange } from "./agent-history.ts"
@@ -15,7 +16,7 @@ import { getClientInstallationId, hasActiveGrantForInstallation } from "../servi
 import { useWorkspaceAgentMode } from "../services/workspace-agent-navigation.ts"
 import { cloneFnJSON, useTimeoutFn } from "@vueuse/core"
 import { defineStore } from "pinia"
-import { markRaw, onScopeDispose, ref, toRaw, watch } from "vue"
+import { markRaw, onScopeDispose, ref, shallowRef, toRaw, watch } from "vue"
 import { AGENT_HISTORY_MAX_EVENTS, compactConversationSnapshot } from "@deskfleet/protocol/agent"
 import type { AgentElicitation, AgentEvent, AgentInput, AgentMethod, AgentMethods, AgentPreview, AgentSessionContext, AgentSessionRecord, AgentSessionUpdate, AgentSnapshot } from "@deskfleet/protocol/agent"
 import type { ElicitationDraft } from "../services/agent-elicitation.ts"
@@ -35,16 +36,11 @@ import { useAgentDraftConfiguration } from "./agent-sessions-draft-configuration
 import { useAgentSessionGit } from "./agent-sessions-git.ts"
 import { useAgentSessionJournal } from "./agent-sessions-journal.ts"
 import { useAgentSessionOperations } from "./agent-sessions-operations.ts"
-import { transientRefreshFailure, useSessionRefreshRetries } from "./agent-sessions-retries.ts"
+import { transientRefreshFailure } from "./agent-sessions-retries.ts"
+import { type SessionRefreshOptions, useAgentSessionRefresh } from "./agent-sessions-refresh.ts"
 import { useAgentUsageCache } from "./agent-sessions-usage.ts"
 
 export type { AgentSelection, AgentSessionView, PendingAgentOperation, SessionConversationPreview, SubmittedAgentDraft } from "./agent-sessions-shared.ts"
-
-interface SessionRefreshOptions {
-  background?: boolean
-  /** The same hint already requested membership verification from Fleet. */
-  inventory?: Promise<CatalogSnapshot | null>
-}
 
 function viewerSnapshot(snapshot: AgentSnapshot): AgentSnapshot {
   return snapshot.compact || (snapshot.turns.length <= 8 && BigInt(snapshot.session.lastEventSeq) <= AGENT_HISTORY_MAX_EVENTS)
@@ -57,6 +53,12 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
   const api = platformClient.agent
   const historyStream = new AgentHistoryStream(api)
   const cache = useConversationCache()
+  const preview = useMachinePreview()
+  const sidebarPreview = shallowRef<SidebarSession[]>([])
+  let awaitingPreview = true
+  void preview?.read().then(row => {
+    if (awaitingPreview && !disposed && row?.sessions) sidebarPreview.value = row.sessions.filter(item => !deletedSessions.has(item.id))
+  })
   const live = useAgentLiveState()
   const cacheDirty = new Set<string>()
   const cacheTimer = useTimeoutFn(persistConversations, 1000, { immediate: false })
@@ -118,30 +120,23 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
   let connectionGeneration = 0
   let attendanceAttempt = 0
   let initialized: Promise<void> | null = null
-  const refreshes = new Map<string | undefined, {
-    pending: boolean
-    background: boolean
-    retryAttempt: number
-    inventory?: SessionRefreshOptions["inventory"]
-    targets: Set<string | undefined>
-    done: Promise<void>
-  }>()
-  // A full list and a scoped read can finish in either order. Only keep
-  // the request order for IDs shared by overlapping reads.
-  const appliedRefresh = new Map<string, number>()
-  const refreshRetries = useSessionRefreshRetries((key, attempt) => requestRefresh(key, { background: true }, attempt))
-  let refreshFailed: { key: string | undefined } | undefined
-  let latestRefresh = 0
   let reconcilingList: Promise<void> | null = null
   let activeSessionId: string | undefined
+  let tailFailures = 0
+  const retryTail = useTimeoutFn(() => {
+    const id = activeSessionId
+    if (id && !disposed && views.value[id]?.error) void open(id, false)
+  }, () => Math.min(30_000, 500 * 2 ** Math.min(tailFailures, 6)), { immediate: false })
   let disposed = false
   const isDisposed = () => disposed
+  const { refresh, syncMetadata: readMetadata, appliedRefresh, refreshing, cancelRefresh, cancelRetry, clearRefreshError, resetRefreshes } =
+    useAgentSessionRefresh({ api, deletedSessions, state, error, relayDeniedReason, isDisposed, refreshList, refreshReader })
 
   const { operations, completeOperation, commandReceived, mutation, checkOperation, reconcileOperations } = useAgentSessionOperations({
     call, drafts, draftAttachments, draftMentions, draftErrors, sessionUpdated, snapshotReceived,
     deleted(sessionId) {
       deletedSessions.add(sessionId)
-      refreshes.delete(sessionId)
+      cancelRefresh(sessionId)
       forgetSession(sessionId)
     },
     async refreshActive(id) {
@@ -296,7 +291,7 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
 
   const client = new AgentClient(api, (next, detail, relayReason) => {
     state.value = next
-    refreshFailed = undefined
+    clearRefreshError()
     error.value = detail ?? null
     relayDeniedReason.value = relayReason
     if (next === "error" || next === "idle") {
@@ -385,77 +380,15 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
     }
     return client.call<AgentMethods[M]["result"]>(method, requestParams)
   }
-  function refresh(sessionId?: string, options?: SessionRefreshOptions): Promise<void> {
-    return requestRefresh(sessionId, options, 0)
-  }
-  function requestRefresh(sessionId: string | undefined, options: SessionRefreshOptions | undefined, retryAttempt: number): Promise<void> {
-    if (disposed || (sessionId && deletedSessions.has(sessionId))) return Promise.resolve()
-    // Central reads are scoped. Daemon hints share an inventory read, so keep
-    // their original targets to avoid reopening an unrelated conversation.
-    const key = api.history ? sessionId : undefined
-    refreshRetries.cancel(key)
-    const active = refreshes.get(key)
-    if (active) {
-      active.pending = true
-      active.background &&= options?.background === true
-      active.retryAttempt = retryAttempt
-      active.inventory = options?.inventory
-      active.targets.add(sessionId)
-      return active.done
+  async function syncMetadata(id: string | undefined, valid: () => boolean, inventory?: SessionRefreshOptions["inventory"]) {
+    const found = await readMetadata(id, valid, inventory)
+    // A command-only commit need not append a journal event. Its lookup
+    // must not require a visible reader or delay the registration ACK.
+    if (found && valid() && !disposed && (!api.history || api.history.available() || state.value === "connected")) {
+      const generation = connectionGeneration
+      reconcileOperations(id, target => !disposed && valid() && generation === connectionGeneration && !deletedSessions.has(target))
     }
-    const entry = { pending: true, background: options?.background === true, retryAttempt, inventory: options?.inventory, targets: new Set([sessionId]), done: Promise.resolve() }
-    refreshes.set(key, entry)
-    const owned = () => !disposed && refreshes.get(key) === entry
-    entry.done = (async () => {
-      let reader: Promise<void> | undefined
-      try {
-        while (entry.pending && owned()) {
-          const attempt = ++latestRefresh
-          const background = entry.background
-          entry.pending = false
-          entry.background = true
-          try {
-            const result = await refreshList(key, attempt, background, owned, entry.inventory)
-            if (!owned()) return
-            if (refreshFailed && refreshFailed.key === key) {
-              refreshFailed = undefined
-              error.value = null
-              relayDeniedReason.value = undefined
-            }
-            // Absence may be real. Allow a short replication delay without
-            // polling a deleted Session or reopening it on every retry.
-            if (result === "missing" && !entry.pending && background) {
-              if (entry.retryAttempt < 3) refreshRetries.schedule(key, entry.retryAttempt)
-              if (entry.retryAttempt) continue
-            }
-          } catch (reason) {
-            if (!owned() || entry.pending) continue
-            if (api.history && transientRefreshFailure(reason)) {
-              refreshRetries.schedule(key, entry.retryAttempt)
-              if (background && entry.retryAttempt < 3) continue
-            }
-            if (attempt === latestRefresh && state.value !== "error") {
-              refreshFailed = { key }
-              error.value = messageOf(reason)
-              relayDeniedReason.value = reason instanceof RelayConnectionError ? reason.relayDeniedReason : undefined
-            }
-            if (entry.retryAttempt) continue
-          }
-          // A stream of hints can keep the next list request pending. Do
-          // not require that stream to fall silent before repairing a gap.
-          if (!entry.pending || api.history) reader = refreshReader(entry.targets)
-        }
-        return reader
-      } finally {
-        if (refreshes.get(key) === entry) refreshes.delete(key)
-        // Other Sessions can be continuously busy. Release ordering state
-        // as soon as neither of the two overlapping readers needs it.
-        if (key === undefined) {
-          for (const id of appliedRefresh.keys()) if (!refreshes.has(id)) appliedRefresh.delete(id)
-        } else if (!refreshes.has(undefined)) appliedRefresh.delete(key)
-      }
-    })()
-    return entry.done
+    return found
   }
   function refreshReader(targets: Set<string | undefined>): Promise<void> | undefined {
     const id = activeSessionId
@@ -484,11 +417,11 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
       && sequenceCompare(current.snapshotSeq, session.lastEventSeq) >= 0) return
     return open(id, false)
   }
-  async function refreshList(sessionId: string | undefined, attempt: number, background: boolean, owned: () => boolean, inventory?: SessionRefreshOptions["inventory"]): Promise<"missing" | undefined> {
+  async function refreshList(sessionId: string | undefined, attempt: number, background: boolean, owned: () => boolean, inventory?: SessionRefreshOptions["inventory"], managed = false): Promise<"missing" | undefined> {
     const before = sessionId ? undefined : new Map(Object.values(sessions.value).map(session => [session.id, session.lastEventSeq]))
     const readOptions = background ? { background: true } : undefined
     const history = api.history
-    const daemon = history && !sessionId ? fetchAuthoritativeArchiveStates() : undefined
+    const daemon = history && !sessionId && !managed ? fetchAuthoritativeArchiveStates() : undefined
     const records: (AgentSessionRecord & { working?: boolean | SessionActivity })[] = history
       ? await history.list(sessionId ? { ...readOptions, sessionId } : readOptions)
       : await call("_deskfleet/session/list", {})
@@ -503,8 +436,9 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
       const current = sessions.value[id]
       const order = current ? sequenceCompare(current.lastEventSeq, lastEventSeq) : 0
       if (order > 0 || (order === 0 && (appliedRefresh.get(id) ?? 0) > attempt)) continue
-      if (refreshes.has(sessionId ? undefined : id)) appliedRefresh.set(id, attempt)
+      if (refreshing(sessionId ? undefined : id)) appliedRefresh.set(id, attempt)
       updateSession(record)
+      if (sessionId) void preview?.update(record)
       if (effectiveArchiveState(record) === "archived") continue
       const previous = activity.value[id]
       if (record.working !== undefined && (!previous || sequenceCompare(lastEventSeq, previous.seq) >= 0)) {
@@ -513,6 +447,18 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
     }
     // A filtered miss says nothing about deletion or cache membership.
     if (!before) return records.length ? undefined : "missing"
+    awaitingPreview = false
+    if (sidebarPreview.value.length) sidebarPreview.value = []
+    if (preview) {
+      // Persist the winners, including a scoped rename at the same event
+      // sequence or a Session discovered after the inventory read began.
+      const ids = new Set(records.slice(-previewSessionLimit).map(row => row.id))
+      for (const [id, order] of appliedRefresh) if (order > attempt) ids.add(id)
+      void preview.replace([...ids].slice(-previewSessionLimit).flatMap(id => {
+        const row = sessions.value[id]
+        return row ? [{ ...toRaw(row), working: activity.value[id]?.working ?? false }] : []
+      }))
+    }
     const listed = new Set(records.map(session => session.id))
     const missing = [...before.keys()].filter(id => !listed.has(id))
     const catalogSessions = new Set<string>()
@@ -530,7 +476,7 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
         if (daemonStates ? Object.hasOwn(daemonStates, id) : awaitingReplication.has(id)) continue
         if (history) {
           // Reject an older in-flight reply without cancelling a newer hint.
-          if (refreshes.has(id)) appliedRefresh.set(id, attempt)
+          if (refreshing(id)) appliedRefresh.set(id, attempt)
           forgetSession(id)
         } else { delete sessions.value[id]; delete activity.value[id] }
       }
@@ -538,6 +484,7 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
     if (cache) void cache.retain([...Object.keys(sessions.value), ...catalogSessions])
   }
   function isWorking(id: string): SessionActivity | false {
+    if (!sessions.value[id] && !views.value[id]) return sidebarPreview.value.find(row => row.id === id)?.working ?? false
     if (sessions.value[id]?.archiveState === "archived") return false
     const live = views.value[id]?.snapshot
     const summary = activity.value[id]
@@ -763,6 +710,7 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
     activate(id)
     const existing = loads.get(id)
     if (existing) return existing
+    if (activeSessionId === id) retryTail.stop()
     const current = view(id)
     if (showLoading) current.loading = !current.snapshot
     if (showLoading || !current.snapshot) current.syncing = true
@@ -830,6 +778,7 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
       restored = true
       if (disposed || views.value[id] !== current) return
       current.loading = false
+      if (activeSessionId === id) tailFailures = 0
       scheduleCacheWrite(id)
       reconcileOperations(id, () => !disposed && generation === connectionGeneration && !deletedSessions.has(id))
     })().catch(async reason => {
@@ -837,6 +786,13 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
       await retained
       current.error = messageOf(reason)
       current.relayDeniedReason = reason instanceof RelayConnectionError ? reason.relayDeniedReason : undefined
+      // Online failures already have a peer recovery watcher. An offline
+      // replica has no peer and the metadata cursor may already be current.
+      if (!disposed && activeSessionId === id && views.value[id] === current && history
+        && !history.available() && state.value !== "connected" && transientRefreshFailure(reason)) {
+        retryTail.start()
+        tailFailures++
+      }
     }).finally(() => {
       restored = true
       current.loading = false
@@ -847,7 +803,7 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
     return loading
   }
   function releaseHistory(id: string): void {
-    if (activeSessionId === id) activeSessionId = undefined
+    if (activeSessionId === id) { retryTail.stop(); tailFailures = 0; activeSessionId = undefined }
     cancelPages(id)
     retain(id, loads.has(id) || reads.has(id))
   }
@@ -1092,8 +1048,9 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
   const remove = (sessionId: string) => changeLifecycle(sessionId, "_deskfleet/session/delete", async () => {
     await mutation("_deskfleet/session/delete", { sessionId })
   })
-  function forgetSession(sessionId: string): void {
-    refreshRetries.cancel(sessionId)
+  function forgetSession(sessionId: string, erase = true): void {
+    if (activeSessionId === sessionId) { retryTail.stop(); tailFailures = 0 }
+    cancelRetry(sessionId)
     unsubscribe(sessionId, "all")
     cancelPages(sessionId)
     forget(sessionId)
@@ -1101,7 +1058,8 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
     loads.delete(sessionId)
     awaitingReplication.delete(sessionId)
     cacheDirty.delete(sessionId)
-    void cache?.remove(sessionId)
+    if (erase) { void cache?.remove(sessionId); void preview?.remove(sessionId) }
+    if (sidebarPreview.value.length) sidebarPreview.value = sidebarPreview.value.filter(row => row.id !== sessionId)
     for (const elicitation of views.value[sessionId]?.snapshot?.elicitations ?? []) delete elicitationDrafts.value[elicitation.id]
     delete sessions.value[sessionId]
     forgetArchiveOverride(sessionId)
@@ -1113,9 +1071,26 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
     live.remove(sessionId)
     previewCache.delete(sessionId)
   }
+  function resetReplica() {
+    awaitingPreview = false
+    sidebarPreview.value = []
+    resetRefreshes()
+    deletedSessions.clear()
+    for (const id of new Set([...Object.keys(sessions.value), ...Object.keys(views.value)])) forgetSession(id, false)
+    void cache?.retain([])
+  }
+  function confirmAbsences(missing: Map<string, string | undefined>, inventory: CatalogSnapshot) {
+    const members = new Set(inventory.sessionIds)
+    let unresolved = false
+    for (const [id, sequence] of missing) {
+      if (members.has(id)) unresolved = true
+      else if (!awaitingReplication.has(id) && sessions.value[id]?.lastEventSeq === sequence) forgetSession(id)
+    }
+    if (unresolved) throw new Error("Session summary is still missing from the registered inventory")
+  }
   const composerReferences = (params: ComposerReferenceSearch) => call("_deskfleet/composer/references", params)
   const resolveComposerReferences = (sessionId: string, references: ComposerReference[]) => call("_deskfleet/composer/resolve", { sessionId, references })
   const closeTransport = () => { flushDisplay(false); clearPreviews(); historyStream.close(); client.close() }
   onScopeDispose(() => { cacheTimer.stop(); persistConversations(); disposed = true; discardPendingDisplay(); clearGitSubscriptions(); closeTransport() })
-  return { notices: live.notices, authStatuses: live.authStatuses, dismissNotice: live.dismiss, sessions, views, isWorking, applyArchiveState, reconcileArchiveStates, reconcileSessionList, drafts, draftAttachments, draftMentions, draftErrors, preparingDrafts, optimisticInputs, elicitationDrafts, clearWorkerRequest, draftConfiguration, draftYolo, sessionDefaults, sessionDefaultsLoaded, loadSessionDefaults, saveSessionDefaults, coordinatorOptions, markDraftOverride, resetDraftOverrides, configurations, agentConfiguration, releaseAgentConfiguration, agentUsage, cachedAgentUsage, sessionConfiguration, configureSession, switchAgent, state, error, relayDeniedReason, operations, sessionPresence, lastMarkedUnread, refresh, open, releaseHistory, pageHistory, finishPrint, scanHistory, setHistoryAnchor, liveEvents, readPreview, readConversationPreview, readHistoryPart, attend, leave, markRead, markUnread, checkOperation, create, fork, submit, steer, withdraw, retry, cancel, respond, respondToElicitation, stop, rename, setYolo, archive, restore, remove, composerReferences, resolveComposerReferences, gitBranches, prepareGit, gitStatus, gitDiff, gitStage, gitUnstage, gitCommit, gitPush, gitLog, gitCommitDetail, gitCommitDiff, watchGit, closeTransport }
+  return { notices: live.notices, authStatuses: live.authStatuses, dismissNotice: live.dismiss, sessions, sidebarPreview, syncMetadata, confirmAbsences, resetReplica, views, isWorking, applyArchiveState, reconcileArchiveStates, reconcileSessionList, drafts, draftAttachments, draftMentions, draftErrors, preparingDrafts, optimisticInputs, elicitationDrafts, clearWorkerRequest, draftConfiguration, draftYolo, sessionDefaults, sessionDefaultsLoaded, loadSessionDefaults, saveSessionDefaults, coordinatorOptions, markDraftOverride, resetDraftOverrides, configurations, agentConfiguration, releaseAgentConfiguration, agentUsage, cachedAgentUsage, sessionConfiguration, configureSession, switchAgent, state, error, relayDeniedReason, operations, sessionPresence, lastMarkedUnread, refresh, open, releaseHistory, pageHistory, finishPrint, scanHistory, setHistoryAnchor, liveEvents, readPreview, readConversationPreview, readHistoryPart, attend, leave, markRead, markUnread, checkOperation, create, fork, submit, steer, withdraw, retry, cancel, respond, respondToElicitation, stop, rename, setYolo, archive, restore, remove, composerReferences, resolveComposerReferences, gitBranches, prepareGit, gitStatus, gitDiff, gitStage, gitUnstage, gitCommit, gitPush, gitLog, gitCommitDetail, gitCommitDiff, watchGit, closeTransport }
 })

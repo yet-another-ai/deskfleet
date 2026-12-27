@@ -761,6 +761,24 @@ timestamp. Those tombstones survive stale history and catalog replay; physical
 history cleanup is deferred. Session creation can retry history synchronization
 after its ID has reached the central catalog.
 
+Each registration stores coalesced publication work in SQLite
+`sync_outbox` in the same transaction as its source changes. A row per
+Machine and Session tracks the event, head and receipt obligations.
+Session ID zero denotes the inventory. A new version replaces the old
+token even when multiple writes coalesce. The inventory samples its token
+before capture. A Session requires the corresponding event and snapshot
+progress, explicit acceptance of the head ID and completion of the required
+receipt page. Acknowledgement deletes only the exact version covered.
+A write racing with that deletion therefore survives. Skipped IDs in a
+successful head POST remain pending.
+
+In addition to immediate notifications, a connected daemon checks the
+indexed outbox every second, reading 128 keys per page and yielding 10 ms
+between full pages. A busy key or failed upload cannot continually displace
+later Session IDs. Automatic history rounds take up to 16 new captures
+(up to eight with active priority) and rotate up to 16 continuations.
+Payloads remain in the existing tables until selected for a page.
+
 The daemon retires outstanding catalog, head and resumable history sends on
 disconnect. A replacement connection can bootstrap before an old response
 returns. Only the current send can acknowledge membership or consume a dirty

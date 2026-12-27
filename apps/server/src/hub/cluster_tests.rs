@@ -209,7 +209,7 @@ async fn postgres_session_head_batch_preserves_order_audience_and_retry_hints() 
                 &["user".into()],
                 "team",
                 "machine",
-                vec!["42".into(), "7".into()],
+                &["42".into(), "7".into()],
             )
             .await
             .unwrap();

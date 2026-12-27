@@ -528,7 +528,12 @@ async fn migration_backfills_existing_stable_history_once_and_keeps_streaming_bo
         .unwrap();
 
     // Return the isolated fixture to the pre-registration schema before
-    // recreating migration 19's read models.
+    // recreating migration 19's read models and their change triggers.
+    f.store
+        .database()
+        .execute_unprepared(include_str!("../src/sync_changes_down.sql"))
+        .await
+        .unwrap();
     f.store
         .database()
         .execute_unprepared(include_str!("../src/machine_registrations_down.sql"))
@@ -541,7 +546,7 @@ async fn migration_backfills_existing_stable_history_once_and_keeps_streaming_bo
         .unwrap();
     f.store
         .database()
-        .execute_unprepared("DELETE FROM cp_migrations WHERE version IN (19,22)")
+        .execute_unprepared("DELETE FROM cp_migrations WHERE version IN (19,22,54)")
         .await
         .unwrap();
     deskfleet_control_store::schema::migrate(f.store.database())

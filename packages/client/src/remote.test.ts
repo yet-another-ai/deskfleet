@@ -9,7 +9,7 @@ import { setPeerTelemetrySink } from "./peer-telemetry.ts"
 import type { LocalChannelEvent, LocalChannelsApi } from "./local-channels.ts"
 const disposers: (() => void)[] = []
 afterEach(() => { for (const dispose of disposers.splice(0)) dispose(); setPeerTelemetrySink(undefined); vi.useRealTimers() })
-function fixture(host: Partial<DeskfleetDesktopApi> = {}, local = false) {
+function fixture(host: Partial<DeskfleetDesktopApi> = {}, local = false, managedSync = false) {
   let listener!: (event: CentralEvent) => void
   const rpc = vi.fn<(...args: Parameters<CentralApi["rpc"]>) => Promise<unknown>>().mockResolvedValue({ result: true })
   const central = {
@@ -21,7 +21,7 @@ function fixture(host: Partial<DeskfleetDesktopApi> = {}, local = false) {
     sessions: vi.fn(async () => [{ session: { id: "1" }, turns: [] }] as never),
   } as unknown as CentralApi
   const machine: Machine = { id: "central7", teamId: "team2", name: "Remote", originId: "origin", localMachineId: "1", capabilities: {}, online: false }
-  const remote = remoteMachineClient({ platform: "web", locale: "en-US", ...host } as DeskfleetDesktopApi, central, machine, { local })
+  const remote = remoteMachineClient({ platform: "web", locale: "en-US", ...host } as DeskfleetDesktopApi, central, machine, { local, managedSync })
   disposers.push(remote.dispose)
   return { remote, central, rpc, machine, emit: (event: CentralEvent) => listener(event) }
 }
@@ -38,6 +38,19 @@ function offerHttpFixture() {
   f.central.offerPeer = client.offerPeer.bind(client)
   return { ...f, fetch, bodies }
 }
+
+test("the managed reader owns invalidations and does not join a stale catalog request", async () => {
+  const f = fixture({}, false, true)
+  const changed = vi.fn()
+  f.remote.api.catalog.onChanged(changed)
+  f.central.catalog = vi.fn().mockResolvedValue({ snapshot: { machineId: "7", workspaces: [] } })
+  const pending = f.remote.api.catalog.list()
+  f.emit({ type: "catalogChanged", teamId: "team2", machineId: "central7", sessionId: "10" })
+  f.remote.invalidateCatalog()
+  await Promise.all([pending, f.remote.api.catalog.list()])
+  expect(f.central.catalog).toHaveBeenCalledTimes(2)
+  expect(changed).not.toHaveBeenCalled()
+})
 
 test("retained viewers request a compact snapshot when the daemon is offline", async () => {
   const f = fixture()

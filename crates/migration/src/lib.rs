@@ -23,6 +23,7 @@ mod m20261224_000001_workspace_trust;
 mod m20261225_000001_session_detail_seq;
 mod m20261225_000002_agent_runtime_indexes;
 mod m20261225_000003_prompt_context;
+mod m20261227_000001_sync_outbox;
 
 #[async_trait::async_trait]
 impl MigratorTrait for Migrator {
@@ -40,6 +41,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261225_000001_session_detail_seq::Migration),
             Box::new(m20261225_000002_agent_runtime_indexes::Migration),
             Box::new(m20261225_000003_prompt_context::Migration),
+            Box::new(m20261227_000001_sync_outbox::Migration),
         ]
     }
 }

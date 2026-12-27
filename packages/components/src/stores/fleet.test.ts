@@ -7,6 +7,7 @@ import { flushPromises } from "@vue/test-utils"
 import { createApp } from "vue"
 import { afterEach, beforeEach, expect, test, vi } from "vitest"
 import { catalogFixture, sessionId, sessionWorktreeId, mainWorktreeId, workspaceId } from "../test/catalog.ts"
+import { createMachinePreview, machinePreviewKey } from "../services/machine-preview.ts"
 import { useWorkspaceAgentMode } from "../services/workspace-agent-navigation.ts"
 import { useFleetStore } from "./fleet.ts"
 import { useAgentSessionsStore } from "./agent-sessions.ts"
@@ -40,6 +41,37 @@ afterEach(() => {
   vi.useRealTimers()
 })
 function setup() { const store = useFleetStore(); stores.push(store); return store }
+
+test.each(["cache", "network"])("bounded sidebar preview cannot grant writes or repopulate an empty baseline when %s wins", async first => {
+  const cached = { workspaces: [{ id: workspaceId, name: "Preview", worktrees: [] }],
+    sessions: [{ ...agentSnapshot().session, workspaceId, title: "From disk" }] }
+  const gate = Promise.withResolvers<typeof cached>()
+  const projection = createMachinePreview("account", "team", "machine")
+  projection.read = () => gate.promise
+  const app = createApp({}).provide(machinePreviewKey, projection).use(getActivePinia()!)
+  const fleet = app.runWithContext(setup)
+  const agents = useAgentSessionsStore()
+  if (first === "cache") {
+    gate.resolve(cached)
+    await flushPromises()
+    expect(fleet.findWorkspace(workspaceId)?.workspace.name).toBe("Preview")
+    expect(fleet.findSession("30")?.session.title).toBe("From disk")
+    expect(fleet.catalog).toBeNull()
+    expect(fleet.canManageCatalog).toBe(false)
+    expect(agents.sessions["30"]).toBeUndefined()
+    expect(agents.views).toEqual({})
+  }
+  vi.mocked(platformClient.catalog.list).mockResolvedValue({ ...catalogFixture(), workspaces: [], sessionIds: [] })
+  const previous = platformClient.agent.history
+  platformClient.agent.history = { available: () => false, list: async () => [], events: async () => [], snapshot: async () => agentSnapshot() }
+  try {
+    await Promise.all([fleet.refreshLocalCatalog(), agents.refresh()])
+    gate.resolve(cached)
+    await flushPromises()
+    expect(fleet.findWorkspace(workspaceId)).toBeNull()
+    expect(fleet.findSession("30")).toBeNull()
+  } finally { platformClient.agent.history = previous }
+})
 
 const localEnrollment = (): LocalEnrollment => ({
   configured: true, connected: true, revoked: false,

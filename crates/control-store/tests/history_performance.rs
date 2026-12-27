@@ -13,6 +13,8 @@ mod metadata;
 mod retention;
 #[path = "history_performance/sidebar.rs"]
 mod sidebar;
+#[path = "history_performance/sync_changes.rs"]
+mod sync_changes;
 #[path = "history_performance/viewer.rs"]
 mod viewer;
 

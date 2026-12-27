@@ -18,6 +18,7 @@ import { apiRequest, API_RETRY_STATUS_CODES, type ApiRequestOptions } from "./ap
 import { HttpError } from "./request-diagnostics.ts"
 import { APP_BACKGROUND_EVENT, APP_FOREGROUND_EVENT } from "./app-foreground.ts"
 import type { CentralSocket, CentralTransport } from "./central-transport.ts"
+import type { ChangePage, MachineWatermark, SyncPosition } from "./registration-sync.ts"
 import type { Machine as WireMachine, NetworkConfiguration } from "@deskfleet/protocol/generated/central-control"
 
 export { HttpError } from "./request-diagnostics.ts"
@@ -526,6 +527,20 @@ export class HttpCentralClient implements CentralApi, SiteAdministrationApi {
   async removeMember(teamId: string, userId: string) { await this.request("DELETE", `/api/teams/${encodeURIComponent(teamId)}/members/${encodeURIComponent(userId)}`) }
   async transferOwnership(teamId: string, userId: string) { await this.request("POST", `/api/teams/${encodeURIComponent(teamId)}/ownership`, { userId }) }
   async machines(teamId: string) { return (await this.request<WireMachine[]>("GET", `/api/teams/${encodeURIComponent(teamId)}/machines`)).map(machineFromWire) }
+  syncWatermarks(teamId: string) {
+    return this.request<{ machines: MachineWatermark[] }>("GET", `/api/teams/${encodeURIComponent(teamId)}/sync/watermarks`,
+      undefined, undefined, { timeoutMs: 3_000, totalTimeoutMs: 4_000 })
+  }
+  syncChanges(teamId: string, machineId: string, position?: SyncPosition) {
+    const query = new URLSearchParams({ limit: "128" })
+    if (position) {
+      query.set("epoch", position.epoch)
+      query.set("after", position.after)
+    }
+    return this.request<ChangePage>("GET",
+      `/api/teams/${encodeURIComponent(teamId)}/machines/${encodeURIComponent(machineId)}/sync/changes?${query}`,
+      undefined, undefined, { timeoutMs: 4_000, totalTimeoutMs: 6_000 })
+  }
   async renameMachine(teamId: string, machineId: string, name: string) { return machineFromWire(await this.request<WireMachine>("PATCH", `/api/teams/${encodeURIComponent(teamId)}/machines/${encodeURIComponent(machineId)}`, { name })) }
   async removeMachine(teamId: string, machineId: string) { await this.request("DELETE", `/api/teams/${encodeURIComponent(teamId)}/machines/${encodeURIComponent(machineId)}`) }
   catalog(teamId: string, machineId: string) { return this.request<{ machineId: string; snapshot: CatalogSnapshot; lastObservedAt: string; providers?: ProviderDisplaySnapshot }>("GET", `/api/teams/${encodeURIComponent(teamId)}/machines/${encodeURIComponent(machineId)}/catalog`) }

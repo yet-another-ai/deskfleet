@@ -21,6 +21,7 @@ pub mod request_id;
 mod search;
 mod site;
 mod site_usage;
+mod sync_changes;
 mod turn_settings;
 mod turn_usage;
 mod web_assets;
@@ -206,6 +207,14 @@ pub fn configure(config: &mut ServiceConfig) {
             .route("/invites/accept", web::post().to(api::accept_invite))
             .route("/teams/{teamId}/machines", web::get().to(api::machines))
             .route("/teams/{teamId}/machines", web::post().to(api::enroll))
+            .route(
+                "/teams/{teamId}/sync/watermarks",
+                web::get().to(sync_changes::watermarks),
+            )
+            .route(
+                "/teams/{teamId}/machines/{machineId}/sync/changes",
+                web::get().to(sync_changes::changes),
+            )
             .route(
                 "/teams/{teamId}/machines/{machineId}",
                 web::patch().to(api::rename_machine),

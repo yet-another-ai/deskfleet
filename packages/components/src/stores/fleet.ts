@@ -2,10 +2,11 @@ import { useMachineClient } from "../composables/usePlatformClient.ts"
 import { isPrivateAgentWorkspace, useWorkspaceAgentMode } from "../services/workspace-agent-navigation.ts"
 import { defineStore } from "pinia"
 import { useTimeoutFn } from "@vueuse/core"
-import { computed, hasInjectionContext, onScopeDispose, ref, watch } from "vue"
+import { computed, hasInjectionContext, onScopeDispose, ref, shallowRef, watch } from "vue"
 import type { CatalogDirectory, CatalogSnapshot, CatalogWorktree, CatalogWorkspace } from "@deskfleet/client/catalog"
 import type { LocalDesktopTarget } from "@deskfleet/client/desktop-media"
-import type { AgentSessionRecord } from "@deskfleet/protocol/agent"
+import { applySessionChanges, type SyncBatch } from "@deskfleet/client/registration-sync"
+import { useMachinePreview, type SidebarSession } from "../services/machine-preview.ts"
 import type { AgentSessionSummary, MachineSummary, TerminalSessionSummary, WorkspaceSummary, WorktreeSummary } from "./fleet-types.ts"
 import { useAccountSession } from "../composables/useAccountSession.ts"
 import { captureAnalyticsContext } from "../services/analytics.ts"
@@ -106,6 +107,13 @@ export const useFleetStore = defineStore("fleet", () => {
   const targetId = target?.id ?? "local-daemon"
   const localDesktopTarget = ref<LocalDesktopTarget>({ id: targetId, name: "localhost", online: false, desktop: false })
   const catalog = ref<CatalogSnapshot | null>(null)
+  const preview = useMachinePreview()
+  const workspacePreview = shallowRef<CatalogWorkspace[]>([])
+  let replicaGeneration = 0
+  let awaitingBaseline = !!account?.sync && !!preview
+  void preview?.read().then(row => {
+    if (!disposed && !catalog.value && !replicaGeneration && row?.workspaces) workspacePreview.value = row.workspaces
+  })
   const catalogIdentity = computed(() => catalog.value && { teamId: catalog.value.teamId, machineId: catalog.value.machineId })
   const catalogError = ref<string | null>(null)
   const catalogLoading = ref(false)
@@ -143,19 +151,21 @@ export const useFleetStore = defineStore("fleet", () => {
     return trees
   })
   const sessionsByWorkspace = computed(() => {
-    const groups = new Map<string | undefined, AgentSessionRecord[]>()
-    for (const session of Object.values(agents.sessions)) {
+    const groups = new Map<string | undefined, SidebarSession[]>()
+    function add(session: SidebarSession) {
       const id = session.workspaceId || (importedWorktrees.value.has(session.id) ? historyLinks.value[session.id] : undefined)
       const group = groups.get(id)
       if (group) group.push(session)
       else groups.set(id, [session])
     }
+    for (const session of Object.values(agents.sessions)) add(session)
+    for (const session of agents.sidebarPreview) if (!agents.sessions[session.id]) add(session)
     return groups
   })
   const providersById = computed(() => new Map(providers.providers.map(provider => [provider.id, provider])))
   const githubRepositories = computed(() => new Map(catalog.value?.workspaceGithubRepositories?.map(entry => [entry.workspaceId, entry.repositories])))
   // Build the resource tree from its owning stores instead of synchronizing copies.
-  const workspaces = computed(() => (catalog.value?.workspaces ?? []).map(value => {
+  const workspaces = computed(() => (catalog.value?.workspaces ?? workspacePreview.value).map(value => {
     const workspace = workspaceSummary(value)
     workspace.githubRepositories = githubRepositories.value.get(value.id)
     const summaries = new Map(workspace.sessions.filter(session => {
@@ -293,6 +303,8 @@ export const useFleetStore = defineStore("fleet", () => {
       snapshot = { ...snapshot, workspaces: [...workspaces.values()] }
     }
     catalog.value = snapshot
+    if (workspacePreview.value.length) workspacePreview.value = []
+    void preview?.catalog(snapshot)
     localDesktopTarget.value = { ...localDesktopTarget.value, name: snapshot.machineName, online: target ? localDesktopTarget.value.online : true, error: target ? localDesktopTarget.value.error : undefined }
     catalogReady.value = true
     catalogError.value = null
@@ -322,11 +334,12 @@ export const useFleetStore = defineStore("fleet", () => {
         do {
           const background = refreshBackground
           const generation = writeGeneration
+          const replica = replicaGeneration
           refreshRequested = false
           refreshBackground = true
           try {
             const snapshot = await platformClient.catalog.list(background ? { background: true } : undefined)
-            if (!disposed) applySnapshot(snapshot, generation)
+            if (!disposed && replica === replicaGeneration) applySnapshot(snapshot, generation)
           } catch (error) {
             // A failure has no revision. Recheck a read overtaken by a
             // confirmed write before marking the entire catalog read-only.
@@ -358,6 +371,7 @@ export const useFleetStore = defineStore("fleet", () => {
     queueMicrotask(() => { starting = false })
     const options = { background: true }
     const presence = refreshLocalDesktop(options)
+    if (awaitingBaseline) return
     const history = platformClient.agent.history
     const display = platformClient.providers.display
     const inventory = history || display ? refreshLocalCatalog(options) : undefined
@@ -380,6 +394,47 @@ export const useFleetStore = defineStore("fleet", () => {
     // A roster refresh starts its inventory read only after resolving the target.
     if (refreshingTarget) await refreshingTarget
     if (refreshingCatalog) await refreshingCatalog
+  }
+  async function syncRegistration(batch: SyncBatch): Promise<void> {
+    const valid = () => !disposed && batch.valid()
+    if (!valid()) return
+    void preview?.begin(batch.epoch)
+    if (batch.epochChanged) {
+      replicaGeneration++
+      catalog.value = null
+      catalogReady.value = false
+      workspacePreview.value = []
+      pendingWrites.clear()
+      agents.resetReplica()
+    }
+    const readInventory = async () => {
+      const generation = writeGeneration
+      const snapshot = await platformClient.catalog.list({ background: true })
+      if (!valid()) return null
+      applySnapshot(snapshot, generation)
+      return catalog.value
+    }
+    if (batch.baseline || batch.inventoryChanged) {
+      const inventory = readInventory()
+      // The provider projection shares the catalog request. A peer RPC or
+      // terminal failure must not hold the Central metadata cursor.
+      void providers.refresh({ background: true })
+      void terminals.refresh()
+      const results = await Promise.allSettled([inventory, agents.syncMetadata(undefined, valid, inventory)])
+      if (!valid()) return
+      for (const result of results) if (result.status === "rejected") throw result.reason
+      awaitingBaseline = false
+      return
+    }
+    const missing = new Map<string, string | undefined>()
+    await applySessionChanges(batch.sessionIds, async id => {
+      if (!valid()) return
+      const before = agents.sessions[id]?.lastEventSeq
+      if (!await agents.syncMetadata(id, valid)) missing.set(id, before)
+    })
+    if (!missing.size || !valid()) return
+    const inventory = await readInventory()
+    if (valid() && inventory) agents.confirmAbsences(missing, inventory)
   }
   const unsubscribe = platformClient.catalog.onChanged((sessionId, source) => {
     if (sessionId) {
@@ -546,7 +601,7 @@ export const useFleetStore = defineStore("fleet", () => {
 
   return {
     targetId, machines, catalog, catalogIdentity, catalogError, catalogLoading, catalogReady, canManageCatalog,
-    localDesktopTarget, refreshLocalDesktop, refreshLocalCatalog, refreshLocal, refreshViews, waitForCatalogRefresh,
+    localDesktopTarget, refreshLocalDesktop, refreshLocalCatalog, refreshLocal, refreshViews, waitForCatalogRefresh, syncRegistration,
     createWorkspace, dismissWorkspaceCreation, updateWorkspace, deleteWorkspace, setHistoryLinks,
     newSessionTarget, findMachine, findWorkspace, findWorktree, findSession, findTerminal,
     collapsedMachineIds, expandedHiddenFolders, expandedGroups,

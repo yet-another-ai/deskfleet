@@ -45,15 +45,18 @@ const renderer = [
   ...generate("client_workspace_catalog", "workspace catalog"),
   ...generate("client_remote_pin", "remote pin"),
 ]
+const client = generate("client_sync_convergence", "sync convergence")
 const daemon = [
   ...generate("daemon_central_sync", "central sync"),
   ...generate("daemon_sync_epochs", "sync epochs"),
   ...generate("daemon_history_round", "history round"),
+  ...generate("daemon_durable_sync", "durable sync"),
 ]
 const report = join(traces.path, "vitest.json")
 execFileSync(process.execPath, [
   "node_modules/vitest/vitest.mjs", "run", "--pool=threads", "--maxWorkers=1",
-  "--project", "renderer", "stores/agent-sessions.test.ts", "stores/fleet.test.ts", "stores/pinned-sessions.test.ts",
+  "--project", "renderer", "--project", "main", "registration-sync.quint.test.ts",
+  "stores/agent-sessions.test.ts", "stores/fleet.test.ts", "stores/pinned-sessions.test.ts",
   "session-submission.quint.test.ts", "-t", "Quint ",
   "--silent", "--reporter=default", "--reporter=json", `--outputFile.json=${report}`,
 ], { ...options, cwd: "apps/desktop", env })
@@ -63,7 +66,7 @@ execFileSync(process.execPath, [
 type Result = { assertionResults: { status: string; title: string }[] }
 const { testResults }: { testResults: Result[] } = JSON.parse(readFileSync(report, "utf8"))
 const passed = testResults.flatMap(test => test.assertionResults).filter(test => test.status === "passed")
-deepStrictEqual(passed.map(test => test.title).sort(), renderer.sort())
+deepStrictEqual(passed.map(test => test.title).sort(), [...renderer, ...client].sort())
 
 const result = spawnSync(process.execPath, [
   "--test", "--test-isolation=none", "--test-reporter=tap", "--test-name-pattern=^Quint ",
@@ -73,4 +76,4 @@ if (result.error) throw result.error
 if (result.status !== 0) throw new Error(result.stdout + result.stderr)
 const names = Array.from(result.stdout.matchAll(/^ok \d+ - (Quint .+\.itf\.json)$/gm), match => match[1])
 deepStrictEqual(names.sort(), daemon.sort())
-console.log(`Replayed ${renderer.length} renderer and ${daemon.length} daemon traces`)
+console.log(`Replayed ${renderer.length} renderer, ${client.length} client and ${daemon.length} daemon traces`)

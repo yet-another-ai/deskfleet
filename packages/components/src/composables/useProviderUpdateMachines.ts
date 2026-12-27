@@ -4,6 +4,7 @@ import { computed, onScopeDispose, ref, watch, type ComputedRef, type Ref } from
 import type { AgentProviderTemplateId } from "@deskfleet/protocol/provider"
 import type { AccountSession } from "./useAccountSession.ts"
 import { useAccountSession } from "./useAccountSession.ts"
+import { onReplicaEvent } from "./useRegistrationSync.ts"
 
 export interface MachineProviderUpdates {
   id: string
@@ -72,7 +73,7 @@ function teamMachines(account: AccountSession): ComputedRef<MachineProviderUpdat
       if (!appliedSeq.has(machine.id)) void load(teamId, machine.id)
     }
   }, { immediate: true })
-  onScopeDispose(account.central.onEvent(event => {
+  onScopeDispose(onReplicaEvent(account, event => {
     const teamId = account.teamId.value
     if (event.type === "connection" && event.connected && teamId) {
       for (const machine of account.machines.value) void load(teamId, machine.id)

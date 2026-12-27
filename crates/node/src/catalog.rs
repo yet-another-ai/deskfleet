@@ -602,6 +602,28 @@ impl NativeCatalog {
     }
 
     #[napi]
+    pub async fn agent_sync_outbox(&self, after: String, limit: u32) -> Result<String> {
+        json(
+            self.catalog
+                .agent_sync_outbox(parse_id(after)?, limit)
+                .await
+                .map_err(native_error)?,
+        )
+    }
+
+    #[napi]
+    pub async fn agent_sync_ack(&self, versions: Vec<String>) -> Result<()> {
+        let versions = versions
+            .into_iter()
+            .map(parse_id)
+            .collect::<Result<Vec<_>>>()?;
+        self.catalog
+            .agent_sync_ack(versions)
+            .await
+            .map_err(native_error)
+    }
+
+    #[napi]
     pub async fn agent_sync_index(&self, session_ids: Vec<String>) -> Result<String> {
         let ids = session_ids
             .into_iter()

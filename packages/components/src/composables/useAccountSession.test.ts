@@ -6,6 +6,8 @@ import { reportingCentral } from "@deskfleet/client/reporting-central"
 import { fakeCentral, machineFixture } from "../test/central.ts"
 import { router } from "../router/index.ts"
 import { createAccountSession, type AccountSession } from "./useAccountSession.ts"
+import { onReplicaEvent } from "./useRegistrationSync.ts"
+import { APP_BACKGROUND_EVENT, APP_FOREGROUND_EVENT } from "@deskfleet/client/app-foreground"
 import { captureAnalyticsContext, identifyAnalytics, trackEvent } from "../services/analytics.ts"
 
 vi.mock("../services/analytics.ts", () => {
@@ -18,6 +20,108 @@ beforeEach(() => { vi.mocked(trackEvent).mockClear(); vi.mocked(identifyAnalytic
 afterEach(() => { session?.dispose(); session = undefined; vi.restoreAllMocks() })
 const enrollment = (value: Partial<LocalEnrollment> = {}): LocalEnrollment => ({
   configured: false, connected: false, revoked: false, identity: { originId: "local-origin", machineId: "1" }, machineName: "This Mac", ...value,
+})
+
+test("the last commit reaches the viewer and the roster even if every socket hint is lost", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "setInterval", "clearInterval"] })
+  try {
+    const machine = machineFixture("one", "team-1", "One")
+    const fake = fakeCentral({ machines: [machine] })
+    let cursor = "0"
+    const syncWatermarks = vi.fn(async () => ({ machines: fake.state.machines.map(row =>
+      ({ machineId: row.id, name: row.name, online: row.online, epoch: "r1", cursor, rosterSeq: "0" })) }))
+    const syncChanges = vi.fn(async (_team: string, _machine: string, position?: { after: string }) => ({
+      epoch: "r1", cursor, through: cursor,
+      changes: position?.after === "0" && cursor === "1" ? [{ seq: "1", sessionId: "17" }] : [],
+    }))
+    session = createAccountSession(Object.assign(fake.central, { syncWatermarks, syncChanges }))
+    await flushPromises()
+    const applied: string[] = []
+    const pins = vi.fn(), catalogs = vi.fn()
+    const stopPins = onReplicaEvent(session, pins, true)
+    const stopCatalogs = onReplicaEvent(session, catalogs)
+    session.sync?.watch("team-1", "one", async batch => { applied.push(...batch.sessionIds) })
+    await vi.advanceTimersByTimeAsync(100)
+    pins.mockClear()
+    catalogs.mockClear()
+    cursor = "1"
+    fake.state.machines.push(machineFixture("two", "team-1", "Two"))
+    await vi.advanceTimersByTimeAsync(4_500)
+    expect(applied).toEqual(["17"])
+    expect(pins).toHaveBeenCalledExactlyOnceWith({ type: "catalogChanged", teamId: "team-1", machineId: "one", sessionId: "17" })
+    expect(catalogs).not.toHaveBeenCalled()
+    expect(session.machines.value.map(row => row.id)).toEqual(["one", "two"])
+    const reads = syncChanges.mock.calls.length
+    await vi.advanceTimersByTimeAsync(9_000)
+    expect(syncChanges).toHaveBeenCalledTimes(reads)
+    expect(syncWatermarks.mock.calls.length).toBeGreaterThan(2)
+    stopPins()
+    stopCatalogs()
+  } finally {
+    session?.dispose()
+    session = undefined
+    vi.useRealTimers()
+  }
+})
+
+test("a superseded roster cannot acknowledge a capability update if the newer read also fails", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "setInterval", "clearInterval"] })
+  try {
+    const machine = machineFixture("one", "team-1", "One")
+    const fake = fakeCentral({ machines: [machine] })
+    let rosterSeq = "0"
+    const syncWatermarks = async () => ({ machines: [{
+      machineId: machine.id, name: machine.name, online: machine.online, epoch: "e", cursor: rosterSeq, rosterSeq,
+    }] })
+    session = createAccountSession(Object.assign(fake.central, { syncWatermarks, syncChanges: vi.fn() }))
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(3100)
+    const first = Promise.withResolvers<Machine[]>()
+    fake.central.machines.mockReturnValueOnce(first.promise).mockRejectedValueOnce(new Error("second read failed"))
+    fake.state.machines[0] = { ...machine, capabilities: { superAgent: true } }
+    rosterSeq = "1"
+    await vi.advanceTimersByTimeAsync(3000)
+    await session.refreshMachines()
+    first.resolve(fake.state.machines)
+    await flushPromises()
+    expect(session.machines.value[0]?.capabilities?.superAgent).not.toBe(true)
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(session.machines.value[0]?.capabilities?.superAgent).toBe(true)
+  } finally {
+    session?.dispose()
+    session = undefined
+    vi.useRealTimers()
+  }
+})
+
+test("foreground probes repair a lost capability update and suppress redundant roster reads", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "setInterval", "clearInterval"] })
+  try {
+    const machine = machineFixture("one", "team-1", "One")
+    const fake = fakeCentral({ machines: [machine] })
+    let rosterSeq = "0"
+    const syncWatermarks = vi.fn(async () => ({ machines: [{
+      machineId: machine.id, name: machine.name, online: machine.online, epoch: "e", cursor: "1", rosterSeq,
+    }] }))
+    session = createAccountSession(Object.assign(fake.central, { syncWatermarks, syncChanges: vi.fn() }))
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(3100)
+    window.dispatchEvent(new Event(APP_BACKGROUND_EVENT))
+    fake.state.machines[0] = { ...machine, capabilities: { superAgent: true } }
+    rosterSeq = "1"
+    await vi.advanceTimersByTimeAsync(9000)
+    expect(syncWatermarks).toHaveBeenCalledTimes(1)
+    const reads = fake.central.machines.mock.calls.length
+    window.dispatchEvent(new Event(APP_FOREGROUND_EVENT))
+    await flushPromises()
+    expect(session.machines.value[0]?.capabilities?.superAgent).toBe(true)
+    await vi.advanceTimersByTimeAsync(9000)
+    expect(fake.central.machines).toHaveBeenCalledTimes(reads + 1)
+  } finally {
+    session?.dispose()
+    session = undefined
+    vi.useRealTimers()
+  }
 })
 
 test("Super Agent availability fails closed and ignores a late response from the previous Team", async () => {

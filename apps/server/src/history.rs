@@ -24,10 +24,12 @@ pub async fn sync_heads(
         // must reissue the hints even if the rows already committed.
         let users = s.store.team_user_ids(&m.machine.team_id).await?;
         s.hub
-            .notify_session_heads(&users, &m.machine.team_id, &m.machine.machine_id, ids)
+            .notify_session_heads(&users, &m.machine.team_id, &m.machine.machine_id, &ids)
             .await?;
     }
-    Ok(web::Json(json!({})))
+    // A catalog replacement can remove one Session from a mixed batch.
+    // Only clear the daemon's pending records for accepted membership keys.
+    Ok(web::Json(json!({"accepted": ids})))
 }
 
 pub async fn sync_history(

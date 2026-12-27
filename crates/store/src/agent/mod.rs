@@ -352,6 +352,14 @@ impl LocalCatalog {
         command.result = Some(serde_json::json!({"sessionId": session.id}));
         commit::save_command(&db, &command).await?;
         commit::save_session(&db, &session, true).await?;
+        crate::outbox::catalog(&db, self.machine.id).await?;
+        crate::outbox::Dirty {
+            events: Some(0),
+            head: Some(0),
+            receipt: None,
+        }
+        .record(&db, self.machine.id.as_i64(), session.id.as_i64())
+        .await?;
         db.commit().await?;
         Ok(AgentCreatedSession { command, session })
     }

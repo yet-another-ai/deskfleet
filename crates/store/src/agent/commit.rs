@@ -51,6 +51,11 @@ impl LocalCatalog {
                     });
                 }
                 if let Some(next) = changes.session {
+                    if next.archive_state != current.archive_state
+                        || next.lifecycle != current.lifecycle
+                    {
+                        crate::outbox::catalog(&db, self.machine.id).await?;
+                    }
                     // A stopped Session may switch Agents; ownership and the
                     // execution context remain immutable.
                     if next.provider != current.provider && next.provider_session_id.is_some() {
@@ -280,6 +285,25 @@ impl LocalCatalog {
                 || !changes.permissions.is_empty()
                 || !changes.elicitations.is_empty();
             save_session(&db, current, detail_changed).await?;
+            if !events.is_empty() {
+                let summary = events.iter().any(|event| {
+                    matches!(
+                        event.event.kind,
+                        EventKind::Session
+                            | EventKind::Input
+                            | EventKind::Turn
+                            | EventKind::Permission
+                            | EventKind::Elicitation
+                    )
+                });
+                crate::outbox::Dirty {
+                    events: Some(final_seq),
+                    head: summary.then_some(final_seq),
+                    receipt: None,
+                }
+                .record(&db, self.machine.id.as_i64(), id.as_i64())
+                .await?;
+            }
         }
         db.commit().await?;
         Ok(AgentCommitResult { events, session })
@@ -322,11 +346,10 @@ pub(super) async fn save_command(
     validation::command(db, command).await?;
     // A deleted or rejected target remains in immutable audit JSON. The live
     // resource FK is nullable so deleting a Session cannot erase its audit.
-    let session_id = if let Some(id) = command.session_id {
+    let owner = if let Some(id) = command.session_id {
         workspace_session::Entity::find_by_id(id.as_i64())
             .one(db)
             .await?
-            .map(|_| id.as_i64())
     } else {
         None
     };
@@ -355,7 +378,7 @@ pub(super) async fn save_command(
         operation_id: Set(command.operation_id.clone()),
         is_canonical: Set(command.is_canonical),
         state: Set(command.status.as_str().to_owned()),
-        session_id: Set(session_id),
+        session_id: Set(owner.as_ref().map(|row| row.id)),
         revision: Set(revision),
         conflicting_command_id: Set(command.conflicting_command_id.map(|value| value.as_i64())),
         record_json: Set(serde_json::to_string(command)?),
@@ -375,5 +398,13 @@ pub(super) async fn save_command(
     )
     .exec_without_returning(db)
     .await?;
+    if let Some(owner) = owner {
+        crate::outbox::Dirty {
+            receipt: Some(revision),
+            ..Default::default()
+        }
+        .record(db, owner.machine_id, owner.id)
+        .await?;
+    }
     Ok(())
 }
