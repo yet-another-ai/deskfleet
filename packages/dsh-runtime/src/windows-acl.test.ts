@@ -249,7 +249,15 @@ test("DSH detects a Medium label beyond the old 64-entry depth-1 sample", window
   for (let index = 0; index < 70; index++) {
     await mkdir(join(root, `sibling-${String(index).padStart(3, "0")}`))
   }
-  acl(join(root, "sibling-069"), "/setintegritylevel", "(OI)(CI)M")
+  const late = join(root, "sibling-069")
+  // Hosted runners may create these as Administrators; inspect only samples owned children.
+  execFileSync(pwsh, ["-NonInteractive", "-Command", `
+    $ErrorActionPreference = 'Stop'
+    $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
+    icacls.exe $env:DSH_LATE /setowner "*$($sid.Value)" | Out-Null
+    if ($LASTEXITCODE) { throw 'Cannot set late sibling owner' }
+  `], { env: { ...process.env, DSH_LATE: late }, encoding: "utf8", windowsHide: true })
+  acl(late, "/setintegritylevel", "(OI)(CI)M")
   const run = await shell(t, root, async () => "rejected", async () => assert.fail("unverified late sibling ran"))
   await assert.rejects(run(), /declined/)
 })
