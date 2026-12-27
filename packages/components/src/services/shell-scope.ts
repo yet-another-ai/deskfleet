@@ -54,12 +54,11 @@ export function decodePanelAddress(
   return { id: descriptor.panelId }
 }
 
+/** Parse an explicit multi-window descriptor from the hash/route on every platform, including Capacitor multi-window hosts that still set `mobile: true`. */
 export function resolveInitialWindowDescriptor(
   hash: string,
   route: Pick<RouteLocationNormalizedLoaded, "fullPath">,
-  mobile?: boolean,
 ): RendererWindowDescriptor | undefined {
-  if (mobile) return undefined
   return parseRendererWindowHash(hash) ?? parseRendererWindowHash(`#${route.fullPath}`)
 }
 
