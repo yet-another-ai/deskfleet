@@ -7,25 +7,36 @@ import { rememberRowHeight, type ConversationReading } from "../stores/conversat
 type PageAnchor = "earlier" | "later" | (() => number)
 
 /** Fallback when a page retains the joining event but changes its row key. */
-export function capturePageOffset(root: HTMLElement, direction: "earlier" | "later", row: TranscriptEntry) {
+export function capturePageOffset(root: HTMLElement, direction: "earlier" | "later") {
   if (direction === "earlier") {
     const fromEnd = root.scrollHeight - root.scrollTop
     return () => root.scrollHeight - fromEnd
   }
-  // A later plan_removed can remove the first step of a long response.
-  // Keep the surviving message in place even if content above it shrinks.
+  // The last step may be inside a collapsed tool group. Walk the mounted
+  // tail back to the top of the viewport and keep only visible markers.
   const top = root.scrollTop
-  const step = row.kind === "response" ? row.steps.at(-1) : undefined
-  if (!step) return () => top
-  const selector = `[data-conversation-entry="${CSS.escape(step.id)}"]`
-  const offset = () => {
-    const rect = root.querySelector(selector)?.getBoundingClientRect()
-    if (rect?.height) return rect.top - root.getBoundingClientRect().top
+  const bounds = root.getBoundingClientRect()
+  const markers = () => root.querySelectorAll<HTMLElement>("[data-conversation-entry], [data-activity-group]")
+  const id = (el: HTMLElement) => el.dataset.conversationEntry ?? el.dataset.activityGroup!
+  const visible = new Map<string, number>()
+  const mounted = markers()
+  for (let i = mounted.length - 1; i >= 0; i--) {
+    const el = mounted[i]!
+    const rect = el.getBoundingClientRect()
+    if (!rect.height || rect.top >= bounds.bottom) continue
+    if (rect.bottom <= bounds.top) break
+    visible.set(id(el), rect.top - bounds.top)
   }
-  const before = offset()
   return () => {
-    const after = offset()
-    return before === undefined || after === undefined ? top : root.scrollTop + after - before
+    // A removed plan can change the row key while the message survives.
+    // Prefer the first surviving marker, even if it has moved out of view.
+    for (const el of markers()) {
+      const before = visible.get(id(el))
+      if (before === undefined) continue
+      const rect = el.getBoundingClientRect()
+      if (rect.height) return root.scrollTop + rect.top - root.getBoundingClientRect().top - before
+    }
+    return top
   }
 }
 

@@ -115,7 +115,7 @@ export function useConversationHistory(
     const previousError = source.view.pageError
     const towardLive = target === "later" || (target === "fill" && source.view.hasLater)
     const join = target === "earlier" ? source.view.events[0]?.seq : target === "later" ? source.view.events.at(-1)?.seq : undefined
-    const joinRow = navigation.value?.rows.value.at(target === "earlier" ? 0 : -1)
+    const joinRow = navigation.value?.rows.value.at(target === "earlier" ? 0 : -1)?.id
     const root = scroller.value
     let offset: (() => number) | undefined
     let success: boolean
@@ -128,7 +128,7 @@ export function useConversationHistory(
       try {
         success = await source.store.pageHistory(id, target, source.prepare, () => {
           if (pendingEdge !== request || request.cancelled || current !== generation || root !== scroller.value || !active()) return false
-          if (joinRow && (target === "earlier" || target === "later")) offset = capturePageOffset(root, target, joinRow)
+          if (joinRow && (target === "earlier" || target === "later")) offset = capturePageOffset(root, target)
           return true
         })
         // Once published, the viewport still needs its joining edge even
@@ -145,7 +145,7 @@ export function useConversationHistory(
     if (!success && source.view.pageError && source.view.pageError !== previousError) retry = () => page(target)
     if (success && (target === "earlier" || target === "later")) {
       const overlaps = source.view.events.some(event => event.seq === join)
-      const retained = navigation.value?.rows.value.some(entry => entry.id === joinRow?.id)
+      const retained = navigation.value?.rows.value.some(entry => entry.id === joinRow)
       await navigation.value?.settlePage(!overlaps ? target : retained ? undefined : offset)
     }
     if (success && towardLive && root && !pendingEdge && current === generation && source.view === history()?.view) {

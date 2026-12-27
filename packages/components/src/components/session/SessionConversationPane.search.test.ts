@@ -213,7 +213,9 @@ test("a wheel prepend preserves the visible row when the browser clamps the firs
   expect(rowTop()).toBe(before)
 })
 
-test.each(["append", "remove plan", "trim first chunk"])("paging through one response keeps new text below the reader on %s", async change => {
+test.each([
+  "append", "remove plan", "trim first chunk", "collapsed tools", "only group visible",
+])("paging through one response keeps new text below the reader on %s", async change => {
   let height = 680
   let measure: (() => void) | undefined
   vi.stubGlobal("ResizeObserver", class {
@@ -243,23 +245,34 @@ test.each(["append", "remove plan", "trim first chunk"])("paging through one res
   const chunk = (seq: number) => agentEvent(seq, "acp", { sessionId: "provider", update: {
     sessionUpdate: "agent_message_chunk", content: { type: "text", text: `Paragraph ${seq}\n\n` },
   } })
-  const removePlan = change === "remove plan"
+  const groupOnly = change === "only group visible"
+  const tools = change === "collapsed tools" || groupOnly
+  const removePlan = change === "remove plan" || tools
   const trim = change === "trim first chunk"
   view.events = trim ? [chunk(1), chunk(2)] : [chunk(2)]
   if (removePlan) {
-    view.snapshot.session.lastEventSeq = view.historySeq = view.snapshotSeq = "4"
+    view.snapshot.session.lastEventSeq = view.historySeq = view.snapshotSeq = tools ? "6" : "4"
     view.events.unshift(agentEvent(1, "acp", { sessionId: "provider", update: {
       sessionUpdate: "plan_update", plan: { type: "markdown", planId: "a", content: "Plan" },
     } }))
   }
+  if (tools) {
+    for (const seq of [3, 4]) view.events.push(agentEvent(seq, "acp", { sessionId: "provider", update: {
+      sessionUpdate: "tool_call", toolCallId: String(seq), title: "Inspect", kind: "read", status: "completed",
+    } }))
+  }
   await flushPromises()
   const viewport = root.element
+  if (tools) expect(root.get("[data-activity-trigger]").attributes("aria-expanded")).toBe("false")
   if (trim) expect(root.get("[data-conversation-row]").attributes("data-conversation-row")).toBe("response-message-1")
   if (removePlan) {
     expect(root.get("[data-conversation-row]").attributes("data-conversation-row")).toBe("response-plan-1")
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-      if (this.dataset.conversationEntry !== "message-2") return new DOMRect()
+      if (this === viewport) return new DOMRect(0, 0, 600, 400)
+      const visible = groupOnly ? this.hasAttribute("data-activity-group") : this.dataset.conversationEntry === "message-2"
+      if (!visible) return new DOMRect()
       const planHeight = view.hasLater ? 64 : 0
+      if (groupOnly) return new DOMRect(0, planHeight + 480 - viewport.scrollTop, 600, 32)
       return new DOMRect(0, planHeight - viewport.scrollTop, 600, height - planHeight)
     })
   }
@@ -271,10 +284,10 @@ test.each(["append", "remove plan", "trim first chunk"])("paging through one res
     if (mayPublish?.() === false) return false
     height += 950
     if (trim) view.events.shift()
-    if (removePlan) view.events.push(agentEvent(3, "acp", { sessionId: "provider", update: {
+    if (removePlan) view.events.push(agentEvent(tools ? 5 : 3, "acp", { sessionId: "provider", update: {
       sessionUpdate: "plan_removed", planId: "a",
     } }))
-    view.events.push(chunk(removePlan ? 4 : 3))
+    view.events.push(chunk(Number(view.historySeq)))
     view.hasLater = false
     return true
   })
