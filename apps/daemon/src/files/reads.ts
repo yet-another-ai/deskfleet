@@ -2,16 +2,65 @@ import { randomUUID } from "node:crypto"
 import type { BigIntStats } from "node:fs"
 import { open, stat, type FileHandle } from "node:fs/promises"
 import { FILE_CHUNK_BYTES, FILE_MAX_OPEN_READS, type FileMethods, type FileReply } from "@deskfleet/protocol/files"
+import { FILE_TRANSFER_IDLE_MS, type FileIdleOptions } from "./idle.ts"
 import { absolutePath, fileError, text, whole } from "./paths.ts"
 
-interface ReadSession { owner?: string; path: string; handle: FileHandle; initial: BigIntStats; size: number; modifiedAt: number }
+interface ReadSession {
+  owner?: string
+  path: string
+  handle: FileHandle
+  initial: BigIntStats
+  size: number
+  modifiedAt: number
+  lastActivityAt: number
+  idleGeneration: number
+  idleTimer?: ReturnType<typeof setTimeout>
+}
 
 /** A source handle belongs to an explicit read session on one file endpoint. */
 export class FileReads {
   readonly #sessions = new Map<string, ReadSession>()
+  readonly #idleMs: number
+  readonly #now: () => number
+  readonly #enqueue: (work: () => Promise<void>) => void
+
+  constructor(options: FileIdleOptions = {}) {
+    this.#idleMs = options.idleMs ?? FILE_TRANSFER_IDLE_MS
+    this.#now = options.now ?? Date.now
+    this.#enqueue = options.enqueue ?? (work => { void work() })
+  }
 
   owns(id: unknown, owner: string): boolean {
     return typeof id === "string" && this.#sessions.get(id)?.owner === owner
+  }
+
+  #touch(readId: string, session: ReadSession): void {
+    session.lastActivityAt = this.#now()
+    session.idleGeneration += 1
+    const generation = session.idleGeneration
+    if (session.idleTimer) clearTimeout(session.idleTimer)
+    session.idleTimer = setTimeout(() => {
+      this.#enqueue(async () => {
+        const current = this.#sessions.get(readId)
+        if (!current || current.idleGeneration !== generation) return
+        await this.release({ readId }, current.owner).catch(() => {})
+      })
+    }, this.#idleMs)
+    session.idleTimer.unref()
+  }
+
+  #clearTimer(session: ReadSession): void {
+    if (!session.idleTimer) return
+    clearTimeout(session.idleTimer)
+    session.idleTimer = undefined
+  }
+
+  /** Stop idle expiry without releasing handles; call before draining shared file work. */
+  disarmIdle(): void {
+    for (const session of this.#sessions.values()) {
+      session.idleGeneration += 1
+      this.#clearTimer(session)
+    }
   }
 
   async open(params: FileMethods["openRead"]["params"], owner?: string): Promise<{ readId: string }> {
@@ -27,7 +76,11 @@ export class FileReads {
       const { size, mtimeMs: modifiedAt } = await handle.stat()
       if (params.modifiedAt !== undefined && params.modifiedAt !== modifiedAt) throw fileError("Source file changed during transfer", "changed")
       const readId = randomUUID()
-      this.#sessions.set(readId, { owner, path, handle, initial, size, modifiedAt })
+      const session: ReadSession = {
+        owner, path, handle, initial, size, modifiedAt, lastActivityAt: this.#now(), idleGeneration: 0,
+      }
+      this.#sessions.set(readId, session)
+      this.#touch(readId, session)
       return { readId }
     } catch (error) { await handle.close(); throw error }
   }
@@ -56,6 +109,7 @@ export class FileReads {
       // No bytes leave the endpoint until the path still identifies the original
       // file with the metadata captured when this read session opened.
       await this.#validate(session)
+      this.#touch(readId, session)
       return { value: { bytes: bytesRead }, data: buffer.subarray(0, bytesRead) }
     } finally { if (owned) await this.release({ readId }, owner) }
   }
@@ -65,6 +119,7 @@ export class FileReads {
     const session = this.#sessions.get(readId)
     if (!session || session.owner !== owner) return null
     this.#sessions.delete(readId)
+    this.#clearTimer(session)
     try { await this.#validate(session) }
     finally { await session.handle.close() }
     return null
@@ -73,6 +128,7 @@ export class FileReads {
   async close(): Promise<void> {
     const sessions = [...this.#sessions.values()]
     this.#sessions.clear()
+    for (const session of sessions) this.#clearTimer(session)
     await Promise.all(sessions.map(session => session.handle.close()))
   }
 }

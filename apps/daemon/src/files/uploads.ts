@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto"
 import { link, mkdir, mkdtemp, open, rename, rm, rmdir, type FileHandle } from "node:fs/promises"
 import { extname, join } from "node:path"
 import { FILE_CHUNK_BYTES, type FileConflict, type FileKind, type FileMethods } from "@deskfleet/protocol/files"
+import { FILE_TRANSFER_IDLE_MS, type FileIdleOptions } from "./idle.ts"
 import { directoryPath, exists, fileError, text, uploadPath, whole } from "./paths.ts"
 
 interface UploadFile { handle?: FileHandle; bytes: number; finished: boolean }
@@ -9,6 +10,9 @@ interface Upload {
   owner?: string
   directory: string; name: string; kind: FileKind; conflict: FileConflict
   staging: string; root: string; files: Map<string, UploadFile>; directories: Set<string>
+  lastActivityAt: number
+  idleGeneration: number
+  idleTimer?: ReturnType<typeof setTimeout>
 }
 
 const conflicting = (error: unknown) => ["EEXIST", "ENOTEMPTY"].includes((error as NodeJS.ErrnoException).code ?? "")
@@ -40,13 +44,20 @@ export class FileUploads {
   readonly #sessionAttachmentDirectory?: (sessionId: string) => Promise<string>
   readonly #draftAttachmentDirectory?: (draftId: string) => Promise<string>
   readonly #uploads = new Map<string, Upload>()
+  readonly #idleMs: number
+  readonly #now: () => number
+  readonly #enqueue: (work: () => Promise<void>) => void
 
   constructor(
     sessionAttachmentDirectory?: (sessionId: string) => Promise<string>,
     draftAttachmentDirectory?: (draftId: string) => Promise<string>,
+    options: FileIdleOptions = {},
   ) {
     this.#sessionAttachmentDirectory = sessionAttachmentDirectory
     this.#draftAttachmentDirectory = draftAttachmentDirectory
+    this.#idleMs = options.idleMs ?? FILE_TRANSFER_IDLE_MS
+    this.#now = options.now ?? Date.now
+    this.#enqueue = options.enqueue ?? (work => { void work() })
   }
 
   async #attachmentDirectory(sessionId: unknown): Promise<string> {
@@ -67,6 +78,35 @@ export class FileUploads {
 
   owns(id: unknown, owner: string): boolean {
     return typeof id === "string" && this.#uploads.get(id)?.owner === owner
+  }
+
+  #touch(transferId: string, upload: Upload): void {
+    upload.lastActivityAt = this.#now()
+    upload.idleGeneration += 1
+    const generation = upload.idleGeneration
+    if (upload.idleTimer) clearTimeout(upload.idleTimer)
+    upload.idleTimer = setTimeout(() => {
+      this.#enqueue(async () => {
+        const current = this.#uploads.get(transferId)
+        if (!current || current.idleGeneration !== generation) return
+        await this.abort({ transferId }, current.owner).catch(() => {})
+      })
+    }, this.#idleMs)
+    upload.idleTimer.unref()
+  }
+
+  #clearTimer(upload: Upload): void {
+    if (!upload.idleTimer) return
+    clearTimeout(upload.idleTimer)
+    upload.idleTimer = undefined
+  }
+
+  /** Stop idle expiry without aborting transfers; call before draining shared file work. */
+  disarmIdle(): void {
+    for (const upload of this.#uploads.values()) {
+      upload.idleGeneration += 1
+      this.#clearTimer(upload)
+    }
   }
 
   async begin(params: FileMethods["begin"]["params"], owner?: string): Promise<FileMethods["begin"]["result"]> {
@@ -92,7 +132,12 @@ export class FileUploads {
     try { if (params.kind === "directory") await mkdir(root) }
     catch (error) { await rm(staging, { recursive: true, force: true }); throw error }
     const transferId = randomUUID()
-    this.#uploads.set(transferId, { owner, directory, name, kind: params.kind, conflict: params.conflict, staging, root, files: new Map(), directories: new Set([""]) })
+    const upload: Upload = {
+      owner, directory, name, kind: params.kind, conflict: params.conflict, staging, root,
+      files: new Map(), directories: new Set([""]), lastActivityAt: this.#now(), idleGeneration: 0,
+    }
+    this.#uploads.set(transferId, upload)
+    this.#touch(transferId, upload)
     return { transferId, skipped: false }
   }
 
@@ -117,6 +162,7 @@ export class FileUploads {
     if (!upload.directories.has(parent)) throw fileError("Create the parent directory first", "invalid")
     await mkdir(path)
     upload.directories.add(key)
+    this.#touch(params.transferId, upload)
     return null
   }
 
@@ -147,16 +193,19 @@ export class FileUploads {
       written += bytesWritten
       file.bytes += bytesWritten
     }
+    this.#touch(params.transferId, upload)
     return { bytes: written }
   }
 
   async finish(params: FileMethods["finish"]["params"], owner?: string): Promise<null> {
     const size = whole(params.size, "file size")
-    const file = await this.#file(this.#get(params.transferId, owner), params.path)
+    const upload = this.#get(params.transferId, owner)
+    const file = await this.#file(upload, params.path)
     if (file.bytes !== size) throw fileError("File size does not match received data", "invalid")
     await file.handle?.close()
     file.handle = undefined
     file.finished = true
+    this.#touch(params.transferId, upload)
     return null
   }
 
@@ -177,6 +226,7 @@ export class FileUploads {
           catch (restoreError) {
             // The previous user data is still here. Neither the caller's abort
             // nor peer shutdown may treat this directory as disposable staging.
+            this.#clearTimer(upload)
             this.#uploads.delete(params.transferId)
             throw Object.assign(new Error(`Replacement failed and the original item could not be restored. Recover it from ${backup}`, {
               cause: new AggregateError([error, restoreError], "Replacement and rollback failed"),
@@ -199,6 +249,7 @@ export class FileUploads {
         }
       }
     }
+    this.#clearTimer(upload)
     this.#uploads.delete(params.transferId)
     await rm(upload.staging, { recursive: true, force: true })
     return { path }
@@ -209,6 +260,7 @@ export class FileUploads {
     const upload = this.#uploads.get(id)
     if (!upload || upload.owner !== owner) return null
     this.#uploads.delete(id)
+    this.#clearTimer(upload)
     await Promise.all([...upload.files.values()].map(file => file.handle?.close()))
     await rm(upload.staging, { recursive: true, force: true })
     return null
