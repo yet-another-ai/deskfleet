@@ -1,14 +1,15 @@
 import assert from "node:assert/strict"
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { join, win32 } from "node:path"
 import { test } from "node:test"
 import { setImmediate as nextTurn } from "node:timers/promises"
 import { bundledDshRuntime, configureDshRuntime, electronDshHost, sourceDshRuntime } from "@deskfleet/dsh-runtime"
 import { createTerminal } from "@deskfleet/native"
 import type { AgentProviderInput } from "@deskfleet/protocol/provider"
 import { interactiveProviderProcess, launchProviderCommand, runProbeCommand, type ProbeCommand, type ProbeCommandResult } from "./setup-process.ts"
-import { probeProvider, ProviderSetup, resolveProviderInstaller } from "./setup.ts"
+import { probeProvider, ProviderSetup, resolveProviderInstaller, resolveProviderLaunchBinary } from "./setup.ts"
+import { commandCandidates } from "@deskfleet/agent-core"
 import type { TerminalRun } from "../terminals/terminals.ts"
 
 const input = (template: AgentProviderInput["template"], overrides: Partial<AgentProviderInput> = {}): AgentProviderInput => ({
@@ -764,6 +765,96 @@ test("Pi Windows discovery skips PowerShell shims its ACP adapter cannot execute
   assert.equal(value.loginAvailable, false)
   assert.match(value.message!, /Select Pi's \.cmd launcher/u)
   assert.equal(f.calls.length, 2)
+})
+
+test("Windows command candidates prefer .cmd over .ps1 for npm-style CLIs", () => {
+  const ctx = {
+    platform: "win32" as const, arch: "x64", home: "C:\\Users\\someone", cwd: "C:\\working",
+    path: win32, env: { PATH: "C:\\tools" },
+    run: async () => result(""), executable: async () => false,
+  }
+  const candidates = commandCandidates("codebuddy", ctx)
+  const cmd = candidates.indexOf("C:\\tools\\codebuddy.cmd")
+  const ps1 = candidates.indexOf("C:\\tools\\codebuddy.ps1")
+  assert.ok(cmd >= 0 && ps1 >= 0)
+  assert.ok(cmd < ps1, "cmd must precede ps1 so spawn avoids PowerShell wrappers")
+})
+
+test("launch binary resolution matches probe searchDirectories and Windows extensions", async () => {
+  const npm = "C:\\Users\\someone\\AppData\\Roaming\\npm"
+  const files = [`${npm}\\codebuddy.cmd`, `${npm}\\codebuddy.ps1`]
+  const binary = await resolveProviderLaunchBinary(input("codebuddy"), {
+    platform: "win32", arch: "x64", home: "C:\\Users\\someone", cwd: "C:\\working",
+    env: { PATH: "C:\\empty", APPDATA: "C:\\Users\\someone\\AppData\\Roaming" },
+    executable: async path => files.includes(path),
+    run: async () => result("codebuddy 1.0.0"),
+  })
+  assert.equal(binary, `${npm}\\codebuddy.cmd`)
+  assert.equal(await resolveProviderLaunchBinary(input("codebuddy", { binaryPath: "D:\\pinned\\codebuddy.exe" }), {
+    platform: "win32", executable: async () => false,
+  }), "D:\\pinned\\codebuddy.exe")
+  assert.equal(win32.basename(binary!), "codebuddy.cmd")
+})
+
+test("launch binary resolution skips candidates that fail identity like probe", async () => {
+  const binary = await resolveProviderLaunchBinary(input("cursor"), {
+    platform: "linux", arch: "x64", home: "/home/someone", cwd: "/working",
+    env: { PATH: "/tools" },
+    executable: async path => path === "/tools/agent" || path === "/tools/cursor-agent",
+    run: async (command, args) => {
+      if (command === "/tools/cursor-agent") return result("grok 1.0.0")
+      if (command === "/tools/agent" && args[0] === "--version") return result("2025.01.01")
+      if (command === "/tools/agent") return result("Cursor Agent helps you write code")
+      return result("")
+    },
+  })
+  assert.equal(binary, "/tools/agent")
+})
+
+test("launch binary resolution throws when every candidate fails identity", async () => {
+  await assert.rejects(resolveProviderLaunchBinary(input("cursor"), {
+    platform: "linux", arch: "x64", home: "/home/someone", cwd: "/working",
+    env: { PATH: "/tools" },
+    executable: async path => path === "/tools/agent" || path === "/tools/cursor-agent",
+    run: async () => result("grok 1.0.0"),
+  }), /could not be identified as this provider/u)
+})
+
+test("launch binary resolution returns undefined only when no executable exists", async () => {
+  assert.equal(await resolveProviderLaunchBinary(input("codebuddy"), {
+    platform: "linux", arch: "x64", home: "/home/someone", cwd: "/working",
+    env: { PATH: "/empty" },
+    executable: async () => false,
+  }), undefined)
+})
+
+test("one deadline bounds launch resolution across slow candidates", async () => {
+  let signal: AbortSignal | undefined
+  await assert.rejects(resolveProviderLaunchBinary(input("codex"), {
+    platform: "linux", arch: "x64", home: "/home/someone", cwd: "/working",
+    env: { PATH: "/tools" },
+    timeoutMs: 10,
+    executable: async path => path === "/tools/codex",
+    run: (_command, _args, _env, _cwd, value) => { signal = value; return new Promise(() => {}) },
+  }), /launch detection timed out/u)
+  assert.equal(signal?.aborted, true)
+})
+
+test("launch binary resolution propagates abort during identity checks", async () => {
+  const controller = new AbortController()
+  const aborted = resolveProviderLaunchBinary(input("codex"), {
+    platform: "linux", arch: "x64", home: "/home/someone", cwd: "/working",
+    env: { PATH: "/tools" },
+    signal: controller.signal,
+    executable: async path => path === "/tools/codex",
+    run: async () => {
+      const error = new Error("aborted")
+      error.name = "AbortError"
+      controller.abort(error)
+      throw error
+    },
+  })
+  await assert.rejects(aborted, error => error instanceof Error && error.name === "AbortError")
 })
 
 test("one deadline bounds a probe across slow candidates and aborts metadata work", async () => {

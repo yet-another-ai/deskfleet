@@ -24,7 +24,8 @@ export function commandCandidates(command: string, ctx: ProviderSetupContext, ex
   const roots = hasDirectory ? [path.resolve(ctx.cwd, expanded)]
     : [...(ctx.env.PATH ?? "").split(platform === "win32" ? ";" : ":").filter(Boolean), ...extraDirectories]
       .map(directory => path.resolve(ctx.cwd, directory, expanded))
-  const suffixes = platform === "win32" && !path.extname(expanded) ? [".exe", ".com", ".ps1", ".cmd", ".bat", ""] : [""]
+  // Prefer cmd/bat over ps1 so npm global CLIs avoid PowerShell cold start and stdio noise.
+  const suffixes = platform === "win32" && !path.extname(expanded) ? [".exe", ".com", ".cmd", ".bat", ".ps1", ""] : [""]
   return [...new Set(roots.flatMap(root => suffixes.map(suffix => root + suffix)))]
 }
 

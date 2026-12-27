@@ -43,7 +43,7 @@ test("CodeBuddy provider settings survive restart and keep credentials out of pu
   assert.deepEqual(reopened.snapshot().templates.find(template => template.id === "codebuddy"), {
     id: "codebuddy", name: "CodeBuddy Code", defaultBinaryPath: "codebuddy",
   })
-  const resolved = reopened.resolve(created.id)
+  const resolved = await reopened.resolve(created.id)
   assert.equal(resolved.provider.id, "codebuddy")
   assert.deepEqual(resolved.config, { name: input.name, binaryPath: "codebuddy", env: input.env })
   assert.deepEqual(reopened.metadata().providers, [{ id: created.id, name: input.name, template: "codebuddy" }])
@@ -71,7 +71,7 @@ test("CodeBuddy connects from saved settings and the CLI without requesting inte
     env: { DESKFLEET_TEST_AGENT_MODE: "codebuddy", DESKFLEET_TEST_VALUE: "work" },
   }
   const configured = await registry.create(input)
-  const { provider, config } = registry.resolve(configured.id)
+  const { provider, config } = await registry.resolve(configured.id)
   const connection = await provider.connect({ ...config, cwd: directory }, { onUpdate() {}, signal: t.signal })
   t.after(() => connection.close())
   assert.deepEqual(launchOf(connection.initialization._meta), { args: ["--acp"], cwd: directory })

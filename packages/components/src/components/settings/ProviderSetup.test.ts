@@ -67,7 +67,7 @@ test("debounces changed launch settings and discards a previous template's late 
 test("installs and reinstalls in separate terminals, refreshing the installed path and version each time", async () => {
   const updated: ProviderProbeResult = { ...found, binaryPath: "/tools/codex", version: "codex-cli 2.0", auth: "authenticated" }
   const probe = vi.fn<(provider: AgentProviderInput) => Promise<ProviderProbeResult>>()
-    .mockResolvedValueOnce(missing).mockResolvedValueOnce(found).mockResolvedValue(updated)
+    .mockImplementation(async provider => provider.binaryPath ? missing : (probe.mock.calls.filter(([value]) => !value.binaryPath).length > 1 ? updated : found))
   const input = { ...provider, binaryPath: "/missing/codex" }
   const { view, install, login, terminals } = render(probe, input)
   const reinstallTerminal = { ...terminal, id: "setup-2" }
@@ -85,8 +85,9 @@ test("installs and reinstalls in separate terminals, refreshing the installed pa
   expect(view.emitted("busy")?.at(-1)).toEqual([true])
   terminals.sessions.push({ ...terminal, status: "exited", exitCode: 0 })
   await flushPromises()
-  expect(probe).toHaveBeenLastCalledWith({ ...input, binaryPath: undefined })
-  expect(view.emitted("binaryPath")).toEqual([[found.binaryPath]])
+  expect(probe).toHaveBeenCalledWith({ ...input, binaryPath: undefined })
+  expect(probe).toHaveBeenLastCalledWith(input)
+  expect(view.emitted("binaryPath")).toEqual([[""]])
   expect(view.emitted("resolved")?.at(-1)).toEqual([found.binaryPath])
   expect(view.emitted("busy")?.at(-1)).toEqual([false])
   expect(view.get("[data-provider-status]").text()).toContain("Not signed in")
@@ -103,9 +104,9 @@ test("installs and reinstalls in separate terminals, refreshing the installed pa
   expect(view.find("[data-provider-login]").exists()).toBe(false)
   terminals.sessions.push({ ...reinstallTerminal, status: "exited", exitCode: 0 })
   await flushPromises()
-  expect(probe).toHaveBeenCalledTimes(3)
-  expect(probe).toHaveBeenLastCalledWith({ ...input, binaryPath: undefined })
-  expect(view.emitted("binaryPath")).toEqual([[found.binaryPath], [updated.binaryPath]])
+  // Harness keeps the missing pin on the provider prop, so each finish re-checks and clears it.
+  expect(probe).toHaveBeenLastCalledWith(input)
+  expect(view.emitted("binaryPath")).toEqual([[""], [""]])
   expect(view.emitted("resolved")?.at(-1)).toEqual([updated.binaryPath])
   expect(view.get("[data-provider-status]").text()).toBe("Readycodex-cli 2.0")
   expect(view.get("[data-provider-install]").text()).toBe("Reinstall")
@@ -378,7 +379,8 @@ test("an installer that has already exited when its start response arrives still
   await flushPromises()
   await view.get("[data-provider-install]").trigger("click")
   await flushPromises()
-  expect(view.emitted("binaryPath")).toEqual([[found.binaryPath]])
+  expect(view.emitted("binaryPath")).toBeUndefined()
+  expect(view.emitted("resolved")?.at(-1)).toEqual([found.binaryPath])
   expect(view.emitted("busy")?.at(-1)).toEqual([false])
   expect(view.get("[data-provider-login]").attributes("disabled")).toBeUndefined()
 })

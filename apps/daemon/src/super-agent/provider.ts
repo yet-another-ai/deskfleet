@@ -83,7 +83,7 @@ export function createCoordinatorRuntime(registry: AgentProviders) {
   async function transport(id: string, signal?: AbortSignal): Promise<Transport> {
     const registrationRevision = registry.metadata().revision
     const record = registry.get(id)
-    const instance = registry.resolve(id)
+    const instance = await registry.resolve(id, signal)
     const acp: typeof instance & { prepareConfig?: (cwd: string) => Promise<typeof instance.config> } = instance
     const cacheKey = (kind: string, model?: string) => JSON.stringify([registrationRevision, id, kind, model])
     const acpOptions = (model?: string) => catalog(cacheKey("acp", model), () => acpCoordinatorOptions(acp, model, stop.signal))

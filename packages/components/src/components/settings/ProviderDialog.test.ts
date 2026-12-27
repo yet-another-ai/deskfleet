@@ -318,7 +318,7 @@ test("offers login separately, blocks Test during login, and saves the discovere
   expect(view.find('[name="provider-name"]').exists()).toBe(true)
   expect(view.find("[data-provider-terminal]").exists()).toBe(true)
   await view.get("form").trigger("submit")
-  expect(save).toHaveBeenCalledExactlyOnceWith({ template: "cursor", name: "Cursor", binaryPath: "/tools/cursor-agent", icon: undefined, inheritShellEnvironment: true, env: {} })
+  expect(save).toHaveBeenCalledExactlyOnceWith({ template: "cursor", name: "Cursor", binaryPath: undefined, icon: undefined, inheritShellEnvironment: true, env: {} })
   expect(testConnection).not.toHaveBeenCalled()
 })
 
@@ -357,7 +357,7 @@ test("bundled DeepSeek signs in, refreshes authentication, and keeps its runtime
   expect(testConnection).not.toHaveBeenCalled()
 })
 
-test("a completed installation fills the binary field and retains the refreshed login state", async () => {
+test("a completed installation keeps the discovered path as a placeholder and retains login state", async () => {
   const { view, terminals } = await render()
   const probe = vi.fn().mockResolvedValueOnce({ status: "missing", auth: "unknown", installable: true, loginAvailable: false })
     .mockResolvedValue({ status: "found", binaryPath: "/installed/codex", auth: "unauthenticated", installable: true, loginAvailable: true })
@@ -369,10 +369,126 @@ test("a completed installation fills the binary field and retains the refreshed 
   await flushPromises()
   terminals.sessions.push({ id: "install-1", title: "Install", cwd: "/home/user", cols: 80, rows: 24, status: "exited", exitCode: 0 })
   await flushPromises()
-  expect((view.get('[name="provider-binary"]').element as HTMLInputElement).value).toBe("/installed/codex")
+  expect((view.get('[name="provider-binary"]').element as HTMLInputElement).value).toBe("")
+  expect(view.get('[name="provider-binary"]').attributes("placeholder")).toBe("/installed/codex")
   expect(view.get("[data-provider-status]").text()).toContain("Not signed in")
   expect(view.get("[data-provider-login]").attributes("disabled")).toBeUndefined()
   expect(probe).toHaveBeenCalledTimes(2)
+})
+
+test("a completed installation clears a broken custom path so Save does not re-pin it", async () => {
+  vi.useFakeTimers()
+  const missing = { status: "missing" as const, auth: "unknown" as const, installable: true, loginAvailable: false }
+  const found = { status: "found" as const, binaryPath: "/installed/codex", auth: "unauthenticated" as const, installable: true, loginAvailable: true }
+  const { view, save, terminals } = await render()
+  const probe = vi.fn().mockImplementation(async (provider: { binaryPath?: string }) =>
+    provider.binaryPath ? missing : found)
+  const install = vi.fn().mockResolvedValue({ id: "install-1", title: "Install", cwd: "/home/user", cols: 80, rows: 24, status: "running" })
+  await view.setProps({ probe, install })
+  await pick(view, "codex")
+  await flushPromises()
+  await view.get("[data-provider-advanced] > button").trigger("click")
+  await view.get('[name="provider-binary"]').setValue("/missing/codex")
+  await vi.advanceTimersByTimeAsync(300)
+  await flushPromises()
+  expect((view.get('[name="provider-binary"]').element as HTMLInputElement).value).toBe("/missing/codex")
+  await view.get("[data-provider-install]").trigger("click")
+  await flushPromises()
+  terminals.sessions.push({ id: "install-1", title: "Install", cwd: "/home/user", cols: 80, rows: 24, status: "exited", exitCode: 0 })
+  await flushPromises()
+  expect((view.get('[name="provider-binary"]').element as HTMLInputElement).value).toBe("")
+  expect(view.get('[name="provider-binary"]').attributes("placeholder")).toBe("/installed/codex")
+  await view.get("form").trigger("submit")
+  expect(save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ template: "codex", binaryPath: undefined }))
+})
+
+test("reinstall keeps a working custom path instead of clearing it", async () => {
+  vi.useFakeTimers()
+  const custom = { status: "found" as const, binaryPath: "/custom/codex", auth: "authenticated" as const, installable: true, loginAvailable: true }
+  const rediscovered = { status: "found" as const, binaryPath: "/installed/codex", auth: "authenticated" as const, installable: true, loginAvailable: true }
+  const { view, save, terminals } = await render()
+  const probe = vi.fn().mockImplementation(async (provider: { binaryPath?: string }) =>
+    provider.binaryPath === "/custom/codex" ? custom : rediscovered)
+  const install = vi.fn().mockResolvedValue({ id: "install-1", title: "Install", cwd: "/home/user", cols: 80, rows: 24, status: "running" })
+  await view.setProps({ probe, install })
+  await pick(view, "codex")
+  await flushPromises()
+  await view.get("[data-provider-advanced] > button").trigger("click")
+  await view.get('[name="provider-binary"]').setValue("/custom/codex")
+  await vi.advanceTimersByTimeAsync(300)
+  await flushPromises()
+  expect((view.get('[name="provider-binary"]').element as HTMLInputElement).value).toBe("/custom/codex")
+  expect(view.get("[data-provider-install]").text()).toMatch(/Reinstall/i)
+  await view.get("[data-provider-install]").trigger("click")
+  await flushPromises()
+  terminals.sessions.push({ id: "install-1", title: "Install", cwd: "/home/user", cols: 80, rows: 24, status: "exited", exitCode: 0 })
+  await flushPromises()
+  expect((view.get('[name="provider-binary"]').element as HTMLInputElement).value).toBe("/custom/codex")
+  await view.get("form").trigger("submit")
+  expect(save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ template: "codex", binaryPath: "/custom/codex" }))
+})
+
+test("a pin recheck exception after install keeps the pin and still adopts rediscovery", async () => {
+  vi.useFakeTimers()
+  const custom = { status: "found" as const, binaryPath: "/custom/codex", auth: "authenticated" as const, installable: true, loginAvailable: true }
+  const rediscovered = { status: "found" as const, binaryPath: "/installed/codex", auth: "authenticated" as const, installable: true, loginAvailable: true }
+  const { view, save, terminals } = await render()
+  let failPinRecheck = false
+  const probe = vi.fn().mockImplementation(async (provider: { binaryPath?: string }) => {
+    if (provider.binaryPath === "/custom/codex") {
+      if (failPinRecheck) throw new Error("pin probe failed")
+      return custom
+    }
+    return rediscovered
+  })
+  const install = vi.fn().mockResolvedValue({ id: "install-1", title: "Install", cwd: "/home/user", cols: 80, rows: 24, status: "running" })
+  await view.setProps({ probe, install })
+  await pick(view, "codex")
+  await flushPromises()
+  await view.get("[data-provider-advanced] > button").trigger("click")
+  await view.get('[name="provider-binary"]').setValue("/custom/codex")
+  await vi.advanceTimersByTimeAsync(300)
+  await flushPromises()
+  await view.get("[data-provider-install]").trigger("click")
+  await flushPromises()
+  failPinRecheck = true
+  terminals.sessions.push({ id: "install-1", title: "Install", cwd: "/home/user", cols: 80, rows: 24, status: "exited", exitCode: 0 })
+  await flushPromises()
+  expect(view.find("[data-provider-status]").text()).not.toContain("pin probe failed")
+  expect((view.get('[name="provider-binary"]').element as HTMLInputElement).value).toBe("/custom/codex")
+  expect(view.get('[name="provider-binary"]').attributes("placeholder")).toBe("/installed/codex")
+  await view.get("form").trigger("submit")
+  expect(save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ template: "codex", binaryPath: "/custom/codex" }))
+})
+
+test("reinstall clears a custom path the installer removed", async () => {
+  vi.useFakeTimers()
+  const custom = { status: "found" as const, binaryPath: "/custom/codex", auth: "authenticated" as const, installable: true, loginAvailable: true }
+  const missing = { status: "missing" as const, auth: "unknown" as const, installable: true, loginAvailable: false }
+  const rediscovered = { status: "found" as const, binaryPath: "/installed/codex", auth: "authenticated" as const, installable: true, loginAvailable: true }
+  const { view, save, terminals } = await render()
+  let customGone = false
+  const probe = vi.fn().mockImplementation(async (provider: { binaryPath?: string }) => {
+    if (provider.binaryPath === "/custom/codex") return customGone ? missing : custom
+    return rediscovered
+  })
+  const install = vi.fn().mockResolvedValue({ id: "install-1", title: "Install", cwd: "/home/user", cols: 80, rows: 24, status: "running" })
+  await view.setProps({ probe, install })
+  await pick(view, "codex")
+  await flushPromises()
+  await view.get("[data-provider-advanced] > button").trigger("click")
+  await view.get('[name="provider-binary"]').setValue("/custom/codex")
+  await vi.advanceTimersByTimeAsync(300)
+  await flushPromises()
+  customGone = true
+  await view.get("[data-provider-install]").trigger("click")
+  await flushPromises()
+  terminals.sessions.push({ id: "install-1", title: "Install", cwd: "/home/user", cols: 80, rows: 24, status: "exited", exitCode: 0 })
+  await flushPromises()
+  expect((view.get('[name="provider-binary"]').element as HTMLInputElement).value).toBe("")
+  expect(view.get('[name="provider-binary"]').attributes("placeholder")).toBe("/installed/codex")
+  await view.get("form").trigger("submit")
+  expect(save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ template: "codex", binaryPath: undefined }))
 })
 
 test("testing the connection keeps a discovered executable", async () => {
@@ -394,8 +510,8 @@ test("testing the connection keeps a discovered executable", async () => {
   expect(view.get('[name="provider-binary"]').attributes("placeholder")).toBe(found.binaryPath)
   expect(probe).toHaveBeenCalledTimes(probeCalls)
   await view.get("form").trigger("submit")
-  expect(testConnection).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ binaryPath: found.binaryPath }))
-  expect(save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ template: "cursor", binaryPath: found.binaryPath, env: {} }))
+  expect(testConnection).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ binaryPath: undefined }))
+  expect(save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ template: "cursor", binaryPath: undefined, env: {} }))
 })
 
 test("environment edits keep a discovered executable and rediscover after an invalid row", async () => {
@@ -417,7 +533,7 @@ test("environment edits keep a discovered executable and rediscover after an inv
   await vi.advanceTimersByTimeAsync(300)
   expect(probe).toHaveBeenCalledTimes(2)
   await view.get("form").trigger("submit")
-  expect(save).toHaveBeenCalledExactlyOnceWith({ template: "cursor", name: "Cursor", binaryPath: found.binaryPath, icon: undefined, inheritShellEnvironment: true, env: { API_KEY: "" } })
+  expect(save).toHaveBeenCalledExactlyOnceWith({ template: "cursor", name: "Cursor", binaryPath: undefined, icon: undefined, inheritShellEnvironment: true, env: { API_KEY: "" } })
   finish(found)
   await flushPromises()
   expect(probe).toHaveBeenLastCalledWith(expect.objectContaining({ template: "cursor", env: { API_KEY: "" } }))

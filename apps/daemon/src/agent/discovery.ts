@@ -56,7 +56,7 @@ export class AgentDiscovery {
   invalidateProbes(): Promise<void> { return this.#probes.invalidate() }
 
   /** Live choices can signal a catalog change. Only a draft probe can confirm new defaults. */
-  modelObserver({ provider, workspaceId, context }: AgentSessionRecord, cwd: string, launch: ReturnType<ResolveAgentProvider>) {
+  modelObserver({ provider, workspaceId, context }: AgentSessionRecord, cwd: string, launch: Awaited<ReturnType<ResolveAgentProvider>>) {
     if (context !== "directory" || (!workspaceId && cwd !== homedir())) return
     const generation = this.#generation
     return (options: SessionConfigOption[]) => {
@@ -82,15 +82,15 @@ export class AgentDiscovery {
       if (!directory) throw new Error("Unknown local workspace")
       cwd = directory.path
     }
-    const launch = this.resolveProvider(request.provider)
+    const launch = await this.resolveProvider(request.provider, this.#signal)
     if (request.cache) return this.#cache.read(request, cwd, launch)
     if (request.probeId) return this.#probes.read(scope, request, cwd, launch)
     return readAgentConfiguration(request, cwd, { ...launch, signal: this.#signal })
   }
 
-  usage(params: Record<string, unknown>): Promise<AgentQuotaItem[]> {
+  async usage(params: Record<string, unknown>): Promise<AgentQuotaItem[]> {
     validateProviderId(params.provider)
-    return this.#usage.read(params.provider, this.resolveProvider(params.provider), this.#signal)
+    return this.#usage.read(params.provider, await this.resolveProvider(params.provider, this.#signal), this.#signal)
   }
 
   async close(): Promise<void> {
@@ -105,7 +105,7 @@ export class AgentDiscovery {
   #warm(): void {
     const generation = this.#generation
     const request = ++this.#snapshotRequest
-    void this.#catalog.native.snapshot().then(snapshot => {
+    void this.#catalog.native.snapshot().then(async snapshot => {
       if (this.#closed || generation !== this.#generation || request !== this.#snapshotRequest) return
       const contexts: { workspaceId?: string; cwd: string }[] = [{ cwd: homedir() }]
       for (const workspace of snapshot.workspaces) {
@@ -114,7 +114,7 @@ export class AgentDiscovery {
       }
       this.#cache.retainContexts(contexts)
       for (const provider of this.#configuredProviderIds()) {
-        const launch = this.resolveProvider(provider)
+        const launch = await this.resolveProvider(provider, this.#signal)
         for (const { workspaceId, cwd } of contexts) this.#cache.warm({ provider, workspaceId }, cwd, launch)
       }
     }).catch(error => { if (!this.#closed) console.error("Could not warm Agent configurations", error) })

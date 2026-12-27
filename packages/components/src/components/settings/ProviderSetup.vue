@@ -115,7 +115,18 @@ async function probe(installed = false): Promise<void> {
     const found = await props.probe(installed ? { ...provider, binaryPath: undefined } : provider)
     if (request !== revision || disposed) return
     result.value = found
-    if (installed && found.status === "found" && found.binaryPath) emit("binaryPath", found.binaryPath)
+    // After install rediscovery, drop a custom pin only when recheck proves it unusable.
+    // Isolate this check so a pin probe exception cannot erase install success or clear a
+    // still-valid pin. Clear before emitting resolved: Binary Path updates reset the placeholder.
+    if (installed && found.status === "found" && provider.binaryPath) {
+      try {
+        const pinned = await props.probe(provider)
+        if (request !== revision || disposed) return
+        if (pinned.status !== "found") emit("binaryPath", "")
+      } catch {
+        // Inconclusive: keep the pin. A thrown probe is not evidence that it stopped working.
+      }
+    }
     emit("resolved", found.status === "found" ? found.binaryPath : undefined)
     if (installed && found.status !== "found") error.value = t("providers.setup.installNotFound")
   } catch (reason) {
@@ -127,7 +138,8 @@ async function probe(installed = false): Promise<void> {
 
 watchImmediate(() => [props.provider?.template, props.provider?.binaryPath, JSON.stringify(props.provider?.env), props.disabled, props.provider != null, props.provider?.inheritShellEnvironment] as const, (value, previous) => {
   if (previous && value.every((item, index) => item === previous[index])) return
-  if (finishing.value && operation.value?.kind === "install" && value[1] === result.value?.binaryPath) return
+  // Install finishing may clear a broken custom path; do not treat that as a new probe request.
+  if (finishing.value && operation.value?.kind === "install") return
   // An invalid environment row drops the provider until its name is valid. Keep the last probe and rediscover when it returns.
   if (previous && !value[4] && previous[4]) {
     revision++

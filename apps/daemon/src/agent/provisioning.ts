@@ -64,7 +64,7 @@ export class SessionProvisioning {
   async create(command: AgentCommand): Promise<AgentSnapshot> {
     const { journal, catalog, admissions } = this.#host
     const provider = requiredString(command.params.provider, "Agent provider")
-    this.#host.resolveProvider(provider)
+    await this.#host.resolveProvider(provider)
     validateAgentConfigurationSelection(command.params)
     if (command.params.deferStartup !== undefined && typeof command.params.deferStartup !== "boolean") {
       throw new Error("Invalid deferred startup flag")
@@ -195,7 +195,7 @@ export class SessionProvisioning {
     const sourceSession = await journal.session(sourceId)
     if (!sourceSession.workspaceId && context !== "directory") throw new Error("Sessions without a workspace use the home directory")
     return this.#host.runtime(sourceId).withFork(async source => {
-      this.#host.resolveProvider(source.session.provider)
+      await this.#host.resolveProvider(source.session.provider)
       const title = typeof command.params.title === "string" ? truncateGeneratedTitle(command.params.title) : source.session.title
       const creation = { ...command, sessionId: undefined, workspaceId: source.session.workspaceId }
       const yoloFields = source.session.yolo ? { yolo: true, yoloActor: command.actor } : {}

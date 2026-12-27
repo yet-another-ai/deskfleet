@@ -49,7 +49,7 @@ test("bundled DeepSeek provider loads the session workspace dotenv before ACP in
     DESKFLEET_DSH_CREDENTIALS_PATH: credentials, DEEPSEEK_API_KEY: "", DEEPSEEK_BASE_URL: "https://api.deepseek.com",
     DSH_TELEMETRY_MODE: "DISABLED", HTTP_PROXY: "", HTTPS_PROXY: "", ALL_PROXY: "", NO_PROXY: "",
   } })
-  const { provider, config } = registry.resolve(record.id)
+  const { provider, config } = await registry.resolve(record.id)
   const launch = { ...config, cwd: workspace }
   const connection = await provider.connect(launch, { onUpdate() {}, signal: t.signal })
   try {

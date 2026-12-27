@@ -9,6 +9,7 @@ import { commandEnvironment } from "../acp/command-path.ts"
 import type { AgentConfig, AgentProvider } from "../acp/connection.ts"
 import { defaultAgentProvider, getAgentPlugin, getDaemonAgentProvider } from "../acp/registry.ts"
 import { providerEnvironment } from "./environment.ts"
+import { resolveProviderLaunchBinary } from "./setup.ts"
 import { loadShellEnvironment, shellEnvironmentEnabled } from "./shell-environment.ts"
 import {
   AGENT_PROVIDER_TEMPLATES, PROVIDER_TEST_TIMEOUT_MS, providerInput, providerSettings, validateProviderId,
@@ -125,14 +126,14 @@ export class AgentProviders {
     return structuredClone(provider)
   }
 
-  resolve(id: string): { provider: AgentProvider; config: AgentConfig } {
-    return this.#launch(this.get(id))
+  resolve(id: string, signal?: AbortSignal): Promise<{ provider: AgentProvider; config: AgentConfig }> {
+    return this.#launch(this.get(id), signal)
   }
 
   /** Reuse the configured binary, login environment and scoped credentials for a non-ACP coordinator. */
   async coordinatorConfig(id: string, signal?: AbortSignal): Promise<AgentConfig> {
     const record = this.get(id)
-    const { config } = this.#launch(record)
+    const { config } = await this.#launch(record, signal)
     if (!shellEnvironmentEnabled(record.inheritShellEnvironment)) return config
     const shell = await loadShellEnvironment(undefined, signal)
     return { ...config, env: commandEnvironment({ ...shell, ...config.env }, this.#commandDirectory) }
@@ -143,7 +144,7 @@ export class AgentProviders {
    * directory without sending a prompt, so a check costs no inference.
    */
   async test(input: AgentProviderInput): Promise<ProviderTestResult> {
-    const { provider, config } = this.#launch(providerInput(input))
+    const { provider, config } = await this.#launch(providerInput(input))
     config.authentication = "existing"
     const cwd = await mkdtemp(join(tmpdir(), "df-provider-test-"))
     const connecting = provider.connect({ ...config, cwd }, { onUpdate() {} })
@@ -165,16 +166,22 @@ export class AgentProviders {
     }
   }
 
-  #launch(record: AgentProviderInput): { provider: AgentProvider; config: AgentConfig } {
+  async #launch(record: AgentProviderInput, signal?: AbortSignal): Promise<{ provider: AgentProvider; config: AgentConfig }> {
     const template = AGENT_PROVIDER_TEMPLATES.find(template => template.id === record.template)!
     const plugin = getAgentPlugin(record.template)
     const inheritShell = shellEnvironmentEnabled(record.inheritShellEnvironment)
     const provider = (inheritShell ? this.#shellProviderByTemplate : this.#providerByTemplate)[record.template]
+    let binaryPath = record.binaryPath
+    if (!binaryPath && !plugin?.usesBundledDefaultBinary) {
+      // Match probe discovery: PATH, provider searchDirectories, and Windows extensions.
+      binaryPath = await resolveProviderLaunchBinary(record, { directory: this.#directory, signal })
+        ?? template.defaultBinaryPath
+    }
     return {
       provider,
       config: {
         name: record.name,
-        binaryPath: record.binaryPath ?? (plugin?.usesBundledDefaultBinary ? undefined : template.defaultBinaryPath),
+        binaryPath,
         env: inheritShell ? providerEnvironment(record, this.#directory)
           : commandEnvironment(providerEnvironment(record, this.#directory), this.#commandDirectory),
         ...(this.#commandDirectory ? { commandDirectory: this.#commandDirectory } : {}),

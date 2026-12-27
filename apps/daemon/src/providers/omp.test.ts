@@ -20,7 +20,7 @@ test("Oh My Pi launches native ACP from provider settings and the agent CLI", { 
   const configured = await registry.create(input)
   const reopened = new AgentProviders(directory)
   await reopened.init()
-  const { provider, config } = reopened.resolve(configured.id)
+  const { provider, config } = await reopened.resolve(configured.id)
   const connection = await provider.connect(config, { onUpdate() {} })
   t.after(() => connection.close())
   assert.deepEqual((connection.initialization._meta?.launch as { args?: string[] }).args, ["acp"])
