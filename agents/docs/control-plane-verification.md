@@ -784,6 +784,12 @@ Handler tests distinguish initial `pageshow` from a persisted back/forward-cache
 restore: only the latter maps to the model's `resume` action.
 A resume fences admission without reporting the signaling link as down; only a
 close or a missed probe (the model's `route_lost` and `probe_miss`) reports it.
+On a live socket, admission awaits the in-flight probe (bounded) and a short
+roster read instead of rejecting immediately; a down link still rejects at once.
+Presence updates a resolved recovery roster in place (or queues while the GET is
+in flight) so a sibling machine cannot abort an in-flight admission, while
+`machinesChanged` marks the cache stale for a later refetch without aborting
+waiters or losing hard-cancel tracking.
 Handler tests cover both: a resume on a live link sends its probe without a
 disconnect notice, and a resume past the idle deadline reports the link down
 before replacing the socket.

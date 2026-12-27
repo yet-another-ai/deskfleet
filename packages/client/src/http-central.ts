@@ -31,6 +31,11 @@ const RETRY_MIN_MS = 1_000
 const RETRY_MAX_MS = 30_000
 /** Resume probes replace a socket only when the link misses this round trip. */
 const PROBE_TIMEOUT_MS = 10_000
+/** Admission waits this long for an in-flight resume probe on a live socket. */
+const ADMISSION_PROBE_TIMEOUT_MS = 5_000
+/** Recovery roster reads use a short budget so focus/resume work cannot stall for 45s. */
+const RECOVERY_ROSTER_TIMEOUT_MS = 5_000
+const RECOVERY_ROSTER_TOTAL_TIMEOUT_MS = 10_000
 /** Renew an active login session once at least 24 hours of its 30-day idle window have elapsed. */
 const SESSION_RENEW_BEFORE_EXPIRY_MS = 29 * 24 * 60 * 60 * 1000
 /** Back off after a transient renewal failure instead of retrying on every request. */
@@ -40,6 +45,12 @@ interface RecoveryRoster {
   controller: AbortController
   promise: Promise<Machine[]>
   reject: (error: Error) => void
+  /** Snapshot used by beforeFetch; presence may update online flags in place. */
+  machines?: Machine[]
+  /** When true, later admits refetch; in-flight waiters and hard cancel still see this entry. */
+  stale: boolean
+  /** Presence that arrived before the roster GET settled. */
+  pendingPresence: Map<string, boolean>
 }
 
 function recovering(): Error { return new Error("Connection is recovering. Try again once reconnected.") }
@@ -101,6 +112,8 @@ export class HttpCentralClient implements CentralApi, SiteAdministrationApi {
   #backgrounded = false
   #recoveryEpoch = 0
   #recoveryPending = false
+  #recoveryReady: Promise<void> = Promise.resolve()
+  #resolveRecovery: (() => void) | undefined
   readonly #recoveryRosters = new Map<string, RecoveryRoster>()
   readonly #unsubscribeAccount: (() => void) | undefined
   /** Host-only resume hook. It is deliberately absent from the renderer IPC API. */
@@ -591,11 +604,66 @@ export class HttpCentralClient implements CentralApi, SiteAdministrationApi {
       roster.controller.abort()
     }
   }
+  /** Mark a cached roster stale for later refetches without aborting in-flight admissions. */
+  #markRosterStale(teamId: string): void {
+    const roster = this.#recoveryRosters.get(teamId)
+    if (roster) roster.stale = true
+  }
+  /** Apply a presence patch to a resolved snapshot, or queue it until the GET settles. */
+  #applyPresence(teamId: string, machineId: string, online: boolean): void {
+    const roster = this.#recoveryRosters.get(teamId)
+    if (!roster) return
+    if (!roster.machines) {
+      roster.pendingPresence.set(machineId, online)
+      return
+    }
+    const machine = roster.machines.find(entry => entry.id === machineId)
+    if (machine) machine.online = online
+    else roster.stale = true
+  }
+  #applyPendingPresence(roster: RecoveryRoster): void {
+    if (!roster.machines || roster.pendingPresence.size === 0) return
+    for (const [machineId, online] of roster.pendingPresence) {
+      const machine = roster.machines.find(entry => entry.id === machineId)
+      if (machine) machine.online = online
+      else roster.stale = true
+    }
+    roster.pendingPresence.clear()
+  }
+  #endRecovery(): void {
+    this.#recoveryPending = false
+    const resolve = this.#resolveRecovery
+    this.#resolveRecovery = undefined
+    resolve?.()
+  }
+  /** Wait for an in-flight resume probe on a live socket instead of rejecting immediately. */
+  async #awaitRecoveryProbe(): Promise<void> {
+    const deadline = Date.now() + ADMISSION_PROBE_TIMEOUT_MS
+    while (this.#recoveryPending && this.#connected && !this.#disposed) {
+      const remaining = deadline - Date.now()
+      if (remaining <= 0) throw recovering()
+      const ready = this.#recoveryReady
+      let timer: ReturnType<typeof setTimeout> | undefined
+      try {
+        await Promise.race([
+          ready,
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(() => reject(recovering()), remaining)
+          }),
+        ])
+      } finally {
+        if (timer !== undefined) clearTimeout(timer)
+      }
+    }
+  }
   /** Fence new machine work until this resume proves the link and a current roster. */
   #beginRecovery(): void {
     this.#recoveryEpoch++
     this.#recoveryPending = true
     this.#invalidateRoster()
+    // Wake waiters from the previous probe so they re-check the new epoch.
+    this.#resolveRecovery?.()
+    this.#recoveryReady = new Promise(resolve => { this.#resolveRecovery = resolve })
   }
   /** The link is known to be down; consumers keep their authorized peers. */
   #recover(): void {
@@ -608,29 +676,46 @@ export class HttpCentralClient implements CentralApi, SiteAdministrationApi {
     // Preserve initial API-only clients. Known recovery is the admission boundary;
     // it does not turn every operation into a network health check.
     if (this.#recoveryEpoch === 0) return () => { if (this.#recoveryEpoch !== 0) throw recovering() }
+    if (this.#disposed) throw recovering()
+    // A focus/resume probe on an OPEN socket is not a hard rejection: wait briefly.
+    if (this.#recoveryPending && this.#connected) await this.#awaitRecoveryProbe()
     if (this.#disposed || !this.#connected || this.#recoveryPending) throw recovering()
     const epoch = this.#recoveryEpoch
     let roster = this.#recoveryRosters.get(teamId)
+    // A stale resolved snapshot must be replaced. A stale in-flight read stays so
+    // presence can still patch it and hard recovery can still cancel it.
+    if (roster?.stale && roster.machines) {
+      this.#recoveryRosters.delete(teamId)
+      // Fence late beforeFetch closures that still hold the replaced roster.
+      roster.machines = undefined
+      roster = undefined
+    }
     if (!roster) {
       let resolve!: (machines: Machine[]) => void
       let reject!: (error: unknown) => void
       const promise = new Promise<Machine[]>((yes, no) => { resolve = yes; reject = no })
-      roster = { controller: new AbortController(), promise, reject }
+      roster = { controller: new AbortController(), promise, reject, stale: false, pendingPresence: new Map() }
       this.#recoveryRosters.set(teamId, roster)
       const current = roster
-      void this.request<WireMachine[]>("GET", `/api/teams/${encodeURIComponent(teamId)}/machines`, undefined, roster.controller.signal).then(machines => machines.map(machineFromWire)).then(machines => {
-        if (this.#recoveryRosters.get(teamId) !== current) return
+      void this.request<WireMachine[]>("GET", `/api/teams/${encodeURIComponent(teamId)}/machines`, undefined, roster.controller.signal, {
+        timeoutMs: RECOVERY_ROSTER_TIMEOUT_MS,
+        totalTimeoutMs: RECOVERY_ROSTER_TOTAL_TIMEOUT_MS,
+      }).then(machines => machines.map(machineFromWire)).then(machines => {
+        current.machines = machines
+        this.#applyPendingPresence(current)
         resolve(machines)
       }, error => {
-        if (this.#recoveryRosters.get(teamId) !== current) return
-        this.#recoveryRosters.delete(teamId)
+        if (this.#recoveryRosters.get(teamId) === current) this.#recoveryRosters.delete(teamId)
         reject(error)
       })
     }
-    const machines = await roster.promise
+    await roster.promise
     return () => {
       // Check immediately before fetch too: cookie-auth may first await CSRF.
-      if (epoch !== this.#recoveryEpoch || !this.#connected || this.#recoveryPending || this.#disposed || this.#recoveryRosters.get(teamId) !== roster) throw recovering()
+      // Presence may have updated online flags on the shared snapshot in place.
+      if (epoch !== this.#recoveryEpoch || !this.#connected || this.#recoveryPending || this.#disposed) throw recovering()
+      const machines = roster.machines
+      if (!machines) throw recovering()
       if (!machines.some(machine => machine.id === machineId && machine.online)) throw new Error("Machine is offline or no longer available. Try again when it reconnects.")
     }
   }
@@ -649,9 +734,10 @@ export class HttpCentralClient implements CentralApi, SiteAdministrationApi {
       this.#lastReceived = Date.now()
       const probing = this.#probeTimer !== undefined
       clearTimeout(this.#probeTimer); this.#probeTimer = undefined
-      if (probing && authenticated) { this.#recoveryPending = false; this.#setConnected(true) }
-      if (event.type === "presence" || event.type === "machinesChanged") this.#invalidateRoster(event.teamId)
-      if (event.type === "ready") { authenticated = true; this.#recoveryPending = false; this.#retryDelay = RETRY_MIN_MS; this.#setConnected(true) }
+      if (probing && authenticated) { this.#endRecovery(); this.#setConnected(true) }
+      if (event.type === "presence") this.#applyPresence(event.teamId, event.machineId, event.online)
+      else if (event.type === "machinesChanged") this.#markRosterStale(event.teamId)
+      if (event.type === "ready") { authenticated = true; this.#endRecovery(); this.#retryDelay = RETRY_MIN_MS; this.#setConnected(true) }
       else if (event.type === "ping") socket.send(JSON.stringify({ type: "pong" }))
       else if (event.type !== "pong") this.#emit(event)
     }
@@ -704,8 +790,8 @@ export class HttpCentralClient implements CentralApi, SiteAdministrationApi {
   }
   #disconnect(): void {
     this.#recoveryEpoch++
-    this.#recoveryPending = false
     this.#invalidateRoster()
+    this.#endRecovery()
     clearTimeout(this.#retry); this.#retry = undefined
     clearInterval(this.#heartbeat); this.#heartbeat = undefined
     clearTimeout(this.#closeDeadline); this.#closeDeadline = undefined
