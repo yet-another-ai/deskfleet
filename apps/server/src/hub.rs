@@ -31,9 +31,11 @@ struct Daemon {
 }
 struct Client {
     user_id: String,
+    /// Kept for tests that fill the outbound command queue directly.
+    #[allow(dead_code)]
     sender: Sender,
     shutdown: watch::Sender<Option<u16>>,
-    /// Serializes critical client deliveries for this socket without blocking the
+    /// Serializes client deliveries for this socket without blocking the
     /// node-wide cross-instance control consumer on per-socket backpressure.
     deliveries: delivery::ClientDelivery,
 }
