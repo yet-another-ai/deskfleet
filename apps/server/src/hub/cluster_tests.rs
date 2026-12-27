@@ -590,7 +590,9 @@ async fn postgres_stalled_critical_delivery_closes_its_client_without_fencing_th
     })
     .await;
     assert!(matches!(
-        tokio::time::timeout(Duration::from_secs(2), healthy_messages.recv()).await.unwrap(),
+        tokio::time::timeout(Duration::from_secs(2), healthy_messages.recv())
+            .await
+            .unwrap(),
         Some(ControlMessage::Ping)
     ));
     assert!(matches!(
