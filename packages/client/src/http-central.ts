@@ -136,7 +136,8 @@ export class HttpCentralClient implements CentralApi, SiteAdministrationApi {
     // A resumed page must prove the link is alive instead of waiting for a tick.
     const fresh = Date.now() - this.#lastReceived <= IDLE_TIMEOUT_MS
     if (socket.readyState === WebSocket.CONNECTING && fresh) return
-    if (socket.readyState === WebSocket.OPEN && fresh) { this.#probeLink(socket); return }
+    // Resume always takes a fresh 10s budget, even if a heartbeat probe is mid-flight.
+    if (socket.readyState === WebSocket.OPEN && fresh) { this.#probeLink(socket, true); return }
     this.#stale(socket, 0)
   }
   readonly #visibility = (): void => {
@@ -148,6 +149,8 @@ export class HttpCentralClient implements CentralApi, SiteAdministrationApi {
   }
   readonly #background = (): void => {
     this.#backgrounded = true
+    // Drop a heartbeat probe started while visible. Resume arms a fresh one.
+    clearTimeout(this.#probeTimer); this.#probeTimer = undefined
   }
   readonly #pageShow = (event: PageTransitionEvent): void => {
     // Initial page load is not recovery; only a restored document needs a probe.
@@ -158,8 +161,12 @@ export class HttpCentralClient implements CentralApi, SiteAdministrationApi {
    * dead. Probe before replacing it so the server never holds two viewer
    * connections that both deliver the same event.
    */
-  #probeLink(socket: CentralSocket): void {
-    if (this.#probeTimer || this.#socket !== socket) return
+  #probeLink(socket: CentralSocket, restart = false): void {
+    if (this.#socket !== socket) return
+    if (this.#probeTimer) {
+      if (!restart) return
+      clearTimeout(this.#probeTimer); this.#probeTimer = undefined
+    }
     const received = this.#lastReceived
     try { socket.send(JSON.stringify({ type: "ping" })) }
     catch { this.#stale(socket, 0); return }
@@ -756,15 +763,16 @@ export class HttpCentralClient implements CentralApi, SiteAdministrationApi {
     }
     this.#heartbeat = setInterval(() => {
       if (this.#socket !== socket) return
-      // Suspended pages cannot answer pings; reconnect when the page resumes.
-      if (typeof document !== "undefined" && document.visibilityState === "hidden") return
+      // Hidden tabs and backgrounded native WebViews cannot answer in time.
+      // Resume probes the link instead of letting a heartbeat probe replace it.
+      if (!this.#isForeground()) return
       if (Date.now() - this.#lastReceived > IDLE_TIMEOUT_MS) this.#stale(socket)
       // Sending while CONNECTING or CLOSING throws; an unfinished upgrade only ages out.
       // Foreground heartbeats reuse the wake probe: an unanswered ping replaces the
       // socket within PROBE_TIMEOUT_MS instead of waiting for another 60 s of silence.
       else if (socket.readyState === WebSocket.OPEN) {
         this.#probeLink(socket)
-        if (authenticated && this.#isForeground()) this.#maybeRenewSession()
+        if (authenticated) this.#maybeRenewSession()
       }
     }, HEARTBEAT_MS)
   }

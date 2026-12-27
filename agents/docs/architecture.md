@@ -388,23 +388,25 @@ the read.
 
 Browser and installed-PWA pages suspend timers while hidden, so heartbeat ticks
 alone cannot time out a stale socket. Heartbeat traffic is skipped while the
-page is hidden. While visible, each 20-second heartbeat reuses the same
-10-second ping probe as resume: an unanswered ping replaces the socket without
-waiting for another 60 seconds of silence. Returning to a visible page,
-restoring a page from the back/forward cache, receiving an `online` event, or a
-native app returning to the foreground probes a recently active socket with an
-immediate ping and replaces it only when the 10-second round trip misses. The
-native foreground event covers a process switch that leaves the WebView visible
-and emits neither `visibilitychange` nor `pageshow`. A socket idle beyond the
-60-second deadline is replaced immediately, and a pending retry is executed
-without waiting for its backoff. Only a persisted `pageshow` (back/forward-cache
-restore) enters recovery; the initial page load must not invalidate startup
-admission or roster reads. Electron's main-process client takes the same
-recovery path on power resume and a window focus following blur; it does not
-depend on renderer DOM events. Initial focus and repeated focus without an
-intervening blur leave admission unchanged. A blur/focus transition between app
-windows fences new work and probes the live socket without an outage notice; the
-notice appears only when the socket closes or the probe misses.
+page is hidden or a native WebView is backgrounded, even if the document stays
+visible. While foreground, each 20-second heartbeat reuses the same 10-second
+ping probe as resume: an unanswered ping replaces the socket without waiting for
+another 60 seconds of silence. Returning to a visible page, restoring a page
+from the back/forward cache, receiving an `online` event, or a native app
+returning to the foreground always starts a fresh 10-second probe—even when a
+heartbeat probe was already in flight—and replaces the socket only when that
+round trip misses. The native foreground event covers a process switch that
+leaves the WebView visible and emits neither `visibilitychange` nor `pageshow`.
+A socket idle beyond the 60-second deadline is replaced immediately, and a
+pending retry is executed without waiting for its backoff. Only a persisted
+`pageshow` (back/forward-cache restore) enters recovery; the initial page load
+must not invalidate startup admission or roster reads. Electron's main-process
+client takes the same recovery path on power resume and a window focus following
+blur; it does not depend on renderer DOM events. Initial focus and repeated
+focus without an intervening blur leave admission unchanged. A blur/focus
+transition between app windows fences new work and probes the live socket
+without an outage notice; the notice appears only when the socket closes or the
+probe misses.
 
 Each daemon signaling socket also reconciles its peer grants from PostgreSQL at
 its 20-second heartbeat. If a revocation commits but its broadcast is lost, the

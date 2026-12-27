@@ -1145,6 +1145,44 @@ test("a half-open fault just after a heartbeat tick waits for the next probe", a
   expect(f.sockets).toHaveLength(2)
 })
 
+test("a backgrounded native WebView does not replace a socket from a heartbeat probe", async () => {
+  vi.useFakeTimers()
+  const page = pageGlobals()
+  page.documentTarget.visibilityState = "visible"
+  const f = setup()
+  f.client.onEvent(vi.fn())
+  f.sockets[0]!.onopen!()
+  f.sockets[0]!.onmessage!({ data: JSON.stringify({ type: "ready" }) })
+  page.windowTarget.dispatchEvent(new Event(APP_BACKGROUND_EVENT))
+  await vi.advanceTimersByTimeAsync(20_000)
+  expect(f.sockets[0]!.send).not.toHaveBeenCalledWith(JSON.stringify({ type: "ping" }))
+  await vi.advanceTimersByTimeAsync(60_000)
+  expect(f.sockets[0]!.close).not.toHaveBeenCalled()
+  expect(f.sockets).toHaveLength(1)
+})
+
+test("wake restarts a fresh probe budget over an in-flight heartbeat probe", async () => {
+  vi.useFakeTimers()
+  const page = pageGlobals()
+  const f = setup()
+  f.client.onEvent(vi.fn())
+  f.sockets[0]!.onopen!()
+  f.sockets[0]!.onmessage!({ data: JSON.stringify({ type: "ready" }) })
+  await vi.advanceTimersByTimeAsync(20_000)
+  expect(f.sockets[0]!.send).toHaveBeenLastCalledWith(JSON.stringify({ type: "ping" }))
+  f.sockets[0]!.send.mockClear()
+  // Nine seconds into the heartbeat probe, resume must not inherit the remaining 1s.
+  await vi.advanceTimersByTimeAsync(9_000)
+  page.windowTarget.dispatchEvent(new Event(APP_FOREGROUND_EVENT))
+  expect(f.sockets[0]!.send).toHaveBeenLastCalledWith(JSON.stringify({ type: "ping" }))
+  await vi.advanceTimersByTimeAsync(5_000)
+  expect(f.sockets[0]!.close).not.toHaveBeenCalled()
+  await vi.advanceTimersByTimeAsync(5_001)
+  expect(f.sockets[0]!.close).toHaveBeenCalledTimes(1)
+  await vi.advanceTimersByTimeAsync(10)
+  expect(f.sockets).toHaveLength(2)
+})
+
 test("heartbeat never sends while the upgrade is still connecting", async () => {
   vi.useFakeTimers()
   const f = setup()
