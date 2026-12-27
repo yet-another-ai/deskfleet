@@ -54,7 +54,10 @@ export class LocalApplicationsController implements LocalApplicationsApi {
     return catalog
   }
 
+  /** Accountless host only: a signed-in client must name its Team registration. */
   async #readLocalCatalog(): Promise<Pick<CatalogSnapshot, "machineId" | "workspaces" | "sessions">> {
+    const account = await this.#central.status()
+    if (account.user) throw new Error("Select a Team before opening its Workspace")
     if (!this.#localCatalog) throw new Error("Only Workspaces on this client's local machine can be opened")
     return this.#localCatalog()
   }

@@ -143,6 +143,7 @@ class ControlConnection {
       case "centralStatus": return this.#machine.status()
       case "centralPrepareEnrollment": return this.#machine.prepareEnrollment(request.params)
       case "centralEnroll": return this.#machine.enroll(request.params)
+      case "catalogList": return this.#machine.listCatalog()
       case "localOpen": {
         const { peerId, token, teamId, machineId } = request.params
         if (this.#localPeers.size >= 16) throw new Error("Too many local channels on this connection")

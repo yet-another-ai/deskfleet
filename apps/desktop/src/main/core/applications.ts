@@ -16,9 +16,12 @@ export function provideLocalApplications(container: Container) {
         try { return await daemon.call("centralStatus", {}) }
         finally { daemon.close() }
       }, { scan: scanLocalApplications, open: openLocalApplication }, async () => {
-        const catalog = await localAgent.registrations?.listCatalog?.()
-        if (!catalog) throw new Error("Local Agent catalog is unavailable")
-        return catalog
+        // Hosted daemon exposes the in-process MachineRuntime; an attached daemon answers over control.
+        const hosted = await localAgent.registrations?.listCatalog?.()
+        if (hosted) return hosted
+        const daemon = await DaemonClient.connect(() => {}, () => {})
+        try { return await daemon.call("catalogList", {}) }
+        finally { daemon.close() }
       })
       effect(() => handleApi(ctx, applicationsEvents, {
         scan: () => controller.scan(),

@@ -9,7 +9,7 @@ import test from "node:test"
 import { createPeer, openInMemoryCatalog } from "@deskfleet/native"
 import { daemonDiscoveryPath, readDaemonDiscovery } from "./discovery.ts"
 import { isDesktopErrorReason, type ControlMessage, type ControlMethod, type ControlMethods, type DaemonEvent } from "@deskfleet/protocol/control"
-import { validateRelayedDesktopStart } from "./request.ts"
+import { parseControlRequest, validateRelayedDesktopStart } from "./request.ts"
 import { startControlServer as createControlServer, type ControlPeers } from "./server.ts"
 import { startDaemon } from "../daemon.ts"
 import { createMachineFixture, machineCaller, type MachineFixtureEvent } from "../fixtures/machine-caller.ts"
@@ -200,6 +200,11 @@ test("a stale discovery record can be replaced and is removed at shutdown", asyn
   await assert.rejects(readFile(path), { code: "ENOENT" })
 })
 
+test("control request validation accepts catalogList for authenticated host Open With", () => {
+  assert.deepEqual(parseControlRequest({ id: 1, method: "catalogList", params: {} }), { id: 1, method: "catalogList", params: {} })
+  assert.throws(() => parseControlRequest({ id: 1, method: "directoryList", params: { path: "/" } }), /Unknown local daemon operation/u)
+})
+
 test("relayed desktop starts treat JSON null as an omitted option and validate the rest", () => {
   // The backend forwards a client's omitted fps and bitrate as null.
   assert.deepEqual(validateRelayedDesktopStart({ peerId: "peer", displayId: 1, fps: null, bitrateBps: null }), { displayId: 1, fps: undefined, bitrateBps: undefined })
@@ -267,7 +272,7 @@ test("request validation errors retain authenticated discovery connections", asy
   const client = new Client(discovery.endpoint)
   context.after(() => client.close())
   await client.call("hello", { token: discovery.token })
-  for (const method of ["catalogList", "providerList", "terminalList", "systemStatus", "workspaceCreate", "agentOffer", "offer"]) {
+  for (const method of ["providerList", "terminalList", "systemStatus", "workspaceCreate", "agentOffer", "offer"]) {
     await assert.rejects(client.request(method, {}), /Unknown local daemon operation/u)
   }
   await assert.rejects(client.request("futureOperation", {}), /Unknown local daemon operation: futureOperation/u)
@@ -275,6 +280,23 @@ test("request validation errors retain authenticated discovery connections", asy
   await assert.rejects(client.request("permissionRequest", { permission: "unknown" }), /Unknown system permission/u)
   await assert.rejects(client.request("localClose", null), /Expected an object/u)
   assert.deepEqual(await client.call("capabilities", {}), await capabilities())
+})
+
+test("authenticated control clients can list the local catalog for accountless Open With", async context => {
+  const directory = await mkdtemp(join(tmpdir(), "df-control-catalog-"))
+  const peers = unusedPeers()
+  const server = await startControlServer(peers, directory, capabilities)
+  context.after(async () => { await server.close(); await rm(directory, { recursive: true, force: true }) })
+  const discovery = await readDaemonDiscovery(directory)
+  const blocked = new Client(discovery.endpoint)
+  const client = new Client(discovery.endpoint)
+  context.after(() => { blocked.close(); client.close() })
+  await assert.rejects(blocked.request("catalogList", {}), /Authenticate/u)
+  await client.call("hello", { token: discovery.token })
+  const catalog = await client.call("catalogList", {})
+  assert.equal(typeof catalog.machineId, "string")
+  assert.deepEqual(catalog.workspaces, [])
+  assert.deepEqual(catalog.sessions, [])
 })
 
 test("invalid framing and request IDs still disconnect, as do unauthenticated validation errors", { timeout: 15_000 }, async context => {

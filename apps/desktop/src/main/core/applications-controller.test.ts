@@ -151,14 +151,27 @@ test("accountless Open With resolves directories from the local daemon catalog w
 
 test("accountless Open With fails closed when the local catalog reader is absent", async () => {
   const f = setup()
+  delete f.account.user
   await expect(f.api.openWorkspace({ applicationId: "vscode", machineId: "local-daemon", workspaceId: "12" }))
     .rejects.toThrow("local machine")
   expect(f.rpc).not.toHaveBeenCalled()
   expect(f.launcher.open).not.toHaveBeenCalled()
 })
 
-test("omitted teamId is accepted by the IPC contract", async () => {
+test("omitted teamId still requires a Team when the client is signed in", async () => {
   const f = setup()
+  const localCatalog = vi.fn(async () => f.snapshot)
+  const api = new LocalApplicationsController(f.central, f.enrollment, f.launcher, localCatalog)
+  await expect(api.openWorkspace({ applicationId: "vscode", machineId: "local-daemon", workspaceId: "12" }))
+    .rejects.toThrow("Select a Team before opening its Workspace")
+  expect(localCatalog).not.toHaveBeenCalled()
+  expect(f.rpc).not.toHaveBeenCalled()
+  expect(f.launcher.open).not.toHaveBeenCalled()
+})
+
+test("omitted teamId is accepted by the IPC contract for accountless hosts", async () => {
+  const f = setup()
+  delete f.account.user
   const localCatalog = vi.fn(async () => f.snapshot)
   const api = new LocalApplicationsController(f.central, f.enrollment, f.launcher, localCatalog)
   await invokeApplications(api, "openWorkspace", { applicationId: "vscode", machineId: "local-daemon", workspaceId: "12" })
