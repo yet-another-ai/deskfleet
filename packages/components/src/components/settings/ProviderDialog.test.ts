@@ -401,6 +401,32 @@ test("a completed installation clears a broken custom path so Save does not re-p
   expect(save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ template: "codex", binaryPath: undefined }))
 })
 
+test("reinstall keeps a working custom path instead of clearing it", async () => {
+  vi.useFakeTimers()
+  const custom = { status: "found" as const, binaryPath: "/custom/codex", auth: "authenticated" as const, installable: true, loginAvailable: true }
+  const rediscovered = { status: "found" as const, binaryPath: "/installed/codex", auth: "authenticated" as const, installable: true, loginAvailable: true }
+  const { view, save, terminals } = await render()
+  const probe = vi.fn().mockImplementation(async (provider: { binaryPath?: string }) =>
+    provider.binaryPath === "/custom/codex" ? custom : rediscovered)
+  const install = vi.fn().mockResolvedValue({ id: "install-1", title: "Install", cwd: "/home/user", cols: 80, rows: 24, status: "running" })
+  await view.setProps({ probe, install })
+  await pick(view, "codex")
+  await flushPromises()
+  await view.get("[data-provider-advanced] > button").trigger("click")
+  await view.get('[name="provider-binary"]').setValue("/custom/codex")
+  await vi.advanceTimersByTimeAsync(300)
+  await flushPromises()
+  expect((view.get('[name="provider-binary"]').element as HTMLInputElement).value).toBe("/custom/codex")
+  expect(view.get("[data-provider-install]").text()).toMatch(/Reinstall/i)
+  await view.get("[data-provider-install]").trigger("click")
+  await flushPromises()
+  terminals.sessions.push({ id: "install-1", title: "Install", cwd: "/home/user", cols: 80, rows: 24, status: "exited", exitCode: 0 })
+  await flushPromises()
+  expect((view.get('[name="provider-binary"]').element as HTMLInputElement).value).toBe("/custom/codex")
+  await view.get("form").trigger("submit")
+  expect(save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ template: "codex", binaryPath: "/custom/codex" }))
+})
+
 test("testing the connection keeps a discovered executable", async () => {
   let finish!: (result: { agentName: string }) => void
   const { view, save, test: testConnection } = await render(undefined, undefined, vi.fn(() => new Promise(resolve => { finish = resolve })))

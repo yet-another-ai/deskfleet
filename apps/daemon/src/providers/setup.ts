@@ -73,6 +73,9 @@ function searchDirectories(setup: ProviderSetupSpec | undefined, ctx: ProviderSe
  * Resolve the executable used to spawn a provider when `binaryPath` is unset.
  * Uses the same PATH, searchDirectories, Windows extensions, validateBinary, and
  * identity selection as probe — without auth status checks — so launch matches discovery.
+ *
+ * Returns `undefined` only when no executable candidate exists (caller may fall back to a
+ * bare command name). Throws when candidates exist but none identify as this provider.
  */
 export async function resolveProviderLaunchBinary(
   input: AgentProviderInput,
@@ -83,23 +86,74 @@ export async function resolveProviderLaunchBinary(
   const plugin = getAgentPlugin(input.template)
   if (plugin?.usesBundledDefaultBinary && !input.binaryPath) return undefined
   if (input.binaryPath) return input.binaryPath
-  const ctx = await context(input, dependencies, dependencies.signal)
+
+  const controller = new AbortController()
+  const signal = dependencies.signal ? AbortSignal.any([controller.signal, dependencies.signal]) : controller.signal
+  const probeTimeout = plugin?.setup?.probeTimeoutMs?.(input) ?? 10_000
+  const timeout = dependencies.timeoutMs ?? (probeTimeout + (
+    shellEnvironmentEnabled(input.inheritShellEnvironment, dependencies.platform) ? SHELL_ENVIRONMENT_TIMEOUT_MS : 0
+  ))
+  let timer: ReturnType<typeof setTimeout>
+  const deadline = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      const error = new Error("Provider launch detection timed out. Check the executable path and try again.")
+      controller.abort(error)
+      reject(error)
+    }, timeout)
+  })
+  try {
+    return await Promise.race([resolveLaunchBinary(input, { ...dependencies, signal }, plugin), deadline])
+  } finally {
+    clearTimeout(timer!)
+    controller.abort()
+  }
+}
+
+async function resolveLaunchBinary(
+  input: AgentProviderInput,
+  dependencies: ProbeDependencies,
+  plugin: ReturnType<typeof getAgentPlugin>,
+): Promise<string | undefined> {
+  const signal = dependencies.signal
+  const ctx = await context(input, dependencies, signal)
   const setup = plugin?.setup
   const commands = [...(setup?.defaultCommands ?? [
     AGENT_PROVIDER_TEMPLATES.find(template => template.id === input.template)!.defaultBinaryPath,
   ])]
+  let rejected = false
+  let rejection: string | undefined
   for (const command of commands) {
     for (const binary of commandCandidates(command, ctx, searchDirectories(setup, ctx))) {
-      dependencies.signal?.throwIfAborted()
+      signal?.throwIfAborted()
       if (!await ctx.executable(binary)) continue
       if (!setup) return binary
-      if (setup.validateBinary?.(binary, ctx)) continue
+      const binaryRejection = setup.validateBinary?.(binary, ctx)
+      if (binaryRejection) {
+        rejected = true
+        rejection ??= binaryRejection
+        continue
+      }
       try {
         const identity = await verifyIdentity(setup, binary, ctx)
-        if (identity === undefined || identity.rejection) continue
+        if (identity === undefined) {
+          rejected = true
+          continue
+        }
+        if (identity.rejection) {
+          rejected = true
+          rejection ??= identity.rejection
+          continue
+        }
         return binary
-      } catch { /* try the next candidate */ }
+      } catch (error) {
+        if (signal?.aborted) throw error instanceof Error ? error : signal.reason
+        if (error instanceof Error && error.name === "AbortError") throw error
+        rejected = true
+      }
     }
+  }
+  if (rejected) {
+    throw new Error(rejection ?? "The executable could not be identified as this provider. Check its path or install the official CLI.")
   }
   return undefined
 }

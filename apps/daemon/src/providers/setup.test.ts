@@ -811,6 +811,52 @@ test("launch binary resolution skips candidates that fail identity like probe", 
   assert.equal(binary, "/tools/agent")
 })
 
+test("launch binary resolution throws when every candidate fails identity", async () => {
+  await assert.rejects(resolveProviderLaunchBinary(input("cursor"), {
+    platform: "linux", arch: "x64", home: "/home/someone", cwd: "/working",
+    env: { PATH: "/tools" },
+    executable: async path => path === "/tools/agent" || path === "/tools/cursor-agent",
+    run: async () => result("grok 1.0.0"),
+  }), /could not be identified as this provider/u)
+})
+
+test("launch binary resolution returns undefined only when no executable exists", async () => {
+  assert.equal(await resolveProviderLaunchBinary(input("codebuddy"), {
+    platform: "linux", arch: "x64", home: "/home/someone", cwd: "/working",
+    env: { PATH: "/empty" },
+    executable: async () => false,
+  }), undefined)
+})
+
+test("one deadline bounds launch resolution across slow candidates", async () => {
+  let signal: AbortSignal | undefined
+  await assert.rejects(resolveProviderLaunchBinary(input("codex"), {
+    platform: "linux", arch: "x64", home: "/home/someone", cwd: "/working",
+    env: { PATH: "/tools" },
+    timeoutMs: 10,
+    executable: async path => path === "/tools/codex",
+    run: (_command, _args, _env, _cwd, value) => { signal = value; return new Promise(() => {}) },
+  }), /launch detection timed out/u)
+  assert.equal(signal?.aborted, true)
+})
+
+test("launch binary resolution propagates abort during identity checks", async () => {
+  const controller = new AbortController()
+  const aborted = resolveProviderLaunchBinary(input("codex"), {
+    platform: "linux", arch: "x64", home: "/home/someone", cwd: "/working",
+    env: { PATH: "/tools" },
+    signal: controller.signal,
+    executable: async path => path === "/tools/codex",
+    run: async () => {
+      const error = new Error("aborted")
+      error.name = "AbortError"
+      controller.abort(error)
+      throw error
+    },
+  })
+  await assert.rejects(aborted, error => error instanceof Error && error.name === "AbortError")
+})
+
 test("one deadline bounds a probe across slow candidates and aborts metadata work", async () => {
   let signal: AbortSignal | undefined
   const f = fixture({ files: ["/tools/codex"] })
