@@ -12,5 +12,7 @@ export interface TerminalSignalingApi extends ChannelSignaling {
   list(): Promise<TerminalSummary[]>
   dial(options: TerminalDial): Promise<TerminalSummary>
   hangup(terminalId: string): Promise<void>
+  /** Registration-scoped invalidation when the host only signals a list change. */
+  onListChanged?(listener: () => void): () => void
   onSessionEvent(listener: (event: TerminalSessionEvent) => void): () => void
 }

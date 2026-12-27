@@ -14,6 +14,7 @@ import { accountSessionKey } from "../composables/account-session-context.ts"
 import { useFleetStore } from "../stores/fleet.ts"
 import { useLayoutStore } from "../stores/layout.ts"
 import { useTerminalsStore } from "../stores/terminals.ts"
+import { deferred } from "../test/desktop-media.ts"
 import { createTestUiShell } from "../test/ui-shell.ts"
 import RemoteControlView from "./RemoteControlView.vue"
 
@@ -287,6 +288,71 @@ test("reconciles only machine-owned shells, rejects a Session shell in the query
   await flushPromises()
   expect(hangup).toHaveBeenCalledExactlyOnceWith(shell.id)
   expect(tabIds(wrapper)).not.toContain(`terminal:${shell.id}`)
+})
+
+async function startSlowShell(loaded = true) {
+  const pending = deferred<TerminalSummary>()
+  const dial = vi.spyOn(platformClient.terminal, "dial").mockReturnValue(pending.promise)
+  const view = await setup({ sessions: [] })
+  view.terminals.loaded = loaded
+  await view.wrapper.get('[aria-label="Add window"]').trigger("click")
+  await flushPromises()
+  await new DOMWrapper(document.body).get('[data-window-type="terminal"]').trigger("click")
+  await flushPromises()
+  const id = dial.mock.calls[0]![0].terminalId
+  expect(dockApi(view.wrapper).activePanel?.id).toBe(`terminal:${id}`)
+  expect(view.wrapper.findComponent(LiveTerminalStub).exists()).toBe(false)
+  return { ...view, pending, id }
+}
+
+test("a pending shell occupies its final tab while other windows remain usable", async () => {
+  const { wrapper, terminals, pending, id } = await startSlowShell()
+  const tab = wrapper.get(`[data-window-tab-id="terminal:${id}"]`).element
+  // The list hint can race the dial response.
+  terminals.sessions = [{ ...shell, id }]
+  await selectPanel(wrapper, "files")
+  pending.resolve({ ...shell, id })
+  await flushPromises()
+  expect(dockApi(wrapper).activePanel?.id).toBe("files")
+  expect(wrapper.get(`[data-window-tab-id="terminal:${id}"]`).element).toBe(tab)
+  await selectPanel(wrapper, `terminal:${id}`)
+  expect(wrapper.getComponent(LiveTerminalStub).props("terminalId")).toBe(id)
+})
+
+test("closing during dial removes the tab immediately and hangs up the created shell exactly once", async () => {
+  const { wrapper, pending, id } = await startSlowShell()
+  const hangup = vi.spyOn(platformClient.terminal, "hangup").mockResolvedValue()
+  await wrapper.get(`[data-window-tab-id="terminal:${id}"] button`).trigger("click")
+  await flushPromises()
+  expect(tabIds(wrapper)).not.toContain(`terminal:${id}`)
+  expect(hangup).not.toHaveBeenCalled()
+  pending.resolve({ ...shell, id })
+  await flushPromises()
+  expect(hangup).toHaveBeenCalledExactlyOnceWith(id)
+  expect(tabIds(wrapper)).not.toContain(`terminal:${id}`)
+  expect(wrapper.findComponent(LiveTerminalStub).exists()).toBe(false)
+})
+
+test.each([true, false])("a failed dial removes its placeholder and reports the error (list loaded: %s)", async loaded => {
+  const { wrapper, pending, id } = await startSlowShell(loaded)
+  pending.reject(new Error("Shell unavailable"))
+  await flushPromises()
+  expect(tabIds(wrapper)).not.toContain(`terminal:${id}`)
+  expect(wrapper.get("[data-error-notice]").text()).toContain("Shell unavailable")
+})
+
+test("a slow hangup removes its tab immediately and restores it on failure", async () => {
+  const pending = deferred<void>()
+  const hangup = vi.spyOn(platformClient.terminal, "hangup").mockReturnValue(pending.promise)
+  const { wrapper } = await setup()
+  await wrapper.get(`[data-window-tab-id="terminal:${shell.id}"] button`).trigger("click")
+  await flushPromises()
+  expect(hangup).toHaveBeenCalledExactlyOnceWith(shell.id)
+  expect(tabIds(wrapper)).not.toContain(`terminal:${shell.id}`)
+  pending.reject(new Error("Hangup failed"))
+  await flushPromises()
+  expect(tabIds(wrapper)).toContain(`terminal:${shell.id}`)
+  expect(wrapper.get("[data-error-notice]").text()).toContain("Hangup failed")
 })
 
 test("removing a background machine shell closes its tab without switching away from Files", async () => {

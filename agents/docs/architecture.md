@@ -247,7 +247,7 @@ local sockets as authority. Closing signaling for recovery does not revoke an
 already authorized WebRTC connection or stop the daemon's execution.
 
 Control-plane congestion is scoped to its work, not interpreted as Machine
-offline. Each socket coalesces catalog, roster, and presence invalidations
+offline. Each socket coalesces catalog, terminal list, roster, and presence invalidations
 separately from its bounded command queue. Up to eight pending Session IDs per
 `(Team, Machine)` keep their individual hints. The ninth or an inventory
 change replaces them with one whole-Machine refresh at the first affected
@@ -297,7 +297,7 @@ registration gate; an expired request is retired without enqueueing it later.
 A batch of Session heads uses one Team membership read and one PostgreSQL
 fan-out statement. Each Session retains its own notification. The API node
 polls the inbox alongside an ordered worker with 32 waiting control slots.
-Only catalog and machine-list invalidations may pass a slow control delivery.
+Only catalog, terminal list and machine list invalidations may pass a slow control delivery.
 A disconnect is a barrier for all later notifications. A full worker queue
 applies backpressure. Lease loss cancels both futures. Inbox consumption
 remains at most once, so a heartbeat alone cannot establish that a viewer
@@ -326,6 +326,11 @@ Terminal lists retain their cached entries while reconciliation is pending or th
 machine is offline; unchanged online machines still refresh after reconciliation.
 Roster reads started before a signaling connection change are discarded. This
 reconciliation preserves already authorized peers and their live streams.
+
+Terminal changes use a separate, coalesced `terminalsChanged` hint keyed by
+Team and Machine. Clients refresh the daemon's terminal list without rebuilding
+Workspace and Session indexes. These ephemeral lists are outside the durable
+registration log and are reconciled again after signaling recovery.
 
 The daemon owns its registration's SQLite data. Central publishes the
 committed catalog, provider, schedule, Session and command changes in a
@@ -1814,6 +1819,14 @@ implicit global ignore file also require reopening. Notifications require
 `git:read` and are not Agent journal events. File status and diff results remain
 transient; Session provisioning still owns creation and deletion of managed
 worktrees.
+
+The Changes panel waits until its tab is visible before starting a new Session's
+review. Large reviews render a window of cards and tree rows, keeping the active
+inline comment mounted. Automatic expansion opens one visible file at a time
+and rechecks visibility after layout. Large patches and files with extensive
+context require explicit expansion. Each review starts a Web Worker on demand
+to prepare diff rows and syntax highlighting, and terminates it on disposal.
+After an invalidation, identical diff responses keep their rendered cards.
 
 The daemon separately projects active Sessions' GitHub repository and branch
 identities into its synchronized catalog for sidebar PR indicators. This compact

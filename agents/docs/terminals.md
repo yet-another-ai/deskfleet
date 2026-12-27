@@ -5,6 +5,9 @@ transport. Remote connections use a WebRTC DataChannel. Electron connections to
 the registered local machine use the
 [direct message channel](architecture.md#local-message-channel). Both implement
 the same DataChannel-compatible interface consumed by `TerminalClient`.
+Live views yield between placing the window, opening xterm and initializing
+the renderer. Replay waits for the final renderer and fitted dimensions.
+Hidden tabs ignore zero-sized resize observations to preserve their scrollback.
 `TerminalSurface` prefers the `@xterm/addon-webgl` renderer after the terminal opens
 and falls back to xterm's default DOM renderer when WebGL2 is unavailable,
 fails to create a context, or reports context loss. On unmount (including tab
@@ -157,12 +160,17 @@ the existing destructive hangup path. A terminal with the same cwd but different
 ownership is not stopped. Terminal creation and archive share the Session's
 admission queue, so a concurrent dial cannot leave a new process behind archive.
 
+The Session and Machine window manager reserves the final terminal ID and
+places the tab while the daemon starts the shell. A close hides the tab
+immediately and sends hangup after any pending creation completes. A failed
+hangup restores the tab if the shell still exists.
+
 Navigating away detaches the view. Losing a peer, reloading the renderer, or
 closing the window closes the transport without terminating the shell. Quitting
 the app stops the daemon it hosts, which interrupts the shell. On startup
 the client lists daemon sessions; attaching an existing ID does not spawn a new
-process. One client can control a terminal at a time. Each shell has its own tab;
-switching tabs detaches the previous view without stopping that shell. Closing
+process. One client can control a terminal at a time. Each shell has its own tab.
+The window manager keeps activated tabs attached while switching. Closing
 a shell tab with the close button or a middle-click invokes **Hang up**. It
 terminates only that shell and deletes its history. A natural shell exit reports
 its exit code and closes its tab through the same hangup path. Dedicated setup
@@ -263,12 +271,17 @@ and shows output-only metadata on non-terminal tools as text content.
 ## Wire contract and flow control
 
 `packages/protocol/src/terminal.ts` owns the provisional TypeScript contract.
-Shell lifecycle belongs to authenticated backend management: `terminalList` returns the
-catalog, `terminalDial` creates or resumes a stable terminal ID, and
+Authenticated backend management owns the shell lifecycle. `terminalList` returns
+the terminal list, `terminalDial` creates or resumes a stable terminal ID, and
 `terminalHangup` ends it. Creation uses a client-selected ID so retrying a dial
-cannot create a duplicate shell. Resume requires an existing ID. Session changes
-and hangups trigger central catalog notifications so clients refresh their tabs.
-Hangup works without a live message channel.
+cannot create a duplicate shell. Resume requires an existing ID. Hangup works
+without a live message channel.
+
+The daemon coalesces terminal list notifications for 100 ms and posts an empty
+object to `/api/daemon/terminals-changed`. The server derives the Team and
+Machine from the registration credential and sends a `terminalsChanged` hint
+to that Team. Clients read the terminal list again if a new notification
+arrives during a read. These changes never require an inventory upload.
 
 The terminal message channel carries attach, detach, input and resize requests
 plus output, replay-ready, exit and hangup events. A terminal must already exist

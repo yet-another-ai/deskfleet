@@ -80,7 +80,7 @@ export interface AgentSessionSummary {
 export type CentralEvent =
   | { type: "peerTelemetry"; event: PeerTelemetryEvent }
   | { type: "peerEvent"; peerId: string; event: Omit<DesktopEvent, "sessionId"> }
-  | Extract<ControlMessage, { type: "peerRevoked" | "catalogChanged" | "machinesChanged" | "presence" | "githubPullRequestChanged" }>
+  | Extract<ControlMessage, { type: "peerRevoked" | "catalogChanged" | "terminalsChanged" | "machinesChanged" | "presence" | "githubPullRequestChanged" }>
   | { type: "connection"; connected: boolean }
   | { type: "accountChanged" }
 

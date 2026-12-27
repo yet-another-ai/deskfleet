@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ChevronRight, Copy, Folder, FolderOpen, Search } from "@lucide/vue"
-import { computed, reactive, ref, watch } from "vue"
+import { computed, reactive, ref, useTemplateRef, watch } from "vue"
 import { useI18n } from "vue-i18n"
 import type { GitChangeKind, GitFileChange } from "@deskfleet/protocol/git"
 import UiButton from "../common/UiButton.vue"
@@ -10,6 +10,7 @@ import UiScrollArea from "../common/UiScrollArea.vue"
 import UiSearchBar from "../common/UiSearchBar.vue"
 import GitChangeFile from "./GitChangeFile.vue"
 import { gitDiffCardKey } from "./git-diff-card.ts"
+import { useGitViewport } from "./useGitViewport.ts"
 import {
   buildChangeTree,
   filterChangeTree,
@@ -113,20 +114,28 @@ const sections = computed(() => {
   return props.repositories.map((repository) => ({
     repository,
     groups: repository.groups.flatMap((group) => {
-      const tree = treeFor(repository.id, group.kind)
-      const count = flattenChangeTree(tree, {}, path => path).filter(row => row.type === "file").length
+      const rows = treeRows(repository.id, group.kind)
+      const count = filtering.value ? rows.filter(row => row.type === "file").length : group.changes.length
       if (filtering.value && count === 0) return []
-      return [{ kind: group.kind, count }]
+      return [{ kind: group.kind, count, rows }]
     }),
   })).filter(section => !filtering.value || section.groups.length > 0 || Boolean(section.repository.error))
 })
 
+const treeArea = useTemplateRef<InstanceType<typeof UiScrollArea>>("treeArea")
+const { visible: treeWindow, measure } = useGitViewport(
+  () => sections.value,
+  () => treeArea.value?.viewportElement ?? null,
+  (id, kind, row) => `${id}\0${kind}\0${row.type}\0${row.path}`,
+  32,
+)
+
 const matches = computed(() => {
   if (!filtering.value) return []
   const found: { repositoryId: string; change: GitFileChange }[] = []
-  for (const repository of props.repositories) {
-    for (const group of repository.groups) {
-      for (const row of flattenChangeTree(treeFor(repository.id, group.kind), {}, path => path)) {
+  for (const { repository, groups } of sections.value) {
+    for (const group of groups) {
+      for (const row of group.rows) {
         if (row.type === "file" && row.change) found.push({ repositoryId: repository.id, change: row.change })
       }
     }
@@ -184,51 +193,55 @@ function selectFile(repositoryId: string, change: GitFileChange): void {
       </UiButton>
     </div>
     <p v-if="filtering && !matches.length" class="m-0 px-3 py-2 text-[13px] text-ui-text-faint" role="status" data-git-tree-empty>{{ t('panel.noMatchingFiles') }}</p>
-    <UiScrollArea fade-size="sm" class="min-h-0 min-w-0 flex-1" viewport-class="px-2 pb-4">
-      <section v-for="section in sections" :key="section.repository.id" class="min-w-0">
-        <h3 v-if="repositories.length > 1" class="m-0 mb-1 truncate text-[13px] font-medium" :title="section.repository.root">{{ section.repository.root }}</h3>
-        <p v-if="section.repository.error" class="m-0 break-words text-[13px] text-ui-danger" role="alert">{{ section.repository.error }}</p>
-        <p v-else-if="!section.groups.length" class="m-0 text-[13px] text-ui-text-faint">{{ t(allViewedRepositories?.[section.repository.id] ? 'panel.allViewedHidden' : 'panel.clean') }}</p>
-        <div v-for="group in section.groups" :key="group.kind" class="mt-3" :data-kind="group.kind">
-          <h4 class="m-0 mb-1 flex items-center justify-between text-xs font-medium text-ui-text-muted"><span>{{ t(`panel.changeKind.${group.kind}`) }}</span><span data-git-group-count>{{ group.count }}</span></h4>
-          <ul>
-            <li v-for="row in treeRows(section.repository.id, group.kind)" :key="`${row.type}:${row.path}`">
-              <UiContextMenu v-if="row.type === 'directory'" :label="row.path" menu-class="w-44">
-                <button
-                  type="button"
-                  class="flex min-h-7 w-full cursor-pointer items-center gap-1 rounded-md py-0.5 pr-1.5 text-left text-[13px] text-ui-text-muted ui-motion hover:bg-ui-hover"
-                  :style="{ paddingLeft: `${6 + row.depth * 12}px` }"
-                  :aria-expanded="!row.collapsed"
-                  :aria-label="t(row.collapsed ? 'panel.expandDirectory' : 'panel.collapseDirectory', { path: row.path })"
-                  :data-git-directory="row.path"
-                  :title="row.path"
-                  @click="toggleDirectory(directoryKey(section.repository.id, group.kind, row.path))"
-                >
-                  <ChevronRight :size="14" :stroke-width="1.75" class="shrink-0 ui-motion" :class="!row.collapsed && 'rotate-90'" aria-hidden="true" />
-                  <FolderOpen v-if="!row.collapsed" :size="14" :stroke-width="1.75" class="shrink-0 text-ui-accent" aria-hidden="true" />
-                  <Folder v-else :size="14" :stroke-width="1.75" class="shrink-0 text-ui-text-muted" aria-hidden="true" />
-                  <span class="truncate">{{ row.name }}</span>
-                </button>
-                <template #menu>
-                  <UiMenuItem :icon="Copy" data-git-directory-action="copy-path" @select="copyClipboardText(row.path)">{{ t("contextMenu.copyPath") }}</UiMenuItem>
-                </template>
-              </UiContextMenu>
-              <GitChangeFile
-                v-else-if="row.change"
-                :change="row.change"
-                :repository-id="section.repository.id"
-                :depth="row.depth"
-                :selected="activeKey === cardKey(section.repository.id, row.change)"
-                :viewed="!!viewedKeys?.[cardKey(section.repository.id, row.change)]"
-                :comment-count="commentCounts?.[cardKey(section.repository.id, row.change)]"
-                :disabled="disabled"
-                @select="selectFile(section.repository.id, row.change)"
-                @toggle-viewed="emit('toggleViewed', section.repository.id, row.change)"
-              />
-            </li>
-          </ul>
-        </div>
-      </section>
+    <UiScrollArea ref="treeArea" fade-size="sm" class="min-h-0 min-w-0 flex-1" viewport-class="px-2 pb-4">
+      <div class="relative" :style="{ height: treeWindow.height }">
+        <section v-for="section in treeWindow.sections" :key="section.repository.id" class="min-w-0">
+          <div v-if="section.header" :ref="measure" v-bind="section.header" class="flow-root">
+            <h3 v-if="repositories.length > 1" class="m-0 mb-1 truncate text-[13px] font-medium" :title="section.repository.root">{{ section.repository.root }}</h3>
+            <p v-if="section.repository.error" class="m-0 break-words text-[13px] text-ui-danger" role="alert">{{ section.repository.error }}</p>
+            <p v-else-if="!section.repository.groups.length" class="m-0 text-[13px] text-ui-text-faint">{{ t(allViewedRepositories?.[section.repository.id] ? 'panel.allViewedHidden' : 'panel.clean') }}</p>
+          </div>
+          <div v-for="group in section.groups" :key="group.kind" :data-kind="group.kind">
+            <h4 v-if="group.header" :ref="measure" v-bind="group.header" class="m-0 flex items-center justify-between pb-1 pt-3 text-xs font-medium text-ui-text-muted"><span>{{ t(`panel.changeKind.${group.kind}`) }}</span><span data-git-group-count>{{ group.count }}</span></h4>
+            <ul>
+              <li v-for="{ row, key, attrs } in group.rows" :key="key" :ref="measure" v-bind="attrs">
+                <UiContextMenu v-if="row.type === 'directory'" :label="row.path" menu-class="w-44">
+                  <button
+                    type="button"
+                    class="flex min-h-7 w-full cursor-pointer items-center gap-1 rounded-md py-0.5 pr-1.5 text-left text-[13px] text-ui-text-muted ui-motion hover:bg-ui-hover"
+                    :style="{ paddingLeft: `${6 + row.depth * 12}px` }"
+                    :aria-expanded="!row.collapsed"
+                    :aria-label="t(row.collapsed ? 'panel.expandDirectory' : 'panel.collapseDirectory', { path: row.path })"
+                    :data-git-directory="row.path"
+                    :title="row.path"
+                    @click="toggleDirectory(directoryKey(section.repository.id, group.kind, row.path))"
+                  >
+                    <ChevronRight :size="14" :stroke-width="1.75" class="shrink-0 ui-motion" :class="!row.collapsed && 'rotate-90'" aria-hidden="true" />
+                    <FolderOpen v-if="!row.collapsed" :size="14" :stroke-width="1.75" class="shrink-0 text-ui-accent" aria-hidden="true" />
+                    <Folder v-else :size="14" :stroke-width="1.75" class="shrink-0 text-ui-text-muted" aria-hidden="true" />
+                    <span class="truncate">{{ row.name }}</span>
+                  </button>
+                  <template #menu>
+                    <UiMenuItem :icon="Copy" data-git-directory-action="copy-path" @select="copyClipboardText(row.path)">{{ t("contextMenu.copyPath") }}</UiMenuItem>
+                  </template>
+                </UiContextMenu>
+                <GitChangeFile
+                  v-else-if="row.change"
+                  :change="row.change"
+                  :repository-id="section.repository.id"
+                  :depth="row.depth"
+                  :selected="activeKey === cardKey(section.repository.id, row.change)"
+                  :viewed="!!viewedKeys?.[cardKey(section.repository.id, row.change)]"
+                  :comment-count="commentCounts?.[cardKey(section.repository.id, row.change)]"
+                  :disabled="disabled"
+                  @select="selectFile(section.repository.id, row.change)"
+                  @toggle-viewed="emit('toggleViewed', section.repository.id, row.change)"
+                />
+              </li>
+            </ul>
+          </div>
+        </section>
+      </div>
       <section v-for="directory in plainDirectories" :key="directory.path">
         <h3 class="m-0 mb-1 break-all text-[13px] font-medium">{{ directory.path }}</h3>
         <p v-if="directory.error" class="m-0 break-words text-[13px] text-ui-danger" role="alert">{{ directory.error }}</p>

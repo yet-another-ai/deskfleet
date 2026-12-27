@@ -199,7 +199,11 @@ test("read and signaling RPCs do not republish catalogs; resource events still s
   await flush()
   assert.deepEqual(new Map(replies.map(({ id, error }) => [id, error])), new Map([["terminalList", undefined], ["systemStatus", undefined], ["peer.close", undefined]]))
   assert.equal(catalogs(), 1, "Reading terminal lists and system status must not start a catalogChanged feedback loop")
-  for (const changed of [catalogChanged, providersChanged, terminalsChanged]) {
+  terminalsChanged(); terminalsChanged(); terminalsChanged()
+  await flush("/api/daemon/terminals-changed")
+  assert.equal(posts.filter(url => url.endsWith("/terminals-changed")).length, 1)
+  assert.equal(catalogs(), 1, "Terminal changes must not republish the machine inventory")
+  for (const changed of [catalogChanged, providersChanged]) {
     const before = catalogs()
     changed(); await flush("/api/daemon/catalog")
     assert.equal(catalogs(), before + 1)
@@ -207,11 +211,11 @@ test("read and signaling RPCs do not republish catalogs; resource events still s
   hasSession = true
   agentChanged({ sessionId: "session" }); await flush("/api/daemon/history")
   assert.equal(posts.filter(url => url.endsWith("/history")).length, 1)
-  assert.equal(catalogs(), 4)
+  assert.equal(catalogs(), 3)
   assert.equal(posts.filter(url => url.endsWith("/schedules")).length, 1, "Chat history does not republish schedules")
   schedulesChanged(); await flush("/api/daemon/schedules")
   assert.equal(posts.filter(url => url.endsWith("/schedules")).length, 2)
-  assert.equal(catalogs(), 4)
+  assert.equal(catalogs(), 3)
 })
 
 

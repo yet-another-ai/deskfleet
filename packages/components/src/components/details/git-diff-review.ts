@@ -1,8 +1,11 @@
 import type { FileResourceRequest, FileTarget } from "@deskfleet/client/files"
-import type { GitFileChange } from "@deskfleet/protocol/git"
+import type { GitFileChange, GitFileDiff } from "@deskfleet/protocol/git"
 
 export const DIFF_STAT_BLOCKS = 5
-export const LARGE_DIFF_LINES = 400
+// Even with syntax prepared off-thread, mounting hundreds of interactive
+// rows or cloning tens of thousands of context rows can stall navigation.
+export const LARGE_DIFF_LINES = 120
+const MAX_AUTO_CONTEXT_LINES = 10_000
 
 export type GitDiffCollapseReason = "large" | "generated" | "deleted"
 export type DiffStatBlock = "addition" | "deletion" | "neutral"
@@ -27,6 +30,24 @@ export function diffCollapseReason(change: GitFileChange): GitDiffCollapseReason
   if (isGeneratedPath(change.path)) return "generated"
   const lines = (change.additions ?? 0) + (change.deletions ?? 0)
   return lines > LARGE_DIFF_LINES ? "large" : undefined
+}
+
+function exceedsLines(text: string | undefined, limit: number): boolean {
+  if (!text || text.length <= limit) return false
+  let offset = 0
+  for (let i = 0; i < limit; i++) {
+    const end = text.indexOf("\n", offset)
+    if (end < 0) return false
+    offset = end + 1
+  }
+  return offset < text.length
+}
+
+/** Numstat omits hunk context and unchanged file contents. */
+export function largeDiffPayload(diff: GitFileDiff): boolean {
+  return !diff.binary && (diff.truncated || exceedsLines(diff.patch, LARGE_DIFF_LINES + 10)
+    || exceedsLines(diff.oldContent, MAX_AUTO_CONTEXT_LINES)
+    || exceedsLines(diff.newContent, MAX_AUTO_CONTEXT_LINES))
 }
 
 /** Split the five review blocks between additions and deletions. */

@@ -85,7 +85,7 @@ const windows = computed<WindowItem[]>(() =>
 const machineTerminals = computed(() => currentTarget.value
   ? terminals.sessions.filter(terminal => terminal.worktreeId === undefined && terminal.kind !== "acp")
   : [])
-const createTerminal = computed(() => currentTarget.value ? () => terminals.create() : undefined)
+const createTerminal = computed(() => currentTarget.value ? (terminalId: string) => terminals.create({ terminalId }) : undefined)
 
 const defaultActiveId = computed<string | undefined>(() => {
   if (!machine.value) return undefined

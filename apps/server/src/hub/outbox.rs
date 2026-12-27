@@ -270,6 +270,7 @@ fn is_hint(message: &ControlMessage) -> bool {
     matches!(
         message,
         ControlMessage::CatalogChanged { .. }
+            | ControlMessage::TerminalsChanged { .. }
             | ControlMessage::MachinesChanged { .. }
             | ControlMessage::Presence { .. }
             | ControlMessage::GithubPullRequestChanged { .. }
@@ -292,6 +293,16 @@ fn same_hint(previous: &ControlMessage, incoming: &ControlMessage) -> bool {
                 team_id: c,
                 machine_id: d,
                 ..
+            },
+        )
+        | (
+            ControlMessage::TerminalsChanged {
+                team_id: a,
+                machine_id: b,
+            },
+            ControlMessage::TerminalsChanged {
+                team_id: c,
+                machine_id: d,
             },
         )
         | (

@@ -5,6 +5,8 @@ import { defineComponent, nextTick, ref } from "vue"
 import { afterEach, beforeEach, expect, test, vi } from "vitest"
 import { i18n } from "../../i18n/index.ts"
 import { APPEARANCE_STORAGE_KEY, useAppearanceStore } from "../../stores/appearance.ts"
+import { deferred } from "../../test/desktop-media.ts"
+import * as scheduling from "../../services/yield-to-main.ts"
 
 let pinia: ReturnType<typeof createPinia>
 const savedPlugins = [...config.global.plugins]
@@ -145,6 +147,31 @@ test("opens a read-only xterm.js terminal that fits its container", () => {
   expect(webgl!.loseContext).toHaveBeenCalledOnce()
   expect(webgl!._renderer._gl.getExtension).toHaveBeenCalledWith("WEBGL_lose_context")
   expect(terminal!.dispose).toHaveBeenCalledOnce()
+})
+
+test.each(["layout", "renderer", "ready"])("deferred opening can stop at %s without creating late attachments", async phase => {
+  const layout = deferred<void>(), renderer = deferred<void>()
+  const schedule = vi.spyOn(scheduling, "yieldToMain").mockReturnValueOnce(layout.promise).mockReturnValueOnce(renderer.promise)
+  const before = webglAddons.length
+  const wrapper = mount(TerminalSurface, { props: { deferOpen: true } })
+  const terminal = terminals.at(-1)!
+  try {
+    expect(terminal.open).not.toHaveBeenCalled()
+    if (phase === "layout") wrapper.unmount()
+    layout.resolve()
+    await nextTick()
+    expect(terminal.open).toHaveBeenCalledTimes(phase === "layout" ? 0 : 1)
+    expect(webglAddons).toHaveLength(before)
+    expect(wrapper.emitted("ready")).toBeUndefined()
+    if (phase === "renderer") wrapper.unmount()
+    renderer.resolve()
+    await nextTick()
+    expect(webglAddons).toHaveLength(phase === "ready" ? before + 1 : before)
+    expect(wrapper.emitted("ready")?.length ?? 0).toBe(phase === "ready" ? 1 : 0)
+  } finally {
+    if (wrapper.exists()) wrapper.unmount()
+    schedule.mockRestore()
+  }
 })
 
 test("keeps the default renderer when WebGL fails to attach", () => {

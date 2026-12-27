@@ -7,6 +7,7 @@ import type { CatalogDirectory, CatalogSnapshot, CatalogWorktree, CatalogWorkspa
 import type { LocalDesktopTarget } from "@deskfleet/client/desktop-media"
 import { applySessionChanges, type SyncBatch } from "@deskfleet/client/registration-sync"
 import { useMachinePreview, type SidebarSession } from "../services/machine-preview.ts"
+import type { TerminalSummary } from "@deskfleet/protocol/terminal"
 import type { AgentSessionSummary, MachineSummary, TerminalSessionSummary, WorkspaceSummary, WorktreeSummary } from "./fleet-types.ts"
 import { useAccountSession } from "../composables/useAccountSession.ts"
 import { captureAnalyticsContext } from "../services/analytics.ts"
@@ -41,43 +42,6 @@ export interface TerminalLocation {
   session?: AgentSessionSummary
   worktree?: WorktreeSummary
   terminal: TerminalSessionSummary
-}
-
-function* worktreeLocations(machines: MachineSummary[]): Generator<WorktreeLocation> {
-  for (const machine of machines) {
-    for (const session of machine.sessions) if (session.worktree) yield { machine, session, worktree: session.worktree }
-    for (const workspace of machine.workspaces) {
-      for (const session of workspace.sessions) if (session.worktree) yield { machine, workspace, session, worktree: session.worktree }
-    }
-  }
-}
-function* terminalLocations(machines: MachineSummary[]): Generator<TerminalLocation> {
-  for (const machine of machines) {
-    for (const terminal of machine.terminals) yield { machine, terminal }
-    for (const session of machine.sessions) {
-      for (const terminal of session.worktree?.terminals ?? []) yield { machine, session, worktree: session.worktree, terminal }
-    }
-    for (const workspace of machine.workspaces) {
-      for (const terminal of workspace.terminals) yield { machine, workspace, terminal }
-      for (const session of workspace.sessions) {
-        for (const terminal of session.worktree?.terminals ?? []) yield { machine, workspace, session, worktree: session.worktree, terminal }
-      }
-    }
-  }
-}
-function worktreeSummary(value: CatalogWorktree): WorktreeSummary {
-  return { id: value.id, directories: value.directories.map(directory => ({ ...directory, git: undefined })), terminals: [] }
-}
-function workspaceSummary(value: CatalogWorkspace): WorkspaceSummary {
-  const main = value.worktrees.find(worktree => worktree.sessionId === undefined)
-  return {
-    id: value.id,
-    name: value.name,
-    trusted: Boolean(value.trusted),
-    directories: main?.directories.map(directory => ({ ...directory, git: undefined })) ?? [],
-    sessions: value.worktrees.flatMap(worktree => worktree.sessionId === undefined ? [] : [{ id: worktree.sessionId, worktree: worktreeSummary(worktree) }]),
-    terminals: [],
-  }
 }
 
 /** Selected machine resources; database IDs and connection targets have separate identities. */
@@ -130,17 +94,38 @@ export const useFleetStore = defineStore("fleet", () => {
   watch(() => catalog.value?.sessionArchiveStates, states => {
     if (states) agents.reconcileArchiveStates(states)
   }, { immediate: true })
-  // Ownership changes rebuild these indexes; streaming metadata does not rescan terminals.
-  const terminalsByWorktree = computed(() => {
-    const groups = new Map<string | undefined, TerminalSessionSummary[]>()
+  // Only consumers reading terminals should depend on this index. A shell
+  // opening or closing must not invalidate every Session and workspace.
+  const terminalIndex = computed(() => {
+    const byId = new Map<string, TerminalSummary>()
+    const byWorktree = new Map<string | undefined, TerminalSessionSummary[]>()
     for (const terminal of terminals.sessions) {
+      byId.set(terminal.id, terminal)
       const id = terminal.worktreeId
-      const group = groups.get(id)
+      const group = byWorktree.get(id)
       if (group) group.push(terminal)
-      else groups.set(id, [terminal])
+      else byWorktree.set(id, [terminal])
     }
-    return groups
+    return { byId, byWorktree }
   })
+  function worktreeSummary({ id, directories }: CatalogWorktree): WorktreeSummary {
+    return {
+      id,
+      directories: directories.map(directory => ({ ...directory, git: undefined })),
+      get terminals() { return terminalIndex.value.byWorktree.get(id) ?? [] },
+    }
+  }
+  function workspaceSummary(value: CatalogWorkspace): WorkspaceSummary {
+    const main = value.worktrees.find(worktree => worktree.sessionId === undefined)
+    return {
+      id: value.id,
+      name: value.name,
+      trusted: Boolean(value.trusted),
+      directories: main?.directories.map(directory => ({ ...directory, git: undefined })) ?? [],
+      sessions: value.worktrees.flatMap(worktree => worktree.sessionId === undefined ? [] : [{ id: worktree.sessionId, worktree: worktreeSummary(worktree) }]),
+      terminals: [],
+    }
+  }
   const importedWorktrees = computed(() => {
     const trees = new Map<string, CatalogWorktree>()
     if (!workspaceMode.value) return trees
@@ -185,9 +170,6 @@ export const useFleetStore = defineStore("fleet", () => {
       })
     }
     workspace.sessions = [...summaries.values()]
-    for (const session of workspace.sessions) {
-      if (session.worktree) session.worktree.terminals = terminalsByWorktree.value.get(session.worktree.id) ?? []
-    }
     return workspace
   }))
   const machineSessions = computed(() => {
@@ -207,11 +189,7 @@ export const useFleetStore = defineStore("fleet", () => {
         lastCompletedSeq: metadata.lastCompletedSeq, lastReadSeq: metadata.lastReadSeq, markedUnreadSeq: metadata.markedUnreadSeq,
       })
     }
-    const values = [...summaries.values()]
-    for (const session of values) {
-      if (session.worktree) session.worktree.terminals = terminalsByWorktree.value.get(session.worktree.id) ?? []
-    }
-    return values
+    return [...summaries.values()]
   })
   const machines = computed<MachineSummary[]>(() => [{
     id: targetId, name: localDesktopTarget.value.name, online: localDesktopTarget.value.online,
@@ -219,7 +197,7 @@ export const useFleetStore = defineStore("fleet", () => {
     // The server transport also connects this client's own daemon.
     local: account ? account.localMachineId.value === targetId : target?.local ?? true,
     lastSeen: target?.lastSeen,
-    terminals: terminalsByWorktree.value.get(undefined) ?? [],
+    get terminals() { return terminalIndex.value.byWorktree.get(undefined) ?? [] },
     sessions: machineSessions.value,
     workspaces: workspaces.value,
   }])
@@ -248,12 +226,6 @@ export const useFleetStore = defineStore("fleet", () => {
     for (const machine of machines.value) {
       const workspace = machine.workspaces.find(({ id }) => id === workspaceId)
       if (workspace) return { machine, workspace }
-    }
-    return null
-  }
-  function findWorktree(worktreeId: string | null): WorktreeLocation | null {
-    for (const location of worktreeLocations(machines.value)) {
-      if (location.worktree.id === worktreeId) return location
     }
     return null
   }
@@ -564,26 +536,35 @@ export const useFleetStore = defineStore("fleet", () => {
     catalog.value!.workspaces = catalog.value!.workspaces.filter(workspace => workspace.id !== id)
     reconcileTarget()
   }
-  const sessionLocations = computed(() => {
-    const locations = new Map<string, SessionLocation>()
+  const locationIndex = computed(() => {
+    const bySession = new Map<string, SessionLocation>()
+    const byWorktree = new Map<string, WorktreeLocation>()
+    function add(machine: MachineSummary, session: AgentSessionSummary, workspace?: WorkspaceSummary) {
+      const { worktree } = session
+      const location = worktree ? { machine, workspace, session, worktree } : { machine, workspace, session }
+      if (!bySession.has(session.id)) bySession.set(session.id, location)
+      if (location.worktree && !byWorktree.has(location.worktree.id)) byWorktree.set(location.worktree.id, location)
+    }
     for (const machine of machines.value) {
-      for (const session of machine.sessions) locations.set(session.id, { machine, session, worktree: session.worktree })
+      for (const session of machine.sessions) add(machine, session)
       for (const workspace of machine.workspaces) {
-        for (const session of workspace.sessions) {
-          if (!locations.has(session.id)) locations.set(session.id, { machine, workspace, session, worktree: session.worktree })
-        }
+        for (const session of workspace.sessions) add(machine, session, workspace)
       }
     }
-    return locations
+    return { bySession, byWorktree }
   })
   function findSession(sessionId: string): SessionLocation | null {
-    return sessionLocations.value.get(sessionId) ?? null
+    return locationIndex.value.bySession.get(sessionId) ?? null
+  }
+  function findWorktree(worktreeId: string | null): WorktreeLocation | null {
+    return worktreeId === null ? null : locationIndex.value.byWorktree.get(worktreeId) ?? null
   }
   function findTerminal(id: string): TerminalLocation | null {
-    for (const location of terminalLocations(machines.value)) {
-      if (location.terminal.id === id) return location
-    }
-    return null
+    const terminal = terminalIndex.value.byId.get(id)
+    if (!terminal) return null
+    if (terminal.worktreeId === undefined) return { machine: machines.value[0]!, terminal }
+    const owner = findWorktree(terminal.worktreeId)
+    return owner ? { ...owner, terminal } : null
   }
   function findMachine(id: string): MachineSummary | null { return machines.value.find(machine => machine.id === id) ?? null }
   function isCollapsed(id: string): boolean { return collapsedMachineIds.value.has(id) }

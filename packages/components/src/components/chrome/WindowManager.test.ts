@@ -15,6 +15,7 @@ import { useLayoutStore } from "../../stores/layout.ts"
 import { openPreviewFromAction } from "../../stores/previews.ts"
 import { useTerminalsStore } from "../../stores/terminals.ts"
 import { catalogFixture, sessionId, sessionWorktreeId, workspaceId } from "../../test/catalog.ts"
+import { deferred } from "../../test/desktop-media.ts"
 import { createTestUiShell, type TestUiShellContext } from "../../test/ui-shell.ts"
 import SessionWorkspaceView from "../../views/SessionWorkspaceView.vue"
 
@@ -117,7 +118,7 @@ test.each(["darwin", "web"] as const)("%s keeps the right side of session header
   expect(wrapper.get("[data-window-toolbar-group]").classes().includes("pl-20")).toBe(platform === "darwin")
 })
 
-test("seeds an inactive desktop tab beside Changes and streams only while its tab is visible", async () => {
+test("Changes and Desktops follow their group's visible tab even when Chat has focus", async () => {
   const { wrapper, api } = await setup()
   const desktop = api.getPanel("desktops")!
   const changes = api.getPanel("changes")!
@@ -126,22 +127,49 @@ test("seeds an inactive desktop tab beside Changes and streams only while its ta
   expect(desktop.api.group).not.toBe(chat.api.group)
   expect(changes.api.isVisible).toBe(true)
   expect(desktop.api.isVisible).toBe(false)
+  const review = wrapper.getComponent({ name: "ChangesPanel" })
+  expect(review.props("active")).toBe(true)
   expect(wrapper.find('[data-session-desktops][data-active="true"]').exists()).toBe(false)
 
   desktop.api.setActive()
   await flushPromises()
+  expect(review.props("active")).toBe(false)
   expect(wrapper.get("[data-session-desktops]").attributes("data-session-id")).toBe(sessionId)
   expect(wrapper.get("[data-session-desktops]").attributes("data-active")).toBe("true")
   chat.api.setActive()
   await flushPromises()
   expect(wrapper.get("[data-session-desktops]").attributes("data-active")).toBe("true")
   changes.api.setActive()
+  chat.api.setActive()
   await flushPromises()
+  expect(review.props("active")).toBe(true)
   expect(wrapper.find('[data-session-desktops][data-active="true"]').exists()).toBe(false)
   desktop.api.setActive()
   desktop.api.group.api.setVisible(false)
   await flushPromises()
   expect(wrapper.find('[data-session-desktops][data-active="true"]').exists()).toBe(false)
+})
+
+test("a pending terminal and its late errors stay in the Session that requested it", async () => {
+  const { api, wrapper, pinia } = await setup()
+  const terminals = useTerminalsStore(pinia)
+  const pending = deferred<Awaited<ReturnType<typeof terminals.create>>>()
+  const create = vi.spyOn(terminals, "create").mockReturnValue(pending.promise)
+  const chat = wrapper.get('[data-window-tab-id="chat"]').element.closest(".dv-groupview")!
+  await new DOMWrapper(chat).get('[aria-label="Add window"]').trigger("click")
+  await flushPromises()
+  await new DOMWrapper(document.body).get('[data-window-type="terminal"]').trigger("click")
+  await flushPromises()
+  const options = create.mock.calls[0]![0]!
+  expect(options.worktreeId).toBe(sessionWorktreeId)
+  expect(api.activePanel?.id).toBe(`terminal:${options.terminalId}`)
+  await wrapper.setProps({ sessionId: "next" })
+  await flushPromises()
+  expect(api.getPanel(`terminal:${options.terminalId}`)).toBeUndefined()
+  pending.reject(new Error("Old shell unavailable"))
+  await flushPromises()
+  expect(wrapper.find("[data-error-notice]").exists()).toBe(false)
+  expect(api.activePanel?.id).toBe("chat")
 })
 
 test("a shell that exits closes its window automatically", async () => {

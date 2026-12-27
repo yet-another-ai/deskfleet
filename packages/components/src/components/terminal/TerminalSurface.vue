@@ -13,6 +13,7 @@ import { useI18n } from "vue-i18n"
 import { DEFAULT_TERMINAL_FONT } from "@deskfleet/client/appearance"
 import type { TerminalColors } from "@deskfleet/client/terminal-theme"
 import { usePlatformClient } from "../../composables/usePlatformClient.ts"
+import { yieldToMain } from "../../services/yield-to-main.ts"
 import { useAppearanceStore } from "../../stores/appearance.ts"
 import UiContextMenu from "../common/UiContextMenu.vue"
 import { copyClipboardText, UiMenuItem, UiMenuSeparator } from "../common/ui-menu.ts"
@@ -30,6 +31,8 @@ const IMAGE_ADDON_OPTIONS = {
 } as const
 
 const props = withDefaults(defineProps<{
+  /** Live shells wait for ready before replay, so setup can span multiple tasks. */
+  deferOpen?: boolean
   /** Written once when the terminal opens; `\n` becomes a new line. */
   banner?: string
   /** Whether the connected session has finished replay and is live. */
@@ -179,6 +182,7 @@ function closeTextSelect(): void {
 }
 
 const fit = new FitAddon()
+let rendererReady = false
 const terminal = new Terminal({
   // The official ligatures addon uses the character-joiner API.
   allowProposedApi: true,
@@ -317,7 +321,7 @@ function releaseImageAddon(): void {
   imageAddon = undefined
 }
 function updateLigatures(): void {
-  if (!terminal.element) return
+  if (!rendererReady || !terminal.element) return
   if (ligatures.value && !ligaturesAddon) {
     ligaturesAddon = new LigaturesAddon({ fontFeatureSettings: '"calt" on, "liga" on' })
     terminal.loadAddon(ligaturesAddon)
@@ -354,23 +358,34 @@ watch(fontFamily, (fontFamily) => {
     ligaturesAddon = undefined
   }
   updateLigatures()
-  if (container.value) fit.fit()
+  if (rendererReady && container.value) fit.fit()
 })
 watch(ligatures, updateLigatures)
 watch(xtermTheme, value => { terminal.options.theme = value })
 
-onMounted(() => {
-  terminal.open(container.value!)
+onMounted(async () => {
+  // Separate the window layout, xterm's DOM measurements and GPU setup.
+  // A tab closed during either yield must not attach or allocate a context.
+  if (props.deferOpen) await yieldToMain()
+  if (!container.value) return
+  terminal.open(container.value)
+  if (props.deferOpen) await yieldToMain()
+  if (!container.value) return
   // WebGL needs the opened terminal element; attach before ligatures so joiners bind to the active renderer.
   attachWebglRenderer()
   attachImageAddon()
+  rendererReady = true
   updateLigatures()
   fit.fit()
   if (props.banner && !canWrite.value) terminal.write("\x1b[?25l")
   if (props.banner) terminal.write(props.banner.replaceAll("\n", "\r\n"))
   emit("ready", { cols: terminal.cols, rows: terminal.rows })
 })
-useResizeObserver(container, () => fit.fit())
+useResizeObserver(container, ([entry]) => {
+  // Hidden tabs have no usable size. Fitting to 2×1 would reflow the entire
+  // scrollback twice and resize the PTY while its view is detached.
+  if (rendererReady && entry && entry.contentRect.width > 0 && entry.contentRect.height > 0) fit.fit()
+})
 onBeforeUnmount(() => {
   stopLongPress()
   clearEntryTouchWait()

@@ -4,7 +4,7 @@ import type { LocalEnrollment } from "@deskfleet/client/central"
 import { remoteMachineClient } from "@deskfleet/client/remote"
 import { createPinia, getActivePinia, setActivePinia } from "pinia"
 import { flushPromises } from "@vue/test-utils"
-import { createApp } from "vue"
+import { computed, createApp } from "vue"
 import { afterEach, beforeEach, expect, test, vi } from "vitest"
 import { catalogFixture, sessionId, sessionWorktreeId, mainWorktreeId, workspaceId } from "../test/catalog.ts"
 import { createMachinePreview, machinePreviewKey } from "../services/machine-preview.ts"
@@ -202,6 +202,47 @@ test("terminal ownership follows live changes and survives catalog refreshes", a
   expect(store.findTerminal("machine-terminal")).toBeNull()
   expect(store.findTerminal("session-terminal")).toBeNull()
   expect(store.findWorktree(sessionWorktreeId)?.worktree.terminals).toEqual([])
+})
+
+test("terminal updates reach their owners without rebuilding the Session tree", async () => {
+  const store = setup()
+  const snapshot = catalogFixture()
+  snapshot.sessions = [{ id: "41", sessionId: "40", directories: [{ path: "/home/demo" }] }]
+  vi.mocked(platformClient.catalog.list).mockResolvedValue(snapshot)
+  await store.refreshLocalCatalog()
+  const terminals = useTerminalsStore()
+  const machines = store.machines
+  const workspaceSession = store.findSession(sessionId)!
+  const machineSession = store.findSession("40")!
+  const ids = computed(() => [
+    machines[0]!.terminals.map(shell => shell.id),
+    workspaceSession.worktree!.terminals.map(shell => shell.id),
+    machineSession.worktree!.terminals.map(shell => shell.id),
+  ])
+  const owner = computed(() => store.findTerminal("shell")?.session)
+  expect(ids.value).toEqual([[], [], []])
+  expect(owner.value).toBeUndefined()
+
+  const shell = { id: "shell", title: "shell", cwd: "/home/demo", cols: 80, rows: 24, status: "running" as const }
+  terminals.sessions.push(shell)
+  expect(store.machines).toBe(machines)
+  expect(ids.value).toEqual([["shell"], [], []])
+  expect(store.findTerminal(shell.id)?.machine).toBe(machines[0])
+  terminals.sessions[0] = { ...shell, worktreeId: sessionWorktreeId }
+  expect(owner.value).toBe(workspaceSession.session)
+  expect(ids.value).toEqual([[], ["shell"], []])
+  terminals.sessions[0] = { ...shell, worktreeId: sessionWorktreeId, cols: 100 }
+  expect(store.findSession(sessionId)).toBe(workspaceSession)
+  expect(store.findWorktree(sessionWorktreeId)?.worktree).toBe(workspaceSession.worktree)
+  terminals.sessions[0]!.worktreeId = "41"
+  expect(owner.value).toBe(machineSession.session)
+  expect(ids.value).toEqual([[], [], ["shell"]])
+  terminals.sessions[0]!.worktreeId = "missing"
+  expect(store.findTerminal(shell.id)).toBeNull()
+  expect(ids.value).toEqual([[], [], []])
+  terminals.sessions = []
+  expect(store.machines).toBe(machines)
+  expect(store.findSession("40")).toBe(machineSession)
 })
 
 test("machine and workspace session summaries follow shared completion and read markers", async () => {

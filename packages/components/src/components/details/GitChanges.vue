@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { ListTree, LoaderCircle, RefreshCw } from "@lucide/vue"
-import { useElementSize, useIntersectionObserver } from "@vueuse/core"
+import { useElementSize, useIntersectionObserver, useRafFn } from "@vueuse/core"
 import { getActivePinia } from "pinia"
 import { SplitterGroup, SplitterPanel, SplitterResizeHandle } from "reka-ui"
-import { computed, nextTick, reactive, ref, shallowRef, useTemplateRef, watch } from "vue"
+import { computed, nextTick, reactive, ref, shallowRef, triggerRef, useTemplateRef, watch } from "vue"
 import { useI18n } from "vue-i18n"
 import type { GitChangeKind, GitChangesMode, GitFileChange } from "@deskfleet/protocol/git"
 import { pendingCommentLocate } from "../../composables/useInlineComments.ts"
@@ -20,7 +20,9 @@ import GitChangesToolbar from "./GitChangesToolbar.vue"
 import GitCheckout from "./GitCheckout.vue"
 import GitDiffCard from "./GitDiffCard.vue"
 import { gitDiffCardKey } from "./git-diff-card.ts"
-import { diffCollapseReason, gitChangeFingerprint, gitFileResourceRequest } from "./git-diff-review.ts"
+import { diffCollapseReason, gitChangeFingerprint, gitFileResourceRequest, largeDiffPayload } from "./git-diff-review.ts"
+import { useGitDiffWorker } from "./useGitDiffWorker.ts"
+import { useGitViewport } from "./useGitViewport.ts"
 
 const props = defineProps<{ sessionId: string; enabled: boolean; machineId?: string }>()
 const { t } = useI18n()
@@ -29,6 +31,7 @@ const { width: panelWidth } = useElementSize(root)
 const modes: GitChangesMode[] = ["base", "uncommitted"]
 const mode = ref<GitChangesMode>("base")
 const ignoreWhitespace = ref(false)
+const prepareDiff = useGitDiffWorker()
 const { snapshot, changes, loading, error, connected, cards, expand, collapse, refresh } = useSessionGit(
   () => props.sessionId,
   () => props.enabled,
@@ -41,6 +44,7 @@ const treeChosen = ref(false)
 const expanded = reactive<Record<string, true>>({})
 const viewed = reactive<Record<string, true>>({})
 const autoExpandAttempted = new Set<string>()
+const largePayloads = reactive(new Set<string>())
 const changeFingerprints = new Map<string, string>()
 const viewMode = ref<"unified" | "split">("unified")
 const wrap = ref(false)
@@ -56,8 +60,11 @@ watch(mode, () => {
   for (const key of Object.keys(expanded)) delete expanded[key]
   for (const key of Object.keys(viewed)) delete viewed[key]
   autoExpandAttempted.clear()
+  largePayloads.clear()
   changeFingerprints.clear()
   activeCardKey.value = null
+  opening = undefined
+  revealed = undefined
   visibleCards.clear()
 })
 const repositories = computed(() => snapshot.value?.repositories.map(repository => ({
@@ -124,10 +131,12 @@ async function submitReview(): Promise<void> {
 
 const cardsArea = useTemplateRef<InstanceType<typeof UiScrollArea>>("cardsArea")
 const cardElements = new Map<string, HTMLElement>()
-const observedCards = shallowRef<HTMLElement[]>([])
+const observedCards = shallowRef(cardElements)
 const cardKeyByElement = new WeakMap<Element, string>()
 const visibleCards = new Map<string, IntersectionObserverEntry>()
 const activeCardKey = ref<string | null>(null)
+let opening: string | undefined
+let revealed: string | undefined
 
 function cardKey(repositoryId: string, change: GitFileChange): string {
   return gitDiffCardKey(repositoryId, change.path, change.kind)
@@ -150,6 +159,19 @@ const visibleEntries = computed(() => {
   }
   return entries
 })
+const { visible: cardWindow, windowed, measure, scrollToKey } = useGitViewport(
+  () => visibleRepositories.value.map(repository => ({
+    repository,
+    groups: repository.groups.map(group => ({ kind: group.kind, count: group.changes.length, rows: group.changes })),
+  })),
+  () => cardsArea.value?.viewportElement ?? null,
+  (id, _, change) => cardKey(id, change),
+  50,
+  () => {
+    const origin = reviewThreads.value.find(thread => thread.id === inlineComments?.activeThreadId)?.anchor.origin
+    if (origin?.kind === "git-diff") return gitDiffCardKey(origin.repositoryId, origin.path, origin.changeKind)
+  },
+)
 const viewedCount = computed(() => {
   let count = 0
   for (const key of cardLookup.value.keys()) if (viewed[key]) count++
@@ -161,30 +183,35 @@ const allExpanded = computed(() => visibleEntries.value.length > 0 && expandedCo
 const fileTarget = useFileTarget(() => props.machineId)
 const { openResourceFromAction } = usePreviewActions()
 
-function pickActiveCard(): void {
-  let top: { key: string; top: number } | undefined
-  for (const [key, entry] of visibleCards) {
-    if (!cardElements.has(key)) {
-      visibleCards.delete(key)
-      continue
-    }
-    if (!top || entry.boundingClientRect.top < top.top) top = { key, top: entry.boundingClientRect.top }
-  }
-  if (top) activeCardKey.value = top.key
-}
-
-useIntersectionObserver(observedCards, (entries) => {
+useIntersectionObserver(() => [...observedCards.value.values()], (entries) => {
   for (const entry of entries) {
     const key = cardKeyByElement.get(entry.target)
-    if (!key) continue
-    if (entry.isIntersecting && cardElements.get(key) === entry.target) {
+    if (!key || cardElements.get(key) !== entry.target) continue
+    if (entry.isIntersecting) {
       visibleCards.set(key, entry)
-      autoExpandCard(key)
     } else {
       visibleCards.delete(key)
     }
   }
-  pickActiveCard()
+  const ordered = [...visibleCards].sort((a, b) => a[1].boundingClientRect.top - b[1].boundingClientRect.top)
+  if (revealed && !visibleCards.has(revealed)) revealed = undefined
+  if (ordered.length) activeCardKey.value = revealed ?? ordered[0]![0]
+  // Opening the first diff often pushes most of the other headers out of
+  // view. Wait for its actual layout before requesting another file.
+  if (opening && visibleCards.has(opening)) return
+  opening = undefined
+  if (!connected.value) return
+  // At the end of the list a jump can't align the target to the top. Opening
+  // a preceding file would push the requested diff right back off screen.
+  const start = revealed ? ordered.findIndex(([key]) => key === revealed) + 1 : 0
+  for (const [key] of ordered.slice(start)) {
+    if (viewed[key] || expanded[key] || autoExpandAttempted.has(key)) continue
+    const target = cardLookup.value.get(key)
+    if (!target || diffCollapseReason(target.change)) continue
+    opening = key
+    openCard(target.repositoryId, target.change)
+    break
+  }
 }, {
   root: () => cardsArea.value?.viewportElement ?? null,
   rootMargin: "0px",
@@ -203,14 +230,17 @@ function rememberCard(key: string, instance: { element: HTMLElement | null } | n
     cardElements.set(key, element)
     cardKeyByElement.set(element, key)
   }
-  observedCards.value = [...cardElements.values()]
-  pickActiveCard()
+  triggerRef(observedCards)
 }
-function autoExpandCard(key: string): void {
-  if (!connected.value || viewed[key] || expanded[key] || autoExpandAttempted.has(key)) return
-  const target = cardLookup.value.get(key)
-  if (!target || diffCollapseReason(target.change)) return
-  openCard(target.repositoryId, target.change)
+// Virtual rows move on the frame after ResizeObserver measures the new diff.
+// Sample intersections after those positions reach the DOM.
+const sampleLayout = useRafFn(() => triggerRef(observedCards), { immediate: false, once: true })
+const waitForMeasurement = useRafFn(sampleLayout.resume, { immediate: false, once: true })
+function cardReady(key: string): void {
+  if (key !== opening) return
+  opening = undefined
+  if (windowed.value) waitForMeasurement.resume()
+  else triggerRef(observedCards)
 }
 function openCard(repositoryId: string, change: GitFileChange): void {
   const key = cardKey(repositoryId, change)
@@ -220,10 +250,21 @@ function openCard(repositoryId: string, change: GitFileChange): void {
 }
 function collapseCard(repositoryId: string, change: GitFileChange): void {
   const key = cardKey(repositoryId, change)
+  if (key === revealed) revealed = undefined
   autoExpandAttempted.add(key)
   delete expanded[key]
   collapse(repositoryId, change.path, change.kind)
+  cardReady(key)
 }
+watch(cards, current => {
+  const key = opening
+  if (!key || key === revealed) return
+  const diff = current.get(key)?.diff
+  const target = cardLookup.value.get(key)
+  if (!diff || !target || !largeDiffPayload(diff)) return
+  largePayloads.add(key)
+  collapseCard(target.repositoryId, target.change)
+})
 function toggleCard(repositoryId: string, change: GitFileChange): void {
   if (expanded[cardKey(repositoryId, change)]) collapseCard(repositoryId, change)
   else openCard(repositoryId, change)
@@ -251,11 +292,14 @@ function reveal(repositoryId: string, change: GitFileChange): void {
   if (unhide) hideViewed.value = false
   openCard(repositoryId, change)
   activeCardKey.value = key
-  if (unhide) {
-    void nextTick(() => { cardElements.get(key)?.scrollIntoView({ block: "start" }) })
-    return
+  revealed = key
+  const scroll = () => {
+    const element = cardElements.get(key)
+    if (element) element.scrollIntoView({ block: "start" })
+    else scrollToKey(key)
   }
-  cardElements.get(key)?.scrollIntoView({ block: "start" })
+  if (unhide || !cardElements.has(key)) void nextTick(scroll)
+  else scroll()
 }
 function canViewFile(change: GitFileChange): boolean {
   return change.status !== "deleted" && Boolean(fileTarget.value)
@@ -291,6 +335,7 @@ watch(repositories, (next) => {
     delete viewed[key]
     delete expanded[key]
     autoExpandAttempted.delete(key)
+    largePayloads.delete(key)
   }
   changeFingerprints.clear()
   for (const [key, fingerprint] of nextFingerprints) changeFingerprints.set(key, fingerprint)
@@ -369,33 +414,39 @@ watch(repositories, (next) => {
           </template>
           <SplitterPanel id="git-cards-panel" :order="2" class="min-w-0">
             <UiScrollArea ref="cardsArea" data-git-cards class="h-full min-h-0 min-w-0 flex-1" viewport-class="px-3 pb-4">
-              <section v-for="repository in visibleRepositories" :key="repository.id" :data-repository="repository.id" class="min-w-0">
-                <GitCheckout :root="repository.root" :branch="repository.branch" :head="repository.head" :base-branch="repository.baseBranch" />
-                <p v-if="repository.error" class="m-0 break-words text-[13px] text-ui-danger" role="alert">{{ repository.error }}</p>
-                <p v-else-if="!repository.changes.length" class="m-0 text-[13px] text-ui-text-faint">{{ t(allViewedRepositories[repository.id] ? 'panel.allViewedHidden' : 'panel.clean') }}</p>
-                <div v-for="group in repository.groups" :key="group.kind" class="mt-3" :data-kind="group.kind">
-                  <h4 class="m-0 mb-1 flex items-center justify-between text-xs font-medium text-ui-text-muted"><span>{{ t(`panel.changeKind.${group.kind}`) }}</span><span>{{ group.changes.length }}</span></h4>
-                  <GitDiffCard
-                    v-for="change in group.changes"
-                    :key="cardKey(repository.id, change)"
-                    :ref="(instance) => rememberCard(cardKey(repository.id, change), instance as { element: HTMLElement | null } | null)"
-                    :change="change"
-                    :repository-id="repository.id"
-                    :expanded="!!expanded[cardKey(repository.id, change)]"
-                    :card="cards.get(cardKey(repository.id, change))"
-                    :connected="connected && enabled"
-                    :panel-error="error"
-                    :viewed="!!viewed[cardKey(repository.id, change)]"
-                    :view-mode="viewMode"
-                    :wrap="wrap"
-                    :can-view-file="canViewFile(change)"
-                    :prompt="diffCollapseReason(change)"
-                    @toggle="toggleCard(repository.id, change)"
-                    @update:viewed="setViewed(repository.id, change, $event)"
-                    @view="viewFile(repository.id, change)"
-                  />
-                </div>
-              </section>
+              <div class="relative" :style="{ height: cardWindow.height }">
+                <section v-for="{ repository, header, groups: cardGroups } in cardWindow.sections" :key="repository.id" :data-repository="repository.id" class="min-w-0">
+                  <div v-if="header" :ref="measure" v-bind="header" class="flow-root">
+                    <GitCheckout :root="repository.root" :branch="repository.branch" :head="repository.head" :base-branch="repository.baseBranch" />
+                    <p v-if="repository.error" class="m-0 break-words text-[13px] text-ui-danger" role="alert">{{ repository.error }}</p>
+                    <p v-else-if="!repository.changes.length" class="m-0 text-[13px] text-ui-text-faint">{{ t(allViewedRepositories[repository.id] ? 'panel.allViewedHidden' : 'panel.clean') }}</p>
+                  </div>
+                  <div v-for="group in cardGroups" :key="group.kind" :data-kind="group.kind">
+                    <h4 v-if="group.header" :ref="measure" v-bind="group.header" class="m-0 flex items-center justify-between pb-1 pt-3 text-xs font-medium text-ui-text-muted"><span>{{ t(`panel.changeKind.${group.kind}`) }}</span><span>{{ group.count }}</span></h4>
+                    <div v-for="{ row: change, key, attrs } in group.rows" :key="key" :ref="measure" v-bind="attrs" class="flow-root">
+                      <GitDiffCard
+                        :ref="(instance) => rememberCard(key, instance as { element: HTMLElement | null } | null)"
+                        :change="change"
+                        :repository-id="repository.id"
+                        :expanded="!!expanded[key]"
+                        :card="cards.get(key)"
+                        :prepare="prepareDiff"
+                        :connected="connected && enabled"
+                        :panel-error="error"
+                        :viewed="!!viewed[key]"
+                        :view-mode="viewMode"
+                        :wrap="wrap"
+                        :can-view-file="canViewFile(change)"
+                        :prompt="largePayloads.has(key) ? 'large' : diffCollapseReason(change)"
+                        @toggle="toggleCard(repository.id, change)"
+                        @ready="cardReady(key)"
+                        @update:viewed="setViewed(repository.id, change, $event)"
+                        @view="viewFile(repository.id, change)"
+                      />
+                    </div>
+                  </div>
+                </section>
+              </div>
               <template v-if="!treeOpen">
                 <section v-for="directory in plainDirectories" :key="directory.path">
                   <h3 class="m-0 mb-1 break-all text-[13px] font-medium">{{ directory.path }}</h3>
