@@ -214,14 +214,20 @@ test("preferred samples refuse redirected .git Junctions and symlinks", async t 
   t.after(() => rm(fixture, { recursive: true, force: true }))
   const root = join(fixture, "workspace")
   const external = join(fixture, "external-git")
+  const link = join(root, ".git")
   await mkdir(root)
   await mkdir(join(external, "objects"), { recursive: true })
-  symlinkSync(external, join(root, ".git"), "dir")
+  // Junctions do not need elevation; directory symlinks may require Developer Mode on Windows.
+  if (process.platform === "win32") {
+    execFileSync("cmd.exe", ["/c", `mklink /J "${link}" "${external}"`], { windowsHide: true })
+  } else {
+    symlinkSync(external, link, "dir")
+  }
   assert.equal(resolveContainedSample(root, ".git"), undefined)
   assert.equal(resolveContainedSample(root, join(".git", "objects")), undefined)
   const samples = [...iterateWorkspaceSamples(root, 96)]
   assert.ok(!samples.some(path => path.includes("external-git")), "must not sample through redirected .git")
-  assert.ok(!samples.includes(join(root, ".git")))
+  assert.ok(!samples.includes(link))
   assert.ok(!samples.includes(join(root, ".git", "objects")))
 })
 
