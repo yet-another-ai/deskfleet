@@ -217,12 +217,8 @@ test("preferred samples refuse redirected .git Junctions and symlinks", async t 
   const link = join(root, ".git")
   await mkdir(root)
   await mkdir(join(external, "objects"), { recursive: true })
-  // Junctions do not need elevation; directory symlinks may require Developer Mode on Windows.
-  if (process.platform === "win32") {
-    execFileSync("cmd.exe", ["/c", `mklink /J "${link}" "${external}"`], { windowsHide: true })
-  } else {
-    symlinkSync(external, link, "dir")
-  }
+  // Node Junctions need no elevation; directory symlinks may require Developer Mode on Windows.
+  symlinkSync(external, link, process.platform === "win32" ? "junction" : "dir")
   assert.equal(resolveContainedSample(root, ".git"), undefined)
   assert.equal(resolveContainedSample(root, join(".git", "objects")), undefined)
   const samples = [...iterateWorkspaceSamples(root, 96)]
@@ -236,7 +232,7 @@ test("DSH prepares ACL on the real path of a Junction workspace", windows, async
   const parent = await realpath(await mkdtemp(join(tmpdir(), "df-dsh-junc-")))
   t.after(() => rm(parent, { recursive: true, force: true }))
   const link = join(parent, "via-junction")
-  execFileSync("cmd.exe", ["/c", `mklink /J "${link}" "${root}"`], { windowsHide: true })
+  symlinkSync(root, link, "junction")
   assert.notEqual(link.toLowerCase(), root.toLowerCase())
   assert.equal(realpathSync.native(link).toLowerCase(), root.toLowerCase())
   let requests = 0
@@ -247,11 +243,13 @@ test("DSH prepares ACL on the real path of a Junction workspace", windows, async
 
 test("DSH detects an unlabeled nested .git objects tree beyond many siblings", windows, async t => {
   const { root } = await workspace(t, "full")
+  // Establish the standing grant first. A Medium label set beforehand can be
+  // overwritten during that grant; preferred sampling must catch a later nested miss.
+  await prepareWorkspace(entryPoint, root, async () => assert.fail("unexpected approval"), t.signal)
   for (let index = 0; index < 80; index++) {
     await mkdir(join(root, `sibling-${String(index).padStart(3, "0")}`))
   }
   await mkdir(join(root, ".git", "objects"), { recursive: true })
   acl(join(root, ".git", "objects"), "/setintegritylevel", "(OI)(CI)M")
-  const run = await shell(t, root, async () => "rejected", async () => assert.fail("unverified nested tree ran"))
-  await assert.rejects(run(), /declined/)
+  await assert.rejects(prepareWorkspace(entryPoint, root, async () => false, t.signal), /declined/)
 })
