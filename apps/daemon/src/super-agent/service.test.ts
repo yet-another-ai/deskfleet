@@ -62,6 +62,7 @@ test("a workspace snapshot correlates dispatch receipts and targeted turns witho
 class MemoryState implements SuperStateStore {
   data = new Map<string, SuperUserState>()
   get(uid: string) { return structuredClone(this.data.get(uid)) }
+  peek(uid: string) { return this.data.get(uid) }
   users() { return [...this.data.keys()] }
   async update<T>(uid: string, init: () => SuperUserState, edit: (state: SuperUserState) => T) {
     const next = this.get(uid) || init(), result = edit(next)

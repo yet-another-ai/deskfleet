@@ -12,7 +12,14 @@ export class LocalSuperStore<T> {
       this.#rows.set(row.userId, { revision: row.revision, value: JSON.parse(row.stateJson) as T })
     }
   }
+  /** Isolated snapshot for callers that may mutate the result. */
   get(userId: string): T | undefined { return structuredClone(this.#rows.get(userId)?.value) }
+  /**
+   * Live read-only view of the stored ledger.
+   * Callers must not mutate the returned value; prefer {@link get} when isolation is required.
+   * Streaming ACP observation uses this to avoid cloning the full multi-room ledger per token.
+   */
+  peek(userId: string): T | undefined { return this.#rows.get(userId)?.value }
   users(): string[] { return [...this.#rows.keys()] }
   update<R>(userId: string, initial: () => T, edit: (state: T) => R): Promise<R> {
     const next = this.#pending.then(async () => {
