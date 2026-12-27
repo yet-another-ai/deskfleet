@@ -44,12 +44,17 @@ export function historyPeer(steps: Step[], source: AgentEvent[], snapshot: Agent
   let pending: { end: number; tail: boolean; resolve: (events: AgentEvent[]) => void } | undefined
   let repair: PromiseWithResolvers<AgentEvent[]> | undefined
   const repairReads: number[] = []
+  let subsequentReads = 0
   function read(after: string, limit: number, tail = false): Promise<AgentEvent[]> {
     const end = Number(after) + limit
     if (pending || end > available) throw new Error(`Unexpected page (${after}, ${end}] through ${available}`)
     if (repair && after === "6") {
       repairReads.push(limit)
       return repair.promise
+    }
+    if (repair && after === "9") {
+      subsequentReads++
+      if (subsequentReads === 1) throw new Error("Next repair failed")
     }
     if (controlled) return new Promise(resolve => { pending = { end, tail, resolve } })
     const page = events.slice(Number(after), end)
@@ -101,8 +106,23 @@ export function historyPeer(steps: Step[], source: AgentEvent[], snapshot: Agent
           expect(!!store.views[id]!.paging).toBe(false)
           if (reader) expect(await reader).toBe(true)
           if (superseded) expect(await superseded).toBe(false)
-          repair!.reject(new Error("Late repair failure"))
+          break
+        case "new_error": {
+          const input = { ...snapshot.inputs[0]!, id: "3", turnId: "103", acceptedSeq: "10" }
+          const turn = { ...snapshot.turns[0]!, id: input.turnId, initialInputId: input.id }
+          events.push(...[agentEvent(10, "input", input), agentEvent(11, "turn", turn)]
+            .map(event => ({ ...event, turnId: turn.id })))
+          available = events.length
+          receive(events[10]!)
           await flushPromises()
+          break
+        }
+        case "late_success":
+        case "late_error":
+          if (step.op === "late_success") repair!.resolve(events.slice(6, 7))
+          else repair!.reject(new Error("Late repair failure"))
+          await flushPromises()
+          expect(store.views[id]!.events).toBe(before)
           settled = true
           break
         case "gap":
@@ -168,9 +188,12 @@ export function historyPeer(steps: Step[], source: AgentEvent[], snapshot: Agent
       expect(!!view.hasLater).toBe(gap || step.last < step.cursor)
       if (step.phase === "error") expect(view.error).toContain("incomplete")
       else if (step.phase === "failed") expect(view.error).toBe("Repair unavailable")
-      else expect(view.error).toBeNull()
+      else if (step.phase === "new_error" || step.phase === "retryable") {
+        expect(view.error).toBe("Next repair failed")
+        expect(subsequentReads).toBe(1)
+      } else expect(view.error).toBeNull()
       if (step.phase === "preview") expect(view.events).toEqual(events.slice(2))
-      if (step.phase !== "ready" && step.phase !== "buffering" && !gap) continue
+      if (step.cursor === 0) continue
       const seqs = view.events.map(event => Number(event.seq))
       expect(seqs).toEqual(seqs.map((_, i) => seqs[0]! + i))
       expect([seqs[0], seqs.at(-1)]).toEqual([step.first, step.last])

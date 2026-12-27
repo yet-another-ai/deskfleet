@@ -88,7 +88,7 @@ identical.
 | `specs/recovery_admission.qnt` | 1 client, 1 Team/Machine, 2 recovery generations | 10 steps |
 | `specs/peer_creation_failure.qnt` | 1 grant, 1 primary failure, independent revoke/notice failures | 4 steps |
 | `specs/client_message_channel.qnt` | 1 client channel, 2 successive attempts with distinct grant IDs | 8 steps |
-| `specs/client_session_history.qnt` | 1 Session, 1 reader, 5, 6, 9 or 30 events, a partial replica, a live gap and a disk preview | 7 steps |
+| `specs/client_session_history.qnt` | 1 Session, 1 reader, up to 30 events, a partial replica, two live gaps and a disk preview | 7 steps |
 | `specs/client_session_reader.qnt` | 2 Sessions, 1 outstanding receipt, 1 subscription and 1 delayed lookup | 6 steps |
 | `specs/client_session_submission.qnt` | 2 Sessions with independently editable drafts, 1 pending input per Session | 6 steps |
 | `specs/client_session_inventory.qnt` | 2 Sessions, a full read and a filtered read, 3 versions of one row | 6 steps |
@@ -200,6 +200,9 @@ seven-step witness opens the tail, receives the gap, pages up, jumps to
 latest, fails the repair, reconnects and pages down. A repair must leave
 the old window readable until the live suffix is contiguous. Test both
 the jump button and scrolling, including a reversal during the repair.
+If live event 7 arrives first, hold the original reply. Deliver event 11
+before 10 and fail that repair. The delayed first reply must leave the
+second error visible and the cursor at 9, without starting another read.
 
 The reader starts with a lost submit response in A. Resolving that check
 after opening B must settle A's draft without another subscription to A
