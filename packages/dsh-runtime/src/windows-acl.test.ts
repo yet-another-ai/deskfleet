@@ -243,13 +243,20 @@ test("DSH prepares ACL on the real path of a Junction workspace", windows, async
 
 test("DSH detects an unlabeled nested .git objects tree beyond many siblings", windows, async t => {
   const { root } = await workspace(t, "full")
-  // Establish the standing grant first. A Medium label set beforehand can be
-  // overwritten during that grant; preferred sampling must catch a later nested miss.
+  // Standing grant first. Stage a Medium-labeled tree outside the workspace, then
+  // move it under .git so preferred sampling must find it among many siblings
+  // (the same pattern as the root-only grant fixture).
   await prepareWorkspace(entryPoint, root, async () => assert.fail("unexpected approval"), t.signal)
   for (let index = 0; index < 80; index++) {
     await mkdir(join(root, `sibling-${String(index).padStart(3, "0")}`))
   }
-  await mkdir(join(root, ".git", "objects"), { recursive: true })
-  acl(join(root, ".git", "objects"), "/setintegritylevel", "(OI)(CI)M")
+  const stagingParent = await realpath(await mkdtemp(join(tmpdir(), "df-dsh-objects-")))
+  t.after(() => rm(stagingParent, { recursive: true, force: true }))
+  const staged = join(stagingParent, "objects")
+  await mkdir(staged)
+  acl(staged, "/setintegritylevel", "(OI)(CI)M")
+  await mkdir(join(root, ".git"))
+  await rename(staged, join(root, ".git", "objects"))
+  assert.ok([...iterateWorkspaceSamples(root, 96)].includes(join(root, ".git", "objects")))
   await assert.rejects(prepareWorkspace(entryPoint, root, async () => false, t.signal), /declined/)
 })
