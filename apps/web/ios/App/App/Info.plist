@@ -34,6 +34,8 @@
 	<true/>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>DeskFleet uses your microphone to dictate messages.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>DeskFleet adds images to your photo library when you choose to save them.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>DeskFleet uses system speech recognition to turn your speech into message drafts.</string>
 	<key>NSUserActivityTypes</key>

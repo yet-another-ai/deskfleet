@@ -38,7 +38,7 @@ function mimeType(name: string): string {
 /** The app/account owns this queue; closing a view never interrupts a transfer. */
 export class FileTransferManager implements FilesApi {
   readonly #factory: (target: FileTarget) => Promise<FileEndpoint>
-  readonly #choose: () => Promise<FileListing | null>
+  readonly #choose: (purpose?: "download") => Promise<FileListing | null>
   readonly #unlimitedPreview?: (target: FileTarget) => Promise<boolean>
   readonly #endpoints = new Map<string, Promise<FileEndpoint>>()
   readonly #jobs: Job[] = []
@@ -48,7 +48,7 @@ export class FileTransferManager implements FilesApi {
 
   constructor(options: {
     endpoint(target: FileTarget): Promise<FileEndpoint>
-    chooseLocalDirectory(): Promise<FileListing | null>
+    chooseLocalDirectory(purpose?: "download"): Promise<FileListing | null>
     /** Host-owned policy; callers cannot raise the preview limit through FilesApi. */
     unlimitedPreview?(target: FileTarget): Promise<boolean>
   }) {
@@ -336,18 +336,36 @@ export class FileTransferManager implements FilesApi {
     }
     return { data, name: file.name, mimeType: mimeType(file.name) }
   }
-  async saveResource(request: FileResourceRequest): Promise<string | null> {
+  async #downloadDestination() {
     // Browser directory pickers require the user gesture to precede network reads.
-    const directory = await this.#choose()
+    const directory = await this.#choose("download")
     if (!directory) return null
-    const file = await this.resolveResource(request)
     const target: FileTarget = { kind: "local", ...(directory.grantId ? { grantId: directory.grantId } : {}) }
-    return this.enqueue({ source: { target: request.target, path: file.path }, destination: { target, path: directory.path }, kind: file.kind })
+    return { target, path: directory.path }
+  }
+  async saveResource(request: FileResourceRequest): Promise<string | null> {
+    const destination = await this.#downloadDestination()
+    if (!destination) return null
+    const file = await this.resolveResource(request)
+    return this.enqueue({ source: { target: request.target, path: file.path }, destination, kind: file.kind })
+  }
+  async saveBytes(name: string, data: Uint8Array): Promise<string | null> {
+    const destination = await this.#downloadDestination()
+    if (!destination) return null
+    const result = await this.#writeFile({ target: destination.target, name, data }, { directory: destination.path })
+    return result.path
   }
   async uploadAttachment(request: FileAttachmentUploadRequest, options?: FileAttachmentUploadOptions): Promise<FileAttachmentUploadResult> {
     if (Boolean(request.sessionId) === Boolean(request.draftId)) {
       throw new Error("Choose either a Session or draft attachment target")
     }
+    return this.#writeFile(request, request.sessionId ? { sessionId: request.sessionId } : { draftId: request.draftId! }, options)
+  }
+  async #writeFile(
+    request: FileAttachmentUploadRequest,
+    destination: { directory: string } | { sessionId: string } | { draftId: string },
+    options?: FileAttachmentUploadOptions,
+  ): Promise<FileAttachmentUploadResult> {
     const check = () => {
       if (this.#closed) throw new Error("File transfers are closed")
       options?.signal?.throwIfAborted()
@@ -363,13 +381,13 @@ export class FileTransferManager implements FilesApi {
     const endpoint = await this.#endpoint(request.target)
     check()
     const started = (await endpoint.call("begin", {
-      ...(request.sessionId ? { sessionId: request.sessionId } : { draftId: request.draftId }),
+      ...destination,
       name: request.name,
       kind: "file",
       conflict: "rename",
     })).value
     const transferId = started.transferId
-    if (!transferId) throw new Error("Receiver did not open the attachment transfer")
+    if (!transferId) throw new Error("Receiver did not open the file transfer")
     try {
       let transferredBytes = 0
       const progress = (bytes: number) => {

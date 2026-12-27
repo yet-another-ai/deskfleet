@@ -6,7 +6,7 @@ import { FILE_CHUNK_BYTES, FILE_MAX_OPEN_READS, type FileConflict, type FileEndp
 
 type DirectoryHandle = FileSystemDirectoryHandle
 export interface LocalFilesEndpoint extends FileEndpoint {
-  choose(): Promise<FileListing | null>
+  choose(purpose?: "download"): Promise<FileListing | null>
   stageDropped?(dataTransfer: DroppedFileTransfer): Promise<string[]>
 }
 interface Upload {
@@ -346,7 +346,7 @@ export function createBrowserFiles(
     const endpoint: FileEndpoint = { call: local.call.bind(local), close: () => closing ??= local.close() }
     const manager = new FileTransferManager({
       endpoint: async target => target.kind === "local" ? endpoint : createBrowserFileEndpoint(central, target),
-      chooseLocalDirectory: () => local.choose(),
+      chooseLocalDirectory: purpose => local.choose(purpose),
     })
     return {
       local,
@@ -399,6 +399,7 @@ export function createBrowserFiles(
     resolveResource: request => current.manager.resolveResource(request),
     readResource: (request, options) => current.manager.readResource(request, options),
     saveResource: request => current.manager.saveResource(request),
+    saveBytes: (name, data) => current.manager.saveBytes(name, data),
     uploadAttachment: (request, options) => current.manager.uploadAttachment(request, options),
     onChanged: listener => { listeners.add(listener); return () => { listeners.delete(listener) } },
     close,

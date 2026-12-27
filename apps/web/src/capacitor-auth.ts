@@ -63,11 +63,8 @@ async function openCapacitorExternal(url: string): Promise<void> {
   if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
     throw new Error("Invalid external URL")
   }
-  if (Capacitor.getPlatform() === "android" || Capacitor.getPlatform() === "ohos") {
-    await DeskFleetBridge.openExternal({ url: parsed.toString() })
-    return
-  }
-  window.open(parsed.toString(), "_blank", "noopener,noreferrer")
+  // Account links can arrive after an async request, outside the WebView's popup activation window.
+  await DeskFleetBridge.openExternal({ url: parsed.toString() })
 }
 
 async function authorizeCapacitor(client: HttpCentralClient): Promise<void> {
