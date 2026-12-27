@@ -6,6 +6,7 @@ import { i18n } from "../../i18n/index.ts"
 import PrivacyScreenSettings from "./PrivacyScreenSettings.vue"
 
 let wrapper: VueWrapper | undefined
+const originalPlatform = platformClient.platform
 
 function render() {
   wrapper = mount(PrivacyScreenSettings, { global: { plugins: [i18n] } })
@@ -13,13 +14,24 @@ function render() {
 }
 
 beforeEach(() => {
+  platformClient.platform = "darwin"
   vi.spyOn(platformClient.settings, "getPrivacyScreen").mockResolvedValue({ enabled: false })
 })
 afterEach(() => {
   wrapper?.unmount()
   wrapper = undefined
+  platformClient.platform = originalPlatform
   vi.restoreAllMocks()
   i18n.global.locale.value = "en-US"
+})
+
+test("hides the privacy screen control on Linux hosts", async () => {
+  platformClient.platform = "linux"
+  const get = vi.spyOn(platformClient.settings, "getPrivacyScreen")
+  const view = render()
+  await flushPromises()
+  expect(view.find('[role="switch"]').exists()).toBe(false)
+  expect(get).not.toHaveBeenCalled()
 })
 
 test("waits for the saved setting and reflects the confirmed result after saving", async () => {

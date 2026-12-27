@@ -46,6 +46,21 @@ impl<T> LatestFrame<T> {
         self.ready.notify_all();
     }
 
+    /// Drop any pending frame without closing the slot.
+    ///
+    /// Used before macOS privacy-exclusion filter updates so a black cover
+    /// frame captured under the previous filter is not delivered next.
+    pub(crate) fn discard(&self) {
+        let replaced = {
+            let mut state = self.state.lock();
+            if state.closed {
+                return;
+            }
+            state.frame.take()
+        };
+        drop(replaced);
+    }
+
     pub(crate) fn receive(&self, timeout: Option<Duration>) -> Result<Option<T>, CaptureError> {
         let mut state = self.state.lock();
         let pending = |state: &mut State<T>| state.frame.is_none() && !state.closed;
@@ -90,6 +105,19 @@ mod tests {
         assert_eq!(Arc::strong_count(&old_surface), 2);
         slot.publish(Arc::new(()));
         assert_eq!(Arc::strong_count(&old_surface), 1);
+    }
+
+    #[test]
+    fn discard_drops_a_pending_frame_without_ending_the_slot() {
+        let slot = LatestFrame::new();
+        let surface = Arc::new(());
+        slot.publish(Arc::clone(&surface));
+        assert_eq!(Arc::strong_count(&surface), 2);
+        slot.discard();
+        assert_eq!(Arc::strong_count(&surface), 1);
+        assert_eq!(slot.receive(Some(Duration::ZERO)).unwrap(), None::<Arc<()>>);
+        slot.publish(Arc::new(()));
+        assert!(slot.receive(Some(Duration::ZERO)).unwrap().is_some());
     }
 
     #[test]
