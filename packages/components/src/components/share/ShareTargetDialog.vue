@@ -330,7 +330,7 @@ async function sendSession(): Promise<void> {
       sessionId: selected.id,
       files: props.share.files,
       message: message.value.trim() || fallbackMessage,
-    })
+    }, id => incomingShare?.discard(id) ?? Promise.resolve())
     settled = true
     pushMachineRoute(activeRouter, account, selected.machineId, { name: "session", params: { sessionId: selected.id } })
     dismiss()

@@ -28,6 +28,7 @@ async function mountSessionView(options: {
   shareId: string
   uploadAttachment: ReturnType<typeof vi.fn>
   draft?: string
+  message?: string
 }) {
   const pinia = createPinia()
   cleanup.push(() => disposePinia(pinia))
@@ -54,7 +55,7 @@ async function mountSessionView(options: {
     machineId: "m1",
     sessionId: "30",
     files: [{ id: "file-1", name: "notes.txt", size: 5, mimeType: "text/plain", path: `/@shared/${options.shareId}/notes.txt` }],
-    message: "Please review",
+    message: options.message ?? "Please review",
   })
   const view = mount(SessionView, {
     props: { sessionId: "30" },
@@ -72,7 +73,7 @@ async function mountSessionView(options: {
   })
   cleanup.push(() => view.unmount())
   await flushPromises()
-  return { agents, submit, discard }
+  return { agents, submit, discard, view }
 }
 
 test("streams shared files via uploadAttachment, preserves existing draft, and discards staging", async () => {
@@ -93,8 +94,39 @@ test("streams shared files via uploadAttachment, preserves existing draft, and d
   expect(discard).toHaveBeenCalledExactlyOnceWith("share-1")
 })
 
-test("discards staged share even when attachment upload fails", async () => {
+test("submits captionless shared files as attachment-only content and discards staging after success", async () => {
+  const uploadAttachment = vi.fn(async () => ({ path: "/attachments/notes.txt", uri: "file:///attachments/notes.txt", name: "notes.txt", size: 5 }))
+  const { submit, discard } = await mountSessionView({ shareId: "share-captionless", uploadAttachment, message: "" })
+  await vi.waitFor(() => expect(submit).toHaveBeenCalledOnce())
+  expect(submit).toHaveBeenCalledExactlyOnceWith("30", [
+    { type: "resource_link", uri: "file:///attachments/notes.txt", name: "notes.txt", mimeType: "text/plain", size: 5 },
+  ], "backlog", undefined, null)
+  expect(discard).toHaveBeenCalledExactlyOnceWith("share-captionless")
+})
+
+test("retains staged share when attachment upload fails and offers retry or discard", async () => {
   const uploadAttachment = vi.fn(async () => { throw new Error("Upload interrupted") })
-  const { discard } = await mountSessionView({ shareId: "share-2", uploadAttachment })
-  await vi.waitFor(() => expect(discard).toHaveBeenCalledExactlyOnceWith("share-2"))
+  const { discard, view, submit } = await mountSessionView({ shareId: "share-2", uploadAttachment })
+  await vi.waitFor(() => expect(view.get("[data-error-notice]").text()).toContain("Upload interrupted"))
+  expect(submit).not.toHaveBeenCalled()
+  expect(discard).not.toHaveBeenCalled()
+  expect(view.get("[data-share-retry]").exists()).toBe(true)
+  expect(view.get("[data-share-discard]").exists()).toBe(true)
+
+  uploadAttachment.mockResolvedValueOnce({ path: "/attachments/notes.txt", uri: "file:///attachments/notes.txt", name: "notes.txt", size: 5 })
+  await view.get("[data-share-retry]").trigger("click")
+  await flushPromises()
+  await vi.waitFor(() => expect(submit).toHaveBeenCalledOnce())
+  expect(discard).toHaveBeenCalledExactlyOnceWith("share-2")
+})
+
+test("discarding a failed share removes staging without submitting", async () => {
+  const uploadAttachment = vi.fn(async () => { throw new Error("Upload interrupted") })
+  const { discard, view, submit } = await mountSessionView({ shareId: "share-3", uploadAttachment })
+  await vi.waitFor(() => expect(view.get("[data-share-discard]").exists()).toBe(true))
+  await view.get("[data-share-discard]").trigger("click")
+  await flushPromises()
+  expect(discard).toHaveBeenCalledExactlyOnceWith("share-3")
+  expect(submit).not.toHaveBeenCalled()
+  expect(view.find("[data-share-retry]").exists()).toBe(false)
 })

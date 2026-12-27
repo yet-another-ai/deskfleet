@@ -3417,7 +3417,9 @@
     "sendingTo": "{machine} に送信中",
     "sent": "ファイルを送信先フォルダーに送りました。",
     "backgroundHint": "このダイアログを閉じても、転送はバックグラウンドで続行されます。",
-    "unavailable": "このデバイスではファイル共有を利用できません。"
+    "unavailable": "このデバイスではファイル共有を利用できません。",
+    "retryAttach": "再試行",
+    "discardAttach": "共有ファイルを破棄"
   },
   "inlineComments": {
     "sectionTitle": "インラインコメント",

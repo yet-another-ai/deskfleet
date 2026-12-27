@@ -2242,17 +2242,21 @@ test("failed configuration recovery keeps the configured provider and applies it
   await restored.close()
 })
 
-test("attachments require text or folded pasted text, degrade to session-attachments when unsupported, and clean up on session deletion", async t => {
+test("attachment-only images are accepted, mixed attachments degrade to session-attachments when unsupported, and clean up on session deletion", async t => {
   const f = await setup(t)
   f.provider.finishImmediately = true
   const imageBytes = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])
   const imageBase64 = imageBytes.toString("base64")
-  await assert.rejects(f.service.handle("_deskfleet/input/submit", {
+  await f.service.handle("_deskfleet/input/submit", {
     sessionId: f.sessionId,
     operationId: randomUUID(),
     content: [{ type: "image", mimeType: "image/png", data: imageBase64 }],
     delivery: "backlog",
-  }, f.actor), /Only nonempty text messages are supported/u)
+  }, f.actor)
+  const imageOnly = await until(f.read, current => current.turns.some(turn => turn.state === "completed"))
+  assert.deepEqual(imageOnly.inputs[0]!.content, [{ type: "image", mimeType: "image/png", data: imageBase64 }])
+  assert.equal(f.provider.promptBlocks.length, 1)
+  assert.equal(f.provider.promptBlocks[0]![0]!.type, "resource_link")
 
   const content: acp.ContentBlock[] = [
     { type: "image", mimeType: "image/png", data: imageBase64 },
@@ -2265,10 +2269,10 @@ test("attachments require text or folded pasted text, degrade to session-attachm
     content,
     delivery: "backlog",
   }, f.actor)
-  const state = await until(f.read, current => current.turns.some(turn => turn.state === "completed"))
-  assert.deepEqual(state.inputs[0]!.content, content, "Journal retains the original image and inline resource blocks")
-  assert.equal(f.provider.promptBlocks.length, 1)
-  const delivered = f.provider.promptBlocks[0]!
+  const state = await until(f.read, current => current.turns.filter(turn => turn.state === "completed").length >= 2)
+  assert.deepEqual(state.inputs[1]!.content, content, "Journal retains the original image and inline resource blocks")
+  assert.equal(f.provider.promptBlocks.length, 2)
+  const delivered = f.provider.promptBlocks[1]!
   assert.equal(delivered.length, 3)
   assert.equal(delivered[0]!.type, "resource_link")
   assert.equal(delivered[1]!.type, "resource_link")
@@ -2278,7 +2282,7 @@ test("attachments require text or folded pasted text, degrade to session-attachm
   assert.deepEqual(await readFile(imagePath), imageBytes)
   assert.equal(await readFile(textPath, "utf8"), "line 1\nline 2\n")
   const attachmentDir = await f.service.sessionAttachmentDirectory(f.sessionId)
-  assert.equal((await readdir(attachmentDir)).length, 2)
+  assert.equal((await readdir(attachmentDir)).length, 3)
 
   await f.service.handle("_deskfleet/session/delete", { sessionId: f.sessionId, operationId: randomUUID() }, f.actor)
   await assert.rejects(readdir(attachmentDir), { code: "ENOENT" })

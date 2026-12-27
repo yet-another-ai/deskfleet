@@ -3417,7 +3417,9 @@
     "sendingTo": "Sending to {machine}",
     "sent": "Files sent to the destination folder.",
     "backgroundHint": "You can close this dialog; transfers continue in the background.",
-    "unavailable": "File sharing is unavailable on this device."
+    "unavailable": "File sharing is unavailable on this device.",
+    "retryAttach": "Retry",
+    "discardAttach": "Discard shared files"
   },
   "inlineComments": {
     "sectionTitle": "Inline comments",

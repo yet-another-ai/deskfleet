@@ -1,7 +1,7 @@
 import { expect, test, vi } from "vitest"
 import { MAX_GENERATED_TITLE_LENGTH } from "@deskfleet/protocol/titles"
 import type { FilesApi, FileTarget } from "@deskfleet/client/files"
-import { attachmentsFromFiles, bytesToBase64, createMachineFileAttachment, previewPromptContent, workspacePromptAttachments, cancelAttachmentUpload, getAttachmentUploadState, hasIncompleteAttachmentUploads, retryAttachmentUpload, sessionTitleFromDraft, syncAttachmentUploads, type ComposerAttachment } from "./composer-attachments.ts"
+import { attachmentsFromFiles, bytesToBase64, createMachineFileAttachment, hasSubmittableText, previewPromptContent, workspacePromptAttachments, cancelAttachmentUpload, getAttachmentUploadState, hasIncompleteAttachmentUploads, retryAttachmentUpload, sessionTitleFromDraft, syncAttachmentUploads, type ComposerAttachment } from "./composer-attachments.ts"
 
 test("local attachments encode exactly the selected bytes in modern and fallback WebViews", () => {
   const bytes = Uint8Array.from({ length: 81928 }, (_, n) => n % 256)
@@ -41,7 +41,21 @@ test("empty draft falls back to the first pasted-text line", () => {
 
 test("empty draft with no pasted text uses Session", () => {
   expect(sessionTitleFromDraft("", [])).toBe("Session")
-  expect(sessionTitleFromDraft(" \t ", [{ id: "img", kind: "image", name: "a.png", mimeType: "image/png", data: "AA", size: 1 }])).toBe("Session")
+})
+
+test("empty draft with a file attachment uses the attachment name as the title", () => {
+  expect(sessionTitleFromDraft(" \t ", [{ id: "img", kind: "image", name: "a.png", mimeType: "image/png", data: "AA", size: 1 }])).toBe("a.png")
+  expect(sessionTitleFromDraft("", [{ id: "file", kind: "local_file", name: "notes.pdf", size: 4, bytes: new Uint8Array([1, 2, 3, 4]) }])).toBe("notes.pdf")
+})
+
+test("hasSubmittableText treats file attachments as submittable without draft text", () => {
+  expect(hasSubmittableText("", [])).toBe(false)
+  expect(hasSubmittableText("  ", [])).toBe(false)
+  expect(hasSubmittableText("", [{ id: "img", kind: "image", name: "a.png", mimeType: "image/png", data: "AA", size: 1 }])).toBe(true)
+  expect(hasSubmittableText("", [{ id: "file", kind: "local_file", name: "notes.pdf", size: 1, bytes: new Uint8Array([1]) }])).toBe(true)
+  expect(hasSubmittableText("", [{ id: "machine", kind: "machine_file", name: "readme.md", path: "/repo/readme.md", uri: "file:///repo/readme.md" }])).toBe(true)
+  expect(hasSubmittableText("", [pasted("   ")])).toBe(false)
+  expect(hasSubmittableText("", [pasted("note")])).toBe(true)
 })
 
 test("whitespace-only pasted text is ignored for the title", () => {

@@ -3417,7 +3417,9 @@
     "sendingTo": "正在发送到 {machine}",
     "sent": "文件已发送到目标文件夹。",
     "backgroundHint": "可以关闭此对话框，传输会在后台继续。",
-    "unavailable": "此设备不支持文件分享。"
+    "unavailable": "此设备不支持文件分享。",
+    "retryAttach": "重试",
+    "discardAttach": "丢弃分享的文件"
   },
   "inlineComments": {
     "sectionTitle": "行内评论",
