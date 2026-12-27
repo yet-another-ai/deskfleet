@@ -8,6 +8,16 @@ import { t } from "./i18n.ts"
 /** Native title used by macOS ScreenCaptureKit exclusion and BrowserWindow identity. */
 export const PRIVACY_SCREEN_WINDOW_TITLE = "DeskFleet Privacy Screen"
 
+/**
+ * Privacy-screen covers need OS capture exclusion. Windows uses
+ * `WDA_EXCLUDEFROMCAPTURE`; macOS filters by {@link PRIVACY_SCREEN_WINDOW_TITLE}.
+ * Linux X11/Wayland capture has no compositor-level exclusion for Electron's
+ * `setContentProtection`, so enabling covers would black out remote viewers.
+ */
+export function privacyScreenSupported(platform: NodeJS.Platform = process.platform): boolean {
+  return platform === "darwin" || platform === "win32"
+}
+
 export interface PrivacyScreenDisplay extends Rectangle {
   id: number
 }
@@ -106,7 +116,9 @@ export function createElectronPrivacyScreenHost(platform = process.platform): Pr
         },
       })
       // Windows excludes the cover with WDA_EXCLUDEFROMCAPTURE. macOS capture
-      // also filters PRIVACY_SCREEN_WINDOW_TITLE because ScreenCaptureKit ignores sharingType.
+      // filters PRIVACY_SCREEN_WINDOW_TITLE (and refreshes SCContentFilter when
+      // covers appear after stream start) because ScreenCaptureKit ignores sharingType.
+      // Linux is unsupported: setContentProtection does not exclude X11/Wayland capture.
       window.setContentProtection(true)
       window.setAlwaysOnTop(true, "screen-saver")
       if (platform === "darwin" || platform === "linux") {
@@ -191,6 +203,7 @@ export function createElectronPrivacyScreenHost(platform = process.platform): Pr
 export class PrivacyScreenController {
   readonly #path: string
   readonly #host: PrivacyScreenHost
+  readonly #supported: boolean
   readonly #windows = new Map<number, PrivacyScreenWindow>()
   #unsubscribeDisplays: (() => void) | undefined
   #unregisterShortcut: (() => void) | undefined
@@ -204,9 +217,14 @@ export class PrivacyScreenController {
   #emergencyHold = false
   #closed = false
 
-  constructor(path: string, host: PrivacyScreenHost = createElectronPrivacyScreenHost()) {
+  constructor(
+    path: string,
+    host: PrivacyScreenHost = createElectronPrivacyScreenHost(),
+    platform: NodeJS.Platform = process.platform,
+  ) {
     this.#path = path
     this.#host = host
+    this.#supported = privacyScreenSupported(platform)
     this.#unsubscribeLock = host.onScreenLockChanged(locked => { this.#handleScreenLockChanged(locked) })
   }
 
@@ -279,7 +297,7 @@ export class PrivacyScreenController {
   }
 
   #shouldCover(): boolean {
-    if (this.#closed || this.#screenLocked || !this.#enabled) return false
+    if (!this.#supported || this.#closed || this.#screenLocked || !this.#enabled) return false
     return this.#remoteDesktopActive || this.#emergencyHold
   }
 

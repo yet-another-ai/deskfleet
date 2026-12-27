@@ -40,6 +40,10 @@ use crate::audio::AudioFrame;
 use crate::error::CaptureError;
 use crate::frame::{Frame, PixelFormat};
 use crate::latest_frame::LatestFrame;
+use crate::privacy_exclusion::{
+    PRIVACY_EXCLUSION_REFRESH_INTERVAL, is_privacy_screen_title,
+    privacy_exclusion_refresh_due, privacy_window_ids_changed,
+};
 use crate::surface::NativeSurface;
 use crate::types::{CaptureConfig, Display};
 
@@ -63,10 +67,6 @@ const DISPLAY_WAKE_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 /// Assertion name reported to IOKit Power Management (`<= 128` characters).
 const DISPLAY_WAKE_ACTIVITY_NAME: &str = "DeskFleet remote desktop capture";
-
-/// Desktop privacy-screen cover windows are excluded from capture by their
-/// native title. ScreenCaptureKit ignores `NSWindowSharingNone` on modern macOS.
-const PRIVACY_SCREEN_WINDOW_TITLE: &str = "DeskFleet Privacy Screen";
 
 /// Headroom applied to `minimumFrameInterval` so the requested rate is reached.
 ///
@@ -354,9 +354,17 @@ fn frame_from_sample_buffer(sample_buffer: &CMSampleBuffer) -> Option<Frame> {
     }
 }
 
+/// Tracks privacy-screen window IDs excluded from the live `SCContentFilter`.
+struct PrivacyExclusionState {
+    last_refresh: Instant,
+    window_ids: Vec<u32>,
+}
+
 /// macOS capture stream backed by `SCStream`.
 pub struct MacOSStream {
     stream: Retained<SCStream>,
+    display_id: u32,
+    privacy_exclusions: Mutex<PrivacyExclusionState>,
     _delegate: Retained<OutputDelegate>,
     video: SharedVideo,
     audio_tx_handle: SharedAudioSender,
@@ -372,7 +380,8 @@ unsafe impl Send for MacOSStream {}
 impl MacOSStream {
     #[allow(clippy::cast_possible_truncation)]
     pub fn new(display: &Display, config: &CaptureConfig) -> Result<Self, CaptureError> {
-        let (sc_display, excluded_windows) = find_sc_display_and_exclusions(display.id)?;
+        let (sc_display, excluded_windows, excluded_ids) =
+            find_sc_display_and_exclusions(display.id)?;
         let (audio_tx, audio_rx) = if config.capture_audio {
             let (tx, rx) = mpsc::sync_channel::<AudioFrame>(8);
             (Some(tx), Some(rx))
@@ -483,6 +492,15 @@ impl MacOSStream {
 
         Ok(Self {
             stream,
+            display_id: display.id,
+            privacy_exclusions: Mutex::new(PrivacyExclusionState {
+                // Allow an early refresh so covers created after stream start
+                // (viewer-count race / mid-session toggle) enter the filter.
+                last_refresh: Instant::now()
+                    .checked_sub(PRIVACY_EXCLUSION_REFRESH_INTERVAL)
+                    .unwrap_or_else(Instant::now),
+                window_ids: excluded_ids,
+            }),
             _delegate: delegate,
             video,
             audio_tx_handle,
@@ -555,11 +573,87 @@ impl MacOSStream {
 
     /// Poll for a single frame from `ScreenCaptureKit`.
     ///
-    /// Starts capture automatically on first call.
+    /// Starts capture automatically on first call. Also refreshes the
+    /// privacy-screen exclusion filter when cover windows appear or change
+    /// after stream creation.
     pub fn poll_frame(&self) -> Result<Option<Frame>, CaptureError> {
         self.ensure_started()?;
+        self.refresh_privacy_exclusions_if_due();
         let timeout = Duration::from_secs_f64((1.0 / self.fps()).max(0.001));
         self.video.receive(Some(timeout))
+    }
+
+    /// Re-query shareable content and update `SCContentFilter` when privacy
+    /// cover windows appear after `MacOSStream::new` (or change mid-session).
+    ///
+    /// Failures are logged and ignored so capture keeps delivering frames.
+    fn refresh_privacy_exclusions_if_due(&self) {
+        let now = Instant::now();
+        {
+            let state = self.privacy_exclusions.lock();
+            if !privacy_exclusion_refresh_due(
+                Some(state.last_refresh),
+                now,
+                PRIVACY_EXCLUSION_REFRESH_INTERVAL,
+            ) {
+                return;
+            }
+        }
+
+        let (sc_display, excluded_windows, window_ids) =
+            match find_sc_display_and_exclusions(self.display_id) {
+                Ok(result) => result,
+                Err(error) => {
+                    tracing::debug!(%error, "privacy exclusion refresh skipped");
+                    return;
+                }
+            };
+
+        {
+            let mut state = self.privacy_exclusions.lock();
+            state.last_refresh = now;
+            if !privacy_window_ids_changed(&state.window_ids, &window_ids) {
+                return;
+            }
+        }
+
+        // SAFETY: The display and exclusions are live retained objects.
+        let filter = unsafe {
+            SCContentFilter::initWithDisplay_excludingWindows(
+                SCContentFilter::alloc(),
+                &sc_display,
+                &excluded_windows,
+            )
+        };
+
+        let (tx, rx) = mpsc::channel::<Result<(), CaptureError>>();
+        let handler = RcBlock::new(move |error: *mut NSError| {
+            if error.is_null() {
+                let _ = tx.send(Ok(()));
+            } else {
+                // SAFETY: ScreenCaptureKit supplies a valid NSError for this callback.
+                let msg = unsafe { &*error }.localizedDescription().to_string();
+                let _ = tx.send(Err(CaptureError::Platform(msg)));
+            }
+        });
+
+        // SAFETY: SCStream is retained and copies the completion block.
+        unsafe {
+            self.stream
+                .updateContentFilter_completionHandler(&filter, Some(&handler));
+        }
+
+        match rx.recv() {
+            Ok(Ok(())) => {
+                self.privacy_exclusions.lock().window_ids = window_ids;
+            }
+            Ok(Err(error)) => {
+                tracing::warn!(%error, "failed to update privacy exclusion filter");
+            }
+            Err(_) => {
+                tracing::warn!("privacy exclusion filter update channel dropped");
+            }
+        }
     }
 
     pub fn next_frame(&self) -> Result<Frame, CaptureError> {
@@ -638,10 +732,13 @@ impl MacOSStream {
 
 /// Find the `SCDisplay` matching the given display ID and collect local privacy
 /// screen cover windows that must stay out of the captured desktop.
+///
+/// Also returns stable `CGWindowID` values so callers can detect when the
+/// exclusion set changes and call `SCStream::updateContentFilter`.
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 fn find_sc_display_and_exclusions(
     display_id: u32,
-) -> Result<(Retained<SCDisplay>, Retained<NSArray<SCWindow>>), CaptureError> {
+) -> Result<(Retained<SCDisplay>, Retained<NSArray<SCWindow>>, Vec<u32>), CaptureError> {
     let (tx, rx) = mpsc::channel();
 
     let handler = RcBlock::new(
@@ -677,17 +774,22 @@ fn find_sc_display_and_exclusions(
             };
             // SAFETY: The content is a live ScreenCaptureKit object.
             let sc_windows: Retained<NSArray<SCWindow>> = unsafe { content.windows() };
-            let excluded: Vec<Retained<SCWindow>> = sc_windows
-                .iter()
-                .filter(|window| {
-                    // SAFETY: The retained content array owns this SCWindow.
-                    unsafe { window.title() }
-                        .is_some_and(|title| title.to_string() == PRIVACY_SCREEN_WINDOW_TITLE)
-                })
-                .map(|window| window.retain())
-                .collect();
+            let mut excluded: Vec<Retained<SCWindow>> = Vec::new();
+            let mut excluded_ids: Vec<u32> = Vec::new();
+            for window in &sc_windows {
+                // SAFETY: The retained content array owns this SCWindow.
+                let matches = unsafe { window.title() }
+                    .is_some_and(|title| is_privacy_screen_title(&title.to_string()));
+                if !matches {
+                    continue;
+                }
+                // SAFETY: The retained content array owns this SCWindow.
+                excluded_ids.push(unsafe { window.windowID() });
+                excluded.push(window.retain());
+            }
+            excluded_ids.sort_unstable();
             let excluded_windows = NSArray::from_retained_slice(&excluded);
-            let _ = tx.send(Ok((sc_display, excluded_windows)));
+            let _ = tx.send(Ok((sc_display, excluded_windows, excluded_ids)));
         },
     );
 

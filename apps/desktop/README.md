@@ -448,7 +448,9 @@ session.
 
 **Settings → Preferences → Privacy screen** covers every local display with a
 static privacy cover while a non-preview remote desktop viewer is connected to
-the daemon hosted or reused by this desktop client. It is disabled by default.
+the daemon hosted or reused by this desktop client. It is disabled by default
+and is available on macOS and Windows only: Linux screen capture cannot exclude
+Electron cover windows, so the setting is hidden and covers are not shown there.
 The preference is saved in `privacy-screen.json` under Electron's `userData`
 directory and restored on startup.
 
@@ -471,12 +473,13 @@ Cover windows span each display at the screen-saver level, do not take input
 focus, and pass pointer events through so injected remote input still reaches
 the desktop underneath. On Windows the cover uses `WDA_EXCLUDEFROMCAPTURE`;
 macOS ScreenCaptureKit ignores `NSWindowSharingNone`, so the macOS capture
-backend excludes windows titled `DeskFleet Privacy Screen`. Remote viewers
-therefore keep seeing the desktop while people near the host see only the
-cover. Adding or moving a display updates the cover windows while a session is
-active. Locking uses `SACLockScreenImmediate` on macOS, `LockWorkStation` on
-Windows, and `loginctl lock-session` with an `xdg-screensaver lock` fallback on
-Linux.
+backend excludes windows titled `DeskFleet Privacy Screen` and refreshes
+`SCContentFilter` when those covers appear after capture starts or during an
+active session. Remote viewers therefore keep seeing the desktop while people
+near the host see only the cover. Adding or moving a display updates the cover
+windows while a session is active. Locking uses `SACLockScreenImmediate` on
+macOS, `LockWorkStation` on Windows, and `loginctl lock-session` with an
+`xdg-screensaver lock` fallback on Linux.
 
 ## Worktree root directory
 

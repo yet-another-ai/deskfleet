@@ -15,6 +15,7 @@ import {
   PRIVACY_SCREEN_WINDOW_TITLE,
   PrivacyScreenController,
   privacyScreenDocument,
+  privacyScreenSupported,
   type PrivacyScreenDisplay,
   type PrivacyScreenHost,
   type PrivacyScreenWindow,
@@ -94,13 +95,31 @@ function fixture() {
   }
 }
 
-async function controllerFixture() {
+async function controllerFixture(platform: NodeJS.Platform = "darwin") {
   const directory = await mkdtemp(join(tmpdir(), "deskfleet-privacy-screen-"))
   directories.push(directory)
   const path = join(directory, "preferences", "privacy-screen.json")
   const f = fixture()
-  return { ...f, path, controller: new PrivacyScreenController(path, f.host) }
+  return { ...f, path, controller: new PrivacyScreenController(path, f.host, platform) }
 }
+
+test.each(["darwin", "win32"] as const)("privacy screen is supported on %s", platform => {
+  expect(privacyScreenSupported(platform)).toBe(true)
+})
+
+test("privacy screen is unsupported on Linux until capture can exclude covers", () => {
+  expect(privacyScreenSupported("linux")).toBe(false)
+})
+
+test("Linux never creates cover windows even when enabled with an active viewer", async () => {
+  const f = await controllerFixture("linux")
+  expect(f.controller.setEnabled(true)).toEqual({ enabled: true })
+  f.controller.setRemoteDesktopActive(true)
+  expect(f.created).toEqual([])
+  expect(f.registerEmergencyShortcut).not.toHaveBeenCalled()
+  expect(JSON.parse(await readFile(f.path, "utf8"))).toEqual({ enabled: true })
+  f.controller.close()
+})
 
 test("defaults off and covers every display only while enabled and a viewer is connected", async () => {
   const f = await controllerFixture()
@@ -141,7 +160,7 @@ test("restores the saved preference and releases overlays on close without rewri
   const f = await controllerFixture()
   await mkdir(join(f.path, ".."), { recursive: true })
   await writeFile(f.path, JSON.stringify({ enabled: true }))
-  const controller = new PrivacyScreenController(f.path, f.host)
+  const controller = new PrivacyScreenController(f.path, f.host, "darwin")
   expect(controller.get()).toEqual({ enabled: true })
   controller.setRemoteDesktopActive(true)
   expect(f.created).toHaveLength(2)

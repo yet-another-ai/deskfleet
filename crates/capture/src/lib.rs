@@ -14,6 +14,7 @@ mod latest_frame;
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
+mod privacy_exclusion;
 mod scale;
 pub mod surface;
 mod types;

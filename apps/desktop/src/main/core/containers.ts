@@ -132,6 +132,7 @@ export function createDesktopCoreContainer(options: DesktopCoreContainerOptions)
     const ctrl = new PrivacyScreenController(
       join(options.userData, "privacy-screen.json"),
       options.privacyScreenHost ?? createElectronPrivacyScreenHost(platform),
+      platform,
     )
     on("start", () => { try { ctrl.get() } catch (error) { console.error(error) } })
     on("stop", () => ctrl.close())
