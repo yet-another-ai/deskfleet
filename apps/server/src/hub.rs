@@ -438,6 +438,26 @@ impl Hub {
         })
         .await
     }
+    pub(crate) async fn notify_session_heads(
+        &self,
+        users: &[String],
+        team_id: &str,
+        machine_id: &str,
+        ids: Vec<String>,
+    ) -> Result<()> {
+        let notifications = ids
+            .into_iter()
+            .map(|id| Envelope::Notify {
+                audience: Audience::Users(users.into()),
+                message: ControlMessage::CatalogChanged {
+                    team_id: team_id.into(),
+                    machine_id: machine_id.into(),
+                    session_id: Some(id),
+                },
+            })
+            .collect();
+        self.broadcast_batch(notifications).await
+    }
     pub async fn revoke(&self, peers: Vec<PeerAuthorization>, reason: &str) -> Result<()> {
         if peers.is_empty() {
             return Ok(());

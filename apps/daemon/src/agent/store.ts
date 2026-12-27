@@ -107,6 +107,7 @@ export class AgentJournal {
   readonly native: AgentPersistence
   readonly #queues = new Map<string, Promise<unknown>>()
   readonly #listeners = new Set<(event: AgentEvent) => void>()
+  readonly #receiptListeners = new Set<(sessionId: string) => void>()
   readonly #previewListeners = new Set<(preview: AgentPreview) => void>()
   readonly #streams = new Map<string, PendingStream>()
   identity!: { originId: string; machineId: string }
@@ -243,6 +244,14 @@ export class AgentJournal {
     this.#listeners.add(listener)
     return () => this.#listeners.delete(listener)
   }
+  /** Committed receipts without events include Session creation and repeated read marks. */
+  onReceipt(listener: (sessionId: string) => void): () => void {
+    this.#receiptListeners.add(listener)
+    return () => this.#receiptListeners.delete(listener)
+  }
+  #notifyReceipt(sessionId: string): void {
+    for (const listener of this.#receiptListeners) listener(sessionId)
+  }
   onPreview(listener: (preview: AgentPreview) => void): () => void {
     this.#previewListeners.add(listener)
     return () => this.#previewListeners.delete(listener)
@@ -322,12 +331,14 @@ export class AgentJournal {
     for (const event of result.events) {
       for (const listener of this.#listeners) listener(event)
     }
+    if (session && transaction.command && !result.events.length) this.#notifyReceipt(session.id)
     return result.events
   }
   async create(command: AgentCommand, workspaceId: string | undefined, title: string, context: AgentSessionContext, provider: string, accounting: { admissionGeneration?: string; inheritedTurnCount?: number; yolo?: boolean; yoloActor?: AgentActor; superAgent?: boolean; origin?: SessionOrigin } = {}): Promise<AgentSessionRecord> {
     const result = JSON.parse(await this.native.agentCreateSession(JSON.stringify({
       command, provider, title, context, ...accounting, ...(workspaceId ? { workspaceId } : {}),
     }))) as { session: AgentSessionRecord }
+    this.#notifyReceipt(result.session.id)
     return result.session
   }
 }

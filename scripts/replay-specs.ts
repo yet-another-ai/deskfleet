@@ -41,10 +41,15 @@ const renderer = [
   ...generate("client_session_submission", "Session submission"),
   ...generate("client_session_creation", "Session creation"),
   ...generate("client_session_inventory", "Session inventory"),
+  ...generate("client_session_progress", "Session progress"),
   ...generate("client_workspace_catalog", "workspace catalog"),
   ...generate("client_remote_pin", "remote pin"),
 ]
-const daemon = generate("daemon_central_sync", "central sync")
+const daemon = [
+  ...generate("daemon_central_sync", "central sync"),
+  ...generate("daemon_sync_epochs", "sync epochs"),
+  ...generate("daemon_history_round", "history round"),
+]
 const report = join(traces.path, "vitest.json")
 execFileSync(process.execPath, [
   "node_modules/vitest/vitest.mjs", "run", "--pool=threads", "--maxWorkers=1",
@@ -61,7 +66,8 @@ const passed = testResults.flatMap(test => test.assertionResults).filter(test =>
 deepStrictEqual(passed.map(test => test.title).sort(), renderer.sort())
 
 const result = spawnSync(process.execPath, [
-  "--test", "--test-isolation=none", "--test-reporter=tap", "apps/daemon/src/central/sync.quint.test.ts",
+  "--test", "--test-isolation=none", "--test-reporter=tap", "--test-name-pattern=^Quint ",
+  "apps/daemon/src/central/sync.quint.test.ts", "apps/daemon/src/central/live-sync.test.ts",
 ], { env, windowsHide: true, encoding: "utf8" })
 if (result.error) throw result.error
 if (result.status !== 0) throw new Error(result.stdout + result.stderr)

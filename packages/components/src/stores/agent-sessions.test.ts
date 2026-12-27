@@ -13,6 +13,7 @@ import { historyPeer, historyTraces } from "../test/session-history-replay.ts"
 import { replayReader, type ReaderStep } from "../test/session-reader-replay.ts"
 import { quintTraces } from "../../../../scripts/quint-traces.ts"
 import { replayInventory, type InventoryStep } from "../test/session-inventory-replay.ts"
+import { replaySessionProgress, type SessionProgressStep } from "../test/session-progress-replay.ts"
 import { useAgentSessionsStore } from "./agent-sessions.ts"
 import { eventBytes, liveBytes, readerBytes } from "./agent-history-turns.ts"
 import { useConversationHistory } from "../composables/useConversationHistory.ts"
@@ -20,6 +21,7 @@ import { useProvidersStore } from "./providers.ts"
 import { client as platformClient } from "@deskfleet/client/platform"
 import { captureAnalyticsContext, trackEvent } from "../services/analytics.ts"
 import { RelayConnectionError, type RelayDeniedReason } from "@deskfleet/client/relay"
+import { HttpError } from "@deskfleet/client/request-diagnostics"
 import { projectConversation, promotedPendingInputs } from "../services/agent-conversation.ts"
 import { createAgentUsageSelector } from "../services/agent-usage.ts"
 vi.mock("../services/analytics.ts", () => { const trackEvent = vi.fn(); return { trackEvent, captureAnalyticsContext: vi.fn(() => trackEvent) } })
@@ -1510,6 +1512,10 @@ for (const { file, steps } of quintTraces<InventoryStep>("client_session_invento
   test(`Quint Session inventory ${file}`, () => replayInventory(steps))
 }
 
+for (const { file, steps } of quintTraces<SessionProgressStep>("client_session_progress")) {
+  test(`Quint Session progress ${file}`, () => replaySessionProgress(steps))
+}
+
 test("a Session notification shows central state while a full archive read is still pending", async () => {
   vi.useFakeTimers()
   const { history, control } = platformClient.agent
@@ -1653,6 +1659,28 @@ test.each(["history", "catalog"] as const)("a notification during a failed %s re
   } finally { platformClient.agent.history = previous }
 })
 
+test("a successful hint for another Session cannot consume a failed background refresh", async () => {
+  vi.useFakeTimers()
+  const previous = platformClient.agent.history
+  const { session } = agentSnapshot()
+  const list = vi.fn().mockRejectedValueOnce(new HttpError(503, "HTTP 503"))
+    .mockResolvedValueOnce([{ ...session, id: "31" }])
+    .mockResolvedValue([{ ...session, lastEventSeq: "11" }])
+  platformClient.agent.history = { available: () => true, list, snapshot: async () => agentSnapshot(), events: async () => [] }
+  try {
+    const store = useAgentSessionsStore()
+    store.sessions[session.id] = { ...session, lastEventSeq: "10" }
+    await store.refresh(session.id, { background: true })
+    await store.refresh("31", { background: true })
+    expect(store.sessions["31"]).toBeDefined()
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(store.sessions[session.id]?.lastEventSeq).toBe("11")
+    expect(list).toHaveBeenCalledTimes(3)
+    expect(list).toHaveBeenLastCalledWith({ sessionId: session.id, background: true })
+    expect(store.error).toBeNull()
+  } finally { platformClient.agent.history = previous }
+})
+
 test("a failed refresh waits for another request and clears its error after recovery", async () => {
   const previous = platformClient.agent.history
   const list = vi.fn().mockRejectedValueOnce(new RelayConnectionError("turn_quota_exhausted")).mockResolvedValue([agentSnapshot().session])
@@ -1669,6 +1697,77 @@ test("a failed refresh waits for another request and clears its error after reco
     expect(store.error).toBeNull()
     expect(store.relayDeniedReason).toBeUndefined()
   } finally { platformClient.agent.history = previous }
+})
+
+test("a filtered miss waits briefly for replication without treating silence as a deletion", async () => {
+  vi.useFakeTimers()
+  const previous = platformClient.agent.history
+  const { session } = agentSnapshot()
+  const list = vi.fn().mockResolvedValueOnce([]).mockResolvedValueOnce([session]).mockResolvedValue([])
+  platformClient.agent.history = { available: () => true, list, snapshot: async () => agentSnapshot(), events: async () => [] }
+  try {
+    const store = useAgentSessionsStore()
+    await store.refresh(session.id, { background: true })
+    await vi.advanceTimersByTimeAsync(500)
+    expect(store.sessions[session.id]).toEqual(session)
+    await store.refresh(session.id, { background: true })
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(store.sessions[session.id]).toEqual(session)
+    expect(list).toHaveBeenCalledTimes(6)
+    expect(platformClient.catalog.list).not.toHaveBeenCalled()
+  } finally { platformClient.agent.history = previous }
+})
+
+test("scoped retries back off through a long outage, stop on permanent refusal and end on disposal", async () => {
+  vi.useFakeTimers()
+  const previous = platformClient.agent.history
+  const list = vi.fn().mockRejectedValue(new HttpError(503, "Unavailable"))
+  platformClient.agent.history = { available: () => true, list, snapshot: async () => agentSnapshot(), events: async () => [] }
+  try {
+    const store = useAgentSessionsStore()
+    await store.refresh("30", { background: true })
+    await vi.advanceTimersByTimeAsync(31_500)
+    expect(list).toHaveBeenCalledTimes(7)
+    list.mockRejectedValueOnce(new HttpError(403, "Forbidden"))
+    await vi.advanceTimersByTimeAsync(90_000)
+    expect(list).toHaveBeenCalledTimes(8)
+    expect(store.error).toBe("Forbidden")
+    await store.refresh("31", { background: true })
+    store.$dispose()
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(list).toHaveBeenCalledTimes(9)
+  } finally { platformClient.agent.history = previous }
+})
+
+test("a burst of failed hints limits concurrent retries and drains the remaining Sessions", async () => {
+  vi.useFakeTimers()
+  const previous = platformClient.agent.history
+  const { session } = agentSnapshot()
+  const gate = Promise.withResolvers<void>()
+  const ids = Array.from({ length: 9 }, (_, index) => String(30 + index))
+  const retried: string[] = []
+  let unavailable = true
+  platformClient.agent.history = {
+    available: () => true, snapshot: async () => agentSnapshot(), events: async () => [],
+    list: async options => {
+      if (unavailable) throw new HttpError(503, "Unavailable")
+      const id = options?.sessionId ?? "unexpected scope"
+      retried.push(id)
+      await gate.promise
+      return [{ ...session, id }]
+    },
+  }
+  try {
+    const store = useAgentSessionsStore()
+    await Promise.all(ids.map(id => store.refresh(id, { background: true })))
+    unavailable = false
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(retried).toHaveLength(4)
+    gate.resolve()
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(retried).toEqual(ids)
+    expect(Object.keys(store.sessions)).toEqual(ids)
+  } finally { gate.resolve(); platformClient.agent.history = previous }
 })
 
 test("successful history refresh preserves a newer live connection error", async () => {
@@ -2445,6 +2544,72 @@ test("offline restoration requests a bounded suffix and pages a single body by s
     expect(await store.readHistoryPart("30", "1000000", 1)).toBe("next")
     expect(events).toHaveBeenLastCalledWith("30", "999999", 1, false, 1, undefined)
   } finally { platformClient.agent.history = previous }
+})
+
+test.each([
+  { through: 1, release: false },
+  { through: 2, release: false },
+  { through: 2, release: true },
+])("an in-flight offline page preserves the last hint through $through until release=$release", async ({ through, release }) => {
+  const previous = platformClient.agent.history
+  const snapshot = agentSnapshot()
+  snapshot.session.lastEventSeq = "2"
+  const first = Promise.withResolvers<AgentEvent[]>()
+  const snapshotWithProgress = vi.fn().mockResolvedValueOnce({ snapshot, lastEventSeq: "1" })
+    .mockResolvedValue({ snapshot, lastEventSeq: String(through) })
+  const events = vi.fn().mockReturnValueOnce(first.promise).mockResolvedValue([textChunk(2, "second")])
+  platformClient.agent.history = {
+    available: () => false, list: async () => [snapshot.session], snapshot: async () => snapshot, snapshotWithProgress, events,
+  }
+  try {
+    const store = useAgentSessionsStore()
+    const loading = store.open("30")
+    await flushPromises()
+    expect(events).toHaveBeenCalledOnce()
+    const hint = store.refresh("30", { background: true })
+    await flushPromises()
+    const duplicate = store.refresh("30", { background: true })
+    await flushPromises()
+    if (release) store.releaseHistory("30")
+    first.resolve([textChunk(1, "first")])
+    await Promise.all([loading, hint, duplicate])
+    if (release) {
+      expect(snapshotWithProgress).toHaveBeenCalledOnce()
+      expect(events).toHaveBeenCalledOnce()
+      return
+    }
+    const view = store.views["30"]!
+    expect(view).toMatchObject({ historySeq: String(through), snapshotSeq: "2", error: null })
+    expect(view.events.at(-1)?.seq).toBe(String(through))
+    expect(snapshotWithProgress).toHaveBeenCalledTimes(2)
+    expect(events).toHaveBeenCalledTimes(through)
+  } finally { platformClient.agent.history = previous }
+})
+
+test("the active reader can catch up before a trailing scoped refresh completes", async () => {
+  const previous = platformClient.agent.history
+  const snapshot = agentSnapshot()
+  snapshot.session.lastEventSeq = "2"
+  const slow = Promise.withResolvers<typeof snapshot.session[]>()
+  const list = vi.fn().mockResolvedValueOnce([snapshot.session]).mockReturnValueOnce(slow.promise)
+  const snapshotWithProgress = vi.fn().mockResolvedValueOnce({ snapshot, lastEventSeq: "1" })
+    .mockResolvedValue({ snapshot, lastEventSeq: "2" })
+  platformClient.agent.history = {
+    available: () => false, list, snapshot: async () => snapshot, snapshotWithProgress,
+    events: async (_id, after) => [textChunk(Number(after) + 1, "next")],
+  }
+  try {
+    const store = useAgentSessionsStore()
+    await store.open("30")
+    const first = store.refresh("30", { background: true })
+    const next = store.refresh("30", { background: true })
+    await flushPromises()
+    expect(store.views["30"]?.historySeq).toBe("2")
+    store.releaseHistory("30")
+    slow.resolve([snapshot.session])
+    await Promise.all([first, next])
+    expect(snapshotWithProgress).toHaveBeenCalledTimes(2)
+  } finally { slow.resolve([]); platformClient.agent.history = previous }
 })
 
 test.each([350, 1450])("offline history ends at the available event %i and catches up on reconnect", async available => {

@@ -89,7 +89,7 @@ export class CentralClient {
       onDesktopControllersChanged: lifecycle?.onDesktopControllersChanged,
       onDesktopViewersChanged: lifecycle?.onDesktopViewersChanged,
     })
-    this.#sync = new CentralSync(operations.agents, operations.catalog, operations.providers, (path, body) => this.#http(path, body), undefined, operations.schedules, operations.providerUpdates, !!superAgent,
+    this.#sync = new CentralSync(operations.agents, operations.catalog, operations.providers, (path, body, signal) => this.#http(path, body, signal), undefined, operations.schedules, operations.providerUpdates, !!superAgent,
       async ids => JSON.parse(await operations.agents.journal.native.agentSyncIndex(ids)))
     this.#unsubscribeTerminals = operations.terminals.onChange(() => this.#sync.changed())
   }
@@ -255,11 +255,12 @@ export class CentralClient {
     } finally { await rm(temporary, { force: true }) }
   }
 
-  async #http(path: string, body: unknown): Promise<unknown> {
+  async #http(path: string, body: unknown, signal?: AbortSignal): Promise<unknown> {
+    signal?.throwIfAborted()
     const credentials = this.#credentials
     if (!credentials || this.#closed) throw new Error("Machine is not connected to a team")
     return this.#api(credentials, path, {
-      method: "POST", json: body, timeoutMs: 30_000, totalTimeoutMs: 30_000, errorPrefix: "Central sync failed",
+      method: "POST", json: body, signal, timeoutMs: 30_000, totalTimeoutMs: 30_000, errorPrefix: "Central sync failed",
     })
   }
 

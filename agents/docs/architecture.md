@@ -248,9 +248,12 @@ already authorized WebRTC connection or stop the daemon's execution.
 
 Control-plane congestion is scoped to its work, not interpreted as Machine
 offline. Each socket coalesces catalog, roster, and presence invalidations
-separately from its bounded command queue. Catalog hints for different Sessions
-on one `(Team, Machine)` promote to a whole-Machine refresh. If the bounded set of
-distinct invalidations fills, the server reconnects only that viewer's signaling
+separately from its bounded command queue. Up to eight pending Session IDs per
+`(Team, Machine)` keep their individual hints. The ninth or an inventory
+change replaces them with one whole-Machine refresh at the first affected
+queue position. Under pressure the socket can also coalesce hints within
+other registrations. If the bounded set of distinct invalidations still
+fills, the server reconnects only that viewer's signaling
 socket with code 1012. Old and new clients use their existing reconnect and
 authoritative roster recovery; no new wire event is required. The retired queue
 rejects further sends and wakes pending producers. This does not disconnect the
@@ -290,6 +293,15 @@ database failure or lease loss still cancels pending dispatch, marks routing
 unhealthy, and closes old sockets before recovery.
 Cross-instance requests retain their original expiry while waiting for the
 registration gate; an expired request is retired without enqueueing it later.
+
+A batch of Session heads uses one Team membership read and one PostgreSQL
+fan-out statement. Each Session retains its own notification. The API node
+polls the inbox alongside an ordered worker with 32 waiting control slots.
+Only catalog and machine-list invalidations may pass a slow control delivery.
+A disconnect is a barrier for all later notifications. A full worker queue
+applies backpressure. Lease loss cancels both futures. Inbox consumption
+remains at most once, so a heartbeat alone cannot establish that a viewer
+has caught up.
 
 An established control socket is not recovered by its close handshake alone: a
 dead peer never answers it and the WebSocket implementation has no closing

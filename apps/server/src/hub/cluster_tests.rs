@@ -193,6 +193,56 @@ impl Fixture {
 
 #[tokio::test]
 #[ignore = "requires a real PostgreSQL TEST_DATABASE_URL"]
+async fn postgres_session_head_batch_preserves_order_audience_and_retry_hints() {
+    let mut f = Fixture::new().await;
+    let observer = uuid::Uuid::new_v4().to_string();
+    f.store.register_node(&observer).await.unwrap();
+    let (sender, mut outsider) = super::super::mpsc::channel(8);
+    let (shutdown, _stopped) = watch::channel(None);
+    f.hub
+        .add_client("other", "outsider", "outsider-socket", sender, shutdown)
+        .await
+        .unwrap();
+    for _ in 0..2 {
+        f.hub
+            .notify_session_heads(
+                &["user".into()],
+                "team",
+                "machine",
+                vec!["42".into(), "7".into()],
+            )
+            .await
+            .unwrap();
+        let remote = f.store.take_node_messages(&observer, 8).await.unwrap();
+        assert_eq!(remote.len(), 2);
+        for (id, value) in ["42", "7"].into_iter().zip(remote) {
+            let expected = ControlMessage::CatalogChanged {
+                team_id: "team".into(),
+                machine_id: "machine".into(),
+                session_id: Some(id.into()),
+            };
+            let local = tokio::time::timeout(Duration::from_secs(1), f.messages.recv())
+                .await
+                .unwrap();
+            assert!(matches!(local,
+                Some(super::super::outbox::Outbound::Message(local))
+                    if serde_json::to_value(&*local).unwrap() == serde_json::to_value(&expected).unwrap()));
+            assert_eq!(
+                value,
+                serde_json::to_value(Envelope::Notify {
+                    audience: Audience::Users(vec!["user".into()]),
+                    message: expected,
+                })
+                .unwrap()
+            );
+        }
+        assert!(outsider.try_recv().is_err());
+    }
+    f.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires a real PostgreSQL TEST_DATABASE_URL"]
 async fn postgres_blocked_delivery_does_not_expire_the_node_or_close_its_sockets() {
     let mut f = Fixture::new().await;
     let initial_lease = f.lease_millis().await;
@@ -510,7 +560,41 @@ async fn postgres_stalled_critical_delivery_closes_its_client_without_fencing_th
             .unwrap(),
         Some(ControlMessage::PeerRevoked { .. })
     ));
+    // This hint arrives in a later poll while revocation is still waiting
+    // on the full socket. A second control message must stay in its FIFO.
+    f.publish(&Envelope::Notify {
+        audience: Audience::Login("healthy".into()),
+        message: ControlMessage::Ping,
+    })
+    .await;
+    f.publish(&Envelope::Notify {
+        audience: Audience::Login("healthy".into()),
+        message: ControlMessage::CatalogChanged {
+            team_id: "team".into(),
+            machine_id: "machine".into(),
+            session_id: Some("session".into()),
+        },
+    })
+    .await;
+    assert!(matches!(
+        tokio::time::timeout(Duration::from_secs(2), healthy_messages.recv()).await.unwrap(),
+        Some(ControlMessage::CatalogChanged { session_id: Some(id), .. }) if id == "session"
+    ));
+    // Logout is a barrier for later invalidations, including those fetched
+    // before the pending control sink has retired.
+    f.publish(&Envelope::Disconnect {
+        audience: Audience::Login("departed".into()),
+    })
+    .await;
+    f.publish(&Envelope::Notify {
+        audience: Audience::Login("healthy".into()),
+        message: ControlMessage::MachinesChanged {
+            team_id: "team".into(),
+        },
+    })
+    .await;
     tokio::time::sleep(Duration::from_secs(6)).await;
+    assert!(healthy_messages.try_recv().is_err());
     assert!(f.stopped.borrow().is_none());
     assert_eq!(
         *tokio::time::timeout(Duration::from_secs(30), f.stopped.wait_for(Option::is_some))
@@ -520,6 +604,18 @@ async fn postgres_stalled_critical_delivery_closes_its_client_without_fencing_th
         Some(1012)
     );
     assert!(healthy_stopped.borrow().is_none());
+    assert!(matches!(
+        tokio::time::timeout(Duration::from_secs(2), healthy_messages.recv())
+            .await
+            .unwrap(),
+        Some(ControlMessage::Ping)
+    ));
+    assert!(matches!(
+        tokio::time::timeout(Duration::from_secs(2), healthy_messages.recv())
+            .await
+            .unwrap(),
+        Some(ControlMessage::MachinesChanged { .. })
+    ));
     assert!(f.hub.cluster.as_ref().unwrap().ready());
     f.close().await;
 }

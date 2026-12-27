@@ -123,15 +123,7 @@ impl Sender {
             return Err((SendError::Closed, Box::new(message)));
         }
         if is_hint(&message) {
-            if let Some(previous) = state
-                .hints
-                .iter_mut()
-                .find(|previous| same_hint(previous, &message))
-            {
-                merge_hint(previous, message);
-            } else if state.hints.len() < self.0.capacity {
-                state.hints.push_back(message);
-            } else {
+            if !queue_hint(&mut state.hints, message, self.0.capacity) {
                 // Only viewer notifications enter this queue. Reconnect that
                 // viewer so existing clients reload every missed invalidation.
                 // Retire the queue now: producers and blocked critical sends
@@ -341,25 +333,64 @@ fn same_hint(previous: &ControlMessage, incoming: &ControlMessage) -> bool {
     }
 }
 
-fn merge_hint(previous: &mut ControlMessage, incoming: ControlMessage) {
-    if let (
-        ControlMessage::CatalogChanged {
-            session_id: previous,
-            ..
-        },
-        ControlMessage::CatalogChanged {
-            session_id: incoming,
-            ..
-        },
-    ) = (&mut *previous, &incoming)
-    {
-        // A machine-wide refresh includes all narrower Session invalidations.
-        if previous != incoming {
-            *previous = None;
+// A short burst should refresh only the affected Sessions. Bound both the
+// number of reads a burst can cause and the existing per-viewer hint queue.
+const SESSION_HINTS_PER_MACHINE: usize = 8;
+
+fn queue_hint(
+    hints: &mut VecDeque<ControlMessage>,
+    message: ControlMessage,
+    capacity: usize,
+) -> bool {
+    if let ControlMessage::CatalogChanged { session_id, .. } = &message {
+        let mut pending = 0;
+        for previous in hints.iter().filter(|hint| same_hint(hint, &message)) {
+            if let ControlMessage::CatalogChanged { session_id: id, .. } = previous
+                && (id.is_none() || id == session_id)
+            {
+                return true;
+            }
+            pending += 1;
         }
-    } else {
-        *previous = incoming;
+        if pending > 0 && (session_id.is_none() || pending >= SESSION_HINTS_PER_MACHINE) {
+            // Keep the machine-wide refresh at the first affected FIFO slot.
+            let mut kept = false;
+            hints.retain_mut(|hint| {
+                if !same_hint(hint, &message) {
+                    return true;
+                }
+                if let ControlMessage::CatalogChanged { session_id, .. } = hint {
+                    *session_id = None;
+                }
+                !std::mem::replace(&mut kept, true)
+            });
+            return true;
+        }
+    } else if let Some(previous) = hints.iter_mut().find(|hint| same_hint(hint, &message)) {
+        *previous = message;
+        return true;
     }
+    if hints.len() < capacity {
+        hints.push_back(message);
+        return true;
+    }
+
+    // Under pressure reclaim slots across *all* machines before reconnecting.
+    // A burst on A must not crowd a distinct hint for B out of the queue.
+    let mut compact = VecDeque::with_capacity(capacity);
+    for hint in hints.drain(..).chain([message]) {
+        if let Some(ControlMessage::CatalogChanged { session_id, .. }) =
+            compact.iter_mut().find(|other| same_hint(other, &hint))
+        {
+            *session_id = None;
+        } else if compact.len() < capacity {
+            compact.push_back(hint);
+        } else {
+            return false;
+        }
+    }
+    *hints = compact;
+    true
 }
 
 #[cfg(test)]

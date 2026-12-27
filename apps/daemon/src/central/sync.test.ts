@@ -13,6 +13,36 @@ function clock(t: TestContext) {
   return async (ms: number) => { t.mock.timers.tick(ms); await new Promise<void>(resolve => setImmediate(resolve)) }
 }
 
+test("continuous writes replace one slow send without starving its successor", async t => {
+  const tick = clock(t)
+  let fail!: (error: Error) => void, accept!: () => void
+  const first = new Promise<void>((_, reject) => { fail = reject })
+  const second = new Promise<void>(resolve => { accept = resolve })
+  const signals: AbortSignal[] = []
+  const lane = new SyncLane(async (_, signal) => {
+    signals.push(signal)
+    if (signals.length === 1) await first
+    else if (signals.length === 2) await second
+  }, 40, "latest")
+  t.after(() => lane.disable())
+  lane.enable()
+  lane.request()
+  await tick(40)
+  for (let i = 0; i < 40; i++) {
+    lane.changed()
+    await tick(40)
+  }
+  assert.deepEqual(signals.map(signal => signal.aborted), [true, false])
+  fail(new Error("retired transport timed out"))
+  await tick(40)
+  await tick(5_000)
+  assert.equal(signals.length, 2, "late failure must not release the active slot or restart backoff")
+  accept()
+  await lane.idle()
+  await tick(40)
+  assert.equal(signals.length, 3, "the unacknowledged trailing change still runs")
+})
+
 test("only a new change can expedite the first retry, even during a sustained outage", async t => {
   const tick = clock(t)
   let attempts = 0
