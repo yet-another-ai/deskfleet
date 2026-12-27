@@ -390,9 +390,11 @@ Browser and installed-PWA pages suspend timers while hidden, so heartbeat ticks
 alone cannot time out a stale socket. Heartbeat traffic is skipped while the
 page is hidden or a native WebView is backgrounded, even if the document stays
 visible. Unfocused desktop windows and tray-only hosts keep probing: their main
-process can still answer. While active, each 20-second heartbeat reuses the same
-10-second ping probe as resume: an unanswered ping replaces the socket without
-waiting for another 60 seconds of silence. Returning to a visible page,
+process can still answer. OS sleep is separate from focus; a suspended host
+skips heartbeats and discards in-flight probe deadlines until resume. While
+active, each 20-second heartbeat reuses the same 10-second ping probe as resume:
+an unanswered ping replaces the socket without waiting for another 60 seconds of
+silence. Returning to a visible page,
 restoring a page from the back/forward cache, receiving an `online` event, or a
 native app returning to the foreground always starts a fresh 10-second
 probe—even when a heartbeat probe was already in flight—and replaces the socket
