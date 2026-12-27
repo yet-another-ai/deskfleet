@@ -115,8 +115,9 @@ async function probe(installed = false): Promise<void> {
     const found = await props.probe(installed ? { ...provider, binaryPath: undefined } : provider)
     if (request !== revision || disposed) return
     result.value = found
-    // Keep the discovered path as a placeholder/status only. Pinning it into the
-    // custom Binary Path field freezes version-specific locations across upgrades.
+    // After install rediscovery, drop a broken custom path so Save does not re-pin it.
+    // Keep the discovered path as a placeholder only — do not copy it into Binary Path.
+    if (installed && found.status === "found" && provider.binaryPath) emit("binaryPath", "")
     emit("resolved", found.status === "found" ? found.binaryPath : undefined)
     if (installed && found.status !== "found") error.value = t("providers.setup.installNotFound")
   } catch (reason) {
@@ -128,7 +129,8 @@ async function probe(installed = false): Promise<void> {
 
 watchImmediate(() => [props.provider?.template, props.provider?.binaryPath, JSON.stringify(props.provider?.env), props.disabled, props.provider != null, props.provider?.inheritShellEnvironment] as const, (value, previous) => {
   if (previous && value.every((item, index) => item === previous[index])) return
-  if (finishing.value && operation.value?.kind === "install" && value[1] === result.value?.binaryPath) return
+  // Install finishing may clear a broken custom path; do not treat that as a new probe request.
+  if (finishing.value && operation.value?.kind === "install") return
   // An invalid environment row drops the provider until its name is valid. Keep the last probe and rediscover when it returns.
   if (previous && !value[4] && previous[4]) {
     revision++

@@ -357,7 +357,7 @@ test("bundled DeepSeek signs in, refreshes authentication, and keeps its runtime
   expect(testConnection).not.toHaveBeenCalled()
 })
 
-test("a completed installation fills the binary field and retains the refreshed login state", async () => {
+test("a completed installation keeps the discovered path as a placeholder and retains login state", async () => {
   const { view, terminals } = await render()
   const probe = vi.fn().mockResolvedValueOnce({ status: "missing", auth: "unknown", installable: true, loginAvailable: false })
     .mockResolvedValue({ status: "found", binaryPath: "/installed/codex", auth: "unauthenticated", installable: true, loginAvailable: true })
@@ -374,6 +374,31 @@ test("a completed installation fills the binary field and retains the refreshed 
   expect(view.get("[data-provider-status]").text()).toContain("Not signed in")
   expect(view.get("[data-provider-login]").attributes("disabled")).toBeUndefined()
   expect(probe).toHaveBeenCalledTimes(2)
+})
+
+test("a completed installation clears a broken custom path so Save does not re-pin it", async () => {
+  vi.useFakeTimers()
+  const missing = { status: "missing" as const, auth: "unknown" as const, installable: true, loginAvailable: false }
+  const found = { status: "found" as const, binaryPath: "/installed/codex", auth: "unauthenticated" as const, installable: true, loginAvailable: true }
+  const { view, save, terminals } = await render()
+  const probe = vi.fn().mockResolvedValueOnce(missing).mockResolvedValueOnce(missing).mockResolvedValue(found)
+  const install = vi.fn().mockResolvedValue({ id: "install-1", title: "Install", cwd: "/home/user", cols: 80, rows: 24, status: "running" })
+  await view.setProps({ probe, install })
+  await pick(view, "codex")
+  await flushPromises()
+  await view.get("[data-provider-advanced] > button").trigger("click")
+  await view.get('[name="provider-binary"]').setValue("/missing/codex")
+  await vi.advanceTimersByTimeAsync(300)
+  await flushPromises()
+  expect((view.get('[name="provider-binary"]').element as HTMLInputElement).value).toBe("/missing/codex")
+  await view.get("[data-provider-install]").trigger("click")
+  await flushPromises()
+  terminals.sessions.push({ id: "install-1", title: "Install", cwd: "/home/user", cols: 80, rows: 24, status: "exited", exitCode: 0 })
+  await flushPromises()
+  expect((view.get('[name="provider-binary"]').element as HTMLInputElement).value).toBe("")
+  expect(view.get('[name="provider-binary"]').attributes("placeholder")).toBe("/installed/codex")
+  await view.get("form").trigger("submit")
+  expect(save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ template: "codex", binaryPath: undefined }))
 })
 
 test("testing the connection keeps a discovered executable", async () => {

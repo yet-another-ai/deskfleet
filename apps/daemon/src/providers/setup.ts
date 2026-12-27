@@ -71,8 +71,8 @@ function searchDirectories(setup: ProviderSetupSpec | undefined, ctx: ProviderSe
 
 /**
  * Resolve the executable used to spawn a provider when `binaryPath` is unset.
- * Uses the same PATH, searchDirectories, Windows extensions, and validateBinary
- * filters as probe — without identity or auth checks — so launch matches discovery.
+ * Uses the same PATH, searchDirectories, Windows extensions, validateBinary, and
+ * identity selection as probe — without auth status checks — so launch matches discovery.
  */
 export async function resolveProviderLaunchBinary(
   input: AgentProviderInput,
@@ -92,8 +92,13 @@ export async function resolveProviderLaunchBinary(
     for (const binary of commandCandidates(command, ctx, searchDirectories(setup, ctx))) {
       dependencies.signal?.throwIfAborted()
       if (!await ctx.executable(binary)) continue
-      if (setup?.validateBinary?.(binary, ctx)) continue
-      return binary
+      if (!setup) return binary
+      if (setup.validateBinary?.(binary, ctx)) continue
+      try {
+        const identity = await verifyIdentity(setup, binary, ctx)
+        if (identity === undefined || identity.rejection) continue
+        return binary
+      } catch { /* try the next candidate */ }
     }
   }
   return undefined

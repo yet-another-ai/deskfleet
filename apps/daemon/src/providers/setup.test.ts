@@ -787,12 +787,28 @@ test("launch binary resolution matches probe searchDirectories and Windows exten
     platform: "win32", arch: "x64", home: "C:\\Users\\someone", cwd: "C:\\working",
     env: { PATH: "C:\\empty", APPDATA: "C:\\Users\\someone\\AppData\\Roaming" },
     executable: async path => files.includes(path),
+    run: async () => result("codebuddy 1.0.0"),
   })
   assert.equal(binary, `${npm}\\codebuddy.cmd`)
   assert.equal(await resolveProviderLaunchBinary(input("codebuddy", { binaryPath: "D:\\pinned\\codebuddy.exe" }), {
     platform: "win32", executable: async () => false,
   }), "D:\\pinned\\codebuddy.exe")
   assert.equal(win32.basename(binary!), "codebuddy.cmd")
+})
+
+test("launch binary resolution skips candidates that fail identity like probe", async () => {
+  const binary = await resolveProviderLaunchBinary(input("cursor"), {
+    platform: "linux", arch: "x64", home: "/home/someone", cwd: "/working",
+    env: { PATH: "/tools" },
+    executable: async path => path === "/tools/agent" || path === "/tools/cursor-agent",
+    run: async (command, args) => {
+      if (command === "/tools/cursor-agent") return result("grok 1.0.0")
+      if (command === "/tools/agent" && args[0] === "--version") return result("2025.01.01")
+      if (command === "/tools/agent") return result("Cursor Agent helps you write code")
+      return result("")
+    },
+  })
+  assert.equal(binary, "/tools/agent")
 })
 
 test("one deadline bounds a probe across slow candidates and aborts metadata work", async () => {
