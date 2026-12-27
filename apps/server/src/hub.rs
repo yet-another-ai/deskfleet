@@ -648,6 +648,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(*stopped.borrow(), None);
+        flush_client_delivery().await;
         assert!(matches!(
             receive.recv().await,
             Some(ControlMessage::PeerRevoked { .. })
@@ -857,6 +858,7 @@ mod tests {
                 peer_id: "peer".into(), reason: "revoked".into(),
             }).await.unwrap();
         }).await.expect("candidate delivery must never wait for the critical queue deadline");
+        flush_client_delivery().await;
         assert!(matches!(
             slow_messages.recv().await,
             Some(ControlMessage::PeerRevoked { .. })
@@ -869,6 +871,14 @@ mod tests {
         assert_eq!(*fast_stopped.borrow(), None);
         assert_eq!(*daemon_stopped.borrow(), None);
         assert_daemon_rpc(&hub, &mut daemon_messages).await;
+    }
+
+    /// Let each viewer's delivery task move critical messages onto the outbox
+    /// before asserting command priority over already-queued hints/candidates.
+    async fn flush_client_delivery() {
+        for _ in 0..16 {
+            tokio::task::yield_now().await;
+        }
     }
 
     async fn assert_daemon_rpc(hub: &Hub, messages: &mut mpsc::Receiver) {

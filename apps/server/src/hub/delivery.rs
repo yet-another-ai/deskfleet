@@ -1,5 +1,4 @@
 use super::*;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Bound in-flight critical deliveries per viewer socket. Overflow means the
 /// socket is already deeper than its outbound command budget and should be
@@ -10,7 +9,6 @@ const CRITICAL_SEND_TIMEOUT: Duration = Duration::from_secs(30);
 #[derive(Clone)]
 pub(super) struct ClientDelivery {
     queue: tokio::sync::mpsc::Sender<ControlMessage>,
-    waiting: Arc<AtomicBool>,
 }
 
 /// Drain critical viewer messages on a dedicated task so a full outbound socket
@@ -21,19 +19,12 @@ pub(super) fn spawn_client_delivery(
     shutdown: watch::Sender<Option<u16>>,
 ) -> ClientDelivery {
     let (tx, mut rx) = tokio::sync::mpsc::channel(CLIENT_DELIVERY_QUEUE);
-    let waiting = Arc::new(AtomicBool::new(false));
-    let flag = waiting.clone();
     tokio::spawn(async move {
         while let Some(message) = rx.recv().await {
-            flag.store(true, Ordering::Release);
             deliver_client(sender.clone(), shutdown.clone(), message).await;
-            flag.store(false, Ordering::Release);
         }
     });
-    ClientDelivery {
-        queue: tx,
-        waiting,
-    }
+    ClientDelivery { queue: tx }
 }
 
 fn enqueue_client(
@@ -49,26 +40,11 @@ fn enqueue_client(
         let _ = sender.try_send(message);
         return;
     }
-    // When this socket already has a critical wait or queued waiters, keep later
-    // critical messages in that FIFO so they cannot overtake on recovery.
-    if deliveries.waiting.load(Ordering::Acquire)
-        || deliveries.queue.capacity() < CLIENT_DELIVERY_QUEUE
-    {
-        if deliveries.queue.try_send(message).is_err() {
-            tracing::warn!("client control delivery queue saturated");
-            let _ = shutdown.send(Some(1012));
-        }
-        return;
-    }
-    let pending = message.clone();
-    match sender.try_send(message) {
-        Ok(()) | Err(outbox::SendError::Closed) => {}
-        Err(outbox::SendError::Full) => {
-            if deliveries.queue.try_send(pending).is_err() {
-                tracing::warn!("client control delivery queue saturated");
-                let _ = shutdown.send(Some(1012));
-            }
-        }
+    // Always serialize critical traffic through the per-socket task so a later
+    // message cannot overtake one that is already waiting on backpressure.
+    if deliveries.queue.try_send(message).is_err() {
+        tracing::warn!("client control delivery queue saturated");
+        let _ = shutdown.send(Some(1012));
     }
 }
 
