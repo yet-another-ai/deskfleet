@@ -604,6 +604,9 @@ impl MacOSStream {
             match find_sc_display_and_exclusions(self.display_id) {
                 Ok(result) => result,
                 Err(error) => {
+                    // Advance the gate even on failure so a missing display or
+                    // query error cannot force a blocking refresh every frame.
+                    self.privacy_exclusions.lock().last_refresh = now;
                     tracing::debug!(%error, "privacy exclusion refresh skipped");
                     return;
                 }
@@ -646,6 +649,9 @@ impl MacOSStream {
         match rx.recv() {
             Ok(Ok(())) => {
                 self.privacy_exclusions.lock().window_ids = window_ids;
+                // Drop any frame captured under the previous filter so the
+                // next poll waits for content that excludes the privacy cover.
+                self.video.discard();
             }
             Ok(Err(error)) => {
                 tracing::warn!(%error, "failed to update privacy exclusion filter");
