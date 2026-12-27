@@ -97,7 +97,7 @@ impl RTCStunGatherer {
         ice_gather_policy: RTCIceTransportPolicy,
     ) {
         for (_, mut stun_client) in self.stun_clients.drain() {
-            let _ = stun_client.close();
+            let _ = stun_client.close(self.runtime.now());
         }
         self.pending_dns.clear();
         self.wouts.clear();
@@ -174,17 +174,15 @@ impl RTCStunGatherer {
     /// This is a pure function that creates host candidates without performing I/O.
     fn gather_host_candidates(&mut self) -> Result<(), Error> {
         for local_addr in &self.local_addrs {
-            let candidate = CandidateHostConfig {
-                base_config: CandidateConfig {
-                    network: "udp".to_owned(),
-                    address: local_addr.ip().to_string(),
-                    port: local_addr.port(),
-                    component: 1,
-                    ..Default::default()
-                },
-                ..Default::default()
-            }
-            .new_candidate_host()?;
+            let candidate = CandidateHostConfig::default()
+                .with_base_config(
+                    CandidateConfig::default()
+                        .with_network("udp".to_owned())
+                        .with_address(local_addr.ip().to_string())
+                        .with_port(local_addr.port())
+                        .with_component(1),
+                )
+                .new_candidate_host()?;
 
             let candidate_init = RTCIceCandidate::from(&candidate).to_json()?;
 
@@ -246,10 +244,7 @@ impl RTCStunGatherer {
             match Self::gather_from_stun_server(&*self.runtime, *local_addr, resolved_addrs) {
                 Ok(Some(stun_client)) => {
                     self.stun_clients.insert(
-                        FourTuple {
-                            local_addr: stun_client.local_addr(),
-                            peer_addr: stun_client.peer_addr(),
-                        },
+                        FourTuple::new(stun_client.local_addr(), stun_client.peer_addr()),
                         stun_client,
                     );
                 }
@@ -275,18 +270,16 @@ impl RTCStunGatherer {
             );
             return None;
         }
-        let config = CandidateServerReflexiveConfig {
-            base_config: CandidateConfig {
-                network: "udp".to_owned(),
-                address: xor_addr.ip.to_string(),
-                port: xor_addr.port,
-                component: 1,
-                ..Default::default()
-            },
-            rel_addr: four_tuple.local_addr.ip().to_string(),
-            rel_port: four_tuple.local_addr.port(),
-            ..Default::default()
-        };
+        let config = CandidateServerReflexiveConfig::default()
+            .with_base_config(
+                CandidateConfig::default()
+                    .with_network("udp".to_owned())
+                    .with_address(xor_addr.ip.to_string())
+                    .with_port(xor_addr.port)
+                    .with_component(1),
+            )
+            .with_rel_addr(four_tuple.local_addr.ip().to_string())
+            .with_rel_port(four_tuple.local_addr.port());
         let candidate = match config.new_candidate_server_reflexive() {
             Ok(candidate) => candidate,
             Err(err) => {
@@ -337,7 +330,7 @@ impl RTCStunGatherer {
         msg.build(&[Box::new(TransactionId::new()), Box::new(BINDING_REQUEST)])?;
 
         // Send the request
-        stun_client.handle_write(TaggedMessage { now, message: msg })?;
+        stun_client.handle_write(TaggedMessage::new(now, msg))?;
 
         Ok(Some(stun_client))
     }
@@ -384,7 +377,7 @@ impl Protocol<TaggedBytesMut, (), RTCStunGatherEventIn> for RTCStunGatherer {
         match evt {
             RTCStunGatherEventIn::SocketWriteFailure(four_tuple) => {
                 if let Some(mut stun_client) = self.stun_clients.remove(&four_tuple) {
-                    let _ = stun_client.close();
+                    let _ = stun_client.close(self.runtime.now());
                     self.maybe_emit_gathering_complete();
                 }
             }
@@ -400,10 +393,7 @@ impl Protocol<TaggedBytesMut, (), RTCStunGatherEventIn> for RTCStunGatherer {
         // fired and ICE gathering never finished (webrtc#904).
         let mut finished = HashSet::new();
         for stun_client in self.stun_clients.values_mut() {
-            let four_tuple = FourTuple {
-                local_addr: stun_client.local_addr(),
-                peer_addr: stun_client.peer_addr(),
-            };
+            let four_tuple = FourTuple::new(stun_client.local_addr(), stun_client.peer_addr());
             while let Some(event) = stun_client.poll_event() {
                 finished.insert(four_tuple);
                 match event {
@@ -440,7 +430,7 @@ impl Protocol<TaggedBytesMut, (), RTCStunGatherEventIn> for RTCStunGatherer {
 
         for four_tuple in finished {
             if let Some(mut stun_client) = self.stun_clients.remove(&four_tuple) {
-                let _ = stun_client.close();
+                let _ = stun_client.close(self.runtime.now());
                 self.maybe_emit_gathering_complete();
             }
         }
@@ -465,9 +455,9 @@ impl Protocol<TaggedBytesMut, (), RTCStunGatherEventIn> for RTCStunGatherer {
         eto
     }
 
-    fn close(&mut self) -> Result<(), Self::Error> {
+    fn close(&mut self, now: Self::Time) -> Result<(), Self::Error> {
         for (_, mut stun_client) in self.stun_clients.drain() {
-            let _ = stun_client.close();
+            let _ = stun_client.close(now);
         }
         Ok(())
     }
@@ -539,10 +529,7 @@ mod tests {
             ];
             let mut gatherer = RTCStunGatherer::new(
                 local_addrs,
-                vec![RTCIceServer {
-                    urls: vec![url.to_owned()],
-                    ..Default::default()
-                }],
+                vec![RTCIceServer::default().with_urls(vec![url.to_owned()])],
                 RTCIceTransportPolicy::All,
                 Arc::new(MockRuntime::new()),
             );
@@ -582,10 +569,7 @@ mod tests {
     fn unmatched_server_completes_without_transactions() {
         let mut gatherer = RTCStunGatherer::new(
             vec!["[2001:db8::1]:5000".parse().unwrap()],
-            vec![RTCIceServer {
-                urls: vec!["stun:192.0.2.2:3478".to_owned()],
-                ..Default::default()
-            }],
+            vec![RTCIceServer::default().with_urls(vec!["stun:192.0.2.2:3478".to_owned()])],
             RTCIceTransportPolicy::All,
             Arc::new(MockRuntime::new()),
         );
@@ -609,14 +593,14 @@ mod tests {
     fn resolution_failure_does_not_prevent_later_servers() {
         let mut gatherer = RTCStunGatherer::new(
             vec!["192.0.2.1:5000".parse().unwrap()],
-            vec![RTCIceServer {
-                // MockRuntime only resolves literals, so the first URL fails resolution.
-                urls: vec![
-                    "stun:unresolvable.invalid:3478".to_owned(),
-                    "stun:192.0.2.2:3478".to_owned(),
-                ],
-                ..Default::default()
-            }],
+            vec![
+                RTCIceServer::default()
+                    // MockRuntime only resolves literals, so the first URL fails resolution.
+                    .with_urls(vec![
+                        "stun:unresolvable.invalid:3478".to_owned(),
+                        "stun:192.0.2.2:3478".to_owned(),
+                    ]),
+            ],
             RTCIceTransportPolicy::All,
             Arc::new(MockRuntime::new()),
         );
@@ -643,10 +627,7 @@ mod tests {
         ] {
             let mut gatherer = RTCStunGatherer::new(
                 vec!["192.0.2.1:5000".parse::<SocketAddr>().unwrap()],
-                vec![RTCIceServer {
-                    urls: vec![url.to_owned()],
-                    ..Default::default()
-                }],
+                vec![RTCIceServer::default().with_urls(vec![url.to_owned()])],
                 RTCIceTransportPolicy::All,
                 Arc::new(MockRuntime::new()),
             );
@@ -661,10 +642,7 @@ mod tests {
     fn ipv6_stun_url_without_a_port_resolves() {
         let mut gatherer = RTCStunGatherer::new(
             vec!["[2001:db8::1]:5000".parse::<SocketAddr>().unwrap()],
-            vec![RTCIceServer {
-                urls: vec!["stun:[2001:db8::2]".to_owned()],
-                ..Default::default()
-            }],
+            vec![RTCIceServer::default().with_urls(vec!["stun:[2001:db8::2]".to_owned()])],
             RTCIceTransportPolicy::All,
             Arc::new(MockRuntime::new()),
         );
@@ -678,13 +656,10 @@ mod tests {
     fn turn_urls_are_left_to_the_turn_relayer() {
         let mut gatherer = RTCStunGatherer::new(
             vec!["192.0.2.1:5000".parse::<SocketAddr>().unwrap()],
-            vec![RTCIceServer {
-                urls: vec![
-                    "turn:192.0.2.3:3478".to_owned(),
-                    "stun:192.0.2.2:3478".to_owned(),
-                ],
-                ..Default::default()
-            }],
+            vec![RTCIceServer::default().with_urls(vec![
+                "turn:192.0.2.3:3478".to_owned(),
+                "stun:192.0.2.2:3478".to_owned(),
+            ])],
             RTCIceTransportPolicy::All,
             Arc::new(MockRuntime::new()),
         );
@@ -732,23 +707,23 @@ mod tests {
             Box::new(rtc::stun::message::BINDING_SUCCESS),
         ];
         if let Some(mapped) = mapped {
-            setters.push(Box::new(XorMappedAddress {
-                ip: mapped.ip(),
-                port: mapped.port(),
-            }));
+            setters.push(Box::new(
+                XorMappedAddress::default()
+                    .with_ip(mapped.ip())
+                    .with_port(mapped.port()),
+            ));
         }
         resp.build(&setters).expect("build Binding response");
 
-        TaggedBytesMut {
+        TaggedBytesMut::new(
             now,
-            transport: rtc::shared::TransportContext {
-                local_addr: request.transport.local_addr,
-                peer_addr: request.transport.peer_addr,
-                transport_protocol: TransportProtocol::UDP,
-                ecn: None,
-            },
-            message: bytes::BytesMut::from(&resp.raw[..]),
-        }
+            rtc::shared::TransportContext::new(
+                request.transport.local_addr,
+                request.transport.peer_addr,
+                TransportProtocol::UDP,
+            ),
+            bytes::BytesMut::from(&resp.raw[..]),
+        )
     }
 
     /// Runs the gatherer for `duration` of virtual time the way the driver's loop does: flush
@@ -791,10 +766,7 @@ mod tests {
         let runtime = Arc::new(MockRuntime::new());
         let mut gatherer = RTCStunGatherer::new(
             vec!["192.0.2.1:5000".parse().unwrap()],
-            vec![RTCIceServer {
-                urls: vec!["stun:192.0.2.2:3478".to_owned()],
-                ..Default::default()
-            }],
+            vec![RTCIceServer::default().with_urls(vec!["stun:192.0.2.2:3478".to_owned()])],
             RTCIceTransportPolicy::All,
             runtime.clone(),
         );
@@ -818,10 +790,7 @@ mod tests {
         let reachable: SocketAddr = "192.0.2.1:5000".parse().unwrap();
         let mut gatherer = RTCStunGatherer::new(
             vec![reachable, "198.51.100.1:5000".parse().unwrap()],
-            vec![RTCIceServer {
-                urls: vec!["stun:192.0.2.2:3478".to_owned()],
-                ..Default::default()
-            }],
+            vec![RTCIceServer::default().with_urls(vec!["stun:192.0.2.2:3478".to_owned()])],
             RTCIceTransportPolicy::All,
             runtime.clone(),
         );
@@ -866,10 +835,7 @@ mod tests {
         let runtime = Arc::new(MockRuntime::new());
         let mut gatherer = RTCStunGatherer::new(
             vec!["192.0.2.1:5000".parse().unwrap()],
-            vec![RTCIceServer {
-                urls: vec!["stun:192.0.2.2:3478".to_owned()],
-                ..Default::default()
-            }],
+            vec![RTCIceServer::default().with_urls(vec!["stun:192.0.2.2:3478".to_owned()])],
             RTCIceTransportPolicy::All,
             runtime.clone(),
         );

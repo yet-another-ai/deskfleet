@@ -47,15 +47,16 @@ fn stalled_dns_allows_host_trickle_then_completes_at_the_lookup_deadline() {
             )
             .with_configuration(
                 RTCConfigurationBuilder::new()
-                    .with_ice_servers(vec![RTCIceServer {
-                        urls: vec![
-                            "stun:one.example".into(),
-                            "turn:one.example?transport=tcp".into(),
-                            "turn:two.example?transport=udp".into(),
-                        ],
-                        username: "user".into(),
-                        credential: "test".into(),
-                    }])
+                    .with_ice_servers(vec![
+                        RTCIceServer::default()
+                            .with_urls(vec![
+                                "stun:one.example".into(),
+                                "turn:one.example?transport=tcp".into(),
+                                "turn:two.example?transport=udp".into(),
+                            ])
+                            .with_username("user".into())
+                            .with_credential("test".into()),
+                    ])
                     .build(),
             )
             .build()

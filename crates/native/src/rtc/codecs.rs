@@ -21,61 +21,50 @@ pub(super) fn video_capability(codec: VideoCodec) -> RTCRtpCodec {
         Vec::new()
     } else {
         vec![
-            RTCPFeedback {
-                typ: "nack".to_owned(),
-                parameter: String::new(),
-            },
-            RTCPFeedback {
-                typ: "nack".to_owned(),
-                parameter: "pli".to_owned(),
-            },
-            RTCPFeedback {
-                typ: "ccm".to_owned(),
-                parameter: "fir".to_owned(),
-            },
+            RTCPFeedback::default().with_typ("nack".to_owned()),
+            RTCPFeedback::default()
+                .with_typ("nack".to_owned())
+                .with_parameter("pli".to_owned()),
+            RTCPFeedback::default()
+                .with_typ("ccm".to_owned())
+                .with_parameter("fir".to_owned()),
         ]
     };
-    RTCRtpCodec {
-        mime_type: mime_type.to_owned(),
-        clock_rate: 90_000,
-        channels: 0,
-        sdp_fmtp_line: fmtp.to_owned(),
-        rtcp_feedback,
-    }
+    RTCRtpCodec::default()
+        .with_mime_type(mime_type.to_owned())
+        .with_clock_rate(90_000)
+        .with_sdp_fmtp_line(fmtp.to_owned())
+        .with_rtcp_feedback(rtcp_feedback)
 }
 
 pub(super) fn audio_capability() -> RTCRtpCodec {
-    RTCRtpCodec {
-        mime_type: "audio/opus".to_owned(),
-        clock_rate: 48_000,
-        channels: 2,
-        sdp_fmtp_line: "minptime=10;useinbandfec=1;stereo=1".to_owned(),
-        ..Default::default()
-    }
+    RTCRtpCodec::default()
+        .with_mime_type("audio/opus".to_owned())
+        .with_clock_rate(48_000)
+        .with_channels(2)
+        .with_sdp_fmtp_line("minptime=10;useinbandfec=1;stereo=1".to_owned())
 }
 
 pub(super) fn media_engine(config: &PeerConfig) -> Result<MediaEngine> {
     let mut media = MediaEngine::default();
     if let Some(codec) = config.video {
         media.register_codec(
-            RTCRtpCodecParameters {
-                rtp_codec: video_capability(codec),
-                payload_type: match codec {
+            RTCRtpCodecParameters::default()
+                .with_rtp_codec(video_capability(codec))
+                .with_payload_type(match codec {
                     VideoCodec::H264 => 102,
                     VideoCodec::H265 => 104,
                     VideoCodec::Av1 => 45,
                     VideoCodec::PyroWave => 106,
-                },
-            },
+                }),
             RtpCodecKind::Video,
         )?;
     }
     if config.audio {
         media.register_codec(
-            RTCRtpCodecParameters {
-                rtp_codec: audio_capability(),
-                payload_type: 111,
-            },
+            RTCRtpCodecParameters::default()
+                .with_rtp_codec(audio_capability())
+                .with_payload_type(111),
             RtpCodecKind::Audio,
         )?;
     }
@@ -165,11 +154,9 @@ pub(super) fn validate_remote_video(
                 .filter_map(|attribute| attribute.value.as_deref()?.split_once(' '))
                 .find_map(|(id, parameters)| (id == payload_type).then_some(parameters))
                 .unwrap_or("");
-            let actual = RTCRtpCodec {
-                mime_type: format!("video/{name}"),
-                sdp_fmtp_line: fmtp.to_owned(),
-                ..Default::default()
-            };
+            let actual = RTCRtpCodec::default()
+                .with_mime_type(format!("video/{name}"))
+                .with_sdp_fmtp_line(fmtp.to_owned());
             if profiles_match(&expected, &actual) {
                 return Ok(());
             }

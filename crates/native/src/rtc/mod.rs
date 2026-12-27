@@ -53,9 +53,9 @@ pub use types::{
 };
 use webrtc::media_stream::track_local::{TrackLocal, TrackLocalEvent};
 use webrtc::peer_connection::{
-    PeerConnection, PeerConnectionBuilder, RTCConfigurationBuilder, RTCIceCandidateInit,
-    RTCIceServer, RTCIceTransportPolicy, RTCSessionDescription, Registry, SettingEngineBuilder,
-    configure_twcc_sender_only, register_default_interceptors,
+    DtlsVersion, NamedCurve, PeerConnection, PeerConnectionBuilder, RTCConfigurationBuilder,
+    RTCIceCandidateInit, RTCIceServer, RTCIceTransportPolicy, RTCSessionDescription, Registry,
+    SettingEngine, SettingEngineBuilder, configure_twcc_sender_only, register_default_interceptors,
 };
 
 const EVENT_CAPACITY: usize = 4_096;
@@ -66,6 +66,22 @@ const ICE_MAX_BINDING_REQUESTS: u16 = 300;
 // Give a signaled host candidate a head start over a working peer-reflexive pair.
 const ICE_PRFLX_ACCEPTANCE_MIN_WAIT: Duration = Duration::from_millis(100);
 const _: () = assert!(channels::DATA_EVENT_CAPACITY < EVENT_CAPACITY);
+
+fn peer_settings() -> SettingEngineBuilder {
+    SettingEngineBuilder::new()
+        .with_sctp_max_receive_buffer_size(SCTP_MAX_RECEIVE_BUFFER_BYTES)
+        .with_ice_connection_attempts(None, Some(ICE_MAX_BINDING_REQUESTS))
+        .with_prflx_acceptance_min_wait(Some(ICE_PRFLX_ACCEPTANCE_MIN_WAIT))
+        .with_dtls_version_range(DtlsVersion::V1_2, DtlsVersion::V1_3)
+        // Putting the hybrid group first sends its key share in the initial
+        // ClientHello. Keep the classical groups for browsers and DTLS 1.2.
+        .with_dtls_named_curves(vec![
+            NamedCurve::X25519MlKem768,
+            NamedCurve::X25519,
+            NamedCurve::P256,
+            NamedCurve::P384,
+        ])
+}
 
 /// One independently owned peer connection. Call [`close`](Self::close) when
 /// its session ends; dropping it schedules best-effort asynchronous cleanup.
@@ -132,14 +148,27 @@ impl Peer {
         media: webrtc::peer_connection::MediaEngine,
         receiving_video: bool,
     ) -> Result<Self> {
-        Self::build_with_udp_addrs(config, media, receiving_video, vec!["0.0.0.0:0", "[::]:0"])
-            .await
+        Self::build_with_udp_addrs(
+            config,
+            media,
+            receiving_video,
+            vec!["0.0.0.0:0", "[::]:0"],
+            peer_settings().build(),
+        )
+        .await
     }
 
     #[cfg(test)]
     async fn new_loopback_for_test(config: PeerConfig, receiving_video: bool) -> Result<Self> {
         let media = codecs::media_engine(&config)?;
-        Self::build_with_udp_addrs(config, media, receiving_video, vec!["127.0.0.1:0"]).await
+        Self::build_with_udp_addrs(
+            config,
+            media,
+            receiving_video,
+            vec!["127.0.0.1:0"],
+            peer_settings().build(),
+        )
+        .await
     }
 
     async fn build_with_udp_addrs(
@@ -147,6 +176,7 @@ impl Peer {
         mut media: webrtc::peer_connection::MediaEngine,
         receiving_video: bool,
         udp_addrs: Vec<&'static str>,
+        settings: SettingEngine,
     ) -> Result<Self> {
         let sending_video = config.video.is_some() && !receiving_video;
         // The transport adapter runs after the pacer and the TWCC sequence
@@ -161,8 +191,10 @@ impl Peer {
         } else {
             (Registry::new(), None, None)
         };
-        let interceptors = register_default_interceptors(registry, &mut media)?
-            .with(Slot::from(14_000), feedback::KeyframeFeedback::default());
+        let interceptors = register_default_interceptors(registry, &mut media)?.with(
+            Slot::App.wire_side(1),
+            feedback::KeyframeFeedback::default(),
+        );
         let interceptors = if receiving_video && config.video != Some(VideoCodec::PyroWave) {
             interceptors.with(
                 Slot::NackGenerator,
@@ -179,10 +211,11 @@ impl Peer {
                 config
                     .ice_servers
                     .into_iter()
-                    .map(|server| RTCIceServer {
-                        urls: server.urls,
-                        username: server.username,
-                        credential: server.credential,
+                    .map(|server| {
+                        RTCIceServer::default()
+                            .with_urls(server.urls)
+                            .with_username(server.username)
+                            .with_credential(server.credential)
                     })
                     .collect(),
             )
@@ -210,13 +243,7 @@ impl Peer {
         let pc: Arc<dyn PeerConnection> = Arc::new(
             PeerConnectionBuilder::new()
                 .with_runtime(Arc::new(runtime::BufferedRuntime::default()))
-                .with_setting_engine(
-                    SettingEngineBuilder::new()
-                        .with_sctp_max_receive_buffer_size(SCTP_MAX_RECEIVE_BUFFER_BYTES)
-                        .with_ice_connection_attempts(None, Some(ICE_MAX_BINDING_REQUESTS))
-                        .with_prflx_acceptance_min_wait(Some(ICE_PRFLX_ACCEPTANCE_MIN_WAIT))
-                        .build(),
-                )
+                .with_setting_engine(settings)
                 .with_configuration(rtc_config)
                 .with_media_engine(media)
                 .with_interceptor_registry(interceptors)
@@ -268,10 +295,10 @@ impl Peer {
                 peer.pc
                     .add_transceiver_from_kind(
                         kind,
-                        Some(RTCRtpTransceiverInit {
-                            direction: RTCRtpTransceiverDirection::Recvonly,
-                            ..Default::default()
-                        }),
+                        Some(
+                            RTCRtpTransceiverInit::default()
+                                .with_direction(RTCRtpTransceiverDirection::Recvonly),
+                        ),
                     )
                     .await?;
             }
@@ -460,15 +487,11 @@ impl Peer {
 
     pub async fn add_ice_candidate(&self, candidate: IceCandidate) -> Result<()> {
         self.ensure_open()?;
-        self.pc
-            .add_ice_candidate(RTCIceCandidateInit {
-                candidate: candidate.candidate,
-                sdp_mid: candidate.sdp_mid,
-                sdp_mline_index: candidate.sdp_mline_index,
-                username_fragment: candidate.username_fragment,
-                ..Default::default()
-            })
-            .await?;
+        let mut init = RTCIceCandidateInit::default().with_candidate(candidate.candidate);
+        init.sdp_mid = candidate.sdp_mid;
+        init.sdp_mline_index = candidate.sdp_mline_index;
+        init.username_fragment = candidate.username_fragment;
+        self.pc.add_ice_candidate(init).await?;
         Ok(())
     }
 
@@ -611,11 +634,9 @@ impl Peer {
         if data.is_empty() || duration.is_zero() {
             return Err(PeerError::InvalidSample);
         }
-        let sample = Sample {
-            data,
-            duration,
-            ..Sample::new(std::time::Instant::now())
-        };
+        let sample = Sample::new(std::time::Instant::now())
+            .with_data(data)
+            .with_duration(duration);
         let mut closed = self.closed.subscribe();
         tokio::select! {
             biased;

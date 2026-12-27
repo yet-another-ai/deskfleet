@@ -6,9 +6,8 @@ use std::time::{Duration, Instant};
 
 use goog_cc::transport::{PacketResult, SentPacket, TransportPacketsFeedback};
 use goog_cc::units::{DataSize, Timestamp};
-use rtc::interceptor::Acknowledgement;
 
-use super::Departure;
+use super::{Acknowledgement, Departure};
 
 const HORIZON: Duration = Duration::from_secs(2);
 const SEQUENCE_SPACE: i64 = 1 << 16;
@@ -261,7 +260,6 @@ impl History {
 mod tests {
     use super::*;
     use goog_cc::transport::PacedPacketInfo;
-    use rtc::rtcp::transport_feedbacks::cc_feedback_report::Ecn;
 
     fn packet(now: Instant, seq: u16) -> Departure {
         Departure {
@@ -275,7 +273,7 @@ mod tests {
     }
 
     fn ack(seq: u16, micros: u64) -> Acknowledgement {
-        Acknowledgement::received(seq, Some(Duration::from_micros(micros)), Ecn::NotEct)
+        Acknowledgement::received(seq, Some(Duration::from_micros(micros)))
     }
 
     #[test]
@@ -416,7 +414,7 @@ mod tests {
         }
         let now = start + Duration::from_millis(90);
         let missing = Acknowledgement::lost(1);
-        let untimed = Acknowledgement::received(2, None, Ecn::NotEct);
+        let untimed = Acknowledgement::received(2, None);
         assert!(history.feedback(now, vec![missing, untimed]).is_none());
         let (report, _) = history.feedback(now, vec![missing, ack(3, 2500)]).unwrap();
         assert_eq!(report.packet_feedbacks.len(), 2);

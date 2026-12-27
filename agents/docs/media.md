@@ -9,7 +9,9 @@ napi-rs boundary. The TypeScript daemon owns peer sessions.
 
 ## Transport
 
-`deskfleet_native::rtc::Peer` uses `webrtc-rs` 0.21.2 and its `rtc` Sans-I/O core.
+`deskfleet_native::rtc::Peer` uses the [patched WebRTC driver](../../vendor/webrtc/README.deskfleet.md)
+and the `rtc` Sans-I/O core. [DTLS negotiation](webrtc-security.md#transport-encryption-and-turn)
+applies to media and data-only connections.
 Each peer owns its connection, optional video/Opus tracks, DataChannel event
 readers, and RTCP reader tasks. The API accepts
 ICE servers and credentials from the signaling caller, including TURN and a
@@ -19,8 +21,8 @@ For a `turn:` URL with `transport=tcp`, a native viewer or daemon opens a TCP
 connection to the TURN server and requests a UDP relay allocation. A mobile
 viewer can use this path when the carrier blocks outbound UDP. Advertise a TCP
 TURN URL in the grant and allow connections to its listening port. The TURN
-server still needs its UDP relay port range. Native `turns:` (TLS) support is
-pending upstream. Browser viewers use the browser's own ICE implementation.
+server still needs its UDP relay port range. The native driver does not support
+`turns:` (TLS). Browser viewers use the browser's own ICE implementation.
 
 Offer/answer operations begin trickle ICE. Consume `nextEvent()` and forward
 `iceCandidate` events through the signaling service. Apply remote candidates

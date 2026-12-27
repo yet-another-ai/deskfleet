@@ -35,10 +35,8 @@
 //! let pc = PeerConnectionBuilder::new()
 //!     .with_configuration(
 //!         RTCConfigurationBuilder::default()
-//!             .with_ice_servers(vec![RTCIceServer {
-//!                 urls: vec!["stun:stun.l.google.com:19302".to_owned()],
-//!                 ..Default::default()
-//!             }])
+//!             .with_ice_servers(vec![RTCIceServer::default()
+//!                 .with_urls(vec!["stun:stun.l.google.com:19302".to_owned()])])
 //!             .build(),
 //!     )
 //!     .with_handler(Arc::new(MyHandler))
@@ -98,6 +96,8 @@ pub use rtc::interceptor::Registry;
 /// the traits too.
 pub use rtc::crypto;
 pub use rtc::dtls::cipher_suite::CipherSuiteId;
+pub use rtc::dtls::config::DtlsVersion;
+pub use rtc::dtls::curve::named_curve::NamedCurve;
 pub use rtc::dtls::extension::extension_use_srtp::SrtpProtectionProfile;
 use rtc::media_stream::MediaStreamTrackId;
 pub use rtc::peer_connection::{
@@ -1128,7 +1128,7 @@ impl PeerConnection for PeerConnectionImpl {
     async fn close(&self) -> Result<()> {
         {
             let mut core = self.inner.core.lock().await;
-            core.close()?;
+            core.close(self.inner.runtime.now())?;
         }
         // Mark closing before waking the driver, so it stops even if the wake is
         // ever dropped (mirrors `Drop`; see `PeerConnectionRef::closing`).
