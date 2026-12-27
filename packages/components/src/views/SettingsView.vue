@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { hasPermissionsSettings } from "@deskfleet/client/permissions"
-import { Bell, Bot, ChevronRight, Code, FlaskConical, GitBranch, Info, Palette, Plug, ShieldCheck, SlidersHorizontal, TextQuote, Users } from "@lucide/vue"
+import { Bell, Bot, ChevronRight, Code, FlaskConical, GitBranch, Info, ListChecks, Palette, Plug, ShieldCheck, SlidersHorizontal, TextQuote, Users } from "@lucide/vue"
 import { useLocalStorage, useMediaQuery } from "@vueuse/core"
 import { computed, watch } from "vue"
 import { useI18n } from "vue-i18n"
@@ -48,6 +48,7 @@ const sections = computed<SettingsSectionItem[]>(() => {
       ? [{ to: { name: "settings-permissions" }, icon: ShieldCheck, label: t("permissionsSettings.title"), group: "integrations", tone: "emerald" as const }] : []),
     ...(providers ? [
       { to: { name: "settings-agents" }, icon: Bot, label: t("settings.agents"), value: agentCount, group: "integrations", tone: "sky" as const },
+      { to: { name: "settings-session-defaults" }, icon: ListChecks, label: t("settings.sessionDefaults"), group: "integrations", tone: "amber" as const },
       { to: { name: "settings-mcp-servers" }, icon: Plug, label: t("mcpServers.title"), group: "integrations", tone: "emerald" as const },
     ] : []),
     { to: { name: "settings-developer" }, icon: Code, label: t("developerSettings.title"), value: developerMode.value ? "ON" : undefined, group: "system", tone: "slate", active: route.matched.some(r => r.path === "/settings/developer") },

@@ -240,7 +240,7 @@ export const router = createRouter({
         {
           path: "session-defaults",
           name: "settings-session-defaults",
-          redirect: { name: "settings-labs" },
+          component: () => import("../components/settings/SessionDefaultsSettings.vue"),
         },
         {
           path: "mcp-servers",

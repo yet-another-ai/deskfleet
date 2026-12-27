@@ -21,7 +21,6 @@ import { useFleetStore } from "../../stores/fleet.ts"
 import UiButton from "../common/UiButton.vue"
 import UiSelect from "../common/UiSelect.vue"
 import UiSwitch from "../common/UiSwitch.vue"
-import SessionDefaultsSettings from "./SessionDefaultsSettings.vue"
 import SettingsRow from "./SettingsRow.vue"
 
 const { t } = useI18n()
@@ -311,9 +310,5 @@ async function organize(group?: SuperHistoryGroup) {
         <p v-if="error" role="alert" class="mx-4 mb-3 text-sm text-ui-danger">{{ error }}</p>
       </template>
     </div>
-    <SessionDefaultsSettings
-      v-if="enabled && fleet && (!account || account.machine.value)"
-      embedded
-    />
   </section>
 </template>

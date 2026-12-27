@@ -8,6 +8,7 @@ import { createPinia, disposePinia } from "pinia"
 import { afterEach, expect, test, vi } from "vitest"
 import { platformClientKey } from "../../composables/usePlatformClient.ts"
 import { i18n } from "../../i18n/index.ts"
+import { useWorkspaceAgentMode } from "../../services/workspace-agent-navigation.ts"
 import { useAgentSessionsStore } from "../../stores/agent-sessions.ts"
 import { useProvidersStore } from "../../stores/providers.ts"
 import ConfirmDialog from "../common/ConfirmDialog.vue"
@@ -152,12 +153,14 @@ function selectByName(wrapper: ReturnType<typeof mount>, name: string) {
 }
 
 afterEach(() => {
+  useWorkspaceAgentMode().value = false
   localStorage.clear()
   i18n.global.locale.value = originalLocale
 })
 
 test("loads live capabilities, saves independent coordinator/executor/permissionMode defaults, and reloads persisted values", async () => {
   i18n.global.locale.value = "zh-cmn-Hans-CN"
+  useWorkspaceAgentMode().value = true
   const harness = createHarness()
   const mountPanel = () => {
     const pinia = createPinia()
@@ -229,6 +232,49 @@ test("loads live capabilities, saves independent coordinator/executor/permission
   } finally {
     reloaded.wrapper.unmount()
     disposePinia(reloaded.pinia)
+  }
+})
+
+test("hides coordinator fields while Owner Agent is off, still edits YOLO defaults, and omits coordinator from classic saves", async () => {
+  const harness = createHarness({
+    defaults: {
+      coordinator: { provider: "claude-code", model: "claude-haiku-4-5", reasoningEffort: "low" },
+      toolApproval: "manual",
+    },
+    validation: { coordinator: true, executor: true, permissionMode: true, toolApproval: true },
+  })
+  useWorkspaceAgentMode().value = false
+  const pinia = createPinia()
+  const wrapper = mount(NewSessionDefaultsSettings, {
+    props: { providers: providersFixture, machineId: "m-1" },
+    global: {
+      plugins: [pinia, i18n],
+      provide: { [platformClientKey as symbol]: harness.api },
+      stubs: { teleport: { inheritAttrs: false, template: "<slot />" } },
+    },
+  })
+  try {
+    await flushPromises()
+    expect(wrapper.find('[data-session-defaults-group="coordinator"]').exists()).toBe(false)
+    expect(wrapper.find('[data-session-defaults-group="toolApproval"]').exists()).toBe(true)
+    expect(harness.calls.some(call => call.method === "_deskfleet/session-defaults/coordinator-options")).toBe(false)
+
+    await wrapper.get("[data-defaults-approval-auto]").setValue(true)
+    await wrapper.get("form").trigger("submit")
+    await flushPromises()
+    const confirmFn = wrapper.getComponent(ConfirmDialog).props("confirm") as () => Promise<void>
+    await confirmFn()
+    await flushPromises()
+
+    expect(harness.getState().defaults).toEqual({
+      coordinator: { provider: "claude-code", model: "claude-haiku-4-5", reasoningEffort: "low" },
+      toolApproval: "auto",
+    })
+    const setCall = harness.calls.find(call => call.method === "_deskfleet/session-defaults/set")
+    expect(setCall?.params).toEqual({ toolApproval: "auto", confirmAutoApprove: true })
+  } finally {
+    wrapper.unmount()
+    disposePinia(pinia)
   }
 })
 

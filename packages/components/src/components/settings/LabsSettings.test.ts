@@ -191,7 +191,7 @@ afterEach(async () => {
   await router.replace("/")
 })
 
-test("places Labs directly above About, removes Super Agent and session defaults duplicates from Preferences/nav, and keeps Labs reachable after disabling SA", async () => {
+test("places Labs directly above About, keeps New Session Defaults as a first-class settings entry, and keeps Labs reachable after disabling Owner Agent", async () => {
   i18n.global.locale.value = "zh-cmn-Hans-CN"
   const harness = createDefaultsHarness()
   const account = createFakeAccount(true)
@@ -211,14 +211,14 @@ test("places Labs directly above About, removes Super Agent and session defaults
   })
   await flushPromises()
 
-  // 1. Verify top-level navigation order: Labs sits immediately above About, with no standalone session-defaults entry.
+  // 1. Verify top-level navigation order: Labs sits immediately above About, with a standalone session-defaults entry.
   const navLinks = () => activeWrapper!.findAll("nav a")
   const hrefs = navLinks().map(link => link.attributes("href"))
   const labsIndex = hrefs.indexOf("#/settings/labs")
   const aboutIndex = hrefs.indexOf("#/settings/about")
   expect(labsIndex).toBeGreaterThan(-1)
   expect(aboutIndex).toBe(labsIndex + 1)
-  expect(hrefs).not.toContain("#/settings/session-defaults")
+  expect(hrefs).toContain("#/settings/session-defaults")
   expect(navLinks()[labsIndex]!.text()).toBe("实验室")
   expect(navLinks()[aboutIndex]!.text()).toBe("关于")
 
@@ -228,28 +228,32 @@ test("places Labs directly above About, removes Super Agent and session defaults
   expect(activeWrapper.find('[name="super-agent-mode"]').exists()).toBe(false)
   expect(activeWrapper.find("[data-session-defaults]").exists()).toBe(false)
 
-  // 3. Old /settings/session-defaults route redirects cleanly to /settings/labs.
+  // 3. /settings/session-defaults is a real page, not a Labs redirect.
   await router.push("/settings/session-defaults")
   await flushPromises()
-  expect(router.currentRoute.value.name).toBe("settings-labs")
-  expect(activeWrapper.get("h1").text()).toBe("实验室")
+  expect(router.currentRoute.value.name).toBe("settings-session-defaults")
+  expect(activeWrapper.get("h1").text()).toBe("新会话默认值")
+  expect(activeWrapper.find("[data-session-defaults]").exists()).toBe(true)
 
-  // 4. With Super Agent OFF, the switch is accessible in Labs and defaults are hidden.
+  // 4. With Owner Agent OFF, Labs still exposes the switch and does not host session defaults.
+  await router.push("/settings/labs")
+  await flushPromises()
+  expect(activeWrapper.get("h1").text()).toBe("实验室")
   expect(activeWrapper.get('[aria-labelledby="workspace-agent-mode"]').attributes("aria-checked")).toBe("false")
   expect(activeWrapper.find("[data-session-defaults]").exists()).toBe(false)
 
-  // 5. Enable Super Agent -> navigate away to Preferences -> back to Labs -> turn OFF -> navigate away and back -> still re-enableable from Labs.
+  // 5. Enable Owner Agent -> defaults stay on the dedicated page, not inside Labs.
   await activeWrapper.get('[aria-labelledby="workspace-agent-mode"]').trigger("click")
   await flushPromises()
   expect(useWorkspaceAgentMode().value).toBe(true)
-  expect(activeWrapper.find("[data-super-agent-settings] [data-session-defaults]").exists()).toBe(true)
+  expect(activeWrapper.find("[data-super-agent-settings] [data-session-defaults]").exists()).toBe(false)
 
   await activeWrapper.get('[aria-labelledby="workspace-agent-mode"]').trigger("click")
   await flushPromises()
   expect(useWorkspaceAgentMode().value).toBe(false)
   expect(activeWrapper.find("[data-session-defaults]").exists()).toBe(false)
 
-  // Labs remains in navigation directly above About even while Super Agent is disabled.
+  // Labs remains in navigation directly above About even while Owner Agent is disabled.
   await navLinks().find(link => link.attributes("href") === "#/settings/preferences")!.trigger("click")
   await flushPromises()
   expect(activeWrapper.get("h1").text()).toBe("偏好设置")
@@ -257,6 +261,7 @@ test("places Labs directly above About, removes Super Agent and session defaults
 
   const afterDisableHrefs = navLinks().map(link => link.attributes("href"))
   expect(afterDisableHrefs.indexOf("#/settings/about")).toBe(afterDisableHrefs.indexOf("#/settings/labs") + 1)
+  expect(afterDisableHrefs).toContain("#/settings/session-defaults")
 
   await navLinks().find(link => link.attributes("href") === "#/settings/labs")!.trigger("click")
   await flushPromises()
@@ -264,10 +269,10 @@ test("places Labs directly above About, removes Super Agent and session defaults
   await activeWrapper.get('[aria-labelledby="workspace-agent-mode"]').trigger("click")
   await flushPromises()
   expect(useWorkspaceAgentMode().value).toBe(true)
-  expect(activeWrapper.find("[data-super-agent-settings] [data-session-defaults]").exists()).toBe(true)
+  expect(activeWrapper.find("[data-super-agent-settings] [data-session-defaults]").exists()).toBe(false)
 })
 
-test("renders New Session Defaults inside Super Agent only when enabled, hides without clearing when disabled, and restores saved defaults on re-enable", async () => {
+test("keeps New Session Defaults editable after disabling Owner Agent, hides coordinator fields, and preserves saved YOLO defaults", async () => {
   i18n.global.locale.value = "zh-cmn-Hans-CN"
   const harness = createDefaultsHarness()
   const account = createFakeAccount(true)
@@ -287,7 +292,7 @@ test("renders New Session Defaults inside Super Agent only when enabled, hides w
   })
   await flushPromises()
 
-  // Disabled initially: Owner Agent switch is accessible, defaults are hidden, and no defaults RPC runs.
+  // Labs hosts Owner Agent controls only — never the session-defaults editor.
   expect(activeWrapper.get("h1").text()).toBe("实验室")
   expect(activeWrapper.get("#workspace-agent-heading").text()).toBe("Owner Agent")
   expect(activeWrapper.get("#workspace-agent-mode").text()).toBe("在项目中使用Owner Agent")
@@ -297,26 +302,30 @@ test("renders New Session Defaults inside Super Agent only when enabled, hides w
   expect(harness.providersList).not.toHaveBeenCalled()
   expect(harness.calls).toHaveLength(0)
 
-  // Enable Owner Agent -> all 4 default groups appear inside the Owner Agent section.
-  await activeWrapper.get('[aria-labelledby="workspace-agent-mode"]').trigger("click")
+  activeWrapper.unmount()
+
+  // Open the dedicated session-defaults page while Owner Agent is OFF.
+  await router.push("/settings/session-defaults")
+  activeWrapper = mount(SettingsView, {
+    global: {
+      plugins: [activePinia, router, i18n],
+      provide: {
+        [platformClientKey as symbol]: harness.api,
+        [accountSessionKey as symbol]: account,
+      },
+      stubs: { teleport: { inheritAttrs: false, template: "<slot />" } },
+    },
+  })
   await flushPromises()
 
-  const saSection = activeWrapper.get("[data-super-agent-settings]")
-  expect(saSection.find('[data-session-defaults-group="coordinator"]').exists()).toBe(true)
-  expect(saSection.get('[data-session-defaults-group="coordinator"]').text()).toContain("Owner Agent")
-  expect(saSection.get('[data-session-defaults-group="coordinator"]').text()).not.toContain("Super Agent")
-  expect(saSection.find('[data-session-defaults-group="executor"]').exists()).toBe(true)
-  expect(saSection.find('[data-session-defaults-group="permissionMode"]').exists()).toBe(true)
-  expect(saSection.find('[data-session-defaults-group="toolApproval"]').exists()).toBe(true)
+  expect(router.currentRoute.value.name).toBe("settings-session-defaults")
+  expect(activeWrapper.find("[data-session-defaults]").exists()).toBe(true)
+  expect(activeWrapper.find('[data-session-defaults-group="coordinator"]').exists()).toBe(false)
+  expect(activeWrapper.find('[data-session-defaults-group="executor"]').exists()).toBe(true)
+  expect(activeWrapper.find('[data-session-defaults-group="permissionMode"]').exists()).toBe(true)
+  expect(activeWrapper.find('[data-session-defaults-group="toolApproval"]').exists()).toBe(true)
 
-  // Configure all 4 categories and save (confirming auto-approve explicitly).
-  selectByName(activeWrapper, "coordinatorProvider").vm.$emit("update:modelValue", "claude-code")
-  await flushPromises()
-  selectByName(activeWrapper, "coordinatorModel").vm.$emit("update:modelValue", "claude-haiku-4-5")
-  await flushPromises()
-  selectByName(activeWrapper, "coordinatorEffort").vm.$emit("update:modelValue", "low")
-  await flushPromises()
-
+  // Configure classic defaults including YOLO auto-approval while Owner Agent stays off.
   selectByName(activeWrapper, "executorProvider").vm.$emit("update:modelValue", "codex")
   await flushPromises()
   selectByName(activeWrapper, "executorModel").vm.$emit("update:modelValue", "o3")
@@ -334,6 +343,31 @@ test("renders New Session Defaults inside Super Agent only when enabled, hides w
 
   const savedSnapshot = structuredClone(harness.getState().defaults)
   expect(savedSnapshot).toEqual({
+    executor: { provider: "codex", model: "o3", reasoningEffort: "high" },
+    permissionMode: { provider: "codex", mode: "read-only" },
+    toolApproval: "auto",
+  })
+
+  // Enable Owner Agent -> coordinator fields appear on the same page without clearing YOLO.
+  useWorkspaceAgentMode().value = true
+  await flushPromises()
+  expect(activeWrapper.find('[data-session-defaults-group="coordinator"]').exists()).toBe(true)
+  expect(activeWrapper.get('[data-session-defaults-group="coordinator"]').text()).toContain("Owner Agent")
+  expect(activeWrapper.get('[data-session-defaults-group="coordinator"]').text()).not.toContain("Super Agent")
+  expect((activeWrapper.get<HTMLInputElement>("[data-defaults-approval-auto]").element).checked).toBe(true)
+  expect(harness.getState().defaults).toEqual(savedSnapshot)
+
+  selectByName(activeWrapper, "coordinatorProvider").vm.$emit("update:modelValue", "claude-code")
+  await flushPromises()
+  selectByName(activeWrapper, "coordinatorModel").vm.$emit("update:modelValue", "claude-haiku-4-5")
+  await flushPromises()
+  selectByName(activeWrapper, "coordinatorEffort").vm.$emit("update:modelValue", "low")
+  await flushPromises()
+  await activeWrapper.get("[data-session-defaults] form").trigger("submit")
+  await flushPromises()
+
+  const withCoordinator = structuredClone(harness.getState().defaults)
+  expect(withCoordinator).toEqual({
     coordinator: { provider: "claude-code", model: "claude-haiku-4-5", reasoningEffort: "low" },
     executor: { provider: "codex", model: "o3", reasoningEffort: "high" },
     permissionMode: { provider: "codex", mode: "read-only" },
@@ -341,28 +375,27 @@ test("renders New Session Defaults inside Super Agent only when enabled, hides w
   })
 
   const setCountBeforeDisable = harness.calls.filter(call => call.method === "_deskfleet/session-defaults/set").length
-  expect(setCountBeforeDisable).toBe(1)
 
-  // Turn Super Agent OFF -> defaults hide, NOTHING is cleared or overwritten.
-  await activeWrapper.get('[aria-labelledby="workspace-agent-mode"]').trigger("click")
+  // Turn Owner Agent OFF -> coordinator hides, persisted YOLO/defaults remain editable and unchanged.
+  useWorkspaceAgentMode().value = false
   await flushPromises()
-  expect(activeWrapper.find("[data-super-agent-session-defaults]").exists()).toBe(false)
-  expect(activeWrapper.find("[data-session-defaults]").exists()).toBe(false)
-  expect(harness.calls.filter(call => call.method === "_deskfleet/session-defaults/set")).toHaveLength(setCountBeforeDisable)
-  expect(harness.getState().defaults).toEqual(savedSnapshot)
-
-  // Turn Super Agent back ON -> all 4 persisted defaults reload intact.
-  await activeWrapper.get('[aria-labelledby="workspace-agent-mode"]').trigger("click")
-  await flushPromises()
+  expect(activeWrapper.find('[data-session-defaults-group="coordinator"]').exists()).toBe(false)
   expect(activeWrapper.find("[data-session-defaults]").exists()).toBe(true)
-  expect(selectByName(activeWrapper, "coordinatorProvider").props("modelValue")).toBe("claude-code")
-  expect(selectByName(activeWrapper, "coordinatorModel").props("modelValue")).toBe("claude-haiku-4-5")
-  expect(selectByName(activeWrapper, "coordinatorEffort").props("modelValue")).toBe("low")
+  expect(harness.calls.filter(call => call.method === "_deskfleet/session-defaults/set")).toHaveLength(setCountBeforeDisable)
+  expect(harness.getState().defaults).toEqual(withCoordinator)
   expect(selectByName(activeWrapper, "executorProvider").props("modelValue")).toBe("codex")
   expect(selectByName(activeWrapper, "executorModel").props("modelValue")).toBe("o3")
   expect(selectByName(activeWrapper, "executorEffort").props("modelValue")).toBe("high")
   expect(selectByName(activeWrapper, "permissionMode").props("modelValue")).toBe("read-only")
   expect((activeWrapper.get<HTMLInputElement>("[data-defaults-approval-auto]").element).checked).toBe(true)
+
+  // Disable YOLO while Owner Agent remains off — the settings entry point stays available.
+  await activeWrapper.get("[data-defaults-approval-manual]").setValue(true)
+  await flushPromises()
+  await activeWrapper.get("[data-session-defaults] form").trigger("submit")
+  await flushPromises()
+  expect(harness.getState().defaults.toolApproval).toBe("manual")
+  expect(harness.getState().defaults.coordinator).toEqual(withCoordinator.coordinator)
 })
 
 test("hides Labs from settings navigation on plain Web clients without workspace navigation support", async () => {
@@ -381,6 +414,7 @@ test("hides Labs from settings navigation on plain Web clients without workspace
 
   const hrefs = activeWrapper.findAll("nav a").map(link => link.attributes("href"))
   expect(hrefs).not.toContain("#/settings/labs")
-  expect(hrefs).not.toContain("#/settings/session-defaults")
+  // Session defaults follows machine/Agents availability, not the Labs experiment gate.
+  expect(hrefs.includes("#/settings/session-defaults")).toBe(hrefs.includes("#/settings/agents"))
   expect(hrefs.at(-1)).toBe("#/settings/about")
 })
