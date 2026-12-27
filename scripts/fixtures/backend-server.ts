@@ -68,8 +68,8 @@ export async function startBackendFixture(options: { databaseUrl?: string; binar
   }
   let server = launch()
   let closed = false
-  async function stopServer(): Promise<void> {
-    if (server.child.exitCode === null && server.child.signalCode === null) server.child.kill("SIGKILL")
+  async function stopServer(signal: "SIGKILL" | "SIGTERM" = "SIGKILL"): Promise<void> {
+    if (server.child.exitCode === null && server.child.signalCode === null) server.child.kill(signal)
     await server.exited.catch(() => {})
   }
   async function ready(): Promise<void> {

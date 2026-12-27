@@ -228,6 +228,11 @@ description = "Gate SQLite and PostgreSQL sync under 50 ms RTT and history backf
 depends = ["native:debug", "backend:build"]
 run = "node scripts/benchmark-sync.ts"
 
+[tasks."sync:chaos"]
+description = "Verify recovery across two API nodes, daemons and clients under seeded faults"
+depends = ["native:debug", "backend:build"]
+run = "node scripts/chaos-sync.ts"
+
 [tasks."desktop:dev"]
 description = "Run the Electron desktop app with Vite watchers"
 depends = ["native:debug", "native-ui:build"]

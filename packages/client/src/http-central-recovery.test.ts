@@ -1,4 +1,5 @@
 import { afterEach, expect, test, vi } from "vitest"
+import { quintTraces } from "../../../scripts/quint-traces.ts"
 import { APP_FOREGROUND_EVENT } from "./app-foreground.ts"
 import { HttpCentralClient } from "./http-central.ts"
 import { CentralRequestError } from "./request-diagnostics.ts"
@@ -371,3 +372,116 @@ test("status detecting a cookie-account change cancels the previous account's ad
   await f.readyRoster()
   expect(f.requests.some(request => request.url.endsWith("/api/peers"))).toBe(false)
 })
+
+type AdmissionState = {
+  machine: string
+  pending: "" | "queued" | "reading" | "preparing" | "canceled"
+  reads: number
+  late: number
+  sent: number
+  rejected: number
+}
+type AdmissionStep = {
+  op: string
+  actor: "left" | "right"
+  target: "a" | "b"
+  left: AdmissionState
+  right: AdmissionState
+}
+
+function admissionClient(routes: Record<"a" | "b", boolean>) {
+  const f = setup(true)
+  const reads: { request: Request; snapshot: Response; resolve: (value: Response) => void }[] = []
+  const writes: Request[] = []
+  let csrf: PromiseWithResolvers<Response> | undefined
+  let totalReads = 0
+  let checkedWrites = 0
+  let resolved = 0
+  const rejected: unknown[] = []
+  // Always return a tokenless config so every POST crosses an observable
+  // await before the production beforeFetch hook runs.
+  f.fetch.mockImplementation(input => {
+    const request = input as Request
+    if (request.url.endsWith("/api/auth/config")) {
+      csrf = Promise.withResolvers<Response>()
+      return csrf.promise
+    }
+    if (request.url.endsWith("/machines")) {
+      totalReads++
+      const snapshot = Response.json(Object.entries(routes).map(([id, online]) => ({ id, online, capabilities: {} })))
+      return new Promise(resolve => reads.push({ request, snapshot, resolve }))
+    }
+    writes.push(request)
+    return Promise.resolve(Response.json({}))
+  })
+  return {
+    async act({ op, target }: AdmissionStep) {
+      const socket = f.sockets.at(-1)!
+      switch (op) {
+        case "resume": f.client.wake(); break
+        case "dispose": await f.client.dispose(); break
+        case "request":
+          void f.client.rpc("team", target, "systemStatus", {}).then(() => { resolved++ }, error => rejected.push(error))
+          break
+        case "probe_ok": socket.message("pong"); break
+        case "probe_miss":
+          socket.onclose!({ code: 1006 })
+          // Allow the production retry timer to open a replacement socket.
+          await vi.advanceTimersByTimeAsync(1_000)
+          expect(f.sockets.at(-1)).not.toBe(socket)
+          break
+        case "reconnect": socket.message("ready"); break
+        case "presence":
+          socket.onmessage!({ data: JSON.stringify({ type: "presence", teamId: "team", machineId: target, online: routes[target] }) })
+          break
+        case "machines_changed":
+          socket.onmessage!({ data: JSON.stringify({ type: "machinesChanged", teamId: "team" }) })
+          break
+        case "roster_failed":
+        case "roster_finish":
+        case "late_roster_finish": {
+          const index = reads.findIndex(read => read.request.signal.aborted === (op === "late_roster_finish"))
+          expect(index).toBeGreaterThanOrEqual(0)
+          const read = reads.splice(index, 1)[0]!
+          read.resolve(op === "roster_failed"
+            ? Response.json({ error: { code: "forbidden", message: "Access denied" } }, { status: 403 })
+            : read.snapshot)
+          break
+        }
+        case "before_fetch":
+          csrf!.resolve(Response.json({}))
+          csrf = undefined
+          break
+        default: throw new Error(`Unknown recovery step ${op}`)
+      }
+    },
+    check(state: AdmissionState, label: string) {
+      expect(totalReads, label).toBe(state.reads)
+      expect(reads.filter(read => read.request.signal.aborted), label).toHaveLength(state.late)
+      expect(reads.filter(read => !read.request.signal.aborted), label).toHaveLength(Number(state.pending === "reading"))
+      expect(Boolean(csrf), label).toBe(["preparing", "canceled"].includes(state.pending))
+      expect(rejected, label).toHaveLength(state.rejected)
+      expect(writes, label).toHaveLength(state.sent)
+      expect(resolved, label).toBe(state.sent)
+      if (writes.length > checkedWrites) {
+        checkedWrites = writes.length
+        expect(writes.at(-1)).toMatchObject({ method: "POST", url: `https://fleet.example/api/teams/team/machines/${state.machine}/rpc` })
+      }
+    },
+  }
+}
+
+for (const { file, steps } of quintTraces<AdmissionStep>("recovery_admission")) {
+  test(`Quint recovery admission ${file}`, async () => {
+    vi.useFakeTimers()
+    const routes = { a: true, b: true }
+    const pair = { left: admissionClient(routes), right: admissionClient(routes) }
+    for (const step of steps) {
+      if (step.op === "route_change") routes[step.target] = !routes[step.target]
+      else await pair[step.actor].act(step)
+      await vi.advanceTimersByTimeAsync(0)
+      pair.left.check(step.left, step.op)
+      pair.right.check(step.right, step.op)
+    }
+  })
+}

@@ -32,7 +32,9 @@ export class SyncLink implements CentralTransport {
 
   socket = (url: string) => new WebSocket(this.target.replace(/^http/, "ws") + new URL(url).pathname)
 
-  fetch: typeof fetch = async (input, init) => {
+  fetch: typeof fetch = (input, init) => this.send(input, init)
+
+  protected send: typeof fetch = async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : input)
     const request = new Request(input, init)
     const body = await request.text()
@@ -129,7 +131,7 @@ export async function seedTurn(machine: SyncMachine, text: string, state: "runni
 }
 
 /** Two distinct Actix processes advertise one public identity and share only PostgreSQL. */
-export async function startSyncCluster(makeLink = (target: string) => new SyncLink(target)) {
+export async function startSyncCluster(makeLink: (target: string) => SyncLink | Promise<SyncLink> = target => new SyncLink(target)) {
   const directory = await mkdtemp(join(tmpdir(), "deskfleet-sync-"))
   const nodes: Awaited<ReturnType<typeof startBackendFixture>>[] = []
   const daemons = new Set<Awaited<ReturnType<typeof startDaemon>>>()
@@ -163,7 +165,7 @@ export async function startSyncCluster(makeLink = (target: string) => new SyncLi
     admin = control
     team = (await control.createTeam("Sync " + randomUUID())).id
     for (const node of [second, first]) {
-      const link = makeLink(node.backend)
+      const link = await makeLink(node.backend)
       clients.push(replica(connect(link), link, team, login.user.id))
     }
     await until(() => clients.every(c => c.state.connected), Boolean, "authenticated client sockets")
@@ -172,7 +174,7 @@ export async function startSyncCluster(makeLink = (target: string) => new SyncLi
       const index = machines.length
       const directoryPath = join(directory, "workspace-" + index)
       await mkdir(directoryPath)
-      const link = makeLink(serverUrl)
+      const link = await makeLink(serverUrl)
       const provider = new BackendAgent()
       async function launch() {
         const daemon = await startDaemon(0, {
@@ -212,7 +214,7 @@ export async function startSyncCluster(makeLink = (target: string) => new SyncLi
       }
       return { id, key, sessionId: session.id, create, link, registration, restart, directoryPath, provider }
     }
-    return { nodes, clients, team, control, addMachine, close }
+    return { nodes, clients, team, control, addMachine, close, token: login.token }
   } catch (error) {
     await close()
     throw error

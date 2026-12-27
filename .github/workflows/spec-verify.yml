@@ -1,0 +1,24 @@
+name: Symbolic verification
+
+on:
+  schedule:
+    - cron: "41 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-mise
+        with:
+          github-token: ${{ github.token }}
+          tools: node pnpm java npm:@informalsystems/quint
+      - name: Check bounded protocol invariants with Apalache
+        run: mise run spec:verify

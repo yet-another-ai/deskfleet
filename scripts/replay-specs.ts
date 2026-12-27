@@ -45,7 +45,10 @@ const renderer = [
   ...generate("client_workspace_catalog", "workspace catalog"),
   ...generate("client_remote_pin", "remote pin"),
 ]
-const client = generate("client_sync_convergence", "sync convergence")
+const client = [
+  ...generate("client_sync_convergence", "sync convergence"),
+  ...generate("recovery_admission", "recovery admission"),
+]
 const daemon = [
   ...generate("daemon_central_sync", "central sync"),
   ...generate("daemon_sync_epochs", "sync epochs"),
@@ -55,7 +58,7 @@ const daemon = [
 const report = join(traces.path, "vitest.json")
 execFileSync(process.execPath, [
   "node_modules/vitest/vitest.mjs", "run", "--pool=threads", "--maxWorkers=1",
-  "--project", "renderer", "--project", "main", "registration-sync.quint.test.ts",
+  "--project", "renderer", "--project", "main", "registration-sync.quint.test.ts", "http-central-recovery.test.ts",
   "stores/agent-sessions.test.ts", "stores/fleet.test.ts", "stores/pinned-sessions.test.ts",
   "session-submission.quint.test.ts", "-t", "Quint ",
   "--silent", "--reporter=default", "--reporter=json", `--outputFile.json=${report}`,
