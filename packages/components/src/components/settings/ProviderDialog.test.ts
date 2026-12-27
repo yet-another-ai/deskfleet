@@ -428,6 +428,39 @@ test("reinstall keeps a working custom path instead of clearing it", async () =>
   expect(save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ template: "codex", binaryPath: "/custom/codex" }))
 })
 
+test("a pin recheck failure after install still adopts rediscovery and clears the pin", async () => {
+  vi.useFakeTimers()
+  const missing = { status: "missing" as const, auth: "unknown" as const, installable: true, loginAvailable: false }
+  const found = { status: "found" as const, binaryPath: "/installed/codex", auth: "unauthenticated" as const, installable: true, loginAvailable: true }
+  const { view, save, terminals } = await render()
+  let failPinRecheck = false
+  const probe = vi.fn().mockImplementation(async (provider: { binaryPath?: string }) => {
+    if (provider.binaryPath) {
+      if (failPinRecheck) throw new Error("pin probe failed")
+      return missing
+    }
+    return found
+  })
+  const install = vi.fn().mockResolvedValue({ id: "install-1", title: "Install", cwd: "/home/user", cols: 80, rows: 24, status: "running" })
+  await view.setProps({ probe, install })
+  await pick(view, "codex")
+  await flushPromises()
+  await view.get("[data-provider-advanced] > button").trigger("click")
+  await view.get('[name="provider-binary"]').setValue("/missing/codex")
+  await vi.advanceTimersByTimeAsync(300)
+  await flushPromises()
+  await view.get("[data-provider-install]").trigger("click")
+  await flushPromises()
+  failPinRecheck = true
+  terminals.sessions.push({ id: "install-1", title: "Install", cwd: "/home/user", cols: 80, rows: 24, status: "exited", exitCode: 0 })
+  await flushPromises()
+  expect(view.find("[data-provider-status]").text()).not.toContain("pin probe failed")
+  expect((view.get('[name="provider-binary"]').element as HTMLInputElement).value).toBe("")
+  expect(view.get('[name="provider-binary"]').attributes("placeholder")).toBe("/installed/codex")
+  await view.get("form").trigger("submit")
+  expect(save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ template: "codex", binaryPath: undefined }))
+})
+
 test("reinstall clears a custom path the installer removed", async () => {
   vi.useFakeTimers()
   const custom = { status: "found" as const, binaryPath: "/custom/codex", auth: "authenticated" as const, installable: true, loginAvailable: true }
