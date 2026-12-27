@@ -207,14 +207,32 @@ export async function readProjectConfig(repoDirectory: string): Promise<HostSett
   return validateProjectConfig(parsed.value)
 }
 
-export async function readEffectiveHostSettings(hostDirectory: string, startDirectory?: string): Promise<HostSettings> {
+export interface EffectiveHostSettingsOptions {
+  /**
+   * When explicitly `false`, ignore `.deskfleet/config.json` project overrides.
+   * Untrusted Workspaces must pass `false` so a checkout cannot escalate cleanup.
+   * Omitted (CLI / no Workspace context) keeps applying project overrides.
+   */
+  workspaceTrusted?: boolean
+}
+
+export async function readEffectiveHostSettings(
+  hostDirectory: string,
+  startDirectory?: string,
+  options: EffectiveHostSettingsOptions = {},
+): Promise<HostSettings> {
   const host = await readHostSettings(hostDirectory)
+  if (options.workspaceTrusted === false) return host
   const root = startDirectory ? await locateProjectRoot(startDirectory) : undefined
   return root ? mergeHostAndProjectSettings(host, await readProjectConfig(root)) : host
 }
 
-export async function readEffectiveWorktreePreferences(hostDirectory: string, startDirectory?: string): Promise<WorktreePreferences> {
-  const { root: _root, ...preferences } = (await readEffectiveHostSettings(hostDirectory, startDirectory)).worktrees
+export async function readEffectiveWorktreePreferences(
+  hostDirectory: string,
+  startDirectory?: string,
+  options: EffectiveHostSettingsOptions = {},
+): Promise<WorktreePreferences> {
+  const { root: _root, ...preferences } = (await readEffectiveHostSettings(hostDirectory, startDirectory, options)).worktrees
   return preferences
 }
 

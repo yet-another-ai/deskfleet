@@ -799,7 +799,7 @@ export class AgentRuntime {
       )
       if (session.context === "worktree" && !hasTask) {
         const worktree = await this.#catalog.sessionWorktree(this.sessionId)
-        const preferences = await this.#catalog.getWorktreePreferences(worktree?.directories[0]?.path)
+        const preferences = await this.#catalog.sessionWorktreePreferences(this.sessionId)
         prompt = await prepareWorktreeBranchPrompt(session, original, worktree?.directories ?? [],
           preferences.branchNaming, this.journal.identity.originId, prompt)
       }
