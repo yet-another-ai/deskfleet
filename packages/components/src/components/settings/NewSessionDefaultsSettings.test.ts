@@ -272,6 +272,49 @@ test("hides coordinator fields while Owner Agent is off, still edits YOLO defaul
     })
     const setCall = harness.calls.find(call => call.method === "_deskfleet/session-defaults/set")
     expect(setCall?.params).toEqual({ toolApproval: "auto", confirmAutoApprove: true })
+
+    // Clear all in classic mode must wipe visible defaults without deleting hidden coordinator.
+    await wrapper.get("[data-defaults-clear]").trigger("click")
+    await flushPromises()
+    expect(harness.getState().defaults).toEqual({
+      coordinator: { provider: "claude-code", model: "claude-haiku-4-5", reasoningEffort: "low" },
+    })
+    const clearCall = harness.calls.filter(call => call.method === "_deskfleet/session-defaults/set").at(-1)
+    expect(clearCall?.params).toEqual({
+      executor: null,
+      permissionMode: null,
+      toolApproval: null,
+    })
+  } finally {
+    wrapper.unmount()
+    disposePinia(pinia)
+  }
+})
+
+test("hides Clear all while only a hidden coordinator default remains", async () => {
+  const harness = createHarness({
+    defaults: {
+      coordinator: { provider: "claude-code", model: "claude-haiku-4-5", reasoningEffort: "low" },
+    },
+    validation: { coordinator: true, executor: true, permissionMode: true, toolApproval: true },
+  })
+  useWorkspaceAgentMode().value = false
+  const pinia = createPinia()
+  const wrapper = mount(NewSessionDefaultsSettings, {
+    props: { providers: providersFixture, machineId: "m-1" },
+    global: {
+      plugins: [pinia, i18n],
+      provide: { [platformClientKey as symbol]: harness.api },
+      stubs: { teleport: { inheritAttrs: false, template: "<slot />" } },
+    },
+  })
+  try {
+    await flushPromises()
+    expect(wrapper.find("[data-defaults-clear]").exists()).toBe(false)
+
+    useWorkspaceAgentMode().value = true
+    await flushPromises()
+    expect(wrapper.find("[data-defaults-clear]").exists()).toBe(true)
   } finally {
     wrapper.unmount()
     disposePinia(pinia)

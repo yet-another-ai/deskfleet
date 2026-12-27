@@ -217,7 +217,12 @@ const pendingUpdate = computed<SessionDefaultsUpdate | null>(() => {
 const hasAnySavedDefaults = computed(() => {
   const defaults = saved.value?.defaults
   if (!defaults) return false
-  return Boolean(defaults.coordinator || defaults.executor || defaults.permissionMode || defaults.toolApproval)
+  return Boolean(
+    (showCoordinator.value && defaults.coordinator)
+    || defaults.executor
+    || defaults.permissionMode
+    || defaults.toolApproval,
+  )
 })
 
 async function refreshDefaults(): Promise<void> {
@@ -460,7 +465,8 @@ async function confirmEnableAutoApprove(): Promise<void> {
 async function clearAllDefaults(): Promise<void> {
   if (saving.value || loading.value || props.disabled) return
   await commitUpdate({
-    coordinator: null,
+    // Preserve hidden Owner Agent coordinator defaults while classic mode is active.
+    ...(showCoordinator.value ? { coordinator: null } : {}),
     executor: null,
     permissionMode: null,
     toolApproval: null,
