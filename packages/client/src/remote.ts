@@ -40,6 +40,7 @@ export function remoteMachineClient(host: HostApi, central: CentralApi, machine:
   let catalogRead: ReturnType<CentralApi["catalog"]> | undefined
   const writeAvailability = new Set<(available: boolean) => void>()
   const providerEvents = new Set<() => void>()
+  const terminalEvents = new Set<() => void>()
   let disposed = false
   let online = machine.online
   let awaitingRoster = options.rosterReady === false
@@ -98,6 +99,9 @@ export function remoteMachineClient(host: HostApi, central: CentralApi, machine:
         if (!disposed) for (const id of batch) refreshCatalog(id, "inventory")
       })
       inventoryHints.add(event.sessionId)
+    } else if (event.type === "terminalsChanged" && event.teamId === machine.teamId && event.machineId === machine.id) {
+      // Roster recovery already reconciles the full list, including missed hints.
+      if (online && !awaitingRoster) for (const listener of terminalEvents) listener()
     } else if (event.type === "presence" && event.teamId === machine.teamId && event.machineId === machine.id) {
       online = event.online
       notifyWriteAvailability()
@@ -242,6 +246,7 @@ export function remoteMachineClient(host: HostApi, central: CentralApi, machine:
       },
       multiplexed: !local && !!messageChannel("terminal"),
       dial: options => userRpc("terminalDial", options), hangup: async terminalId => { await userRpc("terminalHangup", { terminalId }) },
+      onListChanged: listener => { terminalEvents.add(listener); return () => { terminalEvents.delete(listener) } },
       onSessionEvent: () => () => {},
     },
     desktop: {
@@ -294,8 +299,12 @@ export function remoteMachineClient(host: HostApi, central: CentralApi, machine:
       name = value.name
       api.target!.lastSeen = lastSeen
       // Even unchanged metadata can hide catalog/history changes missed offline.
-      if (refresh) refreshCatalog()
-      else if (!awaitingRoster) for (const listener of catalogEvents) listener()
+      if (refresh) {
+        // Invalidate first so a list read started before disconnect gets a
+        // follow-up. The catalog refresh can then share the new read.
+        if (online) for (const listener of terminalEvents) listener()
+        refreshCatalog()
+      } else if (!awaitingRoster) for (const listener of catalogEvents) listener()
     },
     // The surface detaches its viewers first; management subscriptions and caches stay in place.
     setLocal(value) {
@@ -312,7 +321,7 @@ export function remoteMachineClient(host: HostApi, central: CentralApi, machine:
       unsubscribe()
       for (const channel of localChannels.values()) channel.close()
       for (const [id] of peers) void api.agent.close(id).catch(() => {})
-      events.clear(); catalogEvents.clear(); providerEvents.clear()
+      events.clear(); catalogEvents.clear(); providerEvents.clear(); terminalEvents.clear()
     },
   }
 }

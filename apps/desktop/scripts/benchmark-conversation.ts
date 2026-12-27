@@ -64,6 +64,22 @@ async function main(): Promise<void> {
             : `window.runConversationBenchmark(${JSON.stringify(options)}, true)`),
           new Promise((_, reject) => { const timer = setTimeout(() => reject(new Error("Benchmark exceeded 180 seconds")), 180_000); timer.unref() }),
         ])
+        if (config.scroll === "wheel") {
+          const contents = window.webContents
+          if (!contents.debugger.isAttached()) contents.debugger.attach("1.3")
+          let gestures = 0
+          for (const deltaY of [-180, 180]) {
+            for (let n = 0; ; n++) {
+              if (n === 40) throw new Error(`Wheel failed to reach the ${deltaY < 0 ? "start" : "end"}`)
+              await contents.debugger.sendCommand("Input.dispatchMouseEvent", {
+                type: "mouseWheel", x: 640, y: 400, deltaX: 0, deltaY, pointerType: "mouse",
+              })
+              const sample = await contents.executeJavaScript(`window.checkWheel(${deltaY})`)
+              if (sample.wheels !== ++gestures) throw new Error("Missing native wheel event")
+              if (sample.reached) { Object.assign(result, sample); break }
+            }
+          }
+        }
         if (config.trace) await contentTracing.stopRecording(resolve(config.output, `${turns}-${round + 1}.pftrace`))
         if (config.profile) {
           const { profile } = await window.webContents.debugger.sendCommand("Profiler.stop")

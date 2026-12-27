@@ -39,6 +39,11 @@ export class CentralSync {
   readonly #publishedHeads = new Map<string, string>()
   readonly #outbox?: SyncOutbox
   readonly #directory = new SyncLane((_, signal) => this.#publishInventory(signal), 40, "latest")
+  // A PTY can change several times during one attach or hangup. The list
+  // lives on this daemon, so peers only need a coalesced invalidation.
+  readonly #terminals = new SyncLane(async () => {
+    await this.#post("/api/daemon/terminals-changed", {})
+  }, 100)
   readonly #live = new SyncLane((_, signal) => this.#publishHeads(signal), 40, "latest")
   readonly #tasks = new SyncLane(async () => {
     if (this.#schedules) await this.#post("/api/daemon/schedules", { tasks: this.#schedules.snapshot() })
@@ -68,7 +73,7 @@ export class CentralSync {
     this.#desktopSupported = desktopSupported
     this.#index = index
     this.#replay = new SyncLane(manual => this.#uploadHistory(manual), 250, index ? "resumable" : "ordered")
-    this.#lanes = [this.#directory, this.#live, this.#tasks, this.#reports, this.#replay]
+    this.#lanes = [this.#directory, this.#terminals, this.#live, this.#tasks, this.#reports, this.#replay]
     this.#history = this.#newHistory()
     if (index && agents.journal.native) {
       this.#outbox = new SyncOutbox(agents.journal.native, () => this.#directory.changed(), row => this.#repair(row))
@@ -150,6 +155,10 @@ export class CentralSync {
     // supplies fresh cursors even when a previous POST is still waiting.
     if (this.#index) this.#history = this.#newHistory()
     this.#ready = false
+  }
+
+  terminalsChanged(): void {
+    this.#terminals.changed()
   }
 
   changed(sessionId?: string): void {
@@ -312,7 +321,7 @@ export class CentralSync {
       for (const lane of lanes) if (lane.status === "rejected") throw lane.reason
       if (epoch === this.#epoch) await this.#outbox?.drain()
     })()
-    const results = await Promise.allSettled([tasks, data, this.#reports.flush()])
+    const results = await Promise.allSettled([tasks, data, this.#terminals.flush(), this.#reports.flush()])
     for (const result of results) if (result.status === "rejected") throw result.reason
   }
 

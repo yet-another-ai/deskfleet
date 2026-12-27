@@ -383,6 +383,29 @@ test.each([false, true])("reconnect waits for a fresh roster before refreshing t
   expect(terminals.error).toBeNull()
 })
 
+test("reconnect follows up a terminal list read started before disconnection", async () => {
+  const f = await fixture()
+  f.first.online = true
+  await f.session.refreshMachines()
+  const pending = Promise.withResolvers<never[]>()
+  const shells = [{ id: "shell1", title: "shell", cwd: "/code", cols: 80, rows: 24, status: "running" }]
+  const list = vi.fn().mockReturnValueOnce(pending.promise).mockResolvedValue(shells)
+  Object.assign(f.central, { rpc: async (_team: string, _machine: string, method: string) => method === "terminalList" ? list() : [] })
+  const runtime = f.runtimes.open(f.first)
+  mountFleet(runtime)
+  const terminals = useTerminalsStore(runtime.state)
+  const refresh = terminals.refresh()
+  await flushPromises()
+  expect(list).toHaveBeenCalledOnce()
+  f.emit({ type: "connection", connected: false })
+  f.emit({ type: "connection", connected: true })
+  await flushPromises()
+  pending.resolve([])
+  await refresh
+  expect(list).toHaveBeenCalledTimes(2)
+  expect(terminals.sessions).toEqual(shells)
+})
+
 test("a machine first opened during reconnect also waits for the fresh roster", async () => {
   const f = await fixture()
   f.second.online = true

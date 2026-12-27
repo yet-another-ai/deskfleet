@@ -31,6 +31,8 @@ export interface WindowItem {
   unopenedLabel?: string
   /** Dockview panel renderer policy (`"onlyWhenVisible"` by default, `"always"` to keep mounted across tab switches). */
   renderer?: "onlyWhenVisible" | "always"
+  /** A pending resource cannot yet be restored in another native window. */
+  canPopout?: boolean
   /** Serializable parameters stored on the Dockview panel entry (e.g. `{ url }`). */
   params?: Record<string, unknown>
 }

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { SquareTerminal } from "@lucide/vue"
 import { storeToRefs } from "pinia"
-import { computed, defineAsyncComponent, inject, nextTick, provide, ref, shallowRef, useId, useSlots, useTemplateRef, watch } from "vue"
+import { computed, defineAsyncComponent, inject, nextTick, provide, ref, shallowReactive, shallowRef, useId, useSlots, useTemplateRef, watch } from "vue"
 import { useI18n } from "vue-i18n"
 import { routerKey } from "vue-router"
 import type { TerminalSummary } from "@deskfleet/protocol/terminal"
@@ -45,7 +45,7 @@ const props = withDefaults(defineProps<{
   /** Owner's terminal shells reconciled automatically as `terminal:<id>` windows. */
   terminals?: TerminalShellSummary[]
   /** Factory to create a new terminal; omit/undefined to disable terminal creation. */
-  createTerminal?: () => Promise<Pick<TerminalSummary, "id">>
+  createTerminal?: (terminalId: string) => Promise<Pick<TerminalSummary, "id">>
   /** Whether to show desktop `+` menu and mobile overview button. */
   showAddMenu?: boolean
   /** Panel ID for which teleported header actions are visible on compact viewports. */
@@ -100,7 +100,13 @@ provide(newTerminalWindowKey, () => {
 })
 
 const terminalError = shallowRef<unknown>(null)
-const closingTerminals = new Set<string>()
+const closingTerminals = shallowReactive(new Set<string>())
+// Only restored tabs can be missing while the first list is in flight.
+const createdBeforeList = new Set<string>()
+const openingTerminals = shallowReactive(new Map<string, {
+  scope: string | undefined
+  ready: Promise<Pick<TerminalSummary, "id">>
+}>())
 
 // Decouple per-window terminal tab attachment from daemon PTY process lifetime (`hangup`).
 const initialTerminalId = initialPanel.value?.id.startsWith("terminal:")
@@ -143,13 +149,20 @@ const isTerminalAttached = (id: string): boolean =>
 const terminalLabel = (shell: TerminalShellSummary, index: number): string =>
   terminalsStore.titles[shell.id]?.trim() || shell.title?.trim() || t("terminal.tab", { number: index + 1 })
 
+// Place the tab with its final ID immediately. A concurrent list update can
+// include the new shell before dial returns, but must never create a second tab.
+const terminalIds = computed(() => {
+  const ids = new Set(props.terminals.map(shell => shell.id))
+  for (const [id, pending] of openingTerminals) if (pending.scope === props.scopeKey) ids.add(id)
+  return [...ids].filter(id => !closingTerminals.has(id))
+})
 const terminalWindows = computed<WindowItem[]>(() =>
-  props.terminals.flatMap((shell, index) =>
-    isTerminalAttached(shell.id)
+  terminalIds.value.flatMap((id, index) =>
+    isTerminalAttached(id)
       ? [{
-          id: `terminal:${shell.id}`,
+          id: `terminal:${id}`,
           slot: "terminal",
-          title: terminalsStore.titles[shell.id]?.trim() || t("terminal.tab", { number: index + 1 }),
+          title: terminalsStore.titles[id]?.trim() || t("terminal.tab", { number: index + 1 }),
           icon: SquareTerminal,
           kind: "removable" as const,
           group: "main" as const,
@@ -157,7 +170,8 @@ const terminalWindows = computed<WindowItem[]>(() =>
           unopenedKind: "terminal",
           unopenedLabel: t("mobileViews.openTerminal"),
           renderer: "always" as const,
-          params: { terminalId: shell.id },
+          canPopout: !openingTerminals.has(id),
+          params: { terminalId: id },
         }]
       : [],
   ),
@@ -165,7 +179,7 @@ const terminalWindows = computed<WindowItem[]>(() =>
 
 const reattachTerminalActions = computed<WindowAction[]>(() =>
   props.terminals.flatMap((shell, index) =>
-    !isTerminalAttached(shell.id)
+    !isTerminalAttached(shell.id) && !closingTerminals.has(shell.id)
       ? [{
           id: `reattach-terminal:${shell.id}`,
           label: terminalLabel(shell, index),
@@ -228,17 +242,19 @@ const terminalAction = computed<WindowAction>(() => ({
   icon: SquareTerminal,
   disabled: !props.createTerminal,
   mobileHidden: !props.createTerminal,
-  open: async () => {
+  open: () => {
     if (!props.createTerminal) return undefined
     terminalError.value = null
-    try {
-      const shell = await props.createTerminal()
-      attachTerminalInView(shell.id)
-      return `terminal:${shell.id}`
-    } catch (reason) {
-      terminalError.value = reason
-      return undefined
-    }
+    const id = crypto.randomUUID()
+    const scope = props.scopeKey
+    const ready = props.createTerminal(id)
+    if (!terminalsStore.loaded) createdBeforeList.add(id)
+    openingTerminals.set(id, { scope, ready })
+    attachTerminalInView(id)
+    void ready.catch(reason => {
+      if (scope === props.scopeKey && !closingTerminals.has(id)) terminalError.value = reason
+    }).finally(() => openingTerminals.delete(id))
+    return `terminal:${id}`
   },
 }))
 
@@ -251,7 +267,11 @@ const allActions = computed<WindowAction[]>(() => {
 
 const deferRemoval = computed(() => {
   if (terminalsStore.loaded) return undefined
-  return (panelId: string) => panelId.startsWith("terminal:")
+  return (panelId: string) => {
+    if (!panelId.startsWith("terminal:")) return false
+    const id = panelId.slice("terminal:".length)
+    return !createdBeforeList.has(id) && !closingTerminals.has(id)
+  }
 })
 
 const fulfilledToken = ref("")
@@ -310,21 +330,27 @@ function handlePopoutWindow(panelId: string): void {
   })
 }
 
-async function handleCloseWindow(panelId: string): Promise<void> {
+async function closeTerminal(terminalId: string): Promise<void> {
+  if (closingTerminals.has(terminalId)) return
+  const scope = props.scopeKey
+  closingTerminals.add(terminalId)
+  terminalError.value = null
+  try {
+    // A close during dial must reach the daemon after the PTY exists.
+    const creating = openingTerminals.get(terminalId)
+    if (creating) await creating.ready
+    await terminalsStore.hangup(terminalId)
+    if (scope === props.scopeKey) maybeCloseEmptyFocusedWindow()
+  } catch (reason) {
+    if (scope === props.scopeKey) terminalError.value = reason
+  } finally {
+    closingTerminals.delete(terminalId)
+  }
+}
+
+function handleCloseWindow(panelId: string): void {
   if (panelId.startsWith("terminal:")) {
-    const terminalId = panelId.slice("terminal:".length)
-    if (closingTerminals.has(terminalId)) return
-    closingTerminals.add(terminalId)
-    terminalError.value = null
-    try {
-      await terminalsStore.hangup(terminalId)
-      detachTerminalFromView(terminalId)
-      maybeCloseEmptyFocusedWindow()
-    } catch (reason) {
-      terminalError.value = reason
-    } finally {
-      closingTerminals.delete(terminalId)
-    }
+    void closeTerminal(panelId.slice("terminal:".length))
     return
   }
   if (handlePluginWindowClose(panelId)) {
@@ -340,7 +366,7 @@ watch(() => props.terminals, (next, previous) => {
   const running = new Set(previous.filter(terminal => terminal.status === "running").map(terminal => terminal.id))
   for (const terminal of next) {
     if (terminal.status === "exited" && terminal.kind !== "acp" && running.has(terminal.id)) {
-      void handleCloseWindow(`terminal:${terminal.id}`)
+      void closeTerminal(terminal.id)
     }
   }
 })
@@ -383,6 +409,7 @@ defineExpose<WindowManagerHandle>({
       <TerminalShellWindow
         v-if="activated && typeof params.terminalId === 'string'"
         :terminal-id="params.terminalId"
+        :opening="openingTerminals.has(params.terminalId)"
         @title="updateTerminalTitle(params.terminalId, $event)"
       />
     </template>
@@ -423,6 +450,7 @@ defineExpose<WindowManagerHandle>({
       <TerminalShellWindow
         v-if="typeof params.terminalId === 'string'"
         :terminal-id="params.terminalId"
+        :opening="openingTerminals.has(params.terminalId)"
         @title="updateTerminalTitle(params.terminalId, $event)"
       />
     </template>

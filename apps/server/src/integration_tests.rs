@@ -199,6 +199,20 @@ async fn postgres_http_permissions_replication_and_signaling() {
     );
     assert_eq!(
         call!(
+            post,
+            "/api/daemon/terminals-changed",
+            machine_token,
+            &json!({})
+        )
+        .status(),
+        StatusCode::OK
+    );
+    assert!(
+        matches!(roster.try_recv().unwrap(), ControlMessage::TerminalsChanged { team_id: team, machine_id: machine } if team == team_id && machine == machine_id)
+    );
+    assert!(outside_roster.try_recv().is_err());
+    assert_eq!(
+        call!(
             patch,
             &format!("/api/teams/{team_id}/machines/{machine_id}"),
             token,

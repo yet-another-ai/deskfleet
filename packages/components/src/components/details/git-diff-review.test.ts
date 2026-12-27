@@ -1,6 +1,6 @@
 import { expect, test } from "vitest"
 import type { GitFileChange } from "@deskfleet/protocol/git"
-import { DIFF_STAT_BLOCKS, LARGE_DIFF_LINES, diffCollapseReason, diffStatBlocks, gitChangeFingerprint, gitFileResourceRequest } from "./git-diff-review.ts"
+import { DIFF_STAT_BLOCKS, LARGE_DIFF_LINES, diffCollapseReason, diffStatBlocks, gitChangeFingerprint, gitFileResourceRequest, largeDiffPayload } from "./git-diff-review.ts"
 
 const change = (overrides: Partial<GitFileChange> = {}): GitFileChange => ({
   path: "src/app.ts",
@@ -21,6 +21,14 @@ test("auto-collapses deleted, generated/lock, and large files while leaving norm
   expect(diffCollapseReason(change({ additions: LARGE_DIFF_LINES, deletions: 1 }))).toBe("large")
   expect(diffCollapseReason(change({ additions: LARGE_DIFF_LINES, deletions: 0 }))).toBeUndefined()
   expect(diffCollapseReason(change({ additions: null, deletions: null }))).toBeUndefined()
+})
+
+test("checks actual hunk and context sizes before automatically rendering a small edit", () => {
+  const diff = { sessionId: "11", repositoryId: "repo", path: "file.ts", kind: "unstaged" as const, patch: "@@ -1 +1 @@\n-one\n+two\n", binary: false, truncated: false }
+  expect(largeDiffPayload({ ...diff, oldContent: "line\n".repeat(500) })).toBe(false)
+  expect(largeDiffPayload({ ...diff, patch: diff.patch.repeat(60) })).toBe(true)
+  expect(largeDiffPayload({ ...diff, newContent: "line\n".repeat(41_000) })).toBe(true)
+  expect(largeDiffPayload({ ...diff, truncated: true })).toBe(true)
 })
 
 test("diffstat produces five deterministic review blocks", () => {

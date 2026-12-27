@@ -42,6 +42,39 @@ async fn message(receiver: &mut Receiver) -> ControlMessage {
 }
 
 #[tokio::test]
+async fn terminal_hints_coalesce_per_registration_without_displacing_catalog_hints() {
+    let (send, mut receive) = channel(4);
+    send.try_send(catalog("team", "machine", Some("session")))
+        .unwrap();
+    let registrations = [
+        ("team", "machine"),
+        ("other", "machine"),
+        ("team", "another"),
+    ];
+    for (team, machine) in registrations {
+        for _ in 0..10 {
+            send.try_send(ControlMessage::TerminalsChanged {
+                team_id: team.into(),
+                machine_id: machine.into(),
+            })
+            .unwrap();
+        }
+    }
+    assert!(matches!(
+        message(&mut receive).await,
+        ControlMessage::CatalogChanged {
+            session_id: Some(_),
+            ..
+        }
+    ));
+    for (team, machine) in registrations {
+        assert!(
+            matches!(message(&mut receive).await, ControlMessage::TerminalsChanged { team_id, machine_id } if team_id == team && machine_id == machine)
+        );
+    }
+}
+
+#[tokio::test]
 async fn high_rate_history_hints_coalesce_without_occupying_command_capacity() {
     let (send, mut receive) = channel(2);
     for _ in 0..10_000 {

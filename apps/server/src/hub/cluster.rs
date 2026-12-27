@@ -207,6 +207,7 @@ async fn poll_inbox(hub: &Hub, controls: mpsc::Sender<OrderedDelivery>) -> Resul
                 &envelope,
                 Envelope::Notify {
                     message: ControlMessage::CatalogChanged { .. }
+                        | ControlMessage::TerminalsChanged { .. }
                         | ControlMessage::MachinesChanged { .. },
                     ..
                 }

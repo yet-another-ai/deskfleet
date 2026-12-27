@@ -91,7 +91,7 @@ export class CentralClient {
     })
     this.#sync = new CentralSync(operations.agents, operations.catalog, operations.providers, (path, body, signal) => this.#http(path, body, signal), undefined, operations.schedules, operations.providerUpdates, !!superAgent,
       async ids => JSON.parse(await operations.agents.journal.native.agentSyncIndex(ids)))
-    this.#unsubscribeTerminals = operations.terminals.onChange(() => this.#sync.changed())
+    this.#unsubscribeTerminals = operations.terminals.onChange(() => this.#sync.terminalsChanged())
   }
 
   async init(): Promise<void> {

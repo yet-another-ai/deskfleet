@@ -448,8 +448,8 @@ The `/api` routes cover:
 - Machine catalog, Session snapshots, paginated events, and command audit reads.
 - `/teams/{id}/search?q=...&kind=all|chat|schedule` for paginated Team search,
   and `/machines/{id}/schedules` for the last synchronized public task snapshot.
-- `/daemon/me`, `/daemon/catalog`, `/daemon/history`, and `/daemon/schedules`
-  with machine credentials.
+- `/daemon/me`, `/daemon/catalog`, `/daemon/terminals-changed`, `/daemon/history`,
+  and `/daemon/schedules` with machine credentials.
 - `/peers` creation, immutable offer/answer exchange, ICE candidate forwarding,
   desktop stream start, and revocation.
 - `/push/subscription` (`PUT` and `DELETE`) for mobile APNs and FCM push notification registration bound to the caller's login session.

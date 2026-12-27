@@ -57,7 +57,7 @@ const sessionLabels = computed(() => {
 })
 const endingToolId = computed(() => {
   const last = props.response.steps.at(-1)
-  return !props.response.live && props.response.turn && last?.kind === "tool" ? last.id : undefined
+  return !props.response.live && props.response.turn && !props.response.truncatedEnd && last?.kind === "tool" ? last.id : undefined
 })
 const activities = { get: (id: string) => disclosures()[`activity:${id}`] ?? undefined, set: (id: string, value: boolean) => { disclosures()[`activity:${id}`] = value } }
 const toggled = useConversationDisclosure(() => `response:${props.response.id}`)

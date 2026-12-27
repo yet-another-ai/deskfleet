@@ -297,6 +297,13 @@ pub enum ControlMessage {
         #[ts(optional)]
         session_id: Option<String>,
     },
+    /// Only the live terminal list for this registration needs a new read.
+    TerminalsChanged {
+        #[serde(rename = "teamId")]
+        team_id: String,
+        #[serde(rename = "machineId")]
+        machine_id: String,
+    },
     MachinesChanged {
         #[serde(rename = "teamId")]
         team_id: String,

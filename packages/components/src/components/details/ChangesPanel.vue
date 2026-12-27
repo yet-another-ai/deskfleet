@@ -9,7 +9,7 @@ import { useLayoutStore } from "../../stores/layout.ts"
 import GitChanges from "./GitChanges.vue"
 import UiButton from "../common/UiButton.vue"
 
-defineProps<{ windowed?: boolean; standalone?: boolean }>()
+const props = withDefaults(defineProps<{ windowed?: boolean; standalone?: boolean; active?: boolean }>(), { active: true })
 const { t } = useI18n()
 const worktree = useRouteWorktree()
 const agents = useAgentSessionsStore()
@@ -22,6 +22,14 @@ const unavailable = computed(() => {
   if (archiveState && archiveState !== "active") return t(archiveState === "archived" ? "agent.archived" : "agent.archiving")
   if (session && session.lifecycle !== "ready") return t(`agent.lifecycle.${session.lifecycle}`)
   return null
+})
+
+// Dockview keeps hidden tabs mounted. Preserve a review across tab switches,
+// but don't start a new Session's Git work until its Changes tab is visible.
+const mountedSessionId = computed<string | undefined>(previous => {
+  const id = worktree.value?.session.id
+  if (unavailable.value || (!props.active && previous !== id)) return undefined
+  return id
 })
 </script>
 
@@ -36,8 +44,8 @@ const unavailable = computed(() => {
       <UiButton v-if="compact" variant="ghost" size="icon" :label="t('toolbar.hidePanel')" @click="layout.toggleDetails()"><X :size="16" :stroke-width="1.75" aria-hidden="true" /></UiButton>
     </div>
     <div class="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-      <GitChanges v-if="worktree && !unavailable" :key="worktree.session.id" class="min-h-0 min-w-0 flex-1" :session-id="worktree.session.id" :enabled="worktree.machine.online" :machine-id="worktree.machine.id" />
-      <p v-else class="m-0 px-4 pt-1 text-[13px] text-ui-text-muted">{{ unavailable ?? t('panel.noWorktree') }}</p>
+      <GitChanges v-if="mountedSessionId && worktree" :key="mountedSessionId" class="min-h-0 min-w-0 flex-1" :session-id="mountedSessionId" :enabled="worktree.machine.online" :machine-id="worktree.machine.id" />
+      <p v-else-if="!worktree || unavailable" class="m-0 px-4 pt-1 text-[13px] text-ui-text-muted">{{ unavailable ?? t('panel.noWorktree') }}</p>
     </div>
   </aside>
 </template>

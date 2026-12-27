@@ -6,7 +6,7 @@ import type { AgentEvent, AgentInput, AgentSnapshot } from "@deskfleet/protocol/
 import type { AgentLiveNotice } from "@deskfleet/protocol/agent-live"
 import { groupTranscript, liveTurnStates, type ConversationEntry, type ConversationTurn, type TranscriptEntry } from "../../services/agent-conversation.ts"
 import { useConversationProjection } from "../../composables/useConversationProjection.ts"
-import { printingConversationKey, useConversationViewport } from "../../composables/useConversationViewport.ts"
+import { hasLaterHistoryKey, printingConversationKey, useConversationViewport } from "../../composables/useConversationViewport.ts"
 import { useTranscriptLocate } from "../../composables/useTranscriptLocate.ts"
 import { sessionSearchKey } from "../../composables/useSessionSearch.ts"
 import { conversationReadingKey, createConversationReading } from "../../stores/conversation-reading.ts"
@@ -49,8 +49,11 @@ const previewing = computed(() => {
   const lastSeq = props.events?.at(-1)?.seq
   return !!lastSeq && BigInt(lastSeq) > BigInt(props.snapshot?.session.lastEventSeq || "0")
 })
+const hasLater = inject(hasLaterHistoryKey, undefined)
 const transcript = computed<TranscriptEntry[]>(previous =>
-  groupTranscript(props.projection ?? projection.value, props.snapshot, previous, { previewing: previewing.value, turns: props.turns }),
+  groupTranscript(props.projection ?? projection.value, props.snapshot, previous, {
+    previewing: previewing.value, turns: props.turns, hasLater: hasLater?.value,
+  }),
 )
 const optimisticKey = "initial-session-input"
 const optimisticSessions = new Set<string>()

@@ -168,7 +168,7 @@ const sessionShells = computed(() => {
 const createTerminal = computed(() => {
   if (!props.sessionId) return undefined
   const worktreeId = sessionWorktreeId.value
-  return worktreeId ? () => terminals.create({ worktreeId }) : undefined
+  return worktreeId ? (terminalId: string) => terminals.create({ terminalId, worktreeId }) : undefined
 })
 
 const windows = computed<WindowItem[]>(() => {
@@ -199,6 +199,7 @@ const windows = computed<WindowItem[]>(() => {
       kind: "companion",
       initialWidth: 288,
       defaultActive: true,
+      lazy: true,
     },
     {
       id: "source-control",
@@ -285,8 +286,8 @@ watch(pendingPreviewLocate, request => {
         <SessionView v-else :session-id="sessionId" />
       </component>
     </template>
-    <template #panel-changes="{ compact: isMobile }">
-      <ChangesPanel windowed :standalone="isMobile" :class="!isMobile && 'h-full'" />
+    <template #panel-changes="{ compact: isMobile, active }">
+      <ChangesPanel windowed :standalone="isMobile" :active="active" :class="!isMobile && 'h-full'" />
     </template>
     <template #panel-source-control="{ compact: isMobile, active }">
       <SourceControlPanel windowed :standalone="isMobile" :active="active" :class="!isMobile && 'h-full'" />

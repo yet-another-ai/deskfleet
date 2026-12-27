@@ -122,6 +122,8 @@ export interface ConversationResponse {
   live: boolean
   /** Whether this response ends its turn and therefore carries the turn outcome. */
   last: boolean
+  /** The reader page ends before the response's turn-end event. */
+  truncatedEnd?: boolean
 }
 export type TranscriptEntry = Extract<ConversationEntry, { kind: "input" }> | ConversationResponse
 
@@ -223,7 +225,7 @@ export function groupTranscript(
   entries: ConversationEntry[],
   snapshot: Pick<AgentSnapshot, "turns" | "session" | "runs"> | undefined,
   previous: readonly TranscriptEntry[] = [],
-  options?: { previewing?: boolean; turns?: readonly ConversationTurn[] },
+  options?: { previewing?: boolean; turns?: readonly ConversationTurn[]; hasLater?: boolean },
 ): TranscriptEntry[] {
   const turns = new Map((options?.turns ?? snapshot?.turns ?? []).map(turn => [turn.id, turn]))
   const transcript: TranscriptEntry[] = []
@@ -251,6 +253,9 @@ export function groupTranscript(
   })
   const runRunning = snapshot?.session.archiveState === "active" && snapshot.runs.at(-1)?.state === "running"
   const trailing = transcript.at(-1)
+  // The snapshot can already show completion while the reader is still
+  // paging through the tools that preceded the final answer.
+  if (options?.hasLater && trailing?.kind === "response" && entries.at(-1)?.kind !== "turn") trailing.truncatedEnd = true
   for (const entry of transcript) {
     if (entry.kind !== "response") continue
     entry.last = !entry.turn || lastResponse.get(entry.turn.id) === entry
@@ -265,7 +270,7 @@ export function groupTranscript(
     const before = retained.get(entry.id)
     return before?.kind === "response" && before.turnId === entry.turnId && before.turn === entry.turn
       && before.startedAt === entry.startedAt && before.endedAt === entry.endedAt
-      && before.live === entry.live && before.last === entry.last
+      && before.live === entry.live && before.last === entry.last && before.truncatedEnd === entry.truncatedEnd
       && before.steps.length === entry.steps.length && before.steps.every((step, index) => step === entry.steps[index])
       ? before : entry
   })

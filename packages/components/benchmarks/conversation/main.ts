@@ -18,10 +18,10 @@ const benchmarkReady = clientContainer.start().then(async () => {
   await uiShell.start()
   configureDefaultUiShell(uiShell)
   const [{ default: Harness }, { i18n }] = await Promise.all([import("./Harness.vue"), import("../../src/i18n/index.ts")])
-  const runConversationBenchmark = async (options: BenchmarkOptions, keepMounted = false) => {
+  const runConversationBenchmark = async (options: BenchmarkOptions | { scroll: "wheel" }, keepMounted = false) => {
     const pinia = createPinia()
     const router = createRouter({ history: createMemoryHistory(), routes: [{ path: "/", component: { render: () => null } }] })
-    const app = createApp(Harness, { options })
+    const app = options.scroll === "wheel" ? createApp((await import("./WheelHistory.vue")).default) : createApp(Harness, { options })
     provideUiShell(app, uiShell)
     app.use(vaporInteropPlugin)
     app.use(pinia)

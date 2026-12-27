@@ -7,6 +7,17 @@ real `AgentConversation` and `AgentOutline`, including their event projections,
 Markdown parser, syntax highlighter, math renderer, Mermaid renderer, and
 disclosures.
 
+## Check scrolling across page boundaries
+
+Run `mise exec -- node scripts/benchmark-conversation.ts --scroll wheel --rounds 1`
+to send native wheel input through the Session pane in Electron. This check
+starts on a short last turn and prepends six earlier turns. It checks for
+overlapping visible rows between frames, caps displacement at the wheel
+distance with a two-pixel rounding tolerance, and requires all fourteen rows
+in both directions. The return trip must reattach to the live end without a
+button click. The fixture supplies the page locally to isolate layout from
+transport and storage.
+
 ## Run a comparison
 
 Run from the repository root in a login shell, using PowerShell 7 on Windows:
