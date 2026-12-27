@@ -150,6 +150,7 @@ export class DeskFleetBridgePlugin extends CapacitorPlugin implements ShareRecei
       'testNat',
       'haptic',
       'capturePage',
+      'shareFile',
       'getNetworkCost',
       'getInstallSource',
       'setTelemetryConsent',
@@ -215,6 +216,14 @@ export class DeskFleetBridgePlugin extends CapacitorPlugin implements ShareRecei
     }
     if (methodName === 'capturePage') {
       this.capturePage(call);
+      return;
+    }
+    if (methodName === 'shareFile') {
+      if (!this.host) {
+        call.unavailable('Bridge context unavailable');
+        return;
+      }
+      this.filesBridge.shareFile(this.host.getContext(), call);
       return;
     }
     if (methodName === 'getNetworkCost') {

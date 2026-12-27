@@ -54,8 +54,13 @@ export async function downloadPreview(
     mimeType ??= response.headers.get("content-type") ?? undefined
     data = new Uint8Array(await response.arrayBuffer())
   }
+  const filename = downloadName(preview.name, mimeType)
+  if (client.application?.shareFile) {
+    await client.application.shareFile({ name: filename, data, ...(mimeType ? { mimeType } : {}) })
+    return
+  }
   if (!client.files?.saveBytes) throw new Error(unavailable)
-  const path = await client.files.saveBytes(downloadName(preview.name, mimeType), data)
+  const path = await client.files.saveBytes(filename, data)
   if (path) client.haptic?.("activate")
 }
 

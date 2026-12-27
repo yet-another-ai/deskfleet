@@ -78,14 +78,14 @@ const viewActionId = (view: PreviewView) => view === "source" ? "source" : `prev
   <header
     v-if="mode !== 'dialog' || actions.length || showViewSwitch || showFullscreen"
     data-preview-toolbar
-    class="flex shrink-0 items-center justify-between gap-2"
+    class="flex shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1"
     :class="mode === 'dialog' && !fullscreen
       ? 'mb-2 justify-end'
       : 'min-h-9 border-b border-ui-border px-3 py-1'"
   >
     <span v-if="mode !== 'dialog' || fullscreen" class="min-w-0 flex-1 truncate text-xs font-medium text-ui-text-muted" :title="titleTooltip ?? title">{{ title }}</span>
 
-    <div role="toolbar" :aria-label="title || t('files.preview')" class="app-no-drag flex shrink-0 items-center gap-0.5">
+    <div role="toolbar" :aria-label="title || t('files.preview')" class="app-no-drag flex min-w-0 max-w-full flex-wrap items-center gap-0.5">
       <UiButton
         v-for="action in actions"
         :key="action.id"

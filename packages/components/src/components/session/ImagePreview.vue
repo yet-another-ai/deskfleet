@@ -82,19 +82,29 @@ function onWheel(event: WheelEvent): void {
 function focusImage(): void {
   if (props.mode === "inline" && !props.fullscreen && !moved.value) emit("focus")
 }
+
+function onContextMenu(event: MouseEvent): void {
+  const pointerType = "pointerType" in event ? (event as PointerEvent).pointerType : undefined
+  const caps = (event as MouseEvent & { sourceCapabilities?: { firesTouchEvents?: boolean } }).sourceCapabilities
+  // Suppress touch long-press image callouts/peek while preserving desktop right-click menus.
+  if (pointerType === "touch" || caps?.firesTouchEvents === true) {
+    event.preventDefault()
+  }
+}
 </script>
 
 <template>
   <div
     ref="canvas"
     data-preview-canvas
-    class="relative flex flex-1 items-center justify-center overflow-hidden p-4 select-none"
+    class="relative flex flex-1 items-center justify-center overflow-hidden p-4 select-none [-webkit-touch-callout:none] [-webkit-user-select:none]"
     :class="[fullscreen || mode !== 'inline' ? 'min-h-0 touch-none' : 'min-h-44', canComment ? 'cursor-crosshair' : dragging ? 'cursor-grabbing' : 'cursor-grab']"
     @pointerdown="startDrag"
     @pointermove="moveDrag"
     @pointerup="endDrag"
     @pointercancel="endDrag"
     @lostpointercapture="endDrag"
+    @contextmenu="onContextMenu"
     @wheel="onWheel"
   >
     <div
@@ -109,7 +119,7 @@ function focusImage(): void {
         :alt="alt"
         draggable="false"
         :data-media-rotation="rotation"
-        class="block rounded object-contain select-none"
+        class="block rounded object-contain select-none [-webkit-touch-callout:none] [-webkit-user-select:none] [-webkit-user-drag:none]"
         :class="[
           rotatedBounds ? 'max-h-none max-w-none shrink-0' : ['w-full', mode === 'inline' && !fullscreen ? 'max-h-96' : 'h-full max-h-full'],
           mode === 'inline' && !fullscreen && 'cursor-zoom-in',

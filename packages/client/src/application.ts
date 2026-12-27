@@ -36,11 +36,19 @@ export interface ApplicationCaptureRect {
   height: number
 }
 
+export interface ApplicationShareFileRequest {
+  name: string
+  mimeType?: string
+  data: Uint8Array
+}
+
 export interface ApplicationApi {
   restart(): Promise<void>
   edit?: (action: ApplicationEditAction) => Promise<void>
   capturePage?: (rect?: ApplicationCaptureRect) => Promise<Uint8Array | null>
   /** Native browser/OS eyedropper returning `#RRGGBB`, or `null` when dismissed. */
   pickScreenColor?: (signal?: AbortSignal) => Promise<string | null>
+  /** Presents the host OS share/export sheet for an in-memory file (used on mobile WebViews where `<a download>` is inert). */
+  shareFile?: (file: ApplicationShareFileRequest) => Promise<void>
   devtools?: ApplicationDevToolsApi
 }
