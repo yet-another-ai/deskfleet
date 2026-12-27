@@ -17,6 +17,7 @@ import {
   createCapacitorShareFileApi,
   createCapacitorSpeechApi,
   createCapacitorTelemetrySink,
+  createCapacitorTerminalKeyboardApi,
   type WindowBootstrapResult,
 } from "@deskfleet/capacitor-bridge"
 import { createAndroidUpdates } from "@deskfleet/capacitor-bridge/app-updates"
@@ -26,7 +27,7 @@ import { browserClient } from "@deskfleet/client/browser"
 import { createClientContainer } from "@deskfleet/client/core/container"
 import { configureClient } from "@deskfleet/client/platform"
 import { createStaticIncomingShareClientPlugin, createStaticPortsClientPlugin } from "@deskfleet/client/plugins/index"
-import { appIconApiKey, provideClientStaticApi, type PluginDefinition } from "@deskfleet/client/sdk/index"
+import { appIconApiKey, provideClientStaticApi, terminalKeyboardApiKey, type PluginDefinition } from "@deskfleet/client/sdk/index"
 import { buildRendererWindowHash } from "@deskfleet/client/session-window"
 import { useFeatureGate } from "@deskfleet/components/services/analytics.ts"
 import { captureCentralRequestError, initializeErrorReporting } from "@deskfleet/components/services/error-reporting.ts"
@@ -85,6 +86,13 @@ if (Capacitor.getPlatform() === "ios") {
 const clientPlugins: PluginDefinition[] = []
 if (nativePlatform === "ios" || nativePlatform === "android") {
   clientPlugins.push(provideClientStaticApi("app-icon", appIconApiKey, createCapacitorAppIconApi()))
+  clientPlugins.push(
+    provideClientStaticApi(
+      "terminal-keyboard",
+      terminalKeyboardApiKey,
+      createCapacitorTerminalKeyboardApi({ ownsFocus: nativePlatform === "ios" }),
+    ),
+  )
 }
 if (nativePlatform === "ios" || nativePlatform === "android" || nativePlatform === "ohos") {
   clientPlugins.push(

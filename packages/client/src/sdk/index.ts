@@ -19,6 +19,7 @@ export { appIconApiKey } from "./app-icon.ts"
 export { incomingShareApiKey } from "./incoming-share.ts"
 export { devicePermissionsApiKey } from "./permissions.ts"
 export { portsApiKey } from "./ports.ts"
+export { terminalKeyboardApiKey } from "./terminal-keyboard.ts"
 export {
   pluginStorageKey,
   type KeyValueStorageLike,

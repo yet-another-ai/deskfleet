@@ -219,6 +219,15 @@ class DeskFleetBridge : Plugin() {
         }
     }
 
+    @PluginMethod
+    fun setTerminalKeyboard(call: PluginCall) {
+        val active = call.getBoolean("active") ?: false
+        Handler(Looper.getMainLooper()).post {
+            (bridge?.webView as? DeskFleetWebView)?.setTerminalKeyboardActive(active)
+            call.resolve()
+        }
+    }
+
     private fun files(): NativeFilesBridge = nativeFiles ?: NativeFilesBridge(context).also { nativeFiles = it }
     private fun telemetry(): FirebaseTelemetryBridge =
         firebaseTelemetry ?: FirebaseTelemetryBridge(context).also { firebaseTelemetry = it }

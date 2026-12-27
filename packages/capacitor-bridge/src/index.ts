@@ -32,6 +32,10 @@ import {
   type SelectionMenuBridgePlugin,
 } from "./selection-menu.ts"
 import { createCapacitorSpeechApi as speechApi, type SpeechBridgePlugin } from "./speech.ts"
+import {
+  createCapacitorTerminalKeyboardApi as terminalKeyboardApi,
+  type TerminalKeyboardBridgePlugin,
+} from "./terminal-keyboard.ts"
 export {
   createCapacitorIncomingShareApi,
   type CapacitorIncomingShare,
@@ -62,7 +66,7 @@ export interface WindowBootstrapResult {
   initialSession?: SessionWindowTarget
 }
 
-export interface DeskFleetBridgeCapacitorPlugin extends SpeechBridgePlugin, FilesBridgePlugin, IncomingShareBridgePlugin, PortsBridgePlugin, TelemetryBridgePlugin, SelectionMenuBridgePlugin, AppIconBridgePlugin {
+export interface DeskFleetBridgeCapacitorPlugin extends SpeechBridgePlugin, FilesBridgePlugin, IncomingShareBridgePlugin, PortsBridgePlugin, TelemetryBridgePlugin, SelectionMenuBridgePlugin, AppIconBridgePlugin, TerminalKeyboardBridgePlugin {
   authenticate(options: { url: string; callbackScheme: string }): Promise<{ url: string }>
   windowBootstrap(): Promise<WindowBootstrapResult>
   openSessionWindow(options: SessionWindowTarget): Promise<void>
@@ -104,6 +108,10 @@ export interface DeskFleetBridgeCapacitorPlugin extends SpeechBridgePlugin, File
   addListener(
     eventName: "selectionMenuAction",
     listenerFunc: Parameters<SelectionMenuBridgePlugin["addListener"]>[1],
+  ): Promise<PluginListenerHandle>
+  addListener(
+    eventName: "terminalKeyboardEvent",
+    listenerFunc: Parameters<TerminalKeyboardBridgePlugin["addListener"]>[1],
   ): Promise<PluginListenerHandle>
   addListener(
     eventName: "shareReceived",
@@ -179,7 +187,15 @@ export function createCapacitorSelectionMenuApi(plugin: SelectionMenuBridgePlugi
   return selectionMenuApi(plugin)
 }
 
+export function createCapacitorTerminalKeyboardApi(
+  options: { ownsFocus: boolean },
+  plugin: TerminalKeyboardBridgePlugin = DeskFleetBridge,
+) {
+  return terminalKeyboardApi(plugin, options)
+}
+
 export type { SelectionMenuBridgePayload, SelectionMenuBridgePlugin } from "./selection-menu.ts"
+export type { TerminalKeyboardBridgePayload, TerminalKeyboardBridgePlugin } from "./terminal-keyboard.ts"
 
 export function createCapacitorTelemetrySink(
   plugin: TelemetryBridgePlugin = DeskFleetBridge,

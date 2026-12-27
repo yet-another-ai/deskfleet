@@ -14,6 +14,7 @@ try {
   copyFileSync(new URL("../Sources/DeskFleetBridge/RemoteDesktopControlState.swift", import.meta.url), join(workspace, "Sources", "DeskFleetLocalFiles", "RemoteDesktopControlState.swift"))
   copyFileSync(new URL("../Sources/DeskFleetBridge/RemoteDesktopDisplaySync.swift", import.meta.url), join(workspace, "Sources", "DeskFleetLocalFiles", "RemoteDesktopDisplaySync.swift"))
   copyFileSync(new URL("../Sources/DeskFleetBridge/SelectionMenuState.swift", import.meta.url), join(workspace, "Sources", "DeskFleetLocalFiles", "SelectionMenuState.swift"))
+  copyFileSync(new URL("../Sources/DeskFleetBridge/TerminalKeyboardState.swift", import.meta.url), join(workspace, "Sources", "DeskFleetLocalFiles", "TerminalKeyboardState.swift"))
   copyFileSync(new URL("../Sources/DeskFleetBridge/ShareInbox.swift", import.meta.url), join(workspace, "Sources", "DeskFleetLocalFiles", "ShareInbox.swift"))
   copyFileSync(new URL("../Sources/DeskFleetBridge/OutlineAudioShared.swift", import.meta.url), join(workspace, "Sources", "DeskFleetLocalFiles", "OutlineAudioShared.swift"))
   copyFileSync(new URL("../Sources/DeskFleetBridge/PageCaptureBounds.swift", import.meta.url), join(workspace, "Sources", "DeskFleetLocalFiles", "PageCaptureBounds.swift"))
@@ -24,6 +25,7 @@ try {
   copyFileSync(new URL("./RemoteDesktopControlStateTests.swift", import.meta.url), join(workspace, "Tests", "DeskFleetLocalFilesTests", "RemoteDesktopControlStateTests.swift"))
   copyFileSync(new URL("./RemoteDesktopDisplaySyncTests.swift", import.meta.url), join(workspace, "Tests", "DeskFleetLocalFilesTests", "RemoteDesktopDisplaySyncTests.swift"))
   copyFileSync(new URL("./SelectionMenuStateTests.swift", import.meta.url), join(workspace, "Tests", "DeskFleetLocalFilesTests", "SelectionMenuStateTests.swift"))
+  copyFileSync(new URL("./TerminalKeyboardStateTests.swift", import.meta.url), join(workspace, "Tests", "DeskFleetLocalFilesTests", "TerminalKeyboardStateTests.swift"))
   copyFileSync(new URL("./OutlineAudioAnalyzerTests.swift", import.meta.url), join(workspace, "Tests", "DeskFleetLocalFilesTests", "OutlineAudioAnalyzerTests.swift"))
   copyFileSync(new URL("./PageCaptureBoundsTests.swift", import.meta.url), join(workspace, "Tests", "DeskFleetLocalFilesTests", "PageCaptureBoundsTests.swift"))
   writeFileSync(join(workspace, "Package.swift"), `// swift-tools-version: 5.9
