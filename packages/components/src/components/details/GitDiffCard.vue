@@ -53,7 +53,10 @@ watch(() => rendered.value?.file, (file, _, onCleanup) => {
   if (file) onCleanup(() => file.clear())
 }, { flush: "post", immediate: true })
 const loading = computed(() => !props.card || props.card.loading || Boolean(source.value && source.value !== rendered.value?.diff))
-watch(loading, busy => { if (!busy && props.expanded) emit("ready") }, { flush: "post" })
+// A virtual row can remount with a cached diff and never enter a loading state.
+watch(() => props.expanded && !!element.value && !loading.value, ready => {
+  if (ready) emit("ready")
+}, { flush: "post" })
 defineExpose({ element })
 </script>
 

@@ -346,7 +346,7 @@ test("shows comment counts from foundation threads in the file tree and ignores 
   expect(view.get('[aria-label="Changed files"] [data-git-comment-count]').text()).toBe("1")
 })
 
-test("scroll spy highlights only the file currently in view instead of every expanded card", async () => {
+function stubCardIntersections() {
   const observers: { callback: IntersectionObserverCallback; rootMargin?: string }[] = []
   const original = globalThis.IntersectionObserver
   vi.stubGlobal("IntersectionObserver", class {
@@ -358,7 +358,12 @@ test("scroll spy highlights only the file currently in view instead of every exp
     disconnect(): void {}
     takeRecords(): IntersectionObserverEntry[] { return [] }
   })
-  const entry = (target: Element, isIntersecting: boolean, top: number) => ({ target, isIntersecting, boundingClientRect: { top } }) as unknown as IntersectionObserverEntry
+  const entry = (target: Element, isIntersecting = true, top = 0) => ({ target, isIntersecting, boundingClientRect: { top } }) as unknown as IntersectionObserverEntry
+  return { observers, original, entry }
+}
+
+test("scroll spy highlights only the file currently in view instead of every expanded card", async () => {
+  const { observers, original, entry } = stubCardIntersections()
   try {
     state.snapshot.value = {
       sessionId: "11",
@@ -414,19 +419,49 @@ test("defaults to base branch mode without live-updating copy and toggles to unc
   expect(view.get('[data-kind="branch"] button').attributes("aria-expanded")).toBe("false")
 })
 
-test("auto-expands one small file per layout and keeps large, generated, and deleted files behind Load diff", async () => {
-  const observers: { callback: IntersectionObserverCallback; rootMargin?: string }[] = []
-  const original = globalThis.IntersectionObserver
-  vi.stubGlobal("IntersectionObserver", class {
-    constructor(observerCallback: IntersectionObserverCallback, options?: IntersectionObserverInit) {
-      observers.push({ callback: observerCallback, rootMargin: options?.rootMargin })
+test("continues auto-expansion when a pending row remounts with its diff already ready", async () => {
+  const { observers, original, entry } = stubCardIntersections()
+  try {
+    const first = change()
+    const next = change({ path: "src/next.ts" })
+    const preceding = Array.from({ length: 40 }, (_, i) => change({ path: `a${i}.ts` }))
+    const snapshot = (changes: GitFileChange[]): GitStatusSnapshot => ({
+      sessionId: "11",
+      repositories: [{ id: "repo", root: "/code/repo", branch: "main", head: "abc", changes }],
+      directories: [],
+    })
+    const originalOrder = snapshot([first, next, ...preceding])
+    state.snapshot.value = originalOrder
+    const view = mount(GitChanges, { props: { sessionId: "11", enabled: true }, global: { ...global, plugins: [createPinia(), i18n] } })
+    wrappers.push(view)
+    const intersect = () => {
+      const auto = observers.findLast(observer => observer.rootMargin === "0px")!
+      const rows = [first, next].map(file => view.get(`article[data-git-path="${file.path}"]`))
+      auto.callback(rows.map(row => entry(row.element)), {} as IntersectionObserver)
     }
-    observe(): void {}
-    unobserve(): void {}
-    disconnect(): void {}
-    takeRecords(): IntersectionObserverEntry[] { return [] }
-  })
-  const entry = (target: Element) => ({ target, isIntersecting: true, boundingClientRect: { top: 0 } }) as unknown as IntersectionObserverEntry
+    await nextTick()
+    intersect()
+    await nextTick()
+    expect(state.expand).toHaveBeenCalledExactlyOnceWith("repo", first)
+
+    // A status update pushes the opening row out of the virtual window.
+    state.snapshot.value = snapshot([...preceding, first, next])
+    await nextTick()
+    expect(view.find('article[data-git-path="src/app.ts"]').exists()).toBe(false)
+    storeCard(fileDiff({ patch: "" }))
+    state.snapshot.value = originalOrder
+    await nextTick()
+    expect(view.get('article[data-git-path="src/app.ts"]').attributes("data-git-diff")).toBe("unstaged")
+    intersect()
+    expect(state.expand).toHaveBeenCalledTimes(2)
+    expect(state.expand).toHaveBeenLastCalledWith("repo", next)
+  } finally {
+    vi.stubGlobal("IntersectionObserver", original)
+  }
+})
+
+test("auto-expands one small file per layout and keeps large, generated, and deleted files behind Load diff", async () => {
+  const { observers, original, entry } = stubCardIntersections()
   try {
     state.snapshot.value = {
       sessionId: "11",
@@ -561,18 +596,7 @@ test("toolbar expands and collapses all visible cards and hides viewed files", a
 
 
 test("does not auto-expand viewed files or cards while disconnected", async () => {
-  const observers: { callback: IntersectionObserverCallback; rootMargin?: string }[] = []
-  const original = globalThis.IntersectionObserver
-  vi.stubGlobal("IntersectionObserver", class {
-    constructor(observerCallback: IntersectionObserverCallback, options?: IntersectionObserverInit) {
-      observers.push({ callback: observerCallback, rootMargin: options?.rootMargin })
-    }
-    observe(): void {}
-    unobserve(): void {}
-    disconnect(): void {}
-    takeRecords(): IntersectionObserverEntry[] { return [] }
-  })
-  const entry = (target: Element) => ({ target, isIntersecting: true, boundingClientRect: { top: 0 } }) as unknown as IntersectionObserverEntry
+  const { observers, original, entry } = stubCardIntersections()
   try {
     state.snapshot.value = {
       sessionId: "11",
