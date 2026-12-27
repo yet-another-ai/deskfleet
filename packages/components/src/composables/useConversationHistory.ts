@@ -6,7 +6,7 @@ import type { useAgentSessionsStore } from "../stores/agent-sessions.ts"
 import type { HistoryDestination, PreparePage } from "../stores/agent-history-window.ts"
 import type { AgentSessionView } from "../stores/agent-sessions-shared.ts"
 import type { ConversationReading } from "../stores/conversation-reading.ts"
-import { printingConversationKey, transcriptNavigationKey, type TranscriptNavigation } from "./useConversationViewport.ts"
+import { followingConversationKey, hasLaterHistoryKey, printingConversationKey, transcriptNavigationKey, type TranscriptNavigation } from "./useConversationViewport.ts"
 import { findTranscriptTarget } from "./useTranscriptLocate.ts"
 
 export interface ConversationHistory {
@@ -40,6 +40,8 @@ export function useConversationHistory(
   const navigation = shallowRef<TranscriptNavigation>()
   provide(transcriptNavigationKey, navigation)
   provide(printingConversationKey, computed(() => !!history()?.view.printing))
+  provide(hasLaterHistoryKey, computed(() => !!history()?.view.hasLater))
+  provide(followingConversationKey, followBottom)
   let generation = 0
   let pendingEdge: EdgeRequest | undefined
   const locating = ref(false)
@@ -113,9 +115,9 @@ export function useConversationHistory(
     const previousError = source.view.pageError
     const towardLive = target === "later" || (target === "fill" && source.view.hasLater)
     const join = target === "earlier" ? source.view.events[0]?.seq : target === "later" ? source.view.events.at(-1)?.seq : undefined
-    const firstRow = target === "earlier" ? navigation.value?.rows.value[0]?.id : undefined
+    const joinRow = navigation.value?.rows.value.at(target === "earlier" ? 0 : -1)?.id
     const root = scroller.value
-    const prepend = firstRow && root ? { fromEnd: root.scrollHeight - root.scrollTop } : undefined
+    const prepend = target === "earlier" && joinRow && root ? { fromEnd: root.scrollHeight - root.scrollTop } : undefined
     let success: boolean
     if (target !== "all") {
       const adjacent = target === "earlier" || target === "later" || target === "fill"
@@ -143,8 +145,8 @@ export function useConversationHistory(
     if (!success && source.view.pageError && source.view.pageError !== previousError) retry = () => page(target)
     if (success && (target === "earlier" || target === "later")) {
       const overlaps = source.view.events.some(event => event.seq === join)
-      const retained = prepend && navigation.value?.rows.value.some(entry => entry.id === firstRow)
-      await navigation.value?.settlePage(!overlaps ? target : retained ? undefined : prepend)
+      const retained = navigation.value?.rows.value.some(entry => entry.id === joinRow)
+      await navigation.value?.settlePage(!overlaps ? target : retained ? undefined : prepend ?? target)
     }
     if (success && towardLive && root && !pendingEdge && current === generation && source.view === history()?.view) {
       followIfAtBottom(root)
@@ -152,18 +154,20 @@ export function useConversationHistory(
     return success
   }
 
+  function scrollDirection(direction?: Direction, followTop?: number) {
+    const top = navigation.value?.takeVirtualTop() ?? followTop
+    const root = scroller.value
+    if (top === undefined || !root) return direction
+    // A single scroll event may combine anchor compensation with user input.
+    if (root.scrollTop === top) return "layout"
+    return root.scrollTop < top ? "earlier" : "later"
+  }
   function edge(direction: Direction, gesture?: Event) {
     const view = history()?.view
     const root = scroller.value
     if (!view || !root) return
     // A resize-induced scroll can run before the ResizeObserver callback.
     measureEdge()
-    const virtualTop = gesture ? undefined : navigation.value?.takeVirtualTop()
-    if (virtualTop !== undefined) {
-      // A single event may combine anchor compensation with a reader scroll.
-      if (root.scrollTop === virtualTop) return
-      direction = root.scrollTop < virtualTop ? "earlier" : "later"
-    }
     if (view.loading || printing || (locating.value && !gesture)) return
     if (view.pageError?.direction === direction) return
     // A page may replace every row. Crossing before the reader reaches the
@@ -316,5 +320,5 @@ export function useConversationHistory(
     event.preventDefault()
     void printAll()
   })
-  return { capture, remember, restore, searchHistory, revealMatch, locate, edge, cancelEdge, measureEdge, page, retry: () => retry?.() }
+  return { capture, remember, restore, searchHistory, revealMatch, locate, scrollDirection, edge, cancelEdge, measureEdge, page, retry: () => retry?.() }
 }

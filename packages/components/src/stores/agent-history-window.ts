@@ -15,12 +15,12 @@ interface Options {
   cache?: Pick<ConversationCache, "readPage" | "writePage">
   online(): boolean
   anchors: Map<string, string>
-  pendingRepair(id: string): Promise<void> | undefined
+  repairTail(id: string, missingCheckpoint: boolean): Promise<void> | undefined
   range(id: string, active: () => boolean): HistoryRange
 }
 
 /** Reader pages never populate the live journal or run command side effects. */
-export function useAgentHistoryWindow({ views, journal, cache, anchors, online, pendingRepair, range }: Options) {
+export function useAgentHistoryWindow({ views, journal, cache, anchors, online, repairTail, range }: Options) {
   const requests = new Map<string, { mayPublish?: () => boolean }>()
   const printing = new Map<string, Pick<AgentSessionView, "events" | "hasEarlier" | "hasLater" | "historyAfter">>()
 
@@ -152,12 +152,19 @@ export function useAgentHistoryWindow({ views, journal, cache, anchors, online, 
       // Later commits can be in the journal while the event immediately
       // after this page is still missing. Both a jump and an edge request
       // must join the live read before attaching to that journal.
-      const atGap = target === "latest" ? current.historySeq !== journal.journalTail(id)
+      // A command reply can advance the checkpoint without a subsequent
+      // notification to start a gap read. A retained replica has its own end.
+      const missingCheckpoint = current.historySeq !== current.retainedThrough
+        && sequenceCompare(current.historySeq, current.snapshotSeq) < 0
+      const atGap = target === "latest" ? current.historySeq !== journal.journalTail(id) || (current.hasLater && missingCheckpoint)
         : target === "later" && current.events.at(-1)?.seq === current.historySeq
       if (atGap) {
-        const repair = pendingRepair(id)
+        const repair = repairTail(id, missingCheckpoint && online())
         if (repair) {
-          try { await repair } catch { return false } // The live read owns its error.
+          try { await repair } catch (error) {
+            if (current.error) return false // A shared live read owns its error.
+            throw error
+          }
           if (!active() || mayPublish?.() === false || !current.snapshot) return false
         }
       }

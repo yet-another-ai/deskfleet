@@ -23,7 +23,7 @@ const { values } = parseArgs({ options: {
   "skip-build": { type: "boolean", default: false }, help: { type: "boolean", default: false },
 } })
 if (values.help) {
-  console.log("Usage: mise exec -- node scripts/benchmark-conversation.ts [--turns 0,20,80] [--rounds 3] [--chunks 120] [--interval-ms 16] [--expanded] [--scroll bottom|history] [--markdown-renderer vapor|vdom] [--isolated-renderer upstream|upstream-hook|deskfleet] [--corpus prose|rich] [--repeats 1] [--label baseline] [--profile] [--trace] [--capture] [--skip-build]\nBuilds a production Vue renderer in the locked Electron runtime. JSON results, optional CPU profiles, Perfetto traces and scrollback screenshots go to result/conversation/<label>. --isolated-renderer streams a single Markdown message without conversation history. --markdown-renderer changes only the Markdown component group; the rest remains Vapor. --skip-build reuses the previous build for that mode. Compare on the same machine; no timing threshold is asserted.")
+  console.log("Usage: mise exec -- node scripts/benchmark-conversation.ts [--turns 0,20,80] [--rounds 3] [--chunks 120] [--interval-ms 16] [--expanded] [--scroll bottom|history|wheel] [--markdown-renderer vapor|vdom] [--isolated-renderer upstream|upstream-hook|deskfleet] [--corpus prose|rich] [--repeats 1] [--label baseline] [--profile] [--trace] [--capture] [--skip-build]\nBuilds a production Vue renderer in the locked Electron runtime. JSON results, optional CPU profiles, Perfetto traces and scrollback screenshots go to result/conversation/<label>. --scroll wheel verifies native bidirectional paging across six prepended turns. --isolated-renderer streams a single Markdown message without conversation history. --markdown-renderer changes only the Markdown component group; the rest remains Vapor. --skip-build reuses the previous build for that mode. Compare on the same machine; no timing threshold is asserted.")
   process.exit(0)
 }
 const isolatedRenderer = values["isolated-renderer"]
@@ -32,13 +32,15 @@ assert.ok(values.corpus === "prose" || values.corpus === "rich")
 const repeats = Number(values.repeats)
 assert.ok(Number.isSafeInteger(repeats) && repeats >= 1 && repeats <= 100)
 const isolated = isolatedRenderer ? { renderer: isolatedRenderer, corpus: values.corpus, repeats } : undefined
-const turns = isolated ? [0] : values.turns.split(",").map(Number)
+const wheel = values.scroll === "wheel"
+assert.ok(!wheel || !isolated)
+const turns = wheel ? [6] : isolated ? [0] : values.turns.split(",").map(Number)
 const rounds = Number(values.rounds), chunks = Number(values.chunks), intervalMs = Number(values["interval-ms"])
 assert.ok(turns.length && turns.every(n => Number.isSafeInteger(n) && n >= 0 && n <= 200))
 assert.ok(Number.isSafeInteger(rounds) && rounds >= 1 && rounds <= 20)
 assert.ok(Number.isSafeInteger(chunks) && chunks >= 10 && chunks <= 2000)
 assert.ok(Number.isFinite(intervalMs) && intervalMs >= 1 && intervalMs <= 1000)
-assert.ok(values.scroll === "bottom" || values.scroll === "history")
+assert.ok(wheel || values.scroll === "bottom" || values.scroll === "history")
 const markdownRenderer = values["markdown-renderer"]
 assert.ok(markdownRenderer === "vapor" || markdownRenderer === "vdom")
 assert.match(values.label, /^[\w-]+$/u)
@@ -109,6 +111,8 @@ if (!values["skip-build"]) {
     "packages/components/src/components/session/AgentConversation.vue",
     "packages/components/src/components/session/ConversationRowContent.vue",
     "packages/components/src/composables/useConversationViewport.ts",
+    "packages/components/src/composables/useConversationHistory.ts",
+    "packages/components/src/components/session/SessionConversationPane.vue",
     "packages/components/src/composables/useTranscriptLocate.ts",
     "packages/components/src/stores/conversation-reading.ts",
     "packages/components/src/components/session/AgentMarkdown.vue",
@@ -117,6 +121,7 @@ if (!values["skip-build"]) {
     "packages/components/src/plugins/mermaid/mermaid-svg.ts",
     "packages/components/benchmarks/conversation/fixture.ts",
     "packages/components/benchmarks/conversation/Harness.vue",
+    "packages/components/benchmarks/conversation/WheelHistory.vue",
     "packages/components/benchmarks/conversation/scrollback.ts",
     "packages/components/benchmarks/conversation/IsolatedMarkdown.vue",
     "packages/components/benchmarks/conversation/main.ts",
@@ -169,7 +174,7 @@ try {
     const mid = Math.floor(sorted.length / 2)
     return Number(((sorted.length % 2 ? sorted[mid]! : (sorted[mid - 1]! + sorted[mid]!) / 2)).toFixed(1))
   }
-  for (const count of turns) {
+  for (const count of wheel ? [] : turns) {
     const runs = results.filter(result => result.turns === count)
     const diagramReopens = runs.flatMap(result => result.diagramReopenReadyMs == null ? [] : [result.diagramReopenReadyMs])
     console.log(JSON.stringify({ label: values.label, turns: count, rounds: runs.length, medianMountMs: median(runs.map(r => r.mountMs)),

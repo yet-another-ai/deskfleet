@@ -3012,6 +3012,110 @@ test.each([true, false])("pages whole turns in either direction and repairs only
   expect(current.events.at(-1)).toEqual(permission)
 })
 
+async function detachedAtMissingCheckpoint() {
+  accelerated = ranges = true
+  const { snapshot, events, load } = pagedSession(12)
+  const store = useAgentSessionsStore()
+  mock.state("connected")
+  await store.open("30")
+  const view = store.views["30"]!
+
+  // The command reply arrived, but its final journal notification did not.
+  const session = { ...snapshot.session, lastEventSeq: "25", yolo: true }
+  const missing = agentEvent(25, "session", session)
+  events.push(missing)
+  mock.call.mockResolvedValueOnce({ ...snapshot, session })
+  await store.setYolo("30", true)
+  expect(await store.pageHistory("30", "earlier")).toBe(true)
+  expect(view).toMatchObject({ historySeq: "24", snapshotSeq: "25", hasLater: true })
+  expect(view.events.at(-1)?.seq).toBe("24")
+  load.mockClear()
+  return { store, view, load, missing }
+}
+
+test.each(["later", "latest"] as const)("paging %s repairs a checkpoint ahead of the last notification", async target => {
+  const { store, view, load, missing } = await detachedAtMissingCheckpoint()
+  const first = view.events[0]
+  expect(await store.pageHistory("30", target)).toBe(true)
+  expect(load.mock.calls).toEqual([["24", 1]])
+  expect(view).toMatchObject({ historySeq: "25", snapshotSeq: "25", hasLater: false })
+  expect(view.events.at(-1)).toEqual(missing)
+  if (target === "later") expect(view.events[0]).toBe(first)
+})
+
+test.each(["reverse", "leave", "jump"] as const)("a delayed checkpoint repair respects a later %s", async action => {
+  const { store, view, load, missing } = await detachedAtMissingCheckpoint()
+  const original = view.events
+  const repair = deferred<AgentEvent[]>()
+  load.mockReturnValueOnce(repair.promise)
+  let active = true
+  const edge = store.pageHistory("30", "later", undefined, () => active)
+  await flushPromises()
+  if (action === "reverse") active = false
+  if (action === "leave") await store.open("31")
+  const jump = action === "jump" && store.pageHistory("30", "latest")
+  repair.resolve([missing])
+  expect(await edge).toBe(false)
+  expect(load.mock.calls).toEqual([["24", 1]])
+  if (jump) {
+    expect(await jump).toBe(true)
+    expect(view.events.at(-1)).toEqual(missing)
+  } else {
+    expect(view.events).toBe(original)
+    expect(view.hasLater).toBe(true)
+    expect(view.paging).toBe(false)
+  }
+})
+
+test("a notification overtaking the checkpoint read unblocks the page and retires its late error", async () => {
+  const { store, view, load, missing } = await detachedAtMissingCheckpoint()
+  const repair = deferred<AgentEvent[]>()
+  load.mockReturnValueOnce(repair.promise)
+  const edge = store.pageHistory("30", "later")
+  await flushPromises()
+  receive(missing)
+  await flushPromises()
+  const attached = !view.hasLater
+  repair.reject(new Error("late error"))
+  expect(await edge).toBe(true)
+  expect(attached).toBe(true)
+  expect(view.events.at(-1)).toEqual(missing)
+  expect(view.error).toBeNull()
+})
+
+test("a missing checkpoint event leaves the page retryable without attaching across the gap", async () => {
+  const { store, view, load, missing } = await detachedAtMissingCheckpoint()
+  const original = view.events
+  load.mockRejectedValueOnce(new Error("read failed"))
+  expect(await store.pageHistory("30", "later")).toBe(false)
+  expect(view.events).toBe(original)
+  expect(view).toMatchObject({ historySeq: "24", hasLater: true, error: null, pageError: { direction: "later" } })
+  expect(await store.pageHistory("30", "later")).toBe(true)
+  expect(view.events.at(-1)).toEqual(missing)
+})
+
+test("a detached replica keeps its advertised end until a new checkpoint is available", async () => {
+  const previous = platformClient.agent.history
+  const { events, snapshot, load } = pagedSession()
+  snapshot.session.lastEventSeq = "97"
+  platformClient.agent.history = {
+    available: () => false, list: async () => [], snapshot: async () => snapshot,
+    snapshotWithProgress: async () => ({ snapshot, lastEventSeq: "96" }),
+    events: async (_id, after, limit) => events.slice(Number(after), Number(after) + limit),
+  }
+  try {
+    const store = useAgentSessionsStore()
+    await store.open("30")
+    const view = store.views["30"]!
+    await store.pageHistory("30", "earlier")
+    expect(view).toMatchObject({ hasLater: true, historySeq: "96", retainedThrough: "96", snapshotSeq: "97" })
+    mock.state("connected")
+    expect(await store.pageHistory("30", "latest")).toBe(true)
+    expect(load).not.toHaveBeenCalled()
+    expect(view.events.at(-1)?.seq).toBe("96")
+  } finally { platformClient.agent.history = previous }
+})
+
 test("a backlog receipt inside the previous answer is never a restore or search boundary", async () => {
   accelerated = true
   const { snapshot, reads } = pagedSession(12)

@@ -14,6 +14,8 @@ export interface TranscriptNavigation {
 }
 export const transcriptNavigationKey: InjectionKey<Ref<TranscriptNavigation | undefined>> = Symbol("transcript navigation")
 export const printingConversationKey: InjectionKey<Readonly<Ref<boolean>>> = Symbol("printing conversation")
+export const hasLaterHistoryKey: InjectionKey<Readonly<Ref<boolean>>> = Symbol("later conversation history")
+export const followingConversationKey: InjectionKey<Readonly<Ref<boolean>>> = Symbol("following conversation")
 
 /** Keep the normal document order and the pane's existing scroll element. The
  * virtualizer owns measuring, compensating height changes and prepend anchoring. */
@@ -31,13 +33,15 @@ export function useConversationViewport(
   const focus = ref<string>()
   const margin = ref(0)
   const navigation = inject(transcriptNavigationKey, undefined)
+  const following = inject(followingConversationKey, undefined)
   // A prepend or a later row measurement can move scrollTop to keep the
   // same row in place. Keep the browser's actual (possibly clamped) offset
   // as the baseline for the next scroll event.
   let virtualTop: number | undefined
   const scrollToFn: typeof elementScroll = (offset, options, instance) => {
+    const before = instance.scrollElement?.scrollTop
     elementScroll(offset, options, instance)
-    virtualTop = instance.scrollElement?.scrollTop
+    if (before !== instance.scrollElement?.scrollTop) virtualTop = instance.scrollElement?.scrollTop
   }
   function takeVirtualTop() {
     const top = virtualTop
@@ -45,18 +49,23 @@ export function useConversationViewport(
     return top
   }
   async function settlePage(anchor?: PageAnchor) {
-    if (anchor !== undefined && enabled.value) {
+    if (enabled.value) {
       // During a wheel gesture measureElement defers to ResizeObserver. A
       // first measurement after landing would apply the entire height of a
       // newly keyed response as another scroll adjustment.
       const instance = virtualizer.value
       const ids = keys.value
-      list.value?.querySelectorAll<HTMLLIElement>(":scope > li[data-index]").forEach(row => {
-        const height = row.offsetHeight
-        if (height) instance.resizeItem(instance.indexFromElement(row), height)
-      })
+      const measured = Array.from(list.value?.querySelectorAll<HTMLLIElement>(":scope > li[data-index]") ?? [],
+        row => ({ index: instance.indexFromElement(row), height: row.offsetHeight }))
+      for (const { index, height } of measured) if (height) instance.resizeItem(index, height)
       await nextTick()
       if (!viewport.value || ids !== keys.value) return
+      // The Vue adapter moves the retained row before Vue grows the list.
+      // Chromium clamps that write to the OLD scroll range. Reconcile after
+      // layout, before the clamped scroll event can replace the logical offset.
+      if (anchor === undefined && instance.scrollOffset !== null && Math.abs(viewport.value.scrollTop - instance.scrollOffset) > 1) {
+        instance.scrollToOffset(instance.scrollOffset)
+      }
     }
     // A disjoint window has no retained key for the virtualizer to anchor.
     // Track its joining edge through the first measurements of the new rows.
@@ -93,6 +102,9 @@ export function useConversationViewport(
     return {
       enabled: enabled.value, count: ids.length, getScrollElement: () => viewport.value, scrollToFn,
       anchorTo: "end" as const, gap: 24, overscan: 3, scrollMargin: margin.value,
+      // Keep keyed prepend anchoring, but only pin a live reader to the end.
+      // Even a distance of zero can be the middle of a paged response.
+      scrollEndThreshold: following?.value === false ? -1 : 1,
       useAnimationFrameWithResizeObserver: true,
       getItemKey: (i: number) => ids[i]!,
       estimateSize: (i: number) => remembered.get(ids[i]!) ?? (rows.value[i]?.kind === "input" ? 80 : 384),

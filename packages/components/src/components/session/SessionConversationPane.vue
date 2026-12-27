@@ -91,6 +91,7 @@ const pendingLocate = computed(() => pendingPreviewLocate.value)
 let locatedEntry: string | undefined
 let entryHighlightTimer: ReturnType<typeof setTimeout> | undefined
 let restoringScroll = false
+let followTop: number | undefined
 let followingSpring: SpringScroll | undefined
 onScopeDispose(() => {
   clearTimeout(entryHighlightTimer)
@@ -109,12 +110,19 @@ onBeforeUnmount(() => saveReading(props.readingId))
 const { arrivedState, directions } = useScroll(scroller, {
   offset: { bottom: props.bottomThreshold },
   onScroll() {
+    const requested = followTop
+    followTop = undefined
     if (restoringScroll || followingSpring) return
     if (!props.pauseFollow) {
-      followBottom.value = arrivedState.bottom && !props.history?.view.hasLater
+      const direction = navigation.scrollDirection(directions.top ? "earlier" : directions.bottom ? "later" : undefined, requested)
+      // Initial row measurements can move the viewport before the first
+      // resize callback. They must not detach a reader following the tail.
+      if (direction === "layout") {
+        if (!arrivedState.bottom) followLatest()
+      } else followBottom.value = arrivedState.bottom && !props.history?.view.hasLater
       saveReading(props.readingId)
-      if (directions.top && !followBottom.value) navigation.edge("earlier")
-      if (directions.bottom) navigation.edge("later")
+      if (direction === "earlier" && !followBottom.value) navigation.edge("earlier")
+      if (direction === "later") navigation.edge("later")
     }
     updateOutline()
     emit("scroll")
@@ -203,6 +211,14 @@ async function locateEntry(id: string) {
   activeEntry.value = id
 }
 
+function writeBottom(el: HTMLElement) {
+  // On a warm mount the virtualizer can adopt this offset without a
+  // measurement correction. Its initial scroll is still queued by Chrome.
+  const before = el.scrollTop
+  el.scrollTo({ top: el.scrollHeight })
+  if (before !== el.scrollTop) followTop = el.scrollTop
+}
+
 function restoreReading() {
   if (!restoringScroll || props.loading || !scroller.value) return
   if (!focusedEntry.value && !pendingLocate.value) {
@@ -217,7 +233,8 @@ function restoreReading() {
       })
       return
     }
-    scroller.value.scrollTo({ top: !saved || saved.bottom ? scroller.value.scrollHeight : saved.top })
+    if (!saved || saved.bottom) writeBottom(scroller.value)
+    else scroller.value.scrollTo({ top: saved.top })
   }
   restoringScroll = false
   updateOutline()
@@ -228,6 +245,7 @@ watchImmediate(() => props.readingId, (id, previous) => {
   followingSpring?.cancel()
   followingSpring = undefined
   restoringScroll = true
+  followTop = undefined
   activeEntry.value = undefined
   locatedEntry = undefined
   followBottom.value = !focusedEntry.value && (!pendingLocate.value || (!!pendingLocate.value.sessionId && pendingLocate.value.sessionId !== props.sessionId))
@@ -239,7 +257,7 @@ function followLatest() {
   const el = scroller.value
   if (!el || restoringScroll || props.loading || props.history?.view.hasLater || props.pauseFollow || !followBottom.value || pendingLocate.value) return
   if (followingSpring) followSpringToBottom(el)
-  else el.scrollTo({ top: el.scrollHeight })
+  else writeBottom(el)
 }
 // Realizing history rows and loading their media can resize the transcript between revisions.
 useResizeObserver([content, scroller], () => {

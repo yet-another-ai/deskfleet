@@ -81,6 +81,34 @@ test("restores the saved history position when its transcript becomes available"
   }
 })
 
+test.each([0, 12])("a queued bottom restore survives a taller layout unless the reader moved (%i px)", async moved => {
+  const pinia = createPinia()
+  const router = createRouter({ history: createMemoryHistory(), routes: [{ path: "/", component: SessionConversationPane }] })
+  await router.push("/")
+  useConversationReadingStore(pinia).session("30").scroll = { top: 5244, bottom: true }
+  const wrapper = mount(SessionConversationPane, {
+    props: { readingId: "30", loading: true },
+    global: { plugins: [pinia, router, i18n], stubs: { ReadingSpotlight: true } },
+  })
+  try {
+    const root = wrapper.get<HTMLElement>("[data-session-scroll-viewport]")
+    let height = 633
+    Object.defineProperties(root.element, { scrollHeight: { get: () => height }, clientHeight: { value: 600 } })
+    vi.spyOn(root.element, "scrollTo").mockImplementation(() => { root.element.scrollTop = height - 600 })
+    await wrapper.setProps({ loading: false, ready: true })
+    expect(root.element.scrollTop).toBe(33)
+    // The cached row heights become available before the native event.
+    height = 5844
+    root.element.scrollTop -= moved
+    await root.trigger("scroll")
+    expect(root.element.scrollTop).toBe(moved ? 33 - moved : 5244)
+    expect(wrapper.find("[data-scroll-to-bottom]").exists()).toBe(!!moved)
+  } finally {
+    wrapper.unmount()
+    disposePinia(pinia)
+  }
+})
+
 test("a small scroll away from the bottom keeps its position through a transcript resize and new revision", async () => {
   let resizeTranscript!: () => void
   const NativeResizeObserver = window.ResizeObserver
