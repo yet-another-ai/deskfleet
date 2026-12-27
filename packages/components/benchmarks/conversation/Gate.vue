@@ -24,10 +24,13 @@ const windows: WindowItem[] = [
 const banner = "Checking packages...\n".repeat(1000) + "Ready"
 const frame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
 const viewport = () => document.querySelector<HTMLElement>("[data-session-scroll-viewport]")!
-async function until(ready: () => boolean, label: string) {
+async function until(ready: () => boolean, label: string, details?: () => object) {
   const deadline = performance.now() + 15_000
   while (!ready()) {
-    if (performance.now() >= deadline) throw new Error(`Timed out waiting for ${label}`)
+    if (performance.now() >= deadline) {
+      const state = details ? ` ${JSON.stringify(details())}` : ""
+      throw new Error(`Timed out waiting for ${label}${state}`)
+    }
     await frame()
   }
 }
@@ -131,11 +134,16 @@ function measureViewport() {
   return { rows, top: root.scrollTop, max: root.scrollHeight - root.clientHeight }
 }
 const seen = new Set<string>()
-const bottom = () => viewport().scrollHeight - viewport().clientHeight - viewport().scrollTop <= 1
+const distanceToBottom = () => viewport().scrollHeight - viewport().clientHeight - viewport().scrollTop
+const bottom = () => distanceToBottom() <= 1
 async function streamFinished() {
+  const hasMarker = () => viewport().innerText.includes(FINAL_MARKER)
+  const hasDiagram = () => !!viewport().querySelector("[data-mermaid-stage] svg")
   await until(() => painted === pending.length && view.historySeq === completion.seq
-    && viewport().innerText.includes(FINAL_MARKER) && !!viewport().querySelector("[data-mermaid-stage] svg")
-    && bottom(), "final response, Mermaid and live edge")
+    && hasMarker() && hasDiagram() && bottom(), "final response, Mermaid and live edge", () => ({
+    delivered, painted, pending: pending.length, historySeq: view.historySeq, completionSeq: completion.seq,
+    marker: hasMarker(), diagram: hasDiagram(), distanceToBottomPx: distanceToBottom(),
+  }))
   for (let i = 0; i < 8; i++) await frame()
   previous = measureViewport()
   for (const key of previous.rows.keys()) seen.add(key)
