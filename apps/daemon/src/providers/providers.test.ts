@@ -55,7 +55,7 @@ test("provider settings persist with private permissions and removal preserves a
   assert.equal(first.binaryPath, undefined)
   const updated = await registry.update(first.id, { name: "Renamed", binaryPath: "/opt/codex", env: { MODE: "work" } })
   assert.equal(updated.template, "codex")
-  assert.deepEqual(registry.resolve(first.id).config, { name: "Renamed", binaryPath: "/opt/codex", env: { MODE: "work" } })
+  assert.deepEqual((await registry.resolve(first.id)).config, { name: "Renamed", binaryPath: "/opt/codex", env: { MODE: "work" } })
   const reopened = new AgentProviders(directory)
   await reopened.init()
   assert.deepEqual(reopened.snapshot().providers, registry.snapshot().providers)
@@ -68,7 +68,7 @@ test("provider settings persist with private permissions and removal preserves a
   assert.equal(changes, 5)
   await reopened.init()
   assert.deepEqual(reopened.snapshot().providers, [])
-  assert.throws(() => registry.resolve(first.id), /unavailable/u)
+  await assert.rejects(async () => registry.resolve(first.id), /unavailable/u)
 })
 
 test("templates resolve their own binary defaults and cannot change after creation", async t => {
@@ -78,38 +78,38 @@ test("templates resolve their own binary defaults and cannot change after creati
   const registry = new AgentProviders(directory, fixture)
   await registry.init()
   const codex = await registry.create({ template: "codex", name: "Codex", inheritShellEnvironment: false, env: {} })
-  assert.equal(registry.resolve(codex.id).provider, fixture)
-  assert.equal(registry.resolve(codex.id).config.binaryPath, "codex")
+  assert.equal((await registry.resolve(codex.id)).provider, fixture)
+  assert.equal((await registry.resolve(codex.id)).config.binaryPath, "codex")
   const custom = await registry.create({ template: "acp", name: "Local ACP", env: { CUSTOM: "yes" } })
-  assert.equal(registry.resolve(custom.id).provider.id, "acp")
-  assert.deepEqual(registry.resolve(custom.id).config, { name: "Local ACP", binaryPath: "acp-agent", env: { CUSTOM: "yes" } })
+  assert.equal((await registry.resolve(custom.id)).provider.id, "acp")
+  assert.deepEqual((await registry.resolve(custom.id)).config, { name: "Local ACP", binaryPath: "acp-agent", env: { CUSTOM: "yes" } })
   const cursor = await registry.create({ template: "cursor", name: "Cursor", env: { CURSOR_API_KEY: "secret" } })
-  assert.equal(registry.resolve(cursor.id).provider.id, "cursor")
-  assert.deepEqual(registry.resolve(cursor.id).config, { name: "Cursor", binaryPath: "agent", env: { CURSOR_API_KEY: "secret" } })
+  assert.equal((await registry.resolve(cursor.id)).provider.id, "cursor")
+  assert.deepEqual((await registry.resolve(cursor.id)).config, { name: "Cursor", binaryPath: "agent", env: { CURSOR_API_KEY: "secret" } })
   const grok = await registry.create({ template: "grok", name: "Grok", env: { XAI_API_KEY: "secret" } })
-  assert.equal(registry.resolve(grok.id).provider.id, "grok")
-  assert.deepEqual(registry.resolve(grok.id).config, { name: "Grok", binaryPath: "grok", env: { XAI_API_KEY: "secret" } })
+  assert.equal((await registry.resolve(grok.id)).provider.id, "grok")
+  assert.deepEqual((await registry.resolve(grok.id)).config, { name: "Grok", binaryPath: "grok", env: { XAI_API_KEY: "secret" } })
   const unifiedGrok = await registry.create({ template: "grok-unified", name: "Grok (Unified)", env: {} })
-  assert.equal(registry.resolve(unifiedGrok.id).provider.id, "grok-unified")
-  assert.deepEqual(registry.resolve(unifiedGrok.id).config, { name: "Grok (Unified)", binaryPath: "grok", env: {} })
+  assert.equal((await registry.resolve(unifiedGrok.id)).provider.id, "grok-unified")
+  assert.deepEqual((await registry.resolve(unifiedGrok.id)).config, { name: "Grok (Unified)", binaryPath: "grok", env: {} })
   const pi = await registry.create({ template: "pi", name: "Pi Coding Agent", env: { PI_CODING_AGENT_DIR: "/account/pi" } })
-  assert.equal(registry.resolve(pi.id).provider.id, "pi")
-  assert.deepEqual(registry.resolve(pi.id).config, { name: "Pi Coding Agent", binaryPath: "pi", env: { PI_CODING_AGENT_DIR: "/account/pi" } })
+  assert.equal((await registry.resolve(pi.id)).provider.id, "pi")
+  assert.deepEqual((await registry.resolve(pi.id)).config, { name: "Pi Coding Agent", binaryPath: "pi", env: { PI_CODING_AGENT_DIR: "/account/pi" } })
   const omp = await registry.create({ template: "omp", name: "Oh My Pi", env: { ANTHROPIC_API_KEY: "secret" } })
-  assert.equal(registry.resolve(omp.id).provider.id, "omp")
-  assert.deepEqual(registry.resolve(omp.id).config, { name: "Oh My Pi", binaryPath: "omp", env: { ANTHROPIC_API_KEY: "secret" } })
+  assert.equal((await registry.resolve(omp.id)).provider.id, "omp")
+  assert.deepEqual((await registry.resolve(omp.id)).config, { name: "Oh My Pi", binaryPath: "omp", env: { ANTHROPIC_API_KEY: "secret" } })
   const deepseek = await registry.create({ template: "deepseek-harness", name: "DeepSeek Harness", env: { DEEPSEEK_API_KEY: "secret" } })
-  assert.equal(registry.resolve(deepseek.id).provider.id, "deepseek-harness")
-  assert.deepEqual(registry.resolve(deepseek.id).config, { name: "DeepSeek Harness", binaryPath: undefined, env: { DEEPSEEK_API_KEY: "secret", DESKFLEET_DSH_DESKTOP_ROUTES: "0", DESKFLEET_DSH_CREDENTIALS_PATH: join(directory, "deepseek-harness", ".credentials.yaml") } })
+  assert.equal((await registry.resolve(deepseek.id)).provider.id, "deepseek-harness")
+  assert.deepEqual((await registry.resolve(deepseek.id)).config, { name: "DeepSeek Harness", binaryPath: undefined, env: { DEEPSEEK_API_KEY: "secret", DESKFLEET_DSH_DESKTOP_ROUTES: "0", DESKFLEET_DSH_CREDENTIALS_PATH: join(directory, "deepseek-harness", ".credentials.yaml") } })
   const antigravity = await registry.create({ template: "antigravity", name: "Antigravity", env: { GEMINI_HOME: "/account/antigravity" } })
-  assert.equal(registry.resolve(antigravity.id).provider.id, "antigravity")
+  assert.equal((await registry.resolve(antigravity.id)).provider.id, "antigravity")
   assert.equal(registry.snapshot().templates.find(template => template.id === "antigravity")?.defaultBinaryPath, "agy")
-  assert.deepEqual(registry.resolve(antigravity.id).config, { name: "Antigravity", binaryPath: "agy", env: { GEMINI_HOME: "/account/antigravity" } })
+  assert.deepEqual((await registry.resolve(antigravity.id)).config, { name: "Antigravity", binaryPath: "agy", env: { GEMINI_HOME: "/account/antigravity" } })
   assert.throws(() => registry.update(custom.id, { template: "codex", name: "Changed", env: {} } as AgentProviderSettings), /template is fixed/u)
   assert.equal(registry.get(custom.id).template, "acp")
   const copy = registry.get(custom.id)
   copy.env.CUSTOM = "mutated"
-  assert.equal(registry.resolve(custom.id).config.env?.CUSTOM, "yes")
+  assert.equal((await registry.resolve(custom.id)).config.env?.CUSTOM, "yes")
 })
 
 test("bundled DeepSeek sessions isolate registration credentials without persisting inferred paths", async t => {
@@ -121,21 +121,21 @@ test("bundled DeepSeek sessions isolate registration credentials without persist
   const input = { template: "deepseek-harness" as const, name: "DeepSeek", env: {} }
   const a = await first.create(input)
   const b = await second.create(input)
-  assert.equal(first.resolve(a.id).config.env?.DESKFLEET_DSH_CREDENTIALS_PATH, join(directory, "first", "deepseek-harness", ".credentials.yaml"))
-  assert.equal(second.resolve(b.id).config.env?.DESKFLEET_DSH_CREDENTIALS_PATH, join(directory, "second", "deepseek-harness", ".credentials.yaml"))
-  assert.equal(first.resolve(a.id).config.env?.DSH_HOME, undefined, "existing profiles and session history must stay in their original home")
+  assert.equal((await first.resolve(a.id)).config.env?.DESKFLEET_DSH_CREDENTIALS_PATH, join(directory, "first", "deepseek-harness", ".credentials.yaml"))
+  assert.equal((await second.resolve(b.id)).config.env?.DESKFLEET_DSH_CREDENTIALS_PATH, join(directory, "second", "deepseek-harness", ".credentials.yaml"))
+  assert.equal((await first.resolve(a.id)).config.env?.DSH_HOME, undefined, "existing profiles and session history must stay in their original home")
   assert.deepEqual(first.get(a.id).env, {})
   assert.deepEqual(first.metadata().providers[0], { id: a.id, name: "DeepSeek", template: "deepseek-harness" })
   const chosenHome = join(directory, "chosen-home")
   await first.update(a.id, { name: "Custom home", env: { DSH_HOME: chosenHome } })
-  assert.equal(first.resolve(a.id).config.env?.DSH_HOME, chosenHome)
-  assert.equal(first.resolve(a.id).config.env?.DESKFLEET_DSH_CREDENTIALS_PATH, undefined)
+  assert.equal((await first.resolve(a.id)).config.env?.DSH_HOME, chosenHome)
+  assert.equal((await first.resolve(a.id)).config.env?.DESKFLEET_DSH_CREDENTIALS_PATH, undefined)
   const localOnly = { DSH_HOME: chosenHome, DESKFLEET_DSH_DESKTOP_ROUTES: "0" }
   await first.update(a.id, { name: "Local only", env: localOnly, inheritShellEnvironment: false })
-  assert.deepEqual(first.resolve(a.id).config.env, localOnly)
+  assert.deepEqual((await first.resolve(a.id)).config.env, localOnly)
   assert.deepEqual((await first.coordinatorConfig(a.id)).env, localOnly)
   await first.update(a.id, { name: "External", binaryPath: "/tools/dsh", env: {} })
-  assert.deepEqual(first.resolve(a.id).config.env, {})
+  assert.deepEqual((await first.resolve(a.id)).config.env, {})
 })
 
 test("a changed DSH desktop routing file refreshes the opted-in registration", { timeout: 8000 }, async t => {
@@ -149,7 +149,7 @@ test("a changed DSH desktop routing file refreshes the opted-in registration", {
   const patch = join(profile, "cordis.patch.yml")
   await writeFile(join(selectedHome, "cordis.patch.yml"), "[]")
   const provider = await registry.create({ template: "deepseek-harness", name: "DSH", env: { DSH_HOME: selectedHome } })
-  assert.equal(registry.resolve(provider.id).config.env?.DESKFLEET_DSH_DESKTOP_ROUTES, "1")
+  assert.equal((await registry.resolve(provider.id)).config.env?.DESKFLEET_DSH_DESKTOP_ROUTES, "1")
   // watchFile reports an initially missing file on its first poll. Wait for it
   // to observe the original file before testing its atomic replacement.
   const events = new EventEmitter()
@@ -195,11 +195,11 @@ test("provider icons persist, remain editable, and can return to the template de
   const reopened = new AgentProviders(directory)
   await reopened.init()
   assert.equal(reopened.get(created.id).icon, "openai")
-  const launch = registry.resolve(created.id)
+  const launch = await registry.resolve(created.id)
   await registry.update(created.id, { name: "Work", icon: "deepseek", env: {} })
   await reopened.init()
   assert.equal(reopened.get(created.id).icon, "deepseek")
-  assert.deepEqual(registry.resolve(created.id), launch, "Icon selection does not change process launch settings")
+  assert.deepEqual(await registry.resolve(created.id), launch, "Icon selection does not change process launch settings")
   await registry.update(created.id, { name: "Work", env: {} })
   await reopened.init()
   assert.equal(reopened.get(created.id).icon, undefined)
@@ -220,7 +220,7 @@ test("generic ACP launches the configured binary with added variables and inheri
       LANG: "deskfleet-provider-test", DESKFLEET_TEST_VALUE: "provider override",
     },
   })
-  const { provider, config } = registry.resolve(configured.id)
+  const { provider, config } = await registry.resolve(configured.id)
   const connection = await provider.connect(config, { onUpdate() {} })
   t.after(() => connection.close())
   assert.equal(connection.initialization.agentInfo?.name, "deskfleet-test-agent")
@@ -237,12 +237,12 @@ test("Claude Code runs its bundled adapter with the installed CLI and added vari
   const registry = new AgentProviders(directory)
   await registry.init()
   const fallback = await registry.create({ template: "claude-code", name: "Claude Code", env: {} })
-  assert.deepEqual(registry.resolve(fallback.id).config, { name: "Claude Code", binaryPath: "claude", env: {} })
+  assert.deepEqual((await registry.resolve(fallback.id)).config, { name: "Claude Code", binaryPath: "claude", env: {} })
   const configured = await registry.create({
     template: "claude-code", name: "Work Claude", binaryPath: "/opt/claude",
     env: { CLAUDE_CODE_EXECUTABLE: "/ignored/claude", DESKFLEET_TEST_VALUE: "work" },
   })
-  const { provider, config } = registry.resolve(configured.id)
+  const { provider, config } = await registry.resolve(configured.id)
   assert.equal(provider.id, "claude-code")
   const connection = await provider.connect(config, { onUpdate() {} })
   t.after(() => connection.close())
@@ -264,7 +264,7 @@ test("Cursor launches agent acp, authenticates, and continues through session/lo
     template: "cursor", name: "Cursor", binaryPath,
     env: { DESKFLEET_TEST_AGENT_MODE: "cursor", CURSOR_API_KEY: "present" },
   })
-  const { provider, config } = registry.resolve(configured.id)
+  const { provider, config } = await registry.resolve(configured.id)
   const updates: acp.SessionNotification[] = []
   const connection = await provider.connect({ ...config, cwd: directory }, { onUpdate(update) { updates.push(update) } })
   t.after(() => connection.close())
@@ -308,7 +308,7 @@ test("Antigravity launches agy acp without interactive authentication and migrat
   const registry = new AgentProviders(directory)
   await registry.init()
   assert.equal(registry.get("legacy-antigravity").binaryPath, undefined)
-  assert.equal(registry.resolve("legacy-antigravity").config.binaryPath, "agy")
+  assert.equal((await registry.resolve("legacy-antigravity")).config.binaryPath, "agy")
   const persisted = await readFile(providersPath, "utf8")
   assert.equal(persisted.includes("agy_acp_server"), false)
   assert.deepEqual(JSON.parse(persisted).providers, [{
@@ -318,7 +318,7 @@ test("Antigravity launches agy acp without interactive authentication and migrat
     env: {},
   }])
   const configured = await registry.create({ template: "antigravity", name: "Antigravity", binaryPath, env: { DESKFLEET_TEST_AGENT_MODE: "antigravity" } })
-  const { provider, config } = registry.resolve(configured.id)
+  const { provider, config } = await registry.resolve(configured.id)
   const connection = await provider.connect(config, { onUpdate() {} })
   t.after(() => connection.close())
   assert.deepEqual((connection.initialization._meta?.launch as { args?: string[] }).args, ["acp"])
@@ -350,7 +350,7 @@ test("Grok launches grok agent stdio and authenticates with xai.api_key", { time
     template: "grok", name: "Grok", binaryPath,
     env: { DESKFLEET_TEST_AGENT_MODE: "grok", XAI_API_KEY: "present" },
   })
-  const { provider, config } = registry.resolve(configured.id)
+  const { provider, config } = await registry.resolve(configured.id)
   const connection = await provider.connect(config, { onUpdate() {} })
   t.after(() => connection.close())
   assert.equal(connection.initialization.agentInfo?.name, "grok")
@@ -375,7 +375,7 @@ test("Unified Grok launches grok agent stdio without an ACP authenticate call", 
     template: "grok-unified", name: "Grok (Unified)", binaryPath,
     env: { DESKFLEET_TEST_AGENT_MODE: "grok-unified" },
   })
-  const { provider, config } = registry.resolve(configured.id)
+  const { provider, config } = await registry.resolve(configured.id)
   const connection = await provider.connect(config, { onUpdate() {} })
   t.after(() => connection.close())
   assert.equal(connection.initialization.agentInfo?.name, "grok")
@@ -405,7 +405,7 @@ test("DeepSeek Harness launches dsh --profile acp without interactive authentica
     template: "deepseek-harness", name: "DeepSeek Harness", binaryPath,
     env: { DESKFLEET_TEST_AGENT_MODE: "deepseek-harness", DEEPSEEK_API_KEY: "present" },
   })
-  const { provider, config } = registry.resolve(configured.id)
+  const { provider, config } = await registry.resolve(configured.id)
   const connection = await provider.connect(config, { onUpdate() {} })
   t.after(() => connection.close())
   assert.equal(connection.initialization.agentInfo?.name, "deepseek-harness")
@@ -522,4 +522,23 @@ test("invalid persisted settings do not silently reset the user's providers", as
   await writeFile(path, invalid)
   await assert.rejects(new AgentProviders(directory).init(), /Unknown Agent provider template/u)
   assert.equal(await readFile(path, "utf8"), invalid)
+})
+
+test("resolve reuses probe discovery when binaryPath is unset", { skip: process.platform === "win32" }, async t => {
+  const directory = await mkdtemp(join(tmpdir(), "df-providers-launch-"))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const bin = join(directory, "bin")
+  await mkdir(bin)
+  const binary = join(bin, "acp-agent")
+  await writeFile(binary, "#!/bin/sh\nexit 0\n", { mode: 0o700 })
+  const previousPath = process.env.PATH
+  process.env.PATH = bin
+  t.after(() => { process.env.PATH = previousPath })
+  const registry = new AgentProviders(directory)
+  await registry.init()
+  const provider = await registry.create({ template: "acp", name: "Discovered ACP", inheritShellEnvironment: false, env: {} })
+  assert.equal(provider.binaryPath, undefined)
+  assert.equal((await registry.resolve(provider.id)).config.binaryPath, binary)
+  const pinned = await registry.update(provider.id, { name: "Discovered ACP", binaryPath: "/opt/custom-acp", inheritShellEnvironment: false, env: {} })
+  assert.equal((await registry.resolve(pinned.id)).config.binaryPath, "/opt/custom-acp")
 })

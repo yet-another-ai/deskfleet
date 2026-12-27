@@ -33,7 +33,7 @@ test("shell exports supplement the daemon environment and provider values overri
   }, "/bundled")
   await registry.init()
   const record = await registry.create({ template: "codex", name: "Fixture", env: { OVERRIDE: "manual", ADDED: "manual-only" } })
-  const { provider, config } = registry.resolve(record.id)
+  const { provider, config } = await registry.resolve(record.id)
   await assert.rejects(provider.connect(config, { onUpdate() {} }), /fixture connected/u)
   const reopened = new AgentProviders(directory)
   await reopened.init()
@@ -85,7 +85,7 @@ test("shell-enabled ACP terminals receive provider variables and respect command
     }, commandDirectory)
     await registry.init()
     const record = await registry.create({ template: "codex", name: "Fixture", inheritShellEnvironment: true, env: { OVERRIDE: "manual" } })
-    const { provider, config } = registry.resolve(record.id)
+    const { provider, config } = await registry.resolve(record.id)
     await assert.rejects(provider.connect(config, { onUpdate() {}, terminals: { sessions, cwd: directory, commandDirectory } }), /fixture connected/u)
   }
 })

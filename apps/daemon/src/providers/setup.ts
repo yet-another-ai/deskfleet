@@ -69,6 +69,36 @@ function searchDirectories(setup: ProviderSetupSpec | undefined, ctx: ProviderSe
   ]
 }
 
+/**
+ * Resolve the executable used to spawn a provider when `binaryPath` is unset.
+ * Uses the same PATH, searchDirectories, Windows extensions, and validateBinary
+ * filters as probe — without identity or auth checks — so launch matches discovery.
+ */
+export async function resolveProviderLaunchBinary(
+  input: AgentProviderInput,
+  dependencies: ProbeDependencies = {},
+): Promise<string | undefined> {
+  // Launch settings are already normalized by the registry or providerInput at the call site.
+  // Do not re-run providerInput here: saved configs also carry an `id`.
+  const plugin = getAgentPlugin(input.template)
+  if (plugin?.usesBundledDefaultBinary && !input.binaryPath) return undefined
+  if (input.binaryPath) return input.binaryPath
+  const ctx = await context(input, dependencies, dependencies.signal)
+  const setup = plugin?.setup
+  const commands = [...(setup?.defaultCommands ?? [
+    AGENT_PROVIDER_TEMPLATES.find(template => template.id === input.template)!.defaultBinaryPath,
+  ])]
+  for (const command of commands) {
+    for (const binary of commandCandidates(command, ctx, searchDirectories(setup, ctx))) {
+      dependencies.signal?.throwIfAborted()
+      if (!await ctx.executable(binary)) continue
+      if (setup?.validateBinary?.(binary, ctx)) continue
+      return binary
+    }
+  }
+  return undefined
+}
+
 async function resolveInstaller(template: AgentProviderTemplateId, ctx: ProviderSetupContext): Promise<{ command: string; args: string[] } | string> {
   const setup = getAgentPlugin(template)?.setup
   if (!setup) return "Custom ACP providers use an executable you install yourself."

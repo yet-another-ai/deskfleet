@@ -68,7 +68,7 @@ async function fixture(t: TestContext, auth = "configured") {
       DESKFLEET_TEST_PI_LOG: logPath, DESKFLEET_TEST_PI_AUTH: auth,
     },
   })
-  const { provider, config } = registry.resolve(configured.id)
+  const { provider, config } = await registry.resolve(configured.id)
   assert.equal(provider.id, "pi")
   return {
     cwd, binaryPath, agentDirectory, env: config.env,

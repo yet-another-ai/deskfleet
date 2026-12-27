@@ -1,14 +1,15 @@
 import assert from "node:assert/strict"
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { join, win32 } from "node:path"
 import { test } from "node:test"
 import { setImmediate as nextTurn } from "node:timers/promises"
 import { bundledDshRuntime, configureDshRuntime, electronDshHost, sourceDshRuntime } from "@deskfleet/dsh-runtime"
 import { createTerminal } from "@deskfleet/native"
 import type { AgentProviderInput } from "@deskfleet/protocol/provider"
 import { interactiveProviderProcess, launchProviderCommand, runProbeCommand, type ProbeCommand, type ProbeCommandResult } from "./setup-process.ts"
-import { probeProvider, ProviderSetup, resolveProviderInstaller } from "./setup.ts"
+import { probeProvider, ProviderSetup, resolveProviderInstaller, resolveProviderLaunchBinary } from "./setup.ts"
+import { commandCandidates } from "@deskfleet/agent-core"
 import type { TerminalRun } from "../terminals/terminals.ts"
 
 const input = (template: AgentProviderInput["template"], overrides: Partial<AgentProviderInput> = {}): AgentProviderInput => ({
@@ -764,6 +765,34 @@ test("Pi Windows discovery skips PowerShell shims its ACP adapter cannot execute
   assert.equal(value.loginAvailable, false)
   assert.match(value.message!, /Select Pi's \.cmd launcher/u)
   assert.equal(f.calls.length, 2)
+})
+
+test("Windows command candidates prefer .cmd over .ps1 for npm-style CLIs", () => {
+  const ctx = {
+    platform: "win32" as const, arch: "x64", home: "C:\\Users\\someone", cwd: "C:\\working",
+    path: win32, env: { PATH: "C:\\tools" },
+    run: async () => result(""), executable: async () => false,
+  }
+  const candidates = commandCandidates("codebuddy", ctx)
+  const cmd = candidates.indexOf("C:\\tools\\codebuddy.cmd")
+  const ps1 = candidates.indexOf("C:\\tools\\codebuddy.ps1")
+  assert.ok(cmd >= 0 && ps1 >= 0)
+  assert.ok(cmd < ps1, "cmd must precede ps1 so spawn avoids PowerShell wrappers")
+})
+
+test("launch binary resolution matches probe searchDirectories and Windows extensions", async () => {
+  const npm = "C:\\Users\\someone\\AppData\\Roaming\\npm"
+  const files = [`${npm}\\codebuddy.cmd`, `${npm}\\codebuddy.ps1`]
+  const binary = await resolveProviderLaunchBinary(input("codebuddy"), {
+    platform: "win32", arch: "x64", home: "C:\\Users\\someone", cwd: "C:\\working",
+    env: { PATH: "C:\\empty", APPDATA: "C:\\Users\\someone\\AppData\\Roaming" },
+    executable: async path => files.includes(path),
+  })
+  assert.equal(binary, `${npm}\\codebuddy.cmd`)
+  assert.equal(await resolveProviderLaunchBinary(input("codebuddy", { binaryPath: "D:\\pinned\\codebuddy.exe" }), {
+    platform: "win32", executable: async () => false,
+  }), "D:\\pinned\\codebuddy.exe")
+  assert.equal(win32.basename(binary!), "codebuddy.cmd")
 })
 
 test("one deadline bounds a probe across slow candidates and aborts metadata work", async () => {

@@ -115,7 +115,8 @@ async function probe(installed = false): Promise<void> {
     const found = await props.probe(installed ? { ...provider, binaryPath: undefined } : provider)
     if (request !== revision || disposed) return
     result.value = found
-    if (installed && found.status === "found" && found.binaryPath) emit("binaryPath", found.binaryPath)
+    // Keep the discovered path as a placeholder/status only. Pinning it into the
+    // custom Binary Path field freezes version-specific locations across upgrades.
     emit("resolved", found.status === "found" ? found.binaryPath : undefined)
     if (installed && found.status !== "found") error.value = t("providers.setup.installNotFound")
   } catch (reason) {

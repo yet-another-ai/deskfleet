@@ -112,7 +112,7 @@ export class AgentSessions {
     this.#quotas = quotas
     this.#sessionDefaults = sessionDefaults
     this.#admissions = new SessionAdmissions(this.journal, quotas)
-    const resolveProvider: ResolveAgentProvider = providers ? id => providers.resolve(id) : id => {
+    const resolveProvider: ResolveAgentProvider = providers ? (id, signal) => providers.resolve(id, signal) : async id => {
       if (id !== "codex") throw new Error("Agent provider is unavailable")
       return { provider, config: { name: "Codex" } }
     }

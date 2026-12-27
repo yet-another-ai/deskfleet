@@ -138,7 +138,9 @@ function current(): AgentProviderInput | null {
   return {
     template: template.value,
     name: name.value.trim(),
-    binaryPath: resolvedBinaryPath.value || binaryPath.value.trim() || undefined,
+    // Only persist an explicit custom path. Auto-detected paths stay as placeholders
+    // so launch can re-resolve after Node/nvm/Homebrew upgrades.
+    binaryPath: binaryPath.value.trim() || undefined,
     icon: icon.value,
     inheritShellEnvironment: inheritShellEnvironment.value,
     env: inputEnvironment(keys),

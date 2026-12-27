@@ -24,7 +24,7 @@ import { adhdCommand } from "@deskfleet/protocol/adhd-command"
 import { workerReplyPrompt } from "./adhd-skill.ts"
 import { prepareWorktreeBranchPrompt, providerPromptContent } from "../worktrees/branch-naming.ts"
 
-export type ResolveAgentProvider = (providerId: string) => { provider: AgentProvider; config: AgentConfig }
+export type ResolveAgentProvider = (providerId: string, signal?: AbortSignal) => Promise<{ provider: AgentProvider; config: AgentConfig }>
 type RuntimeDiscovery = Pick<AgentDiscovery, "resolveProvider" | "modelObserver">
 const systemCommand = async (journal: AgentJournal, sessionId: string, inputId: string): Promise<AgentCommand> => ({
   id: await journal.id(), operationId: randomUUID(), actor: { ...journal.actor(), kind: "system" },
@@ -126,7 +126,7 @@ export class AgentRuntime {
     // Reading a removed provider's history remains possible. Only a new process
     // requires that its launch settings still exist.
     try {
-      const launch = this.#discovery.resolveProvider(providerId)
+      const launch = await this.#discovery.resolveProvider(providerId, signal)
       this.#providerName = launch.config.name
       this.#providerKind = launch.provider.id
     } catch {}
@@ -155,8 +155,9 @@ export class AgentRuntime {
         }
         const controller = new AbortController()
         const discoverySignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal
+        const launch = await this.#discovery.resolveProvider(providerId, discoverySignal)
         const pending = readAgentConfiguration({ provider: providerId, ...saved.selection, composer }, worktree.directories[0]!.path,
-          { ...this.#discovery.resolveProvider(providerId), signal: discoverySignal, recoverSelection: true,
+          { ...launch, signal: discoverySignal, recoverSelection: true,
             onOptions: options => { this.#availableConfiguration = options },
           })
         const discovery = { controller, signal: discoverySignal, pending }
@@ -222,7 +223,7 @@ export class AgentRuntime {
     // Retrying an accepted switch after a lost response must not replace it again.
     if (session.provider === providerId) return
     // Reject an unavailable provider before stopping the current Agent.
-    this.#discovery.resolveProvider(providerId)
+    await this.#discovery.resolveProvider(providerId)
     await this.stop()
     await this.journal.serial(this.sessionId, async () => {
       const current = await this.journal.session(this.sessionId)
@@ -321,7 +322,7 @@ export class AgentRuntime {
     try {
       // Resolve at process launch so edits apply to the next run, while an
       // existing process keeps the settings with which it was started.
-      const launch = this.#discovery.resolveProvider(snapshot.session.provider)
+      const launch = await this.#discovery.resolveProvider(snapshot.session.provider)
       const observeModels = this.#discovery.modelObserver(snapshot.session, worktree.directories[0].path, launch)
       const { provider, config } = launch
       this.#providerName = config.name

@@ -318,7 +318,7 @@ test("offers login separately, blocks Test during login, and saves the discovere
   expect(view.find('[name="provider-name"]').exists()).toBe(true)
   expect(view.find("[data-provider-terminal]").exists()).toBe(true)
   await view.get("form").trigger("submit")
-  expect(save).toHaveBeenCalledExactlyOnceWith({ template: "cursor", name: "Cursor", binaryPath: "/tools/cursor-agent", icon: undefined, inheritShellEnvironment: true, env: {} })
+  expect(save).toHaveBeenCalledExactlyOnceWith({ template: "cursor", name: "Cursor", binaryPath: undefined, icon: undefined, inheritShellEnvironment: true, env: {} })
   expect(testConnection).not.toHaveBeenCalled()
 })
 
@@ -369,7 +369,8 @@ test("a completed installation fills the binary field and retains the refreshed 
   await flushPromises()
   terminals.sessions.push({ id: "install-1", title: "Install", cwd: "/home/user", cols: 80, rows: 24, status: "exited", exitCode: 0 })
   await flushPromises()
-  expect((view.get('[name="provider-binary"]').element as HTMLInputElement).value).toBe("/installed/codex")
+  expect((view.get('[name="provider-binary"]').element as HTMLInputElement).value).toBe("")
+  expect(view.get('[name="provider-binary"]').attributes("placeholder")).toBe("/installed/codex")
   expect(view.get("[data-provider-status]").text()).toContain("Not signed in")
   expect(view.get("[data-provider-login]").attributes("disabled")).toBeUndefined()
   expect(probe).toHaveBeenCalledTimes(2)
@@ -394,8 +395,8 @@ test("testing the connection keeps a discovered executable", async () => {
   expect(view.get('[name="provider-binary"]').attributes("placeholder")).toBe(found.binaryPath)
   expect(probe).toHaveBeenCalledTimes(probeCalls)
   await view.get("form").trigger("submit")
-  expect(testConnection).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ binaryPath: found.binaryPath }))
-  expect(save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ template: "cursor", binaryPath: found.binaryPath, env: {} }))
+  expect(testConnection).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ binaryPath: undefined }))
+  expect(save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ template: "cursor", binaryPath: undefined, env: {} }))
 })
 
 test("environment edits keep a discovered executable and rediscover after an invalid row", async () => {
@@ -417,7 +418,7 @@ test("environment edits keep a discovered executable and rediscover after an inv
   await vi.advanceTimersByTimeAsync(300)
   expect(probe).toHaveBeenCalledTimes(2)
   await view.get("form").trigger("submit")
-  expect(save).toHaveBeenCalledExactlyOnceWith({ template: "cursor", name: "Cursor", binaryPath: found.binaryPath, icon: undefined, inheritShellEnvironment: true, env: { API_KEY: "" } })
+  expect(save).toHaveBeenCalledExactlyOnceWith({ template: "cursor", name: "Cursor", binaryPath: undefined, icon: undefined, inheritShellEnvironment: true, env: { API_KEY: "" } })
   finish(found)
   await flushPromises()
   expect(probe).toHaveBeenLastCalledWith(expect.objectContaining({ template: "cursor", env: { API_KEY: "" } }))
