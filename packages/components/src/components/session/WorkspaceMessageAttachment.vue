@@ -6,6 +6,7 @@ import { useI18n } from "vue-i18n"
 import { isGithubItemUri } from "@deskfleet/protocol/composer-reference"
 import type { AgentInput } from "@deskfleet/protocol/agent"
 import type { SuperAttachmentInfo, SuperAttachmentPreview } from "@deskfleet/protocol/super-agent"
+import { previewKindFromMime, previewKindFromUri } from "../../services/preview.ts"
 import AgentContent from "./AgentContent.vue"
 import AgentResourceViewer from "./AgentResourceViewer.vue"
 
@@ -21,7 +22,8 @@ const error = ref("")
 const root = useTemplateRef<HTMLElement>("root")
 const near = useElementVisibility(root, { rootMargin: "160px 0px" })
 const canObserve = typeof window.IntersectionObserver === "function"
-const isInline = computed(() => props.item.type === "image" || props.item.type === "resource")
+const isImageLink = computed(() => props.item.type === "resource_link" && previewKindFromUri(props.item.name) === "image")
+const isInline = computed(() => props.item.type === "image" || props.item.type === "resource" || isImageLink.value)
 const shown = ref(false)
 let generation = 0
 watch([() => props.read, () => props.messageId, () => props.index], () => {
@@ -53,7 +55,12 @@ async function load() {
       const uri = github ?? (props.item.name === "text/plain" ? "deskfleet://pasted-text/content" : `deskfleet://attachment/${encodeURIComponent(props.item.name)}`)
       inline.value = [{ type: "resource", resource: { uri, text: preview.text, mimeType: github ? preview.mimeType ?? "text/markdown" : "text/plain" } }]
     } else if (preview.type === "resource_link") {
-      file.value = { name: props.item.name, mimeType: preview.mimeType, data: Uint8Array.from(atob(preview.data), c => c.charCodeAt(0)) }
+      const imageMime = previewKindFromMime(preview.mimeType) === "image" ? preview.mimeType : undefined
+      if (isImageLink.value && imageMime) {
+        inline.value = [{ type: "image", mimeType: imageMime, data: preview.data }]
+      } else {
+        file.value = { name: props.item.name, mimeType: preview.mimeType, data: Uint8Array.from(atob(preview.data), c => c.charCodeAt(0)) }
+      }
     } else error.value = t(preview.type === "tooLarge" ? "superAgent.attachmentPreviewLimit" : "files.resourceUnavailable")
   } catch { if (issued === generation) error.value = t("files.resourceUnavailable") }
   finally { if (issued === generation) loading.value = false }

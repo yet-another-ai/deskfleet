@@ -259,3 +259,34 @@ test("SessionAttachments stages draft uploads, adopts them into the Session dire
   await assert.rejects(readdir(draftDir), { code: "ENOENT" })
   assert.equal(second.uri, pathToFileURL(externalPath).href)
 })
+
+test("SessionAttachments.preparePrompt inlines managed image attachments only for image-capable providers", async context => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "deskfleet-prepare-image-")))
+  context.after(async () => { await rm(root, { recursive: true, force: true }) })
+  const attachments = new SessionAttachments(root)
+  const pngBytes = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])
+  const uploaded = await attachments.write("12", "screenshot.png", pngBytes)
+  const svg = await attachments.write("12", "diagram.svg", Buffer.from("<svg/>"))
+  const superDir = join(root, "super-agent-attachments", "user", "key", "0")
+  await mkdir(superDir, { recursive: true })
+  const superImage = join(superDir, "shared.webp")
+  await writeFile(superImage, pngBytes)
+  const externalImage = join(root, "outside.png")
+  await writeFile(externalImage, pngBytes)
+
+  const blocks = [
+    { type: "resource_link" as const, uri: uploaded.uri, name: uploaded.name, mimeType: "image/png", size: uploaded.size },
+    { type: "resource_link" as const, uri: pathToFileURL(superImage).href, name: "shared.webp", size: pngBytes.byteLength },
+    { type: "resource_link" as const, uri: svg.uri, name: svg.name, mimeType: "image/svg+xml", size: svg.size },
+    { type: "resource_link" as const, uri: pathToFileURL(externalImage).href, name: "outside.png", mimeType: "image/png", size: pngBytes.byteLength },
+  ]
+
+  const withVision = await attachments.preparePrompt("12", blocks, { image: true })
+  assert.deepEqual(withVision[0], { type: "image", mimeType: "image/png", data: pngBytes.toString("base64") })
+  assert.deepEqual(withVision[1], { type: "image", mimeType: "image/webp", data: pngBytes.toString("base64") })
+  assert.deepEqual(withVision[2], blocks[2])
+  assert.deepEqual(withVision[3], blocks[3])
+
+  const withoutVision = await attachments.preparePrompt("12", blocks, { image: false })
+  assert.deepEqual(withoutVision, blocks)
+})
