@@ -221,6 +221,29 @@ test("commentable=false keeps historical diffs from binding or mutating shared t
   expect(wrapper.find("[data-inline-comment-input]").exists()).toBe(false)
 })
 
+test("disconnected diffs keep existing threads editable without creating new ones", async () => {
+  const lines = parseGitDiffLines(PATCH)
+  const input = buildDiffThreadInput(makeDiff(), lines, { startIndex: 7, endIndex: 7 })
+  const { wrapper, comments } = await mountDiff({ connected: false }, ({ comments }) => {
+    comments.createThread({ ...input, body: "Stale note" })
+  })
+  expect(wrapper.find("[data-git-inline-comment]").exists()).toBe(true)
+  expect(wrapper.text()).toContain("Stale note")
+
+  await wrapper.get("[data-inline-comment-edit]").trigger("click")
+  await flushPromises()
+  await wrapper.get<HTMLTextAreaElement>("[data-inline-comment-input]").setValue("Updated while paused")
+  await wrapper.get("[data-inline-comment-save]").trigger("click")
+  await flushPromises()
+  expect(comments.threadsForSession("sess-1")[0]?.messages[0]?.body).toBe("Updated while paused")
+
+  const before = comments.threadsForSession("sess-1").length
+  const buttons = wrapper.findAll("td.diff-line-num, td.diff-line-old-num, td.diff-line-new-num")
+  await buttons[6]!.trigger("click")
+  await flushPromises()
+  expect(comments.threadsForSession("sess-1")).toHaveLength(before)
+})
+
 test("findDiffThreadForSelection matches saved threads and buildDiffThreadExtendData groups by line", () => {
   const lines = parseGitDiffLines(PATCH)
   const first = {

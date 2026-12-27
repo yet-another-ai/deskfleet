@@ -61,8 +61,10 @@ function writePersistedThreads(value: Record<string, CommentThread[]>): void {
 }
 
 /**
- * Merge remote draft snapshots into the live catalog without dropping
- * submitted/resolved/empty threads that exist only in memory.
+ * Merge a remote draft snapshot into the live catalog. The incoming map is the
+ * full persisted draft set (including `{}` when storage was cleared), so missing
+ * persistable drafts are deletions. Submitted/resolved/empty threads that exist
+ * only in memory are preserved.
  */
 export function mergePersistedDrafts(
   current: Record<string, CommentThread[]>,
@@ -77,8 +79,8 @@ export function mergePersistedDrafts(
     const byId = new Map<string, CommentThread>()
     for (const thread of local) {
       const persistableDraft = thread.status === "draft" && hasCommentBody(thread)
-      // Another window owns the persisted draft set for this session: drop drafts it removed.
-      if (persistableDraft && sessionId in incoming && !remoteIds.has(thread.id)) continue
+      // Incoming is the authoritative draft catalog; drop drafts it no longer lists.
+      if (persistableDraft && !remoteIds.has(thread.id)) continue
       byId.set(thread.id, thread)
     }
     for (const thread of remoteDrafts) {

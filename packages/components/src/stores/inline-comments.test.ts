@@ -177,6 +177,16 @@ test("mergePersistedDrafts keeps live submitted threads while syncing remote dra
     { s1: [remoteDraft] },
   )
   expect(merged.s1?.map(thread => thread.id).sort()).toEqual(["draft-remote", "submitted"])
+
+  // Cleared storage / omitted sessions are authoritative draft deletions.
+  const cleared = mergePersistedDrafts({ s1: [submitted, localDraft] }, {})
+  expect(cleared.s1?.map(thread => thread.id)).toEqual(["submitted"])
+  const otherSessionOnly = mergePersistedDrafts(
+    { s1: [submitted, localDraft] },
+    { s2: [remoteDraft] },
+  )
+  expect(otherSessionOnly.s1?.map(thread => thread.id)).toEqual(["submitted"])
+  expect(otherSessionOnly.s2?.map(thread => thread.id)).toEqual(["draft-remote"])
 })
 
 test("useSessionDraft submits pending inline comment threads and preserves them as draft on failure", async () => {
