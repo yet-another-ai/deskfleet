@@ -207,7 +207,8 @@ new standalone work or stop a task.
 - `continue_work` verifies the live Session in the registration's assignment
   journal and creates a new input. The store checks the original assignment
   when binding that input. A stop or replacement committed during the probe
-  blocks the new send. Each bound input can be recovered independently.
+  blocks the new send. A replay verifies the bound input's parent and prompt,
+  then recovers that input independently of later changes to the parent.
 - `stop_work` uses the panel's stop path. A standalone stop stores the
   Machine acknowledgement separately so a lost response can be recovered
   offline. An objective stop requires the displayed revision and can select

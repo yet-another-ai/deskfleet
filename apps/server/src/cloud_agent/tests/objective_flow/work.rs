@@ -145,6 +145,12 @@ pub(super) async fn check_task_control(
     let mut changed = follow.clone();
     changed["prompt"] = json!("Change the scope under the old ID");
     reject(cloud, &changed).await;
+    let mut redirected = follow.clone();
+    redirected["requestId"] = json!(Uuid::new_v4());
+    assert_eq!(
+        rpc(cloud, CONTROL, &redirected, Origin::Human).await.0,
+        StatusCode::CONFLICT
+    );
     // A worker returning a different Session for a known send must not
     // redirect the next instruction, even when its status is otherwise live.
     reject(
@@ -158,6 +164,20 @@ pub(super) async fn check_task_control(
     assert_eq!(sent["sessionId"], "worker");
     assert_eq!(sent["prompt"], follow["prompt"]);
 
+    // Replay belongs to the follow-up even if the parent has been replaced.
+    // A new operation against that same parent must remain blocked.
+    let mut replacement = original;
+    replacement["arguments"]["supersedesRequestId"] = json!(request);
+    let prior = Uuid::new_v4();
+    replacement["arguments"]["requestId"] = json!(prior);
+    replacement["arguments"]["prompt"] = json!("Replace build");
+    cloud.assign(&replacement).await.unwrap();
+    reject(cloud, &recover).await;
+    assert_eq!(control(cloud, &follow).await, submitted);
+    let mut fresh = follow.clone();
+    fresh["operationId"] = json!(Uuid::new_v4());
+    reject(cloud, &fresh).await;
+
     let stop = json!({"action":"stop","requestId":operation});
     let stops = journal.lock().unwrap().stops;
     // A missing response needs a second stop. Once confirmed, a replay must
@@ -170,14 +190,7 @@ pub(super) async fn check_task_control(
         assert_eq!(journal.lock().unwrap().stops, stops + dispatches);
         reject(cloud, &json!({"action":"recover","requestId":operation})).await;
     }
-    // An explicit replacement also fences the old standalone assignment.
-    let mut replacement = original;
-    replacement["arguments"]["supersedesRequestId"] = json!(request);
-    let prior = Uuid::new_v4();
-    replacement["arguments"]["requestId"] = json!(prior);
-    replacement["arguments"]["prompt"] = json!("Replace build");
-    cloud.assign(&replacement).await.unwrap();
-    reject(cloud, &recover).await;
+    reject(cloud, &follow).await;
     check_stop_during_status(cloud, journal, prior).await;
     assert_eq!(count(), before + 3);
 }

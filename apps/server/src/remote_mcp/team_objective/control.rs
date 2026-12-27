@@ -144,7 +144,7 @@ pub(crate) async fn control_work(
 ) -> Result<Value> {
     let control = Control::deserialize(params)
         .map_err(|_| ApiError::bad("Invalid task control parameters"))?;
-    let (prior, follow) = match control {
+    let (mut prior, mut follow) = match control {
         Control::Stop(target) => return cancel(state, source, actor, target).await,
         Control::Recover { request_id } => (request_id, None),
         Control::Continue {
@@ -160,9 +160,34 @@ pub(crate) async fn control_work(
             (request_id, Some((operation_id, prompt)))
         }
     };
-    let request = prior.to_string();
     let owner = exchanges::objective_owner(state, source, actor).await?;
-    let row = stop::standalone(state, source.team_id, &actor.user_id, &owner, &request).await?;
+    let team = source.team_id;
+    let user = &actor.user_id;
+    if let Some((id, prompt)) = &follow {
+        // The first bind gives this input its own lifetime. A retry after a
+        // lost reply must not depend on the parent's current fence or turn.
+        let key = exchanges::assignment_id(team, user, &owner, &id.to_string());
+        match state.store.session_exchange(team, user, &key).await {
+            Ok(bound) => {
+                let parent = exchanges::assignment_id(team, user, &owner, &prior.to_string());
+                if bound.binding["continuedFrom"] != parent
+                    || bound.binding["operation"] != "sessionSend"
+                    || bound.binding["input"]["prompt"] != prompt.as_str()
+                {
+                    return Err(super::StoreError::Conflict(
+                        "follow-up ID already bound to another task or instruction",
+                    )
+                    .into());
+                }
+                prior = *id;
+                follow = None;
+            }
+            Err(super::StoreError::NotFound) => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    let request = prior.to_string();
+    let row = stop::standalone(state, team, user, &owner, &request).await?;
     if row.superseded_by.is_some()
         || row.binding["input"]["prompt"]
             .as_str()

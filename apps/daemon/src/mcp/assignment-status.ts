@@ -11,6 +11,13 @@ function belongsToTurn(input: AgentInput, turn: AgentTurn) {
   return turn.id === input.turnId || turn.initialInputId === input.id
 }
 
+function pendingDecision(snapshot: AgentSnapshot, turn: AgentTurn) {
+  const pending = (row: { state: string; runGeneration: number; turnId?: string }) =>
+    row.state === "pending" && row.runGeneration === turn.runGeneration && row.turnId === turn.id
+  if (snapshot.permissions.some(pending)) return { status: "needs_you", inputKind: "permission" }
+  if (snapshot.elicitations.some(pending)) return { status: "needs_you", inputKind: "question" }
+}
+
 function assignmentStatus(snapshot: AgentSnapshot, input: AgentInput) {
   const turn = snapshot.turns.find(t => belongsToTurn(input, t))
   if (input.state === "withdrawn" || turn?.state === "cancelled") return { status: "stopped" }
@@ -18,11 +25,7 @@ function assignmentStatus(snapshot: AgentSnapshot, input: AgentInput) {
   // A provider turn may end while delivery or review is outstanding.
   if (!turn || !liveTurn(turn)) return { status: "waiting" }
   if (snapshot.session.archiveState !== "active") return { status: "blocked" }
-  const pending = (row: { state: string; runGeneration: number; turnId?: string }) =>
-    row.state === "pending" && row.runGeneration === turn.runGeneration && row.turnId === turn.id
-  if (snapshot.permissions.some(pending)) return { status: "needs_you", inputKind: "permission" }
-  if (snapshot.elicitations.some(pending)) return { status: "needs_you", inputKind: "question" }
-  return { status: "working" }
+  return pendingDecision(snapshot, turn) ?? { status: "working" }
 }
 
 /** This control-socket operation accepts only assignment IDs. Never return an
@@ -64,7 +67,19 @@ export async function sessionAssignmentStatus(journal: Pick<AgentJournal, "comma
       if ((!active || !belongsToTurn(other, active)) && BigInt(other.acceptedSeq) <= BigInt(selected.acceptedSeq)) continue
       if ((await delegatedInput(journal, snapshot, other))?.input.id === original.id) selected = other
     }
-    result.push({ requestId, sessionId, ...assignmentStatus(snapshot, selected) })
+    let status = assignmentStatus(snapshot, selected)
+    // A direct follow-up has its own request ID. An older ID must not bypass
+    // a decision on that Session or reveal another coordinator's pending input.
+    if (status.status === "waiting" && active) {
+      const decision = pendingDecision(snapshot, active)
+      const initial = decision && snapshot.inputs.find(i => i.id === active.initialInputId)
+      const origin = initial && await delegatedInput(journal, snapshot, initial)
+      if (decision && origin?.meta.source.kind === "superAgent" && origin.input.author.via === "super_agent_mcp" &&
+          origin.meta.submitOperationId === delegationOperationId(from, actor, origin.meta.requestId, "submit")) {
+        status = decision
+      }
+    }
+    result.push({ requestId, sessionId, ...status })
   }
   return result
 }
