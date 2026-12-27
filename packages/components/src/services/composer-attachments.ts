@@ -262,7 +262,13 @@ export async function attachmentsFromFiles(files: Iterable<File>, current = () =
 }
 
 export function hasSubmittableText(draft: string, attachments: readonly ComposerAttachment[]): boolean {
-  return Boolean(draft.trim()) || attachments.some(item => item.kind === "github" || item.kind === "pasted_text" && Boolean(item.text.trim()))
+  return Boolean(draft.trim()) || attachments.some(item =>
+    item.kind === "github"
+    || item.kind === "image"
+    || item.kind === "local_file"
+    || item.kind === "machine_file"
+    || item.kind === "stored_workspace"
+    || item.kind === "pasted_text" && Boolean(item.text.trim()))
 }
 
 export function sessionTitleFromDraft(draft: string, attachments: readonly ComposerAttachment[]): string {
@@ -271,6 +277,9 @@ export function sessionTitleFromDraft(draft: string, attachments: readonly Compo
   for (const attachment of attachments) {
     if (attachment.kind === "github") return truncateGeneratedTitle(githubReferenceLabel(attachment.item))
     if (attachment.kind === "pasted_text" && attachment.text.trim()) return truncateGeneratedTitle(attachment.text.trim().split(/\r\n|\r|\n/u)[0]!)
+    if (attachment.kind === "image" || attachment.kind === "local_file" || attachment.kind === "machine_file" || attachment.kind === "stored_workspace") {
+      return truncateGeneratedTitle(attachment.name)
+    }
   }
   return "Session"
 }

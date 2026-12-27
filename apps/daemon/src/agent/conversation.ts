@@ -69,7 +69,12 @@ export class SessionConversation {
         requestedTurnId: command.params.turnId === undefined ? undefined : recordId(command.params.turnId, "Turn ID"), createdAt: timestamp(),
         ...(delivery === "steer" ? { dispatchCommandId: command.id, dispatcher: command.actor } : {}),
       }
-      const titleSource = adopted.map(block => block.type === "text" ? block.text : block.type === "resource" && "text" in block.resource ? block.resource.text : "").filter(Boolean).join(" ").trim()
+      const titleSource = adopted.map(block => {
+        if (block.type === "text") return block.text
+        if (block.type === "resource" && "text" in block.resource) return block.resource.text
+        if (block.type === "resource_link") return block.name
+        return ""
+      }).filter(Boolean).join(" ").trim()
       const title = snapshot.session.title || truncateGeneratedTitle(titleSource.split(/\r?\n/u)[0] ?? "")
       const session = { ...snapshot.session, title, lastMessageAt: input.createdAt, updatedAt: timestamp() }
       await journal.commit(snapshot, { session, inputs: [input], command: { ...command, status: delivery === "steer" ? "accepted" : "completed", result, completedAt: delivery === "steer" ? undefined : timestamp() }, events: [

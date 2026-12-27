@@ -20,16 +20,16 @@ export function recordId(value: unknown, field: string): string {
   return result
 }
 
-/** A message needs text; images, text resources, and file links can accompany it. */
+/** A message needs nonempty text, an image, a text resource, or a file link. */
 export function messageContent(value: unknown): ContentBlock[] {
   if (!Array.isArray(value) || !value.length || value.length > 100) throw new Error("A message is required")
-  let hasText = false
+  let hasContent = false
   for (const item of value) {
     if (!item || typeof item !== "object" || Array.isArray(item)) throw new Error("Only nonempty text messages are supported")
     const block = item as Record<string, unknown>
     if (block.type === "text") {
       if (typeof block.text !== "string" || !block.text.trim()) throw new Error("Only nonempty text messages are supported")
-      hasText = true
+      hasContent = true
       continue
     }
     if (block.type === "image") {
@@ -37,6 +37,7 @@ export function messageContent(value: unknown): ContentBlock[] {
         || typeof block.data !== "string" || !block.data.length || !/^[A-Za-z0-9+/]+={0,2}$/u.test(block.data)) {
         throw new Error("Invalid image attachment")
       }
+      hasContent = true
       continue
     }
     if (block.type === "resource") {
@@ -48,7 +49,7 @@ export function messageContent(value: unknown): ContentBlock[] {
         || (record.mimeType !== undefined && record.mimeType !== null && (typeof record.mimeType !== "string" || !record.mimeType.length || record.mimeType.length > 256))) {
         throw new Error("Invalid text resource attachment")
       }
-      hasText = true
+      hasContent = true
       continue
     }
     if (block.type === "resource_link") {
@@ -58,11 +59,12 @@ export function messageContent(value: unknown): ContentBlock[] {
         || (block.size !== undefined && block.size !== null && (typeof block.size !== "number" || !Number.isSafeInteger(block.size) || block.size < 0))) {
         throw new Error("Invalid file attachment")
       }
+      hasContent = true
       continue
     }
     throw new Error("Only nonempty text messages are supported")
   }
-  if (!hasText) throw new Error("Only nonempty text messages are supported")
+  if (!hasContent) throw new Error("Only nonempty text messages are supported")
   return value as ContentBlock[]
 }
 

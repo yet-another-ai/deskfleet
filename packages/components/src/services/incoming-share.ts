@@ -33,8 +33,20 @@ export interface PendingSessionShare {
 /** Handed from the account-level share dialog to the selected Session surface. */
 export const pendingSessionShare = shallowRef<PendingSessionShare | undefined>(undefined)
 
-export function setPendingSessionShare(target: PendingSessionShare | undefined): void {
+/**
+ * Replace the queued Session share. When a different share was already waiting,
+ * discard its staging directory so an interrupted navigation cannot orphan files
+ * or silently drop a previous share without cleanup.
+ */
+export function setPendingSessionShare(
+  target: PendingSessionShare | undefined,
+  discardPrevious?: (shareId: string) => Promise<void>,
+): void {
+  const previous = pendingSessionShare.value
   pendingSessionShare.value = target
+  if (previous && previous.shareId !== target?.shareId && discardPrevious) {
+    void discardPrevious(previous.shareId).catch(() => {})
+  }
 }
 
 export function takePendingSessionShare(

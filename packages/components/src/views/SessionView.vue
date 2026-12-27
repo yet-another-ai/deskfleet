@@ -59,7 +59,7 @@ import { hasPendingSentMessageOrigin } from "../services/message-sent-transition
 import { useWorkspaceAgentMode, isPrivateAgentWorkspace, workspaceAgentRoute, workspaceSessionRoute } from "../services/workspace-agent-navigation.ts"
 import { useWorkspaceAgentSummary } from "../composables/useWorkspaceAgentSummary.ts"
 import { incomingShareApiKey, useOptionalPluginService } from "../sdk/index.ts"
-import { pendingSessionShare, takePendingSessionShare } from "../services/incoming-share.ts"
+import { pendingSessionShare, setPendingSessionShare, takePendingSessionShare, type PendingSessionShare } from "../services/incoming-share.ts"
 
 const client = usePlatformClient()
 const props = defineProps<{ sessionId?: string }>()
@@ -233,7 +233,7 @@ const paneMotion = computed(() => {
   if (!current || (compact.value && props.sessionId)) return undefined
   return hasPendingSentMessageOrigin() ? { key: current.key, motion: "none" as const } : current
 })
-watchImmediate([() => props.sessionId, () => fleet.targetId, () => account?.teamId.value], ([id], _, onCleanup) => {
+watchImmediate([() => props.sessionId, () => fleet.targetId, () => account?.teamId.value], ([id, machineId, teamId], _, onCleanup) => {
   running.value = new Set()
   forkOpen.value = false
   expectedForkTurn.value = undefined
@@ -242,9 +242,15 @@ watchImmediate([() => props.sessionId, () => fleet.targetId, () => account?.team
   sessionLimitOpen.value = false
   actionError.value = null
   connectionErrorOpen.value = false
+  onCleanup(() => {
+    if (id) agents.releaseHistory(id)
+    const failed = failedIncomingShare.value
+    if (!failed || failed.target.sessionId !== id || failed.target.machineId !== machineId || failed.target.teamId !== teamId) return
+    failedIncomingShare.value = undefined
+    requeueOrDiscardShare(failed.target)
+  })
   if (id) {
     baseRevisions.value = undefined
-    onCleanup(() => agents.releaseHistory(id))
     void agents.open(id)
   }
 })
@@ -378,13 +384,35 @@ function openInNewWindow(): void {
 }
 const incomingShare = useOptionalPluginService(incomingShareApiKey)
 const consumingIncomingShare = ref(false)
+/** Staging retained after a failed attach so the person can retry or discard explicitly. */
+const failedIncomingShare = shallowRef<{ target: PendingSessionShare; error: unknown } | undefined>(undefined)
+const visibleFailedShare = computed(() => {
+  const failed = failedIncomingShare.value
+  if (!failed) return undefined
+  if (failed.target.teamId !== account?.teamId.value || failed.target.machineId !== fleet.targetId || failed.target.sessionId !== props.sessionId) return undefined
+  return failed
+})
+function discardShareStaging(shareId: string): void {
+  void incomingShare?.discard(shareId).catch(() => {})
+}
+/** Prefer keeping a newer pending share; otherwise re-queue so Retry remains possible. */
+function requeueOrDiscardShare(target: PendingSessionShare): void {
+  const pending = pendingSessionShare.value
+  if (!pending) {
+    setPendingSessionShare(target)
+    return
+  }
+  if (pending.shareId !== target.shareId) discardShareStaging(target.shareId)
+}
 async function consumeIncomingShare(): Promise<void> {
   if (consumingIncomingShare.value || busy.value || !props.sessionId) return
   const target = takePendingSessionShare(account?.teamId.value, fleet.targetId, props.sessionId)
   if (!target) return
   consumingIncomingShare.value = true
   const owner = running.value
-  actionError.value = null
+  const previousFailed = failedIncomingShare.value
+  if (previousFailed && previousFailed.target.shareId !== target.shareId) discardShareStaging(previousFailed.target.shareId)
+  failedIncomingShare.value = undefined
   try {
     const files = client.files
     if (!incomingShare || !files?.uploadAttachment) throw new Error(t("share.unavailable"))
@@ -406,13 +434,27 @@ async function consumeIncomingShare(): Promise<void> {
       })
     }
     if (target.message.trim()) blocks.push({ type: "text", text: target.message.trim() })
+    if (!blocks.length) throw new Error(t("share.unavailable"))
     await agents.submit(target.sessionId, blocks, "backlog", undefined, null)
+    discardShareStaging(target.shareId)
   } catch (reason) {
-    if (!disposed && running.value === owner) actionError.value = reason
+    if (!disposed && running.value === owner) failedIncomingShare.value = { target, error: reason }
+    else requeueOrDiscardShare(target)
   } finally {
     consumingIncomingShare.value = false
-    void incomingShare?.discard(target.shareId).catch(() => {})
   }
+}
+function retryIncomingShare(): void {
+  const failed = visibleFailedShare.value
+  if (!failed || consumingIncomingShare.value || busy.value) return
+  failedIncomingShare.value = undefined
+  setPendingSessionShare(failed.target)
+}
+function discardFailedIncomingShare(): void {
+  const failed = visibleFailedShare.value
+  if (!failed) return
+  failedIncomingShare.value = undefined
+  discardShareStaging(failed.target.shareId)
 }
 watch([pendingSessionShare, () => props.sessionId, () => fleet.targetId, () => account?.teamId.value, busy, consumingIncomingShare], () => {
   if (pendingSessionShare.value && !consumingIncomingShare.value && !busy.value) void consumeIncomingShare()
@@ -509,6 +551,10 @@ function restoreSessionMenuFocus(event: Event): void { event.preventDefault(); s
       <FirstTaskGuide v-if="!sessionId" ref="firstTaskGuide" :draft-key="draftKey" :creating="sending" @suggest="composer?.focus()" />
       <template v-else>
         <ErrorNotice v-if="draftError && !location" :error="draftError" />
+        <ErrorNotice v-if="visibleFailedShare && !location" data-share-failed :error="visibleFailedShare.error">
+          <UiButton type="button" size="sm" :disabled="busy || consumingIncomingShare" data-share-retry @click="retryIncomingShare">{{ t("share.retryAttach") }}</UiButton>
+          <UiButton type="button" size="sm" variant="ghost" :disabled="consumingIncomingShare" data-share-discard @click="discardFailedIncomingShare">{{ t("share.discardAttach") }}</UiButton>
+        </ErrorNotice>
         <p v-if="view?.loading" class="m-auto flex items-center gap-2 text-sm text-ui-text-muted" role="status"><LoaderCircle :size="16" :stroke-width="2" class="animate-spin" aria-hidden="true" />{{ t('agent.loading') }}</p>
         <template v-else-if="snapshot">
           <AgentConversation :events="view!.events" :snapshot="snapshot" :projection="projection" :optimistic-input="agents.optimisticInputs[sessionId]" :resource-target="resourceTarget" :notices="agents.notices[sessionId]" :disabled="!active || !connected || busy || !!view?.syncing || !!view?.error" :can-fork="canFork && !view?.hasLater" :fork-disabled="forkDisabled || !location?.machine.online || busy || !!pendingFork" :locate-entry="focusedEntry" @fork="forkOpen = true" @dismiss-notice="agents.dismissNotice(sessionId!, $event)">
@@ -538,6 +584,10 @@ function restoreSessionMenuFocus(event: Event): void { event.preventDefault(); s
         <UiButton type="button" :disabled="running.has(operation.operationId)" @click="action(() => checkOperation(operation.operationId), operation.operationId)">{{ t('agent.checkResult') }}</UiButton>
       </ErrorNotice>
       <ErrorNotice v-if="draftError && (!sessionId || !!location) && !pending.some(operation => operation.error === draftErrorMessage)" :error="draftError" />
+      <ErrorNotice v-if="visibleFailedShare && location" data-share-failed :error="visibleFailedShare.error">
+        <UiButton type="button" size="sm" :disabled="busy || consumingIncomingShare" data-share-retry @click="retryIncomingShare">{{ t("share.retryAttach") }}</UiButton>
+        <UiButton type="button" size="sm" variant="ghost" :disabled="consumingIncomingShare" data-share-discard @click="discardFailedIncomingShare">{{ t("share.discardAttach") }}</UiButton>
+      </ErrorNotice>
       <ErrorNotice v-if="!sessionId && location?.machine.online && providers.error" :error="providers.error" />
       <template v-if="sessionId && snapshot">
         <AgentNotice v-if="showFirstTaskHandoff" :text="t('firstTask.handoff.title')" :detail="t('firstTask.handoff.description')">

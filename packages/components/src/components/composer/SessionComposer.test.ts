@@ -396,7 +396,7 @@ test.each(["escape", "session change"])("YOLO confirmation is cancelled by %s", 
   }
 })
 
-test("composer folds long pasted text into an attachment chip, enforces text requirement for image-only drafts, and attaches machine files", async () => {
+test("composer folds long pasted text into an attachment chip, allows attachment-only drafts, and attaches machine files", async () => {
   vi.spyOn(platformClient.files!, "list").mockResolvedValue({
     path: "/repo",
     parentPath: "/",
@@ -452,9 +452,9 @@ test("composer folds long pasted text into an attachment chip, enforces text req
 
   expect(attachments.value).toHaveLength(1)
   expect(attachments.value[0]?.kind).toBe("machine_file")
-  expect(wrapper.get('[aria-label="Send"]').attributes("disabled")).toBeDefined()
+  expect(wrapper.get('[aria-label="Send"]').attributes("disabled")).toBeUndefined()
 
-  // Paste 30 lines of text -> folds into a pasted_text attachment chip and enables Send
+  // Paste 30 lines of text -> folds into a pasted_text attachment chip
   const longText = Array.from({ length: 30 }, (_, index) => `line ${index + 1}: diagnostic output`).join("\n")
   const textarea = wrapper.get("textarea")
   const pasteEvent = new Event("paste", { bubbles: true, cancelable: true })
