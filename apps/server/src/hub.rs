@@ -36,6 +36,8 @@ struct Client {
 }
 struct Pending {
     registration_id: String,
+    /// Target API node that owned the daemon route when the RPC was sent.
+    node_id: String,
     connection_id: String,
     response: oneshot::Sender<Result<Value>>,
 }
@@ -173,33 +175,40 @@ impl Hub {
                 routes.retire_daemon(registration_id, daemon)
             })
         };
-        let claimed = self
+        let (claimed, replaced) = self
             .claim_daemon_route(registration_id, connection_id)
             .await;
         drop(registration);
         self.fail_forwarded_requests(forwarded).await;
+        // Always notify about a displaced connection — even when this claim later
+        // loses is_current — because SQL already replaced that previous route.
         // Broadcast after releasing the registration gate: broadcast_batch may
         // take that same non-reentrant lock when PostgreSQL publish fails.
-        let replaced = claimed?;
         if let Some(previous_connection) = replaced {
-            self.broadcast(Envelope::Replace {
-                registration_id: registration_id.into(),
-                connection_id: previous_connection,
-            })
-            .await?;
+            let notified = self
+                .broadcast_replace(registration_id, previous_connection)
+                .await;
+            if claimed.is_ok() {
+                notified?;
+            } else if let Err(error) = notified {
+                tracing::warn!(
+                    code = %error.code,
+                    "failed to broadcast replaced daemon route after lost claim"
+                );
+            }
         }
-        Ok(())
+        claimed
     }
 
-    /// Claims the route under the caller's registration lock and returns the
-    /// previous connection id that siblings must retire, if any.
+    /// Claims the route under the caller's registration lock. Returns the claim
+    /// result and any previous connection id that siblings must retire.
     async fn claim_daemon_route(
         &self,
         registration_id: &str,
         connection_id: &str,
-    ) -> Result<Option<String>> {
+    ) -> (Result<()>, Option<String>) {
         let Some(cluster) = &self.cluster else {
-            return Ok(None);
+            return (Ok(()), None);
         };
         let claimed = cluster
             .store
@@ -210,22 +219,57 @@ impl Hub {
             Err(error) => {
                 self.remove_local_daemon(registration_id, connection_id)
                     .await;
-                return Err(error.into());
+                return (Err(error.into()), None);
             }
         };
+        let replaced = previous
+            .filter(|route| route.connection_id != connection_id)
+            .map(|route| route.connection_id);
         // A concurrent reconnect may have won while this registration awaited SQL.
         if !self.is_current(registration_id, connection_id).await {
             self.remove_local_daemon(registration_id, connection_id)
                 .await;
-            cluster
+            if let Err(error) = cluster
                 .store
                 .release_machine_route(registration_id, &cluster.id, connection_id)
-                .await?;
-            return Err(ApiError::unavailable());
+                .await
+            {
+                return (Err(error.into()), replaced);
+            }
+            return (Err(ApiError::unavailable()), replaced);
         }
-        Ok(previous
-            .filter(|route| route.connection_id != connection_id)
-            .map(|route| route.connection_id))
+        (Ok(()), replaced)
+    }
+
+    /// Fan out route replacement without holding the registration gate.
+    async fn broadcast_replace(&self, registration_id: &str, connection_id: String) -> Result<()> {
+        let envelope = Envelope::Replace {
+            registration_id: registration_id.into(),
+            connection_id,
+        };
+        if let Some(cluster) = &self.cluster {
+            let payload = serde_json::to_value(&envelope).map_err(|_| ApiError::internal())?;
+            match cluster
+                .store
+                .broadcast_nodes(&cluster.id, vec![payload])
+                .await
+            {
+                Ok(()) => {}
+                Err(error) if cluster.stopped() => {
+                    tracing::warn!(
+                        error = %error,
+                        "replace broadcast skipped while realtime routing is stopped"
+                    );
+                }
+                Err(error) => {
+                    cluster.mark_unhealthy();
+                    let _registration = self.registration.lock().await;
+                    self.fail_local().await;
+                    return Err(error.into());
+                }
+            }
+        }
+        self.dispatch(envelope).await
     }
     pub(crate) async fn remove_daemon(&self, registration_id: &str, connection_id: &str) -> bool {
         let removed = self
@@ -337,6 +381,7 @@ impl Hub {
                 id.clone(),
                 Pending {
                     registration_id: registration_id.into(),
+                    node_id: route.node_id.clone(),
                     connection_id: route.connection_id.clone(),
                     response: send,
                 },

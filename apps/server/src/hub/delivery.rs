@@ -1,7 +1,7 @@
 use super::*;
 
-/// Bound shutdown database work below the container stop grace window.
-const SHUTDOWN_DATABASE_TIMEOUT: Duration = Duration::from_secs(5);
+/// Bound shutdown and renew safety-net database work below lease/heartbeat budgets.
+const DATABASE_TIMEOUT: Duration = Duration::from_secs(5);
 
 impl Hub {
     pub(super) async fn send_request(
@@ -344,11 +344,7 @@ impl Hub {
         };
         // Release the lease before optional sibling notify so a slow broadcast
         // cannot consume the container stop grace window.
-        match tokio::time::timeout(
-            SHUTDOWN_DATABASE_TIMEOUT,
-            cluster.store.release_node(&cluster.id),
-        )
-        .await
+        match tokio::time::timeout(DATABASE_TIMEOUT, cluster.store.release_node(&cluster.id)).await
         {
             Ok(Ok(())) => {}
             Ok(Err(error)) => tracing::warn!(
@@ -372,7 +368,7 @@ impl Hub {
             .collect::<Vec<_>>();
         // Bypass broadcast_batch: cluster is already stopped, so ensure_ready fails.
         match tokio::time::timeout(
-            SHUTDOWN_DATABASE_TIMEOUT,
+            DATABASE_TIMEOUT,
             cluster.store.broadcast_nodes(&cluster.id, payloads),
         )
         .await
@@ -390,13 +386,59 @@ impl Hub {
 
     pub(super) async fn sweep(&self) {
         let now = deskfleet_control_store::now_ms();
+        let targets = {
+            let mut routes = self.inner.lock().await;
+            routes
+                .pending
+                .retain(|_, pending| !pending.response.is_closed());
+            routes
+                .forwarded
+                .retain(|_, pending| pending.expires_at > now);
+            routes
+                .pending
+                .iter()
+                .map(|(id, pending)| {
+                    (
+                        id.clone(),
+                        pending.registration_id.clone(),
+                        pending.node_id.clone(),
+                        pending.connection_id.clone(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        if targets.is_empty() || self.cluster.is_none() {
+            return;
+        }
+        let machines = targets
+            .iter()
+            .map(|(_, registration_id, _, _)| registration_id.clone())
+            .collect::<Vec<_>>();
+        // Bound the safety-net query so a slow pool cannot delay lease renewal.
+        let Ok(Ok(current)) =
+            tokio::time::timeout(DATABASE_TIMEOUT, self.machine_routes(&machines)).await
+        else {
+            return;
+        };
         let mut routes = self.inner.lock().await;
-        routes
-            .pending
-            .retain(|_, pending| !pending.response.is_closed());
-        routes
-            .forwarded
-            .retain(|_, pending| pending.expires_at > now);
+        for (id, registration_id, node_id, connection_id) in targets {
+            let still_current = current.get(&registration_id).is_some_and(|route| {
+                route.node_id == node_id && route.connection_id == connection_id
+            });
+            if still_current {
+                continue;
+            }
+            if let Some(pending) = routes.pending.remove(&id) {
+                if pending.registration_id == registration_id
+                    && pending.node_id == node_id
+                    && pending.connection_id == connection_id
+                {
+                    let _ = pending.response.send(Err(ApiError::unavailable()));
+                } else {
+                    routes.pending.insert(id, pending);
+                }
+            }
+        }
     }
 }
 

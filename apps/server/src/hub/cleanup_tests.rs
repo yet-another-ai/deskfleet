@@ -72,6 +72,7 @@ async fn replace_retires_pending_rpc_without_local_daemon() {
         "rpc".into(),
         Pending {
             registration_id: "registration".into(),
+            node_id: "dead-node".into(),
             connection_id: "old".into(),
             response: send,
         },
@@ -102,6 +103,7 @@ async fn replace_for_other_connection_leaves_unrelated_pending_rpc() {
         "rpc".into(),
         Pending {
             registration_id: "registration".into(),
+            node_id: "node".into(),
             connection_id: "keep".into(),
             response: send,
         },
