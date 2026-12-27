@@ -327,15 +327,44 @@ machine is offline; unchanged online machines still refresh after reconciliation
 Roster reads started before a signaling connection change are discarded. This
 reconciliation preserves already authorized peers and their live streams.
 
-Catalog hints coalesce by Team, Machine and optional Session. Views using
-the same adapter share matching in-flight reads. A scoped hint updates the
-Session summary. An unscoped hint also reconciles the catalog and terminal
-list. Healthy streams stay attached, while a journal gap triggers catch-up.
-Sidebar mutations update the record and pending actions without creating a
-transcript reader. Unopened Machines refresh their Session inventories on
-invalidation, resume and signaling recovery. Hidden views suspend background
-reads. The visible Workspace Agent view retains a periodic lightweight summary
-check. A failing Machine retries independently of other registrations.
+The daemon owns its registration's SQLite data. Central publishes the
+committed catalog, provider, schedule, Session and command changes in a
+PostgreSQL log for that registration. Deferred triggers advance a locked
+watermark in the writing transaction. Concurrent writers serialize on that
+row and a rollback leaves no gap. Each entry contains a sequence and an
+optional Session ID. A Machine-wide entry also covers removals. Event bodies
+stay in the journal. Trimming every 128 positions keeps 4,096 to 4,223
+entries after warmup. Revocation and membership checks apply to the log and
+the corresponding projections.
+
+Each signed-in foreground client owns one reader per subscribed Team and
+Machine, independently of which conversation is visible. Socket hints wake
+the reader. Every three seconds a Team watermarks request compares the
+accessible roster, presence, registration epochs, roster versions and log
+positions. It uses the roster, lease and watermark tables even if every
+push was dropped. Visibility and connectivity recovery request an immediate
+comparison. Only a changed roster needs a new Machine list. The foreground
+timer pauses in the background.
+
+The reader samples a cut before loading authoritative metadata, then reads
+changes after the cut. It checks contiguous decimal positions and applies
+up to 128 changes per page, acknowledging only the last fully applied
+position. Up to four registrations can progress concurrently and each
+page yields to other queued readers. Duplicate IDs in a page share a
+metadata refresh. Failed pages back off independently. Repeated application
+failures, an expired cursor, a gap or a changed epoch force a fresh baseline.
+Account and registration ownership fence late completions. Switching from
+an unopened Machine to its Fleet store establishes a new baseline.
+
+The sidebar can hydrate a partial IndexedDB preview while authoritative
+reads run. Its key includes server, user, Team and public Machine ID.
+Previews expire after 24 hours and cover up to 32 registrations with at
+most 128 Session summaries and 64 Workspaces each. They have no write
+authority or durable applied cursor. The conversation cache uses separate
+storage and reads history on demand. Secondary views such as pins and
+schedules consume invalidations without holding up the primary reader.
+An active transcript independently retries a missing suffix even after
+metadata has caught up. Sidebar updates never require opening a transcript.
 
 A known signaling recovery immediately fences new machine work, including while
 a resume ping is pending. It does not report the signaling link as down: consumers

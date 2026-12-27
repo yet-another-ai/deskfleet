@@ -163,6 +163,37 @@ async fn postgres_http_permissions_replication_and_signaling() {
         .await
         .unwrap()
         .machine;
+    let marks_path = format!("/api/teams/{team_id}/sync/watermarks");
+    let changes_path = format!("{path}/{machine_id}/sync/changes");
+    for endpoint in [&marks_path, &changes_path] {
+        assert_eq!(
+            call!(get, endpoint, outside_token, &json!({})).status(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            call!(get, endpoint, machine_token, &json!({})).status(),
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    let marks: Value = test::read_body_json(call!(get, &marks_path, token, &json!({}))).await;
+    let initial: Value = test::read_body_json(call!(get, &changes_path, token, &json!({}))).await;
+    let epoch = initial["epoch"].as_str().unwrap();
+    assert_eq!(
+        initial,
+        json!({"cursor":"0","through":"0","epoch":epoch,"changes":[]})
+    );
+    assert_eq!(
+        marks,
+        json!({"machines":[{
+            "machineId":machine_id,"name":"Machine","epoch":epoch,"cursor":"0","rosterSeq":"0","online":false
+        }]})
+    );
+    for query in ["after=-1", "after=invalid", "limit=0", "limit=257"] {
+        assert_eq!(
+            call!(get, &format!("{changes_path}?{query}"), token, &json!({})).status(),
+            StatusCode::BAD_REQUEST
+        );
+    }
     assert!(
         matches!(roster.try_recv().unwrap(), ControlMessage::MachinesChanged { team_id: changed } if changed == team_id)
     );
@@ -178,6 +209,22 @@ async fn postgres_http_permissions_replication_and_signaling() {
     );
     assert!(
         matches!(roster.try_recv().unwrap(), ControlMessage::CatalogChanged { machine_id: changed, session_id: None, .. } if changed == machine_id)
+    );
+    let changed = call!(
+        get,
+        &format!("{changes_path}?after=0&epoch={epoch}&limit=1"),
+        token,
+        &json!({})
+    );
+    assert_eq!(
+        changed.headers().get("cache-control").unwrap(),
+        "private, no-store"
+    );
+    let changed: Value = test::read_body_json(changed).await;
+    let age = changed["changes"][0]["ageMs"].as_u64().unwrap();
+    assert_eq!(
+        changed,
+        json!({"cursor":"1","through":"1","epoch":epoch,"changes":[{"seq":"1","ageMs":age}]})
     );
     assert!(
         matches!(roster.try_recv().unwrap(), ControlMessage::MachinesChanged { team_id: changed } if changed == team_id)
@@ -644,6 +691,12 @@ async fn postgres_http_permissions_replication_and_signaling() {
         .change_member(&user.id, team_id, &teammate.id, None)
         .await
         .unwrap();
+    for endpoint in [&marks_path, &changes_path] {
+        assert_eq!(
+            call!(get, endpoint, teammate_token, &json!({})).status(),
+            StatusCode::FORBIDDEN
+        );
+    }
     assert_eq!(
         call!(get, &usage_path, teammate_token, &json!({})).status(),
         StatusCode::FORBIDDEN
@@ -661,6 +714,24 @@ async fn postgres_http_permissions_replication_and_signaling() {
         .status(),
         StatusCode::FORBIDDEN
     );
+    assert_eq!(call!(post, "/api/daemon/catalog", machine_token, &json!({
+        "revision":"2","snapshot":{"machineId":"1","workspaces":[],"sessionIds":["1","2","3"]}
+    })).status(), StatusCode::OK);
+    let head = |id: &str| json!({"session":{"id":id,"lastEventSeq":"4"}});
+    for (entries, accepted) in [
+        (json!([head("1"), head("99")]), json!(["1"])),
+        (json!([head("1")]), json!(["1"])),
+        (json!([head("99")]), json!([])),
+    ] {
+        let reply: Value = test::read_body_json(call!(
+            post,
+            "/api/daemon/session-heads",
+            machine_token,
+            &entries
+        ))
+        .await;
+        assert_eq!(reply, json!({"accepted":accepted}));
+    }
     state
         .store
         .revoke_machine(&user.id, &registration.id)

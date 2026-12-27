@@ -108,6 +108,8 @@ identical.
 | `specs/daemon_central_sync.qnt` | 1 catalog, 1 admitted Session, 1 new Session, a pending metadata POST and a stalled history POST | 6 steps |
 | `specs/daemon_sync_epochs.qnt` | A held catalog POST, a new Session, replacement deadline, reconnect and stale response | 6 steps |
 | `specs/daemon_history_round.qnt` | 2 unfinished cursors, a third pending upload, deletion and recapture | 6 steps |
+| `specs/daemon_durable_sync.qnt` | A lost wake-up, independent history and head acknowledgements, reconnection and a write racing deletion | 6 steps |
+| `specs/client_sync_convergence.qnt` | Silent commits, a frozen page, rejected projection, trimmed prefix, restart, changed registration and a successful quiet round | 6 steps |
 | `specs/server_inbox_progress.qnt` | A blocked control delivery, a disconnect barrier and three Sessions sharing a two-slot hint budget | 6 steps |
 
 Deadlines are actions (`reservation_due`, `authorization_due`, `setup_due`,
@@ -192,7 +194,9 @@ and passing test names fail preflight.
 | [Remote pin](../../packages/components/src/stores/pinned-sessions.test.ts) | Saved title, visible item and read count across removal, re-registration, archive and further hints. |
 | [Central sync](../../apps/daemon/src/central/sync.quint.test.ts) | Catalog acknowledgement before a new Session head, published versions, outstanding sends and history attempts under a simulated clock. The [scheduler tests](../../apps/daemon/src/central/sync.test.ts) also check repeated failures. |
 | [Sync epochs and history rounds](../../apps/daemon/src/central/live-sync.test.ts) | Sends before a held response settles, cancellation, admitted IDs, event cursors, retries and journal list reads. |
-| [Session progress](../../packages/components/src/test/session-progress-replay.ts) | Ordered visible events, read count and scope-specific recovery after an overlapping hint or failure. |
+| [Durable publication](../../apps/daemon/src/central/live-sync.test.ts) | Compare pending versions with actual history and head publication, including delayed acknowledgements and a racing write. |
+| [Registration convergence](../../packages/client/src/registration-sync.quint.test.ts) | Compare registration epochs, frozen cuts, applied positions and the next requested cursor with the model after each operation. |
+| [Session progress](../../packages/components/src/test/session-progress-replay.ts) | Ordered visible events, read count, independent body retry after a 503 and cancellation after leaving the reader. |
 | [Session history](../../packages/components/src/test/session-history-replay.ts) | Outstanding read, snapshot and history cursors, attachment, errors, event continuity and projected reply order. |
 | [Session reader](../../packages/components/src/test/session-reader-replay.ts) | Subscription counts, reader ownership, draft settlement, errors and visible sequences across route changes, lookup, jump and wheel input. |
 | [Session submission](../../packages/components/src/test/session-submission.quint.test.ts) | Reference reads, pending drafts, operation IDs, retry parameters and cleared text across remounts and response loss. |
@@ -200,6 +204,36 @@ and passing test names fail preflight.
 | [Session dependencies](../../packages/components/src/stores/agent-sessions.test.ts) | Open a readable tail with an outstanding lookup. Compare the draft, operation, displayed sequence and page preparation count before and after an event, lookup failure or cache write. |
 
 ### Sync progress checks
+
+Convergence assumes a finite backlog and a successful round after writes
+stop. The reader must regain visibility, authorization and connectivity.
+The model can lose every socket hint and still recover on the next fair
+round. A bounded run cannot establish an unconditional delivery deadline.
+SQLite and PostgreSQL integration tests exercise transactions separately.
+
+The [client budget test](../../packages/client/src/registration-sync.test.ts)
+uses virtual time, 200 publications, a simulated 50 ms round trip, 100
+duplicate hints per publication and a 16 ms frame. The test requires p95
+below 300 ms and p99 below one second, with one page per burst after
+bootstrap. Quiet probes issue no change reads. The account test drops
+every push and checks both the missing Session and a new Machine within
+4.5 seconds. These budgets cover scheduling and request amplification.
+Production latency depends on actual transport, database and rendering costs.
+
+Run `mise run sync:benchmark` to exercise the HTTP client and reader with
+real timers on loopback. The stub adds 25 ms on each side of a request.
+It sends 100 bursts of 100 duplicate hints, followed by one silent commit
+and a full three-second wait before probing. Percentiles cover the first
+100 writes from request start to summary application. The silent case is
+reported separately. The stub does not measure SQLite, PostgreSQL or paint.
+
+Inspect `performance.getEntriesByName("deskfleet.sync")` in a foreground
+viewer. The bounded measures contain the page size, result, network read,
+metadata application and local signal-to-application times. When available,
+`frameMs` includes the next animation frame. This excludes later transcript
+pages. `oldestChangeMs` uses PostgreSQL time at publication and at the page
+query. Do not subtract timestamps from different machines. The measurements
+contain no account identifiers or conversation text.
 
 The daemon clock advances while the old transport is still blocked. A reconnect
 must start sending an admitted head within two 40 ms scheduling windows when

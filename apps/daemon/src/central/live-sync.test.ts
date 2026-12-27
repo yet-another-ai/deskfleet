@@ -4,11 +4,12 @@ import { setImmediate } from "node:timers/promises"
 import { quintTraces } from "../../../../scripts/quint-traces.ts"
 import type { AgentSessionRecord } from "@deskfleet/protocol/agent"
 import type { AgentSessions } from "../agent/sessions.ts"
-import type { HistoryCursor } from "../agent/store.ts"
+import type { AgentPersistence, HistoryCursor } from "../agent/store.ts"
 import type { DaemonCatalog } from "../machine/catalog.ts"
 import type { AgentProviders } from "../providers/providers.ts"
 import type { HistoryProgress } from "./history-sync.ts"
 import { CentralSync } from "./sync.ts"
+import type { DirtySession } from "./sync-outbox.ts"
 
 function gate() {
   let resolve!: () => void, reject!: (error: Error) => void
@@ -19,7 +20,7 @@ function gate() {
 const session = (id: string, seq = "1") =>
   ({ id, lastEventSeq: seq, archiveState: "active" }) as AgentSessionRecord
 
-function fixture(t: TestContext) {
+function fixture(t: TestContext, native?: Pick<AgentPersistence, "agentSyncOutbox" | "agentSyncAck">) {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"] })
   const rows = new Map([["1", session("1")]])
   const uploads: string[] = [], heads: string[] = [], catalogs: string[][] = []
@@ -30,7 +31,7 @@ function fixture(t: TestContext) {
     index: async () => {},
     snapshot: async () => {},
     inventory: async (_signal?: AbortSignal) => {},
-    heads: async () => {},
+    heads: async (): Promise<void | string[]> => {},
     history: async (_id: string, _seq: string) => {},
   }
   let emit!: (event: {sessionId: string; kind: string; payload: AgentSessionRecord}) => void
@@ -41,6 +42,7 @@ function fixture(t: TestContext) {
     Array.from({ length: Math.min(200, Number(rows.get(id)!.lastEventSeq) - Number(after)) },
       (_, i) => ({ sessionId: id, seq: String(Number(after) + i + 1) }))
   const journal = {
+    native,
     onReceipt: (callback: typeof receipt) => { receipt = callback; return () => { receipt = undefined } },
     id: async () => String(++revision), identity: { originId: "origin" },
     list: async () => { scans.push(rows.size); return [...rows.values()] },
@@ -85,8 +87,8 @@ function fixture(t: TestContext) {
         if (!members.includes(session.id)) early.push(session.id)
         heads.push(session.id + "/" + session.lastEventSeq)
       }
-      await hooks.heads()
-      return {}
+      const accepted = await hooks.heads()
+      return { accepted: accepted ?? (body as {session: AgentSessionRecord}[]).map(row => row.session.id) }
     }
     const send = async ({sessionId, events, receiptRevision}: {
       sessionId: string; events: {seq: string}[]; receiptRevision?: string
@@ -116,6 +118,183 @@ function fixture(t: TestContext) {
   const commitReceipt = (id: string) => { receiptRevision = "9"; receipt?.(id) }
   return {rows, uploads, heads, catalogs, early, sync, change, hooks, progress, reads, scans, tick, commitReceipt}
 }
+
+interface DurableStep {
+  op: string
+  version: number
+  dirty: boolean
+  pending: number
+  head: number
+  history: number
+}
+
+for (const { file, steps } of quintTraces<DurableStep>("daemon_durable_sync")) test(`Quint durable sync ${file}`, async t => {
+  let row: DirtySession | undefined, race = false, version = 1
+  const f = fixture(t, {
+    agentSyncOutbox: async () => JSON.stringify(row ? [row] : []),
+    agentSyncAck: async versions => {
+      if (race) { race = false; commit() }
+      if (row && versions.includes(row.version)) row = undefined
+    },
+  })
+  function commit() {
+    const seq = String(++version)
+    row = { sessionId: "1", version: seq, eventSeq: seq, headSeq: seq, receiptRevision: null }
+    f.rows.set("1", session("1", seq)) // Deliberately bypass every notification.
+  }
+  f.progress.push({ sessionId: "1", lastEventSeq: "1", snapshotSeq: "1", receiptRevision: "8" })
+  f.sync.enable()
+  await f.tick(40)
+  await f.tick(250)
+  let send = gate()
+  let acknowledged = 1
+  try {
+    for (const step of steps) {
+      switch (step.op) {
+        case "commit": commit(); break
+        case "discover":
+          send = gate()
+          f.hooks.heads = () => send.promise
+          await f.tick(1_000)
+          await f.tick(40)
+          await f.tick(250)
+          break
+        case "delayed":
+          await f.tick(1_000)
+          await f.tick(250)
+          break
+        case "deliver":
+          acknowledged = Number(f.heads.at(-1)?.split("/")[1])
+          send.resolve()
+          await f.tick(0)
+          break
+        case "reconnect":
+          f.sync.disable()
+          f.progress[0]!.lastEventSeq = f.progress[0]!.snapshotSeq = String(version)
+          f.hooks.heads = async () => {}
+          f.sync.enable()
+          await f.tick(40)
+          await f.tick(40)
+          acknowledged = Number(f.heads.at(-1)?.split("/")[1])
+          send.resolve()
+          await f.tick(0)
+          break
+        case "race":
+        case "confirm":
+        case "idle":
+          race = step.op === "race"
+          await f.tick(1_000)
+          break
+        default: assert.fail(step.op)
+      }
+      assert.equal(row?.version, step.dirty ? String(step.version) : undefined, step.op)
+      assert.equal(acknowledged, step.head, step.op)
+      if (step.pending) assert.equal(f.heads.at(-1), "1/" + step.pending, step.op)
+      assert.equal(Number(f.uploads.at(-1)?.split("/")[1] ?? "1"), step.history, step.op)
+      assert.deepEqual(f.scans, [])
+    }
+  } finally { send.resolve() }
+})
+
+test("a missed inventory write can replace an older blocked catalog without a reconnect", async t => {
+  let version = "10"
+  const old = gate()
+  const acknowledged: string[] = []
+  const f = fixture(t, {
+    agentSyncOutbox: async () => JSON.stringify(version ? [{ sessionId: "0", version }] : []),
+    agentSyncAck: async versions => {
+      acknowledged.push(...versions)
+      if (versions.includes(version)) version = ""
+    },
+  })
+  let first = true
+  f.hooks.inventory = async () => {
+    if (first) { first = false; await old.promise }
+  }
+  f.sync.enable()
+  await f.tick(40)
+  await f.tick(1_000)
+  await f.tick(540)
+  assert.deepEqual(f.catalogs, [["1"]], "a slow send of the same version should not be interrupted")
+  version = "11"
+  f.rows.set("2", session("2"))
+  await f.tick(1_000)
+  await f.tick(500)
+  await f.tick(40)
+  assert.deepEqual(f.catalogs, [["1"], ["1", "2"]])
+  old.resolve()
+  await f.tick(0)
+  await f.tick(1_000)
+  assert.deepEqual(acknowledged, ["11"])
+})
+
+test("an unacknowledged first page cannot hide a later dirty Session", async t => {
+  const dirty = new Map<string, DirtySession>()
+  const f = fixture(t, {
+    agentSyncOutbox: async (after, count) => JSON.stringify([...dirty.values()]
+      .filter(row => Number(row.sessionId) > Number(after)).slice(0, count)),
+    agentSyncAck: async versions => { for (const version of versions) dirty.delete(version) },
+  })
+  for (let id = 1; id <= 129; id++) {
+    const sessionId = String(id)
+    f.rows.set(sessionId, session(sessionId))
+    f.progress.push({ sessionId, lastEventSeq: "1", snapshotSeq: "1", receiptRevision: "8" })
+  }
+  f.sync.enable()
+  await f.tick(40)
+  await f.tick(250)
+  for (const sessionId of f.rows.keys()) {
+    dirty.set(sessionId, { sessionId, version: sessionId, headSeq: "1", eventSeq: "1", receiptRevision: null })
+  }
+  f.hooks.heads = async () => ["129"]
+  for (let round = 0; round < 2; round++) {
+    await f.tick(1_000)
+    await f.tick(10)
+    await f.tick(40)
+  }
+  assert.equal(dirty.size, 128)
+  assert.ok(!dirty.has("129"))
+  assert.deepEqual(f.scans, [])
+  assert.deepEqual(f.reads, [])
+})
+
+test("partial head receipts retain the unaccepted IDs despite a successful history upload", async t => {
+  const dirty = new Map<string, DirtySession>(["1", "2"].map(sessionId => [sessionId, {
+    sessionId, version: sessionId, headSeq: "1", eventSeq: "1", receiptRevision: "8",
+  }]))
+  const f = fixture(t, {
+    agentSyncOutbox: async () => JSON.stringify([...dirty.values()]),
+    agentSyncAck: async versions => { for (const version of versions) dirty.delete(version) },
+  })
+  f.rows.set("2", session("2"))
+  f.hooks.heads = async () => ["1"]
+  f.sync.enable()
+  await f.tick(40)
+  await f.tick(250)
+  await f.tick(1_000)
+  assert.deepEqual([...dirty.keys()], ["2"])
+  assert.deepEqual(f.uploads, ["1/1/8", "2/1/8"])
+  f.hooks.heads = async () => {}
+  await f.tick(5_000)
+  await f.tick(1_000)
+  assert.deepEqual(f.heads, ["1/1", "2/1", "2/1"])
+  assert.equal(dirty.size, 0)
+})
+
+test("a rejected first head batch cannot indefinitely hide the next hundred Sessions", async t => {
+  const f = fixture(t)
+  for (let id = 1; id <= 200; id++) f.rows.set(String(id), session(String(id)))
+  let attempts = 0
+  f.hooks.heads = async () => { if (++attempts === 1) throw new Error("first batch failed") }
+  f.sync.enable()
+  await f.tick(40)
+  await f.tick(40)
+  assert.equal(attempts, 2)
+  assert.ok(f.heads.includes("200/1"))
+  await f.tick(5_000)
+  assert.equal(attempts, 3)
+  assert.equal(f.heads.filter(head => head === "200/1").length, 1)
+})
 
 test("allocation during a held bootstrap publishes the provisioning Session before startup", async t => {
   const f = fixture(t)
@@ -148,6 +327,28 @@ test("a receipt-only commit wakes just that Session without a new head or a reco
   assert.deepEqual(f.reads, [{ "1": { afterSeq: "1", afterRevision: "8" } }])
   assert.deepEqual(f.uploads, ["1/1/9"])
   assert.deepEqual(f.heads, [])
+  assert.deepEqual(f.scans, [])
+})
+
+test("each automatic pass bounds catch-up and admits new activity while old pages continue", async t => {
+  const f = fixture(t)
+  for (let id = 1; id <= 80; id++) f.rows.set(String(id), session(String(id), "600"))
+  f.rows.set("81", session("81"))
+  f.progress.push({ sessionId: "81", lastEventSeq: "1", snapshotSeq: "1", receiptRevision: "8" })
+  f.sync.enable()
+  await f.tick(40)
+  await f.tick(250)
+  assert.deepEqual(f.reads.map(page => Object.keys(page).length), [16])
+  assert.equal(f.uploads.length, 32, "one capture and one continuation batch")
+  for (let seq = 2; seq <= 10; seq++) {
+    const count = f.uploads.length
+    f.change("81", String(seq), "turn")
+    await f.tick(0)
+    assert.ok(f.uploads.includes("81/" + seq + "/8"), "missing recent sequence " + seq)
+    assert.ok(f.uploads.length - count <= 32)
+  }
+  for (let i = 0; i < 2; i++) await f.tick(0)
+  for (let id = 1; id <= 80; id++) assert.ok(f.uploads.includes(id + "/600"), String(id))
   assert.deepEqual(f.scans, [])
 })
 

@@ -8,6 +8,7 @@ import type { ScheduledTasks } from "../schedules/scheduled-tasks.ts"
 import { supportsDesktop } from "../desktop/capabilities.ts"
 import { HistorySync, type HistoryProgress } from "./history-sync.ts"
 import { SyncLane } from "./sync-lane.ts"
+import { SyncOutbox, type DirtySession } from "./sync-outbox.ts"
 
 type Post = (path: string, value: unknown, signal?: AbortSignal) => Promise<unknown>
 type ScheduleSource = Pick<ScheduledTasks, "snapshot" | "onChanged"> & Partial<Pick<ScheduledTasks, "flushHostedReports">>
@@ -35,6 +36,8 @@ export class CentralSync {
   readonly #index: Index | undefined
   readonly #unsubscribe: (() => void)[]
   readonly #heads = new Map<string, symbol>()
+  readonly #publishedHeads = new Map<string, string>()
+  readonly #outbox?: SyncOutbox
   readonly #directory = new SyncLane((_, signal) => this.#publishInventory(signal), 40, "latest")
   readonly #live = new SyncLane((_, signal) => this.#publishHeads(signal), 40, "latest")
   readonly #tasks = new SyncLane(async () => {
@@ -67,6 +70,9 @@ export class CentralSync {
     this.#replay = new SyncLane(manual => this.#uploadHistory(manual), 250, index ? "resumable" : "ordered")
     this.#lanes = [this.#directory, this.#live, this.#tasks, this.#reports, this.#replay]
     this.#history = this.#newHistory()
+    if (index && agents.journal.native) {
+      this.#outbox = new SyncOutbox(agents.journal.native, () => this.#directory.changed(), row => this.#repair(row))
+    }
     this.#superAgent = superAgent
     this.#unsubscribe = [agents.onEvent(event => {
       const id = event.sessionId
@@ -104,9 +110,29 @@ export class CentralSync {
       () => this.#enabled && !this.#closed && !signal.aborted)
   }
 
+  #repair(row: DirtySession): boolean {
+    const id = row.sessionId
+    const head = row.headSeq === null || BigInt(this.#publishedHeads.get(id) ?? "-1") >= BigInt(row.headSeq)
+    if (!head && !this.#heads.has(id)) {
+      this.#heads.set(id, Symbol())
+      this.#live.request()
+    }
+    if (!this.#ready || !this.#members?.has(id)) {
+      this.#directory.ensureRunning()
+      return false
+    }
+    if (!this.#history.covers(row)) {
+      this.#history.repair(id)
+      this.#replay.request()
+      return false
+    }
+    return head
+  }
+
   enable(): void {
     if (this.#closed) return
     this.#enabled = true
+    this.#outbox?.start()
     this.#directory.request()
     this.#tasks.request()
     this.#reports.request()
@@ -116,6 +142,8 @@ export class CentralSync {
   disable(): void {
     this.#enabled = false
     this.#epoch++
+    this.#outbox?.stop()
+    this.#publishedHeads.clear()
     clearTimeout(this.#historyRetry)
     for (const lane of this.#lanes) lane.disable()
     // Retire in-flight acknowledgements. The next authenticated handshake
@@ -155,6 +183,8 @@ export class CentralSync {
     // Order inventory by allocation before capture, even across lost responses.
     const revision = await this.#orderInventory(() => this.#agents.journal.id())
     if (signal.aborted) return
+    const version = await this.#outbox?.catalogVersion()
+    if (signal.aborted) return
     const snapshot = await this.#catalog.snapshot()
     if (signal.aborted) return
     const desktop = await this.#desktopSupported()
@@ -167,6 +197,7 @@ export class CentralSync {
     }, signal) as { progress?: HistoryProgress[]; superseded?: boolean } | undefined
     if (signal.aborted) return
     if (result?.superseded) throw new Error("Inventory revision superseded")
+    this.#outbox?.published(version)
     const members = snapshot.sessionIds && new Set(snapshot.sessionIds)
     if (bootstrap) {
       const rows = await bootstrap([])
@@ -175,6 +206,7 @@ export class CentralSync {
       if (members && rows.some(row => !members.has(row.session.id))) this.#directory.request()
     } else if (members && this.#members && this.#index) {
       this.#history.reconcile(this.#members, members)
+      for (const id of this.#publishedHeads.keys()) if (!members.has(id)) this.#publishedHeads.delete(id)
     }
     this.#members = members
     this.#archives = snapshot.sessionArchiveStates ?? {}
@@ -188,25 +220,53 @@ export class CentralSync {
     // Retain each dirty ID until this exact change has been acknowledged.
     // A cancelled upload can still be on the wire when its replacement starts.
     const pending = [...this.#heads]
+    let failure: unknown
     for (let i = 0; i < pending.length; i += 100) {
       const batch = new Map(pending.slice(i, i + 100))
-      const entries = await this.#index([...batch.keys()])
-      if (signal.aborted) return
-      const updates = []
-      for (const { session, turns, permissions, elicitations } of entries) {
-        if (!batch.has(session.id)) continue
-        if (!this.#members?.has(session.id)) {
-          batch.delete(session.id)
-          // The in-flight inventory may already include this ID. Its ACK
-          // wakes the still-dirty head, which checks membership again.
-          this.#directory.ensureRunning()
-          continue
-        }
-        updates.push({ session, turns, permissions, elicitations })
+      try {
+        await this.#publishHeadBatch(this.#index, batch, signal)
+      } catch (error) {
+        // Keep the unconfirmed IDs. One bad batch must not prevent every
+        // later Session from being scheduled on each retry.
+        failure ??= error
       }
-      if (updates.length) await this.#post("/api/daemon/session-heads", updates, signal)
       if (signal.aborted) return
-      for (const [id, change] of batch) if (this.#heads.get(id) === change) this.#heads.delete(id)
+    }
+    if (failure) throw failure
+  }
+
+  async #publishHeadBatch(index: Index, batch: Map<string, symbol>, signal: AbortSignal): Promise<void> {
+    const entries = await index([...batch.keys()])
+    if (signal.aborted) return
+    const updates = []
+    for (const { session, turns, permissions, elicitations } of entries) {
+      if (!batch.has(session.id)) continue
+      if (!this.#members?.has(session.id)) {
+        batch.delete(session.id)
+        // The in-flight inventory may already include this ID. Its ACK
+        // wakes the still-dirty head, which checks membership again.
+        this.#directory.ensureRunning()
+        continue
+      }
+      updates.push({ session, turns, permissions, elicitations })
+    }
+    let missing = false
+    if (updates.length) {
+      const result = await this.#post("/api/daemon/session-heads", updates, signal) as { accepted?: string[] }
+      if (signal.aborted) return
+      if (!Array.isArray(result?.accepted)) throw new Error("Invalid Session head acknowledgement")
+      const accepted = new Set(result.accepted)
+      for (const { session } of updates) {
+        if (!accepted.has(session.id)) {
+          batch.delete(session.id)
+          missing = true
+        } else if (this.#outbox) this.#publishedHeads.set(session.id, session.lastEventSeq)
+      }
+    }
+    for (const [id, change] of batch) if (this.#heads.get(id) === change) this.#heads.delete(id)
+    if (missing) {
+      this.#directory.ensureRunning()
+      throw new Error("Session absent from Central inventory")
     }
   }
 
@@ -241,11 +301,16 @@ export class CentralSync {
   /** Explicit drain for orderly shutdown and synchronous callers. */
   async flush(): Promise<void> {
     if (!this.#enabled || this.#closed) return
+    const epoch = this.#epoch
     const tasks = this.#tasks.flush()
     const data = (async () => {
+      await this.#outbox?.drain()
+      if (epoch !== this.#epoch) return
       await this.#directory.flush()
+      if (epoch !== this.#epoch) return
       const lanes = await Promise.allSettled([this.#live.flush(), this.#replay.flush()])
       for (const lane of lanes) if (lane.status === "rejected") throw lane.reason
+      if (epoch === this.#epoch) await this.#outbox?.drain()
     })()
     const results = await Promise.allSettled([tasks, data, this.#reports.flush()])
     for (const result of results) if (result.status === "rejected") throw result.reason

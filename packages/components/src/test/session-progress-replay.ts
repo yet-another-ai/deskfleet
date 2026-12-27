@@ -13,6 +13,7 @@ export interface SessionProgressStep {
   checkpoints: number
   attempts: number
   other: boolean
+  failedTail: boolean
 }
 
 async function replayOffline(steps: SessionProgressStep[]) {
@@ -25,18 +26,20 @@ async function replayOffline(steps: SessionProgressStep[]) {
   const checkpoint = Promise.withResolvers<void>()
   const page = Promise.withResolvers<void>()
   const reads: string[] = []
-  let through = 1, checkpoints = 0
+  let through = 1, checkpoints = 0, failPage = false
+  const list = vi.fn(async () => [session])
   client.agent.history = {
-    available: () => false, list: async () => [session], snapshot: async () => snapshot,
+    available: () => false, list, snapshot: async () => snapshot,
     snapshotWithProgress: async () => {
       const lastEventSeq = String(through)
       if (++checkpoints === 1) await checkpoint.promise
-      if (checkpoints > 3) throw new Error("Repeated checkpoint without a new hint")
+      if (checkpoints > 4) throw new Error("Repeated checkpoint without a new hint or transient failure")
       return { snapshot, lastEventSeq }
     },
     events: async (_id, after, limit) => {
       reads.push(after)
       if (reads.length === 1) await page.promise
+      if (failPage) { failPage = false; throw new HttpError(503, "Unavailable") }
       return events.slice(Number(after), Number(after) + limit)
     },
   }
@@ -45,6 +48,7 @@ async function replayOffline(steps: SessionProgressStep[]) {
   const pending: Promise<void>[] = []
   try {
     for (const step of steps) {
+      const before = list.mock.calls.length
       switch (step.op) {
         case "open": pending.push(store.open(session.id)); break
         case "publish": through = step.through; break
@@ -55,15 +59,22 @@ async function replayOffline(steps: SessionProgressStep[]) {
           await Promise.all(pending)
           break
         case "later": await refresh(); break
+        case "failTail":
+          failPage = true
+          await store.syncMetadata(session.id, () => true)
+          break
+        case "leave": store.releaseHistory(session.id); break
+        case "retryTail":
         case "quiet": await vi.advanceTimersByTimeAsync(30_000); break
         default: throw new Error(`Unknown offline transition ${step.op}`)
       }
       await flushPromises()
+      if (step.op === "quiet" || step.op === "retryTail") expect(list).toHaveBeenCalledTimes(before)
       expect(checkpoints).toBe(step.checkpoints)
-      expect(reads).toEqual(step.phase === "checkpoint" ? [] : step.cursor === 2 ? ["0", "1"] : ["0"])
+      expect(reads).toEqual(step.phase === "checkpoint" ? [] : ["0", ...(step.failedTail ? ["1"] : []), ...(step.cursor === 2 ? ["1"] : [])])
       if (step.cursor) {
         const view = store.views[session.id]!
-        expect(view).toMatchObject({ historySeq: String(step.cursor), snapshotSeq: "2", error: null })
+        expect(view).toMatchObject({ historySeq: String(step.cursor), snapshotSeq: "2", error: step.failedTail && step.cursor === 1 ? "Unavailable" : null })
         expect(view.events.map(event => event.seq)).toEqual(events.slice(0, step.cursor).map(event => event.seq))
       }
     }

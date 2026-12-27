@@ -37,16 +37,19 @@ function enqueue<T>(operation: () => Promise<T>): Promise<T | undefined> {
 function open(): Promise<IDBDatabase> {
   let blocked = false
   return database ??= new Promise<IDBDatabase>((resolve, reject) => {
-    const request = indexedDB.open("deskfleet-conversations", 3)
+    const request = indexedDB.open("deskfleet-conversations", 4)
     // Frozen tabs may not process versionchange immediately. Let callers use
     // the network without queuing more upgrades behind the blocked request.
     request.onblocked = () => { blocked = true; reject(new Error("Conversation cache upgrade blocked")) }
-    request.onupgradeneeded = () => {
+    request.onupgradeneeded = event => {
       // Old cache rows contain entire journals. Discard these disposable previews
       // without deserializing them on the first open after upgrade.
-      if (request.result.objectStoreNames.contains("conversations")) request.result.deleteObjectStore("conversations")
-      const store = request.result.createObjectStore("conversations", { keyPath: "key" })
-      store.createIndex("recency", ["touched", "bytes"])
+      if (event.oldVersion < 3) {
+        if (request.result.objectStoreNames.contains("conversations")) request.result.deleteObjectStore("conversations")
+        const store = request.result.createObjectStore("conversations", { keyPath: "key" })
+        store.createIndex("recency", ["touched", "bytes"])
+      }
+      request.result.createObjectStore("sidebar", { keyPath: "key" }).createIndex("touched", "touched")
     }
     request.onsuccess = () => {
       if (blocked) { request.result.close(); database = undefined; return }
@@ -58,17 +61,21 @@ function open(): Promise<IDBDatabase> {
 }
 
 // Cache failures (including private browsing and storage quota) never block a conversation.
-async function transaction<T>(run: (store: IDBObjectStore, finish: (value: T) => void) => void, mode: IDBTransactionMode = "readwrite"): Promise<T | undefined> {
+export async function cacheTransaction<T>(name: "conversations" | "sidebar", run: (store: IDBObjectStore, finish: (value: T) => void) => void, mode: IDBTransactionMode = "readwrite"): Promise<T | undefined> {
   try {
     const db = await open()
     return await new Promise<T | undefined>((resolve, reject) => {
-      const tx = db.transaction("conversations", mode)
+      const tx = db.transaction(name, mode)
       let result: T | undefined
       tx.oncomplete = () => resolve(result)
       tx.onerror = tx.onabort = () => reject(tx.error)
-      run(tx.objectStore("conversations"), value => { result = value })
+      run(tx.objectStore(name), value => { result = value })
     })
   } catch { return undefined }
+}
+
+function transaction<T>(run: (store: IDBObjectStore, finish: (value: T) => void) => void, mode?: IDBTransactionMode) {
+  return cacheTransaction("conversations", run, mode)
 }
 
 function sessionKey(key: string): string {

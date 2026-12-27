@@ -2,6 +2,8 @@ import { flushPromises, mount } from "@vue/test-utils"
 import { getClient } from "@deskfleet/client/platform"
 import { configureDefaultUiShell, createUiShellContainer, getActiveUiShell, uiShellInjectionKey, useUiShell, type UiShellHandle } from "../core/container.ts"
 import type { Machine } from "@deskfleet/client/central"
+import { RegistrationSync, type SyncBatch } from "@deskfleet/client/registration-sync"
+import { HttpError } from "@deskfleet/client/request-diagnostics"
 import { createPinia, disposePinia } from "pinia"
 import { defineComponent, effectScope, h, nextTick } from "vue"
 import { afterEach, expect, test, vi } from "vitest"
@@ -20,7 +22,7 @@ import { usePlatformClient } from "./usePlatformClient.ts"
 const cleanups: (() => void)[] = []
 afterEach(() => { for (const cleanup of cleanups.splice(0).reverse()) cleanup() })
 
-async function fixture(platform = getClient().platform, remoteWorkspaceAgent = false, mobile = false) {
+async function fixture(platform = getClient().platform, remoteWorkspaceAgent = false, mobile = false, sync?: RegistrationSync) {
   const first = machineFixture("m1", "team-1", "First", false)
   const second = machineFixture("m2", "team-1", "Second", false)
   const fake = fakeCentral({ machines: [first, second] })
@@ -41,6 +43,7 @@ async function fixture(platform = getClient().platform, remoteWorkspaceAgent = f
   }))
   Object.assign(fake.central, { createPeer, closePeer, catalog, sessions: vi.fn(async () => []) })
   const session = createAccountSession(fake.central)
+  if (sync) session.sync = sync
   await flushPromises()
   const state = createPinia()
   const scope = effectScope()
@@ -95,6 +98,116 @@ test.each(["darwin", "web"] as const)("only the selected registration enables re
 test.each([false, true])("a generic web adapter does not enable projects (mobile=%s)", async mobile => {
   const web = await fixture("web", false, mobile)
   expect(web.runtimes.open({ ...web.first, capabilities: { superAgent: true } }).api.superAgent).toBeUndefined()
+})
+
+test("one registration reader applies only changed Session IDs to opened and unopened offline Machines", async () => {
+  vi.useFakeTimers()
+  cleanups.push(() => { vi.useRealTimers() })
+  let cursor = "1"
+  const sync = new RegistrationSync(async (_team, _machine, position) => ({
+    epoch: "e", cursor, through: cursor,
+    changes: position ? Array.from({ length: Number(cursor) - Number(position.after) },
+      (_, index) => ({ seq: String(Number(position.after) + index + 1), sessionId: "30" })) : [],
+  }), () => "account")
+  sync.pause(true)
+  cleanups.push(() => sync.dispose())
+  const f = await fixture("web", false, false, sync)
+  const snapshot = () => {
+    const value = agentSnapshot()
+    value.session.lastEventSeq = cursor
+    return value
+  }
+  const list = vi.fn(async (_team: string, _machine: string, _id?: string) => [snapshot()])
+  f.central.sessions = list
+  const detail = vi.fn(async () => { throw new Error("Unexpected detail read") })
+  f.central.session = detail
+  const opened = f.runtimes.open(f.first)
+  mountFleet(opened)
+  const another = mountFleet(opened)
+  const agents = useAgentSessionsStore(opened.state)
+  const unopened = () => f.runtimes.workspaceAgentSummary!.machineState("m2")?.unopenedSessions
+  sync.pause(false)
+  await vi.advanceTimersByTimeAsync(20)
+  expect(list).toHaveBeenCalledTimes(2)
+  expect(agents.sessions["30"]?.lastEventSeq).toBe("1")
+  expect(unopened()?.[0]?.lastEventSeq).toBe("1")
+  another.unmount()
+  f.catalog.mockClear()
+  list.mockClear()
+  cursor = "2"
+  for (const machine of [f.first, f.second]) {
+    f.emit({ type: "catalogChanged", teamId: machine.teamId, machineId: machine.id, sessionId: "30" })
+    sync.hint(machine.teamId, machine.id)
+  }
+  await vi.advanceTimersByTimeAsync(20)
+  expect(list).toHaveBeenCalledTimes(2)
+  for (const id of ["m1", "m2"]) expect(list).toHaveBeenCalledWith("team-1", id, "30")
+  expect(agents.sessions["30"]?.lastEventSeq).toBe("2")
+  expect(unopened()?.[0]?.lastEventSeq).toBe("2")
+  expect(f.catalog).not.toHaveBeenCalled()
+  expect(detail).not.toHaveBeenCalled()
+  expect(agents.views).toEqual({})
+
+  cursor = "3"
+  list.mockClear()
+  list.mockRejectedValueOnce(new HttpError(503, "Unavailable"))
+  sync.hint("team-1", "m1")
+  await vi.advanceTimersByTimeAsync(40)
+  expect(agents.sessions["30"]?.lastEventSeq).toBe("2")
+  await vi.advanceTimersByTimeAsync(2_000)
+  expect(agents.sessions["30"]?.lastEventSeq).toBe("3")
+  expect(list).toHaveBeenCalledTimes(2)
+
+  // Membership can arrive before a Session's sidebar row. Neither consumer
+  // may acknowledge the missing projection as if it had observed deletion.
+  const catalog = f.catalog.getMockImplementation()!
+  f.catalog.mockImplementation(async (teamId, machineId) => {
+    const result = await catalog(teamId, machineId)
+    return { ...result, snapshot: { ...result.snapshot, sessionIds: ["30"] } }
+  })
+  cursor = "4"
+  list.mockClear()
+  list.mockResolvedValueOnce([]).mockResolvedValueOnce([])
+  for (const machine of [f.first, f.second]) sync.hint(machine.teamId, machine.id)
+  await vi.advanceTimersByTimeAsync(40)
+  expect(list).toHaveBeenCalledTimes(2)
+  expect(agents.sessions["30"]?.lastEventSeq).toBe("3")
+  expect(unopened()?.[0]?.lastEventSeq).toBe("2")
+  await vi.advanceTimersByTimeAsync(2_000)
+  expect(agents.sessions["30"]?.lastEventSeq).toBe("4")
+  expect(unopened()?.[0]?.lastEventSeq).toBe("4")
+  expect(list).toHaveBeenCalledTimes(4)
+})
+
+test("a retired batch cannot publish, an epoch reset can lower sequences, and inventory confirms deletion", async () => {
+  const f = await fixture()
+  const opened = f.runtimes.open(f.first)
+  const { fleet } = mountFleet(opened)
+  const store = useAgentSessionsStore(opened.state)
+  let active = true
+  const batch: SyncBatch = { epoch: "old", through: "5", baseline: true, reset: false, epochChanged: false,
+    inventoryChanged: true, sessionIds: [], valid: () => active }
+  const snapshot = agentSnapshot()
+  snapshot.session.lastEventSeq = "5"
+  const pending = Promise.withResolvers<typeof snapshot[]>()
+  const list = vi.fn().mockResolvedValueOnce([snapshot]).mockReturnValueOnce(pending.promise)
+    .mockResolvedValueOnce([agentSnapshot()]).mockResolvedValue([])
+  f.central.sessions = list
+  await fleet.syncRegistration(batch)
+  expect(store.sessions["30"]?.lastEventSeq).toBe("5")
+  const delta = { ...batch, baseline: false, inventoryChanged: false, sessionIds: ["30"] }
+  const retired = fleet.syncRegistration(delta)
+  active = false
+  pending.resolve([{ ...snapshot, session: { ...snapshot.session, title: "Stale", lastEventSeq: "8" } }])
+  await retired
+  expect(store.sessions["30"]?.lastEventSeq).toBe("5")
+  active = true
+  await fleet.syncRegistration({ ...batch, epoch: "new", epochChanged: true, reset: true })
+  expect(store.sessions["30"]?.lastEventSeq).toBe("0")
+  f.catalog.mockClear()
+  await fleet.syncRegistration({ ...delta, epoch: "new" })
+  expect(f.catalog).toHaveBeenCalledOnce()
+  expect(store.sessions["30"]).toBeUndefined()
 })
 
 test("child machine apps share the account battery cache", async () => {

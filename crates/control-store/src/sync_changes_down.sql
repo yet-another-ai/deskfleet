@@ -1,0 +1,11 @@
+DROP TRIGGER cp_schedule_change ON cp_schedules;
+DROP TRIGGER cp_schedule_initial_change ON cp_schedule_snapshots;
+DROP TRIGGER cp_command_change ON cp_commands;
+DROP TRIGGER cp_history_change ON cp_sessions;
+DROP TRIGGER cp_head_change ON cp_session_heads;
+DROP TRIGGER cp_registration_change ON cp_machine_registrations;
+DROP TRIGGER cp_catalog_change ON cp_catalogs;
+DROP TRIGGER cp_catalog_initial_change ON cp_catalogs;
+DROP FUNCTION cp_publish_sync_change();
+DROP TABLE cp_sync_changes;
+DROP TABLE cp_sync_watermarks;

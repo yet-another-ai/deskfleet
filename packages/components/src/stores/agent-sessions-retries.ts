@@ -52,6 +52,11 @@ export function useSessionRefreshRetries(refresh: (key: Scope, attempt: number) 
       next = Infinity
     }
   }
-  onScopeDispose(() => { timer.stop(); pending.clear() })
-  return { schedule, cancel }
+  function clear() {
+    timer.stop()
+    pending.clear()
+    next = Infinity
+  }
+  onScopeDispose(clear)
+  return { schedule, cancel, clear }
 }

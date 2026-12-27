@@ -4,6 +4,8 @@ import { inject, markRaw, onScopeDispose, shallowReactive, watch, type ComputedR
 import type { Machine } from "@deskfleet/client/central"
 import type { HostApi, SuperAgentApi } from "@deskfleet/client/desktop-api"
 import { remoteMachineClient } from "@deskfleet/client/remote"
+import { applySessionChanges } from "@deskfleet/client/registration-sync"
+import { createMachinePreview, previewSessionLimit, type MachinePreview } from "../services/machine-preview.ts"
 import {
   computeSaSummaryFromSnapshot,
   isSaSummaryUnread,
@@ -98,6 +100,7 @@ export const workspaceAgentSummaryKey: InjectionKey<WorkspaceAgentSummaryStore> 
 export function createWorkspaceAgentSummary(options: {
   host?: HostApi
   session?: AccountSession
+  opened?: ReadonlyMap<string, unknown>
   identity?: ComputedRef<UnreadScopeIdentity>
 } = {}): WorkspaceAgentSummaryStore {
   const workspaceMode = useWorkspaceAgentMode()
@@ -113,6 +116,8 @@ export function createWorkspaceAgentSummary(options: {
   useConnectionResume(() => { for (const refresh of resumeListeners) refresh() })
   let disposed = false
   let scopeGeneration = 0
+  const previews = shallowReactive(new Map<string, UnopenedSessionSummary[]>())
+  const subscriptions = new Map<string, () => void>()
 
   function currentIdentity(): UnreadScopeIdentity {
     if (options.identity) return options.identity.value
@@ -344,7 +349,7 @@ export function createWorkspaceAgentSummary(options: {
       }
       // A slow or unreachable peer must not delay Central's independently
       // versioned Session summaries, including the next inventory after resume.
-      if (includeSessions) tasks.push(inventories.request(machineId, async (latest, owned) => {
+      if (includeSessions && !session.sync) tasks.push(inventories.request(machineId, async (latest, owned) => {
         const valid = () => owned() && sameScope()
         if (!valid()) return
         try {
@@ -384,7 +389,7 @@ export function createWorkspaceAgentSummary(options: {
     if (current.status === "unknown") machines.set(machineId, { ...current, status: "error" })
   }
 
-  async function readInventory(session: AccountSession, machine: Machine, wantSa: boolean, waitingForSa: boolean, valid: () => boolean) {
+  async function readInventory(session: AccountSession, machine: Machine, wantSa: boolean, waitingForSa: boolean, valid: () => boolean, preview?: MachinePreview) {
     const machineId = machine.id
     const existing = wantSa ? ensureRecord(machineId) : machines.get(machineId)
     const inventory = ++readOrder
@@ -392,6 +397,15 @@ export function createWorkspaceAgentSummary(options: {
     if (!valid()) return
     const current: MachineSaSummaryRecord = machines.get(machineId) ?? { status: "unknown", workspaces: {} }
     const merged = new Map(list.map(row => [row.session.id, summarizeUnopenedCentralSession(row)]))
+    if (preview) {
+      previews.delete(machineId)
+      // Only the newest bounded slice becomes a restart preview. No turn
+      // bodies, permission requests or provider credentials enter storage.
+      void preview.replace(list.slice(-previewSessionLimit).map(item => {
+        const working = merged.get(item.session.id)?.working
+        return { ...item.session, working: working === "archiving" ? false : working }
+      }))
+    }
     // A scoped update of a known ID cannot veto its removal. Only an ID
     // first discovered by a later read may be absent from this inventory.
     const before = new Set(existing?.unopenedSessions?.map(row => row.id))
@@ -415,7 +429,7 @@ export function createWorkspaceAgentSummary(options: {
 
   // Unopened machines have no Fleet store. Keep their activity current
   // independently of the full inventory and Workspace Agent RPC.
-  async function readUnopenedSession(teamId: string, id: string, sessionId: string, current: () => boolean) {
+  async function readUnopenedSession(teamId: string, id: string, sessionId: string, current: () => boolean, preview?: MachinePreview) {
     const account = options.session
     const valid = () => current() && !disposed && account?.machines.value.some(machine => machine.id === id && machine.teamId === teamId)
     if (!account || !valid()) return
@@ -423,7 +437,8 @@ export function createWorkspaceAgentSummary(options: {
     const known = machines.get(id)?.unopenedSessions?.some(row => row.id === sessionId)
     const list = await account.readSidebarSession(teamId, id, sessionId)
     const row = list.find(item => item.session.id === sessionId)
-    if (!row || !valid()) return
+    if (!valid()) return
+    if (!row) return "missing"
     const state: MachineSaSummaryRecord = machines.get(id) ?? { status: "unknown", workspaces: {} }
     const values = [...(state.unopenedSessions ?? [])]
     const index = values.findIndex(item => item.id === sessionId)
@@ -433,10 +448,86 @@ export function createWorkspaceAgentSummary(options: {
     const incomingSeq = BigInt(row.session.lastEventSeq)
     if (priorSeq > incomingSeq || (newerInventory && priorSeq === incomingSeq)) return
     const summary = summarizeUnopenedCentralSession(row)
+    void preview?.update({ ...row.session, working: summary.working === "archiving" ? false : summary.working })
     scopedReads.set(summary, read)
     values[index < 0 ? values.length : index] = summary
     machines.set(id, { ...state, unopenedSessions: values })
   }
+
+  // The registration owns a single reader even when the sidebar is collapsed
+  // or mounted in several places. Opening the Machine transfers ownership to
+  // its Fleet store, which takes its own baseline.
+  function subscribe(machine: Machine, session: AccountSession) {
+    const { teamId, id } = machine
+    const identity = currentIdentity()
+    const scope = identityKey(identity)
+    const preview = createMachinePreview(JSON.stringify([identity.serverUrl, identity.userId]), teamId, id)
+    let active = true
+    let loaded = false
+    const valid = () => active && !disposed && scope === identityKey()
+    void preview.read().then(row => {
+      if (!valid() || loaded || !row?.sessions) return
+      previews.set(id, row.sessions.map(({ id, workspaceId, archiveState, lastEventSeq, lastCompletedSeq, lastReadSeq, markedUnreadSeq }) =>
+        ({ id, workspaceId, archiveState, lastEventSeq, lastCompletedSeq, lastReadSeq, markedUnreadSeq, working: false })))
+    })
+    const stop = session.sync!.watch(teamId, id, async batch => {
+      const owned = () => valid() && batch.valid()
+      if (!owned()) return
+      void preview.begin(batch.epoch)
+      if (batch.epochChanged) {
+        loaded = true
+        machines.delete(id)
+        previews.delete(id)
+        lastInventory.delete(id)
+      }
+      if (batch.baseline || batch.inventoryChanged) {
+        await readInventory(session, machine, workspaceMode.value, false, owned, preview)
+        if (owned()) loaded = true
+      } else {
+        const missing = new Set<string>()
+        await applySessionChanges(batch.sessionIds, async sid => {
+          if (await readUnopenedSession(teamId, id, sid, owned, preview) === "missing") missing.add(sid)
+        })
+        if (owned() && missing.size) {
+          const { snapshot } = await session.central.catalog(teamId, id)
+          if (!owned()) return
+          const members = new Set(snapshot.sessionIds)
+          let unresolved = false
+          for (const sid of missing) {
+            if (members.has(sid)) { missing.delete(sid); unresolved = true }
+            else void preview.remove(sid)
+          }
+          const state = machines.get(id)
+          if (state && missing.size) machines.set(id, { ...state, unopenedSessions: state.unopenedSessions?.filter(item => !missing.has(item.id)) })
+          if (unresolved) throw new Error("Session summary is still missing from the registered inventory")
+        }
+      }
+      const fresh = session.machines.value.find(value => value.id === id)
+      if (owned() && fresh && workspaceMode.value) void refreshMachine(id, { online: fresh.online, unopened: true, machine: fresh }, false)
+    })
+    return () => {
+      active = false
+      stop()
+      previews.delete(id)
+      lastInventory.delete(id)
+      const previous = machines.get(id)
+      if (previous) machines.set(id, { ...previous, unopenedSessions: undefined })
+    }
+  }
+
+  const stopSync = options.session?.sync && watch(() => {
+    const session = options.session!
+    return session.machines.value.filter(machine => machine.teamId === session.teamId.value
+      && session.account.value.user && !options.opened?.has(machine.id))
+  }, roster => {
+    const wanted = new Set(roster.map(machine => machine.id))
+    for (const [id, stop] of subscriptions) {
+      if (wanted.has(id)) continue
+      stop()
+      subscriptions.delete(id)
+    }
+    for (const machine of roster) if (!subscriptions.has(machine.id)) subscriptions.set(machine.id, subscribe(machine, options.session!))
+  }, { immediate: true, flush: "sync" })
 
   function observeMachine(machineId: () => string, getOpts: () => ObserveMachineOptions): () => void {
     const visible = useDocumentVisibility()
@@ -489,6 +580,7 @@ export function createWorkspaceAgentSummary(options: {
         // An opened machine's catalog already forwards Central presence and catalog events.
         const catalog = getOpts().catalogOnChanged
         const unsubscribe = !unopened && catalog ? catalog(refresh) : options.session?.central.onEvent(event => {
+          if (options.session?.sync && event.type === "catalogChanged") return
           if (event.type === "connection") {
             if (event.connected) refresh()
             return
@@ -525,7 +617,10 @@ export function createWorkspaceAgentSummary(options: {
   }
 
   function machineState(machineId: string): MachineSaSummaryRecord | undefined {
-    const existing = machines.get(machineId)
+    const live = machines.get(machineId)
+    const preview = previews.get(machineId)
+    const existing: MachineSaSummaryRecord | undefined = preview && !live?.unopenedSessions
+      ? { status: "unknown", workspaces: {}, ...live, unopenedSessions: preview } : live
     if (!workspaceMode.value) {
       if (!existing) return undefined
       return {
@@ -589,6 +684,9 @@ export function createWorkspaceAgentSummary(options: {
   }
 
   function resetScope(): void {
+    for (const stop of subscriptions.values()) stop()
+    subscriptions.clear()
+    previews.clear()
     unread.reset()
     archives.reset()
     scopeGeneration++
@@ -599,6 +697,10 @@ export function createWorkspaceAgentSummary(options: {
   }
 
   function dispose(): void {
+    stopSync?.()
+    for (const stop of subscriptions.values()) stop()
+    subscriptions.clear()
+    previews.clear()
     unread.dispose()
     archives.dispose()
     disposed = true

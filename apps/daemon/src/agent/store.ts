@@ -48,6 +48,8 @@ export interface AgentPersistence {
   agentAllocateId(): Promise<string>
   agentList(): Promise<string>
   agentSyncIndex(sessionIds: string[]): Promise<string>
+  agentSyncOutbox(after: string, limit: number): Promise<string>
+  agentSyncAck(versions: string[]): Promise<void>
   agentSession(sessionId: string): Promise<string>
   agentRuntime(sessionId: string, options: string): Promise<string>
   agentViewerSnapshot(sessionId: string): Promise<string>

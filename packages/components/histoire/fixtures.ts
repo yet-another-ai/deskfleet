@@ -837,6 +837,10 @@ export function createStoryCentral(): CentralApi & SiteAdministrationApi {
       }
     },
     machines: async () => structuredClone(machines),
+    syncWatermarks: async () => ({ machines: machines.map(({ id, name, online }) => ({
+      machineId: id, name, online, epoch: "story", cursor: "0", rosterSeq: "0",
+    })) }),
+    syncChanges: async () => ({ epoch: "story", cursor: "0", through: "0", changes: [] }),
     renameMachine: async (_teamId: string, machineId: string, name: string) => {
       const m = machines.find(item => item.id === machineId) ?? machines[0]!
       m.name = name

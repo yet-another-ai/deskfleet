@@ -92,7 +92,7 @@ for (const { file, steps } of quintTraces<Step>("daemon_central_sync")) test(`Qu
       if (session.id === "1") head = Number(session.lastEventSeq)
       if (session.id === "2") newHead = true
     }
-    return {}
+    return snapshot ? {} : { accepted: updates.map(({ session }) => session.id) }
   }, async () => false, undefined, undefined, false, async requested =>
     (requested.length ? requested : ids()).map(id => ({ session: row(id), commandRevision: "0", turns: [], permissions: [], elicitations: [] })))
   t.after(async () => {

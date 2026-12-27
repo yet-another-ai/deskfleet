@@ -6,6 +6,7 @@ import { computed, hasInjectionContext, onScopeDispose, ref, shallowRef, watch }
 import type { CatalogSnapshot } from "@deskfleet/client/catalog"
 import type { GithubAppSettings, GithubPullRequest } from "@deskfleet/client/central"
 import { useAccountSession } from "../composables/useAccountSession.ts"
+import { onReplicaEvent } from "../composables/useRegistrationSync.ts"
 import { githubSettingsChanged } from "../services/github-settings-events.ts"
 import { useFleetStore } from "./fleet.ts"
 
@@ -204,7 +205,7 @@ export const usePullRequestsStore = defineStore("pull-requests", () => {
     if (!authorized.value || loginChanged) results.value = {}
     void refresh(false)
   })
-  const unsubscribe = account?.central.onEvent(event => {
+  const unsubscribe = account && onReplicaEvent(account, event => {
     if (event.type === "catalogChanged" && event.teamId === account.teamId.value) {
       invalidateCatalog(event.machineId)
       let hasMachineSession = false

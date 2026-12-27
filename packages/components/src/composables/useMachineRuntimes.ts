@@ -1,4 +1,5 @@
 import { clearConversationOwner, conversationCacheKey, createConversationCache } from "../services/conversation-cache.ts"
+import { clearMachinePreviews, createMachinePreview, machinePreviewKey } from "../services/machine-preview.ts"
 import { createWorkspaceAgentClient } from "../services/workspace-agent-client.ts"
 import { createPinia, disposePinia } from "pinia"
 import { computed, createApp, h, inject, nextTick, onScopeDispose, ref, shallowReactive, vaporInteropPlugin, watch, type Component, type InjectionKey } from "vue"
@@ -70,9 +71,9 @@ export function createMachineRuntimes(
   const sidebarOrder = createSidebarOrder(identity)
   const hiddenWorkspaces = createHiddenWorkspaces(identity)
   const sidebarFolders = createSidebarFolders(identity)
-  const workspaceAgentSummary = createWorkspaceAgentSummary({ host, session })
+  const workspaceAgentSummary = createWorkspaceAgentSummary({ host, session, opened })
   const owner = computed(() => JSON.stringify([session.account.value.serverUrl, session.account.value.user?.id]))
-  watch(owner, (_, previous) => { void clearConversationOwner(previous) })
+  watch(owner, (_, previous) => { void clearConversationOwner(previous); void clearMachinePreviews(previous) })
   watch(identity, () => {
     for (const id of opened.keys()) release(id)
     runtimes.sidebarScrollTop = 0
@@ -81,11 +82,19 @@ export function createMachineRuntimes(
     workspaceAgentSummary.resetScope()
     sidebarPanel.reset()
   }, { flush: "sync" })
-  watch(() => [session.machines.value.map(machine => ({ ...machine })), session.machineRosterVersion.value] as const, ([machines, version], [, previousVersion]) => {
+  watch(() => [session.machines.value.map(machine => ({ ...machine })), session.machineRosterVersion.value, owner.value] as const, ([machines, version], [previous, previousVersion, previousOwner]) => {
     for (const [id, runtime] of opened) {
       const machine = machines.find(value => value.id === id)
       if (machine) runtime.updateMachine(machine, version !== undefined && version !== previousVersion)
       else release(id)
+    }
+    if (version !== undefined && previousOwner === owner.value) {
+      const current = new Set(machines.map(machine => machine.id))
+      for (const old of previous) {
+        if (old.teamId !== session.teamId.value || current.has(old.id)) continue
+        void createMachinePreview(owner.value, old.teamId, old.id).clear()
+        void createConversationCache(owner.value, JSON.stringify([old.teamId, old.id])).retain([])
+      }
     }
   })
   onScopeDispose(() => {
@@ -114,6 +123,7 @@ export function createMachineRuntimes(
         return session.localMachineId.value === machine.id && enrollment.teamId === machine.teamId
       }
       const remote = remoteMachineClient(host, session.central, machine, {
+        managedSync: !!session.sync,
         local: isLocal(false), rosterReady: session.machineRosterVersion.value !== undefined, readSidebarSession: session.readSidebarSession,
       })
       const supportsRemoteFrontDesk = ref(machine.capabilities?.superAgent === true)
@@ -123,6 +133,8 @@ export function createMachineRuntimes(
       const frontDesk = createWorkspaceAgentClient(remote.api.agent, hasFrontDesk)
       Object.defineProperty(remote.api, "superAgent", { get: () => hasFrontDesk() ? frontDesk.api : undefined })
       const cache = createConversationCache(owner.value, JSON.stringify([machine.teamId, machine.id]))
+      const preview = createMachinePreview(owner.value, machine.teamId, machine.id)
+      let stopSync: (() => void) | undefined
       const state = createPinia()
       const views = new Set<() => void>()
       const renderViews = ref(true)
@@ -183,6 +195,7 @@ export function createMachineRuntimes(
         mount(component, root) {
           const app = createApp({ render: () => renderViews.value ? h(component) : null })
             .provide(conversationCacheKey, cache)
+            .provide(machinePreviewKey, preview)
             .provide(accountSessionKey, session)
             .provide(appearanceStoreKey, appearance)
             .provide(outlineAudioStoreKey, outlineAudio)
@@ -198,11 +211,23 @@ export function createMachineRuntimes(
           const unmount = () => { if (views.delete(unmount)) app.unmount() }
           views.add(unmount)
           app.mount(root)
+          if (!mounted && session.sync) {
+            const fleet = app.runWithContext(() => useFleetStore(state))
+            stopSync = session.sync.watch(machine.teamId, machine.id, async batch => {
+              if (disposed || !batch.valid()) return
+              remote.invalidateCatalog()
+              await fleet.syncRegistration(batch)
+              if (!disposed && batch.valid() && hasFrontDesk()) {
+                void workspaceAgentSummary.refreshMachine(machine.id, { online: !!fleet.localDesktopTarget.online, unopened: false, api: frontDesk.api })
+              }
+            })
+          }
           mounted = true
           return unmount
         },
         dispose() {
           disposed = true
+          stopSync?.()
           frontDesk.close()
           stopCapabilities?.()
           stopLocal()

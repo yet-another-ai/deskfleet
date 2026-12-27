@@ -4,6 +4,8 @@ import type { RouteLocationRaw } from "vue-router"
 import type { AccountState, CentralApi, LocalEnrollment, LocalMachineStatus, Machine, SiteSettings, Team, TeamMember } from "@deskfleet/client/central"
 import { withCentralRequestTrigger } from "@deskfleet/client/reporting-central"
 import type { ReadSidebarSession } from "@deskfleet/client/remote"
+import type { RegistrationSync } from "@deskfleet/client/registration-sync"
+import { useRegistrationSync } from "./useRegistrationSync.ts"
 import { resolveInitialWindowDescriptor } from "../services/shell-scope.ts"
 import { routeMachineId, routeTeamId, useWorkspaceAgentMode, type MachineScopedRouteLike } from "../services/workspace-agent-navigation.ts"
 import { isCompactSettingsViewport } from "../services/navigation-motion.ts"
@@ -24,6 +26,7 @@ export interface HeadlessMachine { name: string; originId: string; localMachineI
  */
 export interface AccountSession {
   central: CentralApi
+  sync?: RegistrationSync
   readSidebarSession: ReadSidebarSession
   /** False until the first account status arrives, so no signed-out flash precedes it. */
   ready: Ref<boolean>
@@ -116,6 +119,10 @@ export function createAccountSession(central: CentralApi, initialNotice?: string
   let membersRevision = 0
   const beforeSignOutListeners = new Set<(context: { serverUrl?: string; userId?: string; teamId?: string }) => Promise<void> | void>()
   const resourceScope = () => JSON.stringify([account.value.serverUrl, account.value.user?.id, teamId.value])
+  const replication = typeof central.syncChanges === "function" && typeof central.syncWatermarks === "function"
+    ? useRegistrationSync(automatic, resourceScope, () => account.value.user ? teamId.value : undefined,
+      () => machines.value, () => loadMachines(), () => background(reload))
+    : undefined
   // An account may have several machine surfaces, each with its own pins.
   // Share the read for one dispatch, never a response from a prior hint.
   const sidebarReads = new Map<string, ReturnType<ReadSidebarSession>>()
@@ -166,11 +173,11 @@ export function createAccountSession(central: CentralApi, initialNotice?: string
     const list = selected ? await api.members(selected) : []
     if (revision === membersRevision) members.value = list
   }
-  async function loadMachines(preferred?: string, api = automatic): Promise<void> {
+  async function loadMachines(preferred?: string, api = automatic): Promise<boolean> {
     const revision = ++machinesRevision
     const selected = teamId.value
     const list = selected ? await api.machines(selected) : []
-    if (revision !== machinesRevision) return
+    if (revision !== machinesRevision) return false
     machines.value = list
     machineRosterVersion.value = revision
     // A native cold start can load its roster while the initial lazy route is still resolving.
@@ -187,11 +194,13 @@ export function createAccountSession(central: CentralApi, initialNotice?: string
     const available = compatible.length ? compatible[0] : (list.find(value => value.online) ?? list[0])
     machineId.value = candidates.find(id => list.some(value => value.id === id))
       ?? (compatible.length > 1 ? undefined : available?.id)
+    return true
   }
   function refreshMachines(): Promise<void> {
     return background(async () => { await loadEnrollment(); await loadMachines() })
   }
   function clearAccountResources(): void {
+    replication?.clear()
     ++machinesRevision
     ++membersRevision
     machineRosterVersion.value = undefined
@@ -220,6 +229,10 @@ export function createAccountSession(central: CentralApi, initialNotice?: string
     if (revision !== accountRevision) return
     teams.value = list
     if (!list.some(value => value.id === teamId.value)) {
+      if (teamId.value) {
+        replication?.clear()
+        machines.value = []
+      }
       searchPath.value = "/search"
       const registrations = localStatus.value?.registrations.filter(value => value.serverUrl === account.value.serverUrl) ?? []
       const enrolledTeam = (registrations.find(value => !value.revoked) ?? registrations[0])?.teamId
@@ -232,6 +245,7 @@ export function createAccountSession(central: CentralApi, initialNotice?: string
   }
   async function selectTeam(id: string): Promise<void> {
     if (id === teamId.value) return
+    replication?.clear()
     searchPath.value = "/search"
     teamId.value = id
     machineId.value = undefined
@@ -287,7 +301,7 @@ export function createAccountSession(central: CentralApi, initialNotice?: string
     const selected = teamId.value, scope = resourceScope()
     const result = await user.enrollHeadless(selected, value)
     track("machine_enrolled", { kind: "headless" })
-    if (resourceScope() === scope) await background(() => loadMachines(undefined, user))
+    if (resourceScope() === scope) await background(async () => { await loadMachines(undefined, user) })
     return result
   }
   // The open machine's own catalog follows through the server's change notification.
@@ -319,12 +333,17 @@ export function createAccountSession(central: CentralApi, initialNotice?: string
     if (event.type === "accountChanged") {
       ++accountGeneration
       void background(reload)
+    } else if (event.type === "catalogChanged" && event.teamId === teamId.value) {
+      replication?.sync.hint(event.teamId, event.machineId)
     } else if (event.type === "connection") {
       // A response started before this connection change cannot repair missed presence.
       ++machinesRevision
       machineRosterVersion.value = undefined
       connected.value = event.connected
-      if (event.connected) void background(reload)
+      if (event.connected) {
+        void background(reload)
+        void replication?.probe()
+      }
     } else if (event.type === "machinesChanged" && event.teamId === teamId.value) void refreshMachines()
     else if (event.type === "presence" && event.teamId === teamId.value) {
       const target = machines.value.find(value => value.id === event.machineId)
@@ -336,7 +355,7 @@ export function createAccountSession(central: CentralApi, initialNotice?: string
   return {
     central, ready, account, site, teams, teamId, team, members, machines, machineRosterVersion, machineId, machine, searchPath, localStatus, enrollment, localMachineId, canEnrollLocal,
     connected, notice, dialog, reload, superAgentEnabled, refreshSuperAgentAvailability,
-    refreshMachines, readSidebarSession,
+    refreshMachines, readSidebarSession, sync: replication?.sync,
     async signIn() { await user.login(); await reload(user) },
     async signOut() {
       const ctx = { serverUrl: account.value.serverUrl, userId: account.value.user?.id, teamId: teamId.value }
@@ -428,6 +447,7 @@ export function createAccountSession(central: CentralApi, initialNotice?: string
     enrollLocal, enrollHeadless, renameMachine, removeMachine, openSettings,
     dispose() {
       ++accountGeneration; ++accountRevision; ++machinesRevision; ++membersRevision; ++availabilityRevision
+      replication?.dispose()
       stopBeforeResolve()
       stopAfterEach()
       unsubscribe()

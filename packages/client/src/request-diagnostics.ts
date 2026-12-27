@@ -55,6 +55,7 @@ const routes = [
   "/api/teams/:teamId/members/:userId", "/api/teams/:teamId/usage", "/api/teams/:teamId/ai-usage",
   "/api/teams/:teamId/ai-usage/sessions", "/api/teams/:teamId/invites", "/api/teams/:teamId/ownership",
   "/api/teams/:teamId/search", "/api/teams/:teamId/machines/:machineId/schedules",
+  "/api/teams/:teamId/sync/watermarks", "/api/teams/:teamId/machines/:machineId/sync/changes",
   "/api/teams/:teamId/super-agent/availability", "/api/teams/:teamId/super-agent/sessions", "/api/teams/:teamId/super-agent/usage",
   "/api/teams/:teamId/super-agent/memory", "/api/teams/:teamId/super-agent/sessions/:sessionId/work/stop",
   "/api/teams/:teamId/super-agent/sessions/:sessionId/conclusions", "/api/teams/:teamId/super-agent/sessions/:sessionId/work", "/api/teams/:teamId/super-agent/sessions/:sessionId/messages", "/api/teams/:teamId/super-agent/sessions/:sessionId/stream",

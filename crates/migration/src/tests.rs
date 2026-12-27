@@ -34,7 +34,7 @@ async fn upgrade_baseline<M: MigratorTrait>() {
     M::up(&db, None).await.unwrap();
     assert_eq!(
         Migrator::get_pending_migrations(&db).await.unwrap().len(),
-        9
+        Migrator::migrations().len() - M::migrations().len()
     );
 
     Migrator::up(&db, None).await.unwrap();
@@ -61,10 +61,11 @@ async fn upgrade_baseline<M: MigratorTrait>() {
     assert!(schema.has_column("workspaces", "trusted").await.unwrap());
     assert_eq!(
         Migrator::get_applied_migrations(&db).await.unwrap().len(),
-        12
+        Migrator::migrations().len()
     );
 
     assert!(schema.has_table("super_agent_state").await.unwrap());
+    assert!(schema.has_table("sync_outbox").await.unwrap());
     assert!(
         schema
             .has_table("super_agent_follow_up_auth")

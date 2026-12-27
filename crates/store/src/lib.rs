@@ -6,6 +6,7 @@ pub use agent::sync::{HistoryCapture, HistoryCursor, ReceiptCursor, ReceiptPage}
 mod catalog;
 pub mod entities;
 mod local;
+mod outbox;
 mod super_agent;
 mod super_agent_follow_up;
 

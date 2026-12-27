@@ -223,6 +223,10 @@ run = "node scripts/benchmark-files.ts"
 description = "Measure multi-turn Markdown streaming in the production Electron renderer"
 run = "node scripts/benchmark-conversation.ts"
 
+[tasks."sync:benchmark"]
+description = "Measure registration sync over loopback HTTP with a simulated 50 ms round trip"
+run = "node scripts/benchmark-sync.ts"
+
 [tasks."desktop:dev"]
 description = "Run the Electron desktop app with Vite watchers"
 depends = ["native:debug", "native-ui:build"]
@@ -566,7 +570,7 @@ description = "Typecheck and simulate every Quint model"
 run = "node scripts/check-specs.ts"
 
 [tasks."spec:replay"]
-description = "Replay Quint sync traces against the renderer stores and daemon"
+description = "Replay Quint sync traces against the client, renderer stores and daemon"
 depends = ["install"]
 run = "node scripts/replay-specs.ts"
 

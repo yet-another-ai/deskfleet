@@ -312,6 +312,11 @@ pub async fn migrate(db: &DatabaseConnection) -> Result<()> {
             .await?;
         record_version(&tx, 53).await?;
     }
+    if !version_present(&tx, 54).await? {
+        tx.execute_unprepared(include_str!("sync_changes.sql"))
+            .await?;
+        record_version(&tx, 54).await?;
+    }
     tx.commit().await?;
     Ok(())
 }
@@ -324,6 +329,11 @@ pub async fn down(db: &DatabaseConnection) -> Result<()> {
             .expr(Func::cust(Alias::new("pg_advisory_xact_lock")).arg(Expr::val(761946021_i64))),
     )
     .await?;
+    if version_present(&tx, 54).await? {
+        tx.execute_unprepared(include_str!("sync_changes_down.sql"))
+            .await?;
+        remove_version(&tx, 54).await?;
+    }
     if version_present(&tx, 53).await? {
         tx.execute_unprepared(include_str!("cloud_agent_memory_down.sql"))
             .await?;

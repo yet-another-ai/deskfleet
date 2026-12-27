@@ -4,6 +4,7 @@ import { defineStore } from "pinia"
 import { computed, hasInjectionContext, onScopeDispose, ref, watch } from "vue"
 import type { AgentSessionRecord } from "@deskfleet/protocol/agent"
 import { useAccountSession } from "../composables/useAccountSession.ts"
+import { onReplicaEvent } from "../composables/useRegistrationSync.ts"
 import { useAgentSessionsStore } from "./agent-sessions.ts"
 import { useFleetStore } from "./fleet.ts"
 import { createRefreshQueue } from "./refresh-queue.ts"
@@ -140,10 +141,10 @@ export const usePinnedSessionsStore = defineStore("pinned-sessions", () => {
       save(remaining)
     }
   }, { immediate: true })
-  const unsubscribe = account?.central.onEvent(event => {
+  const unsubscribe = account && onReplicaEvent(account, event => {
     if (event.type === "connection" && event.connected) void refresh()
     else if (event.type === "catalogChanged" && event.teamId === account.teamId.value) void refresh(event)
-  })
+  }, true)
   onScopeDispose(() => { disposed = true; refreshes.clear(); unsubscribe?.() })
   return { pins, items, isPinned, pin, unpin, refresh }
 })

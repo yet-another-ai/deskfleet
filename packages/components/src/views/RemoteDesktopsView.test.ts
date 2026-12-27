@@ -43,7 +43,7 @@ async function setup(machines = [desktopMachine("remote"), desktopMachine("other
   vi.mocked(remoteMachineClient).mockImplementation((_host, _central, machine) => {
     const mock = { ...mockDesktopApi(), machineId: machine.id, dispose: vi.fn() }
     adapters.push(mock)
-    return { api: { ...platformClient, desktop: mock.api }, dispose: mock.dispose, updateMachine: vi.fn(), refreshCatalog: vi.fn(), setLocal: vi.fn() }
+    return { api: { ...platformClient, desktop: mock.api }, dispose: mock.dispose, updateMachine: vi.fn(), refreshCatalog: vi.fn(), invalidateCatalog: vi.fn(), setLocal: vi.fn() }
   })
   const pinia = createPinia()
   cleanups.push(() => { account.dispose(); disposePinia(pinia) })

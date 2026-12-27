@@ -1,6 +1,7 @@
 import { expect, test, vi } from "vitest"
 import { reactive } from "vue"
 import { agentEvent, agentInput, agentSnapshot } from "../test/agent.ts"
+import { catalogFixture } from "../test/catalog.ts"
 import { clearConversationOwner, createConversationCache } from "./conversation-cache.ts"
 
 // Only the asynchronous request boundary needed by the cache ordering tests.
@@ -53,6 +54,63 @@ function storage() {
   } })
   return { rows, changes }
 }
+
+test("a 100k Session inventory reads only 128 preview records and never touches bodies", async () => {
+  vi.resetModules()
+  const { createMachinePreview } = await import("./machine-preview.ts")
+  const fake = storage()
+  try {
+    const cache = createMachinePreview("account", "team", "machine")
+    const sample = agentSnapshot().session
+    let reads = 0
+    const records = new Proxy(new Array<typeof sample>(100_000).fill(sample), {
+      get(target, key, receiver) {
+        if (typeof key !== "string" || !/^\d+$/u.test(key)) return Reflect.get(target, key, receiver)
+        reads++
+        return { ...sample, id: key, title: "x".repeat(2048), get viewers() { throw new Error("Not sidebar metadata") } }
+      },
+    })
+    await cache.replace(records)
+    expect(reads).toBe(128)
+    expect((await cache.read())?.sessions).toHaveLength(128)
+    expect((await cache.read())?.sessions?.at(-1)?.id).toBe("99999")
+    expect(JSON.stringify([...fake.rows.values()]).length * 2).toBeLessThan(256 * 1024)
+  } finally { vi.unstubAllGlobals() }
+})
+
+test("sidebar previews reject stale writes, isolate owners and allow lower sequences only in a new epoch", async () => {
+  vi.resetModules()
+  const { clearMachinePreviews, createMachinePreview } = await import("./machine-preview.ts")
+  storage()
+  try {
+    const preview = createMachinePreview("owner", "team", "machine")
+    const other = createMachinePreview("other", "team", "machine")
+    const sample = agentSnapshot().session
+    const catalog = catalogFixture()
+    await preview.begin("epoch-1")
+    await preview.catalog({ ...catalog, inventoryRevision: "8" })
+    await preview.catalog({ ...catalog, inventoryRevision: "7", workspaces: [] })
+    await preview.replace([{ ...sample, lastEventSeq: "6", title: "New" }])
+    await preview.update(sample)
+    expect((await preview.read())?.sessions?.[0]?.title).toBe("New")
+    expect((await preview.read())?.workspaces).toEqual([{ id: catalog.workspaces[0]!.id, name: "storefront", worktrees: [] }])
+    expect(await other.read()).toBeUndefined()
+    expect(await createMachinePreview("owner", "other", "machine").read()).toBeUndefined()
+    expect(await createMachinePreview("owner", "team", "other").read()).toBeUndefined()
+    const reopened = createMachinePreview("owner", "team", "machine")
+    await reopened.begin("epoch-2")
+    await reopened.replace([sample])
+    await preview.update({ ...sample, lastEventSeq: "99" })
+    expect((await reopened.read())?.sessions?.[0]?.lastEventSeq).toBe(sample.lastEventSeq)
+    expect((await reopened.read())?.workspaces).toBeUndefined()
+    await reopened.remove(sample.id)
+    expect((await reopened.read())?.sessions).toEqual([])
+    await other.update(sample)
+    await clearMachinePreviews("owner")
+    expect(await reopened.read()).toBeUndefined()
+    expect((await other.read())?.sessions?.[0]?.id).toBe(sample.id)
+  } finally { vi.unstubAllGlobals() }
+})
 
 test("unavailable browser storage leaves conversation operations usable", async () => {
   vi.stubGlobal("indexedDB", undefined)

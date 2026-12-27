@@ -46,7 +46,7 @@ async function setup(machines = [desktopMachine("local"), desktopMachine("remote
     const mock = { ...mockDesktopApi(), machineId: machine.id, dispose: vi.fn() }
     if (displays) mock.api.capabilities.mockResolvedValue({ displays, audio: false })
     adapters.push(mock)
-    return { api: { ...platformClient, desktop: mock.api }, dispose: mock.dispose, updateMachine: vi.fn(), refreshCatalog: vi.fn(), setLocal: vi.fn() }
+    return { api: { ...platformClient, desktop: mock.api }, dispose: mock.dispose, updateMachine: vi.fn(), refreshCatalog: vi.fn(), invalidateCatalog: vi.fn(), setLocal: vi.fn() }
   })
   const pinia = createPinia()
   const fleet = useFleetStore(pinia)
