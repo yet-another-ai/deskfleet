@@ -321,6 +321,12 @@ export class HttpCentralClient implements CentralApi, SiteAdministrationApi {
     if (typeof document !== "undefined" && document.visibilityState === "hidden") return false
     return true
   }
+  /** Pages that cannot answer pings. Unfocused desktop windows keep probing. */
+  #canProbeHeartbeat(): boolean {
+    if (this.#backgrounded) return false
+    if (typeof document !== "undefined" && document.visibilityState === "hidden") return false
+    return true
+  }
   #maybeRenewSession(): void {
     if (this.#disposed || this.#renewing || !this.#isSignedIn() || !this.#isForeground()) return
     const expiresAt = this.#sessionExpiresAt
@@ -765,14 +771,15 @@ export class HttpCentralClient implements CentralApi, SiteAdministrationApi {
       if (this.#socket !== socket) return
       // Hidden tabs and backgrounded native WebViews cannot answer in time.
       // Resume probes the link instead of letting a heartbeat probe replace it.
-      if (!this.#isForeground()) return
+      // Unfocused desktop windows still probe: the main process can answer.
+      if (!this.#canProbeHeartbeat()) return
       if (Date.now() - this.#lastReceived > IDLE_TIMEOUT_MS) this.#stale(socket)
       // Sending while CONNECTING or CLOSING throws; an unfinished upgrade only ages out.
-      // Foreground heartbeats reuse the wake probe: an unanswered ping replaces the
+      // Active heartbeats reuse the wake probe: an unanswered ping replaces the
       // socket within PROBE_TIMEOUT_MS instead of waiting for another 60 s of silence.
       else if (socket.readyState === WebSocket.OPEN) {
         this.#probeLink(socket)
-        if (authenticated) this.#maybeRenewSession()
+        if (authenticated && this.#isForeground()) this.#maybeRenewSession()
       }
     }, HEARTBEAT_MS)
   }
