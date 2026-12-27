@@ -113,8 +113,8 @@ test("lists, dials and hangs up shells through signaling without needing a data 
   expect(store.sessions).toEqual([shell])
   const created = await store.create({ cols: 100, rows: 40 })
   expect(dial).toHaveBeenCalledWith({ mode: "create", terminalId: created.id, cols: 100, rows: 40 })
-  const owned = await store.create({ worktreeId: "31" })
-  expect(dial).toHaveBeenLastCalledWith({ mode: "create", terminalId: owned.id, cols: 80, rows: 24, worktreeId: "31" })
+  const owned = await store.create({ terminalId: "reserved", worktreeId: "31" })
+  expect(dial).toHaveBeenLastCalledWith({ mode: "create", terminalId: "reserved", cols: 80, rows: 24, worktreeId: "31" })
   expect(store.selected["31"]).toBe(owned.id)
   await store.hangup(owned.id)
   expect(created.id).not.toBe(shell.id)
@@ -132,6 +132,80 @@ test("catalog changes from another client update and remove only the matching sh
   expect(store.sessions.map(({ id, status }) => [id, status])).toEqual([["shell-1", "interrupted"], ["shell-2", "running"]])
   receive({ kind: "terminalHungup", terminalId: "shell-1" })
   expect(store.sessions.map(({ id }) => id)).toEqual(["shell-2"])
+})
+
+test("duplicate announcements and reconnects keep the same shell, and resize updates only its dimensions", async () => {
+  const store = setup()
+  receive({ kind: "terminalChanged", terminal: { ...shell } })
+  const sessions = store.sessions
+  const first = sessions[0]!
+  vi.spyOn(platformClient.terminal, "dial").mockResolvedValue({ ...shell })
+  vi.spyOn(TerminalClient.prototype, "subscribe").mockReturnValue(() => {})
+  vi.spyOn(TerminalClient.prototype, "call").mockResolvedValue({ ...shell })
+  const attachment = store.attach(shell.id, () => {})
+  await attachment.ready
+  attachment.detach()
+  receive({ kind: "terminalChanged", terminal: { ...shell } })
+  expect(store.sessions[0]).toBe(first)
+
+  const resized = { ...shell, cols: 100, rows: 32 }
+  receive({ kind: "terminalChanged", terminal: resized })
+  expect(store.sessions[0]).toBe(first)
+  expect(first).toEqual(resized)
+  const list = deferred<TerminalSummary[]>()
+  vi.spyOn(platformClient.terminal, "list").mockReturnValue(list.promise)
+  const refresh = store.refresh()
+  // Even redundant events must supersede an older list response.
+  receive({ kind: "terminalChanged", terminal: { ...resized } })
+  receive({ kind: "terminalHungup", terminalId: "deleted" })
+  list.resolve([shell, { ...shell, id: "deleted" }])
+  await refresh
+  expect(store.sessions).toBe(sessions)
+  expect(store.sessions[0]).toBe(first)
+  expect(store.sessions).toEqual([resized])
+  receive({ kind: "terminalChanged", terminal: { ...resized, status: "exited", exitCode: 0 } })
+  expect(store.sessions[0]).not.toBe(first)
+  expect(first.status).toBe("running")
+})
+
+test.each(["success", "failure"])("list invalidations coalesce into one follow-up after a pending read's %s", async result => {
+  const original = platformClient.terminal.onListChanged
+  let changed!: () => void
+  const unsubscribe = vi.fn()
+  platformClient.terminal.onListChanged = listener => { changed = listener; return unsubscribe }
+  try {
+    const first = deferred<TerminalSummary[]>()
+    const next = deferred<TerminalSummary[]>()
+    const list = vi.spyOn(platformClient.terminal, "list").mockReturnValueOnce(first.promise).mockReturnValueOnce(next.promise).mockResolvedValue([])
+    const dial = vi.spyOn(platformClient.terminal, "dial")
+    const owned = { ...shell, worktreeId: "31" }
+    const store = setup()
+    changed()
+    const opening = store.ensureWorktreeTerminal("31")
+    changed()
+    changed()
+    expect(list).toHaveBeenCalledOnce()
+    if (result === "success") first.resolve([])
+    else first.reject(new Error("Unavailable"))
+    await flushPromises()
+    expect(list).toHaveBeenCalledTimes(2)
+    const joined = store.refresh()
+    next.resolve([owned])
+    await expect(opening).resolves.toEqual(owned)
+    await joined
+    expect(dial).not.toHaveBeenCalled()
+    expect(store.error).toBeNull()
+    expect(store.sessions).toEqual([owned])
+    expect(list).toHaveBeenCalledTimes(2)
+
+    changed()
+    changed()
+    store.$dispose()
+    await flushPromises()
+    expect(unsubscribe).toHaveBeenCalledOnce()
+    expect(list).toHaveBeenCalledTimes(3)
+    expect(store.sessions).toEqual([owned])
+  } finally { platformClient.terminal.onListChanged = original }
 })
 
 test("opening an empty panel first discovers existing shells and shares pending creation on reopen", async () => {

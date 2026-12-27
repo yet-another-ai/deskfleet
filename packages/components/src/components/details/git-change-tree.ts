@@ -34,9 +34,7 @@ export interface ChangeTreeFilterOptions {
   regex?: boolean
 }
 
-function compareName(left: string, right: string): number {
-  return left.localeCompare(right, undefined, { numeric: true, sensitivity: "base" })
-}
+const compareName = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" }).compare
 
 function fileName(path: string): string {
   const index = path.lastIndexOf("/")

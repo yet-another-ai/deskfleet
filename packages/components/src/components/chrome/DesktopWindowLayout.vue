@@ -171,7 +171,8 @@ function tabContextState(params: IDockviewPanelHeaderProps) {
   const hasOtherClosable = panels.some(panel => panel.id !== params.api.id && isPanelClosable(panel.id))
   const hasRightClosable = index >= 0 && panels.slice(index + 1).some(panel => isPanelClosable(panel.id))
   const canSplit = panels.length > 1
-  const canPopoutTab = Boolean(props.canPopout) && (!layout.shellScope.chromeless || countVisiblePanels(api.value) > 1)
+  const canPopoutTab = Boolean(props.canPopout) && windowMap.value.get(params.api.id)?.canPopout !== false
+    && (!layout.shellScope.chromeless || countVisiblePanels(api.value) > 1)
   return { closable, hasOtherClosable, hasRightClosable, canSplit, canPopoutTab }
 }
 
@@ -402,10 +403,10 @@ watch(() => props.storageKey, () => {
 }, { flush: "sync" })
 
 watch(
-  () => [
-    props.windows.map(item => `${item.id}\0${item.title}\0${JSON.stringify(item.params ?? null)}`).join("\n"),
-    props.deferRemoval,
-  ] as const,
+  [
+    () => props.windows.map(item => `${item.id}\0${item.title}\0${item.renderer ?? ""}\0${JSON.stringify(item.params ?? null)}`).join("\n"),
+    () => props.deferRemoval,
+  ],
   () => syncWithWindows(),
 )
 

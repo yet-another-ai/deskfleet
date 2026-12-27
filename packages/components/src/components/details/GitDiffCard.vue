@@ -1,10 +1,12 @@
 <script setup lang="ts">
-import { computed, ref } from "vue"
+import type { DiffFile } from "@git-diff-view/vue"
+import { computed, ref, shallowRef, watch } from "vue"
 import { useI18n } from "vue-i18n"
 import type { GitFileChange, GitFileDiff } from "@deskfleet/protocol/git"
 import UiButton from "../common/UiButton.vue"
 import type { GitDiffCard } from "./git-diff-card.ts"
 import type { GitDiffCollapseReason } from "./git-diff-review.ts"
+import type { useGitDiffWorker } from "./useGitDiffWorker.ts"
 import GitDiffCardHeader from "./GitDiffCardHeader.vue"
 import GitDiffView from "./GitDiffView.vue"
 
@@ -13,6 +15,7 @@ const props = withDefaults(defineProps<{
   repositoryId: string
   expanded: boolean
   card?: GitDiffCard
+  prepare?: ReturnType<typeof useGitDiffWorker>
   connected: boolean
   panelError: string | null
   viewed?: boolean
@@ -26,10 +29,31 @@ const props = withDefaults(defineProps<{
   wrap: false,
   canViewFile: true,
 })
-const emit = defineEmits<{ toggle: []; "update:viewed": [value: boolean]; view: [] }>()
+const emit = defineEmits<{ toggle: []; "update:viewed": [value: boolean]; view: []; ready: [] }>()
 const { t } = useI18n()
 const element = ref<HTMLElement | null>(null)
-const diff = computed<GitFileDiff | null>(() => props.card?.diff ?? null)
+const rendered = shallowRef<{ diff: GitFileDiff; file?: DiffFile | null }>()
+const source = computed(() => props.expanded ? props.card?.diff : null)
+watch(source, (diff, _, onCleanup) => {
+  if (!diff) {
+    rendered.value = undefined
+    return
+  }
+  if (!props.prepare || diff.binary || !diff.patch) {
+    rendered.value = { diff }
+    return
+  }
+  // Keep the previous patch and its line numbers together during a refresh.
+  const cancel = props.prepare(diff, file => {
+    rendered.value = { diff, file }
+  })
+  if (cancel) onCleanup(cancel)
+}, { immediate: true })
+watch(() => rendered.value?.file, (file, _, onCleanup) => {
+  if (file) onCleanup(() => file.clear())
+}, { flush: "post", immediate: true })
+const loading = computed(() => !props.card || props.card.loading || Boolean(source.value && source.value !== rendered.value?.diff))
+watch(loading, busy => { if (!busy && props.expanded) emit("ready") }, { flush: "post" })
 defineExpose({ element })
 </script>
 
@@ -64,8 +88,9 @@ defineExpose({ element })
     </div>
     <GitDiffView
       v-if="expanded"
-      :diff="diff"
-      :loading="!card || card.loading"
+      :diff="rendered?.diff ?? null"
+      :diff-file="rendered?.file"
+      :loading="loading"
       :error="card?.error || panelError"
       :connected="connected"
       :view-mode="viewMode"

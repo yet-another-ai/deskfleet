@@ -398,6 +398,31 @@ test("an offer failure records a failed attempt without exporting its error", as
   expect(sink).toHaveBeenLastCalledWith({ name: "peer_connection", teamId: "team2", metadata: { feature: "agent", relay: "allowed", outcome: "failed" } })
 })
 
+test.each([false, true])("terminal hints refresh only the matching online registration's terminal list (managed sync %s)", async managed => {
+  const f = fixture({}, false, managed)
+  const hint = { type: "terminalsChanged", teamId: f.machine.teamId, machineId: f.machine.id } as const
+  const changed = vi.fn(), other = vi.fn()
+  const stop = f.remote.api.terminal.onListChanged!(changed)
+  f.emit(hint)
+  f.remote.updateMachine({ ...f.machine, online: true })
+  f.remote.api.catalog.onChanged(other)
+  f.remote.api.providers.onChanged(other)
+  f.emit({ ...hint, teamId: "another-team" })
+  f.emit({ ...hint, machineId: "another-machine" })
+  expect(changed).not.toHaveBeenCalled()
+  f.emit(hint)
+  await Promise.resolve()
+  expect(changed).toHaveBeenCalledOnce()
+  expect(other).not.toHaveBeenCalled()
+  f.emit({ type: "connection", connected: false })
+  f.emit(hint)
+  expect(changed).toHaveBeenCalledOnce()
+  stop()
+  f.remote.updateMachine({ ...f.machine, online: true }, true)
+  f.emit(hint)
+  expect(changed).toHaveBeenCalledOnce()
+})
+
 test("retains known terminal tabs during a daemon signaling outage", async () => {
   const f = fixture()
   const shells = [{ id: "shell1", status: "running" }]

@@ -490,6 +490,24 @@ pub async fn daemon_me(req: HttpRequest, s: web::Data<AppState>) -> Result<web::
     ))
 }
 
+/// Terminals live on the daemon. Only its authenticated registration can
+/// invalidate the list, and the server never needs shell metadata.
+pub async fn terminals_changed(
+    req: HttpRequest,
+    s: web::Data<AppState>,
+) -> Result<web::Json<Value>> {
+    let machine = auth::machine(&req, &s).await?.machine;
+    s.notify_team(
+        &machine.team_id,
+        ControlMessage::TerminalsChanged {
+            team_id: machine.team_id.clone(),
+            machine_id: machine.machine_id,
+        },
+    )
+    .await?;
+    Ok(web::Json(json!({})))
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DelegatedUser {

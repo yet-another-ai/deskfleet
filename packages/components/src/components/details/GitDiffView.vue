@@ -18,6 +18,8 @@ import { gitDiffHighlighter } from "./git-diff-highlighter.ts"
 
 const props = withDefaults(defineProps<{
   diff: GitFileDiff | null
+  /** A prebuilt review, or null for a plain diff if the worker failed. */
+  diffFile?: DiffFile | null
   loading: boolean
   error: string | null
   connected: boolean
@@ -250,13 +252,14 @@ const highlightStyle = computed(() => {
       <DiffView
         v-if="diffData"
         ref="diffView"
-        :data="diffData"
+        :data="diffFile ? undefined : diffData"
+        :diff-file="diffFile ?? undefined"
         :diff-view-mode="diffMode"
         :diff-view-wrap="wrap"
         :diff-view-theme="diffTheme"
         :diff-view-font-size="12"
-        :diff-view-highlight="true"
-        :register-highlighter="gitDiffHighlighter"
+        :diff-view-highlight="diffFile === undefined || !!diffFile?._getHighlighterName()"
+        :register-highlighter="diffFile ? undefined : gitDiffHighlighter"
         :initial-widget-state="inlineWidgetState"
         class="git-diff-view"
       >

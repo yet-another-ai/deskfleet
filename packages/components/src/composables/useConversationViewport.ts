@@ -1,8 +1,9 @@
-import { defaultRangeExtractor, elementScroll, measureElement, useVirtualizer, type Range } from "@tanstack/vue-virtual"
+import { defaultRangeExtractor, elementScroll, useVirtualizer, type Range } from "@tanstack/vue-virtual"
 import { useEventListener, useResizeObserver } from "@vueuse/core"
 import { computed, inject, nextTick, onScopeDispose, ref, useTemplateRef, watch, type InjectionKey, type Ref } from "vue"
 import type { TranscriptEntry } from "../services/agent-conversation.ts"
 import { rememberRowHeight, type ConversationReading } from "../stores/conversation-reading.ts"
+import { panelMeasurements } from "./panel-viewport.ts"
 
 type PageAnchor = "earlier" | "later" | { fromEnd: number }
 
@@ -74,7 +75,7 @@ export function useConversationViewport(
   useEventListener("afterprint", () => { nativePrint.value = false })
   function updateMargin() {
     const root = viewport.value
-    if (!root || !list.value) return
+    if (!root?.clientHeight || !list.value) return
     margin.value = Math.round(list.value.getBoundingClientRect().top - root.getBoundingClientRect().top + root.scrollTop)
   }
   useResizeObserver(() => list.value?.parentElement, updateMargin)
@@ -100,12 +101,10 @@ export function useConversationViewport(
         const visible = defaultRangeExtractor(range)
         return extra.length ? [...new Set([...visible, ...extra])].sort((a, b) => a - b) : visible
       },
-      measureElement(element: HTMLLIElement, entry: ResizeObserverEntry | undefined, instance: Parameters<typeof measureElement<HTMLLIElement>>[2]) {
-        const height = measureElement(element, entry, instance)
+      ...panelMeasurements<HTMLLIElement>("li[data-conversation-row][data-index]", (element, height) => {
         const id = element.dataset.conversationRow
-        if (id && height) rememberRowHeight(remembered, id, height)
-        return height
-      },
+        if (id) rememberRowHeight(remembered, id, height)
+      }),
     }
   })
   const virtualizer = useVirtualizer<HTMLElement, HTMLLIElement>(options)

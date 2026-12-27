@@ -250,6 +250,41 @@ test("keeps the file tree collapsed until toggled, then jumps to that file's dif
   expect(cards.get('[data-kind="staged"] button').attributes("aria-expanded")).toBe("true")
 })
 
+test("bounds the initial mount of a large review and keeps totals, search and the active editor available", async () => {
+  const changes = Array.from({ length: 300 }, (_, i) => change({ path: `src/file${i}.ts` }))
+  state.snapshot.value = {
+    sessionId: "11",
+    repositories: [{ id: "repo", root: "/code/repo", branch: "main", head: "abc", changes }],
+    directories: [],
+  }
+  const pinia = createPinia()
+  const comments = useInlineCommentsStore(pinia)
+  const view = mount(GitChanges, { props: { sessionId: "11", enabled: true }, global: { ...global, plugins: [pinia, i18n] } })
+  wrappers.push(view)
+  await view.get("[data-git-tree-toggle]").trigger("click")
+  const cards = view.get("[data-git-cards]")
+  const tree = view.get("[data-git-tree]")
+  expect(view.get("[data-git-files-count]").text()).toBe("300 changed files")
+  expect(tree.get("[data-git-group-count]").text()).toBe("300")
+  const mounted = cards.findAll("article").length
+  expect(mounted).toBeGreaterThan(0)
+  expect(mounted).toBeLessThan(30)
+  expect(tree.findAll("button[data-git-path]").length).toBeLessThan(30)
+  const last = 'article[data-git-path="src/file299.ts"]'
+  expect(cards.find(last).exists()).toBe(false)
+  await tree.get('input[aria-label="Filter files"]').setValue("file299")
+  expect(tree.get('button[data-git-path="src/file299.ts"]').text()).toContain("file299.ts")
+
+  // An editor outside the current range must not pull in every intervening file.
+  comments.createThread({ ...reviewThread("src/file299.ts", "unstaged", "L2"), sessionId: "11" })
+  await nextTick()
+  expect(cards.find(last).exists()).toBe(true)
+  expect(cards.findAll("article")).toHaveLength(mounted + 1)
+  comments.activeThreadId = null
+  await nextTick()
+  expect(cards.find(last).exists()).toBe(false)
+})
+
 test("opens the file tree by default on wide panels with a resizable splitter and search filtering", async () => {
   state.snapshot.value = {
     sessionId: "11",
@@ -379,7 +414,7 @@ test("defaults to base branch mode without live-updating copy and toggles to unc
   expect(view.get('[data-kind="branch"] button').attributes("aria-expanded")).toBe("false")
 })
 
-test("auto-expands small files in view while keeping large, generated, and deleted files behind Load diff", async () => {
+test("auto-expands one small file per layout and keeps large, generated, and deleted files behind Load diff", async () => {
   const observers: { callback: IntersectionObserverCallback; rootMargin?: string }[] = []
   const original = globalThis.IntersectionObserver
   vi.stubGlobal("IntersectionObserver", class {
@@ -405,6 +440,7 @@ test("auto-expands small files in view while keeping large, generated, and delet
           change({ path: "src/large.ts", additions: 401, deletions: 0 }),
           change({ path: "pnpm-lock.yaml", additions: 3, deletions: 0 }),
           change({ path: "src/removed.ts", status: "deleted", additions: 0, deletions: 10 }),
+          change({ path: "src/next.ts" }),
         ],
       }],
       directories: [],
@@ -419,7 +455,8 @@ test("auto-expands small files in view while keeping large, generated, and delet
     const large = cards.get('article[data-git-path="src/large.ts"]')
     const lock = cards.get('article[data-git-path="pnpm-lock.yaml"]')
     const deleted = cards.get('article[data-git-path="src/removed.ts"]')
-    auto!([small, large, lock, deleted].map(article => entry(article.element)), {} as IntersectionObserver)
+    const next = cards.get('article[data-git-path="src/next.ts"]')
+    auto!([small, large, lock, deleted, next].map(article => entry(article.element)), {} as IntersectionObserver)
     await flushPromises()
     expect(state.expand).toHaveBeenCalledTimes(1)
     expect(state.expand).toHaveBeenCalledWith("repo", expect.objectContaining({ path: "src/small.ts" }))
@@ -428,6 +465,20 @@ test("auto-expands small files in view while keeping large, generated, and delet
     expect(large.get("[data-git-diff-prompt]").text()).toContain("Large diff hidden")
     expect(lock.get("[data-git-diff-prompt]").text()).toContain("lockfile diff hidden")
     expect(deleted.get("[data-git-diff-prompt]").text()).toContain("Deleted file diff hidden")
+    storeCard(fileDiff({ path: "src/small.ts", patch: "" }))
+    await flushPromises()
+    const afterLayout = observers.at(-1)!.callback
+    afterLayout([{ ...entry(next.element), isIntersecting: false }], {} as IntersectionObserver)
+    expect(state.expand).toHaveBeenCalledTimes(1)
+    afterLayout([entry(next.element)], {} as IntersectionObserver)
+    expect(state.expand).toHaveBeenLastCalledWith("repo", expect.objectContaining({ path: "src/next.ts" }))
+    storeCard(fileDiff({ path: "src/next.ts", oldContent: "line\n".repeat(41_000) }))
+    await flushPromises()
+    expect(next.attributes("data-git-diff")).toBeUndefined()
+    expect(next.get("[data-git-diff-prompt]").text()).toContain("Large diff hidden")
+    state.cards.value = new Map()
+    await next.get("[data-git-load-diff]").trigger("click")
+    expect(next.attributes("data-git-diff")).toBe("unstaged")
     await large.get("[data-git-load-diff]").trigger("click")
     await flushPromises()
     expect(state.expand).toHaveBeenLastCalledWith("repo", expect.objectContaining({ path: "src/large.ts" }))

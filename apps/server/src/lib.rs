@@ -262,6 +262,10 @@ pub fn configure(config: &mut ServiceConfig) {
                 web::post().to(api::authorize_delegation),
             )
             .route("/daemon/catalog", web::post().to(api::sync_catalog))
+            .route(
+                "/daemon/terminals-changed",
+                web::post().to(api::terminals_changed),
+            )
             .route("/daemon/session-heads", web::post().to(history::sync_heads))
             .route(
                 "/daemon/history/batch",

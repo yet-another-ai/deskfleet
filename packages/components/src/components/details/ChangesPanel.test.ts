@@ -12,7 +12,7 @@ const stop = vi.fn()
 const service = reactive({
   state: "connected",
   sessions: { "30": agentSnapshot().session },
-  gitStatus: vi.fn(async () => ({ sessionId: "30", directories: [], repositories: [] })),
+  gitStatus: vi.fn(async (sessionId: string) => ({ sessionId, directories: [], repositories: [] })),
   gitDiff: vi.fn(),
   watchGit: vi.fn(async () => stop),
 })
@@ -24,6 +24,7 @@ let pinia: ReturnType<typeof createPinia> | undefined
 beforeEach(() => {
   window.localStorage.clear()
   pinia = createPinia()
+  context.value.session.id = "30"
   service.sessions["30"] = agentSnapshot().session
   service.gitStatus.mockClear()
   service.watchGit.mockClear()
@@ -36,6 +37,34 @@ afterEach(async () => {
   pinia = undefined
   await router.replace("/")
   vi.restoreAllMocks()
+})
+
+test("a hidden Changes tab keeps the current review but waits to load a different Session", async () => {
+  const wrapper = mount(ChangesPanel, { props: { active: false }, global: { plugins: [pinia!, i18n] } })
+  unmount = () => wrapper.unmount()
+  await flushPromises()
+  expect(service.watchGit).not.toHaveBeenCalled()
+
+  await wrapper.setProps({ active: true })
+  await flushPromises()
+  expect(service.watchGit).toHaveBeenCalledOnce()
+  await wrapper.get("[data-git-tree-toggle]").trigger("click")
+  await wrapper.setProps({ active: false })
+  await wrapper.setProps({ active: true })
+  expect(wrapper.find("[data-git-tree]").exists()).toBe(true)
+  expect(service.watchGit).toHaveBeenCalledOnce()
+
+  await wrapper.setProps({ active: false })
+  context.value.session.id = "31"
+  await flushPromises()
+  expect(stop).toHaveBeenCalledOnce()
+  expect(service.watchGit).toHaveBeenCalledOnce()
+  expect(service.gitStatus).toHaveBeenCalledOnce()
+  expect(wrapper.find("[data-git-tree-toggle]").exists()).toBe(false)
+  await wrapper.setProps({ active: true })
+  await flushPromises()
+  expect(service.gitStatus).toHaveBeenLastCalledWith("31", false, "base")
+  expect(wrapper.find("[data-git-tree]").exists()).toBe(false)
 })
 
 test("archiving and restoring the same Session release and recreate Git observation", async () => {

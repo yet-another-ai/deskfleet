@@ -72,6 +72,57 @@ test("refreshes status and every open diff even when file status and line counts
   expect(patch("second.txt")).toBe("+later")
 })
 
+test("rereads open diffs without replacing identical cards and publishes context-only edits", async () => {
+  const ignoreWhitespace = ref(false)
+  const { git } = setup("base", { includeContext: true, ignoreWhitespace })
+  const key = gitDiffCardKey("repo", change.path, change.kind)
+  let newContent = "first\ncontext"
+  service.gitDiff.mockImplementation(async request => ({
+    ...request, patch: "+first", binary: false, truncated: false, oldContent: "context", newContent,
+  }))
+  await flushPromises()
+  git.expand("repo", change)
+  await flushPromises()
+  const cards = git.cards.value
+  changed()
+  await vi.advanceTimersByTimeAsync(300)
+  expect(service.gitDiff).toHaveBeenCalledTimes(2)
+  expect(git.cards.value).toBe(cards)
+
+  newContent = "first\nupdated context"
+  changed()
+  await vi.advanceTimersByTimeAsync(300)
+  expect(git.cards.value.get(key)?.diff?.newContent).toBe(newContent)
+  expect(git.cards.value.get(key)?.request).toBe(cards.get(key)?.request)
+
+  ignoreWhitespace.value = true
+  await flushPromises()
+  expect(git.cards.value.get(key)).toMatchObject({ loading: false, diff: { ignoreWhitespace: true, newContent } })
+})
+
+test("clears stale diff errors on an identical response and publishes new truncation flags", async () => {
+  const { git } = setup()
+  const key = gitDiffCardKey("repo", change.path, change.kind)
+  await flushPromises()
+  git.expand("repo", change)
+  await flushPromises()
+  const diff = git.cards.value.get(key)!.diff!
+  service.gitDiff.mockRejectedValueOnce(new Error("Read failed"))
+  changed()
+  await vi.advanceTimersByTimeAsync(300)
+  expect(git.cards.value.get(key)?.error).toBe("Read failed")
+  expect(git.cards.value.get(key)?.diff).toBe(diff)
+  changed()
+  await vi.advanceTimersByTimeAsync(300)
+  expect(git.cards.value.get(key)).toMatchObject({ error: null, loading: false })
+  expect(git.cards.value.get(key)?.diff).toBe(diff)
+
+  service.gitDiff.mockResolvedValueOnce({ ...diff, truncated: true })
+  changed()
+  await vi.advanceTimersByTimeAsync(300)
+  expect(git.cards.value.get(key)?.diff?.truncated).toBe(true)
+})
+
 test("serializes invalidations and stops reads when its scope is disposed", async () => {
   const result = deferred<GitStatusSnapshot>()
   service.gitStatus.mockReturnValue(result.promise)

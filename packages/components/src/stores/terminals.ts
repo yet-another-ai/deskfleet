@@ -26,6 +26,18 @@ export interface TerminalAttachment {
   detach(): void
 }
 
+// Resize events may arrive both on the channel and via a list refresh. Keep
+// the tab and ownership lists stable, but replace lifecycle changes so exit
+// observers can compare the previous status with the new one.
+function reconcileShell(previous: TerminalSummary | undefined, next: TerminalSummary): TerminalSummary {
+  if (!previous || previous.title !== next.title || previous.cwd !== next.cwd
+    || previous.kind !== next.kind || previous.worktreeId !== next.worktreeId
+    || previous.status !== next.status || previous.exitCode !== next.exitCode) return { ...next }
+  if (previous.cols !== next.cols) previous.cols = next.cols
+  if (previous.rows !== next.rows) previous.rows = next.rows
+  return previous
+}
+
 /** Shell lifecycle uses signaling; Mux gives each terminal its own stream on one peer. */
 export const useTerminalsStore = defineStore("terminals", () => {
   const platformClient = useMachineClient()
@@ -49,10 +61,17 @@ export const useTerminalsStore = defineStore("terminals", () => {
   const attachments = new Map<string, TerminalAttachment>()
   let refreshing: Promise<void> | null = null
   let refreshChanges: Map<string, TerminalSummary | null> | null = null
+  let refreshRequested = false
+  let disposed = false
   const opening = new Map<string, Promise<TerminalSummary>>()
   const unsubscribe = platformClient.terminal.onSessionEvent((event) => {
     if (event.kind === "terminalChanged") remember(event.terminal)
     else forget(event.terminalId)
+  })
+  const unsubscribeList = platformClient.terminal.onListChanged?.(() => {
+    // A notification carries no shell to merge into an in-flight snapshot.
+    if (refreshing) refreshRequested = true
+    else void refresh()
   })
 
   function transportStatus(sessionId: string): TerminalTransportStatus {
@@ -82,46 +101,63 @@ export const useTerminalsStore = defineStore("terminals", () => {
   function remember(summary: TerminalSummary): TerminalSummary {
     refreshChanges?.set(summary.id, summary)
     const index = sessions.value.findIndex(({ id }) => id === summary.id)
-    if (index === -1) sessions.value.push(summary)
-    else sessions.value[index] = summary
+    const previous = sessions.value[index]
+    const next = reconcileShell(previous, summary)
+    if (index === -1) sessions.value.push(next)
+    else if (previous !== next) sessions.value[index] = next
     return summary
   }
 
   function forget(sessionId: string): void {
     refreshChanges?.set(sessionId, null)
-    sessions.value = sessions.value.filter(({ id }) => id !== sessionId)
+    const next = sessions.value.filter(({ id }) => id !== sessionId)
+    if (next.length !== sessions.value.length) sessions.value = next
   }
 
   function refresh(): Promise<void> {
+    if (disposed) return Promise.resolve()
     if (refreshing) return refreshing
     const changes = new Map<string, TerminalSummary | null>()
     refreshChanges = changes
     refreshing = platformClient.terminal.list().then((result) => {
+      if (disposed) return
       // Events and completed commands received after the request supersede its snapshot.
       const merged = new Map(result.map(summary => [summary.id, summary]))
       for (const [id, summary] of changes) {
         if (summary) merged.set(id, summary)
         else merged.delete(id)
       }
-      sessions.value = [...merged.values()]
+      const previous = new Map(sessions.value.map(summary => [summary.id, summary]))
+      const next = Array.from(merged.values(), summary => reconcileShell(previous.get(summary.id), summary))
+      if (next.length !== sessions.value.length || next.some((summary, index) => summary !== sessions.value[index])) {
+        sessions.value = next
+      }
       loaded.value = true
       error.value = null
       relayDeniedReason.value = undefined
     }).catch((reason: unknown) => {
+      if (disposed) return
       error.value = reason instanceof Error ? reason.message : String(reason)
       relayDeniedReason.value = undefined
-    }).finally(() => { refreshing = null; refreshChanges = null })
+    }).finally(() => {
+      refreshing = null
+      refreshChanges = null
+      if (refreshRequested && !disposed) {
+        refreshRequested = false
+        return refresh()
+      }
+    })
     return refreshing
   }
 
   /** A `worktreeId` makes the terminal its Session's; without `cwd` it starts in the Worktree's first directory. */
-  async function create(options: { cwd?: string; worktreeId?: string; cols?: number; rows?: number } = {}): Promise<TerminalSummary> {
+  async function create(options: { terminalId?: string; cwd?: string; worktreeId?: string; cols?: number; rows?: number } = {}): Promise<TerminalSummary> {
     error.value = null
     relayDeniedReason.value = undefined
     const track = captureAnalyticsContext()
     const { cols = 80, rows = 24, cwd, worktreeId } = options
     const summary = remember(await platformClient.terminal.dial({
-      mode: "create", terminalId: crypto.randomUUID(), cols, rows,
+      mode: "create", terminalId: options.terminalId ?? crypto.randomUUID(), cols, rows,
       ...(cwd === undefined ? {} : { cwd }), ...(worktreeId === undefined ? {} : { worktreeId }),
     }))
     if (worktreeId !== undefined) selected.value[worktreeId] = summary.id
@@ -209,6 +245,11 @@ export const useTerminalsStore = defineStore("terminals", () => {
     error.value = null
     relayDeniedReason.value = undefined
   }
-  onScopeDispose(() => { unsubscribe(); closeTransport() })
+  onScopeDispose(() => {
+    disposed = true
+    unsubscribeList?.()
+    unsubscribe()
+    closeTransport()
+  })
   return { sessions, loaded, state, error, relayDeniedReason, selected, titles, transportStatus, refresh, create, ensureWorktreeTerminal, attach, hangup, closeTransport }
 })

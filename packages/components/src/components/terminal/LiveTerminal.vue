@@ -255,6 +255,7 @@ defineExpose({ snapshot })
     <div class="min-h-0 flex-1 overflow-clip bg-ui-terminal">
       <TerminalSurface
         ref="surface"
+        defer-open
         tools
         :writable="writable"
         :interactive="live"

@@ -1,10 +1,18 @@
 import { useDebounceFn, useDocumentVisibility, watchImmediate } from "@vueuse/core"
 import { computed, onScopeDispose, ref, shallowRef, toValue, watch, type MaybeRefOrGetter } from "vue"
-import type { GitChangeKind, GitChangesMode, GitDiffRequest, GitFileChange, GitStatusSnapshot } from "@deskfleet/protocol/git"
+import type { GitChangeKind, GitChangesMode, GitDiffRequest, GitFileChange, GitFileDiff, GitStatusSnapshot } from "@deskfleet/protocol/git"
 import { gitDiffCardKey, type GitDiffCard } from "../components/details/git-diff-card.ts"
 import { useAgentSessionsStore } from "../stores/agent-sessions.ts"
 
 const message = (reason: unknown) => reason instanceof Error ? reason.message : String(reason)
+
+// GitFileDiff is flat. Compare the actual response, including context and
+// request flags, without serializing large patches or rebuilding unchanged views.
+function sameDiff(previous: GitFileDiff | null, next: GitFileDiff): boolean {
+  if (!previous) return false
+  const keys = Object.keys(previous) as (keyof GitFileDiff)[]
+  return keys.length === Object.keys(next).length && keys.every(key => Object.hasOwn(next, key) && previous[key] === next[key])
+}
 
 export { gitDiffCardKey, type GitDiffCard }
 
@@ -83,13 +91,15 @@ export function useSessionGit(
     }
   }
   async function readCard(key: string, request: GitDiffRequest, token: object): Promise<void> {
-    function publish(update: Partial<GitDiffCard>): void {
+    function publish(error: string | null, result?: GitFileDiff): void {
       const latest = cards.value.get(key)
       if (disposed || pendingCards.get(key) !== token || latest?.request !== request || queuedCards.has(key)) return
-      putCard(key, { ...latest, ...update, loading: false })
+      const diff = result && !sameDiff(latest.diff, result) ? result : latest.diff
+      if (!latest.loading && latest.error === error && latest.diff === diff) return
+      putCard(key, { request, diff, loading: false, error })
     }
-    try { publish({ diff: await agents.gitDiff(request), error: null }) }
-    catch (reason) { publish({ error: message(reason) }) }
+    try { publish(null, await agents.gitDiff(request)) }
+    catch (reason) { publish(message(reason)) }
     finally {
       if (pendingCards.get(key) === token) {
         pendingCards.delete(key)

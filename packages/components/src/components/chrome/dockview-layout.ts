@@ -92,7 +92,7 @@ export function syncPanelMetadata(panel: IDockviewPanel, item: WindowItem): bool
     panel.api.setTitle(item.title)
     changed = true
   }
-  if (item.renderer) panel.api.setRenderer(item.renderer)
+  if (item.renderer && panel.api.renderer !== item.renderer) panel.api.setRenderer(item.renderer)
   if (item.params && JSON.stringify(panel.params ?? {}) !== JSON.stringify(item.params)) {
     panel.api.updateParameters(item.params)
     changed = true
