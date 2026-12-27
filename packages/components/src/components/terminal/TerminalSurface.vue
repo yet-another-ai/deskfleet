@@ -11,13 +11,15 @@ import { storeToRefs } from "pinia"
 import { computed, onBeforeUnmount, onMounted, onUnmounted, ref, shallowRef, useTemplateRef, watch } from "vue"
 import { useI18n } from "vue-i18n"
 import { DEFAULT_TERMINAL_FONT } from "@deskfleet/client/appearance"
+import type { TerminalKeyboardInputEvent } from "@deskfleet/client/terminal-keyboard"
 import type { TerminalColors } from "@deskfleet/client/terminal-theme"
 import { usePlatformClient } from "../../composables/usePlatformClient.ts"
+import { terminalKeyboardApiKey, useOptionalPluginService } from "../../sdk/index.ts"
 import { yieldToMain } from "../../services/yield-to-main.ts"
 import { useAppearanceStore } from "../../stores/appearance.ts"
 import UiContextMenu from "../common/UiContextMenu.vue"
 import { copyClipboardText, UiMenuItem, UiMenuSeparator } from "../common/ui-menu.ts"
-import { terminalKey, terminalShortcut, unreliableKeyCode } from "./terminal-keys.ts"
+import { encodeKey, terminalKey, terminalShortcut, unreliableKeyCode } from "./terminal-keys.ts"
 import TerminalTextOverlay from "./TerminalTextOverlay.vue"
 import TerminalToolbar from "./TerminalToolbar.vue"
 
@@ -59,6 +61,7 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 const client = usePlatformClient()
+const nativeKeyboard = useOptionalPluginService(terminalKeyboardApiKey)
 const container = useTemplateRef<HTMLDivElement>("container")
 const toolbar = useTemplateRef<InstanceType<typeof TerminalToolbar>>("toolbar")
 const { terminalFont, terminalLigatures, terminalTheme } = storeToRefs(useAppearanceStore())
@@ -159,12 +162,17 @@ function onSurfaceClick(): void {
   const refocus = tapRefocusIme
   tapRefocusIme = null
   if (refocus === null || !canWrite.value || textSelectOpen.value || toolbar.value?.searchOpen || !terminal.textarea) return
+  if (nativeKeyboard?.ownsFocus) {
+    setNativeTerminalFocus(true, true)
+    return
+  }
   // Blink and WebKit ignore focus() when the hidden textarea is already activeElement after dismissing the keyboard.
   if (refocus && document.activeElement === terminal.textarea && !isSoftKeyboardOpen()) terminal.textarea.blur()
   if (document.activeElement !== terminal.textarea) terminal.focus()
 }
 function openTextSelect(touchPointerId: number | null = null): void {
   cancelTouchGesture()
+  if (nativeKeyboard?.ownsFocus) setNativeTerminalFocus(false)
   if (document.activeElement instanceof HTMLElement && container.value?.contains(document.activeElement)) document.activeElement.blur()
   if (touchPointerId !== null) {
     entryTouchPointerId = touchPointerId
@@ -228,19 +236,8 @@ terminal.attachCustomKeyEventHandler(event => {
     event.preventDefault()
     return false
   }
-  if (props.tools && (event.ctrlKey || event.metaKey) && !event.altKey && key.toLowerCase() === "f") {
-    if (event.type === "keydown") {
-      event.preventDefault()
-      void toolbar.value?.openSearch()
-    }
-    return false
-  }
-
-  if (event.ctrlKey && !event.altKey && key === "c" && terminal.hasSelection()) {
-    if (event.type === "keydown") {
-      event.preventDefault()
-      void navigator.clipboard?.writeText(terminal.getSelection())?.catch(() => {})
-    }
+  if (handleTerminalCommandShortcut(key, { ctrl: event.ctrlKey, alt: event.altKey, meta: event.metaKey }, { execute: event.type === "keydown" })) {
+    if (event.type === "keydown") event.preventDefault()
     return false
   }
 
@@ -257,13 +254,38 @@ terminal.attachCustomKeyEventHandler(event => {
     return false
   }
 
-  const cursor = !event.ctrlKey && !event.shiftKey && event.altKey !== event.metaKey
-    ? CURSOR_SEQUENCES[key]
-    : undefined
-  const sequence = cursor ? (event.metaKey ? cursor.meta : cursor.alt)
-    : logicalKeys && canWrite.value ? terminalShortcut(event, key, terminal.modes.applicationCursorKeysMode) : undefined
+  const sequence = resolveCursorSequence(key, event.ctrlKey, event.altKey, event.shiftKey, event.metaKey)
+    ?? (logicalKeys && canWrite.value ? terminalShortcut(event, key, terminal.modes.applicationCursorKeysMode) : undefined)
   return sequence === undefined || sendShortcut(event, sequence)
 })
+
+function resolveCursorSequence(key: string, ctrl: boolean, alt: boolean, shift: boolean, meta: boolean): string | undefined {
+  if (ctrl || shift || alt === meta) return undefined
+  const cursor = CURSOR_SEQUENCES[key]
+  return cursor ? (meta ? cursor.meta : cursor.alt) : undefined
+}
+
+function handleTerminalCommandShortcut(
+  key: string,
+  modifiers: { ctrl: boolean; alt: boolean; meta: boolean },
+  options?: { execute?: boolean; allowMetaCopy?: boolean },
+): boolean {
+  const execute = options?.execute ?? true
+  const lowered = key.toLowerCase()
+  if (props.tools && (modifiers.ctrl || modifiers.meta) && !modifiers.alt && lowered === "f") {
+    if (execute) {
+      setNativeTerminalFocus(false)
+      void toolbar.value?.openSearch()
+    }
+    return true
+  }
+  const copyKey = modifiers.ctrl ? key === "c" : Boolean(options?.allowMetaCopy && modifiers.meta && lowered === "c")
+  if (copyKey && !modifiers.alt && terminal.hasSelection()) {
+    if (execute) void navigator.clipboard?.writeText(terminal.getSelection())?.catch(() => {})
+    return true
+  }
+  return false
+}
 
 function sendShortcut(event: KeyboardEvent, sequence: string): false {
   if (event.type === "keydown") {
@@ -338,12 +360,77 @@ const input = terminal.onData((data) => {
 })
 const resize = terminal.onResize((size) => emit("resize", size))
 const title = terminal.onTitleChange((value) => emit("title", value))
+let nativeKeyboardActive = false
+let unsubscribeNativeKeyboard: (() => void) | undefined
+let textareaFocusCleanup: (() => void) | undefined
+
+function dispatchSyntheticTerminalFocus(focused: boolean): void {
+  if (!terminal.textarea || typeof FocusEvent === "undefined") return
+  terminal.textarea.dispatchEvent(new FocusEvent(focused ? "focus" : "blur"))
+}
+
+function setNativeKeyboardActive(active: boolean, force = false): void {
+  if (!nativeKeyboard || (!force && nativeKeyboardActive === active)) return
+  nativeKeyboardActive = active
+  void nativeKeyboard.setActive(active).catch(() => {})
+}
+
+function setNativeTerminalFocus(focused: boolean, force = false): void {
+  if (!nativeKeyboard?.ownsFocus) return
+  const changed = nativeKeyboardActive !== focused
+  if (changed) dispatchSyntheticTerminalFocus(focused)
+  setNativeKeyboardActive(focused, force)
+}
+
+function handleNativeKeyboardEvent(event: TerminalKeyboardInputEvent): void {
+  if (event.kind === "blur") {
+    if (nativeKeyboardActive) {
+      nativeKeyboardActive = false
+      dispatchSyntheticTerminalFocus(false)
+    }
+    return
+  }
+  if (event.kind === "paste") {
+    if (canWrite.value && event.text) terminal.paste(event.text)
+    return
+  }
+  if (event.kind === "text") {
+    if (canWrite.value && event.text) terminal.input(event.text)
+    return
+  }
+  const ctrl = Boolean(event.ctrl)
+  const alt = Boolean(event.alt)
+  const shift = Boolean(event.shift)
+  const meta = Boolean(event.meta)
+  if (handleTerminalCommandShortcut(event.key, { ctrl, alt, meta }, { allowMetaCopy: true })) return
+  if (meta && !ctrl && !alt && event.key.toLowerCase() === "v") {
+    void pasteToTerminal()
+    return
+  }
+  if (!canWrite.value) return
+  const sequence = resolveCursorSequence(event.key, ctrl, alt, shift, meta)
+    ?? encodeKey(event.key, ctrl, alt, terminal.modes.applicationCursorKeysMode, shift)
+  terminal.input(sequence)
+}
+
 function focus(): void {
   // Finishing a replay must not redirect an in-progress search or text selection into shell input.
-  if (!toolbar.value?.searchOpen && !textSelectOpen.value) terminal.focus()
+  if (toolbar.value?.searchOpen || textSelectOpen.value) return
+  if (nativeKeyboard?.ownsFocus) {
+    if (canWrite.value) setNativeTerminalFocus(true, true)
+    return
+  }
+  terminal.focus()
 }
 watch(canWrite, (writable) => {
   terminal.options.disableStdin = !writable
+  if (!writable) {
+    if (nativeKeyboard?.ownsFocus) setNativeTerminalFocus(false)
+    else setNativeKeyboardActive(false)
+  }
+})
+watch(() => toolbar.value?.searchOpen, (open) => {
+  if (open && nativeKeyboard?.ownsFocus) setNativeTerminalFocus(false)
 })
 watch(() => props.interactive, (interactive) => {
   terminal.options.cursorBlink = interactive ?? false
@@ -371,6 +458,36 @@ onMounted(async () => {
   terminal.open(container.value)
   if (props.deferOpen) await yieldToMain()
   if (!container.value) return
+  const textarea = terminal.textarea
+  if (textarea) {
+    textarea.lang = "en"
+    if (nativeKeyboard?.ownsFocus) {
+      // Keep WKWebView's hidden textarea out of the responder chain so iOS's native
+      // ASCII-capable UITextView owns keyboard focus without WebView keyboard flicker.
+      textarea.readOnly = true
+      textarea.inputMode = "none"
+      textarea.tabIndex = -1
+      textarea.focus = () => {
+        if (canWrite.value) focus()
+      }
+      const onFocusIn = (event: FocusEvent) => {
+        if (event.target !== textarea) setNativeTerminalFocus(false)
+      }
+      document.addEventListener("focusin", onFocusIn)
+      textareaFocusCleanup = () => { document.removeEventListener("focusin", onFocusIn) }
+      unsubscribeNativeKeyboard = nativeKeyboard.onInput?.(handleNativeKeyboardEvent)
+    } else if (nativeKeyboard) {
+      const onTextareaFocus = () => { if (canWrite.value) setNativeKeyboardActive(true) }
+      const onTextareaBlur = () => { setNativeKeyboardActive(false) }
+      textarea.addEventListener("focus", onTextareaFocus)
+      textarea.addEventListener("blur", onTextareaBlur)
+      textareaFocusCleanup = () => {
+        textarea.removeEventListener("focus", onTextareaFocus)
+        textarea.removeEventListener("blur", onTextareaBlur)
+      }
+      if (document.activeElement === textarea && canWrite.value) setNativeKeyboardActive(true)
+    }
+  }
   // WebGL needs the opened terminal element; attach before ligatures so joiners bind to the active renderer.
   attachWebglRenderer()
   attachImageAddon()
@@ -390,6 +507,12 @@ onBeforeUnmount(() => {
   stopLongPress()
   clearEntryTouchWait()
   activeTouchPointers.clear()
+  textareaFocusCleanup?.()
+  textareaFocusCleanup = undefined
+  unsubscribeNativeKeyboard?.()
+  unsubscribeNativeKeyboard = undefined
+  if (nativeKeyboard?.ownsFocus) setNativeTerminalFocus(false)
+  else setNativeKeyboardActive(false)
   // TerminalWorkspace remounts this surface on tab switches; release GPU and image caches before GC.
   releaseImageAddon()
   // Deregister joiners while the renderer is alive; xterm disposes its core before addons.

@@ -103,6 +103,7 @@ public class DeskFleetBridge: CAPPlugin, CAPBridgedPlugin, ASWebAuthenticationPr
         CAPPluginMethod(name: "capturePage", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "shareFile", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setSelectionMenu", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "setTerminalKeyboard", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "windowBootstrap", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "openSessionWindow", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "getAppIcon", returnType: CAPPluginReturnPromise),
@@ -124,6 +125,7 @@ public class DeskFleetBridge: CAPPlugin, CAPBridgedPlugin, ASWebAuthenticationPr
     private let localFiles = LocalFilesBridge()
     private let shareInbox = ShareInboxBridge()
     private let secondaryClickBridge = WebViewSecondaryClickBridge()
+    private var terminalKeyboard: TerminalKeyboard?
 
     public override func load() {
         super.load()
@@ -186,6 +188,34 @@ public class DeskFleetBridge: CAPPlugin, CAPBridgedPlugin, ASWebAuthenticationPr
         )
         DispatchQueue.main.async { [weak self] in
             (self?.bridge?.webView as? DeskFleetWebView)?.selectionMenuConfig = config
+            call.resolve()
+        }
+    }
+
+    @objc func setTerminalKeyboard(_ call: CAPPluginCall) {
+        let active = call.getBool("active") ?? false
+        DispatchQueue.main.async { [weak self] in
+            guard let self else {
+                call.resolve()
+                return
+            }
+            if active {
+                guard let hostView = self.bridge?.viewController?.view ?? self.bridge?.webView else {
+                    call.resolve()
+                    return
+                }
+                let keyboard = self.terminalKeyboard ?? {
+                    let created = TerminalKeyboard()
+                    created.onEvent = { [weak self] payload in
+                        self?.notifyListeners("terminalKeyboardEvent", data: payload)
+                    }
+                    self.terminalKeyboard = created
+                    return created
+                }()
+                keyboard.activate(in: hostView)
+            } else {
+                self.terminalKeyboard?.deactivate()
+            }
             call.resolve()
         }
     }

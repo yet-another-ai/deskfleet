@@ -11,6 +11,7 @@ export {
   pluginEventPrefix,
   pluginStorageKey,
   portsApiKey,
+  terminalKeyboardApiKey,
   type KeyValueStorageLike,
   type PluginApiMethods,
   type PluginClientEventa,

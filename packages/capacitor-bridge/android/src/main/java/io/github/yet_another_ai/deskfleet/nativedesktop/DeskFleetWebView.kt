@@ -2,11 +2,16 @@ package io.github.yet_another_ai.deskfleet.nativedesktop
 
 import android.content.Context
 import android.graphics.Rect
+import android.os.LocaleList
+import android.text.InputType
 import android.util.AttributeSet
 import android.view.ActionMode
 import android.view.Menu
 import android.view.MenuItem
 import android.view.View
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
+import android.view.inputmethod.InputMethodManager
 import com.getcapacitor.CapacitorWebView
 import org.json.JSONArray
 
@@ -41,16 +46,55 @@ internal fun decodeJsSelectionString(raw: String?): String? {
     }.getOrNull()
 }
 
+internal object TerminalKeyboardEditorConfig {
+    const val TERMINAL_INPUT_TYPE =
+        InputType.TYPE_CLASS_TEXT or
+            InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD or
+            InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+
+    const val TERMINAL_IME_FLAGS =
+        EditorInfo.IME_FLAG_FORCE_ASCII or
+            EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+
+    const val TERMINAL_LOCALE_TAGS = "en-US"
+
+    fun resolveInputType(existing: Int, terminalActive: Boolean): Int =
+        if (terminalActive) TERMINAL_INPUT_TYPE else existing
+
+    fun resolveImeOptions(existing: Int, terminalActive: Boolean): Int =
+        if (terminalActive) existing or TERMINAL_IME_FLAGS else existing
+}
+
 /**
  * `CapacitorWebView` subclass that wraps text-selection `ActionMode` callbacks to inject
- * DeskFleet's search and quote items directly into the native floating selection bar.
+ * DeskFleet's search and quote items directly into the native floating selection bar,
+ * and applies Termux-style ASCII `EditorInfo` hints while the remote terminal owns focus.
  */
 class DeskFleetWebView @JvmOverloads constructor(
     context: Context,
     attrs: AttributeSet? = null,
 ) : CapacitorWebView(context, attrs) {
     @Volatile internal var selectionMenuConfig = SelectionMenuConfig.DISABLED
+    @Volatile private var terminalKeyboardActive: Boolean = false
     internal var onSelectionMenuAction: ((String, String?) -> Unit)? = null
+
+    internal fun setTerminalKeyboardActive(active: Boolean) {
+        if (terminalKeyboardActive == active) return
+        terminalKeyboardActive = active
+        if (hasFocus()) {
+            context.getSystemService(InputMethodManager::class.java)?.restartInput(this)
+        }
+    }
+
+    override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? {
+        val connection = super.onCreateInputConnection(outAttrs) ?: return null
+        if (terminalKeyboardActive) {
+            outAttrs.inputType = TerminalKeyboardEditorConfig.resolveInputType(outAttrs.inputType, true)
+            outAttrs.imeOptions = TerminalKeyboardEditorConfig.resolveImeOptions(outAttrs.imeOptions, true)
+            outAttrs.hintLocales = LocaleList.forLanguageTags(TerminalKeyboardEditorConfig.TERMINAL_LOCALE_TAGS)
+        }
+        return connection
+    }
 
     override fun startActionMode(callback: ActionMode.Callback?, type: Int): ActionMode? =
         super.startActionMode(callback?.let(::wrapCallback), type)
