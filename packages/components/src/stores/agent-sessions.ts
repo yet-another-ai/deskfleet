@@ -604,7 +604,7 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
           // The new subscription may cover events that arrived during repair.
           staged.clear()
           reads.delete(id)
-          return readHistory(id)
+          return readHistory(id, undefined, repair)
         }
       }
       current.error = null

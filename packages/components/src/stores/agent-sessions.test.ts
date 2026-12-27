@@ -3030,7 +3030,7 @@ async function detachedAtMissingCheckpoint() {
   expect(view).toMatchObject({ historySeq: "24", snapshotSeq: "25", hasLater: true })
   expect(view.events.at(-1)?.seq).toBe("24")
   load.mockClear()
-  return { store, view, load, missing }
+  return { store, view, load, missing, snapshot }
 }
 
 test.each(["later", "latest"] as const)("paging %s repairs a checkpoint ahead of the last notification", async target => {
@@ -3092,6 +3092,35 @@ test("a missing checkpoint event leaves the page retryable without attaching acr
   expect(view).toMatchObject({ historySeq: "24", hasLater: true, error: null, pageError: { direction: "later" } })
   expect(await store.pageHistory("30", "later")).toBe(true)
   expect(view.events.at(-1)).toEqual(missing)
+})
+
+test("a page repair restarted after a projected control keeps its failure retryable", async () => {
+  const { store, view, load, missing, snapshot } = await detachedAtMissingCheckpoint()
+  const repair = deferred<AgentEvent[]>()
+  load.mockReturnValueOnce(repair.promise)
+  const edge = store.pageHistory("30", "later")
+  await flushPromises()
+
+  // The gap contains a projected permission. Its replacement checkpoint
+  // already covers another message that the reader still needs to fetch.
+  const permission = agentPermission()
+  permission.request.toolCall.title = "p".repeat(100_000)
+  receive(agentEvent(27, "input", agentInput()))
+  snapshot.permissions = [permission]
+  snapshot.session.lastEventSeq = "28"
+  const last = textChunk(28, "during recovery")
+  load.mockResolvedValueOnce([agentEvent(26, "permission", permission)])
+    .mockRejectedValueOnce(new Error("read failed"))
+    .mockResolvedValueOnce([last])
+  repair.resolve([missing])
+  expect(await edge).toBe(false)
+  expect(view).toMatchObject({ historySeq: "27", snapshotSeq: "28", hasLater: true, error: null, pageError: { direction: "later" } })
+  expect(await store.pageHistory("30", "later")).toBe(true)
+  expect(view.events.at(-1)?.seq).toBe("27")
+  expect(view.hasLater).toBe(true)
+  expect(await store.pageHistory("30", "later")).toBe(true)
+  expect(view.hasLater).toBe(false)
+  expect(view.events.at(-1)).toEqual(last)
 })
 
 test("a detached replica keeps its advertised end until a new checkpoint is available", async () => {
