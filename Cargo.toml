@@ -105,7 +105,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 parking_lot = "0.13"
 rayon = "1.12"
-tokio = { version = "1", features = ["rt-multi-thread", "sync", "macros", "time"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "macros", "time", "signal"] }
 webrtc = "0.21.1"
 wgpu = { version = "=31.0.1", default-features = false, features = ["std", "vulkan", "metal", "dx12"] }
 rtc = { version = "0.21.1", default-features = false }

@@ -1,6 +1,7 @@
 //! Socket shutdown may clear local routing before its WebSocket cleanup runs.
 use super::*;
 use serde_json::json;
+use tokio::sync::oneshot;
 
 #[tokio::test]
 async fn same_node_replacement_retires_old_rpc_before_socket_cleanup() {
@@ -64,6 +65,62 @@ async fn same_node_replacement_retires_old_rpc_before_socket_cleanup() {
 }
 
 #[tokio::test]
+async fn replace_retires_pending_rpc_without_local_daemon() {
+    let hub = Hub::default();
+    let (send, receive) = oneshot::channel();
+    hub.inner.lock().await.pending.insert(
+        "rpc".into(),
+        Pending {
+            registration_id: "registration".into(),
+            node_id: "dead-node".into(),
+            connection_id: "old".into(),
+            response: send,
+        },
+    );
+
+    hub.dispatch(Envelope::Replace {
+        registration_id: "registration".into(),
+        connection_id: "old".into(),
+    })
+    .await
+    .unwrap();
+
+    let error = tokio::time::timeout(Duration::from_secs(1), receive)
+        .await
+        .expect("replace retires cross-instance pending RPC")
+        .expect("pending sender stays open")
+        .unwrap_err();
+    assert_eq!(error.status.as_u16(), 503);
+    assert_eq!(error.code, "machine_offline");
+    assert!(hub.inner.lock().await.pending.is_empty());
+}
+
+#[tokio::test]
+async fn replace_for_other_connection_leaves_unrelated_pending_rpc() {
+    let hub = Hub::default();
+    let (send, mut receive) = oneshot::channel();
+    hub.inner.lock().await.pending.insert(
+        "rpc".into(),
+        Pending {
+            registration_id: "registration".into(),
+            node_id: "node".into(),
+            connection_id: "keep".into(),
+            response: send,
+        },
+    );
+
+    hub.dispatch(Envelope::Replace {
+        registration_id: "registration".into(),
+        connection_id: "other".into(),
+    })
+    .await
+    .unwrap();
+
+    assert!(hub.inner.lock().await.pending.contains_key("rpc"));
+    assert!(receive.try_recv().is_err());
+}
+
+#[tokio::test]
 async fn request_deadline_bounds_delivery_and_response_and_retires_pending_rpc() {
     for block_delivery in [false, true] {
         let hub = Hub::default();
@@ -92,6 +149,54 @@ async fn request_deadline_bounds_delivery_and_response_and_retires_pending_rpc()
         assert!(hub.inner.lock().await.pending.is_empty());
         assert_eq!(messages.try_recv().is_ok(), !block_delivery);
     }
+}
+
+#[tokio::test]
+async fn local_shutdown_closes_sockets_and_retires_pending_rpc() {
+    let hub = Hub::default();
+    let (send, _messages) = mpsc::channel(1);
+    let (shutdown, stopped) = watch::channel(None);
+    hub.add_daemon("registration", "team", "machine", "socket", send, shutdown)
+        .await
+        .unwrap();
+    let pending = hub.request("registration", "terminalList", json!({}), None);
+    tokio::pin!(pending);
+    assert!(futures_util::poll!(&mut pending).is_pending());
+
+    hub.shutdown().await;
+
+    assert_eq!(*stopped.borrow(), Some(1012));
+    let error = tokio::time::timeout(Duration::from_secs(1), pending)
+        .await
+        .expect("shutdown retires pending RPC")
+        .unwrap_err();
+    assert_eq!(error.code, "machine_offline");
+    assert!(hub.inner.lock().await.daemons.is_empty());
+    assert!(hub.inner.lock().await.pending.is_empty());
+}
+
+#[tokio::test]
+#[ignore = "requires a real PostgreSQL TEST_DATABASE_URL"]
+async fn postgres_shutdown_rejects_new_daemon_before_actix_stop() {
+    let store =
+        ControlStore::connect(&std::env::var("TEST_DATABASE_URL").expect("set TEST_DATABASE_URL"))
+            .await
+            .unwrap();
+    let (hub, router) = Hub::connect(store.clone()).await.unwrap();
+    router.stop().await;
+    hub.shutdown().await;
+
+    let (send, mut messages) = mpsc::channel(1);
+    let (shutdown, stopped) = watch::channel(None);
+    let error = hub
+        .add_daemon("registration", "team", "machine", "late", send, shutdown)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "machine_offline");
+    assert!(stopped.borrow().is_none());
+    assert!(messages.try_recv().is_err());
+    assert!(hub.inner.lock().await.daemons.is_empty());
+    store.close().await.unwrap();
 }
 
 #[tokio::test]
@@ -144,6 +249,62 @@ async fn postgres_socket_cleanup_releases_route_after_local_failure() {
     assert!(store.machine_route(&machine.id).await.unwrap().is_none());
     assert!(!hub.remove_daemon(&machine.id, "socket").await);
     drop(router);
+    store.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires a real PostgreSQL TEST_DATABASE_URL"]
+async fn postgres_hub_shutdown_releases_node_before_lease_expiry() {
+    let store =
+        ControlStore::connect(&std::env::var("TEST_DATABASE_URL").expect("set TEST_DATABASE_URL"))
+            .await
+            .unwrap();
+    let user = store
+        .verified_user(
+            &format!("hub-shutdown-{}@fixture.test", uuid::Uuid::new_v4()),
+            "Owner",
+        )
+        .await
+        .unwrap();
+    let team = store.create_team(&user.id, "Shutdown").await.unwrap();
+    let (machine, _) = store
+        .enroll(
+            &user.id,
+            &team.id,
+            "Machine",
+            &uuid::Uuid::new_v4().to_string(),
+            "1",
+            json!({}),
+            &deskfleet_control_store::secret(),
+        )
+        .await
+        .unwrap();
+    let (hub, router) = Hub::connect(store.clone()).await.unwrap();
+    let node = hub.cluster.as_ref().expect("clustered hub").id.clone();
+    let (send, _messages) = mpsc::channel(8);
+    let (shutdown, stopped) = watch::channel(None);
+    hub.add_daemon(
+        &machine.id,
+        &machine.team_id,
+        &machine.machine_id,
+        "socket",
+        send,
+        shutdown,
+    )
+    .await
+    .unwrap();
+
+    router.stop().await;
+    hub.shutdown().await;
+
+    assert_eq!(*stopped.borrow(), Some(1012));
+    assert!(store.machine_route(&machine.id).await.unwrap().is_none());
+    assert!(
+        !store
+            .publish_node(&node, &json!({ "gone": true }))
+            .await
+            .unwrap()
+    );
     store.close().await.unwrap();
 }
 
