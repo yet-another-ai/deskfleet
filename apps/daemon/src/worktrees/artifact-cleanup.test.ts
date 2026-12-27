@@ -226,17 +226,17 @@ test("tracked-file probe uses the realpath-relative artifact spelling", async co
   assert.deepEqual(seen, ["target"])
 })
 
-test("tracked-file probe uses :(icase) pathspecs on case-insensitive platforms", () => {
+test("tracked-file probe uses :(icase,literal) pathspecs on case-insensitive platforms", () => {
   assert.deepEqual(trackedFilesLsFilesArgs("dist", "linux"), {
     args: ["ls-files", "-z", "--", "dist"],
     literalPaths: true,
   })
   assert.deepEqual(trackedFilesLsFilesArgs("dist", "darwin"), {
-    args: ["ls-files", "-z", "--", ":(icase)dist", ":(icase)dist/**"],
+    args: ["ls-files", "-z", "--", ":(icase,literal)dist"],
     literalPaths: false,
   })
-  assert.deepEqual(trackedFilesLsFilesArgs("dist", "win32"), {
-    args: ["ls-files", "-z", "--", ":(icase)dist", ":(icase)dist/**"],
+  assert.deepEqual(trackedFilesLsFilesArgs("Build[Debug]", "win32"), {
+    args: ["ls-files", "-z", "--", ":(icase,literal)Build[Debug]"],
     literalPaths: false,
   })
   // Paths containing ":" cannot use magic pathspecs safely; keep literal matching.

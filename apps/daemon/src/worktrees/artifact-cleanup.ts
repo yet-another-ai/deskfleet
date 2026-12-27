@@ -107,9 +107,11 @@ export function trackedFilesLsFilesArgs(
 ): { args: string[], literalPaths: boolean } {
   const caseInsensitive = platform === "win32" || platform === "darwin"
   if (caseInsensitive && canUseIcasePathspec(artifactPath)) {
-    // Disk and index spellings can diverge after a case-only rename; match either.
+    // icase + literal: fold case without treating [], *, ? as globs (realpath
+    // spelling can introduce brackets that validated config paths forbid).
+    // A bare pathspec still lists tracked files under that directory prefix.
     return {
-      args: ["ls-files", "-z", "--", `:(icase)${artifactPath}`, `:(icase)${artifactPath}/**`],
+      args: ["ls-files", "-z", "--", `:(icase,literal)${artifactPath}`],
       literalPaths: false,
     }
   }
