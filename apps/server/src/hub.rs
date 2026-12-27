@@ -33,6 +33,9 @@ struct Client {
     user_id: String,
     sender: Sender,
     shutdown: watch::Sender<Option<u16>>,
+    /// Serializes critical client deliveries for this socket without blocking the
+    /// node-wide cross-instance control consumer on per-socket backpressure.
+    deliveries: delivery::ClientDelivery,
 }
 struct Pending {
     registration_id: String,
@@ -311,6 +314,7 @@ impl Hub {
         if let Some(cluster) = &self.cluster {
             cluster.ensure_ready()?;
         }
+        let deliveries = delivery::spawn_client_delivery(sender.clone(), shutdown.clone());
         self.inner
             .lock()
             .await
@@ -323,6 +327,7 @@ impl Hub {
                     user_id: user_id.into(),
                     sender,
                     shutdown,
+                    deliveries,
                 },
             );
         Ok(())
@@ -744,6 +749,75 @@ mod tests {
             Some(ControlMessage::Ping)
         ));
         assert_daemon_rpc(&hub, &mut daemon_messages).await;
+    }
+
+    #[tokio::test]
+    async fn stalled_client_backpressure_does_not_block_other_clients_or_daemon_rpc() {
+        let hub = Hub::default();
+        let (daemon, mut daemon_messages) = mpsc::channel(1);
+        let (shutdown, daemon_stopped) = watch::channel(None);
+        hub.add_daemon(
+            "daemon",
+            "team",
+            "machine",
+            "daemon-socket",
+            daemon,
+            shutdown,
+        )
+        .await
+        .unwrap();
+        let (slow, mut slow_messages) = mpsc::channel(1);
+        let (shutdown, slow_stopped) = watch::channel(None);
+        slow.try_send(ControlMessage::Ping).unwrap();
+        hub.add_client("slow-login", "user", "slow", slow, shutdown)
+            .await
+            .unwrap();
+        let (fast, mut fast_messages) = mpsc::channel(1);
+        let (shutdown, fast_stopped) = watch::channel(None);
+        hub.add_client("fast-login", "user", "fast", fast, shutdown)
+            .await
+            .unwrap();
+
+        tokio::time::timeout(Duration::from_millis(200), async {
+            hub.notify_users(
+                &["user".into()],
+                ControlMessage::PeerRevoked {
+                    peer_id: "revoked-peer".into(),
+                    reason: "revoked".into(),
+                },
+            )
+            .await
+            .unwrap();
+            assert!(matches!(
+                fast_messages.recv().await,
+                Some(ControlMessage::PeerRevoked { .. })
+            ));
+            assert_daemon_rpc(&hub, &mut daemon_messages).await;
+            hub.send_client("fast-login", ControlMessage::Ping)
+                .await
+                .unwrap();
+            assert!(matches!(
+                fast_messages.recv().await,
+                Some(ControlMessage::Ping)
+            ));
+        })
+        .await
+        .expect("a full client socket must not stall other viewers or daemon RPC");
+
+        assert!(slow_stopped.borrow().is_none());
+        assert_eq!(*fast_stopped.borrow(), None);
+        assert_eq!(*daemon_stopped.borrow(), None);
+        assert!(matches!(
+            slow_messages.recv().await,
+            Some(ControlMessage::Ping)
+        ));
+        assert!(matches!(
+            tokio::time::timeout(Duration::from_secs(2), slow_messages.recv())
+                .await
+                .unwrap(),
+            Some(ControlMessage::PeerRevoked { .. })
+        ));
+        assert!(slow_stopped.borrow().is_none());
     }
 
     #[tokio::test]
