@@ -1075,18 +1075,73 @@ test("replaces a silent signaling socket instead of waiting for a close event", 
   expect(events.mock.calls.map(([event]) => event)).toEqual([{ type: "connection", connected: true }])
   await vi.advanceTimersByTimeAsync(20_000)
   expect(f.sockets[0]!.send).toHaveBeenLastCalledWith(JSON.stringify({ type: "ping" }))
-  // Liveness traffic is not a client event, and it refreshes the idle deadline.
+  // Liveness traffic is not a client event, and it clears the heartbeat probe.
   f.sockets[0]!.onmessage!({ data: JSON.stringify({ type: "pong" }) })
   expect(events).toHaveBeenCalledTimes(1)
-  await vi.advanceTimersByTimeAsync(80_000)
+  // The next heartbeat ping that goes unanswered replaces the socket after the probe budget.
+  await vi.advanceTimersByTimeAsync(20_000)
+  expect(f.sockets[0]!.send).toHaveBeenLastCalledWith(JSON.stringify({ type: "ping" }))
+  await vi.advanceTimersByTimeAsync(10_000)
   expect(f.sockets[0]!.close).toHaveBeenCalledTimes(1)
   expect(events.mock.calls.map(([event]) => event)).toEqual([
     { type: "connection", connected: true }, { type: "connection", connected: false },
   ])
-  // The close handshake is still in flight; the replacement follows the grace period.
-  await vi.advanceTimersByTimeAsync(2_000)
+  // A missed probe replaces immediately; the next timer tick opens the replacement.
+  await vi.advanceTimersByTimeAsync(10)
+  expect(f.sockets).toHaveLength(2)
+})
+
+test("a delayed heartbeat pong within the probe budget keeps the socket", async () => {
+  vi.useFakeTimers()
+  const f = setup()
+  f.client.onEvent(vi.fn())
+  f.sockets[0]!.onopen!()
+  f.sockets[0]!.onmessage!({ data: JSON.stringify({ type: "ready" }) })
+  await vi.advanceTimersByTimeAsync(20_000)
+  expect(f.sockets[0]!.send).toHaveBeenLastCalledWith(JSON.stringify({ type: "ping" }))
+  await vi.advanceTimersByTimeAsync(9_000)
+  f.sockets[0]!.onmessage!({ data: JSON.stringify({ type: "pong" }) })
+  await vi.advanceTimersByTimeAsync(10_000)
+  expect(f.sockets[0]!.close).not.toHaveBeenCalled()
   expect(f.sockets).toHaveLength(1)
-  await vi.advanceTimersByTimeAsync(1_000)
+})
+
+test("a half-open fault just before a heartbeat tick replaces after the probe budget", async () => {
+  vi.useFakeTimers()
+  const f = setup(); const events = vi.fn()
+  f.client.onEvent(events)
+  f.sockets[0]!.onopen!()
+  f.sockets[0]!.onmessage!({ data: JSON.stringify({ type: "ready" }) })
+  f.sockets[0]!.send.mockClear()
+  // Silence begins just before the first heartbeat; the ping itself never returns.
+  await vi.advanceTimersByTimeAsync(19_999)
+  expect(f.sockets[0]!.send).not.toHaveBeenCalled()
+  await vi.advanceTimersByTimeAsync(1)
+  expect(f.sockets[0]!.send).toHaveBeenLastCalledWith(JSON.stringify({ type: "ping" }))
+  await vi.advanceTimersByTimeAsync(10_000)
+  expect(f.sockets[0]!.close).toHaveBeenCalledTimes(1)
+  expect(events).toHaveBeenLastCalledWith({ type: "connection", connected: false })
+  await vi.advanceTimersByTimeAsync(10)
+  expect(f.sockets).toHaveLength(2)
+})
+
+test("a half-open fault just after a heartbeat tick waits for the next probe", async () => {
+  vi.useFakeTimers()
+  const f = setup(); const events = vi.fn()
+  f.client.onEvent(events)
+  f.sockets[0]!.onopen!()
+  f.sockets[0]!.onmessage!({ data: JSON.stringify({ type: "ready" }) })
+  await vi.advanceTimersByTimeAsync(20_000)
+  f.sockets[0]!.onmessage!({ data: JSON.stringify({ type: "pong" }) })
+  // Silence begins immediately after a successful round trip.
+  await vi.advanceTimersByTimeAsync(20_000)
+  expect(f.sockets[0]!.send).toHaveBeenLastCalledWith(JSON.stringify({ type: "ping" }))
+  await vi.advanceTimersByTimeAsync(9_999)
+  expect(f.sockets[0]!.close).not.toHaveBeenCalled()
+  await vi.advanceTimersByTimeAsync(1)
+  expect(f.sockets[0]!.close).toHaveBeenCalledTimes(1)
+  expect(events).toHaveBeenLastCalledWith({ type: "connection", connected: false })
+  await vi.advanceTimersByTimeAsync(10)
   expect(f.sockets).toHaveLength(2)
 })
 

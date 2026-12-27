@@ -175,15 +175,18 @@ async function exercise(cluster: SyncCluster) {
     const start = performance.now()
     if (probe) active.api.wake()
     await changeViaControl()
-    await until(() => interactive.discarded, n => n > 0, "half-open socket")
-    // A missed probe expires at 10s. Without wake the 20s heartbeat checks
-    // for 60s silence. Include close grace and backoff in the 5s deadline.
-    const detection = probe ? 10_000 : 80_000
+    // First client bytes into the blackhole: wake ping or the next heartbeat ping.
+    await until(() => interactive.discarded, n => n > 0, "half-open detection")
+    const detected = performance.now()
+    console.log(probe ? "wake probe" : "idle heartbeat", "detected after", Math.round(detected - start), "ms")
+    // A missed probe expires at 10s. Without wake the 20s heartbeat arms that
+    // same 10s probe, so fault-to-ready stays within one heartbeat plus probe.
+    const detection = probe ? 10_000 : 30_000
     const label = probe ? "wake probe" : "idle heartbeat"
-    await until(() => interactive.reconnects, n => n > attempts, label, detection + 5000)
-    const now = performance.now()
-    console.log(label, "reconnected after", Math.round(now - start), "ms")
-    await quiesce(label, Math.min(now, start + detection))
+    await until(() => interactive.reconnects, n => n > attempts, label + " ready", detection + 5000)
+    const ready = performance.now()
+    console.log(label, "ready after", Math.round(ready - start), "ms")
+    await quiesce(label + " convergence", Math.min(ready, start + detection))
   }
 
   type Fault = "rename" | "focus" | "presence" | "archive" | "restore" | "files"
