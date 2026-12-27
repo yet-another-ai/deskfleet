@@ -204,7 +204,7 @@ test("workspace-scoped window mounts runtime without touching global client befo
   expect(current.mountRuntime).toHaveBeenCalledTimes(2)
 })
 
-test("mobile chromeless scenes mount App before stripping window query so layout can capture scope", async () => {
+test("mobile chromeless scenes keep window descriptors in the URL so reload retains scope", async () => {
   const savedClient = getClient()
   configureClient({ ...savedClient, mobile: true })
   const path = "/sessions/30?window=chromeless&team=team-1&machine=m1"
@@ -216,17 +216,13 @@ test("mobile chromeless scenes mount App before stripping window query so layout
 
   const current = await fixture(path, false)
   expect(current.mountRuntime).toHaveBeenCalledExactlyOnceWith(App, current.view.element)
-  expect(router.currentRoute.value.fullPath).toBe("/sessions/30")
-  expect(router.currentRoute.value.query.window).toBeUndefined()
-
-  const mountOrder = current.mountRuntime.mock.invocationCallOrder[0]!
-  const stripCall = vi.mocked(router.replace).mock.calls.findIndex(call => {
-    const target = call[0]
-    return typeof target === "object" && target !== null && "path" in target && target.path === "/sessions/30"
+  expect(router.currentRoute.value.fullPath).toBe(path)
+  expect(router.currentRoute.value.query).toMatchObject({
+    window: "chromeless",
+    team: "team-1",
+    machine: "m1",
   })
-  expect(stripCall).toBeGreaterThanOrEqual(0)
-  const stripOrder = vi.mocked(router.replace).mock.invocationCallOrder[stripCall]!
-  expect(mountOrder).toBeLessThan(stripOrder)
+  expect(vi.mocked(router.replace).mock.calls).toEqual([])
 })
 
 afterEach(() => { useWorkspaceAgentMode().value = false })

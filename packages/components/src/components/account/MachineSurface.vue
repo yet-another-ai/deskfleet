@@ -5,7 +5,6 @@ import type { Machine } from "@deskfleet/client/central"
 import App from "../../App.vue"
 import type { AccountSession } from "../../composables/useAccountSession.ts"
 import { useMachineRuntimes } from "../../composables/useMachineRuntimes.ts"
-import { usePlatformClient } from "../../composables/usePlatformClient.ts"
 import { router as appRouter } from "../../router/index.ts"
 import { resolveInitialWindowDescriptor } from "../../services/shell-scope.ts"
 import { routeMachineId } from "../../services/workspace-agent-navigation.ts"
@@ -14,7 +13,6 @@ import { routeMachineId } from "../../services/workspace-agent-navigation.ts"
 const props = defineProps<{ session: AccountSession; machine: Machine }>()
 const emit = defineEmits<{ ready: [machineId: string] }>()
 const activeRouter = inject(routerKey, undefined) ?? appRouter
-const platformClient = usePlatformClient()
 const runtimes = useMachineRuntimes()!
 const root = useTemplateRef<HTMLElement>("root")
 let unmount: (() => void) | undefined
@@ -34,10 +32,9 @@ onMounted(async () => {
   const route = activeRouter.currentRoute.value
   const descriptor = resolveInitialWindowDescriptor(window.location.hash, route)
   const owner = routeMachineId(route)
-  // Keep explicit window descriptors in the URL until App mounts so the layout
-  // store can capture chromeless/machine/workspace scope. Capacitor hosts still
-  // report mobile:true in secondary scenes; stripping first would clear the hash
-  // and fall back to full chrome.
+  // Keep explicit window descriptors in the live URL. Capacitor secondary scenes
+  // report mobile:true and only get a one-shot native session bootstrap, so
+  // stripping window/team/machine would reopen as full chrome after reload.
   if (!descriptor) {
     if (owner) {
       const redirect = props.session.syncRouteOwner(route)
@@ -56,11 +53,6 @@ onMounted(async () => {
   }
   if (disposed || !root.value || props.session.machineId.value !== props.machine.id || runtimes.opened.get(props.machine.id) !== runtime) return
   unmount = runtime.mount(App, root.value)
-  if (descriptor && platformClient.mobile) {
-    const current = activeRouter.currentRoute.value
-    const { window: _w, team: _t, machine: _m, workspaceId: _ws, defaultWorkspace: _dw, panel: _p, panelState: _ps, panelRef: _pr, ...restQuery } = current.query
-    await activeRouter.replace({ path: current.path, query: restQuery })
-  }
   emit("ready", props.machine.id)
 })
 onBeforeUnmount(() => {
