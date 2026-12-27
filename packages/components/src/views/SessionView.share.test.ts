@@ -107,7 +107,7 @@ test("submits captionless shared files as attachment-only content and discards s
 test("retains staged share when attachment upload fails and offers retry or discard", async () => {
   const uploadAttachment = vi.fn(async () => { throw new Error("Upload interrupted") })
   const { discard, view, submit } = await mountSessionView({ shareId: "share-2", uploadAttachment })
-  await vi.waitFor(() => expect(view.get("[data-error-notice]").text()).toContain("Upload interrupted"))
+  await vi.waitFor(() => expect(view.get("[data-share-failed]").text()).toContain("Upload interrupted"))
   expect(submit).not.toHaveBeenCalled()
   expect(discard).not.toHaveBeenCalled()
   expect(view.get("[data-share-retry]").exists()).toBe(true)
@@ -129,4 +129,26 @@ test("discarding a failed share removes staging without submitting", async () =>
   expect(discard).toHaveBeenCalledExactlyOnceWith("share-3")
   expect(submit).not.toHaveBeenCalled()
   expect(view.find("[data-share-retry]").exists()).toBe(false)
+})
+
+test("a later share discards the previous failed share's staging", async () => {
+  const uploadAttachment = vi.fn(async () => { throw new Error("Upload interrupted") })
+  const { discard, view, submit } = await mountSessionView({ shareId: "share-old", uploadAttachment })
+  await vi.waitFor(() => expect(view.get("[data-share-failed]").exists()).toBe(true))
+  expect(discard).not.toHaveBeenCalled()
+
+  uploadAttachment.mockResolvedValueOnce({ path: "/attachments/notes.txt", uri: "file:///attachments/notes.txt", name: "notes.txt", size: 5 })
+  setPendingSessionShare({
+    shareId: "share-new",
+    teamId: "team-1",
+    machineId: "m1",
+    sessionId: "30",
+    files: [{ id: "file-2", name: "notes.txt", size: 5, mimeType: "text/plain", path: "/@shared/share-new/notes.txt" }],
+    message: "Retry with a new share",
+  })
+  await flushPromises()
+  await vi.waitFor(() => expect(submit).toHaveBeenCalledOnce())
+  expect(discard).toHaveBeenCalledWith("share-old")
+  expect(discard).toHaveBeenCalledWith("share-new")
+  expect(view.find("[data-share-failed]").exists()).toBe(false)
 })
