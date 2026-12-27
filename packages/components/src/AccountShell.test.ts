@@ -776,7 +776,9 @@ test("standalone Session window selects its Team and Machine and opens focused w
   await router.replace("/sessions/30?window=chromeless&team=7&machine=102")
   mountShell(fake.central, "web", true)
   await settled(() => expect(view!.text()).toContain("Message from 102"))
-  expect(page().find("aside [data-sidebar-scroll-area]").exists()).toBe(true)
+  // Capacitor secondary scenes still report mobile:true; chromeless scope must
+  // survive boot even though MachineSurface later strips window query params.
+  expect(page().find("aside [data-sidebar-scroll-area]").exists()).toBe(false)
   expect(router.currentRoute.value.query.window).toBeUndefined()
 })
 

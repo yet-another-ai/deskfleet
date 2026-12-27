@@ -34,27 +34,33 @@ onMounted(async () => {
   const route = activeRouter.currentRoute.value
   const descriptor = resolveInitialWindowDescriptor(window.location.hash, route)
   const owner = routeMachineId(route)
-  if (descriptor) {
-    if (platformClient.mobile) {
-      const { window: _w, team: _t, machine: _m, workspaceId: _ws, defaultWorkspace: _dw, panel: _p, panelState: _ps, panelRef: _pr, ...restQuery } = route.query
-      await activeRouter.replace({ path: route.path, query: restQuery })
-    }
-  } else if (owner) {
-    const redirect = props.session.syncRouteOwner(route)
-    if (props.session.machineId.value !== props.machine.id) return
-    if (redirect) await activeRouter.replace(redirect)
-    else if (redirect === false) await activeRouter.replace("/")
-  } else if (!route.meta.fullWindow && route.name !== "super-agent" && route.name !== "new-project") {
-    if (route.name === "search") {
-      if (route.fullPath === "/search" && props.session.searchPath.value !== "/search") {
-        await activeRouter.replace(props.session.searchPath.value)
+  // Keep explicit window descriptors in the URL until App mounts so the layout
+  // store can capture chromeless/machine/workspace scope. Capacitor hosts still
+  // report mobile:true in secondary scenes; stripping first would clear the hash
+  // and fall back to full chrome.
+  if (!descriptor) {
+    if (owner) {
+      const redirect = props.session.syncRouteOwner(route)
+      if (props.session.machineId.value !== props.machine.id) return
+      if (redirect) await activeRouter.replace(redirect)
+      else if (redirect === false) await activeRouter.replace("/")
+    } else if (!route.meta.fullWindow && route.name !== "super-agent" && route.name !== "new-project") {
+      if (route.name === "search") {
+        if (route.fullPath === "/search" && props.session.searchPath.value !== "/search") {
+          await activeRouter.replace(props.session.searchPath.value)
+        }
+      } else if (route.name !== "remote-desktops" && route.name !== "schedules" && route.name !== "archived-sessions") {
+        await activeRouter.replace("/")
       }
-    } else if (route.name !== "remote-desktops" && route.name !== "schedules" && route.name !== "archived-sessions") {
-      await activeRouter.replace("/")
     }
   }
   if (disposed || !root.value || props.session.machineId.value !== props.machine.id || runtimes.opened.get(props.machine.id) !== runtime) return
   unmount = runtime.mount(App, root.value)
+  if (descriptor && platformClient.mobile) {
+    const current = activeRouter.currentRoute.value
+    const { window: _w, team: _t, machine: _m, workspaceId: _ws, defaultWorkspace: _dw, panel: _p, panelState: _ps, panelRef: _pr, ...restQuery } = current.query
+    await activeRouter.replace({ path: current.path, query: restQuery })
+  }
   emit("ready", props.machine.id)
 })
 onBeforeUnmount(() => {
