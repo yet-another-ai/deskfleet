@@ -113,6 +113,14 @@ pub struct MachineAuth {
 }
 
 impl ControlStore {
+    /// Install a connection-local observer for bound statements and timings.
+    pub fn set_query_metrics(
+        &mut self,
+        observe: impl Fn(&sea_orm::metric::Info<'_>) + Send + Sync + 'static,
+    ) {
+        self.db.set_metric_callback(observe);
+    }
+
     pub async fn connect(url: &str) -> Result<Self> {
         let store = Self::open(url).await?;
         schema::migrate(&store.db).await?;

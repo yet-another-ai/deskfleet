@@ -27,6 +27,14 @@ pub struct Catalog {
 }
 
 impl Catalog {
+    /// Install a connection-local observer for bound statements and timings.
+    pub(crate) fn set_query_metrics(
+        &mut self,
+        observe: impl Fn(&sea_orm::metric::Info<'_>) + Send + Sync + 'static,
+    ) {
+        self.database.set_metric_callback(observe);
+    }
+
     pub fn new(database: DatabaseConnection) -> Self {
         Self { database }
     }

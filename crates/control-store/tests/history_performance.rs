@@ -13,6 +13,8 @@ mod metadata;
 mod retention;
 #[path = "history_performance/sidebar.rs"]
 mod sidebar;
+#[path = "../../store/tests/support/sql_meter.rs"]
+mod sql_meter;
 #[path = "history_performance/sync_changes.rs"]
 mod sync_changes;
 #[path = "history_performance/viewer.rs"]

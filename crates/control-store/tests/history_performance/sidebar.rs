@@ -3,11 +3,14 @@ use super::*;
 #[tokio::test]
 #[ignore = "requires a real PostgreSQL TEST_DATABASE_URL"]
 async fn historical_turns_and_resolved_requests_do_not_grow_sidebar_reads() {
-    let f = Fixture::new().await;
+    let mut f = Fixture::new().await;
     f.catalog(&["1", "2"]).await;
     let mut baseline = None;
     for (id, count) in [("1", 10), ("2", 1000)] {
         let mut state = snapshot(id, "1", "active");
+        if count == 1000 {
+            state["inputs"] = json!([{"state":"delivered","content":"x".repeat(5 * 1024 * 1024)}]);
+        }
         state["session"]["lastReadSeq"] = json!("1");
         for i in 0..count {
             state["turns"].as_array_mut().unwrap().push(
@@ -32,11 +35,19 @@ async fn historical_turns_and_resolved_requests_do_not_grow_sidebar_reads() {
             .sync_history(&f.machine, id, state, vec![], vec![])
             .await
             .unwrap();
+        let meter = sql_meter::SqlMeter::default();
+        f.store.set_query_metrics(meter.start());
         let listed = f
             .store
             .sidebar_sessions(&f.machine, Some(id), 0, 10, "active")
             .await
             .unwrap();
+        meter
+            .reads(f.store.database(), 1, 1, |row, index| {
+                let value = row.try_get_by_index::<Value>(index).unwrap();
+                serde_json::to_vec(&value).unwrap().len()
+            })
+            .await;
         assert_eq!(listed["sessions"].as_array().unwrap().len(), 1);
         let summary = &listed["sessions"][0];
         assert_eq!(summary["session"]["lastMessageAt"], "2026-12-25T12:00:00Z");
