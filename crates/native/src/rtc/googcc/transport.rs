@@ -2,16 +2,14 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::mpsc::{SyncSender, TrySendError};
 use std::time::Instant;
 
-use rtc::interceptor::{
-    Acknowledgement, Interceptor, Packet, StreamInfo, TaggedPacket, convert_twcc,
-};
+use rtc::interceptor::{Interceptor, Packet, StreamInfo, TaggedInterceptorEvent, TaggedPacket};
 use rtc::rtcp::transport_feedbacks::transport_layer_cc::TransportLayerCc;
 use rtc::rtp::extension::transport_cc_extension::TransportCcExtension;
 use rtc::sansio::Protocol;
 use rtc::shared::marshal::{MarshalSize, Unmarshal};
 use webrtc::error::Error;
 
-use super::{Batch, Departure, PacingControl, interval};
+use super::{Acknowledgement, Batch, Departure, PacingControl, interval, twcc};
 
 struct Stream {
     extension: u8,
@@ -67,10 +65,10 @@ impl Transport {
     }
 }
 
-impl Protocol<TaggedPacket, TaggedPacket, ()> for Transport {
+impl Protocol<TaggedPacket, TaggedPacket, TaggedInterceptorEvent> for Transport {
     type Rout = TaggedPacket;
     type Wout = TaggedPacket;
-    type Eout = ();
+    type Eout = TaggedInterceptorEvent;
     type Error = Error;
     type Time = Instant;
 
@@ -120,9 +118,7 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for Transport {
         {
             for packet in packets {
                 if let Some(twcc) = packet.as_any().downcast_ref::<TransportLayerCc>() {
-                    // A status vector's final chunk can include unused symbols.
-                    let mut acks = convert_twcc(twcc);
-                    acks.truncate(usize::from(twcc.packet_status_count));
+                    let acks = twcc::acknowledgements(twcc);
                     if !acks.is_empty() {
                         self.flush(message.now, acks)?;
                     }

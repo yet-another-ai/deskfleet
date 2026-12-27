@@ -84,10 +84,8 @@
 //! async fn main() -> Result<(), Box<dyn std::error::Error>> {
 //!     // 2. Configure the peer connection
 //!     let config = RTCConfigurationBuilder::default()
-//!         .with_ice_servers(vec![RTCIceServer {
-//!             urls: vec!["stun:stun.l.google.com:19302".to_owned()],
-//!             ..Default::default()
-//!         }])
+//!         .with_ice_servers(vec![RTCIceServer::default()
+//!             .with_urls(vec!["stun:stun.l.google.com:19302".to_owned()])])
 //!         .build();
 //!
 //!     // 3. Build the PeerConnection

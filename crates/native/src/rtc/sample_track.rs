@@ -163,14 +163,11 @@ impl SampleTrack {
             format!("{id}-{ssrc:08x}"),
             id.to_owned(),
             kind,
-            vec![RTCRtpEncodingParameters {
-                rtp_coding_parameters: RTCRtpCodingParameters {
-                    ssrc: Some(ssrc),
-                    ..Default::default()
-                },
-                codec: codec.clone(),
-                ..Default::default()
-            }],
+            vec![
+                RTCRtpEncodingParameters::default()
+                    .with_rtp_coding_parameters(RTCRtpCodingParameters::default().with_ssrc(ssrc))
+                    .with_codec(codec.clone()),
+            ],
         )));
         let sender = pc.add_track(track.clone()).await?;
         Ok(Self {
@@ -289,14 +286,15 @@ mod tests {
         use rtc::shared::marshal::{Marshal, Unmarshal};
 
         let mut twcc = TwccSenderBuilder::new().build();
-        twcc.bind_local_stream(&StreamInfo {
-            ssrc: 1,
-            rtp_header_extensions: vec![RTPHeaderExtension {
-                uri: rtc::sdp::extmap::TRANSPORT_CC_URI.to_owned(),
-                id: 5,
-            }],
-            ..Default::default()
-        });
+        twcc.bind_local_stream(
+            &StreamInfo::default()
+                .with_ssrc(1)
+                .with_rtp_header_extensions(vec![
+                    RTPHeaderExtension::default()
+                        .with_uri(rtc::sdp::extmap::TRANSPORT_CC_URI.to_owned())
+                        .with_id(5),
+                ]),
+        );
         let mut frame = vec![0, 0, 0, 1, 0x65];
         frame.resize(2300, 0x55);
         let frame = Bytes::from(frame);
@@ -311,16 +309,14 @@ mod tests {
         assert_eq!(fragments.len(), 16);
         let mut received = Vec::new();
         for (index, payload) in fragments.into_iter().enumerate() {
-            let mut packet = rtc::rtp::Packet {
-                header: Header {
-                    version: 2,
-                    ssrc: 1,
-                    sequence_number: index as u16,
-                    marker: index == 15,
-                    ..Default::default()
-                },
+            let mut packet = rtc::rtp::Packet::new(
+                Header::default()
+                    .with_version(2)
+                    .with_ssrc(1)
+                    .with_sequence_number(index as u16)
+                    .with_marker(index == 15),
                 payload,
-            };
+            );
             if index == 0 {
                 packet
                     .header
@@ -329,11 +325,11 @@ mod tests {
             }
             let bytes = pad_probe(&mut packet);
             assert!((RTP_MTU..=RTP_MTU + 3).contains(&bytes));
-            twcc.handle_write(TaggedPacket {
-                now: Instant::now(),
-                transport: Default::default(),
-                message: AttributedPacket::new(Packet::Rtp(packet)),
-            })
+            twcc.handle_write(TaggedPacket::new(
+                Instant::now(),
+                Default::default(),
+                AttributedPacket::new(Packet::Rtp(packet)),
+            ))
             .unwrap();
             let Packet::Rtp(sent) = twcc.poll_write().unwrap().message.packet else {
                 panic!()

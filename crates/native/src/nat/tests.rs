@@ -245,18 +245,16 @@ fn binding_message(transaction: TransactionId) -> Message {
     message
         .build(&[Box::new(transaction), Box::new(BINDING_SUCCESS)])
         .unwrap();
-    XorMappedAddress {
-        ip: (*mapped().ip()).into(),
-        port: mapped().port(),
-    }
-    .add_to(&mut message)
-    .unwrap();
-    MappedAddress {
-        ip: (*other().ip()).into(),
-        port: other().port(),
-    }
-    .add_to_as(&mut message, ATTR_OTHER_ADDRESS)
-    .unwrap();
+    XorMappedAddress::default()
+        .with_ip((*mapped().ip()).into())
+        .with_port(mapped().port())
+        .add_to(&mut message)
+        .unwrap();
+    MappedAddress::default()
+        .with_ip((*other().ip()).into())
+        .with_port(other().port())
+        .add_to_as(&mut message, ATTR_OTHER_ADDRESS)
+        .unwrap();
     message
 }
 

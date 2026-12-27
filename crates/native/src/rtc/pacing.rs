@@ -12,7 +12,9 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use rtc::interceptor::{Attribute, Interceptor, Packet, StreamInfo, TaggedPacket};
+use rtc::interceptor::{
+    Attribute, Interceptor, Packet, StreamInfo, TaggedInterceptorEvent, TaggedPacket,
+};
 use rtc::rtp::header::{EXTENSION_PROFILE_ONE_BYTE, EXTENSION_PROFILE_TWO_BYTE, Header};
 use rtc::sansio::Protocol;
 use rtc::shared::marshal::MarshalSize;
@@ -295,10 +297,10 @@ impl Drop for DesktopPacer {
     }
 }
 
-impl Protocol<TaggedPacket, TaggedPacket, ()> for DesktopPacer {
+impl Protocol<TaggedPacket, TaggedPacket, TaggedInterceptorEvent> for DesktopPacer {
     type Rout = TaggedPacket;
     type Wout = TaggedPacket;
-    type Eout = ();
+    type Eout = TaggedInterceptorEvent;
     type Error = Error;
     type Time = Instant;
 

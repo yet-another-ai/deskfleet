@@ -128,6 +128,7 @@ async fn desktop_video_and_input_connect_after_lost_ice_checks_on_a_slow_path() 
                 let ice = peer.pc.sctp().await.unwrap().transport().ice_transport();
                 let pair = ice.get_selected_candidate_pair().await.unwrap().unwrap();
                 assert_eq!(pair.remote().port, socket.local_addr().unwrap().port());
+                assert!(peer.round_trip_time().await.is_some());
             }
             assert_desktop_delivery(&viewer, &host).await;
         };

@@ -31,7 +31,7 @@ fn one_turn_indication_reaches_the_core_in_the_same_event_pass() {
             .await
             .get_stats(inner.runtime.now(), StatsSelector::None);
         let transport = report.transport().unwrap();
-        assert_eq!(transport.packets_received, 1);
-        assert_eq!(transport.bytes_received, rtp.len() as u64);
+        assert_eq!(transport.packets_received, Some(1));
+        assert_eq!(transport.bytes_received, Some(rtp.len() as u64));
     });
 }

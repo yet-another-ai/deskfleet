@@ -1,23 +1,25 @@
 use super::*;
 use goog_cc::units::{DataRate, TimeDelta};
-use rtc::interceptor::{AttributedPacket, RTPHeaderExtension, TwccSenderBuilder};
+use rtc::interceptor::{AttributedPacket, RTPHeaderExtension, TargetBitrate, TwccSenderBuilder};
 use rtc::rtp::packet::Packet as RtpPacket;
 use rtc::shared::TransportContext;
 
 fn packet(now: Instant, sequence: u16) -> TaggedPacket {
-    TaggedPacket {
+    rtp_packet(now, 1, sequence, vec![0; 1188])
+}
+
+fn rtp_packet(now: Instant, ssrc: u32, sequence: u16, payload: Vec<u8>) -> TaggedPacket {
+    TaggedPacket::new(
         now,
-        transport: TransportContext::default(),
-        message: AttributedPacket::new(Packet::Rtp(RtpPacket {
-            header: Header {
-                version: 2,
-                ssrc: 1,
-                sequence_number: sequence,
-                ..Default::default()
-            },
-            payload: vec![0; 1188].into(),
-        })),
-    }
+        TransportContext::default(),
+        AttributedPacket::new(Packet::Rtp(RtpPacket::new(
+            Header::default()
+                .with_version(2)
+                .with_ssrc(ssrc)
+                .with_sequence_number(sequence),
+            payload.into(),
+        ))),
+    )
 }
 
 #[test]
@@ -122,15 +124,14 @@ fn cluster() -> ProbeClusterConfig {
 }
 
 fn wide_twcc_stream(ssrc: u32, mime: &str) -> StreamInfo {
-    StreamInfo {
-        ssrc,
-        mime_type: mime.to_owned(),
-        rtp_header_extensions: vec![RTPHeaderExtension {
-            uri: rtc::sdp::extmap::TRANSPORT_CC_URI.to_owned(),
-            id: 20,
-        }],
-        ..Default::default()
-    }
+    StreamInfo::default()
+        .with_ssrc(ssrc)
+        .with_mime_type(mime.to_owned())
+        .with_rtp_header_extensions(vec![
+            RTPHeaderExtension::default()
+                .with_uri(rtc::sdp::extmap::TRANSPORT_CC_URI.to_owned())
+                .with_id(20),
+        ])
 }
 
 #[test]
@@ -182,11 +183,11 @@ fn audio_feedback_alone_cannot_trigger_a_video_probe() {
     let now = Instant::now();
     let (mut pacer, _) = DesktopPacer::new(1_500_000.0);
     pacer.bind_local_stream(&wide_twcc_stream(2, "audio/opus"));
-    pacer.bind_local_stream(&StreamInfo {
-        ssrc: 1,
-        mime_type: "video/H264".into(),
-        ..Default::default()
-    });
+    pacer.bind_local_stream(
+        &StreamInfo::default()
+            .with_ssrc(1)
+            .with_mime_type("video/H264".into()),
+    );
     pacer.request_probes(now, [cluster()]);
     assert_eq!(pacer.prober.requested_bytes(), None);
 }
@@ -386,14 +387,14 @@ fn large_idr_is_not_truncated_at_the_upstream_packet_limit() {
 fn target_attribute_does_not_override_pacing_and_rtcp_bypasses_video() {
     let now = Instant::now();
     let (mut pacer, _) = DesktopPacer::new(8_000_000.0);
-    let feedback = || TaggedPacket {
-        now,
-        transport: TransportContext::default(),
-        message: AttributedPacket::new(Packet::Rtcp(vec![])).with(
-            Attribute::TargetBitrateChanged {
-                bits_per_second: 1_000_000.0,
-            },
-        ),
+    let feedback = || {
+        TaggedPacket::new(
+            now,
+            TransportContext::default(),
+            AttributedPacket::new(Packet::Rtcp(vec![])).with(Attribute::TargetBitrateChanged(
+                TargetBitrate::new(1_000_000.0),
+            )),
+        )
     };
     pacer.handle_read(feedback()).unwrap();
     assert_eq!(pacer.debt.bps, 8_000_000.0);
@@ -492,30 +493,16 @@ fn retransmission_cannot_complete_a_new_sample_receipt() {
 fn audio_rtp_bypasses_congested_video_pacing_queue_and_backlog_accounting() {
     let now = Instant::now();
     let (mut pacer, handle) = DesktopPacer::new(100_000.0);
-    let audio_info = StreamInfo {
-        ssrc: 42,
-        mime_type: "audio/opus".to_owned(),
-        ..Default::default()
-    };
+    let audio_info = StreamInfo::default()
+        .with_ssrc(42)
+        .with_mime_type("audio/opus".to_owned());
     pacer.bind_local_stream(&audio_info);
     for sequence in 0..10 {
         pacer.handle_write(packet(now, sequence)).unwrap();
     }
     assert!(handle.is_congested());
     let pending_before = handle.0.lock().pending_bytes;
-    let audio = TaggedPacket {
-        now,
-        transport: TransportContext::default(),
-        message: AttributedPacket::new(Packet::Rtp(RtpPacket {
-            header: Header {
-                version: 2,
-                ssrc: 42,
-                sequence_number: 7,
-                ..Default::default()
-            },
-            payload: vec![1; 120].into(),
-        })),
-    };
+    let audio = rtp_packet(now, 42, 7, vec![1; 120]);
     pacer.handle_write(audio).unwrap();
     assert_eq!(handle.0.lock().pending_bytes, pending_before);
     let released = pacer

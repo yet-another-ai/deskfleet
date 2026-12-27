@@ -356,7 +356,7 @@ fn flush_staged_data_channel_events(
                 let dropped = queued.len() - MAX_UNREGISTERED_PENDING_DATA_CHANNEL_EVENTS;
                 queued.truncate(MAX_UNREGISTERED_PENDING_DATA_CHANNEL_EVENTS);
                 warn!(
-                    "data channel {}: dropped {} event(s) with no registered receiver",
+                    "data channel {:?}: dropped {} event(s) with no registered receiver",
                     channel_id, dropped
                 );
             }
@@ -698,7 +698,7 @@ where
         // 5-tuple, leaving it on the server until it expires. The initial bind has no previous
         // generation to release.
         if !self.udp_sockets.is_empty() {
-            self.turn_relayer.close()?;
+            self.turn_relayer.close(self.inner.runtime.now())?;
             self.poll_writes().await?;
         }
 
@@ -1286,16 +1286,11 @@ where
         while off < n {
             let end = (off + step).min(n);
             if let Err(err) = self
-                .handle_read(TaggedBytesMut {
-                    now: self.inner.runtime.now(),
-                    transport: TransportContext {
-                        local_addr,
-                        peer_addr,
-                        ecn: None,
-                        transport_protocol: TransportProtocol::UDP,
-                    },
-                    message: BytesMut::from(&buf[off..end]),
-                })
+                .handle_read(TaggedBytesMut::new(
+                    self.inner.runtime.now(),
+                    TransportContext::new(local_addr, peer_addr, TransportProtocol::UDP),
+                    BytesMut::from(&buf[off..end]),
+                ))
                 .await
             {
                 error!("handle_read error: {}", err);
@@ -1363,13 +1358,7 @@ where
                         // four-tuple to route by; it is a failed connect, not a guess.
                         Ok(Ok(stream)) => stream.local_addr().and_then(|local_addr| {
                             let peer_addr = stream.peer_addr()?;
-                            Ok((
-                                FourTuple {
-                                    local_addr,
-                                    peer_addr,
-                                },
-                                stream,
-                            ))
+                            Ok((FourTuple::new(local_addr, peer_addr), stream))
                         }),
                         Ok(Err(err)) => Err(err),
                         Err(_) => Err(io::Error::new(
@@ -1433,7 +1422,7 @@ where
             RTCPeerConnectionEvent::OnDataChannel(evt) => {
                 let channel_id = match evt {
                     RTCDataChannelEvent::OnOpen(id) => id,
-                    RTCDataChannelEvent::OnError(id) => id,
+                    RTCDataChannelEvent::OnError(ref event) => event.channel_id,
                     RTCDataChannelEvent::OnClosing(id) => id,
                     RTCDataChannelEvent::OnClose(id) => id,
                     RTCDataChannelEvent::OnBufferedAmountLow(id) => id,
@@ -1522,9 +1511,9 @@ where
             RTCPeerConnectionEvent::OnTrack(evt) => {
                 let track_id = match &evt {
                     RTCTrackEvent::OnOpen(init) => &init.track_id,
-                    RTCTrackEvent::OnError(id) => id,
-                    RTCTrackEvent::OnClosing(id) => id,
-                    RTCTrackEvent::OnClose(id) => id,
+                    RTCTrackEvent::OnEnded(id) => id,
+                    RTCTrackEvent::OnMute(id) => id,
+                    RTCTrackEvent::OnUnmute(id) => id,
                     _ => {
                         warn!("Ignoring unknown RTCTrackEvent variant");
                         return;
@@ -1638,21 +1627,32 @@ where
                                 evt_tx.try_send(TrackRemoteEvent::OnOpen(init)),
                             )
                         }
-                        // overflow: DROPS — accepted residual, as above.
-                        RTCTrackEvent::OnError(track_id) => (
+                        RTCTrackEvent::OnEnded(track_id) => {
+                            // An ended track never resumes: drop the connection's sender too, so
+                            // `TrackRemote::poll` returns `None` once `OnEnded` is read.
+                            self.inner
+                                .track_remote_events_tx
+                                .lock()
+                                .await
+                                .remove(&track_id);
+                            (
+                                track_id,
+                                "OnEnded",
+                                // overflow: DROPS — accepted residual, as above.
+                                evt_tx.try_send(TrackRemoteEvent::OnEnded),
+                            )
+                        }
+                        RTCTrackEvent::OnMute(track_id) => (
                             track_id,
-                            "OnError",
-                            evt_tx.try_send(TrackRemoteEvent::OnError),
+                            "OnMute",
+                            // overflow: DROPS — accepted residual, as above.
+                            evt_tx.try_send(TrackRemoteEvent::OnMute),
                         ),
-                        RTCTrackEvent::OnClosing(track_id) => (
+                        RTCTrackEvent::OnUnmute(track_id) => (
                             track_id,
-                            "OnEnding",
-                            evt_tx.try_send(TrackRemoteEvent::OnEnding),
-                        ),
-                        RTCTrackEvent::OnClose(track_id) => (
-                            track_id,
-                            "OnEnded",
-                            evt_tx.try_send(TrackRemoteEvent::OnEnded),
+                            "OnUnmute",
+                            // overflow: DROPS — accepted residual, as above.
+                            evt_tx.try_send(TrackRemoteEvent::OnUnmute),
                         ),
                         _ => {
                             warn!("Ignoring unknown RTCTrackEvent variant");
@@ -1690,7 +1690,7 @@ where
     async fn handle_rtc_message(&mut self, message: TaggedRTCMessage) {
         // The core reports when the packet was observed at the socket; the async layer above
         // does not need it yet, but discarding it here would be the wrong default.
-        let TaggedRTCMessage { now: _, message } = message;
+        let TaggedRTCMessage { message, .. } = message;
         match message {
             RTCMessage::DataChannelMessage(channel_id, dc_message) => {
                 // overflow: retained — **this was webrtc#858**. A reliable ordered channel
@@ -2000,7 +2000,7 @@ where
                 )
             )
         }) {
-            // rtc 0.21.2 starts DTLS on candidate-pair selection. Its timeout
+            // rtc starts DTLS on candidate-pair selection. Its timeout
             // handler drains the queued ClientHello, even before retransmit is due.
             core.handle_timeout(inner.runtime.now())?;
         }
@@ -2037,7 +2037,7 @@ where
             }
             StageOutcome::NoLiveReceiver => {
                 // The application dropped its `DataChannel`; there is nobody to deliver to.
-                debug!("data channel {} has no live receiver", channel_id);
+                debug!("data channel {:?} has no live receiver", channel_id);
             }
         }
     }
@@ -2104,7 +2104,7 @@ where
     /// the driver stops, so the server frees them now rather than when their lifetime expires
     /// (webrtc#903). The sockets are about to go, so this is the last chance to send them.
     async fn release_turn_allocations(&mut self) {
-        if let Err(err) = self.turn_relayer.close() {
+        if let Err(err) = self.turn_relayer.close(self.inner.runtime.now()) {
             error!("Failed to close turn_relayer: {}", err);
         }
         if let Err(err) = self.poll_writes().await {
@@ -2209,11 +2209,11 @@ where
                 // Move the message out (writes[i] is never read again) rather than
                 // cloning it — this runs for every packet on a TURN-relayed connection,
                 // so a per-packet deep copy here would be a real cost.
-                let msg = TaggedBytesMut {
-                    now: writes[i].now,
-                    transport: writes[i].transport,
-                    message: std::mem::take(&mut writes[i].message),
-                };
+                let msg = TaggedBytesMut::new(
+                    writes[i].now,
+                    writes[i].transport,
+                    std::mem::take(&mut writes[i].message),
+                );
                 let four_tuple: FourTuple = FourTuple::from(&msg.transport);
                 if let Err(err) = self.handle_write(msg).await {
                     error!(
@@ -2416,7 +2416,7 @@ mod tests {
     #[test]
     fn insert_data_channel_event_sender_replaces_closed_sender() {
         let mut map: HashMap<RTCDataChannelId, Sender<DataChannelEvent>> = HashMap::new();
-        let channel_id = 0;
+        let channel_id = RTCDataChannelId::default();
 
         let (old_tx, old_rx) = channel::<DataChannelEvent>(1);
         drop(old_rx);
@@ -2435,7 +2435,7 @@ mod tests {
     #[test]
     fn insert_data_channel_event_sender_skips_live_sender() {
         let mut map: HashMap<RTCDataChannelId, Sender<DataChannelEvent>> = HashMap::new();
-        let channel_id = 0;
+        let channel_id = RTCDataChannelId::default();
 
         let (live_tx, _live_rx) = channel::<DataChannelEvent>(1);
         map.insert(channel_id, live_tx);
@@ -2557,11 +2557,17 @@ mod tests {
         assert!(!is_link_local(&"2001:db8::1".parse::<IpAddr>().unwrap()));
     }
 
+    /// The id of the first channel of a connection.
+    fn a_channel() -> RTCDataChannelId {
+        RTCDataChannelId::default()
+    }
+
     fn test_message(byte: u8) -> DataChannelEvent {
-        DataChannelEvent::OnMessage(RTCDataChannelMessage {
-            is_string: false,
-            data: bytes::BytesMut::from(&[byte][..]),
-        })
+        DataChannelEvent::OnMessage(
+            RTCDataChannelMessage::default()
+                .with_is_string(false)
+                .with_data(bytes::BytesMut::from(&[byte][..])),
+        )
     }
 
     #[test]
@@ -2569,26 +2575,31 @@ mod tests {
         let senders = HashMap::new();
         let mut pending = HashMap::new();
 
-        let outcome = stage_data_channel_event(&senders, &mut pending, 0, test_message(1));
+        let outcome =
+            stage_data_channel_event(&senders, &mut pending, a_channel(), test_message(1));
 
         assert_eq!(outcome, StageOutcome::Retained);
-        assert_eq!(pending.get(&0).map(VecDeque::len), Some(1));
+        assert_eq!(pending.get(&a_channel()).map(VecDeque::len), Some(1));
     }
 
     #[test]
     fn stage_appends_behind_already_retained_events() {
         let (tx, _rx) = channel::<DataChannelEvent>(4);
         let mut senders = HashMap::new();
-        senders.insert(0, tx);
+        senders.insert(a_channel(), tx);
         let mut pending = HashMap::new();
-        pending.insert(0, VecDeque::from([test_message(1)]));
+        pending.insert(a_channel(), VecDeque::from([test_message(1)]));
 
         // A live sender does not matter: retained events must stay ahead.
-        let outcome =
-            stage_data_channel_event(&senders, &mut pending, 0, DataChannelEvent::OnClose);
+        let outcome = stage_data_channel_event(
+            &senders,
+            &mut pending,
+            a_channel(),
+            DataChannelEvent::OnClose,
+        );
 
         assert_eq!(outcome, StageOutcome::Retained);
-        let queued = pending.get(&0).unwrap();
+        let queued = pending.get(&a_channel()).unwrap();
         assert_eq!(queued.len(), 2);
         assert!(matches!(queued[0], DataChannelEvent::OnMessage(_)));
         assert!(matches!(queued[1], DataChannelEvent::OnClose));
@@ -2598,18 +2609,18 @@ mod tests {
     fn stage_retains_on_full_queue() {
         let (tx, _rx) = channel::<DataChannelEvent>(1);
         let mut senders = HashMap::new();
-        senders.insert(0, tx);
+        senders.insert(a_channel(), tx);
         let mut pending = HashMap::new();
 
         assert_eq!(
-            stage_data_channel_event(&senders, &mut pending, 0, test_message(1)),
+            stage_data_channel_event(&senders, &mut pending, a_channel(), test_message(1)),
             StageOutcome::Delivered
         );
         assert_eq!(
-            stage_data_channel_event(&senders, &mut pending, 0, test_message(2)),
+            stage_data_channel_event(&senders, &mut pending, a_channel(), test_message(2)),
             StageOutcome::Retained
         );
-        assert_eq!(pending.get(&0).map(VecDeque::len), Some(1));
+        assert_eq!(pending.get(&a_channel()).map(VecDeque::len), Some(1));
     }
 
     #[test]
@@ -2617,10 +2628,11 @@ mod tests {
         let (tx, rx) = channel::<DataChannelEvent>(1);
         drop(rx);
         let mut senders = HashMap::new();
-        senders.insert(0, tx);
+        senders.insert(a_channel(), tx);
         let mut pending = HashMap::new();
 
-        let outcome = stage_data_channel_event(&senders, &mut pending, 0, test_message(1));
+        let outcome =
+            stage_data_channel_event(&senders, &mut pending, a_channel(), test_message(1));
 
         assert_eq!(outcome, StageOutcome::NoLiveReceiver);
         assert!(pending.is_empty());
@@ -2631,7 +2643,7 @@ mod tests {
     /// must still deliver open-then-message, in that order.
     #[test]
     fn preregistration_message_is_delivered_after_on_open() {
-        let channel_id = 0;
+        let channel_id = RTCDataChannelId::default();
         let mut senders = HashMap::new();
         let mut pending = HashMap::new();
 
@@ -2678,7 +2690,7 @@ mod tests {
     fn unregistered_channel_never_reports_back_pressure() {
         let mut pending = HashMap::new();
         pending.insert(
-            0,
+            a_channel(),
             VecDeque::from(vec![test_message(1), DataChannelEvent::OnClose]),
         );
 
@@ -2686,7 +2698,7 @@ mod tests {
         assert!(!flush_staged_data_channel_events(&senders, &mut pending));
 
         // Retained for a registration that may still be in flight ...
-        assert_eq!(2, pending.get(&0).map(|q| q.len()).unwrap_or(0));
+        assert_eq!(2, pending.get(&a_channel()).map(|q| q.len()).unwrap_or(0));
         // ... but repeated flushes keep reporting "not blocked", so the drain runs on.
         assert!(!flush_staged_data_channel_events(&senders, &mut pending));
     }
@@ -2695,7 +2707,7 @@ mod tests {
     /// back-pressure behavior webrtc#858 added must survive this fix.
     #[test]
     fn registered_full_consumer_still_reports_back_pressure() {
-        let channel_id = 0;
+        let channel_id = RTCDataChannelId::default();
         let (tx, _rx) = channel::<DataChannelEvent>(1);
         tx.try_send(test_message(1)).unwrap();
 
@@ -2713,7 +2725,7 @@ mod tests {
     /// the flush then reports unblocked.
     #[test]
     fn retained_events_are_delivered_once_the_channel_registers() {
-        let channel_id = 0;
+        let channel_id = RTCDataChannelId::default();
         let mut pending = HashMap::new();
         pending.insert(
             channel_id,
@@ -2746,7 +2758,7 @@ mod tests {
         let over = MAX_UNREGISTERED_PENDING_DATA_CHANNEL_EVENTS + 10;
         let mut pending = HashMap::new();
         pending.insert(
-            0,
+            a_channel(),
             (0..over)
                 .map(|i| test_message(i as u8))
                 .collect::<VecDeque<_>>(),
@@ -2756,7 +2768,7 @@ mod tests {
         assert!(!flush_staged_data_channel_events(&senders, &mut pending));
         assert_eq!(
             MAX_UNREGISTERED_PENDING_DATA_CHANNEL_EVENTS,
-            pending.get(&0).map(|q| q.len()).unwrap_or(0)
+            pending.get(&a_channel()).map(|q| q.len()).unwrap_or(0)
         );
     }
 
