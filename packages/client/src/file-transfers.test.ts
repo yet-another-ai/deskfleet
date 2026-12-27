@@ -83,13 +83,14 @@ test("cancellation waits for the current write and removes receiver staging", as
   expect(await readdir(destination)).toEqual([])
 })
 
-test("cancelBeforeCommit waits for an in-flight commit without emitting a cancelled state", async () => {
+test.each(["cancelBeforeCommit", "cancel"] as const)("%s waits for a winning commit without emitting a cancelled state", async method => {
   const committing = Promise.withResolvers<void>(), release = Promise.withResolvers<void>()
   const { source, destination, manager } = await fixture(endpoint => ({
     close: () => endpoint.close(),
     async call(method, params, data) {
+      const result = await endpoint.call(method, params, data)
       if (method === "commit") { committing.resolve(); await release.promise }
-      return endpoint.call(method, params, data)
+      return result
     },
   }))
   const states: FileTransfer["state"][] = []
@@ -99,16 +100,58 @@ test("cancelBeforeCommit waits for an in-flight commit without emitting a cancel
   const id = await manager.enqueue({ source: { target: { kind: "local" }, path }, destination: { target: remote, path: destination } })
   await committing.promise
   let settled = false
-  const cancellation = manager.cancelBeforeCommit(id).finally(() => { settled = true })
+  const cancellation = manager[method](id).finally(() => { settled = true })
   try {
     await nextTurn()
     expect(settled).toBe(false)
     expect(states.at(-1)).toBe("transferring")
   } finally { release.resolve() }
-  expect(await cancellation).toBe(false)
+  expect(await cancellation).toBe(method === "cancelBeforeCommit" ? false : undefined)
   expect(states.at(-1)).toBe("completed")
   expect(states).not.toContain("cancelled")
   expect(await readFile(join(destination, "artifact.bin"), "utf8")).toBe("result")
+})
+
+test("cancelling during a rejected commit's cleanup cannot strand the job in progress", async () => {
+  const aborting = Promise.withResolvers<void>(), release = Promise.withResolvers<void>()
+  const { source, destination, manager } = await fixture(endpoint => ({
+    close: () => endpoint.close(),
+    async call(method, params, data) {
+      if (method === "commit") throw new Error("rejected commit")
+      if (method === "abort") { aborting.resolve(); await release.promise }
+      return endpoint.call(method, params, data)
+    },
+  }))
+  const path = join(source, "result.txt")
+  await writeFile(path, "done")
+  const id = await manager.enqueue({ source: { target: { kind: "local" }, path }, destination: { target: remote, path: destination } })
+  await aborting.promise
+  const cancellation = manager.cancel(id)
+  release.resolve()
+  await cancellation
+  expect((await manager.transfers())[0]).toMatchObject({ state: "cancelled", error: "rejected commit" })
+  expect(await readdir(destination)).toEqual([])
+})
+
+test("a lost commit reply forces a destination check and two retries enqueue one attempt", async () => {
+  let starts = 0
+  const { source, destination, manager } = await fixture(endpoint => ({
+    close: () => endpoint.close(),
+    async call(method, params, data) {
+      if (method === "begin") starts++
+      const result = await endpoint.call(method, params, data)
+      if (method === "commit") throw new Error("lost commit response")
+      return result
+    },
+  }))
+  const path = join(source, "result.txt")
+  await writeFile(path, "done")
+  const id = await manager.enqueue({ source: { target: { kind: "local" }, path }, destination: { target: remote, path: destination }, conflict: "rename" })
+  await settled(manager, id, "failed")
+  await Promise.all([manager.retry(id), manager.retry(id)])
+  await settled(manager, id, "conflict")
+  expect(starts).toBe(2)
+  expect(await readdir(destination)).toEqual(["result.txt"])
 })
 
 test("a rejected pipelined write drains outstanding chunks and removes staging without committing", async () => {

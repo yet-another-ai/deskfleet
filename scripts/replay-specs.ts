@@ -37,7 +37,9 @@ function generate(model: string, suite: string): string[] {
 const renderer = [
   ...generate("client_session_history", "Session history"),
   ...generate("client_session_reader", "Session reader"),
+  ...generate("client_session_dependencies", "Session dependencies"),
   ...generate("client_session_submission", "Session submission"),
+  ...generate("client_session_creation", "Session creation"),
   ...generate("client_session_inventory", "Session inventory"),
   ...generate("client_workspace_catalog", "workspace catalog"),
   ...generate("client_remote_pin", "remote pin"),

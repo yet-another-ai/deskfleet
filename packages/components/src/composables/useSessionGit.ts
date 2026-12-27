@@ -36,8 +36,8 @@ export function useSessionGit(
   let dirty = false
   let forceNext = false
   let watchError: string | null = null
-  const cardGeneration = new Map<string, number>()
-  const pendingCards = new Map<string, { request: GitDiffRequest; promise: Promise<void> }>()
+  const queuedCards = new Set<string>()
+  const pendingCards = new Map<string, object>()
   const scheduleRefresh = useDebounceFn(() => {
     if (!attaching) return readStatus()
   }, 300, { maxWait: 2_000 })
@@ -51,54 +51,51 @@ export function useSessionGit(
     writeCards(next)
   }
   function dropCard(key: string): void {
-    cardGeneration.set(key, (cardGeneration.get(key) ?? 0) + 1)
-    pendingCards.delete(key)
+    queuedCards.delete(key)
     if (!cards.value.has(key)) return
     const next = new Map(cards.value)
     next.delete(key)
     writeCards(next)
   }
   function clearCards(): void {
-    for (const key of cards.value.keys()) cardGeneration.set(key, (cardGeneration.get(key) ?? 0) + 1)
+    queuedCards.clear()
     pendingCards.clear()
     writeCards(new Map())
   }
 
-  /** One generation per open card, so a late response cannot fill a card that was collapsed or replaced. */
-  function readCard(key: string, fresh = false): Promise<void> {
-    const card = cards.value.get(key)
-    if (!card || !active()) return Promise.resolve()
-    const request = card.request
-    const inflight = pendingCards.get(key)
-    if (inflight?.request === request) {
-      const statusGeneration = generation
-      const seen = cardGeneration.get(key)
-      return fresh ? inflight.promise.then(() => {
-        if (statusGeneration === generation && cards.value.get(key)?.request === request && cardGeneration.get(key) === seen && active()) return readCard(key)
-      }) : inflight.promise
+  // Status invalidations can arrive faster than a large diff. Keep one
+  // waiter per open card and let independent status reads finish immediately.
+  function queueCard(key: string): void {
+    queuedCards.add(key)
+    pumpCards()
+  }
+  function pumpCards(): void {
+    if (!active()) return
+    for (const key of queuedCards) {
+      if (pendingCards.size >= 3) break
+      if (pendingCards.has(key)) continue
+      queuedCards.delete(key)
+      const card = cards.value.get(key)
+      if (!card) continue
+      const token = {}
+      pendingCards.set(key, token)
+      void readCard(key, card.request, token)
     }
-    const token = (cardGeneration.get(key) ?? 0) + 1
-    cardGeneration.set(key, token)
-    const current = cards.value.get(key)
-    if (current && !current.diff) putCard(key, { ...current, loading: true })
-    const promise = (async () => {
-      try {
-        const result = await agents.gitDiff(request)
-        if (disposed || cardGeneration.get(key) !== token) return
-        const latest = cards.value.get(key)
-        if (!latest) return
-        putCard(key, { ...latest, diff: result, loading: false, error: null })
-      } catch (reason) {
-        if (disposed || cardGeneration.get(key) !== token) return
-        const latest = cards.value.get(key)
-        if (!latest) return
-        putCard(key, { ...latest, loading: false, error: message(reason) })
-      } finally {
-        if (!disposed && cardGeneration.get(key) === token) pendingCards.delete(key)
+  }
+  async function readCard(key: string, request: GitDiffRequest, token: object): Promise<void> {
+    function publish(update: Partial<GitDiffCard>): void {
+      const latest = cards.value.get(key)
+      if (disposed || pendingCards.get(key) !== token || latest?.request !== request || queuedCards.has(key)) return
+      putCard(key, { ...latest, ...update, loading: false })
+    }
+    try { publish({ diff: await agents.gitDiff(request), error: null }) }
+    catch (reason) { publish({ error: message(reason) }) }
+    finally {
+      if (pendingCards.get(key) === token) {
+        pendingCards.delete(key)
+        pumpCards()
       }
-    })()
-    pendingCards.set(key, { request, promise })
-    return promise
+    }
   }
 
   function diffRequest(repositoryId: string, path: string, kind: GitChangeKind): GitDiffRequest {
@@ -118,7 +115,7 @@ export function useSessionGit(
     if (cards.value.has(key)) return
     const request = diffRequest(repositoryId, change.path, change.kind)
     putCard(key, { request, diff: null, loading: true, error: null })
-    void readCard(key)
+    queueCard(key)
   }
 
   function collapse(repositoryId: string, path: string, kind: GitChangeKind): void {
@@ -149,7 +146,7 @@ export function useSessionGit(
           const key = gitDiffCardKey(card.request.repositoryId, card.request.path, card.request.kind)
           const changesIncomplete = repository ? (repository.changesIncomplete ?? Boolean(repository.error)) : false
           if (repository && !changesIncomplete && !repository.changes.some(change => change.path === card.request.path && change.kind === card.request.kind)) collapse(card.request.repositoryId, card.request.path, card.request.kind)
-          else await readCard(key, true)
+          else queueCard(key)
         }
       } catch (reason) {
         if (!disposed && pending === request) error.value = message(reason)
@@ -174,7 +171,7 @@ export function useSessionGit(
     dirty = false
     forceNext = false
     scheduleRefresh.cancel()
-    for (const key of cardGeneration.keys()) cardGeneration.set(key, (cardGeneration.get(key) ?? 0) + 1)
+    queuedCards.clear()
     pendingCards.clear()
     loading.value = false
   }
@@ -243,7 +240,7 @@ export function useSessionGit(
       const request = diffRequest(card.request.repositoryId, card.request.path, card.request.kind)
       if (request.ignoreWhitespace === card.request.ignoreWhitespace && request.includeContext === card.request.includeContext) continue
       putCard(key, { ...card, request, loading: true, error: null })
-      void readCard(key)
+      queueCard(key)
     }
   }
   watch([ignoreWhitespace, includeContext], refreshCardRequests)

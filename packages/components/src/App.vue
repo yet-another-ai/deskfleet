@@ -19,7 +19,6 @@ import { useLayoutStore } from "./stores/layout.ts"
 import { useFleetStore } from "./stores/fleet.ts"
 import { useTerminalsStore } from "./stores/terminals.ts"
 import { useAgentSessionsStore } from "./stores/agent-sessions.ts"
-import { useProvidersStore } from "./stores/providers.ts"
 
 const workspaceMode = useWorkspaceAgentMode()
 const platformClient = useMachineClient()
@@ -33,7 +32,6 @@ provideNavigationMotion()
 const fleet = useFleetStore()
 const terminals = useTerminalsStore()
 const agents = useAgentSessionsStore()
-const providers = useProvidersStore()
 const account = useAccountSession()
 const routeOwnerMachineId = computed(() => routeMachineId(route))
 const ownsCurrentRoute = computed(() =>
@@ -90,10 +88,7 @@ useTitle(() => {
   return defaultTitle()
 }, { restoreOnUnmount: defaultTitle })
 whenever(() => fleet.localDesktopTarget.online, () => { void terminals.refresh() })
-const refresh = () => { void fleet.refreshLocal({ background: true }).then(() => {
-  if (fleet.localDesktopTarget.online || platformClient.agent.history) void agents.refresh(undefined, { background: true })
-  if (fleet.localDesktopTarget.online || platformClient.providers.display) void providers.refresh({ background: true })
-}) }
+const refresh = () => fleet.refreshViews()
 const unsubscribeSettings = platformClient.settings.onChanged(({ status }) => {
   if (status === "running" || status === "stopped" || status === "error") {
     refresh()

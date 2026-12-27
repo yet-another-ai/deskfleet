@@ -12,6 +12,7 @@ import { useOpenInNewWindow } from "../../composables/useOpenInNewWindow.ts"
 import { usePlatformClient } from "../../composables/usePlatformClient.ts"
 import { usesWorkspaceNavigation, workspaceAgentRoute } from "../../services/workspace-agent-navigation.ts"
 import { useFleetStore } from "../../stores/fleet.ts"
+import { useCatalogEditsStore } from "../../stores/catalog-edits.ts"
 import UiButton from "../common/UiButton.vue"
 import UiContextMenu from "../common/UiContextMenu.vue"
 import { UiMenuItem, UiMenuSeparator } from "../common/ui-menu.ts"
@@ -22,6 +23,8 @@ const props = defineProps<{ workspaceId: string; machineId: string; name: string
 const { t } = useI18n()
 const client = usePlatformClient()
 const fleet = useFleetStore()
+const edits = useCatalogEditsStore()
+const edit = computed(() => edits.workspaces.get(props.workspaceId))
 const account = useAccountSession()
 const newWindow = useOpenInNewWindow()
 const hiddenWorkspaces = useHiddenWorkspaces()
@@ -60,7 +63,7 @@ function activeWorkspace(): string | undefined {
   if (route.name === "terminal") return fleet.findTerminal(String(route.params.terminalId))?.workspace?.id
 }
 function choose(action: "edit" | "delete"): void {
-  if (props.disabled) return
+  if (props.disabled || pending.value || (action === "delete" && edit.value?.pending)) return
   // Mount the dialog before the menu unmounts so close/focus handlers see it.
   error.value = undefined
   dialog.value = action
@@ -81,7 +84,7 @@ function openInNewWindow(): void {
   })
 }
 function confirm(): void {
-  if (!pending.value && !props.disabled) void remove()
+  if (!pending.value && !props.disabled && !edit.value?.pending) void remove()
 }
 
 const itemClass = computed(() => mobile.value ? "min-h-11" : undefined)
@@ -97,9 +100,12 @@ defineExpose({ cursor: computed(() => menu.value?.cursor), pointerReference: com
       <UiMenuSeparator v-if="canOpenInNewWindow" />
       <UiMenuItem :icon="Pencil" :class="itemClass" :disabled="disabled" @select="choose('edit')">{{ t("workspace.edit") }}</UiMenuItem>
       <UiMenuItem :icon="hidden ? Eye : EyeOff" :class="itemClass" :data-workspace-action="hidden ? 'unhide' : 'hide'" @select="toggleHidden">{{ t(hidden ? "workspace.unhide" : "workspace.hide") }}</UiMenuItem>
-      <UiMenuItem :icon="Trash2" danger :class="itemClass" :disabled="disabled" @select="choose('delete')">{{ t("workspace.delete") }}</UiMenuItem>
+      <UiMenuItem :icon="Trash2" danger :class="itemClass" :disabled="disabled || edit?.pending" @select="choose('delete')">{{ t("workspace.delete") }}</UiMenuItem>
     </template>
   </UiContextMenu>
+  <p v-if="!dialog && edit?.error" role="alert" class="mx-2.5 my-1 text-xs text-ui-danger">
+    {{ edit.error }} <button type="button" :disabled="disabled" @click="choose('edit')">{{ t('folderPicker.retry') }}</button>
+  </p>
   <WorkspaceEditDialog v-if="dialog === 'edit'" v-bind="props" @close="dialog = undefined" />
   <UiDialog v-else-if="dialog === 'delete'" v-slot="{ close }" class="w-[24rem]" :prevent-close="pending" @close="dialog = undefined">
     <DialogTitle class="ui-dialog-title">{{ t('workspace.delete') }}</DialogTitle>

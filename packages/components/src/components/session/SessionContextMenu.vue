@@ -4,14 +4,15 @@ import { Archive, ArchiveRestore, ArrowUpRight, Copy, ExternalLink, Mail, Pencil
 import { onLongPress, useTimeoutFn } from "@vueuse/core"
 import { formatWorkerReference } from "@deskfleet/client/worker-reference"
 import { DialogTitle } from "reka-ui"
-import { computed, ref, useTemplateRef } from "vue"
+import { computed, onBeforeUnmount, ref, useTemplateRef } from "vue"
 import { useI18n } from "vue-i18n"
 import { useAccountSession } from "../../composables/useAccountSession.ts"
-import { useActiveSessionLimit } from "../../composables/useActiveSessionLimit.ts"
+import { isActiveSessionLimitError, useActiveSessionLimit } from "../../composables/useActiveSessionLimit.ts"
 import { useOpenInNewWindow } from "../../composables/useOpenInNewWindow.ts"
 import { usePlatformClient } from "../../composables/usePlatformClient.ts"
 import { sessionCanMarkUnread } from "../../services/agent-conversation.ts"
 import { useAgentSessionsStore } from "../../stores/agent-sessions.ts"
+import { useCatalogEditsStore } from "../../stores/catalog-edits.ts"
 import { useFleetStore } from "../../stores/fleet.ts"
 import { useLayoutStore } from "../../stores/layout.ts"
 import { usePinnedSessionsStore } from "../../stores/pinned-sessions.ts"
@@ -34,6 +35,12 @@ const client = usePlatformClient()
 const account = useAccountSession()
 const sessionLimit = useActiveSessionLimit(account)
 const agents = useAgentSessionsStore()
+const edits = useCatalogEditsStore()
+const rename = computed(() => edits.renames.get(props.sessionId))
+const operation = computed(() => edits.lifecycle.get(props.sessionId))
+const acting = computed(() => !!operation.value?.pending || !!rename.value?.pending)
+let disposed = false
+onBeforeUnmount(() => { disposed = true })
 const fleet = useFleetStore()
 const layout = useLayoutStore()
 const pins = usePinnedSessionsStore()
@@ -68,11 +75,22 @@ const peeking = ref(false)
 let suppressClickUntil = 0
 
 async function choose(action: "rename" | "archive" | "restore"): Promise<void> {
-  if (action !== "rename" && !props.context) return
+  if (props.disabled || operation.value?.pending || (action !== "rename" && (!props.context || acting.value))) return
+  const current = edits.beginIntent()
+  const id = props.sessionId
   menu.value?.focusTrigger()
   error.value = undefined
   restoreLimitBlocked.value = false
-  if (action === "restore") restoreLimitBlocked.value = await sessionLimit.isReached()
+  if (action === "restore") {
+    try {
+      const blocked = await sessionLimit.isReached()
+      if (disposed || !current() || props.sessionId !== id || props.disabled || acting.value) return
+      restoreLimitBlocked.value = blocked
+    } catch (reason) {
+      if (current() && !disposed) edits.lifecycle.set(id, { draft: action, pending: false, error: String(reason) })
+      return
+    }
+  }
   dialog.value = action
 }
 async function markUnread(): Promise<void> {
@@ -109,14 +127,21 @@ function openInNewWindow(): void {
     { mode: "chromeless", ...(machineId.value ? { machineId: machineId.value } : {}) },
   )
 }
-function confirmArchive(): void {
-  if (props.disabled || !props.context) return
+async function confirmLifecycle(): Promise<void> {
+  const action = dialog.value
   dialog.value = undefined
-  void agents.archive(props.sessionId).catch(error => console.warn("[deskfleet] archive session failed:", error))
-}
-async function confirmRestore(): Promise<void> {
-  if (props.disabled || !props.context) return
-  await agents.restore(props.sessionId)
+  if (props.disabled || !props.context || acting.value || (action !== "restore" && action !== "archive")) return
+  const id = props.sessionId
+  const current = edits.beginIntent()
+  try {
+    await edits.submit(edits.lifecycle, id, action, () => agents[action](id))
+  } catch (reason) {
+    if (current() && !disposed && props.sessionId === id && isActiveSessionLimitError(reason)) {
+      edits.lifecycle.delete(id)
+      restoreLimitBlocked.value = true
+      dialog.value = "restore"
+    }
+  }
 }
 
 const menuActions = computed<SessionPeekAction[]>(() => {
@@ -125,9 +150,9 @@ const menuActions = computed<SessionPeekAction[]>(() => {
   if (workerRegistration.value) items.push({ id: "copy-id", icon: Copy, label: t("superAgent.copyWorkerId"), run: copyWorkerId })
   if (props.archiveState !== "archived") items.push({ id: "pin", icon: pinned.value ? PinOff : Pin, label: t(pinned.value ? "agent.unpin" : "agent.pin"), run: togglePin })
   if (canMarkUnread.value) items.push({ id: "mark-unread", icon: Mail, label: t("agent.markUnread"), disabled: props.disabled || pending.value, run: markUnread })
-  items.push({ id: "rename", icon: Pencil, label: t("agent.rename"), disabled: props.disabled || !props.archiveState, run: () => choose("rename") })
-  if (props.archiveState === "archived") items.push({ id: "restore", icon: ArchiveRestore, label: t("agent.restore"), disabled: props.disabled || !props.context, run: () => choose("restore") })
-  else items.push({ id: "archive", icon: Archive, tone: "danger", label: t(props.archiveState === "archiving" ? "agent.retryArchive" : "agent.archive"), disabled: props.disabled || !props.archiveState || !props.context, run: () => choose("archive") })
+  items.push({ id: "rename", icon: Pencil, label: t("agent.rename"), disabled: props.disabled || operation.value?.pending || !props.archiveState, run: () => choose("rename") })
+  if (props.archiveState === "archived") items.push({ id: "restore", icon: ArchiveRestore, label: t("agent.restore"), disabled: props.disabled || acting.value || !props.context, run: () => choose("restore") })
+  else items.push({ id: "archive", icon: Archive, tone: "danger", label: t(props.archiveState === "archiving" ? "agent.retryArchive" : "agent.archive"), disabled: props.disabled || acting.value || !props.archiveState || !props.context, run: () => choose("archive") })
   return items
 })
 const peekActions = computed<SessionPeekAction[]>(() => [
@@ -159,16 +184,22 @@ defineExpose({ cursor: computed(() => menu.value?.cursor), pointerReference: com
 <template>
   <UiContextMenu ref="menu" :label="t('agent.sessionActions')" menu-class="w-44" :touch-long-press="!peekOpen" :prevent-outside-dismiss="!!dialog">
     <div v-if="peekOpen" ref="peekTrigger" class="ui-context-trigger w-full select-none [-webkit-user-select:none]" data-session-peek-trigger @click.capture="swallowAfterPeek($event)" @contextmenu.capture="swallowAfterPeek($event, true)">
-      <slot :request-archive="() => choose('archive')" :pending="pending" />
+      <slot :request-archive="() => choose('archive')" :pending="pending || acting" />
     </div>
-    <slot v-else :request-archive="() => choose('archive')" :pending="pending" />
+    <slot v-else :request-archive="() => choose('archive')" :pending="pending || acting" />
     <template #menu>
       <UiMenuItem v-for="item in menuActions" :key="item.id" :icon="item.icon" :disabled="item.disabled" :data-session-action="item.id" @select="item.run()">{{ item.label }}</UiMenuItem>
     </template>
   </UiContextMenu>
   <SessionPeekDialog v-if="peeking" :session-id="sessionId" :machine-id="machineId" :machine-name="machineName ?? machineId" :title="title" :context="context" :online="online" :actions="peekActions" @close="peeking = false" />
   <p v-if="copyFeedback" data-worker-id-feedback :role="copyFeedback === 'failed' ? 'alert' : 'status'" class="mx-2.5 my-1 text-xs" :class="copyFeedback === 'failed' ? 'text-ui-danger' : 'text-ui-text-muted'">{{ t(copyFeedback === 'copied' ? 'superAgent.workerIdCopied' : 'superAgent.copyWorkerIdFailed') }}</p>
-  <RenameSessionDialog v-if="dialog === 'rename'" :title="title" :disabled="disabled" :confirm="value => agents.rename(sessionId, value)" @close="dialog = undefined" />
+  <p v-if="!dialog && rename?.error" role="alert" class="mx-2.5 my-1 text-xs text-ui-danger">
+    {{ rename.error }} <button type="button" :disabled="disabled" @click="choose('rename')">{{ t('folderPicker.retry') }}</button>
+  </p>
+  <p v-if="!dialog && operation?.error" role="alert" class="mx-2.5 my-1 text-xs text-ui-danger">
+    {{ operation.error }} <button v-if="operation.draft !== 'delete'" type="button" :disabled="disabled" @click="choose(operation.draft)">{{ t('folderPicker.retry') }}</button>
+  </p>
+  <RenameSessionDialog v-if="dialog === 'rename'" :session-id="sessionId" :title="title" :disabled="disabled || operation?.pending" :confirm="value => agents.rename(sessionId, value)" @close="dialog = undefined" />
   <UiDialog v-else-if="dialog === 'unread'" ref="unreadDialog" v-slot="{ close }" class="w-[24rem]" :prevent-close="pending" @close="dialog = undefined">
     <DialogTitle class="ui-dialog-title">{{ t('agent.markUnread') }}</DialogTitle>
     <p v-if="error" role="alert" class="mb-0 mt-3 text-sm text-ui-danger">{{ error }}</p>
@@ -177,6 +208,5 @@ defineExpose({ cursor: computed(() => menu.value?.cursor), pointerReference: com
       <UiButton variant="primary" type="button" :disabled="pending || disabled || !canMarkUnread" @click="markUnread">{{ t('agent.markUnread') }}</UiButton>
     </div>
   </UiDialog>
-  <SessionConfirmDialog v-else-if="dialog === 'restore'" action="restore" :context="context" :execute="confirmRestore" :limit-blocked="restoreLimitBlocked" @close="dialog = undefined" />
-  <SessionConfirmDialog v-else-if="dialog" :action="dialog" :context="context" @close="dialog = undefined" @confirm="confirmArchive" />
+  <SessionConfirmDialog v-else-if="dialog" :action="dialog" :context="context" :limit-blocked="restoreLimitBlocked" @close="dialog = undefined" @confirm="confirmLifecycle" />
 </template>

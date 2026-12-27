@@ -6,11 +6,12 @@ import UiTabTitle from "../common/UiTabTitle.vue"
 import ErrorNotice from "../common/ErrorNotice.vue"
 import { Bot, Circle, CircleAlert, CircleStop, Copy, LoaderCircle, Plus, RefreshCw, SquareTerminal, Unplug, X } from "@lucide/vue"
 import { TabsContent, TabsList, TabsRoot, TabsTrigger } from "reka-ui"
-import { onMounted, ref, shallowRef, useTemplateRef, watch, type Component } from "vue"
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, useTemplateRef, watch, type Component } from "vue"
 import { useI18n } from "vue-i18n"
 import type { TerminalSummary } from "@deskfleet/protocol/terminal"
 import { truncateGeneratedTitle } from "@deskfleet/protocol/titles"
 import { useScrollFade } from "../../composables/useScrollFade.ts"
+import { runBatch } from "../../services/run-batch.ts"
 import { useTerminalsStore } from "../../stores/terminals.ts"
 import LiveTerminal, { type TerminalConnection } from "./LiveTerminal.vue"
 
@@ -28,10 +29,16 @@ const tabsList = useTemplateRef<InstanceType<typeof TabsList>>("tabsList")
 const { fadeStyle: tabsFadeStyle } = useScrollFade(() => tabsList.value?.$el as HTMLElement | undefined, { fade: "x", size: "sm" })
 const creating = ref(false)
 const closing = ref(new Set<string>())
+const closeFailures = ref(new Map<string, string>())
+const closeError = computed(() => props.terminals.flatMap(({ id }, index) =>
+  closeFailures.value.has(id) ? [tabName(id, index) + " — " + closeFailures.value.get(id)] : []).join("\n"))
+let disposed = false
+onBeforeUnmount(() => { disposed = true })
 const error = shallowRef<unknown>(null)
 // The running program's reported title, or a numbered shell until one arrives.
 const tabName = (id: string, index: number) => store.titles[id]?.trim() || (props.terminals[index]?.kind === "acp" ? t("terminal.agent") : t("terminal.tab", { number: index + 1 }))
-const agentTerminal = (id: string) => props.terminals.find(terminal => terminal.id === id)?.kind === "acp"
+const tabsById = computed(() => new Map(props.terminals.map(terminal => [terminal.id, terminal])))
+const agentTerminal = (id: string) => tabsById.value.get(id)?.kind === "acp"
 const connection = ref<{ state: TerminalConnection; label: string }>({ state: "connecting", label: "" })
 // Remounting the live view reattaches it, replaying history from the daemon.
 const attempt = ref(0)
@@ -66,26 +73,40 @@ async function create(start = props.create): Promise<void> {
   finally { creating.value = false }
 }
 
-async function hangup(id: string): Promise<void> {
-  if (props.readOnly || agentTerminal(id) || closing.value.has(id)) return
-  closing.value.add(id)
-  error.value = null
-  try { await store.hangup(id) }
-  catch (reason) { failed(reason) }
-  finally { closing.value.delete(id) }
+function hangup(id: string): Promise<void> {
+  return closeTabs([id])
+}
+
+function closeTabs(ids: string[]): Promise<void> {
+  // Reserve queued tabs too. A second menu action or an exit event must
+  // never dispatch a second hangup for a queued shell.
+  const targets = ids.filter(id => !closing.value.has(id) && !agentTerminal(id))
+  for (const id of targets) {
+    closing.value.add(id)
+    closeFailures.value.delete(id)
+  }
+  return runBatch(targets, 3, async id => {
+    try {
+      if (disposed || props.readOnly || !tabsById.value.has(id) || agentTerminal(id)) return
+      await store.hangup(id)
+    } catch (reason) {
+      if (!disposed && tabsById.value.has(id)) closeFailures.value.set(id, reason instanceof Error ? reason.message : String(reason))
+    } finally { closing.value.delete(id) }
+  })
 }
 
 function hasOtherClosableTabs(id: string): boolean {
   return !props.readOnly && props.terminals.some(terminal => terminal.id !== id && terminal.kind !== "acp" && !closing.value.has(terminal.id))
 }
 
-async function hangupOthers(id: string): Promise<void> {
+function hangupOthers(id: string): Promise<void> {
   const targets = props.terminals.filter(terminal => terminal.id !== id && terminal.kind !== "acp").map(terminal => terminal.id)
-  for (const targetId of targets) await hangup(targetId)
+  return closeTabs(targets)
 }
 
 // Typing `exit` ends the shell; close its tab instead of leaving an exited one behind.
 watch(() => props.terminals, (next, previous) => {
+  for (const id of closeFailures.value.keys()) if (!tabsById.value.has(id)) closeFailures.value.delete(id)
   if (props.readOnly) return
   const running = new Set(previous.filter(terminal => terminal.status === "running").map(terminal => terminal.id))
   for (const terminal of next) {
@@ -186,6 +207,7 @@ onMounted(() => {
       <slot name="actions" />
     </div>
     <ErrorNotice v-if="error" class="m-2 shrink-0" :error="error" />
+    <ErrorNotice v-if="closeError" class="m-2 shrink-0" :error="closeError" details-open />
     <TabsContent
       v-if="activeId && terminals.some(({ id }) => id === activeId)"
       :key="activeId"

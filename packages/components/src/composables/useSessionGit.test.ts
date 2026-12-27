@@ -268,6 +268,25 @@ test("initial connection completion does not open a second subscription", async 
   expect(service.gitStatus).toHaveBeenCalledOnce()
 })
 
+test("an expanded diff cannot hold status or queue duplicate follow-ups", async () => {
+  const { git } = setup()
+  await flushPromises()
+  const held = deferred<GitFileDiff>()
+  service.gitDiff.mockReturnValueOnce(held.promise)
+  git.expand("repo", change)
+  const request = service.gitDiff.mock.calls[0]![0]
+  const first = git.refresh()
+  await flushPromises()
+  const second = git.refresh()
+  await flushPromises()
+  expect(service.gitStatus).toHaveBeenCalledTimes(3)
+  expect(service.gitDiff).toHaveBeenCalledOnce()
+  held.resolve({ ...request, patch: "old", binary: false, truncated: false })
+  await Promise.all([first, second])
+  await flushPromises()
+  expect(service.gitDiff).toHaveBeenCalledTimes(2)
+})
+
 test("an invalidation rereads a selected diff that was already in flight", async () => {
   const { git } = setup()
   await flushPromises()

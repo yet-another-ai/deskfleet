@@ -2,11 +2,10 @@
 import { FolderInput, LoaderCircle } from "@lucide/vue"
 import { useAsyncState } from "@vueuse/core"
 import { DialogDescription, DialogTitle } from "reka-ui"
-import { computed, onBeforeUnmount, ref, useTemplateRef } from "vue"
+import { computed, onBeforeUnmount, toRefs, useTemplateRef } from "vue"
 import { useI18n } from "vue-i18n"
-import type { AgentProviderConfig, ProviderWorkspaceDiscovery } from "@deskfleet/protocol/provider"
-import type { CatalogSnapshot } from "@deskfleet/client/catalog"
-import { useMachineClient } from "../../composables/usePlatformClient.ts"
+import type { AgentProviderConfig } from "@deskfleet/protocol/provider"
+import { useWorkspaceImportsStore } from "../../stores/workspace-imports.ts"
 import UiButton from "../common/UiButton.vue"
 import UiCheckbox from "../common/UiCheckbox.vue"
 import UiDialog from "../common/UiDialog.vue"
@@ -16,71 +15,19 @@ const props = defineProps<{ provider: AgentProviderConfig; machineName: string }
 const emit = defineEmits<{ close: [] }>()
 const dialog = useTemplateRef<InstanceType<typeof UiDialog>>("dialog")
 const { t } = useI18n()
-const client = useMachineClient()
-type Candidate = ProviderWorkspaceDiscovery["candidates"][number]
-type ImportRow = Candidate & { selected: boolean; status: "available" | "existing" | "importing" | "imported"; error?: string }
-const rows = ref<ImportRow[]>([])
-const importing = ref(false)
-const importError = ref<string>()
+const imports = useWorkspaceImportsStore()
+const id = props.provider.id
+const job = imports.open(id)
+const { rows, importing, importError } = toRefs(job)
+onBeforeUnmount(() => imports.release(id, job))
 const selected = computed(() => rows.value.filter(row => row.selected && row.status === "available"))
 const imported = computed(() => rows.value.filter(row => row.status === "imported").length)
 const message = (reason: unknown) => reason instanceof Error ? reason.message : String(reason)
-let disposed = false
-onBeforeUnmount(() => { disposed = true })
-
-function pathKey(path: string): string {
-  // The target machine can run a different OS from this client.
-  const windows = /^(?:[a-z]:[/\\]|\\\\|\/\/)/iu.test(path)
-  return (windows ? path.replaceAll("\\", "/").toLowerCase() : path).replace(/\/+$/u, "")
-}
-
-function workspacePaths(catalog: CatalogSnapshot): Set<string> {
-  return new Set(catalog.workspaces.flatMap(workspace => workspace.worktrees
-    .filter(worktree => !worktree.sessionId).flatMap(worktree => worktree.directories.map(directory => pathKey(directory.path)))))
-}
-
-const { state: discovery, isLoading: loading, error: discoveryError, executeImmediate: discover } = useAsyncState(async () => {
-  const [result, catalog] = await Promise.all([client.providers.discoverWorkspaces(props.provider.id), client.catalog.list({ live: true })])
-  if (disposed) return result
-  const existing = workspacePaths(catalog)
-  rows.value = result.candidates.map(candidate => ({ ...candidate, selected: false, status: existing.has(pathKey(candidate.path)) ? "existing" : "available" }))
-  return result
-}, null)
-
-async function importSelected(): Promise<void> {
-  if (importing.value || loading.value || !selected.value.length) return
-  importing.value = true
-  importError.value = undefined
-  const pending = [...selected.value]
-  try {
-    // Recheck after the user has reviewed the list and before retrying partial imports.
-    const existing = workspacePaths(await client.catalog.list({ live: true }))
-    for (const row of pending) {
-      if (disposed) break
-      row.error = undefined
-      if (existing.has(pathKey(row.path))) { row.status = "existing"; row.selected = false; continue }
-      row.status = "importing"
-      try {
-        await client.catalog.createWorkspace(row.name, [{ path: row.path }])
-        row.status = "imported"
-        row.selected = false
-        existing.add(pathKey(row.path))
-      } catch (reason) {
-        row.status = "available"
-        row.error = message(reason)
-      }
-    }
-  } catch (reason) { importError.value = message(reason) }
-  finally { importing.value = false }
-}
-
-function close(): void {
-  if (!importing.value) dialog.value?.close()
-}
+const { state: discovery, isLoading: loading, error: discoveryError, executeImmediate: discover } = useAsyncState(() => imports.discover(id, job), null)
 </script>
 
 <template>
-  <UiDialog ref="dialog" class="flex w-[min(38rem,calc(100vw-2rem))] flex-col" described :prevent-close="importing" data-provider-workspace-import @close="emit('close')">
+  <UiDialog ref="dialog" class="flex w-[min(38rem,calc(100vw-2rem))] flex-col" described data-provider-workspace-import @close="emit('close')">
     <div class="mb-5 flex items-start gap-3">
       <FolderInput :size="22" :stroke-width="1.5" class="mt-0.5 shrink-0 text-ui-text-muted" aria-hidden="true" />
       <div class="min-w-0">
@@ -112,8 +59,8 @@ function close(): void {
     </template>
     <p v-if="importError" role="alert" class="m-0 mt-3 text-sm text-ui-danger">{{ importError }}</p>
     <div class="ui-dialog-actions flex-wrap">
-      <UiButton type="button" :disabled="importing" data-workspace-import-close @click="close">{{ t(imported ? "providers.workspaceImport.done" : "providers.workspaceImport.skip") }}</UiButton>
-      <UiButton v-if="rows.length" variant="primary" type="button" :disabled="loading || importing || !selected.length" data-import-selected @click="importSelected">{{ importing ? t("providers.workspaceImport.importing") : t("providers.workspaceImport.importSelected", selected.length) }}</UiButton>
+      <UiButton type="button" data-workspace-import-close @click="dialog?.close()">{{ t(importing ? "common.close" : imported ? "providers.workspaceImport.done" : "providers.workspaceImport.skip") }}</UiButton>
+      <UiButton v-if="rows.length" variant="primary" type="button" :disabled="loading || importing || !selected.length" data-import-selected @click="imports.importSelected(job)">{{ importing ? t("providers.workspaceImport.importing") : t("providers.workspaceImport.importSelected", selected.length) }}</UiButton>
     </div>
   </UiDialog>
 </template>

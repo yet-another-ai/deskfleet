@@ -97,7 +97,7 @@ export function useConversationHistory(
     onFollow?.()
   }
 
-  async function page(target: HistoryDestination) {
+  async function page(target: HistoryDestination, active = () => true) {
     const source = history()
     const id = source?.view.snapshot?.session.id
     if (!source || !id) return false
@@ -125,7 +125,7 @@ export function useConversationHistory(
       pendingEdge = request
       try {
         success = await source.store.pageHistory(id, target, source.prepare, () => {
-          if (pendingEdge !== request || request.cancelled || current !== generation || root !== scroller.value) return false
+          if (pendingEdge !== request || request.cancelled || current !== generation || root !== scroller.value || !active()) return false
           if (prepend) prepend.fromEnd = root.scrollHeight - root.scrollTop
           return true
         })
@@ -139,7 +139,7 @@ export function useConversationHistory(
       success = source.prepare ? await source.store.pageHistory(id, target, source.prepare) : await source.store.pageHistory(id, target)
     }
     await nextTick()
-    if (current !== generation || source.view !== history()?.view) return false
+    if (current !== generation || source.view !== history()?.view || !active()) return false
     if (!success && source.view.pageError && source.view.pageError !== previousError) retry = () => page(target)
     if (success && (target === "earlier" || target === "later")) {
       const overlaps = source.view.events.some(event => event.seq === join)
@@ -164,17 +164,24 @@ export function useConversationHistory(
       if (root.scrollTop === virtualTop) return
       direction = root.scrollTop < virtualTop ? "earlier" : "later"
     }
-    if (view.loading || printing || locating.value) return
+    if (view.loading || printing || (locating.value && !gesture)) return
     if (view.pageError?.direction === direction) return
     // A page may replace every row. Crossing before the reader reaches the
     // edge skips unread content, especially on windows shorter than 600px.
     const reached = atEdge(root, direction)
-    if (!pendingEdge && !reached) return
+    if (!pendingEdge && !reached && !locating.value) return
     if (gesture) {
       for (const node of gesture.composedPath()) {
         if (node === root) break
         if (node instanceof HTMLElement && node.scrollHeight > node.clientHeight
           && !atEdge(node, direction) && /^(auto|scroll)$/.test(getComputedStyle(node).overflowY)) return
+      }
+      // An explicit reader gesture supersedes a slow lookup. Retire the old
+      // request now so the opposite edge need not wait for its disk read.
+      if (locating.value) {
+        generation++
+        locating.value = false
+        cancelEdge()
       }
     }
     if (pendingEdge && !pendingEdge.cancelled) {
@@ -225,28 +232,32 @@ export function useConversationHistory(
       scan: (visit, active) => source.store.scanHistory(snapshot.session.id, visit, active),
     }
   }
-  async function reveal(row: string, seq?: string, retryRestore?: () => Promise<void>) {
+  async function reveal(row: string, seq?: string, retryRestore?: () => Promise<void>, active = () => true) {
+    if (!active()) return false
     cancelEdge()
     const current = ++generation
     locating.value = true
     try {
       if (!navigation.value?.rows.value.some(entry => entry.id === row) && seq) {
-        if (!await page({ seq })) {
-          if (current === generation && history()?.view.pageError) retry = retryRestore ?? (() => reveal(row, seq))
+        if (!await page({ seq }, active)) {
+          // The retry button starts a new navigation. Never retain the token
+          // of the failed search for that explicit reader action.
+          if (current === generation && active() && history()?.view.pageError) retry = retryRestore ?? (() => reveal(row, seq))
           return false
         }
         const target = findTranscriptTarget(navigation.value?.rows.value ?? [], row)
         row = target?.rowId ?? row
       }
+      if (current !== generation || !active()) return false
       if (navigation.value && !await navigation.value.reveal(row)) return false
       await nextTick()
-      return current === generation
+      return current === generation && active()
     } finally {
       if (current === generation) locating.value = false
     }
   }
-  async function revealMatch(match: SessionSearchMatch) {
-    await reveal(match.rowId, match.seq)
+  function revealMatch(match: SessionSearchMatch, active: () => boolean) {
+    return reveal(match.rowId, match.seq, undefined, active)
   }
   async function locate(entryId?: string, content?: string) {
     const local = findTranscriptTarget(navigation.value?.rows.value ?? [], entryId, content)

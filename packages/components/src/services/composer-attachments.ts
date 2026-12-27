@@ -213,18 +213,22 @@ export function createStoredWorkspaceAttachment(
 }
 
 export function bytesToBase64(bytes: Uint8Array): string {
-  let binary = ""
-  const chunkSize = 0x8000
+  const raw = bytes as Uint8Array & { toBase64?(): string }
+  if (raw.toBase64) return raw.toBase64()
+  // Older WebViews. Keep blocks aligned to triples so only the last can pad.
+  const parts: string[] = []
+  const chunkSize = 3 * 8192
   for (let offset = 0; offset < bytes.byteLength; offset += chunkSize) {
-    binary += String.fromCharCode(...bytes.subarray(offset, offset + chunkSize))
+    parts.push(btoa(String.fromCharCode(...bytes.subarray(offset, offset + chunkSize))))
   }
-  return btoa(binary)
+  return parts.join("")
 }
 
-export async function attachmentsFromFiles(files: Iterable<File>): Promise<ComposerAttachment[]> {
+export async function attachmentsFromFiles(files: Iterable<File>, current = () => true): Promise<ComposerAttachment[]> {
   const result: ComposerAttachment[] = []
   for (const file of files) {
     const bytes = new Uint8Array(await file.arrayBuffer())
+    if (!current()) return []
     if (file.type.startsWith("image/")) {
       result.push({ id: crypto.randomUUID(), kind: "image", name: file.name || "image.png", mimeType: file.type || "image/png", data: bytesToBase64(bytes), size: bytes.byteLength })
     } else {

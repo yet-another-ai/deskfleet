@@ -221,14 +221,16 @@ const activeSessionId = computed(() => sessionId.value ?? props.hosted?.sessionI
 const inlineComments = getActivePinia() ? useInlineCommentsStore() : undefined
 const pendingCommentThreads = computed(() => activeSessionId.value && inlineComments ? inlineComments.pendingThreads(activeSessionId.value) : [])
 const canCompose = computed(() => !!(props.location || props.hosted))
-const hostedScope = computed(() => props.hosted && JSON.stringify([
-  account?.account.value.serverUrl, account?.account.value.user?.id, account?.teamId.value, props.hosted.sessionId,
+const draftScope = computed(() => JSON.stringify([
+  account?.account?.value.serverUrl, account?.account?.value.user?.id, account?.teamId?.value,
+  ...(props.hosted ? ["hosted", props.hosted.sessionId] : ["machine", account?.machineId?.value,
+    props.location?.machine.id, props.location?.workspace?.id, sessionId.value, props.workspaceAgent?.key]),
 ]))
 const dictation = reactive(useComposerDictation({
   api: client.speech,
   enabled: useDictationPreference(),
   locale: () => locale.value === "zh-cmn-Hans-CN" ? "zh-Hans-CN" : locale.value,
-  scope: () => hostedScope.value ?? JSON.stringify([account?.teamId?.value, account?.machineId?.value, props.location?.machine.id, props.location?.workspace?.id, sessionId.value]),
+  scope: () => draftScope.value,
   disabled: () => !!(props.disabled || props.submitting || !canCompose.value),
   draft, mentions, textarea,
 }))
@@ -271,6 +273,14 @@ const fileTarget = useFileTarget(() => props.location?.machine.id)
 const filesApi = computed(() => client.files)
 const readingFiles = ref(0)
 const fileReadError = ref("")
+let fileGeneration = 0
+let fileQueue = Promise.resolve()
+watch(draftScope, () => {
+  fileGeneration++
+  fileQueue = Promise.resolve()
+  readingFiles.value = 0
+  fileReadError.value = ""
+}, { flush: "sync" })
 const preparingAttachments = computed(() => !!readingFiles.value || !!fileReadError.value || (!props.hosted && hasIncompleteAttachmentUploads(attachments.value, fileTarget.value)))
 const initialPickerPath = computed(() => props.location?.worktree?.directories[0]?.path ?? props.location?.workspace?.directories[0]?.path)
 const empty = computed(() => !hasSubmittableText(draft.value, attachments.value) &&
@@ -404,15 +414,23 @@ function itemThumbnailSrc(item: ComposerAttachment): string | undefined {
 
 async function addFiles(files: Iterable<File>): Promise<void> {
   if (props.hosted && (props.disabled || props.submitting)) return
-  const scope = hostedScope.value
+  const generation = fileGeneration
+  const batch = Array.from(files)
   readingFiles.value++
   fileReadError.value = ""
-  try {
-    const added = await attachmentsFromFiles(files)
-    if (scope === hostedScope.value && added.length) attachments.value = [...attachments.value, ...added]
-  } catch (reason) {
-    fileReadError.value = reason instanceof Error ? reason.message : t("composer.uploadFailed")
-  } finally { readingFiles.value-- }
+  // Preserve pick order within one draft without holding up its replacement.
+  fileQueue = fileQueue.then(async () => {
+    if (generation !== fileGeneration) return
+    try {
+      const added = await attachmentsFromFiles(batch, () => generation === fileGeneration)
+      if (generation === fileGeneration && added.length) attachments.value = [...attachments.value, ...added]
+    } catch (reason) {
+      if (generation === fileGeneration) fileReadError.value = reason instanceof Error ? reason.message : t("composer.uploadFailed")
+    } finally {
+      if (generation === fileGeneration) readingFiles.value--
+    }
+  })
+  await fileQueue
 }
 async function onFilesPicked(event: Event): Promise<void> {
   const input = event.target as HTMLInputElement
@@ -518,6 +536,7 @@ defineExpose({
 })
 
 onBeforeUnmount(() => {
+  fileGeneration++
   yoloConfirmation.cancel()
   for (const [id] of attachmentPreviewUrls) removeAttachmentPreviewUrl(id)
 })

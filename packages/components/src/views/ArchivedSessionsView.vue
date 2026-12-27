@@ -2,15 +2,17 @@
 import { vNavigationMotion } from "../directives/navigation-motion.ts"
 import { useNavigationMotion } from "../composables/useNavigationMotion.ts"
 import { Archive, ArchiveRestore, RefreshCw, Trash2 } from "@lucide/vue"
+import { useVirtualizer } from "@tanstack/vue-virtual"
 import { useAsyncState } from "@vueuse/core"
 import { DialogTitle } from "reka-ui"
-import { computed, onBeforeUnmount, ref, shallowRef } from "vue"
+import { computed, onBeforeUnmount, ref, useTemplateRef, type ComponentPublicInstance } from "vue"
 import { useI18n } from "vue-i18n"
 import { RouterLink, useRouter } from "vue-router"
 import { useAccountSession } from "../composables/account-session-context.ts"
 import { isActiveSessionLimitError, useActiveSessionLimit } from "../composables/useActiveSessionLimit.ts"
 import { useSessionLabel } from "../composables/useSessionLabel.ts"
 import { useAgentSessionsStore } from "../stores/agent-sessions.ts"
+import { useCatalogEditsStore } from "../stores/catalog-edits.ts"
 import { useFleetStore } from "../stores/fleet.ts"
 import MachineTabs from "../components/account/MachineTabs.vue"
 import PaneHeader from "../components/chrome/PaneHeader.vue"
@@ -23,7 +25,9 @@ import SessionContextMenu from "../components/session/SessionContextMenu.vue"
 import SessionLimitDialog from "../components/session/SessionLimitDialog.vue"
 
 const { t } = useI18n()
-const sessionLimit = useActiveSessionLimit(useAccountSession())
+const account = useAccountSession()
+const sessionLimit = useActiveSessionLimit(account)
+const edits = useCatalogEditsStore()
 const motion = useNavigationMotion()
 const router = useRouter()
 const sessionLabel = useSessionLabel()
@@ -31,27 +35,62 @@ const agents = useAgentSessionsStore()
 const fleet = useFleetStore()
 const confirmingId = ref<string>()
 const confirmingAction = ref<"restore" | "delete">("restore")
-const restoreError = shallowRef<unknown>()
 const limitBlocked = ref(false)
-const busy = ref(false)
+const area = useTemplateRef<InstanceType<typeof UiScrollArea>>("area")
+const checking = ref(new Set<string>())
 let disposed = false
 onBeforeUnmount(() => { disposed = true })
 
 const archived = computed(() => Object.values(agents.sessions)
   .filter(session => session.archiveState === "archived")
-  .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))
-  .map(session => {
-    const location = fleet.findSession(session.id)
-    return {
-      session,
-      title: sessionLabel(session),
-      machine: location?.machine,
-      workspace: location?.workspace,
-      online: location?.machine.online ?? fleet.localDesktopTarget.online,
-    }
-  }))
-const confirming = computed(() => archived.value.find(item => item.session.id === confirmingId.value))
-const limitReached = computed(() => limitBlocked.value || isActiveSessionLimitError(restoreError.value))
+  .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt)))
+const windowed = computed(() => archived.value.length > 64)
+const rows = useVirtualizer<HTMLElement, HTMLLIElement>(computed(() => {
+  const sessions = archived.value
+  return {
+    enabled: windowed.value,
+    count: sessions.length,
+    getItemKey: (index: number) => sessions[index]!.id,
+    estimateSize: () => 68,
+    getScrollElement: () => area.value?.viewportElement ?? null,
+    overscan: 10,
+  }
+}))
+function measure(element: Element | ComponentPublicInstance | null): void {
+  if (windowed.value && (element === null || element instanceof HTMLLIElement)) rows.value.measureElement(element)
+}
+function busy(id: string): boolean {
+  return checking.value.has(id) || !!edits.lifecycle.get(id)?.pending || !!edits.renames.get(id)?.pending
+}
+function summary(session: typeof archived.value[number]) {
+  const location = fleet.findSession(session.id)
+  return {
+    session,
+    title: edits.pendingTitle(session.id) || sessionLabel(session),
+    machine: location?.machine,
+    workspace: location?.workspace,
+    online: location?.machine.online ?? fleet.localDesktopTarget.online,
+    pending: busy(session.id),
+  }
+}
+const visible = computed(() => {
+  const all = archived.value
+  const range = rows.value.getVirtualItems()
+  const first = range[0]
+  const last = range.at(-1)
+  const start = first?.index ?? 0
+  const end = last ? last.index + 1 : 64
+  return {
+    items: all.slice(start, end).map((session, i) => ({ ...summary(session), index: start + i })),
+    style: windowed.value && first && last
+      ? { paddingTop: first.start + "px", paddingBottom: (rows.value.getTotalSize() - last.end) + "px" }
+      : undefined,
+  }
+})
+const confirming = computed(() => {
+  const session = confirmingId.value && agents.sessions[confirmingId.value]
+  return session && session.archiveState === "archived" ? summary(session) : undefined
+})
 const { isLoading, error: loadError, executeImmediate: refresh } = useAsyncState(async () => {
   agents.error = null
   agents.relayDeniedReason = undefined
@@ -59,54 +98,67 @@ const { isLoading, error: loadError, executeImmediate: refresh } = useAsyncState
   if (agents.error) throw Object.assign(new Error(agents.error), { relayDeniedReason: agents.relayDeniedReason })
 }, undefined, { onError: () => {} }) // Load failures are shown below with a retry action.
 
-async function requestAction(sessionId: string, action: "restore" | "delete"): Promise<void> {
-  if (busy.value) return
-  restoreError.value = undefined
+function beginIntent() {
+  const current = edits.beginIntent()
+  const route = router.currentRoute.value
+  const machine = account?.machineId.value
+  const team = account?.teamId.value
+  return () => current() && !disposed && route === router.currentRoute.value
+    && account?.machineId.value === machine && account?.teamId.value === team
+}
+
+async function requestAction(id: string, action: "restore" | "delete"): Promise<void> {
+  if (busy(id)) return
+  const current = beginIntent()
   limitBlocked.value = false
+  edits.lifecycle.delete(id)
   if (action === "restore") {
-    busy.value = true
+    checking.value.add(id)
     try {
-      limitBlocked.value = await sessionLimit.isReached()
-    } finally {
-      busy.value = false
-    }
-    if (disposed) return
+      const blocked = await sessionLimit.isReached()
+      if (!current()) return
+      limitBlocked.value = blocked
+    } catch (reason) {
+      if (current()) edits.lifecycle.set(id, { draft: action, pending: false, error: String(reason) })
+      return
+    } finally { checking.value.delete(id) }
   }
   confirmingAction.value = action
-  confirmingId.value = sessionId
+  confirmingId.value = id
 }
 async function confirmAction(): Promise<void> {
   const item = confirming.value
-  if (!item || !item.online || busy.value) return
-  busy.value = true
-  restoreError.value = undefined
+  if (!item?.online || item.pending) return
+  const id = item.session.id
+  const action = confirmingAction.value
+  const current = beginIntent()
+  confirmingId.value = undefined
   try {
-    if (confirmingAction.value === "delete") {
-      await agents.remove(item.session.id)
-      confirmingId.value = undefined
-    } else {
-      await agents.restore(item.session.id)
-      confirmingId.value = undefined
-      if (!disposed) await router.push({ name: "session", params: { sessionId: item.session.id } })
-    }
+    await edits.submit(edits.lifecycle, id, action, () => action === "delete" ? agents.remove(id) : agents.restore(id))
   } catch (reason) {
-    restoreError.value = reason
-  } finally { busy.value = false }
+    if (current() && isActiveSessionLimitError(reason)) {
+      edits.lifecycle.delete(id)
+      limitBlocked.value = true
+      confirmingId.value = id
+    }
+    return
+  }
+  if (current() && action === "restore") await router.push({ name: "session", params: { sessionId: id } })
 }
 </script>
 
 <template>
   <PaneHeader>{{ t('archivedSessions.title') }}</PaneHeader>
-  <UiScrollArea class="min-h-0 flex-1" viewport-class="px-5 pb-10 pt-6 lg:px-8">
+  <UiScrollArea ref="area" class="min-h-0 flex-1" viewport-class="px-5 pb-10 pt-6 lg:px-8">
     <div v-navigation-motion="motion" class="mx-auto flex max-w-4xl flex-col gap-5">
       <div class="flex flex-wrap items-end justify-between gap-4">
         <div class="min-w-0">
           <h1 class="ui-page-title">{{ t('archivedSessions.title') }}</h1>
           <p class="m-0 mt-1 text-sm text-ui-text-muted">{{ t('archivedSessions.description') }}</p>
         </div>
-        <UiButton type="button" class="px-2" :aria-label="t('catalog.refresh')" :title="t('catalog.refresh')" :disabled="isLoading || busy" @click="refresh()"><RefreshCw :size="14" aria-hidden="true" /></UiButton>
+        <UiButton type="button" class="px-2" :aria-label="t('catalog.refresh')" :title="t('catalog.refresh')" :disabled="isLoading" @click="refresh()"><RefreshCw :size="14" aria-hidden="true" /></UiButton>
       </div>
-      <MachineTabs :label="t('archivedSessions.machine')" :disabled="busy" />
+      <MachineTabs :label="t('archivedSessions.machine')" />
       <ErrorNotice v-if="loadError" :error="loadError">
         <UiButton type="button" :disabled="isLoading" @click="refresh()">{{ t('folderPicker.retry') }}</UiButton>
       </ErrorNotice>
@@ -116,32 +168,31 @@ async function confirmAction(): Promise<void> {
         <p class="m-0 text-sm font-medium">{{ t('archivedSessions.empty') }}</p>
         <p class="m-0 max-w-sm text-[13px] leading-5 text-ui-text-muted">{{ t('archivedSessions.emptyDescription') }}</p>
       </div>
-      <ul v-else-if="archived.length" class="ui-card m-0 list-none p-0" :aria-label="t('archivedSessions.title')">
-        <li v-for="(item, index) in archived" :key="item.session.id" class="px-4 py-3 ui-motion hover:bg-ui-hover" :class="index > 0 && 'border-t border-ui-border'" :data-archived-session="item.session.id">
-          <SessionContextMenu :machine-id="item.machine?.id" :session-id="item.session.id" :title="item.session.title" :context="item.session.context" :archive-state="item.session.archiveState" :disabled="!item.online || busy">
+      <ul v-else-if="archived.length" :style="visible.style" class="ui-card m-0 list-none p-0" :aria-label="t('archivedSessions.title')">
+        <li v-for="item in visible.items" :ref="measure" :aria-busy="item.pending" :aria-setsize="archived.length" :aria-posinset="item.index + 1" :data-index="item.index" :key="item.session.id" class="px-4 py-3 ui-motion hover:bg-ui-hover" :class="item.index > 0 && 'border-t border-ui-border'" :data-archived-session="item.session.id">
+          <SessionContextMenu :machine-id="item.machine?.id" :session-id="item.session.id" :title="item.session.title" :context="item.session.context" :archive-state="item.session.archiveState" :disabled="!item.online || item.pending">
             <div class="flex items-center gap-3">
               <RouterLink :to="{ name: 'session', params: { sessionId: item.session.id } }" class="min-w-0 flex-1 rounded-md text-inherit no-underline ui-motion" :aria-label="t('archivedSessions.openLabel', { title: item.title })">
                 <span class="block truncate text-sm">{{ item.title }}</span>
                 <span v-if="item.machine" class="block truncate text-[13px] text-ui-text-muted">{{ item.workspace ? t('archivedSessions.location', { machine: item.machine.name, workspace: item.workspace.name }) : item.machine.name }}</span>
               </RouterLink>
               <span v-if="!item.online" class="ui-badge shrink-0 rounded-full font-normal">{{ t('machine.offline') }}</span>
-              <UiButton variant="ghost" size="icon" :label="t('archivedSessions.restoreLabel', { title: item.title })" :disabled="!item.online || busy" :data-restore-session="item.session.id" @click="requestAction(item.session.id, 'restore')"><ArchiveRestore :size="16" :stroke-width="1.75" aria-hidden="true" /></UiButton>
-              <UiButton variant="ghost" size="icon" :label="t('archivedSessions.deleteLabel', { title: item.title })" :disabled="!item.online || busy" :data-delete-session="item.session.id" @click="requestAction(item.session.id, 'delete')"><Trash2 :size="16" :stroke-width="1.75" aria-hidden="true" /></UiButton>
+              <UiButton variant="ghost" size="icon" :label="t('archivedSessions.restoreLabel', { title: item.title })" :disabled="!item.online || item.pending" :data-restore-session="item.session.id" @click="requestAction(item.session.id, 'restore')"><ArchiveRestore :size="16" :stroke-width="1.75" aria-hidden="true" /></UiButton>
+              <UiButton variant="ghost" size="icon" :label="t('archivedSessions.deleteLabel', { title: item.title })" :disabled="!item.online || item.pending" :data-delete-session="item.session.id" @click="requestAction(item.session.id, 'delete')"><Trash2 :size="16" :stroke-width="1.75" aria-hidden="true" /></UiButton>
             </div>
           </SessionContextMenu>
         </li>
       </ul>
     </div>
   </UiScrollArea>
-  <SessionLimitDialog v-if="confirming && limitReached" @close="confirmingId = undefined" />
-  <UiDialog v-else-if="confirming" v-slot="{ close }" class="w-[24rem]" :prevent-close="busy" @close="confirmingId = undefined">
+  <SessionLimitDialog v-if="confirming && limitBlocked" @close="confirmingId = undefined" />
+  <UiDialog v-else-if="confirming" v-slot="{ close }" class="w-[24rem]" @close="confirmingId = undefined">
     <DialogTitle class="ui-dialog-title">{{ t(confirmingAction === 'delete' ? 'agent.delete' : 'agent.restore') }}</DialogTitle>
     <p class="m-0 text-sm leading-relaxed">{{ t(confirmingAction === 'delete' ? (confirming.session.context === 'directory' ? 'agent.deleteDirectoryQuestion' : 'agent.deleteQuestion') : (confirming.session.context === 'worktree' ? 'agent.restoreWorktreeQuestion' : 'agent.restoreQuestion')) }}</p>
-    <ErrorNotice v-if="restoreError" :error="restoreError" class="mt-3" />
     <div class="ui-dialog-actions">
-      <UiButton type="button" :disabled="busy" @click="close">{{ t('catalog.cancel') }}</UiButton>
-      <HoldButton v-if="confirmingAction === 'delete'" variant="danger" :text="t('agent.delete')" :hold-label="t('agent.holdToConfirm')" :disabled="busy || !confirming.online" data-confirm-delete @confirm="confirmAction" />
-      <UiButton v-else variant="primary" type="button" :disabled="busy || !confirming.online" data-confirm-restore @click="confirmAction">{{ t('agent.restore') }}</UiButton>
+      <UiButton type="button" @click="close">{{ t('catalog.cancel') }}</UiButton>
+      <HoldButton v-if="confirmingAction === 'delete'" variant="danger" :text="t('agent.delete')" :hold-label="t('agent.holdToConfirm')" :disabled="confirming.pending || !confirming.online" data-confirm-delete @confirm="confirmAction" />
+      <UiButton v-else variant="primary" type="button" :disabled="confirming.pending || !confirming.online" data-confirm-restore @click="confirmAction">{{ t('agent.restore') }}</UiButton>
     </div>
   </UiDialog>
 </template>

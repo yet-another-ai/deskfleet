@@ -105,6 +105,7 @@ test("opens a compact configuration menu and dynamically populates checked subme
   expect(row(view, "reasoning").attributes("data-disabled")).toBeDefined()
   expect(row(view, "mode").attributes("data-disabled")).toBeDefined()
   expect(content(view).get('[role="status"]').text()).toBe("Reading configuration from the agent…")
+  expect(view.emitted("loading")?.at(-1)).toEqual([false])
   loaded.resolve(configuration()); await flushPromises()
   expect(row(view, "model").text()).toBe("ModelSequoia")
   expect(row(view, "reasoning").text()).toBe("ReasoningMedium")

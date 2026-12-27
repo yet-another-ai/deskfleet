@@ -1,5 +1,6 @@
 import { client } from "@deskfleet/client/platform"
 import type { CatalogSnapshot } from "@deskfleet/client/catalog"
+import { createPinia, disposePinia } from "pinia"
 import { flushPromises, mount, type VueWrapper } from "@vue/test-utils"
 import { afterEach, beforeEach, expect, test, vi } from "vitest"
 import { i18n } from "../../i18n/index.ts"
@@ -7,6 +8,7 @@ import ProviderWorkspaceImportDialog from "./ProviderWorkspaceImportDialog.vue"
 
 let wrapper: VueWrapper | undefined
 let catalog: CatalogSnapshot
+let state: ReturnType<typeof createPinia>
 const candidates = [
   { name: "Existing", path: "/code/existing", source: "config.toml" },
   { name: "First", path: "/code/first", source: "config.toml" },
@@ -18,13 +20,14 @@ async function render() {
   wrapper = mount(ProviderWorkspaceImportDialog, {
     props: { provider: { id: "work-codex", name: "Work Codex", template: "codex", env: {} }, machineName: "Build machine" },
     attachTo: document.body,
-    global: { stubs: { teleport: { inheritAttrs: false, template: "<slot />" } }, plugins: [i18n] },
+    global: { stubs: { teleport: { inheritAttrs: false, template: "<slot />" } }, plugins: [i18n, state] },
   })
   await flushPromises()
   return wrapper
 }
 
 beforeEach(() => {
+  state = createPinia()
   catalog = { teamId: "team", machineId: "machine", machineName: "Build machine", sessionIds: [], sessions: [], workspaces: [
     { id: "1", name: "Existing workspace", worktrees: [
       { id: "1", workspaceId: "1", directories: [{ path: "/code/existing" }] },
@@ -40,7 +43,7 @@ beforeEach(() => {
     return workspace
   })
 })
-afterEach(() => { wrapper?.unmount(); wrapper = undefined; vi.restoreAllMocks() })
+afterEach(() => { wrapper?.unmount(); wrapper = undefined; disposePinia(state); vi.restoreAllMocks() })
 
 test("offers unselected directories, marks existing workspace directories, and allows skipping", async () => {
   const view = await render()
@@ -130,18 +133,48 @@ test("discovery failures can be retried without creating workspaces", async () =
   expect(client.catalog.createWorkspace).not.toHaveBeenCalled()
 })
 
-test("leaving the machine during a batch stops remaining imports", async () => {
+test("dismissal keeps the job, deduplicates aliases and shows independent row outcomes on reopen", async () => {
+  vi.mocked(client.providers.discoverWorkspaces).mockResolvedValue({ supported: true, candidates: [
+    ...candidates, { name: "Alias", path: "/code/second/", source: "config.toml" },
+  ], warnings: [] })
   let finish!: () => void
   vi.mocked(client.catalog.createWorkspace).mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve({ id: "3", name: "First", worktrees: [] }) }))
   const view = await render()
+  expect(view.findAll("[data-workspace-import-path]")).toHaveLength(3)
   await row(view, "/code/first").get('[role="checkbox"]').trigger("click")
   await row(view, "/code/second").get('[role="checkbox"]').trigger("click")
   await view.get("[data-import-selected]").trigger("click")
   await flushPromises()
-  expect(client.catalog.createWorkspace).toHaveBeenCalledTimes(1)
+  expect(client.catalog.createWorkspace).toHaveBeenCalledTimes(2)
+  await view.get("[data-workspace-import-close]").trigger("click")
+  await vi.waitFor(() => expect(view.emitted("close")).toHaveLength(1))
   view.unmount()
-  wrapper = undefined
+  const reopened = await render()
+  expect(row(reopened, "/code/second").text()).toContain("Imported")
+  expect(client.providers.discoverWorkspaces).toHaveBeenCalledTimes(1)
   finish()
   await flushPromises()
-  expect(client.catalog.createWorkspace).toHaveBeenCalledTimes(1)
+  expect(reopened.text()).toContain("2 Workspaces imported")
+})
+
+test("leaving the machine stops queued imports after both active requests settle", async () => {
+  vi.mocked(client.providers.discoverWorkspaces).mockResolvedValue({ supported: true, candidates: [
+    ...candidates, { name: "Third", path: "/code/third", source: "config.toml" },
+  ], warnings: [] })
+  const held = Promise.withResolvers<void>()
+  vi.mocked(client.catalog.createWorkspace).mockImplementation(async name => {
+    await held.promise
+    return { id: name, name, worktrees: [] }
+  })
+  const view = await render()
+  for (const name of ["first", "second", "third"]) await row(view, `/code/${name}`).get('[role="checkbox"]').trigger("click")
+  await view.get("[data-import-selected]").trigger("click")
+  await flushPromises()
+  expect(client.catalog.createWorkspace).toHaveBeenCalledTimes(2)
+  view.unmount()
+  wrapper = undefined
+  disposePinia(state)
+  held.resolve()
+  await flushPromises()
+  expect(client.catalog.createWorkspace).toHaveBeenCalledTimes(2)
 })

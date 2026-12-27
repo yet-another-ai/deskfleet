@@ -264,6 +264,22 @@ test("failed workspace creation does not record a successful creation", async ()
   expect(trackEvent).not.toHaveBeenCalled()
 })
 
+test("a lost creation reply is recovered by live paths on retry without creating again", async () => {
+  const store = setup()
+  await store.refreshLocalCatalog()
+  const paths = [{ path: "C:\\code\\new" }]
+  const create = vi.spyOn(platformClient.catalog, "createWorkspace").mockRejectedValueOnce(new Error("Reply lost"))
+  await expect(store.createWorkspace("New", paths)).rejects.toThrow("Reply lost")
+  const snapshot = catalogFixture()
+  snapshot.workspaces.push({ id: "20", name: "New", worktrees: [{ id: "21", directories: [{ path: "c:/code/new/" }] }] })
+  const list = vi.spyOn(platformClient.catalog, "list").mockResolvedValueOnce(snapshot)
+  const recovered = await store.createWorkspace("New", paths)
+  expect(list).toHaveBeenLastCalledWith({ live: true })
+  expect(create).toHaveBeenCalledOnce()
+  expect(recovered.id).toBe("20")
+  expect(store.newSessionTarget!.workspace!.id).toBe("20")
+})
+
 test("workspace completion uses the context captured before its request", async () => {
   const store = setup()
   await store.refreshLocalCatalog()
@@ -482,6 +498,28 @@ function remoteFleet() {
   configureClient(remote.api)
   return { store: setup(), read, remote, machine, state, emit, central, rpc: vi.mocked(central.rpc), sessions: vi.mocked(central.sessions) }
 }
+
+test("focus publishes remote summaries before inventory and shares the provider read", async ({ onTestFinished }) => {
+  const { store, read, remote, sessions, rpc } = remoteFleet()
+  onTestFinished(remote.dispose)
+  const agents = useAgentSessionsStore()
+  agents.sessions["90"] = { ...agentSnapshot().session, id: "90" }
+  const hold = pendingCatalog()
+  read.mockReturnValueOnce(hold.promise)
+  rpc.mockResolvedValue([])
+  sessions.mockResolvedValue([agentSnapshot()])
+  store.refreshViews()
+  store.refreshViews()
+  await flushPromises()
+  expect(agents.sessions["30"]).toBeDefined()
+  expect(agents.sessions["90"]).toBeDefined()
+  expect(read).toHaveBeenCalledOnce()
+  expect(sessions).toHaveBeenCalledOnce()
+  hold.resolve(catalogFixture())
+  await flushPromises()
+  expect(agents.sessions["90"]).toBeUndefined()
+  expect(read).toHaveBeenCalledOnce()
+})
 
 test("a provider inventory burst shares one catalog and bounds each unscoped reconciliation", async ({ onTestFinished }) => {
   const { store, read, remote, machine, emit, rpc, sessions, central } = remoteFleet()

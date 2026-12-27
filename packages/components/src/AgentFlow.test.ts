@@ -19,6 +19,7 @@ import { useFleetStore } from "./stores/fleet.ts"
 import { useProvidersStore } from "./stores/providers.ts"
 import { deferred } from "./test/desktop-media.ts"
 import SessionView from "./views/SessionView.vue"
+import { useSessionDraft } from "./composables/useSessionDraft.ts"
 import type { ComposerMention } from "./services/composer-mentions.ts"
 import * as messageTransitions from "./services/message-sent-transition.ts"
 import * as springScroll from "./services/spring-scroll.ts"
@@ -417,6 +418,55 @@ test("a pending Session creation completes in its retained store without navigat
     expect(submit).toHaveBeenCalledExactlyOnceWith("32", "Finish on the original machine", "backlog", undefined, "Finish on the original machine", { mentions: [], attachmentIds: [] })
     expect(owner.preparingDrafts["32"]).toBeUndefined()
   } finally { disposePinia(ownerState) }
+})
+
+test("a rename receipt does not disable an independent backlog message", async () => {
+  await router.push({ name: "session", params: { sessionId: "30" } })
+  await flushPromises()
+  const store = useAgentSessionsStore(pinia)
+  const lookup = deferred<unknown>()
+  const normal = transport.call.getMockImplementation()!
+  transport.call.mockImplementation(async (method, params) => {
+    if (method === "_deskfleet/session/rename") throw new Error("Lost rename")
+    if (method === "_deskfleet/command/get") return lookup.promise
+    return normal(method, params)
+  })
+  await expect(store.rename("30", "New title")).rejects.toThrow("Lost rename")
+  await flushPromises()
+  const prompt = wrapper.get("[data-composer-input]")
+  await prompt.setValue("Independent message")
+  await button(i18n.global.t("agent.checkResult")).trigger("click")
+  await flushPromises()
+  expect(transport.call).toHaveBeenCalledWith("_deskfleet/command/get", expect.anything())
+  expect(wrapper.get<HTMLButtonElement>(".composer-send").element.disabled).toBe(false)
+  await prompt.trigger("keydown", { key: "Enter" })
+  await flushPromises()
+  expect(transport.call.mock.calls.filter(([method]) => method === "_deskfleet/input/submit")).toHaveLength(1)
+  lookup.resolve({ status: "rejected", error: "Rename rejected" })
+  await flushPromises()
+})
+
+test("first delivery proceeds through a stalled and then rejected transition without a duplicate create", async () => {
+  const store = useAgentSessionsStore(pinia)
+  const draft = useSessionDraft("new", undefined)
+  draft.draft.value = "Original"
+  const route = deferred<void>()
+  const submit = vi.spyOn(store, "submit").mockRejectedValue(new Error("Input rejected"))
+  const create = vi.fn(async () => ({ id: "30", provider: "test", lifecycle: "ready" as const }))
+  const options = { machineId: "10", create, onTransition: () => route.promise }
+  const sending = draft.createAndSubmit(options)
+  await draft.createAndSubmit(options)
+  await flushPromises()
+  expect(create).toHaveBeenCalledOnce()
+  expect(submit).toHaveBeenCalledOnce()
+  expect(store.drafts["30"]).toBe("Original")
+  expect(store.preparingDrafts["30"]).toBeUndefined()
+  expect(store.optimisticInputs["30"]).toBeUndefined()
+  draft.draft.value = "Later"
+  route.reject(new Error("Navigation failed"))
+  await expect(sending).rejects.toThrow("Navigation failed")
+  expect(draft.draft.value).toBe("Later")
+  expect(store.draftErrors["30"]).toBe("Input rejected")
 })
 
 function draftWithReferences(key = `workspace:${workspaceId}`): { text: string; mentions: ComposerMention[] } {

@@ -18,7 +18,7 @@ afterEach(async () => {
   vi.restoreAllMocks()
 })
 
-test("Escape cannot cancel a pending creation and is available again after saving fails", async () => {
+test("Escape dismisses a pending creation and reopening recovers the failed draft", async () => {
   pinia = createPinia()
   setActivePinia(pinia)
   const fleet = useFleetStore()
@@ -39,14 +39,22 @@ test("Escape cannot cancel a pending creation and is available again after savin
   await page.get('[role="dialog"] form').trigger("submit")
   expect(create).toHaveBeenCalledExactlyOnceWith("project", [{ path: "/code/project" }])
   await page.get('[role="dialog"]').trigger("keydown", { key: "Escape" })
-  expect(page.get('[role="dialog"]').attributes("data-state")).toBe("open")
-  expect(view.emitted("cancel")).toBeUndefined()
+  await vi.waitFor(() => expect(view.emitted("cancel")).toHaveLength(1))
+  view.unmount()
+  wrapper = mount(WorkspaceCreateDialog, {
+    attachTo: document.body,
+    global: { plugins: [pinia, i18n], stubs: { FolderPickerDialog: true } },
+  })
+  await flushPromises()
+  await page.get('[role="dialog"] form').trigger("submit")
+  expect(create).toHaveBeenCalledOnce()
 
   request.reject(new Error("Directory unavailable"))
   await flushPromises()
   expect(page.get('[role="alert"]').text()).toBe("Directory unavailable")
+  expect(page.get<HTMLInputElement>('input[name="workspace-name"]').element.value).toBe("project")
   await page.get('[role="dialog"]').trigger("keydown", { key: "Escape" })
-  await vi.waitFor(() => expect(view.emitted("cancel")).toHaveLength(1))
+  await vi.waitFor(() => expect(wrapper!.emitted("cancel")).toHaveLength(1))
   expect(page.find('[role="dialog"]').exists()).toBe(false)
   expect(view.emitted("created")).toBeUndefined()
 })

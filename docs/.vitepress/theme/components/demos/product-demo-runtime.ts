@@ -140,6 +140,7 @@ export async function mountProductDemoApp(target: HTMLElement, options: ProductD
   fleet.localDesktopTarget = { id: "demo-machine", name: "Studio Mac", online: true, desktop: true }
   fleet.targetWorkspaceId = "201"
   Reflect.set(fleet, "canManageCatalog", ref(true))
+  fleet.refreshViews = () => {}
   fleet.refreshLocal = fleet.refreshLocalCatalog = async () => {}
   fleet.refreshLocalDesktop = async () => fleet.localDesktopTarget
   terminals.refresh = async () => {}

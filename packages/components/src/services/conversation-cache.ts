@@ -20,6 +20,9 @@ export const useConversationCache = () => hasInjectionContext() ? inject(convers
 interface Row { key: string; owner: string; scope: string; id: string; touched: number; bytes: number; json: string }
 const maxSessions = 30
 const maxRows = 256
+// Each page is bounded by stagingBytes. Searches can outpace IndexedDB.
+// Reserve only four waiting page slots, leaving the tail and removals free.
+const pendingPages = new Set<string>()
 let database: Promise<IDBDatabase> | undefined
 let pending: Promise<unknown> = Promise.resolve()
 
@@ -55,11 +58,11 @@ function open(): Promise<IDBDatabase> {
 }
 
 // Cache failures (including private browsing and storage quota) never block a conversation.
-async function transaction<T>(run: (store: IDBObjectStore, finish: (value: T) => void) => void): Promise<T | undefined> {
+async function transaction<T>(run: (store: IDBObjectStore, finish: (value: T) => void) => void, mode: IDBTransactionMode = "readwrite"): Promise<T | undefined> {
   try {
     const db = await open()
     return await new Promise<T | undefined>((resolve, reject) => {
-      const tx = db.transaction("conversations", "readwrite")
+      const tx = db.transaction("conversations", mode)
       let result: T | undefined
       tx.oncomplete = () => resolve(result)
       tx.onerror = tx.onabort = () => reject(tx.error)
@@ -168,7 +171,11 @@ export function createConversationCache(owner: string, scope: string): Conversat
     },
     async writePage(id, events) {
       if (!events.length) return
-      await save(id, key(id, events[0]!.seq, events.at(-1)!.seq), "null", events)
+      const page = key(id, events[0]!.seq, events.at(-1)!.seq)
+      if (pendingPages.size >= 4 || pendingPages.has(page)) return
+      pendingPages.add(page)
+      try { await save(id, page, "null", events) }
+      finally { pendingPages.delete(page) }
     },
     async readPage(id, afterSeq, throughSeq) {
       return enqueue(() => transaction<AgentEvent[]>((store, finish) => {
@@ -193,12 +200,11 @@ export function createConversationCache(owner: string, scope: string): Conversat
                   cursor++
                   if (cursor === end) { finish(events); break }
                 }
-                store.put({ ...row, touched: Date.now() })
-              } catch { store.delete(page) }
+              } catch { return } // A malformed immutable page is a miss. A fresh fetch replaces it.
             }
           }
         }
-      }))
+      }, "readonly"))
     },
     async retain(ids) {
       const keep = new Set(ids)

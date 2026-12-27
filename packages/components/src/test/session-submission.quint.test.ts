@@ -39,6 +39,72 @@ test("after remount an unresolved input blocks its own draft but not a new one",
   expect(next.draft.value).toBe("")
 })
 
+interface CreationStep {
+  op: string
+  creates: number
+  submits: number
+  source: string
+  moved: string
+  route: string
+}
+for (const { file, steps } of quintTraces<CreationStep>("client_session_creation")) {
+  test(`Quint Session creation ${file}`, async () => {
+    const store = useAgentSessionsStore()
+    const composer = useSessionDraft("new", undefined)
+    composer.draft.value = "original"
+    const creation = Promise.withResolvers<void>(), registration = Promise.withResolvers<void>()
+    const navigation = Promise.withResolvers<void>(), delivery = Promise.withResolvers<void>()
+    const options = {
+      machineId: "machine",
+      create: vi.fn(async () => { await creation.promise; return { id: "a", provider: "test", lifecycle: "ready" as const } }),
+      afterCreate: vi.fn(() => registration.promise),
+      onTransition: vi.fn(() => navigation.promise),
+    }
+    store.state = "connected"
+    const submit = vi.spyOn(store, "submit")
+    vi.spyOn(AgentClient.prototype, "call").mockImplementation(async (method, params) => {
+      if (method === "initialize") return null
+      const { operationId } = params as Submit
+      const result = { commandId: "cmd", operationId, sessionId: "a", inputId: "40" }
+      if (method === "_deskfleet/command/get") return { operationId, status: "completed", result }
+      if (method !== "_deskfleet/input/submit") throw new Error(method)
+      await delivery.promise
+      return result
+    })
+    const attempts: Promise<unknown>[] = []
+    try {
+      for (const step of steps) {
+        switch (step.op) {
+          case "send": attempts.push(composer.createAndSubmit(options).catch(error => error)); break
+          case "edit": composer.draft.value = "newer"; break
+          case "created": creation.resolve(); break
+          case "register": registration.resolve(); break
+          case "arrive": navigation.resolve(); break
+          case "abort": navigation.reject(new Error("Navigation failed")); break
+          case "confirm": {
+            const [op] = Object.values(store.operations)
+            await store.checkOperation(op!.operationId, { refreshSession: false })
+            expect(store.operations).toEqual({})
+            break
+          }
+          case "ack": delivery.resolve(); break
+          case "fail": delivery.reject(new Error("Delivery failed")); break
+          default: throw new Error(step.op)
+        }
+        await flushPromises()
+        expect(options.create).toHaveBeenCalledTimes(step.creates)
+        expect(options.onTransition).toHaveBeenCalledTimes(step.route === "idle" ? 0 : 1)
+        expect(submit).toHaveBeenCalledTimes(step.submits)
+        expect(composer.draft.value).toBe(step.source)
+        expect(store.drafts.a ?? "").toBe(step.moved)
+      }
+    } finally {
+      creation.resolve(); registration.resolve(); navigation.resolve(); delivery.resolve()
+      await Promise.all(attempts)
+    }
+  })
+}
+
 const text = (version: number) => version ? `@source draft ${version}` : ""
 function request() {
   return {

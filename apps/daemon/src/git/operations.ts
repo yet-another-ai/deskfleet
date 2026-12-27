@@ -1,6 +1,7 @@
 import { isAbsolute, resolve } from "node:path"
 import {
   GIT_WORKSPACE_UNTRUSTED_CODE,
+  type GitCheckout,
   type GitCommitRequest,
   type GitCommitResult,
   type GitPushRequest,
@@ -8,7 +9,7 @@ import {
   type GitStageRequest,
   type GitUnstageRequest,
 } from "@deskfleet/protocol/git"
-import { isValidBranchName, resolveCommitRevision, selectDefaultRemote, tryGitText } from "./client.ts"
+import { isValidBranchName, optionalGitExit1, resolveCommitRevision, selectDefaultRemote, tryGitText } from "./client.ts"
 import { executeGit, GitPolicyError, GitTimeoutError, inspectGitPolicy, type GitExecutionOptions } from "./execution.ts"
 import { resolveDirectories, within, type GitInspection } from "./inspection.ts"
 
@@ -60,6 +61,27 @@ function combinedOutput(result: { stdout: string; stderr: string }): string | un
   return text || undefined
 }
 
+export function parseExpectedCheckout(value: unknown): GitCheckout | undefined {
+  if (value === undefined) return
+  if (!value || typeof value !== "object" || !("branch" in value) || !("head" in value)
+    || (value.branch !== null && typeof value.branch !== "string")
+    || (value.head !== null && typeof value.head !== "string")) throw new Error("Invalid expected Git checkout")
+  return { branch: value.branch, head: value.head }
+}
+
+// Check inside the repository queue. An earlier write can change the tip
+// between a panel action and the start of this operation.
+async function checkCheckout(root: string, expected?: GitCheckout): Promise<void> {
+  if (!expected) return
+  const [ref, head] = await Promise.all([
+    optionalGitExit1(root, ["symbolic-ref", "--quiet", "HEAD"]),
+    optionalGitExit1(root, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]),
+  ])
+  if (ref !== (expected.branch === null ? undefined : `refs/heads/${expected.branch}`) || (head ?? null) !== expected.head) {
+    throw new Error("Git checkout changed. Review the current branch and changes before trying again.")
+  }
+}
+
 /** Per-repository serialized Git write operations scoped to a Session's directories. */
 export class GitOperations {
   readonly #inspection: GitInspection
@@ -92,6 +114,7 @@ export class GitOperations {
     const files = request.all ? undefined : validatePaths(root, request.paths!)
     return this.#serialize(root, async () => {
       try {
+        await checkCheckout(root, request.expectedCheckout)
         if (request.all) {
           await runWrite(root, ["add", "-A"])
         } else {
@@ -112,7 +135,8 @@ export class GitOperations {
     const files = request.all ? undefined : validatePaths(root, request.paths!)
     return this.#serialize(root, async () => {
       try {
-        const hasHead = Boolean(await resolveCommitRevision(root, "HEAD"))
+        await checkCheckout(root, request.expectedCheckout)
+        const hasHead = request.expectedCheckout ? !!request.expectedCheckout.head : Boolean(await resolveCommitRevision(root, "HEAD"))
         if (request.all) {
           if (hasHead) await runWrite(root, ["reset", "--"])
           else await runWrite(root, ["rm", "--cached", "-r", "--ignore-unmatch", "--", "."])
@@ -139,6 +163,7 @@ export class GitOperations {
     const root = await this.#resolveRoot(request.repositoryId, sessionDirectories)
     return this.#serialize(root, async () => {
       try {
+        await checkCheckout(root, request.expectedCheckout)
         const args = ["commit", ...(request.amend ? ["--amend"] : []), "-F", "-"]
         const result = await runWrite(root, args, {
           input: message,
@@ -163,8 +188,9 @@ export class GitOperations {
     const root = await this.#resolveRoot(request.repositoryId, sessionDirectories)
     return this.#serialize(root, async () => {
       try {
-        const branch = request.branch ?? await tryGitText(root, ["symbolic-ref", "--quiet", "--short", "HEAD"])
+        const branch = request.branch ?? request.expectedCheckout?.branch ?? await tryGitText(root, ["symbolic-ref", "--quiet", "--short", "HEAD"])
         if (!branch) throw new Error("Cannot push from detached HEAD")
+        if (request.expectedCheckout && branch !== request.expectedCheckout.branch) throw new Error("Push branch differs from expected checkout")
         if (!isValidBranchName(branch)) throw new Error(`Invalid branch name: ${branch}`)
 
         const preflight = await inspectGitPolicy(root)
@@ -187,6 +213,7 @@ export class GitOperations {
           : `refs/heads/${branch}`
         const refspec = `refs/heads/${branch}:${upstreamTarget}`
         const args = ["push", ...(setUpstream ? ["-u"] : []), "--", remote, refspec]
+        await checkCheckout(root, request.expectedCheckout)
         const result = await runWrite(root, args, {
           allowHooks: true,
           timeout: HOOK_TIMEOUT_MS,

@@ -76,6 +76,27 @@ test("middle-click hangs up only the targeted shell without selecting it", async
   wrapper.unmount()
 })
 
+test("close others releases independent shells while retaining failures, ACP and the chosen tab", async () => {
+  const { wrapper, terminals, sync, hangup } = setup("first")
+  terminals.sessions.push({ ...second, id: "third" }, { ...second, id: "fourth" }, { ...second, id: "agent", kind: "acp" })
+  await sync()
+  const slow = Promise.withResolvers<void>()
+  hangup.mockImplementationOnce(() => slow.promise).mockRejectedValueOnce(new Error("Lost connection"))
+  await wrapper.get('[data-terminal-id="first"]').trigger("contextmenu", { button: 2 })
+  await flushPromises()
+  document.querySelector<HTMLElement>('[data-terminal-tab-action="close-others"]')!.click()
+  await flushPromises()
+  await sync()
+  expect(hangup.mock.calls).toEqual([["second"], ["third"], ["fourth"]])
+  expect(terminals.sessions.map(item => item.id)).toEqual(["first", "second", "third", "agent"])
+  expect(wrapper.get('[role="alert"]').text()).toContain("Lost connection")
+  slow.reject(new Error("Already stopped"))
+  await flushPromises()
+  expect(wrapper.get('[role="alert"]').text()).toContain("Already stopped")
+  expect(wrapper.get('[role="alert"]').text()).toContain("Lost connection")
+  wrapper.unmount()
+})
+
 test("a shell that exits closes its tab automatically", async () => {
   const { wrapper, terminals, hangup, sync } = setup("first")
   terminals.sessions = terminals.sessions.map(session => session.id === "first" ? { ...session, status: "exited" as const, exitCode: 0 } : session)

@@ -12,7 +12,7 @@ import type { AgentProvider } from "../acp/connection.ts"
 import { defaultAgentProvider as codexProvider } from "../acp/registry.ts"
 import { GitInspection } from "../git/inspection.ts"
 import { readCommitDetail, readCommitFileDiff, readGitLog } from "../git/log.ts"
-import { GitOperations } from "../git/operations.ts"
+import { GitOperations, parseExpectedCheckout } from "../git/operations.ts"
 import { prepareGitWorkspace } from "../git/preparation.ts"
 import type { DaemonCatalog } from "../machine/catalog.ts"
 import type { AgentProviders } from "../providers/providers.ts"
@@ -512,6 +512,7 @@ export class AgentSessions {
       || method === "_deskfleet/git/commit" || method === "_deskfleet/git/push") {
       if (actor.kind !== "user" || !actor.userId || !actor.deviceId) throw new Error("A verified user and login session are required")
       const repositoryId = requiredString(params.repositoryId, "repository ID")
+      const expectedCheckout = parseExpectedCheckout(params.expectedCheckout)
       if (method === "_deskfleet/git/stage" || method === "_deskfleet/git/unstage") {
         if (params.all !== undefined && typeof params.all !== "boolean") throw new Error("Invalid Git stage all flag")
         if (params.paths !== undefined && (!Array.isArray(params.paths) || !params.paths.every(item => typeof item === "string"))) {
@@ -520,6 +521,7 @@ export class AgentSessions {
         const request = {
           sessionId,
           repositoryId,
+          expectedCheckout,
           ...(params.all !== undefined ? { all: params.all } : {}),
           ...(params.paths !== undefined ? { paths: params.paths as string[] } : {}),
         }
@@ -534,6 +536,7 @@ export class AgentSessions {
         return this.#track(this.#gitOps.commit({
           sessionId,
           repositoryId,
+          expectedCheckout,
           message: params.message,
           ...(params.amend !== undefined ? { amend: params.amend } : {}),
         }, directories, workspaceTrusted))
@@ -544,6 +547,7 @@ export class AgentSessions {
       return this.#track(this.#gitOps.push({
         sessionId,
         repositoryId,
+        expectedCheckout,
         ...(params.remote !== undefined ? { remote: params.remote } : {}),
         ...(params.branch !== undefined ? { branch: params.branch } : {}),
         ...(params.setUpstream !== undefined ? { setUpstream: params.setUpstream } : {}),

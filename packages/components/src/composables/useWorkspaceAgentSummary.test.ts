@@ -279,7 +279,49 @@ test("drops malformed persisted archive states and non-decimal delegated seqs in
     "s-bad": { archiveState: "active", lastEventSeq: "2" },
   })
   expect(state?.workspaces["ws-1"]?.delegatedCompletedSeqs).toEqual({ "w-good": "5" })
+  scope.stop()
   const savedUnread = JSON.parse(localStorage.getItem("deskfleet.workspace-agent.unread") ?? "{}") as Record<string, { delegatedCompletedSeqs?: Record<string, string> }>
   expect(savedUnread[unreadKey]?.delegatedCompletedSeqs).toEqual({ "w-good": "5" })
   localStorage.clear()
+})
+
+test("batches seen markers and merges newer reads and archive states from another window before teardown", async () => {
+  const { scope, store } = await fixture()
+  vi.useFakeTimers()
+  const unread = "deskfleet.workspace-agent.unread"
+  const archive = "deskfleet.workspace-agent.archive-states"
+  const identity = ["https://fleet.example", "user-1", "team-1", machine.id]
+  const key = JSON.stringify([...identity, "ws-1"])
+  const machineKey = JSON.stringify(identity)
+  const marker = (order: number) => ({ order, key: "k" + order, messageId: "m" + order })
+  localStorage.clear()
+  const writes = vi.spyOn(Storage.prototype, "setItem")
+  try {
+    await store.markVisibleSeen(machine.id, "ws-1", marker(1))
+    await store.markVisibleSeen(machine.id, "ws-1", marker(2))
+    expect(store.machineState(machine.id)?.workspaces["ws-1"]?.lastRead).toEqual(marker(2))
+    expect(localStorage.getItem(unread)).toBeNull()
+    vi.advanceTimersByTime(110)
+    expect(JSON.parse(localStorage.getItem(unread)!)[key].lastRead).toEqual(marker(2))
+    writes.mockClear()
+    await store.markVisibleSeen(machine.id, "ws-1", marker(2))
+    vi.advanceTimersByTime(110)
+    expect(writes).not.toHaveBeenCalled()
+    await store.markVisibleSeen(machine.id, "ws-1", marker(3))
+    const api = mockSuperAgentApi({ summary: async () => ({
+      ...summary("ws-1"), sessionArchiveStates: { s: { archiveState: "active", lastEventSeq: "4" } },
+    }) })
+    await store.refreshMachine(machine.id, { online: true, unopened: false, api })
+    const newer = { s: { archiveState: "archived", lastEventSeq: "5" } }
+    localStorage.setItem(unread, JSON.stringify({ [key]: { lastRead: marker(4) }, elsewhere: { lastRead: marker(6) } }))
+    localStorage.setItem(archive, JSON.stringify({ [machineKey]: newer }))
+    writes.mockClear()
+    scope.stop()
+    expect(writes).not.toHaveBeenCalled()
+    expect(JSON.parse(localStorage.getItem(unread)!)).toEqual({ [key]: { lastRead: marker(4) }, elsewhere: { lastRead: marker(6) } })
+    expect(JSON.parse(localStorage.getItem(archive)!)[machineKey]).toEqual(newer)
+  } finally {
+    scope.stop()
+    localStorage.clear()
+  }
 })

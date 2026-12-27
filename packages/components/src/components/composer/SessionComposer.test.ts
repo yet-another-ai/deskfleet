@@ -188,6 +188,35 @@ const yoloLocation: SessionTarget = {
   session: { id: "yolo-session", title: "YOLO confirmation", provider: "codex", archiveState: "active", context: "directory" },
 }
 
+test.each(["resolve", "reject"] as const)("an old file read cannot affect another draft or a return visit (%s)", async outcome => {
+  pinia = createPinia()
+  const wrapper = mount(SessionComposer, {
+    props: { location: yoloLocation, modelValue: "Keep typing" },
+    global: { plugins: [pinia, router, i18n], stubs: { AgentConfigurationSelector: true } },
+  })
+  const gate = Promise.withResolvers<ArrayBuffer>()
+  const file = new File(["abc"], "image.png", { type: "image/png" })
+  const read = vi.spyOn(file, "arrayBuffer").mockReturnValue(gate.promise)
+  const input = wrapper.get<HTMLInputElement>("[data-composer-file-input]")
+  Object.defineProperty(input.element, "files", { value: [file] })
+  const send = () => wrapper.get<HTMLButtonElement>(".composer-send").element
+  try {
+    await input.trigger("change")
+    await flushPromises()
+    expect(read).toHaveBeenCalledOnce()
+    expect(send().disabled).toBe(true)
+    await wrapper.setProps({ location: { ...yoloLocation, session: { ...yoloLocation.session!, id: "other" } } })
+    expect(send().disabled).toBe(false)
+    await wrapper.setProps({ location: yoloLocation })
+    if (outcome === "resolve") gate.resolve(new ArrayBuffer(3))
+    else gate.reject(new Error("Old draft failed"))
+    await flushPromises()
+    expect(wrapper.emitted("update:attachments")).toBeUndefined()
+    expect(wrapper.text()).not.toContain("Old draft failed")
+    expect(send().disabled).toBe(false)
+  } finally { wrapper.unmount() }
+})
+
 test("new-session composer picks, cancels, clears, and defaults the working directory", async () => {
   const home = {
     path: "/home/agent",

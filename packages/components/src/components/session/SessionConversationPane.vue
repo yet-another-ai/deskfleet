@@ -124,6 +124,7 @@ const { arrivedState, directions } = useScroll(scroller, {
 // Native scrolling cannot report an outward gesture at an edge, including
 // either direction on a short page of collapsed tools.
 function pageOutward(direction: "earlier" | "later", event: Event) {
+  search.interruptNavigation()
   if (!props.history || restoringScroll || followingSpring || props.pauseFollow || event.defaultPrevented) return
   return navigation.edge(direction, event)
 }
@@ -170,6 +171,7 @@ function followSpringToBottom(el: HTMLElement): void {
 }
 
 async function scrollToBottom() {
+  search.interruptNavigation()
   const id = props.readingId
   if (props.history && !await navigation.page("latest")) return
   if (id !== props.readingId) return
@@ -192,6 +194,7 @@ function updateOutline(): void {
 }
 
 async function locateEntry(id: string) {
+  search.interruptNavigation()
   followBottom.value = false
   await navigation.locate(id)
   const target = outlineEntries().find(item => item.dataset.conversationEntry === id)

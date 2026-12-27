@@ -1,4 +1,4 @@
-import { useDebounceFn, useEventListener } from "@vueuse/core"
+import { useDebounceFn, useEventListener, useMutationObserver } from "@vueuse/core"
 import { computed, nextTick, onBeforeUnmount, provide, ref, shallowRef, toRaw, watch, type ComputedRef, type InjectionKey, type Ref } from "vue"
 import type { TranscriptEntry } from "../services/agent-conversation.ts"
 import {
@@ -27,7 +27,7 @@ export interface UseSessionSearchOptions {
   onBeforeNavigate: () => void; expandDisclosure: (key: string) => void; focusSearchInput: () => void
   rowHeights?: () => ReadonlyMap<string, number>
   history?: () => SessionSearchHistory | undefined
-  revealMatch?: (match: SessionSearchMatch) => Promise<void>
+  revealMatch?: (match: SessionSearchMatch, active: () => boolean) => Promise<boolean>
 }
 
 export function useSessionSearch(options: UseSessionSearchOptions) {
@@ -52,7 +52,16 @@ export function useSessionSearch(options: UseSessionSearchOptions) {
   const editing = computed(() => open.value && query.value !== appliedQuery.value)
   const pending = computed(() => editing.value || scanning.value)
 
-  let syncToken = 0, scrollingSync = false, scrollFrame: number | undefined
+  let syncToken = 0, scrollingSync = false, pendingScroll = false, highlightFrame: number | undefined
+  let ranges = new WeakMap<HTMLElement, Range[]>()
+  function cancelJump() {
+    ++syncToken
+    scrollingSync = false
+    pendingScroll = false
+  }
+  function interruptNavigation() {
+    if (scrollingSync || pendingScroll) cancelJump()
+  }
   let lastOnReady = false
   let scannedThrough: string | undefined
   // While streaming, re-search only the bounded tail. Locators for evicted
@@ -80,8 +89,9 @@ export function useSessionSearch(options: UseSessionSearchOptions) {
     if (paged && !scanned.value && !scanning.value && !error.value && compiled.value) ++retry.value
   })
   watch([compiled, editing, () => options.loading(), retry], async ([expression, changing, loading], _, onCleanup) => {
-    ++syncToken
-    scrollingSync = false
+    cancelJump()
+    ranges = new WeakMap()
+    if (open.value) clearSessionSearchHighlights(options.content.value)
     updateTail.cancel()
     scanned.value = undefined
     scanning.value = false
@@ -112,8 +122,8 @@ export function useSessionSearch(options: UseSessionSearchOptions) {
 
   async function syncHighlights(shouldScroll: boolean): Promise<void> {
     const token = ++syncToken, current = compiled.value, match = activeMatch.value
-    if (!open.value || scanning.value || error.value || !current || current.invalid || !options.content.value) {
-      scrollingSync = false
+    if (!open.value || pending.value || options.loading() || error.value || !current || current.invalid || !options.content.value) {
+      cancelJump()
       clearSessionSearchHighlights(options.content.value)
       return
     }
@@ -121,8 +131,12 @@ export function useSessionSearch(options: UseSessionSearchOptions) {
       scrollingSync = true
       options.onBeforeNavigate()
       if (options.revealMatch) {
-        try { await options.revealMatch(match) }
-        catch {
+        try {
+          if (!await options.revealMatch(match, () => token === syncToken)) {
+            if (token === syncToken) cancelJump()
+            return
+          }
+        } catch {
           if (token === syncToken) { scrollingSync = false; error.value = true }
           return
         }
@@ -133,8 +147,12 @@ export function useSessionSearch(options: UseSessionSearchOptions) {
       await nextTick(); await nextTick(); await nextTick()
       if (token !== syncToken || !open.value || !options.content.value) return
       scrollingSync = false
+      pendingScroll = true
     }
-    applySessionSearchHighlights(options.content.value, current.regex, wholeWord.value, match, shouldScroll ? options.scroller.value : undefined)
+    const container = options.content.value
+    const active = () => token === syncToken && options.content.value === container
+    const applied = await applySessionSearchHighlights(container, current.regex, wholeWord.value, ranges, active, match, pendingScroll ? options.scroller.value : undefined)
+    if (applied && active()) pendingScroll = false
   }
 
   function applyAndReset(shouldScroll = true): void {
@@ -191,17 +209,32 @@ export function useSessionSearch(options: UseSessionSearchOptions) {
   }
 
   function closeSearch(): void {
-    commitQuery.cancel(); syncToken += 1; scrollingSync = false
+    commitQuery.cancel(); cancelJump()
     open.value = false; activeIndex.value = -1
     clearSessionSearchHighlights(options.content.value)
   }
 
   watch(options.readingId, () => { open.value ? closeSearch() : clearSessionSearchHighlights(options.content.value) })
 
-  useEventListener(options.scroller, "scroll", () => {
-    if (!open.value || scrollingSync || !compiled.value || compiled.value.invalid || scrollFrame !== undefined) return
-    scrollFrame = requestAnimationFrame(() => { scrollFrame = undefined; if (!scrollingSync) void syncHighlights(false) })
-  }, { passive: true })
+  // Scrolling alone does not change DOM ranges. Rebuild only when the
+  // virtualizer mounts rows, text streams in, or a disclosure changes.
+  useMutationObserver(() => open.value ? options.content.value : null, records => {
+    for (const record of records) {
+      const target = record.target instanceof HTMLElement ? record.target : record.target.parentElement
+      const owner = target?.closest<HTMLElement>("[data-conversation-entry], [data-conversation-row]")
+      if (owner) ranges.delete(owner)
+      if (record.type === "attributes") {
+        for (const child of target?.querySelectorAll<HTMLElement>("[data-conversation-entry]") ?? []) ranges.delete(child)
+      }
+    }
+    if (scrollingSync || pending.value || !compiled.value || compiled.value.invalid) return
+    ++syncToken
+    if (highlightFrame !== undefined) return
+    highlightFrame = requestAnimationFrame(() => {
+      highlightFrame = undefined
+      if (!scrollingSync && open.value) void syncHighlights(false)
+    })
+  }, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["data-conversation-entry", "aria-hidden", "data-message-actions"] })
 
   useEventListener(window, "keydown", (event: KeyboardEvent) => {
     if (event.defaultPrevented || options.disabled() || !(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.key.toLowerCase() !== "f") return
@@ -229,12 +262,12 @@ export function useSessionSearch(options: UseSessionSearchOptions) {
     ++syncToken
     updateTail.cancel()
     commitQuery.cancel()
-    if (scrollFrame !== undefined) cancelAnimationFrame(scrollFrame)
+    if (highlightFrame !== undefined) cancelAnimationFrame(highlightFrame)
     clearSessionSearchHighlights(options.content.value)
   })
 
   return {
     open, query, pending, error, caseSensitive, wholeWord, regex, activeIndex, activeMatch, result, markers,
-    openSearch, closeSearch, next: () => step(1), previous: () => step(-1),
+    openSearch, closeSearch, interruptNavigation, next: () => step(1), previous: () => step(-1),
   }
 }

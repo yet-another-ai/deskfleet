@@ -2,15 +2,16 @@
 import { ChevronDown, ChevronUp, FolderSync, X } from "@lucide/vue"
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from "vue"
 import { useI18n } from "vue-i18n"
-import type { FileConflict, FileTransfer, TransferMiniApi } from "@deskfleet/client/files"
+import type { FileTransfer, TransferMiniApi } from "@deskfleet/client/files"
+import { useTransferActions } from "./useTransferActions.ts"
 import FileTransferRow from "./FileTransferRow.vue"
 import { ACTIVE_FILE_TRANSFER_STATES, aggregateFileTransferPercent } from "../../services/file-transfer.ts"
 
 const props = defineProps<{ api: TransferMiniApi }>()
 const { t } = useI18n()
-const transfers = ref<FileTransfer[]>([])
+const transfers = shallowRef<FileTransfer[]>([])
 const collapsed = ref(false)
-const error = shallowRef<unknown>()
+const { pending, error, cancel, retry } = useTransferActions(props.api)
 const busy = ref(false)
 let disposed = false
 let eventRevision = 0
@@ -46,8 +47,6 @@ async function operation(action: () => Promise<unknown>): Promise<void> {
   try { await action() } catch (reason) { if (!disposed) error.value = reason }
   finally { if (!disposed) busy.value = false }
 }
-function retry(task: FileTransfer, conflict?: FileConflict): void { void operation(() => props.api.retry(task.id, conflict)) }
-function cancel(task: FileTransfer): void { void operation(() => props.api.cancel(task.id)) }
 function toggleCollapsed(): void {
   const next = !collapsed.value
   void operation(async () => {
@@ -109,7 +108,7 @@ onBeforeUnmount(() => { disposed = true; unsubscribe() })
             v-for="task in visibleTasks"
             :key="task.id"
             :task="task"
-            :busy="busy"
+            :busy="pending.has(task.id)"
             cancel-test-id="file-transfer-mini-cancel"
             retry-test-id="file-transfer-mini-retry"
             @cancel="cancel"

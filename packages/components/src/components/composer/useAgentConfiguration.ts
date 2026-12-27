@@ -26,6 +26,7 @@ export function useAgentConfiguration(target: () => { workspaceId?: string; sess
   const selection = computed(() => !target().sessionId && draftConfiguration.value.provider === target().providerId ? draftConfiguration.value : undefined)
   const expanded = ref(false)
   const loading = ref(false)
+  const changing = ref(false)
   const error = ref<string | null>(null)
   const requestedModel = ref<string>()
   let requestId = 0
@@ -182,6 +183,7 @@ export function useAgentConfiguration(target: () => { workspaceId?: string; sess
       }
     }
     refreshingRequest = silent ? currentRequest : null
+    changing.value = !!choices || refresh || (!sessionId && hasAgentSelection(selection.value ?? {}))
     if (!silent) loading.value = true
     const changingModel = choices?.model !== undefined && choices.reasoningEffort === undefined && choices.mode === undefined
     requestedModel.value = !sessionId && changingModel && configuration.value?.models?.options.some(option => option.id === choices.model) ? choices.model : undefined
@@ -295,5 +297,5 @@ export function useAgentConfiguration(target: () => { workspaceId?: string; sess
   const modelName = computed(() => configuration.value?.models?.options.find(option => option.id === modelValue.value)?.name ?? modelValue.value ?? selection.value?.model)
   const reasoningEffort = computed(() => configuration.value?.reasoningEfforts?.currentValue ?? selection.value?.reasoningEffort)
   const modeName = computed(() => configuration.value?.modes?.options.find(option => option.id === configuration.value?.modes?.currentValue)?.name ?? configuration.value?.modes?.currentValue ?? selection.value?.mode)
-  return { configuration, expanded, loading, error, modelName, modelValue, requestedModel, reasoningEffort, modeName, ensureLoaded, toggle, changeModel, changeReasoningEffort, changeMode, changeConfigOption, reload, discover }
+  return { configuration, expanded, loading, changing, error, modelName, modelValue, requestedModel, reasoningEffort, modeName, ensureLoaded, toggle, changeModel, changeReasoningEffort, changeMode, changeConfigOption, reload, discover }
 }
