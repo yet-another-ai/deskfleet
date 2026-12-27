@@ -185,6 +185,42 @@ test("skips paths that still contain tracked files even when ignore rules match"
   assert.equal(await readFile(join(worktreePath, "dist", "tracked.txt"), "utf8"), "committed\n")
 })
 
+test("tracked-file probe treats maxBuffer overflow as tracked presence", async context => {
+  const { worktreePath } = await createFixture(context)
+  await mkdir(join(worktreePath, "target"), { recursive: true })
+  await writeFile(join(worktreePath, "target", "bin.out"), "keep\n")
+
+  const result = await cleanupWorktreeArtifacts(worktreePath, ["target"], {
+    gitStatusPorcelain,
+    isPathIgnored: async () => true,
+    hasTrackedFiles: async () => {
+      throw Object.assign(new Error("stdout maxBuffer exceeded"), {
+        code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER",
+        gitCommandOutput: true,
+      })
+    },
+  })
+  assert.deepEqual(result, { removed: [], skipped: [{ path: "target", reason: "not-ignored" }], failed: [] })
+  assert.equal(await readFile(join(worktreePath, "target", "bin.out"), "utf8"), "keep\n")
+})
+
+test("tracked-file probe uses the realpath-relative artifact spelling", async context => {
+  const { worktreePath } = await createFixture(context)
+  await mkdir(join(worktreePath, "target"), { recursive: true })
+  await writeFile(join(worktreePath, "target", "bin.out"), "keep\n")
+  const seen: string[] = []
+
+  await cleanupWorktreeArtifacts(worktreePath, ["target"], {
+    gitStatusPorcelain,
+    isPathIgnored: async () => true,
+    hasTrackedFiles: async (_cwd, path) => {
+      seen.push(path)
+      return false
+    },
+  })
+  assert.deepEqual(seen, ["target"])
+})
+
 test("blocks direct and intermediate symlink escapes outside the worktree", async context => {
   const { dir, worktreePath } = await createFixture(context)
   const outside = join(dir, "outside-secret")

@@ -97,8 +97,17 @@ async function pathIsIgnored(worktreeReal: string, absolutePath: string): Promis
 
 /** True when the index still tracks any path at or under the artifact (clean or dirty). */
 async function pathHasTrackedFiles(worktreeReal: string, artifactPath: string): Promise<boolean> {
-  const listed = await gitText(worktreeReal, ["ls-files", "-z", "--", artifactPath], { literalPaths: true })
+  // Small buffer: we only need existence. Overflow is treated as tracked presence by the caller.
+  const listed = await gitText(worktreeReal, ["ls-files", "-z", "--", artifactPath], {
+    literalPaths: true,
+    maxBuffer: 64 * 1024,
+  })
   return listed.split("\0").some(entry => entry.length > 0)
+}
+
+function isTrackedProbeOverflow(error: unknown): boolean {
+  const err = error as { code?: string | number; gitCommandOutput?: boolean }
+  return err.gitCommandOutput === true && err.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER"
 }
 
 /**
@@ -146,8 +155,17 @@ export async function cleanupWorktreeArtifacts(
       result.skipped.push({ path: artifactPath, reason: "not-ignored" })
       continue
     }
+    // Use the realpath-relative spelling so case-insensitive checkouts match the index.
+    const repoRelative = relative(worktreeReal, resolved).replaceAll("\\", "/")
     // checkIgnoredPaths is --no-index; reject any indexed path underneath as well.
-    if (await hasTracked(worktreeReal, artifactPath)) {
+    let trackedPresent: boolean
+    try {
+      trackedPresent = await hasTracked(worktreeReal, repoRelative)
+    } catch (error) {
+      if (!isTrackedProbeOverflow(error)) throw error
+      trackedPresent = true
+    }
+    if (trackedPresent) {
       result.skipped.push({ path: artifactPath, reason: "not-ignored" })
       continue
     }
