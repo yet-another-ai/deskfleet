@@ -1,4 +1,7 @@
 import { common } from '@kit.AbilityKit';
+import { uniformTypeDescriptor } from '@kit.ArkData';
+import { fileUri } from '@kit.CoreFileKit';
+import { systemShare } from '@kit.ShareKit';
 import { JSObject, PluginCall } from '@yet-another-ai/cap-ohos';
 import { OhosFileError, OhosLocalFilesEndpoint } from './LocalFilesEndpoint';
 import { ohosFileSystem } from './OhosFileSystem';
@@ -6,10 +9,14 @@ import {
   discardShareBatch,
   parseSharedFileInputsJson,
   resolveStagedShareFiles,
+  sanitizeShareFileName,
   serializeImportedShareEnvelope,
   SHARE_INBOX_DIR_NAME,
   sweepStaleShareBatches,
 } from './ShareInbox';
+
+const SHARE_EXPORT_DIR_NAME: string = 'deskfleet_share_export';
+const SHARE_EXPORT_MAX_AGE_MS: number = 60 * 60 * 1000;
 
 let shareSweepCompleted: boolean = false;
 
@@ -23,10 +30,16 @@ export class OhosFilesBridge {
     }
     shareSweepCompleted = true;
     const inboxRoot = `${context.cacheDir}/${SHARE_INBOX_DIR_NAME}`;
+    const exportRoot = `${context.cacheDir}/${SHARE_EXPORT_DIR_NAME}`;
     try {
       sweepStaleShareBatches(inboxRoot, ohosFileSystem);
     } catch {
       // Best-effort startup cleanup of stale share batches.
+    }
+    try {
+      sweepStaleShareBatches(exportRoot, ohosFileSystem, SHARE_EXPORT_MAX_AGE_MS);
+    } catch {
+      // Best-effort startup cleanup of stale share exports.
     }
   }
 
@@ -133,6 +146,64 @@ export class OhosFilesBridge {
     } catch (e) {
       this.rejectError(call, e as Error, 'Could not discard shared files');
     }
+  }
+
+  shareFile(context: common.UIAbilityContext, call: PluginCall): void {
+    const safeName = sanitizeShareFileName(call.getString('name') ?? 'File');
+    const explicitMime = call.getString('mimeType');
+    const dataBase64 = call.getString('dataBase64');
+    if (dataBase64 === null || dataBase64 === undefined) {
+      call.reject('Missing file data');
+      return;
+    }
+    const exportRoot = `${context.cacheDir}/${SHARE_EXPORT_DIR_NAME}`;
+    let handle: number = -1;
+    try {
+      sweepStaleShareBatches(exportRoot, ohosFileSystem, SHARE_EXPORT_MAX_AGE_MS);
+      const directory = `${exportRoot}/${ohosFileSystem.generateId()}`;
+      ohosFileSystem.mkdirp(directory);
+      const filePath = `${directory}/${safeName}`;
+      handle = ohosFileSystem.openWriteCreate(filePath);
+      ohosFileSystem.writeChunk(handle, ohosFileSystem.decodeBase64(dataBase64));
+      ohosFileSystem.closeHandle(handle);
+      handle = -1;
+      const utdId = this.resolveShareUtd(safeName, explicitMime);
+      const shareData = new systemShare.SharedData({
+        utd: utdId,
+        uri: fileUri.getUriFromPath(filePath),
+        title: safeName,
+      });
+      new systemShare.ShareController(shareData).show(context, {
+        selectionMode: systemShare.SelectionMode.SINGLE,
+        previewMode: systemShare.SharePreviewMode.DETAIL,
+      })
+        .then((): void => { call.resolve(); })
+        .catch((err: Error): void => { this.rejectError(call, err, 'Could not open share sheet'); });
+    } catch (e) {
+      if (handle >= 0) {
+        try { ohosFileSystem.closeHandle(handle); } catch { /* ignore */ }
+      }
+      this.rejectError(call, e as Error, 'Could not prepare file for sharing');
+    }
+  }
+
+  private resolveShareUtd(fileName: string, explicitMime: string | null | undefined): string {
+    const dot = fileName.lastIndexOf('.');
+    if (dot > 0 && dot < fileName.length - 1) {
+      try {
+        const byExt = uniformTypeDescriptor.getUniformDataTypeByFilenameExtension(fileName.slice(dot).toLowerCase());
+        if (byExt && byExt.length > 0) return byExt;
+      } catch { /* fall through */ }
+    }
+    const cleanMime = typeof explicitMime === 'string' ? explicitMime.split(';')[0].trim().toLowerCase() : '';
+    if (cleanMime.includes('/') && cleanMime !== 'application/octet-stream') {
+      try {
+        const byMime = uniformTypeDescriptor.getUniformDataTypeByMIMEType(cleanMime);
+        if (byMime && byMime.length > 0) return byMime;
+      } catch { /* fall through */ }
+      if (cleanMime.startsWith('image/')) return uniformTypeDescriptor.UniformDataType.IMAGE;
+    }
+    return uniformTypeDescriptor.UniformDataType.FILE;
   }
 
   dispose(): void {

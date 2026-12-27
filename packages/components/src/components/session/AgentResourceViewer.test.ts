@@ -13,6 +13,7 @@ import * as mermaidService from "../../plugins/mermaid/mermaid.ts"
 import { createTestUiShell, type TestUiShellContext } from "../../test/ui-shell.ts"
 import AgentMarkdown from "./AgentMarkdown.vue"
 import AgentResourceViewer from "./AgentResourceViewer.vue"
+import ImagePreview from "./ImagePreview.vue"
 import PreviewViewer from "./PreviewViewer.vue"
 
 let uiShell: TestUiShellContext | undefined
@@ -224,6 +225,51 @@ test("mobile attachments without a resource request use the host file picker eve
   expect(saveBytes).toHaveBeenCalledExactlyOnceWith(file.name, file.data)
   expect(view.get('[role="alert"]').text()).toBe(message)
   view.unmount()
+})
+
+test("a mobile inline image shares natively when shareFile is provided and suppresses touch peek", async () => {
+  const content = "data:image/png;base64,AP8="
+  vi.mocked(fetch).mockResolvedValueOnce(new Response(new Uint8Array([0, 255]), { headers: { "content-type": "image/png" } }))
+  const shareFile = vi.fn().mockResolvedValue(undefined)
+  const saveBytes = vi.fn()
+  const client = getClient()
+  const view = mount(PreviewViewer, {
+    props: { kind: "image", content, title: "Image" },
+    global: {
+      plugins: [createPinia(), i18n],
+      provide: {
+        [platformClientKey as symbol]: {
+          ...client,
+          platform: "web",
+          mobile: true,
+          application: { restart: async () => {}, shareFile },
+          files: { ...client.files, saveBytes },
+        },
+      },
+      stubs: { Teleport: { inheritAttrs: false, template: "<slot />" } },
+    },
+    attachTo: document.body,
+  })
+  await view.get('[data-preview-action="download"]').trigger("click")
+  await flushPromises()
+  expect(shareFile).toHaveBeenCalledExactlyOnceWith({ name: "Image.png", data: new Uint8Array([0, 255]), mimeType: "image/png" })
+  expect(saveBytes).not.toHaveBeenCalled()
+  view.unmount()
+
+  const image = mount(ImagePreview, {
+    props: { src: content, alt: "Screenshot", mode: "inline" },
+    global: { plugins: [createPinia(), i18n] },
+  })
+  const canvas = image.get("[data-preview-canvas]")
+  expect(canvas.classes()).toContain("[-webkit-touch-callout:none]")
+  expect(image.get("img").classes()).toEqual(expect.arrayContaining(["[-webkit-touch-callout:none]", "[-webkit-user-drag:none]"]))
+  const touchContext = Object.assign(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }), { pointerType: "touch" })
+  canvas.element.dispatchEvent(touchContext)
+  expect(touchContext.defaultPrevented).toBe(true)
+  const mouseContext = Object.assign(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }), { pointerType: "mouse" })
+  canvas.element.dispatchEvent(mouseContext)
+  expect(mouseContext.defaultPrevented).toBe(false)
+  image.unmount()
 })
 
 test("a mobile inline image downloads the data URL as a named image", async () => {

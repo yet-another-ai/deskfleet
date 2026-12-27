@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="deskfleet_save_to_photos">写真に保存</string>
+    <string name="deskfleet_saved_to_photos">写真に保存しました</string>
+    <string name="deskfleet_save_to_photos_failed">画像を保存できませんでした</string>
+</resources>

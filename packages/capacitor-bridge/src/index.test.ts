@@ -7,10 +7,12 @@ import {
   createCapacitorNativeDesktopApi,
   createCapacitorNetworkDiagnosticsApi,
   createCapacitorOutlineAudioApi,
+  createCapacitorShareFileApi,
   createCapacitorTelemetrySink,
   spawnCapacitorDesktopViewer,
   type CapturePageBridgePlugin,
   type OutlineAudioBridgePlugin,
+  type ShareFileBridgePlugin,
   type TelemetryBridgePlugin,
   type ViewerBridgePlugin,
 } from "./index.ts"
@@ -312,4 +314,20 @@ test("createCapacitorCapturePageApi forwards rect and decodes base64 PNG bytes",
 
   capturePage.mockResolvedValueOnce({ pngBase64: null })
   await expect(api()).resolves.toBeNull()
+})
+
+test("createCapacitorShareFileApi base64-encodes multi-chunk binary payloads for DeskFleetBridge", async () => {
+  const shareFile = vi.fn<ShareFileBridgePlugin["shareFile"]>(async () => {})
+  const api = createCapacitorShareFileApi({ shareFile })
+  const payload = new Uint8Array(20_000)
+  for (let i = 0; i < payload.length; i++) payload[i] = i % 251
+
+  await api({ name: "screenshot.png", mimeType: "image/png", data: payload })
+
+  expect(shareFile).toHaveBeenCalledOnce()
+  const call = shareFile.mock.calls[0]?.[0]
+  expect(call?.name).toBe("screenshot.png")
+  expect(call?.mimeType).toBe("image/png")
+  const decoded = Uint8Array.from(atob(call?.dataBase64 ?? ""), ch => ch.charCodeAt(0))
+  expect(decoded).toEqual(payload)
 })

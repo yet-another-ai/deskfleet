@@ -23,6 +23,23 @@ test("mobile blob downloads use a single filename and preserve binary bytes", as
   expect(saveBytes).toHaveBeenCalledExactlyOnceWith("Clip_ a_b _ b_.mp3", data)
 })
 
+test("mobile downloads prefer client.application.shareFile when available", async () => {
+  const shareFile = vi.fn().mockResolvedValue(undefined)
+  const saveBytes = vi.fn().mockResolvedValue("/Documents/ignored.png")
+  const client = getClient()
+  const data = new Uint8Array([0x89, 0x50, 0x4e, 0x47])
+  await downloadPreview({
+    ...client,
+    mobile: true,
+    application: { restart: async () => {}, shareFile },
+    files: { ...client.files!, saveBytes },
+  }, {
+    name: "Image", data, mimeType: "image/png", url: vi.fn(),
+  }, "Unavailable")
+  expect(shareFile).toHaveBeenCalledExactlyOnceWith({ name: "Image.png", data, mimeType: "image/png" })
+  expect(saveBytes).not.toHaveBeenCalled()
+})
+
 test("mobile downloads keep a long filename's extension and acknowledge only committed files", async () => {
   const client = getClient()
   const saveBytes = vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce("/Documents/file.png")

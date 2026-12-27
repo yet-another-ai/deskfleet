@@ -2,19 +2,27 @@ package io.github.yet_another_ai.deskfleet.nativedesktop
 
 import android.Manifest
 import android.app.Activity
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.ClipData
 import android.content.ComponentName
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Rect
+import android.graphics.drawable.Icon
 import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
 import android.net.ConnectivityManager
 import android.net.Uri
 import android.os.Bundle
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.provider.MediaStore
+import android.service.chooser.ChooserAction
 import android.util.Base64
 import android.view.HapticFeedbackConstants
 import android.view.PixelCopy
@@ -23,10 +31,12 @@ import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.MimeTypeMap
+import android.widget.Toast
 import androidx.activity.result.ActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import com.getcapacitor.JSObject
 import com.getcapacitor.PermissionState
 import com.getcapacitor.Plugin
@@ -37,6 +47,7 @@ import com.getcapacitor.annotation.CapacitorPlugin
 import com.getcapacitor.annotation.Permission
 import com.getcapacitor.annotation.PermissionCallback
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.lang.ref.WeakReference
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -62,7 +73,10 @@ class DeskFleetBridge : Plugin() {
         super.load()
         appContext = context.applicationContext
         liveBridges.add(this)
-        shareExecutor.execute { runCatching { ShareInbox.sweepStale(ShareInbox.inboxRoot(context)) } }
+        shareExecutor.execute {
+            runCatching { ShareInbox.sweepStale(ShareInbox.inboxRoot(context)) }
+            runCatching { ShareInbox.sweepStale(File(context.cacheDir, SHARE_EXPORT_DIR), maxAgeMs = 3_600_000L) }
+        }
         Handler(Looper.getMainLooper()).post {
             relayAuthCallback(activity?.intent)
             (bridge?.webView as? DeskFleetWebView)?.onSelectionMenuAction = { action, selectedText ->
@@ -208,6 +222,63 @@ class DeskFleetBridge : Plugin() {
     private fun files(): NativeFilesBridge = nativeFiles ?: NativeFilesBridge(context).also { nativeFiles = it }
     private fun telemetry(): FirebaseTelemetryBridge =
         firebaseTelemetry ?: FirebaseTelemetryBridge(context).also { firebaseTelemetry = it }
+
+    @PluginMethod
+    fun shareFile(call: PluginCall) {
+        val safeName = ShareInbox.sanitizeFileName(call.getString("name") ?: "File")
+        val explicitMime = call.getString("mimeType")?.substringBefore(';')?.trim()?.lowercase()
+        val encoded = call.getString("dataBase64") ?: return call.reject("Missing file data")
+        shareExecutor.execute {
+            val stagedFile = try {
+                val root = File(context.cacheDir, SHARE_EXPORT_DIR)
+                ShareInbox.sweepStale(root, maxAgeMs = 3_600_000L)
+                val dir = File(root, UUID.randomUUID().toString()).apply { mkdirs() }
+                File(dir, safeName).apply { writeBytes(Base64.decode(encoded, Base64.DEFAULT)) }
+            } catch (error: Exception) {
+                return@execute call.reject(error.message ?: "Could not prepare file for sharing")
+            }
+            val ext = safeName.substringAfterLast('.', "").lowercase()
+            val mimeType = explicitMime?.takeIf { it.contains('/') && it != "application/octet-stream" }
+                ?: ext.takeIf { it.isNotEmpty() }?.let { MimeTypeMap.getSingleton().getMimeTypeFromExtension(it) }
+                ?: "*/*"
+            Handler(Looper.getMainLooper()).post {
+                val currentActivity = activity ?: return@post call.reject("Activity unavailable")
+                runCatching {
+                    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", stagedFile)
+                    val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                        type = mimeType
+                        putExtra(Intent.EXTRA_STREAM, uri)
+                        putExtra(Intent.EXTRA_TITLE, stagedFile.name)
+                        clipData = ClipData.newUri(context.contentResolver, stagedFile.name, uri)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    val chooser = Intent.createChooser(sendIntent, stagedFile.name)
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    if (mimeType.startsWith("image/") && mimeType != "image/svg+xml") {
+                        val saveIntent = Intent(context, SaveSharedImageReceiver::class.java).apply {
+                            action = ACTION_SAVE_SHARED_IMAGE
+                            putExtra(EXTRA_SHARE_SOURCE_PATH, stagedFile.absolutePath)
+                            putExtra(EXTRA_SHARE_DISPLAY_NAME, stagedFile.name)
+                            putExtra(EXTRA_SHARE_MIME_TYPE, mimeType)
+                        }
+                        val pendingIntent = PendingIntent.getBroadcast(
+                            context,
+                            stagedFile.absolutePath.hashCode(),
+                            saveIntent,
+                            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                        )
+                        val saveAction = ChooserAction.Builder(
+                            Icon.createWithResource(context, R.drawable.ic_deskfleet_save_photo),
+                            context.getString(R.string.deskfleet_save_to_photos),
+                            pendingIntent,
+                        ).build()
+                        chooser.putExtra(Intent.EXTRA_CHOOSER_CUSTOM_ACTIONS, arrayOf(saveAction))
+                    }
+                    currentActivity.startActivity(chooser)
+                }.fold({ call.resolve() }, { call.reject(it.message ?: "Failed to open share sheet") })
+            }
+        }
+    }
 
     @PluginMethod
     fun setTelemetryConsent(call: PluginCall) {
@@ -759,6 +830,12 @@ class DeskFleetBridge : Plugin() {
         private const val EXTRA_TEAM_ID = "ai.yetanother.deskfleet.extra.TEAM_ID"
         private const val EXTRA_MACHINE_ID = "ai.yetanother.deskfleet.extra.MACHINE_ID"
         private const val EXTRA_AUTH_RELAYED = "ai.yetanother.deskfleet.extra.AUTH_RELAYED"
+        private const val SHARE_EXPORT_DIR = "deskfleet_share_export"
+        internal const val ACTION_SAVE_SHARED_IMAGE = "io.github.yet_another_ai.deskfleet.action.SAVE_SHARED_IMAGE"
+        internal const val EXTRA_SHARE_SOURCE_PATH = "sourcePath"
+        internal const val EXTRA_SHARE_DISPLAY_NAME = "displayName"
+        internal const val EXTRA_SHARE_MIME_TYPE = "mimeType"
+        internal val savePhotoExecutor = Executors.newSingleThreadExecutor()
         private val liveBridges = CopyOnWriteArraySet<DeskFleetBridge>()
         private val portsLock = Any()
         private val mainHandler = Handler(Looper.getMainLooper())
@@ -873,5 +950,50 @@ class DeskFleetBridge : Plugin() {
         @JvmStatic external fun nativePortsInit(callback: Any)
         @JvmStatic external fun nativePortsCall(requestJson: String): String
         @JvmStatic external fun nativePortsCloseAll()
+    }
+}
+
+class SaveSharedImageReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent?) {
+        if (intent?.action != DeskFleetBridge.ACTION_SAVE_SHARED_IMAGE) return
+        val sourcePath = intent.getStringExtra(DeskFleetBridge.EXTRA_SHARE_SOURCE_PATH) ?: return
+        val displayName = intent.getStringExtra(DeskFleetBridge.EXTRA_SHARE_DISPLAY_NAME) ?: "image.png"
+        val mimeType = intent.getStringExtra(DeskFleetBridge.EXTRA_SHARE_MIME_TYPE) ?: "image/png"
+        val appContext = context.applicationContext
+        val pending = goAsync()
+        DeskFleetBridge.savePhotoExecutor.execute {
+            val saved = runCatching {
+                val exportRoot = File(appContext.cacheDir, "deskfleet_share_export").canonicalFile
+                val sourceFile = File(sourcePath).canonicalFile
+                require(sourceFile.path.startsWith(exportRoot.path + File.separator) && sourceFile.isFile) {
+                    "Shared image is no longer available"
+                }
+                val values = ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
+                    put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/DeskFleet")
+                    put(MediaStore.MediaColumns.IS_PENDING, 1)
+                }
+                val resolver = appContext.contentResolver
+                val itemUri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                    ?: error("Could not create MediaStore entry")
+                try {
+                    resolver.openOutputStream(itemUri)?.use { out ->
+                        sourceFile.inputStream().use { input -> input.copyTo(out) }
+                    } ?: error("Could not open MediaStore output stream")
+                    values.clear()
+                    values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+                    resolver.update(itemUri, values, null, null)
+                } catch (error: Exception) {
+                    runCatching { resolver.delete(itemUri, null, null) }
+                    throw error
+                }
+            }.isSuccess
+            Handler(Looper.getMainLooper()).post {
+                val messageRes = if (saved) R.string.deskfleet_saved_to_photos else R.string.deskfleet_save_to_photos_failed
+                Toast.makeText(appContext, messageRes, Toast.LENGTH_SHORT).show()
+                pending.finish()
+            }
+        }
     }
 }

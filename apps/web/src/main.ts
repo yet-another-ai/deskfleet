@@ -14,6 +14,7 @@ import {
   createCapacitorPortsApi,
   createCapacitorPushNotifications,
   createCapacitorSelectionMenuApi,
+  createCapacitorShareFileApi,
   createCapacitorSpeechApi,
   createCapacitorTelemetrySink,
   type WindowBootstrapResult,
@@ -56,6 +57,7 @@ if (Capacitor.isNativePlatform()) {
   adapter.application = {
     restart: async () => { location.reload() },
     capturePage: createCapacitorCapturePageApi(),
+    shareFile: createCapacitorShareFileApi(),
   }
   const windowBootstrap = await DeskFleetBridge.windowBootstrap().catch(
     (): WindowBootstrapResult => ({ supportsMultipleWindows: false }),

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="deskfleet_save_to_photos">Save to Photos</string>
+    <string name="deskfleet_saved_to_photos">Saved to Photos</string>
+    <string name="deskfleet_save_to_photos_failed">Could not save image</string>
+</resources>
