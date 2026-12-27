@@ -23,7 +23,7 @@ const { values } = parseArgs({ options: {
   "skip-build": { type: "boolean", default: false }, help: { type: "boolean", default: false },
 } })
 if (values.help) {
-  console.log("Usage: mise exec -- node scripts/benchmark-conversation.ts [--turns 0,20,80] [--rounds 3] [--chunks 120] [--interval-ms 16] [--expanded] [--scroll bottom|history|wheel] [--markdown-renderer vapor|vdom] [--isolated-renderer upstream|upstream-hook|deskfleet] [--corpus prose|rich] [--repeats 1] [--label baseline] [--profile] [--trace] [--capture] [--skip-build]\nBuilds a production Vue renderer in the locked Electron runtime. JSON results, optional CPU profiles, Perfetto traces and scrollback screenshots go to result/conversation/<label>. --scroll wheel verifies native bidirectional paging across six prepended turns. --isolated-renderer streams a single Markdown message without conversation history. --markdown-renderer changes only the Markdown component group; the rest remains Vapor. --skip-build reuses the previous build for that mode. Compare on the same machine; no timing threshold is asserted.")
+  console.log("Usage: mise exec -- node scripts/benchmark-conversation.ts [--turns 0,20,80] [--rounds 3] [--chunks 120] [--interval-ms 16] [--expanded] [--scroll bottom|history|wheel] [--markdown-renderer vapor|vdom] [--isolated-renderer upstream|upstream-hook|deskfleet] [--corpus prose|rich] [--repeats 1] [--label baseline] [--profile] [--trace] [--capture] [--skip-build]\nBuilds a production Vue renderer in the locked Electron runtime. JSON results, optional CPU profiles, Perfetto traces and scrollback screenshots go to result/conversation/<label>. --scroll wheel verifies rapid scrolling through a long reply, a six-turn prepend, and continuous native scrolling across 36 historical turns in both directions. --isolated-renderer streams a single Markdown message without conversation history. --markdown-renderer changes only the Markdown component group; the rest remains Vapor. --skip-build reuses the previous build for that mode. Compare on the same machine; no timing threshold is asserted.")
   process.exit(0)
 }
 const isolatedRenderer = values["isolated-renderer"]
@@ -34,7 +34,7 @@ assert.ok(Number.isSafeInteger(repeats) && repeats >= 1 && repeats <= 100)
 const isolated = isolatedRenderer ? { renderer: isolatedRenderer, corpus: values.corpus, repeats } : undefined
 const wheel = values.scroll === "wheel"
 assert.ok(!wheel || !isolated)
-const turns = wheel ? [6] : isolated ? [0] : values.turns.split(",").map(Number)
+const turns = wheel ? [0, 6, 36] : isolated ? [0] : values.turns.split(",").map(Number)
 const rounds = Number(values.rounds), chunks = Number(values.chunks), intervalMs = Number(values["interval-ms"])
 assert.ok(turns.length && turns.every(n => Number.isSafeInteger(n) && n >= 0 && n <= 200))
 assert.ok(Number.isSafeInteger(rounds) && rounds >= 1 && rounds <= 20)
@@ -114,7 +114,11 @@ if (!values["skip-build"]) {
     "packages/components/src/composables/useConversationHistory.ts",
     "packages/components/src/components/session/SessionConversationPane.vue",
     "packages/components/src/composables/useTranscriptLocate.ts",
+    "packages/components/src/stores/agent-history-window.ts",
+    "packages/components/src/stores/agent-history-turns.ts",
+    "packages/components/src/stores/agent-history.ts",
     "packages/components/src/stores/conversation-reading.ts",
+    "packages/components/src/services/conversation-layout.ts",
     "packages/components/src/components/session/AgentMarkdown.vue",
     "packages/components/src/services/agent-markdown.ts",
     "packages/components/src/plugins/mermaid/mermaid.ts",

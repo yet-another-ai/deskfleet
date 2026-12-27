@@ -3,8 +3,8 @@ import { computed, nextTick, onScopeDispose, provide, ref, shallowRef, watch, ty
 import { groupTranscript, projectConversation } from "../services/agent-conversation.ts"
 import { transcriptRowSequences, type SessionSearchHistory, type SessionSearchMatch } from "../services/session-search.ts"
 import type { useAgentSessionsStore } from "../stores/agent-sessions.ts"
-import type { HistoryDestination, PreparePage } from "../stores/agent-history-window.ts"
-import type { AgentSessionView } from "../stores/agent-sessions-shared.ts"
+import type { HistoryDestination, PageChange, PreparePage } from "../stores/agent-history-window.ts"
+import { sequenceCompare, type AgentSessionView } from "../stores/agent-sessions-shared.ts"
 import type { ConversationReading } from "../stores/conversation-reading.ts"
 import { capturePageOffset, followingConversationKey, hasLaterHistoryKey, printingConversationKey, transcriptNavigationKey, type TranscriptNavigation } from "./useConversationViewport.ts"
 import { findTranscriptTarget } from "./useTranscriptLocate.ts"
@@ -25,8 +25,11 @@ interface EdgeRequest {
   cancelled: boolean
 }
 
+function edgeDistance(root: HTMLElement, direction: Direction) {
+  return direction === "earlier" ? root.scrollTop : root.scrollHeight - root.clientHeight - root.scrollTop
+}
 function atEdge(root: HTMLElement, direction: Direction) {
-  return direction === "earlier" ? root.scrollTop <= 1 : root.scrollHeight - root.clientHeight - root.scrollTop <= 1
+  return edgeDistance(root, direction) <= 1
 }
 
 /** Session-specific paging. Local transcripts (including tickets) still use
@@ -44,6 +47,7 @@ export function useConversationHistory(
   provide(followingConversationKey, followBottom)
   let generation = 0
   let pendingEdge: EdgeRequest | undefined
+  let deferred: { direction: Direction; join: string } | undefined
   const locating = ref(false)
   let retry: (() => Promise<unknown>) | undefined
   let printing: (() => void) | undefined
@@ -61,6 +65,7 @@ export function useConversationHistory(
   function reset() {
     generation++
     pendingEdge = undefined
+    deferred = undefined
     locating.value = false
     retry = undefined
     printing?.()
@@ -89,6 +94,28 @@ export function useConversationHistory(
     if (id) source!.store.setHistoryAnchor(id, anchor?.seq)
   }
 
+  // A request can finish several wheel events later. Check the rows visible
+  // now, including the far end of the viewport when a full window slides.
+  function retainedViewport(root: HTMLElement, view: AgentSessionView, change: PageChange) {
+    const rows = navigation.value?.rows.value
+    if (change === "replace" || !rows) return
+    const bounds = root.getBoundingClientRect()
+    const visible = [...root.querySelectorAll<HTMLElement>("[data-conversation-row]")].filter(row => {
+      const rect = row.getBoundingClientRect()
+      return rect.bottom > bounds.top && rect.top < bounds.bottom
+    })
+    if (!visible.length) return
+    const first = visible[0]!.dataset.conversationRow
+    if (view.events.length && sequenceCompare(change.first, view.events[0]!.seq) <= 0
+      && sequenceCompare(change.last, view.events.at(-1)!.seq) >= 0) return first
+    const sequences = transcriptRowSequences(rows, view.events)
+    for (const row of visible) {
+      const seq = sequences.get(row.dataset.conversationRow!)
+      if (!seq || sequenceCompare(seq, change.first) < 0 || sequenceCompare(seq, change.last) > 0) return
+    }
+    return first
+  }
+
   // Reaching live on a short page produces no native scroll event. Resume
   // only if the reader is also at the physical end of the new layout.
   function followIfAtBottom(root: HTMLElement) {
@@ -115,19 +142,28 @@ export function useConversationHistory(
     const previousError = source.view.pageError
     const towardLive = target === "later" || (target === "fill" && source.view.hasLater)
     const join = target === "earlier" ? source.view.events[0]?.seq : target === "later" ? source.view.events.at(-1)?.seq : undefined
-    const joinRow = navigation.value?.rows.value.at(target === "earlier" ? 0 : -1)?.id
+    let joinRow = navigation.value?.rows.value.at(target === "earlier" ? 0 : -1)?.id
     const root = scroller.value
     let offset: (() => number) | undefined
     let success: boolean
     if (target !== "all") {
       const adjacent = target === "earlier" || target === "later" || target === "fill"
       if (!root || (adjacent && source.view.paging && !pendingEdge?.cancelled)) return false
+      const ahead = (target === "earlier" || target === "later") && !atEdge(root, target)
       const direction = target === "latest" ? "later" : typeof target === "object" ? "locate" : target
       const request: EdgeRequest = { direction, height: root.scrollHeight, viewport: root.clientHeight, cancelled: false }
       pendingEdge = request
       try {
-        success = await source.store.pageHistory(id, target, source.prepare, () => {
+        success = await source.store.pageHistory(id, target, source.prepare, change => {
           if (pendingEdge !== request || request.cancelled || current !== generation || root !== scroller.value || !active()) return false
+          if (ahead && change && join && !atEdge(root, target)) {
+            const retained = retainedViewport(root, source.view, change)
+            if (!retained) {
+              deferred = { direction: target, join }
+              return false
+            }
+            if (target === "earlier") joinRow = retained
+          }
           if (joinRow && (target === "earlier" || target === "later")) offset = capturePageOffset(root, target, joinRow)
           return true
         })
@@ -145,8 +181,9 @@ export function useConversationHistory(
     if (!success && source.view.pageError && source.view.pageError !== previousError) retry = () => page(target)
     if (success && (target === "earlier" || target === "later")) {
       const overlaps = source.view.events.some(event => event.seq === join)
-      const retained = navigation.value?.rows.value.some(entry => entry.id === joinRow)
-      await navigation.value?.settlePage(!overlaps ? target : retained ? undefined : offset)
+      const retained = navigation.value?.rows.value.find(entry => entry.id === joinRow)
+      const prepend = target === "earlier" && retained ? { row: retained.id } : undefined
+      await navigation.value?.settlePage(!overlaps ? target : retained ? prepend : offset)
     }
     if (success && towardLive && root && !pendingEdge && current === generation && source.view === history()?.view) {
       followIfAtBottom(root)
@@ -157,10 +194,16 @@ export function useConversationHistory(
   function scrollDirection(direction?: Direction, followTop?: number) {
     const top = navigation.value?.takeVirtualTop() ?? followTop
     const root = scroller.value
-    if (top === undefined || !root) return direction
-    // A single scroll event may combine anchor compensation with user input.
-    if (root.scrollTop === top) return "layout"
-    return root.scrollTop < top ? "earlier" : "later"
+    if (!root) return direction
+    if (top !== undefined) {
+      // A single scroll event may combine anchor compensation with user input.
+      if (root.scrollTop === top) return "layout"
+      direction = root.scrollTop < top ? "earlier" : "later"
+    }
+    // Shrinking the scroll range can clamp scrollTop to the new bottom.
+    // An upward displacement there cannot be a gesture toward either edge.
+    if (direction === "earlier" && atEdge(root, "later")) return "layout"
+    return direction
   }
   function edge(direction: Direction, gesture?: Event) {
     const view = history()?.view
@@ -170,10 +213,8 @@ export function useConversationHistory(
     measureEdge()
     if (view.loading || printing || (locating.value && !gesture)) return
     if (view.pageError?.direction === direction) return
-    // A page may replace every row. Crossing before the reader reaches the
-    // edge skips unread content, especially on windows shorter than 600px.
     const reached = atEdge(root, direction)
-    if (!pendingEdge && !reached && !locating.value) return
+    if (gesture && !pendingEdge && !reached && !locating.value) return
     if (gesture) {
       for (const node of gesture.composedPath()) {
         if (node === root) break
@@ -201,12 +242,21 @@ export function useConversationHistory(
       }
       cancelEdge()
     }
-    if (!reached || view.syncing || view.error || (view.paging && !pendingEdge?.cancelled)) return
+    if (view.syncing || view.error || (view.paging && !pendingEdge?.cancelled)) return
     if (direction === "later" && !view.hasLater) {
       followIfAtBottom(root)
       return
     }
     if (direction === "earlier" && !view.hasEarlier) return
+    // Begin reading one viewport ahead on real scroll movement. Leave
+    // key/wheel defaults alone and only replace a split turn at its edge.
+    if (!reached) {
+      if (gesture || edgeDistance(root, direction) > root.clientHeight) return
+      const join = view.events.at(direction === "earlier" ? 0 : -1)?.seq
+      if (deferred?.direction === direction && deferred.join === join) return
+      if (!capture()?.seq) return
+    }
+    deferred = undefined
     if (gesture) remember(capture())
     followBottom.value = false
     void page(direction)

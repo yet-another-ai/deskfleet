@@ -2,10 +2,11 @@ import { defaultRangeExtractor, elementScroll, useVirtualizer, type Range } from
 import { useEventListener, useResizeObserver } from "@vueuse/core"
 import { computed, inject, nextTick, onScopeDispose, ref, useTemplateRef, watch, type InjectionKey, type Ref } from "vue"
 import type { TranscriptEntry } from "../services/agent-conversation.ts"
+import { estimateConversationRowHeight } from "../services/conversation-layout.ts"
 import { rememberRowHeight, type ConversationReading } from "../stores/conversation-reading.ts"
 import { panelMeasurements } from "./panel-viewport.ts"
 
-type PageAnchor = "earlier" | "later" | (() => number)
+type PageAnchor = "earlier" | "later" | { row: string } | (() => number)
 
 /** Fallback when a page retains the joining event but changes its row key. */
 export function capturePageOffset(root: HTMLElement, direction: "earlier" | "later", rowId: string) {
@@ -69,8 +70,10 @@ export function useConversationViewport(
   const printing = computed(() => nativePrint.value || !!preparing?.value)
   const focus = ref<string>()
   const margin = ref(0)
+  const width = ref(0)
   const navigation = inject(transcriptNavigationKey, undefined)
   const following = inject(followingConversationKey, undefined)
+  const retainedRow = ref<string>()
   // A prepend or a later row measurement can move scrollTop to keep the
   // same row in place. Keep the browser's actual (possibly clamped) offset
   // as the baseline for the next scroll event.
@@ -86,6 +89,7 @@ export function useConversationViewport(
     return top
   }
   async function settlePage(anchor?: PageAnchor) {
+    retainedRow.value = typeof anchor === "object" ? anchor.row : undefined
     if (enabled.value) {
       // During a wheel gesture measureElement defers to ResizeObserver. A
       // first measurement after landing would apply the entire height of a
@@ -97,12 +101,6 @@ export function useConversationViewport(
       for (const { index, height } of measured) if (height) instance.resizeItem(index, height)
       await nextTick()
       if (!viewport.value || ids !== keys.value) return
-      // The Vue adapter moves the retained row before Vue grows the list.
-      // Chromium clamps that write to the OLD scroll range. Reconcile after
-      // layout, before the clamped scroll event can replace the logical offset.
-      if (anchor === undefined && instance.scrollOffset !== null && Math.abs(viewport.value.scrollTop - instance.scrollOffset) > 1) {
-        instance.scrollToOffset(instance.scrollOffset)
-      }
     }
     // A disjoint window has no retained key for the virtualizer to anchor.
     // Track its joining edge through the first measurements of the new rows.
@@ -117,10 +115,15 @@ export function useConversationViewport(
   function updateMargin() {
     const root = viewport.value
     if (!root?.clientHeight || !list.value) return
-    margin.value = Math.round(list.value.getBoundingClientRect().top - root.getBoundingClientRect().top + root.scrollTop)
+    const bounds = list.value.getBoundingClientRect()
+    margin.value = Math.round(bounds.top - root.getBoundingClientRect().top + root.scrollTop)
+    width.value = Math.round(bounds.width)
   }
   useResizeObserver(() => list.value?.parentElement, updateMargin)
-  watch(list, updateMargin, { flush: "post" })
+  watch(list, () => {
+    retainedRow.value = undefined
+    updateMargin()
+  }, { flush: "post" })
   const enabled = computed(() => !!viewport.value && !printing.value && (!!navigation || rows.value.length >= 12))
   // A captured key array lets the library compare the old and new window even
   // when a prepend simultaneously evicts the tail and leaves count unchanged.
@@ -131,16 +134,19 @@ export function useConversationViewport(
   const options = computed(() => {
     const ids = keys.value
     const remembered = reading.value.rowHeights
+    const available = width.value
     const extra = [locatedRow(), focus.value, ids.at(-1)].flatMap(id => id ? [ids.indexOf(id)] : []).filter(i => i >= 0)
     return {
       enabled: enabled.value, count: ids.length, getScrollElement: () => viewport.value, scrollToFn,
-      anchorTo: "end" as const, gap: 24, overscan: 3, scrollMargin: margin.value,
+      // The status area can resize while reading. We opt out of browser
+      // anchoring, so let TanStack anchor that space along with the rows.
+      anchorTo: "end" as const, gap: 24, overscan: 3, paddingStart: margin.value,
       // Keep keyed prepend anchoring, but only pin a live reader to the end.
       // Even a distance of zero can be the middle of a paged response.
       scrollEndThreshold: following?.value === false ? -1 : 1,
       useAnimationFrameWithResizeObserver: true,
       getItemKey: (i: number) => ids[i]!,
-      estimateSize: (i: number) => remembered.get(ids[i]!) ?? (rows.value[i]?.kind === "input" ? 80 : 384),
+      estimateSize: (i: number) => remembered.get(ids[i]!) ?? estimateConversationRowHeight(rows.value[i], available),
       rangeExtractor(range: Range) {
         const visible = defaultRangeExtractor(range)
         return extra.length ? [...new Set([...visible, ...extra])].sort((a, b) => a - b) : visible
@@ -152,22 +158,46 @@ export function useConversationViewport(
     }
   })
   const virtualizer = useVirtualizer<HTMLElement, HTMLLIElement>(options)
-  // Centering a hit after scrolling to its row looks like a backward gesture.
-  // During that gesture the default heuristic ignores late height changes.
-  // Anchor the visible hit only, letting the library own end-follow and all
-  // other scrolling as soon as the reader moves away.
-  watch(() => {
-    const id = locatedRow()
-    if (!id) return
+  // A newly prepended response can reflow while the reader is already
+  // scrolling into it. Anchor the original row like a search hit while it
+  // remains visible. Its screen position can still move with each gesture.
+  const visibleTarget = computed(() => {
+    const hit = locatedRow()
+    const retained = retainedRow.value
+    if (!hit && !retained) return
     const instance = virtualizer.value
-    const target = instance.getVirtualItems().find(item => item.key === id)
     const top = instance.scrollOffset ?? 0
-    if (target && target.end > top && target.start < top + (instance.scrollRect?.height ?? 0)) return target.index
-  }, index => {
-    virtualizer.value.shouldAdjustScrollPositionOnItemSizeChange = index === undefined ? undefined : item => item.index < index
+    const bottom = top + (instance.scrollRect?.height ?? 0)
+    const visibleIndex = (id?: string) => id === undefined ? undefined : instance.getVirtualItems()
+      .find(item => item.key === id && item.end > top && item.start < bottom)?.index
+    return visibleIndex(hit) ?? visibleIndex(retained)
+  })
+  watch([visibleTarget, () => following?.value], ([index, follow]) => {
+    if (follow || index === undefined) retainedRow.value = undefined
+    const instance = virtualizer.value
+    if (index !== undefined) {
+      instance.shouldAdjustScrollPositionOnItemSizeChange = item => item.index < index
+    } else if (follow === false) {
+      // Markdown can reflow several frames after a prepend, while the
+      // default backward-scroll heuristic still ignores repeat measurements.
+      instance.shouldAdjustScrollPositionOnItemSizeChange = (item, _, current) => {
+        const top = current.scrollOffset ?? 0
+        if (item.start >= top) return false
+        // While entering a long reply from below, its *end* and the next
+        // row are still visible. Keep their position through late reflows.
+        return item.end <= top || !current.itemSizeCache.has(item.key)
+          || (current.scrollDirection === "backward" && item.end < top + (current.scrollRect?.height ?? 0))
+      }
+    } else instance.shouldAdjustScrollPositionOnItemSizeChange = undefined
   }, { immediate: true })
   const virtual = computed(() => enabled.value && virtualizer.value.getVirtualItems().length > 0)
-  const height = computed(() => virtual.value ? virtualizer.value.getTotalSize() + "px" : undefined)
+  // The actual status area already occupies this space outside the list.
+  const height = computed(() => virtual.value ? Math.max(0, virtualizer.value.getTotalSize() - margin.value) + "px" : undefined)
+  // The Vue adapter runs before the list grows. Let TanStack retry its
+  // clamped writes after each height commit, including late measurements.
+  watch(height, () => {
+    if (enabled.value) virtualizer.value._willUpdate()
+  }, { flush: "post" })
   const visible = computed(() => {
     const entries = rows.value
     if (!entries.length || !enabled.value && (list.value || entries.length < 12 || printing.value)) {

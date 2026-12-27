@@ -103,7 +103,7 @@ defineExpose({ revealIndex })
   <div class="flex flex-col gap-4">
   <slot name="live" />
   <AgentLiveNotices :notices="notices ?? []" @dismiss="emit('dismissNotice', $event)" />
-  <ol ref="transcript" :key="sessionId" :style="{ paddingTop: height }" class="relative flex flex-col gap-6 text-[15px] leading-[1.65]" :aria-label="t('agent.conversation')">
+  <ol ref="transcript" :key="sessionId" :style="{ paddingTop: height, overflowAnchor: height ? 'none' : undefined }" class="relative flex flex-col gap-6 text-[15px] leading-[1.65]" :aria-label="t('agent.conversation')">
     <ConversationRowContent :rows="visible" :entry-key="entryKey" :measure="measure" :count="displayedTranscript.length"
       :last-input-id="lastInputId" :unattributed-user-label="unattributedUserLabel" :disabled="disabled" :can-fork="canFork"
       :fork-disabled="forkDisabled" :locate="activeSearchMatch ?? located" @fork="emit('fork')" @focus-row="focus = $event" />

@@ -3,7 +3,7 @@ import { conversationEntryIdKey } from "../services/preview.ts"
 import { printingConversationKey } from "./useConversationViewport.ts"
 import { sessionSearchKey } from "./useSessionSearch.ts"
 
-export const textPageSize = 32 * 1024
+export { textPageSize } from "../services/conversation-layout.ts"
 
 /** Never cut a surrogate pair when revealing another slice of a log or prompt. */
 export function textPrefix(text: string, limit: number): string {
