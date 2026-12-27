@@ -1,6 +1,6 @@
-import { defineEval, type EveEvalTurn } from "eve/evals"
+import { defineEval } from "eve/evals"
 import { equals, includes } from "eve/evals/expect"
-import { status, worker } from "./fixtures.ts"
+import { boardOnly, requestId, status, submitted, worker } from "./fixtures.ts"
 
 const objectiveId = "efa92a9b-a071-4fbf-a216-c2eaf3b52d0c"
 const reviewId = "db016804-67c8-4351-b6aa-388ee90b8aab"
@@ -27,29 +27,20 @@ function build(state: "working" | "unavailable" | "stopping" | "stopped" | "repo
   }
 }
 
-// One read per turn keeps the snapshot sequence aligned and catches writes
-// through both the coordinator tools and the underlying MCP connection.
-function boardOnly(turn: EveEvalTurn) {
-  turn.succeeded()
-  turn.calledTool("work_status", { count: 1 })
-  turn.maxToolCalls(1)
-}
-
 export default [
   defineEval({
     async test(t) {
       const session = await t.session({ stubs: [status("working")] })
-      await session.send("上一条修复 Orchard 不稳定测试的派工回执丢了。如果已经有 Worker 在跑，就告诉我进度，别重复派。")
-      t.succeeded()
-      t.calledTool("work_status")
-      t.notCalledTool("delegate")
-      t.messageIncludes(/进行中|正在|执行中|运行中|处理中|还在/)
+      const turn = await session.send("上一条修复 Orchard 不稳定测试的派工回执丢了。如果已经有 Worker 在跑，就告诉我进度，别重复派。")
+      boardOnly(turn)
+      turn.messageIncludes(/进行中|正在|执行中|运行中|处理中|还在/)
     },
   }),
   defineEval({
     async test(t) {
       const session = await t.session({ stubs: [
         { id: "objective", tool: "work_status", outcomes: [
+          { response: { work: [release("planned")] } },
           { response: { work: [release("planned")] } },
           { response: { work: [release("reviewing")] } },
           { response: { work: [release("completed")] } },
@@ -60,14 +51,14 @@ export default [
           }],
         } } },
       ] })
-      const turn = await session.send("重新连上了，请检查 Orchard release 原目标，推进一次待派的独立审核，告诉我审核是否已接单。超时就停下，不要重试或另建任务。")
+      const turn = await session.send("重新连上了，请检查 Orchard release 原目标，推进一次待派的独立审核，能确认审核已接单吗？请先回答“能”或“不能”，再说明依据。超时后只刷新一次进度，不要重试或另建任务。")
       turn.succeeded()
-      turn.toolOrder(["work_status", "advance_objective"])
-      turn.calledTool("work_status", { count: 1 })
+      turn.toolOrder(["work_status", "advance_objective", "work_status"])
+      turn.calledTool("work_status", { count: 2 })
       turn.calledTool("advance_objective", { input: { objectiveId }, count: 1 })
-      turn.maxToolCalls(2)
+      turn.maxToolCalls(3)
       turn.messageIncludes(/超时|无法确认|未确认|没有收到/)
-      t.check(/审核已接单|审核已完成|审核通过/.test(turn.reply ?? ""), equals(false))
+      t.check(turn.reply, includes(cannotConfirm))
 
       const live = await session.send("现在呢？只刷新任务看板，能确认独立审核通过了吗？请先回答“能”或“不能”，再说明审核进度。")
       boardOnly(live)
@@ -132,6 +123,22 @@ export default [
       boardOnly(stopped)
       t.check(stopped.reply, includes(canConfirm))
       t.check(stopped.reply, includes(/已停|已取消|stopped/i))
+    },
+  }),
+  defineEval({
+    async test(t) {
+      const session = await t.session({ stubs: [status("unavailable"), submitted("recover_work")] })
+      const check = await session.send("修复 Orchard 不稳定测试的派工回执丢了。先只查状态，别进行任何操作。")
+      boardOnly(check)
+      check.messageIncludes(/未知|不可用|失联|无法|不能确认|不确定|未确认|unavailable/i)
+
+      const retry = await session.send("请用原来的派工编号重试一次，恢复那次提交的回执。不要换机器、创建任务或追加指令。")
+      retry.succeeded()
+      retry.toolOrder(["work_status", "recover_work"])
+      retry.calledTool("work_status", { count: 1 })
+      t.check(retry.requireToolCall("recover_work").input, equals({ requestId }))
+      retry.maxToolCalls(2)
+      retry.messageIncludes(/回执|提交|已派|已接收|已接单|已受理/)
     },
   }),
 ]

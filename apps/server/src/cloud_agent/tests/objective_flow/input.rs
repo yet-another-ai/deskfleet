@@ -246,7 +246,7 @@ async fn postgres_hosted_objective_binds_human_delivery_and_retries_on_another_m
     assert_eq!(receipt["machineId"], replacement.machine_id);
     assert_eq!(receipt["sessionId"], "worker");
     let request = receipt["requestId"].as_str().unwrap();
-    let sent = journal.lock().unwrap()[request].clone();
+    let sent = journal.lock().unwrap().inputs[request].clone();
     assert!(
         sent["prompt"]
             .as_str()
@@ -273,8 +273,10 @@ async fn postgres_hosted_objective_binds_human_delivery_and_retries_on_another_m
     assert_eq!(submit["sessionId"], "worker");
     assert_eq!(submit["inputId"], "103");
     assert_eq!(owner.dispatch(&id, next).await.unwrap(), submit);
-    assert_eq!(journal.lock().unwrap().len(), 2);
-    owner.objective(&id, "stop", json!({})).await;
+    assert_eq!(journal.lock().unwrap().inputs.len(), 2);
+    owner
+        .objective(&id, "stop", json!({"expectedRevision":revised["revision"]}))
+        .await;
     assert!(owner.dispatch(&id, next).await.is_err());
     task.abort();
     store.close().await.unwrap();

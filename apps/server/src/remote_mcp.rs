@@ -71,7 +71,9 @@ fn scheduling_summary(status: &Value) -> Value {
 mod exchanges;
 pub(crate) mod scheduled_reports;
 mod team_objective;
-pub(crate) use team_objective::{StopWork, published_conclusions, published_work, stop_work};
+pub(crate) use team_objective::{
+    StopWork, control_work, published_conclusions, published_work, stop_work,
+};
 
 #[cfg(test)]
 mod tests;
@@ -151,7 +153,25 @@ pub(crate) async fn dispatch(
             .await
             .map(web::Json);
     }
-    dispatch_machine(state, source, actor, operation, machine_id, arguments, None).await
+    dispatch_machine(
+        state,
+        source,
+        actor,
+        operation,
+        machine_id,
+        arguments,
+        DispatchBinding::Direct,
+    )
+    .await
+}
+
+enum DispatchBinding<'a> {
+    Direct,
+    ReviewSource(&'a str),
+    ExistingRegistration {
+        id: &'a str,
+        continued_from: Option<&'a str>,
+    },
 }
 
 async fn dispatch_machine(
@@ -161,7 +181,7 @@ async fn dispatch_machine(
     operation: RemoteMcpOperation,
     machine_id: Option<&str>,
     arguments: &Value,
-    review_objective: Option<&str>,
+    binding: DispatchBinding<'_>,
 ) -> Result<web::Json<Value>> {
     let source_context = match source.machine_id {
         Some(id) if source.super_agent => {
@@ -313,6 +333,11 @@ async fn dispatch_machine(
         .store
         .authorize_registration(&actor.user_id, source.team_id, machine_id, action)
         .await?;
+    if let DispatchBinding::ExistingRegistration { id, .. } = &binding
+        && *id != target.id
+    {
+        return Err(ApiError::forbidden());
+    }
     if operation == RemoteMcpOperation::PortForward {
         return crate::peers::port_forward(state, actor, &source_context, &target, arguments).await;
     }
@@ -324,13 +349,7 @@ async fn dispatch_machine(
         RemoteMcpOperation::SessionCreate | RemoteMcpOperation::SessionSend
     ) {
         exchanges::bind_assignment(
-            state,
-            &source,
-            &actor,
-            operation,
-            &target,
-            arguments,
-            review_objective,
+            state, &source, &actor, operation, &target, arguments, binding,
         )
         .await?;
     }

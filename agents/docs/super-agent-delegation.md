@@ -194,6 +194,27 @@ recovers the original receipt or shows the outcome as uncertain while evidence
 is unavailable. A repeated ID with changed input or destination must surface a
 conflict. A deliberately new instruction with identical text gets a new ID.
 
+For a hosted standalone assignment, Eve sends the request ID from
+`work_status` to the private `deskfleet/work/control` method. The relay
+requires a human delivery and checks the Team, member and conversation.
+Worker callbacks may advance an approved objective but cannot dispatch
+new standalone work or stop a task.
+
+- `recover_work` replays the stored command against the same registration.
+  It preserves the original return address and checks that the original
+  login is still valid. Once an answer exists, recovery never resubmits it.
+  Only a delivered, completed Worker turn counts as `reported`.
+- `continue_work` verifies the live Session in the registration's assignment
+  journal and creates a new input. The store checks the original assignment
+  when binding that input. A stop or replacement committed during the probe
+  blocks the new send. A replay verifies the bound input's parent and prompt,
+  then recovers that input independently of later changes to the parent.
+- `stop_work` uses the panel's stop path. A standalone stop stores the
+  Machine acknowledgement separately so a lost response can be recovered
+  offline. An objective stop requires the displayed revision and can select
+  one branch and its dependants. A stale revision or invalid branch fails
+  without widening the selection.
+
 Hosted coordinators invoke `deskfleet_team_objective` with `action=dispatch`,
 `objectiveId` and the ready command's `arguments.requestId`. The server uses
 the stored command, rechecks access and returns the Machine, Session and input

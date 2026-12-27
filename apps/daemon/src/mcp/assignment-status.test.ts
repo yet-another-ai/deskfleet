@@ -49,7 +49,7 @@ async function assignment(t: TestContext) {
     snapshot.inputs.push(input)
     return { input, receipt }
   }
-  return { directory, target, source, actor, sessionId, requestId, command, snapshot, service, params, read, queue }
+  return { directory, target, source, actor, sessionId, requestId, command, commands, snapshot, service, params, read, queue }
 }
 
 test("the coordinator can see only its own live assignment waits with current consent", async t => {
@@ -87,5 +87,36 @@ test("queued replies do not hide pending input on the assignment's live turn", a
   snapshot.inputs.reverse()
   assert.deepEqual(await read(), [{ requestId, sessionId, status: "needs_you", inputKind: "question" }])
   reply.receipt.isCanonical = false
+  assert.deepEqual(await read(), [{ requestId, sessionId, status: "waiting" }])
+})
+
+test("an older assignment cannot bypass a decision on the same coordinator's follow-up", async t => {
+  const { actor, source, sessionId, requestId, command, commands, snapshot, read } = await assignment(t)
+  const first = snapshot.turns[0]!
+  first.state = "completed"
+  snapshot.turns.push({ ...first, id: "2", initialInputId: "follow", dispatchCommandId: "second", state: "running" })
+  const followId = randomUUID()
+  function followUp(owner = source, user = actor) {
+    const submitOperationId = delegationOperationId(owner, user, followId, "submit")
+    const author = { ...user, via: "super_agent_mcp" as const }
+    const receipt = { ...command, actor: author, id: "follow-command", operationId: submitOperationId }
+    commands.set(submitOperationId, receipt)
+    snapshot.inputs[1] = { ...snapshot.inputs[0]!, id: "follow", submissionCommandId: receipt.id, author, turnId: "2", acceptedSeq: "2",
+      content: [{ type: "text", text: "follow up", _meta: { "deskfleet/delegation": { requestId: followId, source: owner, submitOperationId } } }] }
+    return receipt
+  }
+  const receipt = followUp()
+  assert.deepEqual(await read(), [{ requestId, sessionId, status: "needs_you", inputKind: "question" }])
+  snapshot.permissions.push({ id: "permission", sessionId, turnId: "2", runGeneration: 1, state: "pending", createdAt: "2",
+    request: { sessionId, toolCall: { toolCallId: "call" }, options: [] } })
+  assert.deepEqual(await read(), [{ requestId, sessionId, status: "needs_you", inputKind: "permission" }])
+  snapshot.turns[1]!.runGeneration = 2
+  assert.deepEqual(await read(), [{ requestId, sessionId, status: "waiting" }])
+  snapshot.turns[1]!.runGeneration = 1
+  receipt.isCanonical = false
+  assert.deepEqual(await read(), [{ requestId, sessionId, status: "waiting" }])
+  followUp({ ...source, sessionId: "other" })
+  assert.deepEqual(await read(), [{ requestId, sessionId, status: "waiting" }])
+  followUp(source, { ...actor, userId: "other" })
   assert.deepEqual(await read(), [{ requestId, sessionId, status: "waiting" }])
 })

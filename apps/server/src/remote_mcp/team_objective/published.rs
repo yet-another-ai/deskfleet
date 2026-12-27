@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 
 mod work;
 pub(crate) use work::published_work;
+pub(super) use work::reported;
 
 /// Acceptance is the publication. The normal conversation can reconstruct the
 /// user's conclusion from its durable owner state on any device.

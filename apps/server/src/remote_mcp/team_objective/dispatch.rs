@@ -1,5 +1,6 @@
 //! Dispatch a stored hosted assignment with the same consent, ownership and
 //! idempotency checks as a direct remote Session tool call.
+use super::super::DispatchBinding;
 use super::{ApiError, AppState, Objective, PeerActor, Result, Source, string};
 use actix_web::web;
 use deskfleet_protocol::control::RemoteMcpOperation;
@@ -67,7 +68,11 @@ pub(super) async fn stored_command(
         .remove("machineId");
     // Only trusted stored implementation commands can release a reviewer.
     // The lookup key stays in the server's exchange binding.
-    let review_objective = (plan.role == super::model::Role::Implement).then_some(objective_key);
+    let binding = if plan.role == super::model::Role::Implement {
+        DispatchBinding::ReviewSource(objective_key)
+    } else {
+        DispatchBinding::Direct
+    };
     let result = super::super::dispatch_machine(
         state,
         *src,
@@ -75,7 +80,7 @@ pub(super) async fn stored_command(
         op,
         Some(machine),
         &input,
-        review_objective,
+        binding,
     )
     .await?
     .into_inner();

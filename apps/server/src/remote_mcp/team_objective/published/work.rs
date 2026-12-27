@@ -84,6 +84,10 @@ fn receipt_status(row: &SessionExchange) -> Status {
     }
 }
 
+pub(in crate::remote_mcp::team_objective) fn reported(row: &SessionExchange) -> bool {
+    receipt_status(row) == Status::Reported
+}
+
 fn branch_status(branch: &Branch, receipt: Option<&SessionExchange>) -> Status {
     if branch.stopped {
         return Status::Stopped;

@@ -141,11 +141,24 @@ and the eight most recent closed items. A local BYOA assignment without an
 objective appears after its first question or result reaches the API.
 
 The hosted coordinator uses `resolve_target` to find a Workspace and provider,
-`delegate` to start or continue one assignment and `delegate_with_review` to
+`delegate` to start one assignment and `delegate_with_review` to
 pair an implementer with an independent reviewer in the same Git Workspace.
-`work_status` refreshes the conversation's task list. `advance_objective`
-reconciles evidence and submits only ready assignments. `schedule_work`
-creates daily or weekly work in a new worktree with an explicit time zone.
+For existing work, the coordinator looks up the task in `work_status`. You
+can refer to the task by name. If several tasks match, specify which one.
+
+- “How is the export going?” checks progress without sending another input.
+- “Also test CSV export” uses `continue_work` to send a new instruction to
+  the original worker after the Machine confirms the task and Session.
+- “Retry the export handoff” uses `recover_work` for an uncertain submission.
+  It reuses the original input and request ID. This can start the job if it
+  never reached the worker.
+- “Stop the export” uses `stop_work` for the selected assignment or objective.
+  Stopping one branch also stops dependent branches. A pending stop stays
+  visible until the Machine confirms it.
+
+`advance_objective` reconciles evidence and submits only ready assignments.
+`schedule_work` creates daily or weekly work in a new worktree with an
+explicit time zone.
 Specify `baseBranch` to start from a named branch on the target Machine.
 Hosted worktree schedules report to the original chat. Ask for alerts only
 when something goes wrong to use `notifyOn: "exceptions_only"`. Explicit
