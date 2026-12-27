@@ -419,7 +419,7 @@ test("a pending Session creation completes in its retained store without navigat
   } finally { disposePinia(ownerState) }
 })
 
-function draftWithReferences(): { text: string; mentions: ComposerMention[] } {
+function draftWithReferences(key = `workspace:${workspaceId}`): { text: string; mentions: ComposerMention[] } {
   const text = "Review @README.md using @Earlier design"
   const references: Array<{ token: string; reference: ComposerMention["reference"] }> = [
     { token: "@README.md", reference: { kind: "file", originId: "origin", workspaceId, directoryIndex: 0, sourceDirectory: "/code/web", relativePath: "README.md" } },
@@ -427,10 +427,33 @@ function draftWithReferences(): { text: string; mentions: ComposerMention[] } {
   ]
   const mentions = references.map(({ token, reference }, index) => ({ id: `mention-${index}`, start: text.indexOf(token), end: text.indexOf(token) + token.length, token, reference }))
   const agents = useAgentSessionsStore(pinia)
-  agents.drafts[`workspace:${workspaceId}`] = text
-  agents.draftMentions[`workspace:${workspaceId}`] = mentions
+  agents.drafts[key] = text
+  agents.draftMentions[key] = mentions
   return { text, mentions }
 }
+
+test("returning to a Session during reference resolution cannot submit its draft twice", async () => {
+  const resolution = deferred<ReturnType<typeof agentInput>["content"]>()
+  const normal = transport.call.getMockImplementation()!
+  transport.call.mockImplementation((method, params) => method === "_deskfleet/composer/resolve" ? resolution.promise : normal(method, params))
+  const route = { name: "session", params: { sessionId: "30" } }
+  await router.push(route)
+  draftWithReferences("30")
+  await flushPromises()
+  await wrapper.get(".composer-send").trigger("click")
+  await flushPromises()
+  expect(transport.call).toHaveBeenCalledWith("_deskfleet/composer/resolve", expect.objectContaining({ sessionId: "30" }))
+  await router.push({ name: "new-session" })
+  await flushPromises()
+  await router.push(route)
+  await flushPromises()
+  await wrapper.get("[data-composer-input]").trigger("keydown", { key: "Enter" })
+  await flushPromises()
+  resolution.resolve([{ type: "text", text: "Resolved" }])
+  await flushPromises()
+  expect(transport.call.mock.calls.filter(([method]) => method === "_deskfleet/input/submit")).toHaveLength(1)
+  expect(useAgentSessionsStore(pinia).preparingDrafts["30"]).toBeUndefined()
+})
 
 test("new Session references resolve against the created Session before its first prompt is submitted", async () => {
   const { text, mentions } = draftWithReferences()

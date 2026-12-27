@@ -15,7 +15,8 @@ module client_session_history {
   }
   // Live events 8 and 9 can reach the journal before 7. A reader who
   // pages up then sees only 1..6, even though there is more to read.
-  val gap = r.phase == "gap" or r.phase == "waiting" or r.phase == "reversed"
+  val waiting = r.phase == "waiting" or r.phase == "jumping"
+  val gap = r.phase == "gap" or waiting or r.phase == "reversed" or r.phase == "failed"
   val detached = gap or r.last < r.cursor
 
   // first is the lower edge of the staged suffix. An empty interval
@@ -51,6 +52,10 @@ module client_session_history {
     r.phase == "preview",
     r' = r.with("op", "fill"),
   }
+  action latest_preview = all {
+    r.phase == "preview",
+    r' = r.with("op", "latest"),
+  }
   action reconnect = all {
     r.phase == "error" or r.phase == "preview" or (r.phase == "ready" and r.available < r.snapshot),
     r' = r.with("op", "reconnect").with("phase", "ready").with("available", r.snapshot)
@@ -80,36 +85,72 @@ module client_session_history {
     r' = r.with("op", "later").with("first", if (r.snapshot == 30) r.last + 1 else r.first)
       .with("last", r.cursor),
   }
-  action prepend_during_gap = all {
+  action receive_gap = all {
     r.phase == "ready", r.snapshot == 6, r.first == 4,
+    r' = r.with("op", "buffer").with("phase", "buffering"),
+  }
+  action live_repair = all {
+    r.phase == "buffering" or waiting,
+    r' = r.with("op", "live").with("phase", "released").with("snapshot", 9)
+      .with("available", 9).with("cursor", 9).with("last", 9)
+      .with("first", if (r.phase == "jumping") 4 else r.first),
+  }
+  // The live notification released the reader, but its RPC is still on
+  // the wire. A second gap can fail before the previous success arrives.
+  action next_gap_fails = all {
+    r.phase == "released",
+    r' = r.with("op", "new_error").with("phase", "new_error"),
+  }
+  action settle_released = all {
+    r.phase == "released" or r.phase == "new_error",
+    r' = if (r.phase == "released") r.with("op", "late_error").with("phase", "ready")
+      else r.with("op", "late_success").with("phase", "retryable"),
+  }
+  action prepend_during_gap = all {
+    r.phase == "buffering",
     r' = r.with("op", "gap").with("phase", "gap").with("first", 1),
   }
   action wait_for_gap = all {
     r.phase == "gap",
     r' = r.with("op", "wait").with("phase", "waiting"),
   }
+  // An explicit jump can replace the pending edge request. Neither
+  // operation owns the underlying live repair or can skip event 7.
+  action jump = all {
+    r.phase == "gap" or r.phase == "waiting",
+    r' = r.with("op", "jump").with("phase", "jumping"),
+  }
   action reverse = all {
-    r.phase == "waiting",
+    waiting,
     r' = r.with("op", "reverse").with("phase", "reversed"),
   }
+  action fail_repair = all {
+    waiting,
+    r' = r.with("op", "fail").with("phase", "failed"),
+  }
   action repair = all {
-    r.phase == "waiting" or r.phase == "reversed",
-    r' = r.with("op", "repair").with("phase", "ready").with("snapshot", 9)
-      .with("available", 9).with("cursor", 9).with("last", if (r.phase == "waiting") 9 else r.last),
+    waiting or r.phase == "reversed" or r.phase == "failed",
+    r' = r.with("op", if (r.phase == "failed") "retry" else "repair")
+      .with("phase", "ready").with("snapshot", 9).with("available", 9).with("cursor", 9)
+      .with("first", if (r.phase == "jumping") 4 else r.first).with("last", if (waiting) 9 else r.last),
   }
   action step = any {
     open(0), open(3), open(5), long_turn, anchored_tail, page(1), page(2), page(5),
-    empty, forward(true), forward(false), fill, reconnect, earlier, later,
-    prepend_during_gap, wait_for_gap, reverse, repair,
-    all { r.phase == "ready", r' = r.with("op", "idle") },
+    empty, forward(true), forward(false), fill, latest_preview, reconnect, earlier, later,
+    receive_gap, live_repair, next_gap_fails, settle_released,
+    prepend_during_gap, wait_for_gap, jump, reverse, fail_repair, repair,
+    all { r.phase == "ready" or r.phase == "retryable", r' = r.with("op", "idle") },
   }
 
   val inv_no_phantom_progress = r.last <= r.cursor and r.cursor <= r.available and r.available <= r.snapshot
     and (r.cursor == 0 or (r.first > 0 and r.first <= r.last))
-  val inv_atomic_read = if (r.phase == "ready" or gap) r.cursor == r.available else r.cursor == 0
+  val inv_atomic_read = if (Set("closed", "preview", "tail", "forward", "error").contains(r.phase))
+    r.cursor == 0 else r.cursor == r.available
+  val inv_released_read = r.op != "late_success" or (r.phase == "retryable" and r.cursor == 9 and r.last == 9)
   val inv_short_answer_visible = r.snapshot != 5 or r.phase != "ready"
     or (r.first <= 3 and r.last >= 3 and not(detached))
   val inv_gap = not(gap) or (r.snapshot == 6 and r.first == 1 and r.last == 6 and r.cursor == 6)
+  val inv_buffered = r.phase != "buffering" or (r.first == 4 and r.last == 6 and r.cursor == 6)
   val inv_detached_window = not(detached) or gap or (r.first == 1 and
     ((r.snapshot == 30 and r.last == 14) or (r.snapshot == 9 and r.last == 6)))
   val inv_anchored_prepend = r.snapshot != 6 or r.op != "earlier" or (r.first == 1 and r.last == 6)
@@ -122,15 +163,31 @@ module client_session_history {
     .expect(r.cursor == 0).then(reconnect).expect(r.cursor == 5)
   run partial_replica_then_reconnect = init.then(open(3)).then(page(2)).then(earlier)
     .expect(not(detached) and r.cursor == 3).then(reconnect).expect(r.cursor == 5)
-  run disk_before_replication = init.then(open(0)).then(fill).expect(r.cursor == 0)
+  run disk_before_replication = init.then(open(0)).then(fill).then(latest_preview).expect(r.cursor == 0)
     .then(reconnect).expect(r.cursor == 5)
   run long_turn_across_input_anchor = init.then(long_turn).then(earlier)
     .expect(r.last == 14 and detached).then(later).expect(r.first == 15 and not(detached))
   run anchored_prepend_keeps_both_turns = init.then(anchored_tail).then(earlier)
     .expect(r.first == 1 and r.last == 6 and not(detached))
-  run later_waits_for_live_gap = init.then(anchored_tail).then(prepend_during_gap).then(wait_for_gap)
+  run live_event_fills_gap_before_read = init.then(anchored_tail).then(receive_gap)
+    .expect(r.last == 6 and not(detached)).then(live_repair).expect(r.last == 9 and not(detached))
+    .then(settle_released).expect(r.phase == "ready")
+  run late_success_preserves_next_failure = init.then(anchored_tail).then(receive_gap)
+    .then(live_repair).then(next_gap_fails).then(settle_released)
+    .expect(r.phase == "retryable" and r.last == 9)
+  run live_event_releases_pending_jump = init.then(anchored_tail).then(receive_gap).then(prepend_during_gap)
+    .then(jump).then(live_repair).expect(r.last == 9 and not(detached))
+  run later_waits_for_live_gap = init.then(anchored_tail).then(receive_gap).then(prepend_during_gap).then(wait_for_gap)
     .expect(r.cursor == 6 and detached).then(repair).expect(r.last == 9 and not(detached))
-  run reverse_before_live_repair = init.then(anchored_tail).then(prepend_during_gap).then(wait_for_gap)
+  run reverse_before_live_repair = init.then(anchored_tail).then(receive_gap).then(prepend_during_gap).then(wait_for_gap)
     .then(reverse).then(repair).expect(r.last == 6 and r.cursor == 9 and detached)
+    .then(later).expect(r.last == 9 and not(detached))
+  run latest_supersedes_waiting_edge = init.then(anchored_tail).then(receive_gap).then(prepend_during_gap)
+    .then(wait_for_gap).then(jump).expect(detached).then(repair)
+    .expect(r.first == 4 and r.last == 9 and not(detached))
+  run reverse_during_jump = init.then(anchored_tail).then(receive_gap).then(prepend_during_gap).then(jump)
+    .then(reverse).then(repair).expect(r.first == 1 and r.last == 6 and detached)
+  run latest_failure_keeps_reader = init.then(anchored_tail).then(receive_gap).then(prepend_during_gap).then(jump)
+    .then(fail_repair).expect(r.last == 6 and detached).then(repair).expect(detached)
     .then(later).expect(r.last == 9 and not(detached))
 }

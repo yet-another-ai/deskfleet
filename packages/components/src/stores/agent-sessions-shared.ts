@@ -67,6 +67,19 @@ export function sequenceCompare(left: string, right: string): number {
   const difference = BigInt(left) - BigInt(right)
   return difference < 0n ? -1 : difference > 0n ? 1 : 0
 }
+/** Follow a journal cursor, or the first retained preview row, up to the first hole.
+ * A display-only preview never establishes a durable cursor. */
+export function contiguousEvents(source: ReadonlyMap<string, AgentEvent>, after?: string): AgentEvent[] {
+  const first = after === undefined ? source.keys().next().value : String(BigInt(after) + 1n)
+  const events: AgentEvent[] = []
+  let event = first === undefined ? undefined : source.get(first)
+  while (event) {
+    events.push(event)
+    event = source.get(String(BigInt(event.seq) + 1n))
+  }
+  return events
+}
+
 export function contiguousThrough(after: string, committed: ReadonlyMap<string, AgentEvent>, staged?: ReadonlyMap<string, AgentEvent>): string {
   let sequence = BigInt(after)
   let next = (sequence + 1n).toString()

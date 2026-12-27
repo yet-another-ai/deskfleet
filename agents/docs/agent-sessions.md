@@ -1597,8 +1597,14 @@ large control is display-only. A newer authoritative snapshot must cover
 that sequence before the viewer can acknowledge the state change.
 
 The live journal covers a contiguous suffix `(historyAfter, historySeq]`.
-Live events beyond that suffix trigger gap recovery. An earlier reader window
-can move independently without replaying command side effects. A read receipt
+Live events beyond that suffix trigger gap recovery. Once the cursor is
+established, events beyond a gap stay buffered until it closes. An outstanding
+gap prevents writing the journal to the conversation cache. A cached
+preview stops at the first missing event. A jump to the latest page and
+forward paging at that gap share the live repair. If live events catch up
+first, the reader can continue without waiting for the repair response.
+An earlier reader window can move independently without replaying command
+side effects. A read receipt
 requires the displayed live suffix to cover the completion. Paging uses groups
 of up to six turns or 3,000 events, with up to two parallel reads targeting
 256 KiB each. The reader prefers complete turns and keeps the scroll anchor
@@ -1611,7 +1617,9 @@ events that fit alongside the displayed history. An explicit scroll crosses
 pages at the viewport edge. Wheel, keyboard and touch gestures there can
 page even if a short window has no scrollbar. Leaving the edge during a
 read cancels the swap. Scroll adjustments after a page change or a new
-measurement do not trigger edge paging.
+measurement do not trigger edge paging. Jumping to the latest message
+supersedes an outstanding search or reading-position lookup even if the
+window is already attached. A failed lookup leaves both edges usable.
 The journal publishes an already fitted page without cutting it again from
 the live end. A prepend normally retains the visible row. If prepending
 chunks changes the response row key but preserves the whole suffix, the
@@ -1707,6 +1715,10 @@ from Session/run/turn state and retains drafts during navigation. Response loss
 leaves a visible operation with its original UUID; checking the result queries
 the daemon instead of blindly submitting again. Receiving an accepted input
 clears only the matching draft, preserving edits made while sending.
+While resolving references, the Session holds the draft across composer
+remounts. The pending operation takes over before that guard is released.
+A late receipt check refreshes the Session only if it is still active.
+It cannot select that Session or evict another reader's pending load.
 
 The Changes tab reads live Git state through the same connection. Its polling
 belongs to the visible panel and pauses when the window is hidden. After each

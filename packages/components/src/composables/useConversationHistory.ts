@@ -18,7 +18,7 @@ export interface ConversationHistory {
 type Anchor = NonNullable<ConversationReading["scroll"]>["anchor"]
 type Direction = "earlier" | "later"
 interface EdgeRequest {
-  direction: Direction | "fill"
+  direction: Direction | "fill" | "locate"
   height: number
   viewport: number
   layoutTop?: number
@@ -101,6 +101,14 @@ export function useConversationHistory(
     const source = history()
     const id = source?.view.snapshot?.session.id
     if (!source || !id) return false
+    if (target === "latest") {
+      // A saved position or search can still be reading an old page while
+      // the live end is visible. Supersede it before taking the fast path.
+      generation++
+      locating.value = false
+      cancelEdge()
+      if (!source.view.hasLater && !source.view.paging && !source.view.pageError) return true
+    }
     const current = generation
     const previousError = source.view.pageError
     const towardLive = target === "later" || (target === "fill" && source.view.hasLater)
@@ -109,9 +117,11 @@ export function useConversationHistory(
     const root = scroller.value
     const prepend = firstRow && root ? { fromEnd: root.scrollHeight - root.scrollTop } : undefined
     let success: boolean
-    if (target === "earlier" || target === "later" || target === "fill") {
-      if (!root || (source.view.paging && !pendingEdge?.cancelled)) return false
-      const request: EdgeRequest = { direction: target, height: root.scrollHeight, viewport: root.clientHeight, cancelled: false }
+    if (target !== "all") {
+      const adjacent = target === "earlier" || target === "later" || target === "fill"
+      if (!root || (adjacent && source.view.paging && !pendingEdge?.cancelled)) return false
+      const direction = target === "latest" ? "later" : typeof target === "object" ? "locate" : target
+      const request: EdgeRequest = { direction, height: root.scrollHeight, viewport: root.clientHeight, cancelled: false }
       pendingEdge = request
       try {
         success = await source.store.pageHistory(id, target, source.prepare, () => {
@@ -155,7 +165,7 @@ export function useConversationHistory(
       direction = root.scrollTop < virtualTop ? "earlier" : "later"
     }
     if (view.loading || printing || locating.value) return
-    if (view.pageError && (!view.pageError.direction || direction === view.pageError.direction)) return
+    if (view.pageError?.direction === direction) return
     // A page may replace every row. Crossing before the reader reaches the
     // edge skips unread content, especially on windows shorter than 600px.
     const reached = atEdge(root, direction)
@@ -215,13 +225,14 @@ export function useConversationHistory(
       scan: (visit, active) => source.store.scanHistory(snapshot.session.id, visit, active),
     }
   }
-  async function reveal(row: string, seq?: string) {
+  async function reveal(row: string, seq?: string, retryRestore?: () => Promise<void>) {
+    cancelEdge()
     const current = ++generation
     locating.value = true
     try {
       if (!navigation.value?.rows.value.some(entry => entry.id === row) && seq) {
         if (!await page({ seq })) {
-          if (current === generation && history()?.view.pageError) retry = () => reveal(row, seq)
+          if (current === generation && history()?.view.pageError) retry = retryRestore ?? (() => reveal(row, seq))
           return false
         }
         const target = findTranscriptTarget(navigation.value?.rows.value ?? [], row)
@@ -262,10 +273,7 @@ export function useConversationHistory(
     return hit && current === generation ? reveal(hit.rowId, hit.seq) : false
   }
   async function restore(anchor: NonNullable<Anchor>) {
-    if (!await reveal(anchor.row, anchor.seq)) {
-      if (history()?.view.pageError) retry = () => restore(anchor)
-      return
-    }
+    if (!await reveal(anchor.row, anchor.seq, () => restore(anchor))) return
     const root = scroller.value
     const row = root?.querySelector<HTMLElement>(`[data-conversation-row="${CSS.escape(anchor.row)}"]`)
     if (root && row) root.scrollTop += row.getBoundingClientRect().top - root.getBoundingClientRect().top - anchor.offset

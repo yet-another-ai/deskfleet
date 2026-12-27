@@ -88,7 +88,9 @@ identical.
 | `specs/recovery_admission.qnt` | 1 client, 1 Team/Machine, 2 recovery generations | 10 steps |
 | `specs/peer_creation_failure.qnt` | 1 grant, 1 primary failure, independent revoke/notice failures | 4 steps |
 | `specs/client_message_channel.qnt` | 1 client channel, 2 successive attempts with distinct grant IDs | 8 steps |
-| `specs/client_session_history.qnt` | 1 Session, 1 reader, 5, 6 or 30 events, a partial replica and a disk preview | 6 steps |
+| `specs/client_session_history.qnt` | 1 Session, 1 reader, up to 30 events, a partial replica, two live gaps and a disk preview | 7 steps |
+| `specs/client_session_reader.qnt` | 2 Sessions, 1 outstanding receipt, 1 subscription and 1 delayed lookup | 6 steps |
+| `specs/client_session_submission.qnt` | 2 Sessions with independently editable drafts, 1 pending input per Session | 6 steps |
 | `specs/client_session_inventory.qnt` | 2 Sessions, a full read and a filtered read, 3 versions of one row | 6 steps |
 | `specs/client_workspace_catalog.qnt` | 2 Workspaces, 1 pending creation and 1 pending read | 6 steps |
 | `specs/client_remote_pin.qnt` | 1 saved pin, 1 outstanding read and a Machine leaving and rejoining | 6 steps |
@@ -176,6 +178,8 @@ and passing test names fail preflight.
 | [Remote pin](../../packages/components/src/stores/pinned-sessions.test.ts) | Saved title, visible item and read count across removal, re-registration, archive and further hints. |
 | [Central sync](../../apps/daemon/src/central/sync.quint.test.ts) | Catalog acknowledgement before a new Session head, published versions, outstanding sends and history attempts under a simulated clock. The [scheduler tests](../../apps/daemon/src/central/sync.test.ts) also check repeated failures. |
 | [Session history](../../packages/components/src/test/session-history-replay.ts) | Outstanding read, snapshot and history cursors, attachment, errors, event continuity and projected reply order. |
+| [Session reader](../../packages/components/src/test/session-reader-replay.ts) | Subscription counts, reader ownership, draft settlement, errors and visible sequences across route changes, lookup, jump and wheel input. |
+| [Session submission](../../packages/components/src/test/session-submission.quint.test.ts) | Reference reads, pending drafts, operation IDs, retry parameters and cleared text across remounts and response loss. |
 
 ### Session history replay
 
@@ -190,8 +194,40 @@ both directions. The two-turn fixture anchors the second input at event 4.
 The first answer has a paged body, but all six events fit together. Paging
 back must publish both turns and keep the reader attached.
 
-The replays cover finite traces. SQL row sizing, real network timing, DOM
-layout and arbitrary page cuts still need integration tests.
+The live gap fixture delivers events 8 and 9 before 7. Inspect the attached
+window immediately, before an upward page can mask a discontinuity. The
+seven-step witness opens the tail, receives the gap, pages up, jumps to
+latest, fails the repair, reconnects and pages down. A repair must leave
+the old window readable until the live suffix is contiguous. Test both
+the jump button and scrolling, including a reversal during the repair.
+If live event 7 arrives first, hold the original reply. Deliver event 11
+before 10 and fail that repair. The delayed first reply must leave the
+second error visible and the cursor at 9, without starting another read.
+
+The reader starts with a lost submit response in A. Resolving that check
+after opening B must settle A's draft without another subscription to A
+or cancellation of B. Pause page preparation in B and compare displayed
+event IDs after a newer jump, a late success or failure and a wheel input.
+The submission model starts earlier, before the first operation ID exists.
+It compares the number of reference reads and distinct submit IDs after
+each action. Replay blocked gestures too, so a missing guard is observable.
+
+When adding an asynchronous path, split request and completion into separate
+actions. Include a competing user action and a late error between them.
+First replay against the broken implementation and record what diverged.
+Check both the immediate state and the next successful interaction. A stale
+page that never publishes can still block the next gesture.
+
+The replays cover finite traces with synthetic I/O. The submission model
+uses distinct draft texts and one unresolved operation per Session. SQL row
+sizing, real network timing, DOM layout, concurrent distinct submissions
+and arbitrary page cuts still need integration tests.
+
+To check that an invariant can catch a regression, temporarily restore the
+old transition in a scratch copy. For example, let a lookup publish after a
+jump. `inv_latest_wins` must fail on the late success or error. Replay the
+corresponding named scenario against the implementation before and after the
+fix. Keep the corrected transition and regression run in the repository.
 
 ## Shared fault model
 

@@ -15,15 +15,14 @@ interface AgentSessionOperationsOptions {
   draftErrors: Ref<Record<string, string>>
   sessionUpdated(update: AgentSessionUpdate): void
   snapshotReceived(snapshot: AgentSnapshot, method: PendingAgentOperation["method"]): void
-  open(id: string): Promise<void>
-  isConnected(): boolean
+  refreshActive(id: string): Promise<void>
 }
 
 /**
  * Idempotent command ledger: each mutation keeps its operation identity until the
  * daemon confirms it, so a lost response can be checked or replayed without duplication.
  */
-export function useAgentSessionOperations({ call, drafts, draftAttachments, draftMentions, draftErrors, sessionUpdated, snapshotReceived, open, isConnected }: AgentSessionOperationsOptions) {
+export function useAgentSessionOperations({ call, drafts, draftAttachments, draftMentions, draftErrors, sessionUpdated, snapshotReceived, refreshActive }: AgentSessionOperationsOptions) {
   const operations = ref<Record<string, PendingAgentOperation>>({})
   function completeOperation(operationId: string): void {
     const pending = operations.value[operationId]
@@ -126,7 +125,7 @@ export function useAgentSessionOperations({ call, drafts, draftAttachments, draf
       const result = await call(pending.method, pending.params as AgentMethods[typeof pending.method]["params"])
       return await received(result)
     } finally {
-      if (!updateOnly && refreshSession && pending.sessionId && isConnected()) await open(pending.sessionId)
+      if (!updateOnly && refreshSession && pending.sessionId) await refreshActive(pending.sessionId)
     }
   }
   return { operations, completeOperation, commandReceived, mutation, checkOperation, reconcileOperations }

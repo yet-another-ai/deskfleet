@@ -10,6 +10,7 @@ import { agentElicitation, agentEvent, agentInput, agentPermission, agentSnapsho
 import { catalogFixture } from "../test/catalog.ts"
 import { deferred } from "../test/desktop-media.ts"
 import { historyPeer, historyTraces } from "../test/session-history-replay.ts"
+import { replayReader, type ReaderStep } from "../test/session-reader-replay.ts"
 import { quintTraces } from "../../../../scripts/quint-traces.ts"
 import { replayInventory, type InventoryStep } from "../test/session-inventory-replay.ts"
 import { useAgentSessionsStore } from "./agent-sessions.ts"
@@ -2098,6 +2099,33 @@ test("disk history stays visible until the complete authoritative history replac
   expect(mock.call).toHaveBeenCalledWith("_deskfleet/session/history", { sessionId: "30", afterSeq: "0", limit: 1000 })
 })
 
+test("a cached tail hides a gap until the missing notification joins both sides", async () => {
+  const snapshot = agentSnapshot()
+  snapshot.session.lastEventSeq = "3"
+  const subscribed = deferred<typeof snapshot>()
+  const cached = textChunk(3, "before")
+  const missing = agentEvent(4, "input", agentInput({ acceptedSeq: "4" }))
+  const late = textChunk(5, "after")
+  // Older clients could save an event beyond the snapshot and a missing input.
+  const { store } = cachedStore({ read: async () => ({ snapshot, events: [cached, late] }) })
+  mock.call.mockImplementation(async method => method === "_deskfleet/session/subscribe" ? subscribed.promise : {})
+  const opening = store.open("30")
+  try {
+    await flushPromises()
+    const view = store.views["30"]!
+    expect(view.events).toEqual([cached])
+    receive(agentEvent(6, "permission", agentPermission()))
+    expect(view.events).toEqual([cached])
+    receive(late)
+    receive(missing)
+    expect(view.events.map(event => event.seq)).toEqual(["3", "4", "5", "6"])
+    expect(view.historySeq).toBe("0")
+  } finally {
+    subscribed.reject(new Error("offline"))
+    await opening
+  }
+})
+
 test("a disk preview can fill the wait after subscribe without replacing live state or acknowledging it", async () => {
   const disk = deferred<{ snapshot: ReturnType<typeof agentSnapshot>; events: AgentEvent[] }>()
   const page = deferred<AgentEvent[]>()
@@ -2421,6 +2449,14 @@ test.each([350, 1450])("offline history ends at the available event %i and catch
     expect(view).toMatchObject({ historySeq: "1500", snapshotSeq: "1500", error: null })
     expect(view.events.at(-1)?.seq).toBe("1500")
   } finally { platformClient.agent.history = previous }
+})
+
+for (const { file, steps } of quintTraces<ReaderStep>("client_session_reader")) test(`Quint Session reader ${file}`, async () => {
+  accelerated = true
+  pagedSession(9)
+  const store = useAgentSessionsStore()
+  mock.state("connected")
+  await replayReader(steps, store, mock.call)
 })
 
 for (const { file, steps } of historyTraces()) test(`Quint Session history ${file}`, async () => {
@@ -3131,6 +3167,40 @@ test("only durable contiguous history is persisted, without streaming previews",
   await vi.advanceTimersByTimeAsync(1000)
   expect(store.views["30"]!.events).toHaveLength(1)
   expect(persistence.write).toHaveBeenCalledWith("30", { snapshot: agentSnapshot(), events: [] })
+})
+
+test.each([false, true])("an unresolved live gap never enters the display or cache (detached %s)", async detached => {
+  vi.useFakeTimers()
+  accelerated = ranges = true
+  const { events, load } = pagedSession()
+  const { store, persistence } = cachedStore()
+  await store.open("30")
+  if (detached) await store.pageHistory("30", { seq: "3" })
+  await vi.advanceTimersByTimeAsync(1000)
+  const repair = deferred<AgentEvent[]>()
+  load.mockReturnValueOnce(repair.promise)
+  const missing = textChunk(97, "earlier")
+  const control = agentEvent(98, "permission", agentPermission())
+  receive(control)
+  receivePreview(preview("next", "98", 0, ["preview"]))
+  await vi.advanceTimersByTimeAsync(1000)
+  const saved = () => vi.mocked(persistence.write).mock.lastCall![1].events.map(event => event.seq)
+  const committed = events.slice(90).map(event => event.seq)
+  expect(saved()).toEqual(committed)
+  expect(store.liveEvents("30").map(event => event.seq)).toEqual(committed)
+  if (detached) {
+    // A late notification can close the gap while the read is still in flight.
+    receive(missing)
+    await vi.advanceTimersByTimeAsync(33)
+    const jump = store.pageHistory("30", "latest")
+    await flushPromises()
+    expect(store.views["30"]!.hasLater).toBe(false)
+    expect(await jump).toBe(true)
+  }
+  repair.resolve([missing])
+  await vi.advanceTimersByTimeAsync(1000)
+  expect(saved()).toEqual([...committed, "97", "98"])
+  expect(store.liveEvents("30").at(-1)?.seq).toBe("99")
 })
 
 test("persisted history keeps repaired ordering and uses committed events instead of previews", async () => {

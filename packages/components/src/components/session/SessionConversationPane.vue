@@ -170,8 +170,9 @@ function followSpringToBottom(el: HTMLElement): void {
 }
 
 async function scrollToBottom() {
-  navigation.cancelEdge()
-  if (props.history?.view.hasLater && !await navigation.page("latest")) return
+  const id = props.readingId
+  if (props.history && !await navigation.page("latest")) return
+  if (id !== props.readingId) return
   followBottom.value = true
   saveReading(props.readingId)
   if (scroller.value) followSpringToBottom(scroller.value)

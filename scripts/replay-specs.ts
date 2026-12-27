@@ -36,6 +36,8 @@ function generate(model: string, suite: string): string[] {
 
 const renderer = [
   ...generate("client_session_history", "Session history"),
+  ...generate("client_session_reader", "Session reader"),
+  ...generate("client_session_submission", "Session submission"),
   ...generate("client_session_inventory", "Session inventory"),
   ...generate("client_workspace_catalog", "workspace catalog"),
   ...generate("client_remote_pin", "remote pin"),
@@ -44,7 +46,8 @@ const daemon = generate("daemon_central_sync", "central sync")
 const report = join(traces.path, "vitest.json")
 execFileSync(process.execPath, [
   "node_modules/vitest/vitest.mjs", "run", "--pool=threads", "--maxWorkers=1",
-  "--project", "renderer", "stores/agent-sessions.test.ts", "stores/fleet.test.ts", "stores/pinned-sessions.test.ts", "-t", "Quint ",
+  "--project", "renderer", "stores/agent-sessions.test.ts", "stores/fleet.test.ts", "stores/pinned-sessions.test.ts",
+  "session-submission.quint.test.ts", "-t", "Quint ",
   "--silent", "--reporter=default", "--reporter=json", `--outputFile.json=${report}`,
 ], { ...options, cwd: "apps/desktop", env })
 
