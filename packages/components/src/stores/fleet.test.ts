@@ -885,6 +885,58 @@ test("catalog retries are bounded and stop on disposal", async () => {
   expect(list).toHaveBeenCalledTimes(7)
 })
 
+test("a transient desktop target failure after catalog apply recovers without locking writes", async ({ onTestFinished }) => {
+  vi.useFakeTimers()
+  const { store, remote, read, machine } = remoteFleet()
+  onTestFinished(remote.dispose)
+  await store.refreshLocal()
+  expect(store.canManageCatalog).toBe(true)
+
+  // Reproduce refreshViews ordering: catalog applies first and resets retries,
+  // then the concurrent presence read fails without a follow-up notification.
+  const hold = pendingCatalog()
+  read.mockReturnValueOnce(hold.promise)
+  const pendingTarget = Promise.withResolvers<never>()
+  const desktop = vi.spyOn(getClient().desktop, "target").mockReturnValueOnce(pendingTarget.promise)
+  const presence = store.refreshLocalDesktop({ background: true })
+  const inventory = store.refreshLocalCatalog({ background: true })
+  hold.resolve({ ...catalogFixture(), inventoryRevision: "11", machineName: "Remote" })
+  await inventory
+  expect(store.catalogReady).toBe(true)
+  expect(store.localDesktopTarget.error).toBeUndefined()
+  expect(store.canManageCatalog).toBe(true)
+  pendingTarget.reject(new Error("Roster temporarily unavailable"))
+  await presence
+  expect(store.localDesktopTarget.online).toBe(true)
+  expect(store.localDesktopTarget.error).toMatch(/Roster temporarily unavailable/u)
+  expect(store.canManageCatalog).toBe(false)
+
+  desktop.mockResolvedValue({ id: machine.id, name: "Remote", online: true, desktop: false })
+  await vi.advanceTimersByTimeAsync(500)
+  await flushPromises()
+  expect(store.localDesktopTarget.error).toBeUndefined()
+  expect(store.canManageCatalog).toBe(true)
+})
+
+test("desktop target failures keep capped retries while the machine stays online", async ({ onTestFinished }) => {
+  vi.useFakeTimers()
+  const { store, remote, machine } = remoteFleet()
+  onTestFinished(remote.dispose)
+  await store.refreshLocal()
+  const desktop = vi.spyOn(getClient().desktop, "target").mockRejectedValue(new Error("Presence admission aborted"))
+  await store.refreshLocalDesktop({ background: true })
+  expect(store.localDesktopTarget.online).toBe(true)
+  expect(store.canManageCatalog).toBe(false)
+  await vi.advanceTimersByTimeAsync(30_000)
+  // One initial attempt plus more than the previous hard stop of four retries.
+  expect(desktop.mock.calls.length).toBeGreaterThan(5)
+  desktop.mockResolvedValue({ id: machine.id, name: "Remote", online: true, desktop: false })
+  await vi.advanceTimersByTimeAsync(4_000)
+  await flushPromises()
+  expect(store.localDesktopTarget.error).toBeUndefined()
+  expect(store.canManageCatalog).toBe(true)
+})
+
 test("a recovered pending refresh keeps a remote machine online", async () => {
   configureClient({ ...getClient(), target: { id: "remote-machine", local: false } })
   const store = setup()

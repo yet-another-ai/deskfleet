@@ -216,8 +216,14 @@ export const useFleetStore = defineStore("fleet", () => {
     else void refreshLocalCatalog({ background: true })
   }, () => 500 * 2 ** (retries - 1), { immediate: false })
   function retryCatalog() {
-    if (disposed || retries >= 4 || retry.isPending.value) return
-    retries++
+    if (disposed || retry.isPending.value) return
+    // Cap the delay at four steps, but keep recovering while the machine still
+    // looks online. Giving up after ~7.5s permanently locks an online catalog.
+    if (retries >= 4) {
+      if (!localDesktopTarget.value.online) return
+    } else {
+      retries++
+    }
     retry.start()
   }
   onScopeDispose(() => { disposed = true; retry.stop() })
@@ -290,7 +296,16 @@ export const useFleetStore = defineStore("fleet", () => {
       ...localDesktopTarget.value, error: error instanceof Error ? error.message : String(error),
     })).then(target => {
       localDesktopTarget.value = target
-      if (!target.online) catalogReady.value = false
+      if (!target.online) {
+        catalogReady.value = false
+      } else if (target.error) {
+        // Catalog may already have applied and reset retries before this
+        // presence failure landed. Schedule recovery while still online.
+        retryCatalog()
+      } else if (catalogReady.value && !pendingWrites.size) {
+        retries = 0
+        retry.stop()
+      }
       return target
     }).finally(() => { refreshingTarget = null })
     return refreshingTarget
