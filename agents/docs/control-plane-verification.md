@@ -85,7 +85,7 @@ identical.
 | `specs/local_claim.qnt` | 1 claim secret | 6 steps |
 | `specs/revocation_cleanup.qnt` | 1 registration, 1 peer set, 1 fault window | 11 steps |
 | `specs/offer_revocation.qnt` | 1 grant, 1 offer, 1 daemon route of 4 frames | 9 steps |
-| `specs/recovery_admission.qnt` | 1 client, 1 Team/Machine, 2 recovery generations | 10 steps |
+| `specs/recovery_admission.qnt` | 2 clients of 1 Team, 2 machines, up to 2 resume probes per client | 10 steps |
 | `specs/peer_creation_failure.qnt` | 1 grant, 1 primary failure, independent revoke/notice failures | 4 steps |
 | `specs/client_message_channel.qnt` | 1 client channel, 2 successive attempts with distinct grant IDs | 8 steps |
 | `specs/client_session_history.qnt` | 1 Session, 1 reader, up to 30 events, a partial replica, two live gaps and a disk preview | 7 steps |
@@ -143,16 +143,16 @@ invariant, so missing checks cannot pass silently. A disabled step is written
 `fail()`. While editing one
 scenario, narrow it with
 `quint test specs/<file>.qnt --backend typescript --match <run> --max-samples 20 --seed 1`.
-The committed task keeps the shared seed and the full sample count. A seed
-that exposes a real invariant failure is added as its own named `run`; the
-task does not accumulate extra seeds.
+Each invocation repeats the sampled simulation with a second, random seed
+shared across the models. Set `QUINT_SEED` to the logged number to reproduce
+a failing sample. Turn a confirmed counterexample into a named regression.
 
 The task explicitly selects the TypeScript runner rather than depending on
 Quint's backend default. The 200 sampled traces of at most 20 transitions
 complement the named regressions; they do not exhaust all interleavings or
 replace the symbolic checks below.
 
-`mise run spec:verify` is local. The runner discovers every `specs/*.qnt` file and passes its
+`mise run spec:verify` runs locally and in the independent nightly workflow. The runner discovers every `specs/*.qnt` file and passes its
 `inv_*` predicates with `--invariants`. Each module defaults to six steps. The
 [runner](../../scripts/check-specs.ts) records the exceptions and prints the bound.
 
@@ -236,6 +236,24 @@ The slower projection must stay below 500 ms at p95 and Node event loop
 delay below 50 ms at p99. This measures application of metadata before
 paint. The renderer journal test separately checks the combined 8 MiB
 display and staging budget throughout a 100,000-event turn.
+
+Run `mise run sync:chaos` with the same database setup. Set `CHAOS_SEED`
+to the printed integer to repeat the fast-check command sequence and HTTP
+delays. TCP scheduling and database timings still depend on the host.
+The [proxy](../../scripts/fixtures/chaos-link.ts) can delay HTTP responses,
+stop reading one WebSocket, silently drop packets on an established connection
+and direct new connections to the surviving Actix process.
+
+Two daemons and two clients share a Team. RegistrationSync subscribers
+consume live hints and reconcile from watermarks every three seconds.
+The [oracle](../../scripts/chaos-sync.ts) reads SQLite, the central API and
+both client projections. It allows five seconds for matching workspaces,
+Session summaries, unread and archive flags and contiguous events. It never
+requests a refresh. During failover the clock starts when the old socket
+closes and includes route replacement and pending RPC settlement. A silent
+link first needs a ten-second wake probe or a heartbeat check after sixty
+seconds of inactivity. A separate renderer test checks catalog writes on
+each registration after a failed desktop target read.
 
 Inspect `performance.getEntriesByName("deskfleet.sync")` in a foreground
 viewer. The bounded measures contain the page size, result, network read,
@@ -766,52 +784,44 @@ Named runs: `early_notice_is_repeated_after_the_answer`,
 
 ## Recovery admission
 
-`specs/recovery_admission.qnt` connects signaling recovery to admission of new
-machine work. `link_liveness.qnt` checks socket replacement and existing peer
-lifetime; it does not track whether a cached machine roster can authorize a
-new request. This model adds a recovery generation, the generation and online
-state of a roster read, and the moment a machine RPC or peer creation is sent.
-Native foreground and Electron power resume use the same `resume` action.
+`specs/recovery_admission.qnt` models two clients of one Team. Each has its
+own socket, recovery generation, roster and one outstanding operation. Both
+see the same two machines. A route can change before either client receives
+presence. A presence event patches the cached or in-flight roster for its
+machine. A `machinesChanged` event leaves the current waiter intact and makes
+the next operation refetch.
 
-The old behavior has a two-transition counterexample: `resume` enters probing
-while the cached machine remains online; `dispatch` sends a request using that
-old roster. `inv_current_roster_before_dispatch` fails. The corrected dispatch
-requires both a ready signaling connection and a roster from the current
-generation. A pong alone cannot certify the machine roster. Late reads, failed
-reads, a second resume, and disposal are separate transitions. The invariant
-records whether an unsafe dispatch ever occurred, so a later successful read
-cannot hide the violation.
+On a live socket, a request during `probing` queues behind the probe.
+`inv_healthy_progress` requires a POST within three successful completions
+when the target stays online and the client remains live. It checks the
+waiter after each completion so losing it cannot disable the next step and
+pass the invariant. The pong starts a GET, the roster response starts HTTP
+preparation, and the final fetch hook rechecks the generation and target
+presence. Sibling churn, repeated foreground events during the probe and
+a slow second client leave that obligation intact. This is a bound on I/O
+completions. The client tests separately exercise the five-second probe wait
+and short roster timeout with fake timers.
 
-The named runs cover blocking during a probe, fresh online/offline rosters,
-discarding late reads, retrying a failed read without replaying a write, disposal,
-and preserving existing peers and accepted work. The 10-step symbolic bound
-includes two recoveries, a new offline roster, the old online read arriving
-after it, and attempted dispatch.
-`packages/client/src/http-central-recovery.test.ts` exercises these schedules
-against the real HTTP client with controlled sockets and fetch completion.
-Handler tests distinguish initial `pageshow` from a persisted back/forward-cache
-restore: only the latter maps to the model's `resume` action.
-A resume fences admission without reporting the signaling link as down; only a
-close or a missed probe (the model's `route_lost` and `probe_miss`) reports it.
-On a live socket, admission awaits the in-flight probe (bounded) and a short
-roster read instead of rejecting immediately; a down link still rejects at once.
-Presence updates a resolved recovery roster in place (or queues while the GET is
-in flight) so a sibling machine cannot abort an in-flight admission, while
-`machinesChanged` marks the cache stale for a later refetch without aborting
-waiters or losing hard-cancel tracking.
-Handler tests cover both: a resume on a live link sends its probe without a
-disconnect notice, and a resume past the idle deadline reports the link down
-before replacing the socket.
-The tests also resume during CSRF acquisition and HTTP library preparation, checking
-admission at the host fetch rather than only before asynchronous preparation.
-`apps/desktop/src/main/core/central-account.test.ts` checks the main-process resume
-and focus hooks and their cleanup.
+`inv_current_roster_before_dispatch` remembers any unsafe send across later
+recoveries. A failed read permits a new attempt. Disconnect and disposal
+settle queued callers, and a new recovery cancels old reads even after a
+stale-cache hint. A late response cannot certify a new generation. The
+ten-step bound includes a second recovery, a fresh offline roster and the
+old online response arriving just before the new fetch. Simulation and
+named runs interleave both clients. Apalache uses `verify_step` to check one
+client with both machines and every shared route change. Each invariant
+is a conjunction of identical client-local predicates. Deleting the other
+client's local steps cannot affect the remaining client or extend the trace.
+Revisit this reduction if clients acquire shared writable state.
 
-The model intentionally covers one Team/Machine. Implementation tests cover
-separate Teams and account replacement. Initial API-only clients and already
-authorized peer traffic retain their existing behavior. An online snapshot
-does not promise that the daemon stays online after the read, and the model
-does not assert that every HTTP 503 is preventable.
+`packages/client/src/http-central-recovery.test.ts` drives two real
+`HttpCentralClient` instances from ITF traces and compares every GET, abort,
+pending preparation, rejected operation and actual POST with the model.
+Separate tests cover account replacement, Team scoping, persisted
+`pageshow`, concurrent waiters and the initial API-only path.
+`apps/desktop/src/main/core/central-account.test.ts` checks native foreground
+and power resume hooks. `link_liveness.qnt` owns the existing peer lifetime.
+An online snapshot cannot guarantee that a daemon stays online after the read.
 
 ## Peer setup error preservation
 
@@ -879,10 +889,10 @@ error returned to a caller.
 
 ## CI class
 
-`spec:test` is part of `ci:preflight`. Its budget for all current modules,
-including named runs and 200 sampled traces per model, is 60 seconds. Above
-that, reduce samples or split a module before moving the task off preflight.
-`spec:verify` is not a CI job.
+`spec:test` is part of `ci:preflight`. It covers named runs and
+two sets of 200 sampled traces per model. The separate symbolic workflow
+runs every night even when the ordinary scheduled build skips a previously
+validated commit. It also accepts manual dispatch.
 
 A pull request or `main` push is `specs_only` when every changed path is
 either `specs/*.qnt` or already classified as documentation outside `docs/`.
@@ -895,8 +905,7 @@ skip. `scripts/ci-docs-only.test.ts` covers the class.
 
 Any implementation file in the same diff leaves the class. The ordinary
 platform and backend detectors then apply, and preflight still runs
-`spec:test`. Scheduled and manual runs stay on the full tier and still do
-not run `spec:verify`.
+`spec:test`. Scheduled and manual builds stay on the full tier.
 
 `specs/` is not part of the documentation allowlist. `mise.toml` and
 `mise.lock` remain packaging paths, so the change that introduces the tool

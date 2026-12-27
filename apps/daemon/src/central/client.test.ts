@@ -598,18 +598,18 @@ test("control link retries back off while reconnects fail and reset after ready"
   context.after(() => rm(directory, { recursive: true, force: true }))
   const { sockets } = await linkClient(context, directory)
   sockets[0]!.drop()
-  context.mock.timers.tick(1_999)
+  context.mock.timers.tick(499)
   assert.equal(sockets.length, 1)
   context.mock.timers.tick(1)
   assert.equal(sockets.length, 2, "a dropped link retries after the minimum delay")
   sockets[1]!.drop()
-  context.mock.timers.tick(3_999)
+  context.mock.timers.tick(999)
   assert.equal(sockets.length, 2, "the second failure waits longer than the first")
   context.mock.timers.tick(1)
   assert.equal(sockets.length, 3)
   sockets[2]!.receive({ type: "ready", serverId: "server", machineId: "machine", teamId: "team" })
   sockets[2]!.drop()
-  context.mock.timers.tick(1_999)
+  context.mock.timers.tick(499)
   assert.equal(sockets.length, 3)
   context.mock.timers.tick(1)
   assert.equal(sockets.length, 4, "a ready link resets the retry delay")
@@ -631,8 +631,8 @@ test("control close diagnostics bound reconnect storms and omit remote reason te
   context.mock.timers.tick(46_000)
   sockets[3]!.drop(1006)
   assert.deepEqual(logs, [
-    ["Central control link closed", { teamId: "team", machineId: "machine", closeCode: 1008, reconnectDelayMs: 2_000, suppressedSinceLastReport: 0 }],
-    ["Central control link closed", { teamId: "team", machineId: "machine", closeCode: 1006, reconnectDelayMs: 16_000, suppressedSinceLastReport: 2 }],
+    ["Central control link closed", { teamId: "team", machineId: "machine", closeCode: 1008, reconnectDelayMs: 500, suppressedSinceLastReport: 0 }],
+    ["Central control link closed", { teamId: "team", machineId: "machine", closeCode: 1006, reconnectDelayMs: 4_000, suppressedSinceLastReport: 2 }],
   ])
   context.mock.timers.tick(16_000)
   await central.stop()

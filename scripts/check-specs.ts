@@ -1,3 +1,4 @@
+import { randomInt } from "node:crypto"
 import { readFileSync, readdirSync } from "node:fs"
 import { spawnSync } from "node:child_process"
 
@@ -50,6 +51,9 @@ if (import.meta.main) {
     console.error("specs/ contains no Quint model")
     process.exit(1)
   }
+  const seed = process.env.QUINT_SEED ?? String(randomInt(2, 0x7fffffff))
+  if (!/^[1-9]\d*$/.test(seed)) throw new Error("Expected a positive decimal QUINT_SEED")
+  const seeds = [...new Set(["1", seed])]
   let status = 0
   for (const name of files) {
     const file = `specs/${name}`
@@ -67,7 +71,10 @@ if (import.meta.main) {
     if (process.argv.includes("--verify")) {
       const bound = verificationBounds[name] ?? 6
       console.log(`Verifying ${file} to ${bound} steps`)
-      status = run(["verify", file, "--max-steps", String(bound), "--invariants", ...invariants])
+      // Both recovery clients have identical transitions. Keep all shared
+      // route changes in the symbolic projection described in the model.
+      const step = name === "recovery_admission.qnt" ? ["--step", "verify_step"] : []
+      status = run(["verify", file, "--max-steps", String(bound), ...step, "--invariants", ...invariants])
       if (status !== 0) process.exit(status)
       continue
     }
@@ -75,7 +82,13 @@ if (import.meta.main) {
     if (status !== 0) process.exit(status)
     status = run(["test", file, "--backend", "typescript", "--max-samples", "200", "--seed", "1", "--match", `^(?:${names.join("|")})$`])
     if (status !== 0) process.exit(status)
-    status = run(["run", file, "--backend", "typescript", "--max-samples", "200", "--max-steps", "20", "--seed", "1", "--verbosity", "1", "--invariants", ...invariants])
-    if (status !== 0) process.exit(status)
+    for (const sample of seeds) {
+      console.log(`Simulating ${file} --seed ${sample}`)
+      status = run(["run", file, "--backend", "typescript", "--max-samples", "200", "--max-steps", "20", "--seed", sample, "--verbosity", "1", "--invariants", ...invariants])
+      if (status !== 0) {
+        console.error(`Reproduce ${file} with QUINT_SEED=${sample} mise run spec:test`)
+        process.exit(status)
+      }
+    }
   }
 }
