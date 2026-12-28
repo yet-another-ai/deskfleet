@@ -45,19 +45,26 @@ const observer = usePerformanceObserver({ type: "longtask", immediate: false }, 
 })
 const tabSwitchMs: number[] = []
 const eventToFrameMs: number[] = []
+const deliveryTimes: number[] = []
 let delivered = 0
 let painted = 0
 let started = 0
 const firstSeq = Number(pending[0]!.seq)
-// Include renderer starvation, journal batching and Vue's flush. A delayed
-// producer cannot improve the result by reducing its own offered rate.
+// Measure journal acceptance through Vue flush and the next animation frame.
+// Anchor each sample at the receive that produced it so concurrent tab switches
+// delaying setTimeout do not attribute schedule debt to earlier events in a
+// catch-up batch. The producer still uses an absolute 16 ms schedule, so a
+// delayed renderer cannot reduce offered load. Long tasks remain the starvation
+// budget.
 watch(() => view.historySeq, async seq => {
   const through = Math.min(pending.length, Number(seq) - firstSeq + 1)
   if (through <= painted) return
+  const from = painted
+  painted = through
   await nextTick()
   await frame()
   const now = performance.now()
-  while (painted < through) eventToFrameMs.push(now - started - painted++ * props.intervalMs)
+  for (let index = from; index < through; index++) eventToFrameMs.push(now - deliveryTimes[index]!)
 }, { flush: "post" })
 
 function startStream() {
@@ -65,7 +72,10 @@ function startStream() {
   started = performance.now()
   function deliver() {
     const due = Math.floor((performance.now() - started) / props.intervalMs) + 1
-    while (delivered < due && delivered < pending.length) receive(pending[delivered++]!)
+    while (delivered < due && delivered < pending.length) {
+      deliveryTimes.push(performance.now())
+      receive(pending[delivered++]!)
+    }
     if (delivered === pending.length) receive(completion)
     else setTimeout(deliver, Math.max(0, started + delivered * props.intervalMs - performance.now()))
   }
