@@ -358,7 +358,7 @@ export class HttpCentralClient implements CentralApi, SiteAdministrationApi {
       .finally(() => { if (this.#renewing === task) this.#renewing = undefined })
     this.#renewing = task
   }
-  async request<T>(method: string, path: string, body?: unknown, signal?: AbortSignal, options: Pick<ApiRequestOptions, "timeoutMs" | "totalTimeoutMs" | "retryStatusCodes" | "beforeFetch" | "decodeBody"> & { accept?: string } = {}): Promise<T> {
+  async request<T>(method: string, path: string, body?: unknown, signal?: AbortSignal, options: Pick<ApiRequestOptions, "timeoutMs" | "totalTimeoutMs" | "retryStatusCodes" | "retryMachineOffline" | "beforeFetch" | "decodeBody"> & { accept?: string } = {}): Promise<T> {
     const generation = this.#sessionGeneration
     const cookieWrite = this.#options.cookieAuth && !["GET", "HEAD"].includes(method)
     if (cookieWrite && !this.#csrf) {
@@ -601,9 +601,22 @@ export class HttpCentralClient implements CentralApi, SiteAdministrationApi {
     return this.request<{ events: AgentEvent[]; lastEventSeq: string }>("GET",
       `/api/teams/${encodeURIComponent(teamId)}/machines/${encodeURIComponent(machineId)}/sessions/${encodeURIComponent(sessionId)}/events?${query}`)
   }
-  async rpc<M extends ManagementMethod>(teamId: string, machineId: string, method: M, params: ManagementMethods[M]["params"]) { const beforeFetch = await this.#admitMachine(teamId, machineId); return this.request<ManagementMethods[M]["result"]>("POST", `/api/teams/${encodeURIComponent(teamId)}/machines/${encodeURIComponent(machineId)}/rpc`, { method, params }, undefined, { beforeFetch }) }
+  async rpc<M extends ManagementMethod>(teamId: string, machineId: string, method: M, params: ManagementMethods[M]["params"]) {
+    const beforeFetch = await this.#admitMachine(teamId, machineId)
+    // A displaced route may have delivered the create. The daemon serializes
+    // this operation ID and returns the existing Session on an exact replay.
+    const retryMachineOffline = method === "_deskfleet/session/create" && "operationId" in params && !!params.operationId
+    return this.request<ManagementMethods[M]["result"]>("POST", `/api/teams/${encodeURIComponent(teamId)}/machines/${encodeURIComponent(machineId)}/rpc`,
+      { method, params }, undefined, { beforeFetch, retryMachineOffline })
+  }
   async createPeer(teamId: string, machineId: string, purpose: "agent" | "terminal" | "desktop" | "files" | "ports" | "mux") { const beforeFetch = await this.#admitMachine(teamId, machineId); return this.request<PeerGrant>("POST", "/api/peers", { teamId, machineId, purpose }, undefined, { beforeFetch }) }
-  async createLocalPeer(teamId: string, machineId: string, purpose: "agent" | "terminal") { const beforeFetch = await this.#admitMachine(teamId, machineId); return this.request<LocalPeerGrant>("POST", "/api/peers/local", { teamId, machineId, purpose }, undefined, { beforeFetch }) }
+  async createLocalPeer(teamId: string, machineId: string, purpose: "agent" | "terminal") {
+    const beforeFetch = await this.#admitMachine(teamId, machineId)
+    // machine_offline rejects local setup before activation. A fresh grant
+    // still requires central authorization and a new one-use claim.
+    return this.request<LocalPeerGrant>("POST", "/api/peers/local", { teamId, machineId, purpose }, undefined,
+      { beforeFetch, retryMachineOffline: purpose === "agent" })
+  }
   offerPeer(peerId: string, sdp: string, options?: PeerOfferOptions) { return this.request<{ sdp: string }>("POST", `/api/peers/${encodeURIComponent(peerId)}/offer`, { sdp, options }) }
   async startPeer(peerId: string, options: PeerStartOptions) { await this.request("POST", `/api/peers/${encodeURIComponent(peerId)}/start`, options) }
   async candidatePeer(peerId: string, candidate: IceCandidate) { await this.request("POST", `/api/peers/${encodeURIComponent(peerId)}/candidate`, { candidate }) }

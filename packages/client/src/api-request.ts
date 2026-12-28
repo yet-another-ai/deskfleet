@@ -21,6 +21,8 @@ export interface ApiRequestOptions {
   totalTimeoutMs?: number
   /** Writes require an explicit server-side idempotency guarantee before opting in. */
   idempotent?: boolean
+  /** Allow one fresh attempt only after a structured machine_offline response. */
+  retryMachineOffline?: boolean
   retryStatusCodes?: number[]
   /** Operation context for responses without an API error message. */
   errorPrefix?: string
@@ -85,7 +87,15 @@ export async function apiRequest<T>(url: string, options: ApiRequestOptions = {}
         return options.fetch ? options.fetch(input, init) : globalThis.fetch(input, init)
       } : options.fetch,
       timeout, totalTimeout,
-      retry: {
+      retry: options.retryMachineOffline ? {
+        // Give the daemon's 500 ms reconnect and route claim time to finish.
+        // Keep the same request bytes, admission check and total deadline.
+        limit: 1,
+        methods: [method.toLowerCase()],
+        delay: () => 1_000,
+        shouldRetry: ({ error }) => error instanceof HTTPError && error.response.status === 503
+          && errorEnvelope(error.data).code === "machine_offline",
+      } : {
         limit: idempotent ? 2 : 0,
         methods: [method.toLowerCase()],
         statusCodes: options.retryStatusCodes ?? [...API_RETRY_STATUS_CODES],

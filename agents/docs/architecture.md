@@ -161,8 +161,14 @@ The server retains that existing deadline so older clients with a 65-second
 HTTP budget and API instances in a rolling deployment share the same limit.
 Operations with explicit shorter deadlines keep them. Retry eligibility does not
 change these timeout budgets. Admission writes opt into retries using their
-stable operation IDs and generations; generic RPC, MCP tools,
-authentication, checkout, and peer mutations are not automatically replayed.
+stable operation IDs and generations. A structured `503 machine_offline`
+during Session creation or local Agent grant setup permits one more attempt
+after one second within the original deadline. Each attempt checks the same
+admission immediately before dispatch. Creation reuses the exact operation ID
+and parameters. Failed local setup has issued no claim to the client, so the
+server authorizes a fresh grant. Ambiguous network failures and timeouts do
+not trigger either retry. Other RPCs, MCP tools, authentication, checkout and
+peer mutations keep their single attempt.
 Catalog/history synchronization retains its own durable retry mechanism.
 Caller cancellation and daemon shutdown stop active requests and backoff waits.
 
@@ -1613,7 +1619,11 @@ PeerConnection or RTC statistics APIs.
 
 The local channel carries Agent requests and live events, Git reads and
 invalidations, and terminal attachment, input, output, resize, and replay without
-creating a PeerConnection, negotiating SDP/ICE, or allocating TURN. Payloads cross
+creating a PeerConnection, negotiating SDP/ICE, or allocating TURN. The Session
+store also uses its connected local Agent channel for Session configuration,
+provider usage and command receipts. These reads use management RPC when the
+store has no connected local Agent channel. Session creation always requires
+the authorized management API. Payloads on the local channel cross
 the narrow Electron preload bridge to a main-process adapter, then an
 authenticated Unix-domain socket or Windows named pipe to the daemon. The
 Electron-hosted daemon remains in the main process; no extra daemon process is

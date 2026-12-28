@@ -1,9 +1,10 @@
 import type { AgentEvent, AgentMethod, AgentMethods, AgentSessionRecord, AgentSnapshot } from "@deskfleet/protocol/agent"
-import type { ChannelSignaling } from "./message-channel-connection.ts"
+import type { ChannelSignaling, ChannelState } from "./message-channel-connection.ts"
 
 /** Agent operations share ACP framing across local and remote message channels. */
 export interface AgentSignalingApi extends ChannelSignaling {
-  control?<M extends AgentMethod>(method: M, params: AgentMethods[M]["params"]): Promise<AgentMethods[M]["result"]> | undefined
+  /** Return undefined for calls the caller can send over its own Agent channel. */
+  control?<M extends AgentMethod>(method: M, params: AgentMethods[M]["params"], channelState?: ChannelState): Promise<AgentMethods[M]["result"]> | undefined
   history?: {
     /** Race retained history against remote attachment; disabled for local channels. */
     parallel?(): boolean

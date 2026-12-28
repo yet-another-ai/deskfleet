@@ -50,6 +50,76 @@ function operations(client: HttpCentralClient, team = "team") {
   ].map(result => result.catch(error => error))
 }
 
+const createParams = { operationId: "74ee05a8-ca91-4783-913d-ec09fdc5c879", provider: "provider", context: "directory", deferStartup: true } as const
+const offline = () => Response.json({ error: { code: "machine_offline", message: "target machine is unavailable" } }, { status: 503 })
+
+test("a replaced route during Session creation retries the same operation on the same registration", async () => {
+  vi.useFakeTimers()
+  const f = setup()
+  const bodies: unknown[] = []
+  f.fetch.mockImplementation(async request => {
+    bodies.push(await (request as Request).json())
+    return bodies.length === 1 ? offline() : Response.json({ session: { id: "42" } })
+  })
+  const result = f.client.rpc("team", "machine", "_deskfleet/session/create", createParams).catch(error => error)
+  await vi.advanceTimersByTimeAsync(500)
+  expect(f.fetch).toHaveBeenCalledOnce()
+  await vi.advanceTimersByTimeAsync(500)
+  expect(await result).toEqual({ session: { id: "42" } })
+  expect(f.fetch).toHaveBeenCalledTimes(2)
+  const payload = { method: "_deskfleet/session/create", params: createParams }
+  expect(bodies).toEqual([payload, payload])
+  for (const [request] of f.fetch.mock.calls) {
+    expect(request).toMatchObject({ method: "POST", url: "https://fleet.example/api/teams/team/machines/machine/rpc" })
+  }
+})
+
+test("a local Agent grant rejected by an offline route gets one fresh attempt", async () => {
+  vi.useFakeTimers()
+  const f = setup()
+  const bodies: unknown[] = []
+  f.fetch.mockImplementation(async request => {
+    bodies.push(await (request as Request).json())
+    return offline()
+  })
+  const result = f.client.createLocalPeer("team", "machine", "agent").catch(error => error)
+  await vi.advanceTimersByTimeAsync(5_000)
+  expect(await result).toMatchObject({ status: 503, code: "machine_offline" })
+  expect(f.fetch).toHaveBeenCalledTimes(2)
+  const payload = { teamId: "team", machineId: "machine", purpose: "agent" }
+  expect(bodies).toEqual([payload, payload])
+  for (const [request] of f.fetch.mock.calls) {
+    expect(request).toMatchObject({ method: "POST", url: "https://fleet.example/api/peers/local" })
+  }
+})
+
+test.each(["dispose", "resume", "exchange"] as const)("a pending Session creation retry cannot cross %s", async action => {
+  vi.useFakeTimers()
+  const f = setup()
+  f.fetch.mockResolvedValueOnce(offline())
+  const result = f.client.rpc("team", "machine", "_deskfleet/session/create", createParams).catch(error => error)
+  await vi.advanceTimersByTimeAsync(500)
+  if (action === "dispose") await f.client.dispose()
+  else if (action === "resume") f.resume()
+  else await f.client.exchange("code", "verifier")
+  await vi.advanceTimersByTimeAsync(1_000)
+  expect(await result).toMatchObject({ message: expect.stringMatching(/recovering/) })
+  expect(f.fetch.mock.calls.filter(([request]) => (request as Request).url.endsWith("/rpc"))).toHaveLength(1)
+})
+
+test("unrelated RPCs, ambiguous failures and busy routes do not replay writes", async () => {
+  const f = setup()
+  f.fetch.mockResolvedValueOnce(offline())
+    .mockResolvedValueOnce(Response.json({ error: { code: "machine_busy" } }, { status: 503 }))
+    .mockRejectedValueOnce(new TypeError("fetch failed"))
+    .mockResolvedValueOnce(new Response("Unavailable", { status: 503 }))
+  await expect(f.client.rpc("team", "machine", "workspaceDelete", { workspaceId: "w" })).rejects.toMatchObject({ code: "machine_offline" })
+  await expect(f.client.rpc("team", "machine", "_deskfleet/session/create", createParams)).rejects.toMatchObject({ code: "machine_busy" })
+  await expect(f.client.createLocalPeer("team", "machine", "agent")).rejects.toThrow("fetch failed")
+  await expect(f.client.rpc("team", "machine", "_deskfleet/session/create", createParams)).rejects.toMatchObject({ status: 503 })
+  expect(f.fetch).toHaveBeenCalledTimes(4)
+})
+
 test.each([false, true])("initial pageshow preserves startup admission when signaling ready is %s", async signalingReady => {
   const f = setup(false, signalingReady)
   f.events.mockClear()

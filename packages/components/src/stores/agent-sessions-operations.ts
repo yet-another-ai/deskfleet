@@ -75,12 +75,10 @@ export function useAgentSessionOperations({ call, drafts, draftAttachments, draf
         queued.delete(operationId)
         const pending = operations.value[operationId]
         if (!pending || !current() || checking.has(operationId)) continue
-        try {
-          const command = await call("_deskfleet/command/get", { operationId })
-          if (command && current() && operations.value[operationId] === pending && !checking.has(operationId)) commandReceived(command)
-        } catch (reason) {
-          if (current() && operations.value[operationId] === pending) pending.error ??= messageOf(reason)
-        }
+        // This background read can race a live submission on another channel.
+        // Only the mutation or a receipt can establish its outcome.
+        const command = await call("_deskfleet/command/get", { operationId }).catch(() => null)
+        if (command && current() && operations.value[operationId] === pending && !checking.has(operationId)) commandReceived(command)
       }
     } finally { running-- }
   }

@@ -216,6 +216,41 @@ test("refreshing a retained local machine preserves its direct channels and loca
   expect(f.central.createPeer).not.toHaveBeenCalled()
 })
 
+test("only an established local Session channel takes over startup reads during a control outage", async () => {
+  const bridge: LocalChannelsApi = { open: vi.fn(async () => {}), send: vi.fn(async () => {}), close: vi.fn(async () => {}), onEvent: () => () => {} }
+  const f = fixture({ platform: "linux", localChannels: bridge }, true)
+  const { agent, terminal } = f.remote.api
+  const control = agent.control!
+  const channel = terminal.connectChannel!("terminal")
+  const workspaceAgent = agent.connectChannel!("workspace-agent")
+  await vi.waitFor(() => { expect(channel.readyState).toBe("open"); expect(workspaceAgent.readyState).toBe("open") })
+  const session = { sessionId: "1", composer: true }
+  await control("_deskfleet/session/configuration", session, "idle")
+  await control("_deskfleet/session/configuration", session, "connecting")
+  expect(f.rpc).toHaveBeenCalledTimes(2)
+  expect(bridge.open).toHaveBeenCalledTimes(2)
+
+  const reader = agent.connectChannel!("session-agent")
+  await vi.waitFor(() => expect(reader.readyState).toBe("open"))
+  f.emit({ type: "connection", connected: false })
+  expect(control("_deskfleet/session/configuration", session, "connected")).toBeUndefined()
+  expect(control("_deskfleet/agent/usage", { provider: "codex" }, "connected")).toBeUndefined()
+  expect(control("_deskfleet/command/get", { operationId: "op" }, "connected")).toBeUndefined()
+  expect(f.rpc).toHaveBeenCalledTimes(2)
+  expect(bridge.open).toHaveBeenCalledTimes(3)
+
+  const create = { context: "directory", provider: "codex", operationId: "op", deferStartup: true } as const
+  await control("_deskfleet/session/create", create, "connected")
+  expect(f.rpc).toHaveBeenLastCalledWith("team2", "central7", "_deskfleet/session/create", create)
+  reader.close()
+  await control("_deskfleet/session/configuration", session, "error")
+  expect(f.rpc).toHaveBeenCalledTimes(4)
+  f.remote.setLocal(false)
+  await control("_deskfleet/session/configuration", session, "connected")
+  expect(f.rpc).toHaveBeenCalledTimes(5)
+  expect(f.rpc).toHaveBeenLastCalledWith("team2", "central7", "_deskfleet/session/configuration", session)
+})
+
 test("local Agent and terminal traffic survives control outages and reconnection without replay", async () => {
   const listeners = new Set<(event: LocalChannelEvent) => void>()
   const bridge: LocalChannelsApi = {
