@@ -4,7 +4,7 @@ import { useIntervalFn, useNow, watchImmediate } from "@vueuse/core"
 import { computed, onMounted, useTemplateRef, watch } from "vue"
 import { CollapsibleContent, CollapsibleRoot, CollapsibleTrigger } from "reka-ui"
 import { useI18n } from "vue-i18n"
-import type { ConversationResponse, ConversationStep } from "../../services/agent-conversation.ts"
+import type { ConversationActivity, ConversationResponse, ConversationStep } from "../../services/agent-conversation.ts"
 import { containsConversationEntry, groupResponseActivity, summarizeTools } from "../../services/agent-conversation.ts"
 import { isRemoteMcpTool } from "../../services/remote-mcp-tool.ts"
 import { isSessionMcpTool } from "../../services/session-mcp-tool.ts"
@@ -44,6 +44,8 @@ const root = useTemplateRef<HTMLElement>("root")
 onMounted(() => registerMessageCopyText(root.value, () => text.value))
 const steps = computed(() => answer.value ? props.response.steps.slice(0, -1) : props.response.steps)
 const groupedSteps = computed(() => groupResponseActivity(steps.value))
+const lastStepId = computed(() => props.response.steps.at(-1)?.id)
+const hasWorkHeader = computed(() => Boolean(props.response.turn && (props.response.live || steps.value.length || duration.value)))
 const sessionLabels = computed(() => {
   const labels: Record<string, string> = {}
   function visit(steps: ConversationStep[]): void {
@@ -68,6 +70,20 @@ function needsAttention(step: ConversationStep): boolean {
     || step.kind === "subagent" && (step.session.state?.state === "running" || step.session.state?.state === "requires_action" || step.steps.some(needsAttention))
 }
 const open = computed(() => props.response.steps.some(needsAttention) || !props.response.turn || (toggled.value ?? (!answer.value || hasPromotedToolCall.value)))
+// Keep all steps in one keyed list so neither progress messages nor the final answer remount across streaming updates or completion.
+const renderedSteps = computed(() => {
+  if (open.value) return answer.value ? [...groupedSteps.value, answer.value] : groupedSteps.value
+  return answer.value ? [answer.value] : []
+})
+function stepClass(step: ConversationStep | ConversationActivity, index: number): string[] {
+  if (step.id === answer.value?.id) return index > 0 ? ["mt-3"] : []
+  const classes: string[] = []
+  if (index < groupedSteps.value.length - 1) classes.push("pb-2")
+  if (props.response.turn && !props.response.live) {
+    classes.push("border-l border-ui-border pl-4 [--session-sticky-top:calc(var(--session-top-pad,0px)+var(--session-turn-h,2.375rem))]")
+  }
+  return classes
+}
 const summary = computed(() => props.response.live ? [] : summarizeTools(props.response.steps).map(({ kind, count }) => t(`agent.summary.${kind}`, { n: count }, count)))
 const outcome = computed(() => props.response.last && props.response.turn && ["cancelled", "interrupted", "failed"].includes(props.response.turn.state) ? props.response.turn : undefined)
 const thoughts = { has: (id: string) => !!disclosures()[`thought:${id}`], add: (id: string) => { disclosures()[`thought:${id}`] = true }, delete: (id: string) => { disclosures()[`thought:${id}`] = false } }
@@ -88,7 +104,7 @@ watchImmediate([() => props.locateEntry, steps], ([id, currentSteps]) => {
 
 <template>
   <div ref="root" class="group flex flex-col gap-3">
-    <CollapsibleRoot v-if="(response.turn && (response.live || steps.length || duration)) || steps.length" :open="open" class="[overflow-anchor:none]" @update:open="toggled = $event">
+    <CollapsibleRoot v-if="hasWorkHeader || renderedSteps.length" :open="open" class="[overflow-anchor:none]" @update:open="toggled = $event">
       <template v-if="response.turn">
         <div v-if="response.live" class="flex items-center gap-2 text-ui-text-muted" role="status">
           <WorkingSpinner :size="16" :stroke-width="2" />
@@ -102,28 +118,27 @@ watchImmediate([() => props.locateEntry, steps], ([id, currentSteps]) => {
         </SessionStickyHeader>
         <p v-else-if="duration" class="m-0 text-ui-text-muted">{{ t('agent.workedFor', { duration }) }}</p>
       </template>
-      <CollapsibleContent v-if="steps.length" class="flex flex-col gap-2" :class="[response.turn && (response.live || steps.length || duration) && 'mt-3', response.turn && !response.live && 'border-l border-ui-border pl-4 [--session-sticky-top:calc(var(--session-top-pad,0px)+var(--session-turn-h,2.375rem))]']">
-        <ConversationEntry v-for="step in groupedSteps" :key="step.id" :id="step.kind === 'activity' ? undefined : step.id">
-          <AgentActivityGroup v-if="step.kind === 'activity'" :steps="step.steps" :live="response.live" :last-step-id="steps.at(-1)?.id" :expanded-tool-id="endingToolId" :open="activities.get(step.id) ?? step.steps.some(item => item.id === endingToolId)" @update:open="activities.set(step.id, $event)" />
-          <AgentToolCall v-else-if="step.kind === 'tool'" :tool="step.tool" :disclosure-id="step.id" :permission="step.permission" :live="response.live" :default-open="step.id === endingToolId" />
-          <AgentPlan v-else-if="step.kind === 'plan'" :entries="step.entries" />
-          <AgentElicitation v-else-if="step.kind === 'elicitation'" :elicitation="step.elicitation" :disabled="disabled" />
-          <AgentProtocolActivity v-else-if="step.kind !== 'message'" :step="step" :live="response.live" :disabled="disabled" :session-labels="sessionLabels" :locate-entry="locateEntry" />
-          <CollapsibleRoot v-else-if="step.role === 'thought'" :open="thoughts.has(step.id)" class="text-sm text-ui-text-muted [overflow-anchor:none]" @update:open="toggleThought(step.id)">
-            <SessionStickyHeader class="z-10">
-              <CollapsibleTrigger type="button" class="group/thought -mx-2 flex min-h-8 w-[calc(100%+1rem)] cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-left ui-motion hover:bg-ui-hover hover:text-ui-text">
-                <span class="min-w-0 truncate">{{ t('agent.thinking') }}</span><ChevronRight :size="14" :stroke-width="2" class="shrink-0 opacity-0 ui-motion group-hover/thought:opacity-100 group-focus-visible/thought:opacity-100" :class="thoughts.has(step.id) && 'rotate-90 opacity-100'" aria-hidden="true" />
-              </CollapsibleTrigger>
-            </SessionStickyHeader>
-            <CollapsibleContent><AgentContent :content="step.content" :disclosure-id="step.id" markdown :final="!response.live || step.id !== steps.at(-1)?.id" class="mt-1.5" /></CollapsibleContent>
-          </CollapsibleRoot>
-          <AgentContent v-else :content="step.content" :disclosure-id="step.id" markdown :final="!response.live || step.id !== steps.at(-1)?.id" class="py-1" />
-        </ConversationEntry>
-      </CollapsibleContent>
+      <div v-if="renderedSteps.length" class="flex flex-col" :class="hasWorkHeader && 'mt-3'">
+        <div v-for="(step, index) in renderedSteps" :key="step.id" :class="stepClass(step, index)">
+          <ConversationEntry :id="step.kind === 'activity' ? undefined : step.id">
+            <AgentActivityGroup v-if="step.kind === 'activity'" :steps="step.steps" :live="response.live" :last-step-id="lastStepId" :expanded-tool-id="endingToolId" :open="activities.get(step.id) ?? step.steps.some(item => item.id === endingToolId)" @update:open="activities.set(step.id, $event)" />
+            <AgentToolCall v-else-if="step.kind === 'tool'" :tool="step.tool" :disclosure-id="step.id" :permission="step.permission" :live="response.live" :default-open="step.id === endingToolId" />
+            <AgentPlan v-else-if="step.kind === 'plan'" :entries="step.entries" />
+            <AgentElicitation v-else-if="step.kind === 'elicitation'" :elicitation="step.elicitation" :disabled="disabled" />
+            <AgentProtocolActivity v-else-if="step.kind !== 'message'" :step="step" :live="response.live" :disabled="disabled" :session-labels="sessionLabels" :locate-entry="locateEntry" />
+            <CollapsibleRoot v-else-if="step.role === 'thought'" :open="thoughts.has(step.id)" class="text-sm text-ui-text-muted [overflow-anchor:none]" @update:open="toggleThought(step.id)">
+              <SessionStickyHeader class="z-10">
+                <CollapsibleTrigger type="button" class="group/thought -mx-2 flex min-h-8 w-[calc(100%+1rem)] cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-left ui-motion hover:bg-ui-hover hover:text-ui-text">
+                  <span class="min-w-0 truncate">{{ t('agent.thinking') }}</span><ChevronRight :size="14" :stroke-width="2" class="shrink-0 opacity-0 ui-motion group-hover/thought:opacity-100 group-focus-visible/thought:opacity-100" :class="thoughts.has(step.id) && 'rotate-90 opacity-100'" aria-hidden="true" />
+                </CollapsibleTrigger>
+              </SessionStickyHeader>
+              <CollapsibleContent><AgentContent :content="step.content" :disclosure-id="step.id" markdown :final="!response.live || step.id !== lastStepId" class="mt-1.5" /></CollapsibleContent>
+            </CollapsibleRoot>
+            <AgentContent v-else :content="step.content" :disclosure-id="step.id" markdown :final="!response.live || step.id !== lastStepId" :class="step.id !== answer?.id && 'py-1'" />
+          </ConversationEntry>
+        </div>
+      </div>
     </CollapsibleRoot>
-    <ConversationEntry v-if="answer" :id="answer.id">
-      <AgentContent :content="answer.content" :disclosure-id="answer.id" markdown :final="true" />
-    </ConversationEntry>
     <p v-if="summary.length" class="m-0 text-ui-text-muted">{{ summary.join(' \u00b7 ') }}</p>
     <div v-if="outcome" class="flex items-start gap-1.5 text-sm" :class="outcome.state === 'failed' ? 'text-ui-danger' : 'text-ui-text-muted'">
       <CircleX v-if="outcome.state === 'failed'" :size="15" :stroke-width="2" class="mt-0.5 shrink-0" aria-hidden="true" />

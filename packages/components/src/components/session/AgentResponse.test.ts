@@ -1,5 +1,5 @@
 import { flushPromises, mount, type VueWrapper } from "@vue/test-utils"
-import { defineComponent, h, ref, type PropType } from "vue"
+import { defineComponent, h, onMounted, onUnmounted, ref, type PropType } from "vue"
 import { afterEach, expect, test, vi } from "vitest"
 import { i18n } from "../../i18n/index.ts"
 import { hasLaterHistoryKey } from "../../composables/useConversationViewport.ts"
@@ -362,4 +362,138 @@ test("collapsing a stuck disclosure aligns scroll and skips the close animation"
     viewport.remove()
     vi.restoreAllMocks()
   }
+})
+
+function createTrackingContentStub() {
+  const mounted: string[] = []
+  const unmounted: string[] = []
+  const stub = defineComponent({
+    name: "AgentContent",
+    props: {
+      content: { type: Array as PropType<{ type: string; text?: string }[]>, required: true },
+      disclosureId: String,
+      final: Boolean,
+    },
+    setup(props) {
+      onMounted(() => mounted.push(props.disclosureId ?? ""))
+      onUnmounted(() => unmounted.push(props.disclosureId ?? ""))
+      return () => h("div", { "data-content": "", "data-final": String(props.final) }, props.content.map(block => block.text ?? "").join(""))
+    },
+  })
+  return { stub, mounted, unmounted }
+}
+
+test("completing a streaming response preserves the mounted AgentContent node across completion and work toggles", async () => {
+  const { stub, mounted, unmounted } = createTrackingContentStub()
+  const steps = [
+    message("thought-1", "thought", "Checking files"),
+    tool("read-1"),
+    message("answer-1", "assistant", "Streaming final answer"),
+  ]
+  const view = mount(AgentResponse, {
+    props: { response: response(steps, true) },
+    global: { plugins: [i18n], stubs: { AgentContent: stub } },
+  })
+  wrappers.push(view)
+  await flushPromises()
+
+  const contentElBefore = view.get('[data-conversation-entry="answer-1"] [data-content]').element
+  expect(contentElBefore.getAttribute("data-final")).toBe("false")
+  expect(mounted).toEqual(["answer-1"])
+  expect(unmounted).toEqual([])
+
+  await view.setProps({ response: response(steps, false) })
+  await flushPromises()
+
+  const contentElAfter = view.get('[data-conversation-entry="answer-1"] [data-content]').element
+  expect(contentElAfter).toBe(contentElBefore)
+  expect(contentElAfter.getAttribute("data-final")).toBe("true")
+  expect(mounted).toEqual(["answer-1"])
+  expect(unmounted).toEqual([])
+  expect(view.get("[data-turn-work]").attributes("aria-expanded")).toBe("false")
+  expect(view.find("[data-activity-group]").exists()).toBe(false)
+
+  await view.get("[data-turn-work]").trigger("click")
+  await flushPromises()
+  expect(view.get("[data-turn-work]").attributes("aria-expanded")).toBe("true")
+  expect(view.find("[data-activity-group]").exists()).toBe(true)
+  expect(view.get('[data-conversation-entry="answer-1"] [data-content]').element).toBe(contentElBefore)
+
+  await view.get("[data-turn-work]").trigger("click")
+  await flushPromises()
+  expect(view.get("[data-turn-work]").attributes("aria-expanded")).toBe("false")
+  expect(view.find("[data-activity-group]").exists()).toBe(false)
+  expect(view.get('[data-conversation-entry="answer-1"] [data-content]').element).toBe(contentElBefore)
+  expect(mounted).toEqual(["answer-1"])
+  expect(unmounted).toEqual([])
+})
+
+test("progress assistant messages stay mounted when followed by tool calls, and the final answer stays mounted on completion", async () => {
+  const { stub, mounted, unmounted } = createTrackingContentStub()
+  const initialSteps = [message("thought-1", "thought"), message("progress-1", "assistant", "Inspecting first")]
+  const view = mount(AgentResponse, {
+    props: { response: response(initialSteps, true) },
+    global: { plugins: [i18n], stubs: { AgentContent: stub } },
+  })
+  wrappers.push(view)
+  await flushPromises()
+
+  const progressEl = view.get('[data-conversation-entry="progress-1"] [data-content]').element
+  expect(progressEl.getAttribute("data-final")).toBe("false")
+
+  const withTool = [...initialSteps, tool("read-1")]
+  await view.setProps({ response: response(withTool, true) })
+  await flushPromises()
+
+  expect(view.get('[data-conversation-entry="progress-1"] [data-content]').element).toBe(progressEl)
+  expect(progressEl.getAttribute("data-final")).toBe("true")
+  expect(unmounted).toEqual([])
+
+  const withFinal = [...withTool, message("answer-1", "assistant", "Completed answer")]
+  await view.setProps({ response: response(withFinal, true) })
+  await flushPromises()
+
+  const answerEl = view.get('[data-conversation-entry="answer-1"] [data-content]').element
+  expect(view.get('[data-conversation-entry="progress-1"] [data-content]').element).toBe(progressEl)
+  expect(answerEl.getAttribute("data-final")).toBe("false")
+  expect(mounted).toEqual(["progress-1", "answer-1"])
+  expect(unmounted).toEqual([])
+
+  await view.setProps({ response: response(withFinal, false) })
+  await flushPromises()
+
+  expect(view.get('[data-conversation-entry="answer-1"] [data-content]').element).toBe(answerEl)
+  expect(answerEl.getAttribute("data-final")).toBe("true")
+  expect(view.find('[data-conversation-entry="progress-1"]').exists()).toBe(false)
+  expect(mounted).toEqual(["progress-1", "answer-1"])
+  expect(unmounted).toEqual(["progress-1"])
+})
+
+test("a single-message response without duration preserves its mounted AgentContent node on completion", async () => {
+  const { stub, mounted, unmounted } = createTrackingContentStub()
+  const steps = [message("only-answer", "assistant", "Direct reply")]
+  const liveOnly: ConversationResponse = {
+    id: "response-only", kind: "response", turnId: "71", live: true, last: true, steps,
+    turn: { id: "71", state: "running" },
+  }
+  const view = mount(AgentResponse, {
+    props: { response: liveOnly },
+    global: { plugins: [i18n], stubs: { AgentContent: stub } },
+  })
+  wrappers.push(view)
+  await flushPromises()
+
+  const contentEl = view.get('[data-conversation-entry="only-answer"] [data-content]').element
+  expect(contentEl.getAttribute("data-final")).toBe("false")
+
+  await view.setProps({
+    response: { ...liveOnly, live: false, turn: { id: "71", state: "completed" } },
+  })
+  await flushPromises()
+
+  expect(view.get('[data-conversation-entry="only-answer"] [data-content]').element).toBe(contentEl)
+  expect(contentEl.getAttribute("data-final")).toBe("true")
+  expect(view.find("[data-turn-work]").exists()).toBe(false)
+  expect(mounted).toEqual(["only-answer"])
+  expect(unmounted).toEqual([])
 })
