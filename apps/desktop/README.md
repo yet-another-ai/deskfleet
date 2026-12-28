@@ -432,7 +432,7 @@ defaults:
 | Section | Shape | Legacy file |
 | --- | --- | --- |
 | `appearance` | `AppearanceSettings` (theme, language, fonts, terminal palette, text scale) | `appearance.json` |
-| `keepAwake` | `{ enabled: boolean }` | `keep-awake.json` |
+| `keepAwake` | `{ agent: boolean, remoteControl: boolean }` | `keep-awake.json` |
 | `privacyScreen` | `{ enabled: boolean }` | `privacy-screen.json` |
 | `localAgent` | `{ enabled: boolean }` | `settings.json` (`localAgentEnabled`) |
 | `notifications` | `{ enabled, taskCompleted, taskNeedsInput }` | `notifications.json` |
@@ -468,27 +468,44 @@ defaults:
 
 ## Keep Awake
 
-**Settings → Preferences → Keep Awake** prevents idle system and display sleep
-on the computer running the desktop app, including while its windows are closed
-to the tray. It is disabled by default and applies independently of **Allow this
+**Settings → Preferences** exposes two independent Keep Awake switches for the
+computer running the desktop app, including while its windows are closed to the
+tray. Both are disabled by default and apply independently of **Allow this
 machine to be controlled**. Selecting a remote machine does not change which
-computer it affects.
+computer they affect.
 
-The main process saves the preference under `keepAwake` in `preferences.json`
-under Electron's `userData` directory (migrating legacy `keep-awake.json`) and
-restores it on startup. It owns an Electron
-`powerSaveBlocker` with `prevent-display-sleep`, released when the setting is
-disabled or the app quits. This higher-priority blocker also keeps the system
-awake; a second `prevent-app-suspension` blocker is unnecessary. Existing enabled
-preferences restore the stronger blocker on startup without a settings migration.
+- **Keep awake for Agent work** (`agent`) keeps the system and network online
+  for Agents, terminals, and scheduled tasks while allowing the display to
+  sleep.
+- **Keep awake for remote control** (`remoteControl`) keeps both the system and
+  display awake for remote desktop viewing and control.
 
-Electron uses a display sleep assertion on macOS and display/system power
-requests on Windows, so neither platform needs a separate native mechanism.
-On GNOME, the display blocker inhibits session idle, including its automatic
-screen blanking and idle lock. Other desktop environments apply their own
-inhibitor policies. Keep Awake does not unlock a locked session or override
-manual locking, explicit sleep, or security policies that independently lock the
-session.
+The main process saves `{ agent, remoteControl }` under `keepAwake` in
+`preferences.json` under Electron's `userData` directory and restores it on
+startup (legacy single-switch `{ enabled }` entries from `keep-awake.json` or
+an earlier `preferences.json` migrate with both modes matching the saved value).
+Native OS power assertions are managed through `@deskfleet/native`
+(`setKeepAwake`) and released on app quit without changing the saved preference:
+
+- **macOS**: system wake holds `kIOPMAssertionTypePreventSystemSleep` (keeps
+  AC-powered closed-lid MacBooks alive in DarkWake without dropping network,
+  and yields automatically on battery) plus
+  `kIOPMAssertPreventUserIdleSystemSleep`; remote control adds
+  `kIOPMAssertPreventUserIdleDisplaySleep`. Closed-lid display enumeration in
+  `deskfleet-capture` skips `IOPMAssertionDeclareUserActivity` while macOS
+  clamshell sleep is enforced without an external display, avoiding sleep/wake
+  reconnect loops.
+- **Linux**: system wake holds a `systemd-logind` D-Bus `Inhibit` lock on
+  `sleep:handle-lid-switch:idle` (released automatically when the process
+  exits), with Electron's `powerSaveBlocker` layered on top for desktop display
+  blanking or when `systemd-logind` is unavailable.
+- **Windows**: `PowerCreateRequest` / `PowerSetRequest` holds
+  `PowerRequestSystemRequired` (plus `PowerRequestExecutionRequired` when
+  supported) for system wake and `PowerRequestDisplayRequired` for remote
+  control.
+
+Keep Awake does not unlock a locked session or override manual locking,
+explicit sleep, or security policies that independently lock the session.
 
 ## Privacy screen
 

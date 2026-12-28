@@ -8,6 +8,20 @@ export const notificationSettingsSchema = z.strictObject({
 })
 export type NotificationSettings = z.infer<typeof notificationSettingsSchema>
 
+const keepAwakeFields = {
+  agent: z.boolean().describe("Keep this computer and network awake for Agent work while allowing the display to sleep."),
+  remoteControl: z.boolean().describe("Keep this computer and its display awake for remote desktop control."),
+}
+
+export const keepAwakeStateSchema = z.strictObject(keepAwakeFields)
+export type KeepAwakeState = z.infer<typeof keepAwakeStateSchema>
+
+export const keepAwakePatchSchema = z.strictObject({
+  agent: keepAwakeFields.agent.optional(),
+  remoteControl: keepAwakeFields.remoteControl.optional(),
+})
+export type KeepAwakePatch = z.infer<typeof keepAwakePatchSchema>
+
 export const appearanceSettingsSchema = z.strictObject({
   language: z.string().default("system").describe("Application language."),
   theme: z.enum(["system", "light", "dark"]).default("system").describe("Light, dark or system theme."),
@@ -55,7 +69,10 @@ const desktopSettingsSchema = z.strictObject({
   desktop: z.strictObject({
     localAgent: z.strictObject({ enabled: z.boolean().default(true).describe("Run the local Agent on this desktop.") }),
     launchAtStartup: z.boolean().default(false).describe("Start DeskFleet at login."),
-    keepAwake: z.boolean().default(false).describe("Prevent automatic sleep."),
+    keepAwake: z.strictObject({
+      agent: keepAwakeFields.agent.default(false),
+      remoteControl: keepAwakeFields.remoteControl.default(false),
+    }),
     privacyScreen: z.boolean().default(false).describe("Enable the privacy screen during remote access."),
     linuxKeyring: z.strictObject({ useSystemKeyring: z.boolean().default(true).describe("Use the Linux system keyring.") }),
     windowsDesktopService: z.strictObject({ enabled: z.boolean().default(false).describe("Install and run the Windows desktop service.") }),

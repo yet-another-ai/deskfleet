@@ -114,7 +114,7 @@ try {
   const created = await launchClient("start")
   assert.ok(created.workspaceId && created.terminalId && created.stoppedTerminalId && created.providerId)
   assert.equal(created.survivedWindowClose, true, "The hosted daemon must outlive the app's windows")
-  assert.equal(JSON.parse(await readFile(join(profileDirectory, "preferences.json"), "utf8")).keepAwake.enabled, true)
+  assert.deepEqual(JSON.parse(await readFile(join(profileDirectory, "preferences.json"), "utf8")).keepAwake, { agent: true, remoteControl: true })
   assert.equal(await discoveryExists(), false, "Quitting the app must stop the daemon it hosts")
   const restarted = await launchClient("restart", created)
   assert.equal(restarted.providerId, created.providerId, "Provider identity must survive an app restart")
@@ -122,7 +122,7 @@ try {
   assert.equal(await discoveryExists(), false, "Turning off must remove daemon discovery")
   const savedPreferences = JSON.parse(await readFile(join(profileDirectory, "preferences.json"), "utf8"))
   assert.equal(savedPreferences.localAgent.enabled, false)
-  assert.equal(savedPreferences.keepAwake.enabled, false)
+  assert.deepEqual(savedPreferences.keepAwake, { agent: false, remoteControl: false })
   await launchClient("disabled")
   assert.equal(await discoveryExists(), false, "Persisted disabled preference must prevent daemon startup")
   // A separately started daemon explicitly using this profile is reused and outlives the app.

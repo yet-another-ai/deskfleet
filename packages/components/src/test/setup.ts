@@ -59,7 +59,7 @@ const api: DeskfleetDesktopApi = {
     setLocalAgentEnabled: async (enabled) => ({ enabled, status: enabled ? "running" : "stopped" }),
     getLaunchAtStartup: async () => ({ available: false, enabled: false }),
     setLaunchAtStartup: async (enabled) => ({ available: true, enabled }),
-    getKeepAwake: async () => ({ enabled: false }),
+    getKeepAwake: async () => ({ agent: false, remoteControl: false }),
     getPrivacyScreen: async () => ({ enabled: false }),
     getHostSettings: async () => ({
       values: defaultHostSettings(),
@@ -84,7 +84,7 @@ const api: DeskfleetDesktopApi = {
       },
     }),
     chooseHostSettingDirectory: async () => null,
-    setKeepAwake: async (enabled) => ({ enabled }),
+    setKeepAwake: async (patch) => ({ agent: patch.agent ?? false, remoteControl: patch.remoteControl ?? false }),
     setPrivacyScreen: async (enabled) => ({ enabled }),
     getAutoDownloadUpdates: async () => ({ enabled: true, pauseOnMetered: true, installOnQuit: true, installSource: "desktop_installer" }),
     setAutoDownloadUpdates: async (enabled) => ({ enabled, pauseOnMetered: true, installOnQuit: true, installSource: "desktop_installer" }),

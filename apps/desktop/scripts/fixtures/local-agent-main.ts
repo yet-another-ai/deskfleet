@@ -61,14 +61,15 @@ async function exerciseSettings(context: LocalAgentSmokeContext): Promise<LocalA
     }
   }
   const toggle = () => document.querySelector<HTMLButtonElement>('main [role="switch"][aria-labelledby="local-agent-label"]')
-  const keepAwakeToggle = () => document.querySelector<HTMLButtonElement>('main [role="switch"][aria-labelledby="keep-awake-label"]')
+  const keepAwakeAgentToggle = () => document.querySelector<HTMLButtonElement>('main [role="switch"][aria-labelledby="keep-awake-agent-label"]')
+  const keepAwakeRemoteToggle = () => document.querySelector<HTMLButtonElement>('main [role="switch"][aria-labelledby="keep-awake-remote-control-label"]')
   const settingsButton = () => document.querySelector<HTMLButtonElement>('button[aria-label="Settings"]')
   const addWorkspace = () => document.querySelector<HTMLButtonElement>('button[aria-label="Add workspace"]')
   const sidebarWorkspace = () => !!document.querySelector('aside .workspace-row button[aria-label="Local Agent smoke"]')
   // Settings replaces the sidebar, so sidebar checks happen after returning to the app.
   async function openSettings(): Promise<void> {
     settingsButton()!.click()
-    await until(() => !!toggle() && !toggle()!.disabled && !!keepAwakeToggle() && !keepAwakeToggle()!.disabled, "Settings page")
+    await until(() => !!toggle() && !toggle()!.disabled && !!keepAwakeAgentToggle() && !keepAwakeAgentToggle()!.disabled && !!keepAwakeRemoteToggle() && !keepAwakeRemoteToggle()!.disabled, "Settings page")
   }
   async function leaveSettings(): Promise<void> {
     [...document.querySelectorAll("button")].find(button => button.textContent?.trim() === "Back to app")!.click()
@@ -250,7 +251,8 @@ async function exerciseSettings(context: LocalAgentSmokeContext): Promise<LocalA
       return state.enabled === enabled && state.status === (enabled ? "running" : "stopped")
     }, enabled ? "Agent restart" : "Agent stop")
     await until(() => toggle()?.getAttribute("aria-checked") === String(enabled) && !toggle()!.disabled, "Saved Agent preference")
-    require((await api.settings.getKeepAwake()).enabled === (context.phase === "start"), "Changing the local Agent must preserve Keep Awake")
+    const savedKeepAwake = await api.settings.getKeepAwake()
+    require(savedKeepAwake.agent === (context.phase === "start") && savedKeepAwake.remoteControl === (context.phase === "start"), "Changing the local Agent must preserve Keep Awake")
     if (enabled) await verifyDeniedPermission()
     await leaveSettings()
     await until(() => enabled ? !!addWorkspace() && addWorkspace()!.getAttribute("aria-disabled") !== "true" : document.querySelector("aside")!.textContent!.includes("Offline"), "Catalog lifecycle refresh")
@@ -278,10 +280,14 @@ async function exerciseSettings(context: LocalAgentSmokeContext): Promise<LocalA
   await verifyDeniedPermission()
   await verifyNotifications()
   const keepAwakeEnabled = context.phase === "start"
-  require(keepAwakeToggle()!.getAttribute("aria-checked") === String(!keepAwakeEnabled), "Keep Awake must default off and restore the saved preference on restart")
-  keepAwakeToggle()!.click()
-  await until(() => keepAwakeToggle()?.getAttribute("aria-checked") === String(keepAwakeEnabled) && !keepAwakeToggle()!.disabled, "Saved Keep Awake preference")
-  require((await api.settings.getKeepAwake()).enabled === keepAwakeEnabled, "Keep Awake did not update through Settings")
+  require(keepAwakeAgentToggle()!.getAttribute("aria-checked") === String(!keepAwakeEnabled), "Keep Awake (Agent) must default off and restore the saved preference on restart")
+  require(keepAwakeRemoteToggle()!.getAttribute("aria-checked") === String(!keepAwakeEnabled), "Keep Awake (remote control) must default off and restore the saved preference on restart")
+  keepAwakeAgentToggle()!.click()
+  await until(() => keepAwakeAgentToggle()?.getAttribute("aria-checked") === String(keepAwakeEnabled) && !keepAwakeAgentToggle()!.disabled, "Saved Keep Awake (Agent) preference")
+  keepAwakeRemoteToggle()!.click()
+  await until(() => keepAwakeRemoteToggle()?.getAttribute("aria-checked") === String(keepAwakeEnabled) && !keepAwakeRemoteToggle()!.disabled, "Saved Keep Awake (remote control) preference")
+  const updatedKeepAwake = await api.settings.getKeepAwake()
+  require(updatedKeepAwake.agent === keepAwakeEnabled && updatedKeepAwake.remoteControl === keepAwakeEnabled, "Keep Awake did not update through Settings")
   let providerId: string | undefined
   if (context.phase === "start") providerId = await exerciseProviders()
   else {
@@ -382,10 +388,10 @@ void app.whenReady().then(async () => {
   provideSettings(container, { daemonDirectory: context.daemonDirectory })
   await start(container)
   // Quitting the app closes the daemon it hosts, as client.ts does on will-quit.
-  const exit = () => { void Promise.all([stop(container), controller.close()]).finally(() => { keepAwake.close(); app.exit(0) }) }
+  const exit = () => { void Promise.all([stop(container), controller.close()]).finally(() => { void keepAwake.close().finally(() => app.exit(0)) }) }
   process.on("message", (message: { close?: boolean }) => { if (message.close) exit() })
   process.on("disconnect", exit)
-  keepAwake.get()
+  await keepAwake.get()
   if (context.phase === "restart" && (blockerId === undefined || !powerSaveBlocker.isStarted(blockerId))) {
     throw new Error("The saved Keep Awake preference must start its sleep blocker before opening a window")
   }

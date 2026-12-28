@@ -17,7 +17,7 @@ const providers = AGENT_PROVIDER_TEMPLATES.filter(template => template.id !== "a
   id: template.id as string, template: template.id, name: template.name, env: {},
 }))
 const workspaces: CatalogWorkspace[] = []
-let keepAwake = false
+let keepAwake = { agent: false, remoteControl: false }
 let autoDownloadUpdates = true
 let pauseUpdatesOnMetered = true
 let installUpdatesOnQuit = true
@@ -57,8 +57,8 @@ const host: DeskfleetDesktopApi = {
     setLocalAgentEnabled: async enabled => ({ enabled, status: enabled ? "running" : "stopped" }),
     getLaunchAtStartup: async () => ({ available: false, enabled: false }),
     setLaunchAtStartup: async () => ({ available: false, enabled: false }),
-    getKeepAwake: async () => ({ enabled: keepAwake }),
-    setKeepAwake: async enabled => ({ enabled: keepAwake = enabled }),
+    getKeepAwake: async () => ({ ...keepAwake }),
+    setKeepAwake: async patch => (keepAwake = { agent: patch.agent ?? keepAwake.agent, remoteControl: patch.remoteControl ?? keepAwake.remoteControl }),
     getAutoDownloadUpdates: async () => ({ enabled: autoDownloadUpdates, pauseOnMetered: pauseUpdatesOnMetered, installOnQuit: installUpdatesOnQuit, installSource: "desktop_installer" }),
     setAutoDownloadUpdates: async enabled => ({ enabled: autoDownloadUpdates = enabled, pauseOnMetered: pauseUpdatesOnMetered, installOnQuit: installUpdatesOnQuit, installSource: "desktop_installer" }),
     setPauseUpdatesOnMetered: async enabled => ({ enabled: autoDownloadUpdates, pauseOnMetered: pauseUpdatesOnMetered = enabled, installOnQuit: installUpdatesOnQuit, installSource: "desktop_installer" }),

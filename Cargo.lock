@@ -3167,6 +3167,8 @@ dependencies = [
  "gix-worktree",
  "goog_cc",
  "nix 0.32.0",
+ "objc2-core-foundation",
+ "objc2-io-kit",
  "parking_lot 0.13.0",
  "portable-pty",
  "pyrowave",

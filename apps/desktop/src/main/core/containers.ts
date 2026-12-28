@@ -3,6 +3,7 @@ import { desktopAccountOwner, desktopCoreOwner, requirePluginOwner } from "@desk
 import { mountPlugin, startPluginContainers, type PluginBoundary, type PluginDefinition } from "@deskfleet/client/core/plugin-host"
 import { TaskNotificationMonitor } from "@deskfleet/client/task-notification-monitor"
 import type { UpdateState } from "@deskfleet/client/updates"
+import { setKeepAwake as nativeSetKeepAwake } from "@deskfleet/native"
 import { app, nativeTheme, powerSaveBlocker, type BrowserWindow, type PowerSaveBlocker } from "electron"
 import {
   createContainer, createNoopLogger, dispose, peek, provide, resolve, start, stop,
@@ -28,7 +29,7 @@ import { provideGoogleTag } from "./google-tag.ts"
 import { t } from "./i18n.ts"
 import { provideIncomingShare } from "./incoming-share.ts"
 import { attachRemoteControlMiniRenderer, attachTransferMiniRenderer, getRemoteControlMiniIpc, getTransferMiniIpc, type MainIpcContext } from "./ipc.ts"
-import { KeepAwakeController } from "./keep-awake.ts"
+import { KeepAwakeController, type KeepAwakeNativeBridge } from "./keep-awake.ts"
 import {
   auvBinaryCoreKey, auvPermissionsCoreKey, DESKTOP_MAIN_CORE_PRIVATE_KEYS, desktopPreferencesCoreKey, exitPromptCoreKey,
   attachRemoteControlMiniRendererCoreKey, attachTransferMiniRendererCoreKey, keepAwakeCoreKey, localAgentCoreKey,
@@ -85,6 +86,7 @@ export interface DesktopCoreContainerOptions {
   readonly onAppearanceReady?: () => void
   readonly configureRendererSecurity?: boolean
   readonly powerSaveBlocker?: Pick<PowerSaveBlocker, "start" | "stop">
+  readonly keepAwakeNative?: KeepAwakeNativeBridge | null
   readonly privacyScreenHost?: PrivacyScreenHost
   readonly auvPath?: string | Promise<string>
   readonly localAgentRuntime?: LocalAgentRuntime
@@ -131,8 +133,11 @@ export function createDesktopCoreContainer(options: DesktopCoreContainerOptions)
   const keepAwake = provide(container, keepAwakeCoreKey, {
     dependsOn: { preferences: desktopPreferencesCoreKey },
     build({ dependsOn, on }) {
-      const ctrl = new KeepAwakeController(dependsOn.preferences, options.powerSaveBlocker ?? powerSaveBlocker)
-      on("start", () => { try { ctrl.get() } catch (error) { console.error(error) } })
+      const native = options.keepAwakeNative === undefined
+        ? { setKeepAwake: nativeSetKeepAwake }
+        : options.keepAwakeNative ?? undefined
+      const ctrl = new KeepAwakeController(dependsOn.preferences, options.powerSaveBlocker ?? powerSaveBlocker, native)
+      on("start", async () => { try { await ctrl.get() } catch (error) { console.error(error) } })
       on("stop", () => ctrl.close())
       return ctrl
     },

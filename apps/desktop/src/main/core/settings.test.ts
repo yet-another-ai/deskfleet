@@ -170,7 +170,10 @@ test("notification preferences validate all fields and report permission state",
 
 test("local Agent, startup, and Keep Awake settings validate writes and broadcast state", async () => {
   const controller = { state: { enabled: true, status: "running" as const }, setEnabled: vi.fn(async () => ({ enabled: false, status: "stopped" as const })) }
-  const keepAwake = { get: vi.fn(() => ({ enabled: false })), setEnabled: vi.fn((enabled: boolean) => ({ enabled })) }
+  const keepAwake = {
+    get: vi.fn(async () => ({ agent: false, remoteControl: false })),
+    set: vi.fn(async (patch: { agent?: boolean; remoteControl?: boolean }) => ({ agent: patch.agent ?? false, remoteControl: patch.remoteControl ?? false })),
+  }
   const { api } = await setup({ controller, keepAwake })
 
   const changed = vi.fn()
@@ -191,12 +194,15 @@ test("local Agent, startup, and Keep Awake settings validate writes and broadcas
   vi.mocked(setLaunchAtStartup).mockImplementation(() => { throw new Error("Login item update failed") })
   await expect(api.setLaunchAtStartup(false)).rejects.toThrow("Login item update failed")
 
-  await expect(api.setKeepAwake("true" as never)).rejects.toThrow("Keep Awake setting must be a boolean")
-  expect(keepAwake.setEnabled).not.toHaveBeenCalled()
-  await expect(api.getKeepAwake()).resolves.toEqual({ enabled: false })
-  await expect(api.setKeepAwake(true)).resolves.toEqual({ enabled: true })
-  keepAwake.setEnabled.mockImplementationOnce(() => { throw new Error("Could not save Keep Awake") })
-  await expect(api.setKeepAwake(false)).rejects.toThrow("Could not save Keep Awake")
+  await expect(api.setKeepAwake("true" as never)).rejects.toThrow("Keep Awake settings must contain boolean preferences")
+  await expect(api.setKeepAwake({} as never)).rejects.toThrow("Keep Awake settings must contain boolean preferences")
+  await expect(api.setKeepAwake({ agent: "true" } as never)).rejects.toThrow("Keep Awake settings must contain boolean preferences")
+  await expect(api.setKeepAwake({ unknown: true } as never)).rejects.toThrow("Keep Awake settings must contain boolean preferences")
+  expect(keepAwake.set).not.toHaveBeenCalled()
+  await expect(api.getKeepAwake()).resolves.toEqual({ agent: false, remoteControl: false })
+  await expect(api.setKeepAwake({ agent: true })).resolves.toEqual({ agent: true, remoteControl: false })
+  keepAwake.set.mockImplementationOnce(() => { throw new Error("Could not save Keep Awake") })
+  await expect(api.setKeepAwake({ remoteControl: false })).rejects.toThrow("Could not save Keep Awake")
   keepAwake.get.mockImplementationOnce(() => { throw new Error("Invalid Keep Awake settings") })
   await expect(api.getKeepAwake()).rejects.toThrow("Invalid Keep Awake settings")
 })

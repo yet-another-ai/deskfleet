@@ -3,7 +3,8 @@ import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node
 import { join } from "node:path"
 import { DEFAULT_APPEARANCE_SETTINGS, validateAppearanceSettings, type AppearanceSettings } from "@deskfleet/client/appearance"
 import { ONBOARDING_PERMISSIONS, type OnboardingStep } from "@deskfleet/client/onboarding"
-import { validateNotificationSettings, type NotificationSettings } from "@deskfleet/client/settings"
+import { validateNotificationSettings, type KeepAwakeState, type NotificationSettings } from "@deskfleet/client/settings"
+import { keepAwakeStateSchema } from "@deskfleet/protocol/settings-catalog"
 
 export const DESKTOP_PREFERENCES_FILE = "preferences.json"
 
@@ -11,7 +12,7 @@ export interface WindowPosition { x: number; y: number }
 export interface UpdatePreferences { enabled: boolean; pauseOnMetered: boolean; installOnQuit: boolean }
 
 export interface DesktopPreferenceValues {
-  keepAwake: { enabled: boolean }
+  keepAwake: KeepAwakeState
   privacyScreen: { enabled: boolean }
   localAgent: { enabled: boolean }
   notifications: NotificationSettings
@@ -47,6 +48,17 @@ const boolObject = <K extends string>(field: K, message: string) => (raw: unknow
   return { [field]: raw[field] } as Record<K, boolean>
 }
 
+function parseKeepAwake(raw: unknown): KeepAwakeState {
+  const parsed = keepAwakeStateSchema.safeParse(raw)
+  if (parsed.success) return parsed.data
+  // Legacy single toggle (from keep-awake.json or an earlier preferences.json)
+  // migrates with both modes matching its saved value so display wake does not regress.
+  if (isRecord(raw) && "enabled" in raw && typeof raw.enabled === "boolean") {
+    return { agent: raw.enabled, remoteControl: raw.enabled }
+  }
+  throw new Error("Invalid Keep Awake settings")
+}
+
 function parseUpdates(raw: unknown): UpdatePreferences {
   if (!isRecord(raw) || typeof raw.enabled !== "boolean") throw new Error("Invalid automatic update settings")
   const pauseOnMetered = "pauseOnMetered" in raw ? raw.pauseOnMetered : true
@@ -77,7 +89,7 @@ function parseWindowPosition(raw: unknown): WindowPosition {
 }
 
 const SECTIONS: { [K in DesktopPreferenceKey]: SectionSpec<DesktopPreferenceValues[K]> } = {
-  keepAwake: { path: ["keepAwake"], legacy: "keep-awake.json", defaultValue: () => ({ enabled: false }), parse: boolObject("enabled", "Invalid Keep Awake settings") },
+  keepAwake: { path: ["keepAwake"], legacy: "keep-awake.json", defaultValue: () => ({ agent: false, remoteControl: false }), parse: parseKeepAwake },
   privacyScreen: { path: ["privacyScreen"], legacy: "privacy-screen.json", defaultValue: () => ({ enabled: false }), parse: boolObject("enabled", "Invalid privacy screen settings") },
   localAgent: {
     path: ["localAgent"], legacy: "settings.json", defaultValue: () => ({ enabled: true }),
