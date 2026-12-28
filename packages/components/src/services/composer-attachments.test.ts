@@ -1,7 +1,7 @@
 import { expect, test, vi } from "vitest"
 import { MAX_GENERATED_TITLE_LENGTH } from "@deskfleet/protocol/titles"
 import type { FilesApi, FileTarget } from "@deskfleet/client/files"
-import { attachmentsFromFiles, bytesToBase64, createMachineFileAttachment, hasSubmittableText, previewPromptContent, workspacePromptAttachments, cancelAttachmentUpload, getAttachmentUploadState, hasIncompleteAttachmentUploads, retryAttachmentUpload, sessionTitleFromDraft, syncAttachmentUploads, type ComposerAttachment } from "./composer-attachments.ts"
+import { attachmentsFromFiles, bytesToBase64, createMachineFileAttachment, hasSubmittableText, invalidateDraftAttachmentUploads, previewPromptContent, workspacePromptAttachments, cancelAttachmentUpload, getAttachmentUploadState, hasIncompleteAttachmentUploads, retryAttachmentUpload, sessionTitleFromDraft, syncAttachmentUploads, type ComposerAttachment } from "./composer-attachments.ts"
 
 test("local attachments encode exactly the selected bytes in modern and fallback WebViews", () => {
   const bytes = Uint8Array.from({ length: 81928 }, (_, n) => n % 256)
@@ -117,4 +117,64 @@ test("attachmentsFromFiles stages images as uploadable local files with image ex
     expect.objectContaining({ kind: "local_file", name: "image.jpg", mimeType: "image/jpeg", size: 4 }),
     expect.objectContaining({ kind: "local_file", name: "Screenshot.webp", mimeType: "image/webp", size: 4 }),
   ])
+})
+
+test("previewPromptContent renders local images from in-memory bytes and falls back to resource_link for non-images", () => {
+  const pngBytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])
+  const pdfBytes = new Uint8Array([37, 80, 68, 70])
+  const draftImg: ComposerAttachment = {
+    id: "img-1",
+    kind: "local_file",
+    name: "screenshot.png",
+    mimeType: "image/png",
+    size: pngBytes.byteLength,
+    bytes: pngBytes,
+    uploadedUri: "file:///tmp/session-attachments/.drafts/550e8400-e29b-41d4-a716-446655440099/screenshot.png",
+  }
+  const pdf: ComposerAttachment = {
+    id: "pdf-1",
+    kind: "local_file",
+    name: "spec.pdf",
+    mimeType: "application/pdf",
+    size: pdfBytes.byteLength,
+    bytes: pdfBytes,
+    uploadedUri: "file:///tmp/session-attachments/.drafts/550e8400-e29b-41d4-a716-446655440098/spec.pdf",
+  }
+  expect(previewPromptContent("Check both", [draftImg, pdf])).toEqual([
+    { type: "image", mimeType: "image/png", data: bytesToBase64(pngBytes) },
+    { type: "resource_link", uri: pdf.uploadedUri, name: "spec.pdf", mimeType: "application/pdf", size: pdfBytes.byteLength },
+    { type: "text", text: "Check both" },
+  ])
+})
+
+test("invalidateDraftAttachmentUploads clears only draft-scoped local_file upload metadata", () => {
+  const draftItem: Extract<ComposerAttachment, { kind: "local_file" }> = {
+    id: "draft-1",
+    kind: "local_file",
+    name: "photo.png",
+    mimeType: "image/png",
+    size: 4,
+    bytes: new Uint8Array([1, 2, 3, 4]),
+    uploadedUri: "file:///tmp/session-attachments/.drafts/550e8400-e29b-41d4-a716-446655440097/photo.png",
+    uploadedTargetKey: "local:",
+    attachmentGrant: "draft-grant",
+  }
+  const sessionItem: Extract<ComposerAttachment, { kind: "local_file" }> = {
+    id: "session-1",
+    kind: "local_file",
+    name: "doc.png",
+    mimeType: "image/png",
+    size: 4,
+    bytes: new Uint8Array([1, 2, 3, 4]),
+    uploadedUri: "file:///tmp/session-attachments/42/doc.png",
+    uploadedTargetKey: "local:",
+    attachmentGrant: "session-grant",
+  }
+  expect(invalidateDraftAttachmentUploads([draftItem, sessionItem])).toBe(true)
+  expect(draftItem.uploadedUri).toBeUndefined()
+  expect(draftItem.uploadedTargetKey).toBeUndefined()
+  expect(draftItem.attachmentGrant).toBeUndefined()
+  expect(sessionItem.uploadedUri).toBe("file:///tmp/session-attachments/42/doc.png")
+  expect(sessionItem.attachmentGrant).toBe("session-grant")
+  expect(invalidateDraftAttachmentUploads([sessionItem])).toBe(false)
 })

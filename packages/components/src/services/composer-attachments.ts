@@ -94,6 +94,24 @@ export function cancelAttachmentUpload(id: string): void {
   uploadStates.delete(id)
 }
 
+function isDraftAttachmentUri(uri: string | undefined): boolean {
+  return Boolean(uri && /^file:/iu.test(uri) && /(?:^|\/)session-attachments\/\.drafts\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\//iu.test(uri))
+}
+
+export function invalidateDraftAttachmentUploads(attachments: readonly ComposerAttachment[]): boolean {
+  let invalidated = false
+  for (const item of attachments) {
+    if (item.kind !== "local_file") continue
+    if (!isDraftAttachmentUri(item.uploadedUri ?? uploadStates.get(item.id)?.uri)) continue
+    cancelAttachmentUpload(item.id)
+    item.uploadedUri = undefined
+    item.uploadedTargetKey = undefined
+    item.attachmentGrant = undefined
+    invalidated = true
+  }
+  return invalidated
+}
+
 async function startAttachmentUpload(
   item: Extract<ComposerAttachment, { kind: "local_file" }>,
   target: FileTarget,
@@ -106,6 +124,7 @@ async function startAttachmentUpload(
   if (item.uploadedTargetKey && item.uploadedTargetKey !== targetKey) {
     item.uploadedUri = undefined
     item.uploadedTargetKey = undefined
+    item.attachmentGrant = undefined
   }
   const controller = new AbortController()
   const state: AttachmentUploadState = reactive({
@@ -156,6 +175,7 @@ export function retryAttachmentUpload(params: {
   if (!params.target || !key || !params.filesApi?.uploadAttachment) return
   params.item.uploadedUri = undefined
   params.item.uploadedTargetKey = undefined
+  params.item.attachmentGrant = undefined
   void startAttachmentUpload(params.item, params.target, key, params.sessionId, params.filesApi)
 }
 
@@ -359,10 +379,31 @@ export function workspaceReusedAttachments(attachments: readonly ComposerAttachm
   return refs
 }
 
+const MAX_OPTIMISTIC_INLINE_IMAGE_BYTES = 8 * 1024 * 1024
+
+function localFileImageMime(item: Extract<ComposerAttachment, { kind: "local_file" }>): string | undefined {
+  const explicit = item.mimeType?.split(";")[0]?.trim().toLowerCase()
+  if (explicit) return explicit in IMAGE_EXTENSIONS ? explicit : undefined
+  const extension = item.name.match(/\.[a-z0-9]+$/iu)?.[0]?.toLowerCase()
+  if (!extension) return undefined
+  if (extension === ".jpeg") return "image/jpeg"
+  for (const [mime, ext] of Object.entries(IMAGE_EXTENSIONS)) {
+    if (ext === extension) return mime
+  }
+  return undefined
+}
+
 export function previewPromptContent(draft: string, attachments: readonly ComposerAttachment[]): AgentInput["content"] {
   const blocks: AgentInput["content"] = []
   for (const item of attachments) {
     if (item.kind === "stored_workspace") continue
+    if (item.kind === "local_file" && item.bytes.byteLength > 0 && item.bytes.byteLength <= MAX_OPTIMISTIC_INLINE_IMAGE_BYTES) {
+      const mimeType = localFileImageMime(item)
+      if (mimeType) {
+        blocks.push({ type: "image", mimeType, data: bytesToBase64(item.bytes) })
+        continue
+      }
+    }
     blocks.push(...attachmentToBlocks(item))
   }
   if (draft.trim()) blocks.push({ type: "text", text: draft })
@@ -381,7 +422,10 @@ export async function buildPromptContent(params: {
     if (item.kind === "stored_workspace") continue
     if (item.kind === "local_file" && !item.uploadedUri) {
       if (!params.filesApi?.uploadAttachment || !params.target) throw new Error("File transfer is unavailable for this machine.")
-      item.uploadedUri = (await params.filesApi.uploadAttachment({ target: params.target, sessionId: params.sessionId, name: item.name, data: item.bytes })).uri
+      const uploaded = await params.filesApi.uploadAttachment({ target: params.target, sessionId: params.sessionId, name: item.name, data: item.bytes })
+      item.uploadedUri = uploaded.uri
+      item.uploadedTargetKey = attachmentTargetKey(params.target)
+      item.attachmentGrant = uploaded.attachmentGrant
     }
     blocks.push(...attachmentToBlocks(item, item.kind === "local_file" ? item.uploadedUri : undefined))
   }

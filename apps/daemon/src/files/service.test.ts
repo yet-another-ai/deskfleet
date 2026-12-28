@@ -311,7 +311,7 @@ test("SessionAttachments stages draft uploads, adopts them into the Session dire
   const second = adopted[1] as { type: "resource_link"; uri: string }
   assert.equal(fileURLToPath(first.uri), join(await attachments.directory("12"), "clip.mp4"))
   assert.deepEqual(await readFile(fileURLToPath(first.uri)), payload)
-  await assert.rejects(readdir(draftDir), { code: "ENOENT" })
+  assert.deepEqual(await readFile(stagedPath), payload)
   assert.equal(second.uri, pathToFileURL(externalPath).href)
 })
 

@@ -1,7 +1,7 @@
 import { createHmac, randomBytes } from "node:crypto"
 import { constants } from "node:fs"
-import { copyFile, link, lstat, mkdir, open, readdir, realpath, rm, rmdir, unlink } from "node:fs/promises"
-import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path"
+import { copyFile, link, lstat, mkdir, open, readdir, realpath, rm } from "node:fs/promises"
+import { basename, extname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import type { ContentBlock } from "@agentclientprotocol/sdk/unstable"
 
@@ -136,28 +136,45 @@ export class SessionAttachments {
     }
   }
 
-  /** Move pre-uploaded draft files into the Session's attachment directory before recording input. */
+  #draftRelativeParts(root: string, candidate: string): [string, string] | undefined {
+    const rel = relative(root, candidate)
+    if (!rel || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return undefined
+    const parts = rel.split(sep)
+    if (parts.length !== 2 || !DRAFT_ID.test(parts[0]!) || !parts[1]) return undefined
+    return [parts[0]!, parts[1]!]
+  }
+
+  /** Link or copy pre-uploaded draft files into the Session's attachment directory before recording input. */
   async adoptDrafts(sessionId: string, content: ContentBlock[]): Promise<ContentBlock[]> {
+    await this.#sweepExpiredDrafts()
     const draftsRoot = await realpath(this.#draftsDirectory).catch(() => undefined)
-    if (!draftsRoot) return content
+    const sessionRoot = draftsRoot ? undefined : await realpath(this.#directory).catch(() => undefined)
+    const expectedDraftsRoot = draftsRoot ?? (sessionRoot ? join(sessionRoot, ".drafts") : this.#draftsDirectory)
     const adopted: ContentBlock[] = []
     for (const block of content) {
       if (block.type !== "resource_link" || !/^file:/iu.test(block.uri)) { adopted.push(block); continue }
       const rawPath = (() => { try { return fileURLToPath(block.uri, { windows: process.platform === "win32" }) } catch { return undefined } })()
-      const canonical = rawPath ? await realpath(rawPath).catch(() => undefined) : undefined
-      const rel = canonical ? relative(draftsRoot, canonical) : ""
-      const parts = rel.split(sep)
-      const info = canonical && rel && !rel.startsWith(`..${sep}`) && rel !== ".." && !isAbsolute(rel) && parts.length === 2 && DRAFT_ID.test(parts[0]!)
-        ? await lstat(canonical).catch(() => undefined) : undefined
-      if (!canonical || !info?.isFile()) { adopted.push(block); continue }
-      const saved = await this.#createUnique(sessionId, block.name || parts[1]!, async destPath => {
+      const requestedDraft = rawPath
+        ? (this.#draftRelativeParts(expectedDraftsRoot, rawPath) ?? this.#draftRelativeParts(this.#draftsDirectory, rawPath))
+        : undefined
+      const canonical = rawPath && draftsRoot ? await realpath(rawPath).catch(() => undefined) : undefined
+      const parts = canonical && draftsRoot ? this.#draftRelativeParts(draftsRoot, canonical) : undefined
+      const info = canonical && parts ? await lstat(canonical).catch(() => undefined) : undefined
+      if (!canonical || !parts || !info?.isFile()) {
+        if (requestedDraft) {
+          throw new Error(`Draft attachment is no longer available: ${block.name || requestedDraft[1]}`)
+        }
+        adopted.push(block)
+        continue
+      }
+      // Retain the staged .drafts entry until #sweepExpiredDrafts() expires it so concurrent
+      // optimistic previews and retried submissions do not race with an immediate unlink.
+      const saved = await this.#createUnique(sessionId, block.name || parts[1], async destPath => {
         try { await link(canonical, destPath) }
         catch (error) {
           if ((error as NodeJS.ErrnoException).code === "EEXIST") throw error
           await copyFile(canonical, destPath, constants.COPYFILE_EXCL)
         }
-        await unlink(canonical).catch(() => {})
-        await rmdir(dirname(canonical)).catch(() => {})
       })
       adopted.push({ ...block, uri: saved.uri, name: saved.name, size: info.size })
     }

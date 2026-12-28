@@ -2361,7 +2361,8 @@ test("deferStartup creates a provisioning Session immediately and adopts staged 
   const adoptedPath = fileURLToPath(adoptedLink.uri)
   assert.notEqual(adoptedPath, stagedFile)
   assert.deepEqual(await readFile(adoptedPath), stagedBytes)
-  await assert.rejects(readdir(draftDir), { code: "ENOENT" })
+  // Staged draft remains readable until stale-draft TTL cleanup so optimistic previews do not race ENOENT (#1068).
+  assert.deepEqual(await readFile(stagedFile), stagedBytes)
   assert.deepEqual(f.provider.promptConfigurations.at(-1), { model: "second", effort: "low" })
 })
 
