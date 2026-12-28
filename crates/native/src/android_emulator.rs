@@ -18,6 +18,9 @@ use deskfleet_encoder::{Codec, Encoder, EncoderConfig, EncoderError, H264Profile
 use parking_lot::Mutex;
 use tokio::sync::OnceCell;
 
+use crate::android_emulator_state::{
+    LiveOrientationLease, LiveOrientationTracker, SpawnedRegistry,
+};
 use crate::media::{
     DesktopConfig, MediaError, Packet, budget::CaptureBudget, pipeline::CaptureBatch,
 };
@@ -42,53 +45,6 @@ pub struct AndroidEmulatorInfo {
     pub codecs: Vec<String>,
 }
 
-/// Tracks DeskFleet-spawned emulator handles together with the shutdown
-/// generation under one lock so `start_once` cannot commit a process after
-/// [`stop_all_emulators`] has begun draining.
-struct SpawnedRegistry<T> {
-    generation: u64,
-    emulators: HashMap<String, T>,
-}
-
-impl<T> Default for SpawnedRegistry<T> {
-    fn default() -> Self {
-        Self {
-            generation: 0,
-            emulators: HashMap::new(),
-        }
-    }
-}
-
-impl<T> SpawnedRegistry<T> {
-    fn generation(&self) -> u64 {
-        self.generation
-    }
-
-    fn insert_if_current(&mut self, start_gen: u64, key: String, value: T) -> Result<Option<T>, T> {
-        if self.generation != start_gen {
-            return Err(value);
-        }
-        Ok(self.emulators.insert(key, value))
-    }
-
-    fn take_matching(&mut self, id: &str, matches: impl Fn(&T) -> bool) -> Option<(String, T)> {
-        if let Some(emu) = self.emulators.remove(id) {
-            return Some((id.to_owned(), emu));
-        }
-        let matched_key = self
-            .emulators
-            .iter()
-            .find(|(_, emu)| matches(emu))
-            .map(|(k, _)| k.clone());
-        matched_key.and_then(|key| self.emulators.remove(&key).map(|emu| (key, emu)))
-    }
-
-    fn drain_for_shutdown(&mut self) -> Vec<(String, T)> {
-        self.generation = self.generation.wrapping_add(1);
-        self.emulators.drain().collect()
-    }
-}
-
 /// Keeps DeskFleet-spawned emulator handles alive until explicitly stopped or
 /// [`stop_all_emulators`] runs on daemon shutdown.
 static SPAWNED: LazyLock<Mutex<SpawnedRegistry<Emulator>>> =
@@ -100,69 +56,6 @@ static ROTATION_STEP: LazyLock<Mutex<HashMap<String, u8>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 pub(super) static LIVE_ORIENTATION: LazyLock<LiveOrientationTracker> =
     LazyLock::new(LiveOrientationTracker::default);
-
-#[derive(Debug, Default)]
-struct LiveOrientationEntry {
-    active_captures: usize,
-    landscape: Option<bool>,
-}
-
-/// Ref-counted live orientation state scoped to active [`EmulatorCapture`] sessions.
-#[derive(Default)]
-pub(super) struct LiveOrientationTracker {
-    entries: Mutex<HashMap<String, LiveOrientationEntry>>,
-}
-
-impl LiveOrientationTracker {
-    pub(super) fn acquire(&'static self, emulator_id: String) -> LiveOrientationLease {
-        let mut entries = self.entries.lock();
-        entries
-            .entry(emulator_id.clone())
-            .or_default()
-            .active_captures += 1;
-        LiveOrientationLease {
-            tracker: self,
-            emulator_id,
-        }
-    }
-
-    pub(super) fn set_landscape(&self, emulator_id: &str, landscape: bool) {
-        let mut entries = self.entries.lock();
-        if let Some(entry) = entries.get_mut(emulator_id)
-            && entry.active_captures > 0
-        {
-            entry.landscape = Some(landscape);
-        }
-    }
-
-    pub(super) fn is_landscape(&self, emulator_id: &str) -> Option<bool> {
-        self.entries
-            .lock()
-            .get(emulator_id)
-            .and_then(|entry| entry.landscape)
-    }
-
-    fn release(&self, emulator_id: &str) {
-        let mut entries = self.entries.lock();
-        if let Some(entry) = entries.get_mut(emulator_id) {
-            entry.active_captures = entry.active_captures.saturating_sub(1);
-            if entry.active_captures == 0 {
-                entries.remove(emulator_id);
-            }
-        }
-    }
-}
-
-pub(super) struct LiveOrientationLease {
-    tracker: &'static LiveOrientationTracker,
-    emulator_id: String,
-}
-
-impl Drop for LiveOrientationLease {
-    fn drop(&mut self) {
-        self.tracker.release(&self.emulator_id);
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SdkErrorKind {
@@ -622,7 +515,7 @@ pub(crate) struct EmulatorCapture {
     slot: Arc<FrameSlot>,
     stop_flag: Arc<AtomicBool>,
     task: Option<tokio::task::JoinHandle<()>>,
-    orientation_lease: Option<LiveOrientationLease>,
+    orientation_lease: Option<LiveOrientationLease<'static>>,
     uploader: BgraFrameUploader,
     encoder: Option<Encoder>,
     retained: Option<Frame>,

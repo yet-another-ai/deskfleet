@@ -2,25 +2,29 @@
 // Disconnecting one viewer preserves live orientation for remaining viewers,
 // dropping the final lease clears state, and late frames cannot resurrect it.
 module native_emulator_orientation {
+  var op: str
   var leases: Set[int]
   var landscape: str
 
-  action init = all { leases' = Set(), landscape' = "none" }
+  action init = all { op' = "init", leases' = Set(), landscape' = "none" }
 
   action acquire(id: int): bool = all {
     not(leases.contains(id)),
+    op' = if (id == 1) "acquire_1" else "acquire_2",
     leases' = leases.union(Set(id)),
     landscape' = landscape,
   }
 
   action set_landscape(value: str): bool = all {
     value.in(Set("portrait", "landscape")),
+    op' = if (value == "portrait") "set_portrait" else "set_landscape",
     leases' = leases,
     landscape' = if (leases == Set()) "none" else value,
   }
 
   action release(id: int): bool = all {
     leases.contains(id),
+    op' = if (id == 1) "release_1" else "release_2",
     leases' = leases.exclude(Set(id)),
     landscape' = if (leases == Set(id)) "none" else landscape,
   }
@@ -32,7 +36,7 @@ module native_emulator_orientation {
     set_landscape("landscape"),
     release(1),
     release(2),
-    all { leases' = leases, landscape' = landscape },
+    all { op' = "stutter", leases' = leases, landscape' = landscape },
   }
 
   val inv_idle_has_no_orientation = leases != Set() or landscape == "none"

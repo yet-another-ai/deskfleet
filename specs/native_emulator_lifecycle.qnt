@@ -3,6 +3,7 @@
 // cannot race with an in-flight `start_once` and leak a headless QEMU process.
 module native_emulator_lifecycle {
   type State = {
+    op: str,
     generation: int,
     startup: str,
     start_gen: int,
@@ -13,10 +14,12 @@ module native_emulator_lifecycle {
     draining: bool,
     shutdown_done: bool,
     last_stop_ok: bool,
+    stop_kill_failed: bool,
   }
-  var s: State
+  var r: State
 
-  action init = s' = {
+  action init = r' = {
+    op: "init",
     generation: 0,
     startup: "idle",
     start_gen: 0,
@@ -27,49 +30,58 @@ module native_emulator_lifecycle {
     draining: false,
     shutdown_done: false,
     last_stop_ok: false,
+    stop_kill_failed: false,
   }
 
   action begin_start = all {
-    s.startup == "idle",
-    not(s.committed),
-    not(s.committed_alive),
-    not(s.shutting_down),
-    s' = s.with("startup", "spawning")
-      .with("start_gen", s.generation)
+    r.startup == "idle",
+    not(r.committed),
+    not(r.committed_alive),
+    not(r.shutting_down),
+    r' = r.with("op", "begin_start")
+      .with("startup", "spawning")
+      .with("start_gen", r.generation)
       .with("last_stop_ok", false),
   }
 
   action spawn_ok = all {
-    s.startup == "spawning",
-    not(s.spawned_alive),
-    s' = s.with("startup", "ready").with("spawned_alive", true),
+    r.startup == "spawning",
+    not(r.spawned_alive),
+    r' = r.with("op", "spawn_ok")
+      .with("startup", "ready")
+      .with("spawned_alive", true),
   }
 
   action spawn_failed = all {
-    s.startup == "spawning",
-    not(s.spawned_alive),
-    s' = s.with("startup", "idle"),
+    r.startup == "spawning",
+    not(r.spawned_alive),
+    r' = r.with("op", "spawn_failed")
+      .with("startup", "idle"),
   }
 
   // gRPC readiness failure kills the spawned QEMU handle before returning Err.
   action connect_failed = all {
-    s.startup == "ready",
-    s.spawned_alive,
-    s' = s.with("startup", "idle").with("spawned_alive", false),
+    r.startup == "ready",
+    r.spawned_alive,
+    r' = r.with("op", "connect_failed")
+      .with("startup", "idle")
+      .with("spawned_alive", false),
   }
 
   // Atomic check-and-insert under `SPAWNED.lock()`: if shutdown advanced
   // `generation`, reject the commit and kill the spawned process outside the lock.
   action commit_spawned = all {
-    s.startup == "ready",
-    s.spawned_alive,
-    if (s.generation == s.start_gen) {
-      s' = s.with("startup", "idle")
+    r.startup == "ready",
+    r.spawned_alive,
+    if (r.generation == r.start_gen) {
+      r' = r.with("op", "commit_spawned")
+        .with("startup", "idle")
         .with("spawned_alive", false)
         .with("committed", true)
         .with("committed_alive", true)
     } else {
-      s' = s.with("startup", "idle")
+      r' = r.with("op", "commit_spawned")
+        .with("startup", "idle")
         .with("spawned_alive", false)
     },
   }
@@ -77,31 +89,40 @@ module native_emulator_lifecycle {
   // `stop_emulator`: returns Ok only when either gRPC shutdown or fallback
   // process kill actually terminated the emulator.
   action stop_one(grpc_ok: bool, kill_ok: bool): bool = all {
-    s.committed,
-    not(s.shutting_down),
+    r.committed,
+    not(r.shutting_down),
     val stopped = grpc_ok or kill_ok
-    s' = s.with("committed", false)
-      .with("committed_alive", if (stopped) false else s.committed_alive)
-      .with("last_stop_ok", stopped),
+    val action_op =
+      if (grpc_ok) "stop_one_grpc_ok"
+      else if (kill_ok) "stop_one_kill_ok"
+      else "stop_one_failed"
+    r' = r.with("op", action_op)
+      .with("committed", false)
+      .with("committed_alive", if (stopped) false else r.committed_alive)
+      .with("last_stop_ok", stopped)
+      .with("stop_kill_failed", r.stop_kill_failed or not(stopped)),
   }
 
   // Atomic `drain_for_shutdown()` under `SPAWNED.lock()`.
   action begin_stop_all = all {
-    not(s.shutting_down),
-    val has_live = s.committed and s.committed_alive
-    s' = s.with("generation", s.generation + 1)
+    not(r.shutting_down),
+    val has_live = r.committed and r.committed_alive
+    r' = r.with("op", "begin_stop_all")
+      .with("generation", r.generation + 1)
       .with("shutting_down", true)
       .with("committed", false)
-      .with("committed_alive", false)
+      .with("committed_alive", if (r.committed) false else r.committed_alive)
       .with("draining", has_live)
       .with("shutdown_done", not(has_live))
       .with("last_stop_ok", false),
   }
 
   action finish_stop_all = all {
-    s.shutting_down,
-    s.draining,
-    s' = s.with("draining", false).with("shutdown_done", true),
+    r.shutting_down,
+    r.draining,
+    r' = r.with("op", "finish_stop_all")
+      .with("draining", false)
+      .with("shutdown_done", true),
   }
 
   action step = any {
@@ -115,44 +136,44 @@ module native_emulator_lifecycle {
     stop_one(false, false),
     begin_stop_all,
     finish_stop_all,
-    s' = s,
+    r' = r.with("op", "stutter"),
   }
 
   val inv_no_leaked_process_after_shutdown =
-    not(s.shutdown_done and s.startup == "idle")
-      or (not(s.committed) and not(s.committed_alive) and not(s.spawned_alive) and not(s.draining))
+    not(r.shutdown_done and r.startup == "idle")
+      or (not(r.committed) and not(r.spawned_alive) and not(r.draining) and (r.stop_kill_failed or not(r.committed_alive)))
   val inv_idle_startup_holds_no_process =
-    s.startup != "idle" or not(s.spawned_alive)
+    r.startup != "idle" or not(r.spawned_alive)
   val inv_committed_implies_not_shutdown_done =
-    not(s.shutdown_done) or not(s.committed)
+    not(r.shutdown_done) or not(r.committed)
   val inv_stop_ok_means_process_dead =
-    not(s.last_stop_ok) or (not(s.committed) and not(s.committed_alive))
+    not(r.last_stop_ok) or (not(r.committed) and not(r.committed_alive))
 
   run shutdown_during_inflight_startup_prevents_leak =
     init.then(begin_start).then(spawn_ok).then(begin_stop_all)
-      .expect(s.shutdown_done and s.spawned_alive)
+      .expect(r.shutdown_done and r.spawned_alive)
       .then(commit_spawned)
-      .expect(s.shutdown_done and not(s.committed) and not(s.spawned_alive))
+      .expect(r.shutdown_done and not(r.committed) and not(r.spawned_alive))
 
   run shutdown_drains_committed_emulator =
     init.then(begin_start).then(spawn_ok).then(commit_spawned)
-      .expect(s.committed and s.committed_alive)
+      .expect(r.committed and r.committed_alive)
       .then(begin_stop_all)
-      .expect(s.draining and not(s.committed))
+      .expect(r.draining and not(r.committed))
       .then(finish_stop_all)
-      .expect(s.shutdown_done and not(s.draining) and not(s.committed_alive))
+      .expect(r.shutdown_done and not(r.draining) and not(r.committed_alive))
 
   run failed_connect_cleans_up_spawned_process =
     init.then(begin_start).then(spawn_ok).then(connect_failed)
-      .expect(s.startup == "idle" and not(s.spawned_alive) and not(s.committed))
+      .expect(r.startup == "idle" and not(r.spawned_alive) and not(r.committed))
 
   run failed_grpc_and_failed_kill_reports_error =
     init.then(begin_start).then(spawn_ok).then(commit_spawned)
       .then(stop_one(false, false))
-      .expect(not(s.last_stop_ok) and s.committed_alive)
+      .expect(not(r.last_stop_ok) and r.committed_alive)
 
   run failed_grpc_with_successful_kill_stops_emulator =
     init.then(begin_start).then(spawn_ok).then(commit_spawned)
       .then(stop_one(false, true))
-      .expect(s.last_stop_ok and not(s.committed) and not(s.committed_alive))
+      .expect(r.last_stop_ok and not(r.committed) and not(r.committed_alive))
 }

@@ -13,14 +13,7 @@ use tokio::task::JoinSet;
 use tokio::time::timeout;
 
 use super::{CONNECT_TIMEOUT, LIVE_ORIENTATION, connect_by_id};
-
-fn touch_dimensions(fallback_dims: (u32, u32), live_landscape: Option<bool>) -> (u32, u32) {
-    let (fw, fh) = fallback_dims;
-    match live_landscape {
-        Some(landscape) if landscape != (fw > fh) => (fh, fw),
-        _ => (fw, fh),
-    }
-}
+use crate::android_emulator_state::touch_dimensions;
 
 const INPUT_RPC_TIMEOUT: Duration = Duration::from_secs(1);
 

@@ -2,6 +2,8 @@
 export const rustReplayModels = [
   "grant_lifecycle",
   "mux_streams",
+  "native_emulator_lifecycle",
+  "native_emulator_orientation",
   "route_fence",
   "rpc_replacement",
   "server_inbox_progress",
