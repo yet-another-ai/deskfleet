@@ -71,7 +71,7 @@ test("loads the exact off-window hit, returns to the tail, then updates live mat
     view.events = view.hasLater ? earlier : latest
     return true
   })
-  const pane = await mountPane([], "30", { view, store: { pageHistory, scanHistory, finishPrint: vi.fn(), setHistoryAnchor: vi.fn() } })
+  const pane = await mountPane([], "30", { view, store: { pageHistory, scanHistory, finishPrint: vi.fn() } })
   ctrlF(); await flushPromises()
   const bar = pane.get("[data-session-search-bar]")
   const input = bar.get("input")
@@ -114,7 +114,7 @@ test.each(["close", "reverse", "retry"])("search page navigation respects reader
     return true
   })
   const pane = await mountPane([], "30", { view, store: {
-    pageHistory, finishPrint: vi.fn(), scanHistory: async (_, visit) => { visit([agentEvent(1, "input", hit)]) }, setHistoryAnchor: vi.fn(),
+    pageHistory, finishPrint: vi.fn(), scanHistory: async (_, visit) => { visit([agentEvent(1, "input", hit)]) },
   } })
   ctrlF(); await flushPromises()
   const input = pane.get("[data-session-search-bar] input")
@@ -154,7 +154,7 @@ test("a cached preview waits for the authoritative suffix before restoring the r
     bottom: false, top: 230, anchor: { row: "input-40", seq: "2", offset: -17 },
   }
   await mountPane([], "30", { view, store: {
-    pageHistory, finishPrint: vi.fn(), scanHistory: vi.fn(), setHistoryAnchor: vi.fn(),
+    pageHistory, finishPrint: vi.fn(), scanHistory: vi.fn(),
   } })
   expect(pageHistory).not.toHaveBeenCalled()
   view.historySeq = "40"
@@ -174,10 +174,9 @@ async function shortHistory() {
     historySeq: "3", snapshotSeq: "3", hasEarlier: true, hasLater: true, paging: false,
   })
   const pageHistory = vi.fn<ConversationHistory["store"]["pageHistory"]>().mockResolvedValue(true)
-  const setHistoryAnchor = vi.fn<ConversationHistory["store"]["setHistoryAnchor"]>()
-  const pane = await mountPane([], "30", { view, store: { pageHistory, finishPrint: vi.fn(), scanHistory: vi.fn(), setHistoryAnchor } })
+  const pane = await mountPane([], "30", { view, store: { pageHistory, finishPrint: vi.fn(), scanHistory: vi.fn() } })
   const root = pane.get<HTMLElement>("[data-session-scroll-viewport]")
-  return { view, pane, root, pageHistory, setHistoryAnchor }
+  return { view, pane, root, pageHistory }
 }
 
 function observeTranscriptRows() {
@@ -353,7 +352,7 @@ test.each([
 async function wheelToLastPage(height: number) {
   const reading = useConversationReadingStore().session("30")
   reading.scroll = { top: 0, bottom: false, anchor: { row: "input-40", seq: "2", offset: 0 } }
-  const { view, pane, root, pageHistory, setHistoryAnchor } = await shortHistory()
+  const { view, pane, root, pageHistory } = await shortHistory()
   const row = root.get("[data-conversation-row]").element
   vi.spyOn(row, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 400, 80))
   Object.defineProperties(root.element, {
@@ -369,16 +368,14 @@ async function wheelToLastPage(height: number) {
   await root.trigger("wheel", { deltaY: 70 })
   await flushPromises()
   expect(pageHistory).toHaveBeenCalledWith("30", "later", undefined, expect.any(Function))
-  expect(setHistoryAnchor).toHaveBeenCalledWith("30", "2")
-  return { pane, root, reading, setHistoryAnchor }
+  return { pane, root, reading }
 }
 
 test("reaching a short last page resumes following and clears the reading anchor without a scroll event", async () => {
-  const { pane, reading, setHistoryAnchor } = await wheelToLastPage(600)
+  const { pane, reading } = await wheelToLastPage(600)
   expect(pane.find("[data-scroll-to-bottom]").exists()).toBe(false)
   expect(reading.scroll).toMatchObject({ top: 0, bottom: true })
   expect(reading.scroll?.anchor).toBeUndefined()
-  expect(setHistoryAnchor).toHaveBeenLastCalledWith("30", undefined)
 })
 
 test("a checkpoint gap at the live bottom exposes the latest action without moving the reader", async () => {
@@ -475,7 +472,7 @@ test("jumping to the attached live end supersedes an unresolved saved position",
   const reading = useConversationReadingStore().session("30")
   reading.scroll = { bottom: false, top: 230, anchor: { row: "input-40", seq: "2", offset: -17 } }
   const pane = await mountPane([], "30", { view, store: {
-    pageHistory, finishPrint: vi.fn(), scanHistory: vi.fn(), setHistoryAnchor: vi.fn(),
+    pageHistory, finishPrint: vi.fn(), scanHistory: vi.fn(),
   } })
   expect(view.paging).toBe(true)
   await pane.get("[data-scroll-to-bottom]").trigger("click")
@@ -539,7 +536,7 @@ test("dragging a text selection on a short page does not replace the selected co
   } finally { selection.removeAllRanges() }
 })
 
-test.each(["extend", "evict", "split", "reverse"])("reading ahead checks the current viewport before publishing (%s)", async action => {
+test.each(["extend", "reverse"])("reading ahead publishes only while scrolling in the requested direction (%s)", async action => {
   const { view, root, pageHistory } = await shortHistory()
   const next = agentInput({ id: "41", acceptedSeq: "3", state: "delivered" })
   view.snapshot.inputs.push(next)
@@ -551,12 +548,12 @@ test.each(["extend", "evict", "split", "reverse"])("reading ahead checks the cur
   vi.spyOn(viewport, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 600, 600))
   const rows = root.findAll("[data-conversation-row]")
   vi.spyOn(rows[0]!.element, "getBoundingClientRect").mockReturnValue(new DOMRect(0, -100, 600, 500))
-  const last = vi.spyOn(rows[1]!.element, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 700, 600, 600))
+  vi.spyOn(rows[1]!.element, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 700, 600, 600))
   const read = Promise.withResolvers<void>()
   let published = false
   pageHistory.mockImplementationOnce(async (_, _target, _prepare, mayPublish) => {
     await read.promise
-    published = mayPublish!(action === "split" ? "replace" : { first: "1", last: "2" })
+    published = mayPublish!()
     return published
   })
   for (const top of [1200, 700]) {
@@ -568,18 +565,9 @@ test.each(["extend", "evict", "split", "reverse"])("reading ahead checks the cur
   await root.trigger("scroll")
   expect(pageHistory).toHaveBeenCalledExactlyOnceWith("30", "earlier", undefined, expect.any(Function))
   if (action === "reverse") await root.trigger("wheel", { deltaY: 90 })
-  if (action === "evict") last.mockReturnValue(new DOMRect(0, 424, 600, 600))
   read.resolve()
   await flushPromises()
   expect(published).toBe(action === "extend")
-  if (action === "evict" || action === "split") {
-    viewport.scrollTop = 150
-    await root.trigger("scroll")
-    expect(pageHistory).toHaveBeenCalledTimes(1)
-    viewport.scrollTop = 0
-    await root.trigger("scroll")
-    expect(pageHistory).toHaveBeenCalledTimes(2)
-  }
 })
 
 test.each([700, 680])("a prepend does not page back when the first scroll event reports %i px", async top => {
@@ -598,7 +586,7 @@ test.each([700, 680])("a prepend does not page back when the first scroll event 
     view.hasLater = true
     return true
   })
-  const pane = await mountPane([], "30", { view, store: { pageHistory, finishPrint: vi.fn(), scanHistory: vi.fn(), setHistoryAnchor: vi.fn() } })
+  const pane = await mountPane([], "30", { view, store: { pageHistory, finishPrint: vi.fn(), scanHistory: vi.fn() } })
   const root = pane.get<HTMLElement>("[data-session-scroll-viewport]")
   Object.defineProperties(root.element, { clientHeight: { value: 600 }, scrollHeight: { value: 1300 } })
   root.element.scrollTop = 100

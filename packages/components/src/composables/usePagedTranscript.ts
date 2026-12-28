@@ -1,4 +1,4 @@
-import { useEventListener, useIntersectionObserver, useResizeObserver } from "@vueuse/core"
+import { useEventListener, useResizeObserver } from "@vueuse/core"
 import { shallowRef, watch, type Ref } from "vue"
 import { rememberRowHeight, type ConversationReading } from "../stores/conversation-reading.ts"
 
@@ -84,23 +84,19 @@ export function usePagedTranscript(
   useResizeObserver(() => [list.value?.parentElement, ...observed.value], entries => {
     if (!viewport.value?.clientHeight) return
     for (const entry of entries) {
-      const id = (entry.target as HTMLElement).dataset.conversationRow
+      const row = entry.target as HTMLElement
+      const id = row.dataset.conversationRow
       const height = entry.borderBoxSize[0]?.blockSize ?? entry.contentRect.height
-      if (id && height) rememberRowHeight(reading.value.rowHeights, id, height)
+      if (!id || !height) continue
+      rememberRowHeight(reading.value.rowHeights, id, height)
+      // Let the browser skip offscreen rows only after their first real layout.
+      if (!row.style.containIntrinsicBlockSize) {
+        row.style.containIntrinsicBlockSize = `auto ${height}px`
+        row.dataset.conversationMeasured = ""
+      }
     }
     compensate()
     track()
   }, { box: "border-box" })
-  // Opt in only once the browser has laid the row out offscreen. The
-  // measured fallback keeps its space until the UA remembers its own size.
-  useIntersectionObserver(() => observed.value.filter(row => !row.style.containIntrinsicBlockSize), (entries, observer) => {
-    for (const entry of entries) {
-      if (entry.isIntersecting || !entry.boundingClientRect.height) continue
-      const row = entry.target as HTMLElement
-      row.style.containIntrinsicBlockSize = `auto ${entry.boundingClientRect.height}px`
-      row.dataset.conversationMeasured = ""
-      observer.unobserve(row)
-    }
-  }, { root: viewport })
   return { track, rowAt, inputAt }
 }

@@ -16,7 +16,7 @@ export function capturePageOffset(root: HTMLElement, direction: "earlier" | "lat
   // Only the joining response can tell us how far its text moved. An
   // earlier input can still be visible without moving at all.
   const top = root.scrollTop
-  const row = [...root.querySelectorAll<HTMLElement>("[data-conversation-row]")].find(el => el.dataset.conversationRow === rowId)
+  const row = root.querySelector<HTMLElement>(`[data-conversation-row="${CSS.escape(rowId)}"]`)
   if (!row) return () => top
   const bounds = root.getBoundingClientRect()
   const markers = "[data-conversation-entry], [data-activity-group]"

@@ -3384,7 +3384,7 @@ test.each(["earlier", "later"] as const)("a mounted reader never replaces a spli
   if (direction === "later") expect(await store.pageHistory("30", { seq: "1" })).toBe(true)
   for (let n = 0; n < 8 && current.events.length < events.length; n++) {
     const previous = current.events.length
-    expect(await store.pageHistory("30", direction, undefined, change => change !== "replace")).toBe(true)
+    expect(await store.pageHistory("30", direction)).toBe(true)
     const added = direction === "earlier" ? current.events.slice(0, -previous) : current.events.slice(previous)
     expect(added.length).toBeGreaterThan(0)
     expect(added.reduce((sum, event) => sum + eventBytes(event), 0)).toBeLessThanOrEqual(readerBytes)

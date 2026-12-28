@@ -149,10 +149,11 @@ test.each(["earlier", "later"] as const)("paging %s cannot skip part of a long r
   view.hasEarlier = direction === "earlier"
   view.hasLater = direction === "later"
   const original = view.events
-  expect(await reader.pageHistory("30", direction, undefined, change => change !== "replace")).toBe(false)
+  let active = true
+  expect(await reader.pageHistory("30", direction, async () => { active = false }, () => active)).toBe(false)
   expect(view.events).toBe(original)
   expect(await reader.pageHistory("30", direction)).toBe(true)
-  expect(view.events.map(event => event.seq)).toContain(direction === "earlier" ? "6" : "25")
+  expect(view.events).toEqual(direction === "earlier" ? events.slice(0, 6) : events.slice(24))
   expect(view.events.reduce((bytes, event) => bytes + eventBytes(event), 0)).toBeLessThanOrEqual(readerBytes)
 })
 

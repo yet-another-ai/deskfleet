@@ -9,10 +9,6 @@ import type { useAgentSessionJournal } from "./agent-sessions-journal.ts"
 
 export type HistoryDestination = "earlier" | "later" | "fill" | "latest" | "all" | { seq: string }
 export type PreparePage = (events: readonly AgentEvent[], snapshot: AgentSnapshot, active: () => boolean, followsLive: boolean) => Promise<void>
-// Mounted readers extend the event range, including partial turns.
-// A bounded reader can also discard the joining row at a hard cut.
-export type PageChange = "replace" | { first: string; last: string }
-type MayPublish = (change?: PageChange) => boolean
 interface Options {
   views: Ref<Record<string, AgentSessionView>>
   journal: Pick<ReturnType<typeof useAgentSessionJournal>, "journalTail" | "ordered" | "showTail" | "previewAfter">
@@ -25,7 +21,7 @@ interface Options {
 
 /** Reader pages never populate the live journal or run command side effects. */
 export function useAgentHistoryWindow({ views, journal, cache, anchors, online, repairTail, range }: Options) {
-  const requests = new Map<string, { mayPublish?: MayPublish }>()
+  const requests = new Map<string, { mayPublish?: () => boolean }>()
   const printing = new Map<string, Pick<AgentSessionView, "events" | "hasEarlier" | "hasLater" | "historyAfter">>()
 
   function openRange(id: string, active: () => boolean): HistoryRange {
@@ -137,7 +133,7 @@ export function useAgentHistoryWindow({ views, journal, cache, anchors, online, 
     }
   }
 
-  async function pageHistory(id: string, destination: HistoryDestination, prepare?: PreparePage, mayPublish?: MayPublish): Promise<boolean> {
+  async function pageHistory(id: string, destination: HistoryDestination, prepare?: PreparePage, mayPublish?: () => boolean): Promise<boolean> {
     const current = views.value[id]
     if (!current?.snapshot || current.loading || current.syncing || current.error || current.printing) return false
     const fill = destination === "fill"
@@ -151,7 +147,7 @@ export function useAgentHistoryWindow({ views, journal, cache, anchors, online, 
     const token = { mayPublish }
     requests.set(id, token)
     const active = () => views.value[id] === current && requests.get(id) === token
-    const initialAnchor = anchors.get(id)
+    const initialAnchor = adjacent && !growing ? anchors.get(id) : undefined
     current.paging = true
     current.pageError = undefined
     try {
@@ -208,16 +204,17 @@ export function useAgentHistoryWindow({ views, journal, cache, anchors, online, 
       }
       const edges = turnEdges(snapshot, end)
       const displayed = toRaw(current.events)
-      const visible = displayed.slice(0, displayed.findLastIndex(event => sequenceCompare(event.seq, end) <= 0) + 1)
+      const count = adjacent ? displayed.findLastIndex(event => sequenceCompare(event.seq, end) <= 0) + 1 : 0
       // A disk preview can be entirely ahead of the replica's first event.
-      if (adjacent && !visible.length) return false
+      if (adjacent && !count) return false
+      const edge = displayed[target === "earlier" ? 0 : count - 1]
       let from: string, to: string
       if (target === "earlier") {
-        to = beforeEvent(visible[0]!)
+        to = beforeEvent(edge!)
         const stop = edges.findIndex(seq => sequenceCompare(seq, to) >= 0)
         from = edges[Math.max(0, stop - pageTurns)]!
       } else if (target === "later") {
-        from = visible.at(-1)!.seq
+        from = edge!.seq
         const start = edges.findIndex(seq => sequenceCompare(seq, from) > 0)
         to = start < 0 ? from : edges[Math.min(edges.length - 1, start + pageTurns - 1)]!
       } else {
@@ -239,69 +236,50 @@ export function useAgentHistoryWindow({ views, journal, cache, anchors, online, 
       const slice = await segment(read, from, to, target === "earlier" ? "tail" : target === "later" ? "head" : target)
       if (!read.active() || mayPublish?.() === false) return false
       const boundaries = new Set(edges)
-      // First bound the incoming turns *toward* the reader. If the nearest
-      // turn is huge, taking the far end would skip it on both directions.
-      let incoming = slice, expanded = slice
+      // Keep the end nearest the reader, even when a turn spans several reads.
+      const incoming = fill && !growing ? slice : await fitHistoryPage(boundaries, slice, target === "later", read.active)
+      if (!read.active()) return false
+      let expanded = incoming
       if (adjacent) {
-        if (!fill || growing) incoming = await fitHistoryPage(boundaries, slice, target === "later", read.active)
-        if (!read.active()) return false
+        const visible = displayed.length === count ? displayed : displayed.slice(0, count)
         expanded = target === "earlier" ? incoming.concat(visible) : visible.concat(incoming)
+      } else if (!incoming.some(event => event.seq === target.seq)) {
+        const stop = edges.findIndex(seq => sequenceCompare(seq, target.seq) >= 0)
+        const turn = slice.filter(event => sequenceCompare(event.seq, edges[stop - 1]!) > 0 && sequenceCompare(event.seq, edges[stop]!) <= 0)
+        expanded = await fitHistoryPage(boundaries, turn, false, read.active, target.seq)
+        if (!read.active() || !expanded.some(event => event.seq === target.seq)) return false
       }
-      // When filling a short viewport, fit from the existing window towards
-      // the incoming turns. Evicting the opposite edge would trigger a reverse
-      // page on the next render, even if the reader never moved.
-      const fromStart = fill ? target === "later" : target === "earlier"
-      const adjacentEvent = destination === "earlier" ? slice.at(-1) : destination === "later" ? slice[0] : undefined
-      const join = fromStart ? to : from
-      // An anchor moved by the user during preparation must survive a cut.
-      let next: AgentEvent[], anchor: string | undefined, releaseAnchor: boolean, change: PageChange | undefined
+      // A mounted pane keeps the whole expanded range. Only a bounded reader
+      // can cut the opposite edge and need a retry if its anchor moved.
+      let next = expanded, releaseAnchor = false, anchor: string | undefined
       do {
-        anchor = adjacent ? anchors.get(id) : undefined
-        // A mounted pane owns the rows already displayed. Only the incoming
-        // segment has a byte limit, even if the join falls inside a turn.
-        next = growing ? expanded : await fitHistoryPage(boundaries, expanded, fromStart, read.active, anchor)
-        if (!read.active()) return false
-        if (fill && next.length <= visible.length) return false
-        // Chunks of one response project to a single row keyed by its first
-        // event. Overlapping two different slices of that row loses the
-        // reading position. At a hard cut, meet exactly at the existing edge
-        // instead of repeating text or truncating a previously complete turn.
-        releaseAnchor = false
-        if (adjacentEvent && !growing) {
-          const cut = fromStart ? next.at(-1)!.seq : beforeEvent(next[0]!)
-          const stable = boundaries.has(join) && (next === expanded || (boundaries.has(cut) && next.includes(adjacentEvent)))
-          change = stable ? { first: next[0]!.seq, last: next.at(-1)!.seq } : "replace"
-          if (!stable && anchor === initialAnchor && next !== expanded) {
-            next = incoming
-            releaseAnchor = true
+        if (adjacent && !growing) {
+          // Fill from the existing window so it cannot evict the opposite edge.
+          const fromStart = fill ? target === "later" : target === "earlier"
+          anchor = anchors.get(id)
+          next = await fitHistoryPage(boundaries, expanded, fromStart, read.active, anchor)
+          if (!read.active()) return false
+          releaseAnchor = false
+          const neighbor = !fill && slice.at(fromStart ? -1 : 0)
+          if (neighbor && next !== expanded && anchor === initialAnchor) {
+            // Meet exactly at a split turn instead of repeating or skipping text.
+            const cut = fromStart ? next.at(-1)!.seq : beforeEvent(next[0]!)
+            releaseAnchor = !boundaries.has(fromStart ? to : from) || !boundaries.has(cut) || !next.includes(neighbor)
+            if (releaseAnchor) next = incoming
           }
         }
-        if (!adjacent && !next.some(event => event.seq === target.seq)) {
-          const stop = edges.findIndex(seq => sequenceCompare(seq, target.seq) >= 0)
-          const turn = expanded.filter(event => sequenceCompare(event.seq, edges[stop - 1]!) > 0 && sequenceCompare(event.seq, edges[stop]!) <= 0)
-          next = await fitHistoryPage(boundaries, turn, false, read.active, target.seq)
-          if (!read.active() || !next.some(event => event.seq === target.seq)) return false
-        }
+        if (fill && next.length <= count) return false
         if (prepare) await prepare(next, current.snapshot, read.active, next.at(-1)?.seq === end)
         if (!read.active()) return false
-      } while (adjacent && next !== expanded && anchor !== anchors.get(id))
+      } while (next !== expanded && anchor !== anchors.get(id))
       if (adjacent && growing !== !!current.readers) return false
-      if (growing) {
-        const edge = target === "earlier" ? 0 : -1
-        const now = toRaw(current.events)
-        if (now.at(edge)?.seq !== visible.at(edge)?.seq) return false
-        // The displayed tail can advance beyond even the journal's retention
-        // limit during preparation. Keep its commits and pending preview intact.
-        if (target === "earlier") {
-          if (incoming.at(-1)?.seq !== to) return false
-          if (now !== displayed || now.length !== visible.length) next = incoming.concat(now)
-        }
-        if (adjacentEvent) change = { first: next[0]!.seq, last: next.at(-1)!.seq }
-      }
-      // A reader can reverse within the same tall response without changing
-      // its sequence anchor. A late page must not take over that viewport.
-      if (mayPublish?.(change) === false) return false
+      const now = toRaw(current.events)
+      if (growing && now.at(target === "earlier" ? 0 : -1)?.seq !== edge?.seq) return false
+      if (growing && target === "earlier" && incoming.at(-1)?.seq !== to) return false
+      if (mayPublish?.() === false) return false
       if (growing && target === "earlier") {
+        // Keep live commits and previews that arrived during preparation.
+        if (now !== displayed || now.length !== count) next = incoming.concat(now)
         current.hasEarlier = next[0]!.seq !== "1"
         // A command can advance the checkpoint without a live notification.
         // Keep the missing event reachable via the forward repair path.

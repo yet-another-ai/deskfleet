@@ -96,15 +96,13 @@ let followHeight = 0
 let followingSpring: SpringScroll | undefined
 onScopeDispose(() => {
   clearTimeout(entryHighlightTimer)
-  followingSpring?.cancel()
-  followingSpring = undefined
+  cancelSpring()
 })
 
 function saveReading(id: string): void {
   if (scroller.value?.isConnected && !restoringScroll && !props.pauseFollow) {
     const anchor = followBottom.value ? undefined : id === props.readingId ? navigation.capture() : reading.session(id).scroll?.anchor
     reading.session(id).scroll = { top: scroller.value.scrollTop, bottom: followBottom.value, anchor }
-    if (id === props.readingId) navigation.remember(anchor)
   }
 }
 onBeforeUnmount(() => saveReading(props.readingId))
@@ -259,8 +257,7 @@ function restoreReading() {
 
 watchImmediate(() => props.readingId, (id, previous) => {
   if (previous) saveReading(previous)
-  followingSpring?.cancel()
-  followingSpring = undefined
+  cancelSpring()
   restoringScroll = true
   followTop = undefined
   activeEntry.value = undefined
