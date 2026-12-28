@@ -33,7 +33,6 @@ import { useMachineRuntimes } from "../../composables/useMachineRuntimes.ts"
 import { useOpenInNewWindow } from "../../composables/useOpenInNewWindow.ts"
 import { useSidebarFilter } from "../../composables/useSidebarFilter.ts"
 import { useSidebarFolders } from "../../composables/useSidebarFolders.ts"
-import { machineOrderGroup, sessionOrderGroup, useSidebarOrder, workspaceOrderGroup } from "../../composables/useSidebarOrder.ts"
 import { useWorkspaceAgentSummary } from "../../composables/useWorkspaceAgentSummary.ts"
 import { useAgentSessionsStore } from "../../stores/agent-sessions.ts"
 import { useFleetStore } from "../../stores/fleet.ts"
@@ -54,7 +53,6 @@ import SessionUnreadIndicator from "./SessionUnreadIndicator.vue"
 import SessionWorkingIndicator from "./SessionWorkingIndicator.vue"
 import MachineBatteryIndicator from "./MachineBatteryIndicator.vue"
 import { useSidebarReveal } from "./sidebar-locate.ts"
-import SidebarReorderRow from "./SidebarReorderRow.vue"
 import SidebarSessionRow from "./SidebarSessionRow.vue"
 import TreeLink from "./TreeLink.vue"
 
@@ -80,7 +78,6 @@ const client = useMachineClient()
 const runtimes = useMachineRuntimes()
 const sidebarFilter = useSidebarFilter()
 const sidebarFolders = useSidebarFolders()
-const sidebarOrder = useSidebarOrder()
 const hiddenWorkspaces = useHiddenWorkspaces()
 const saSummaryStore = useWorkspaceAgentSummary()
 
@@ -95,9 +92,6 @@ const canOpenDefaultWsWindow = computed(() => newWindow.canOpen({ mode: "workspa
 const duplicateMachine = computed(() => Boolean(account?.machines?.value.some(other => other.id !== props.machine.id && other.name === props.machine.name)))
 const selectedMachine = computed(() => !account || account.machineId.value === props.machine.id)
 const showingHidden = computed(() => hiddenWorkspaces.isShowingHidden(props.machine.id))
-const machineItems = computed(() => account?.machines?.value ?? fleet.machines)
-const workspaceGroup = computed(() => workspaceOrderGroup(props.machine.id))
-const sessionGroup = (workspaceId?: string) => sessionOrderGroup(props.machine.id, workspaceId)
 const unopened = computed(() => Boolean(runtimes && !runtimes.opened.has(props.machine.id)))
 
 const addingWorkspace = ref(false)
@@ -105,8 +99,8 @@ const openingTerminal = ref(false)
 const terminalError = ref<{ workspaceId: string; message: string } | null>(null)
 
 const visibleSession = (s: AgentSessionSummary) => s.archiveState === "active" || s.archiveState === "archiving"
-const activeOnly = (items: readonly AgentSessionSummary[], workspaceId?: string) =>
-  sidebarOrder.ordered(sessionGroup(workspaceId), items.filter(visibleSession).sort(compareSessionsByRecency))
+const activeOnly = (items: readonly AgentSessionSummary[]) =>
+  items.filter(visibleSession).sort(compareSessionsByRecency)
 
 // Catalog-only entries can belong to archived Sessions; wait for their metadata.
 const activeMachineSessions = computed(() => scope.value.allowsUnassignedSessions(props.machine.id) ? activeOnly(props.machine.sessions) : [])
@@ -126,16 +120,15 @@ const newProject = computed(() => {
   const currentProject = route.name === "workspace-agent" && selectedMachine.value ? route.params.workspaceId : undefined
   return { name: "new-project", query: { machine: props.machine.id, ...(account?.teamId.value && { team: account.teamId.value }), ...(typeof currentProject === "string" && { fromProject: currentProject }) } }
 })
-const workspaceItems = computed(() => sidebarOrder.ordered(
-  workspaceGroup.value,
+const workspaceItems = computed(() =>
   props.machine.workspaces.filter(workspace =>
     (!projectHome.value || !isPrivateAgentWorkspace(workspace))
     && scope.value.allowsWorkspace(props.machine.id, workspace.id),
   ),
-))
+)
 const activeWorkspaces = computed(() => workspaceItems.value.map(workspace => ({
   ...workspace,
-  allSessions: activeOnly(workspace.sessions, workspace.id),
+  allSessions: activeOnly(workspace.sessions),
 })))
 const visibleActiveWorkspaces = computed(() => workspaceScoped.value
   ? activeWorkspaces.value
@@ -203,13 +196,11 @@ watchEffect(() => {
 })
 
 // Pinned sessions appear solely in PinnedSessions above the tree to avoid duplicate rows.
-const unpinnedMachineSessions = computed(() => activeMachineSessions.value.filter(notPinned))
 const filterWorkspaces = (items: typeof activeWorkspaces.value) => {
   const summaryMap = sidebarSummary.value.workspaces
   const mapped = items.map(workspace => {
-    const unpinned = workspace.allSessions.filter(notPinned)
     const sessions = (summaryMap.get(workspace.id)?.matchedWorkers ?? []).filter(notPinned)
-    return { ...workspace, unpinnedSessions: unpinned, sessions }
+    return { ...workspace, sessions }
   })
   return filtering.value
     ? mapped.filter(workspace => Boolean(summaryMap.get(workspace.id)?.matchedSa || workspace.sessions.length > 0))
@@ -423,15 +414,10 @@ const machineSummaryUnknown = computed(() => sidebarSummary.value.unknown)
   >
     <div class="sidebar-sticky-header sidebar-sticky-machine" data-sidebar-sticky="machine">
       <UiContextMenu :label="machine.name" menu-class="min-w-48">
-        <SidebarReorderRow
-          v-slot="{ source }"
-          :group="machineOrderGroup"
-          :id="machine.id"
-          :items="machineItems"
+        <div
           class="group flex min-h-8 items-center rounded-lg py-1 pl-2.5 pr-1 ui-motion hover:bg-ui-hover"
         >
           <CollapsibleTrigger
-            v-bind="source"
             type="button"
             class="flex min-h-full min-w-0 flex-1 cursor-pointer items-center gap-1.5 pr-1 text-left text-[13px] font-medium text-ui-text-muted ui-motion group-hover:text-ui-text"
           >
@@ -529,7 +515,7 @@ const machineSummaryUnknown = computed(() => sidebarSummary.value.unknown)
               <ChevronRight :size="14" :stroke-width="1.75" class="ui-motion" :class="!collapsed && 'rotate-90'" aria-hidden="true" />
             </CollapsibleTrigger>
           </div>
-        </SidebarReorderRow>
+        </div>
         <template #menu>
           <UiMenuItem
             v-if="canOpenMachineWindow"
@@ -657,9 +643,9 @@ const machineSummaryUnknown = computed(() => sidebarSummary.value.unknown)
         </div>
         <div class="sidebar-sticky-fade sidebar-sticky-fade-folder" aria-hidden="true" />
         <CollapsibleContent as="ul" class="m-0 mt-1 flex list-none flex-col gap-1 p-0 empty:hidden">
-          <SidebarReorderRow v-for="session in visibleOf('', sessions)" :key="session.id" v-slot="{ source }" as="li" :group="sessionGroup()" :id="session.id" :items="unpinnedMachineSessions" class="sidebar-session-row" :data-sidebar-session="session.id" :data-sidebar-session-active="activeSessionId === session.id ? 'true' : undefined">
-            <SidebarSessionRow :machine-id="machine.id" :machine-name="machine.name" :session="session" :online="machine.online" :drag-source="source" :unread-override="sidebarSummary.workerUnreadById.get(session.id)" :working-override="sidebarSummary.workerWorkingById.get(session.id)" :to="sessionRoute(session.id, null)" />
-          </SidebarReorderRow>
+          <li v-for="session in visibleOf('', sessions)" :key="session.id" class="sidebar-session-row" :data-sidebar-session="session.id" :data-sidebar-session-active="activeSessionId === session.id ? 'true' : undefined">
+            <SidebarSessionRow :machine-id="machine.id" :machine-name="machine.name" :session="session" :online="machine.online" :unread-override="sidebarSummary.workerUnreadById.get(session.id)" :working-override="sidebarSummary.workerWorkingById.get(session.id)" :to="sessionRoute(session.id, null)" />
+          </li>
           <li v-if="sessions.length > MAX_VISIBLE_SESSIONS">
             <button type="button" class="ui-nav-item w-full pl-[41px] pr-2.5 text-left text-xs text-ui-text-faint hover:text-ui-text" @click="toggleGroup('')">
               {{ isGroupExpanded('') ? t('sidebar.showFewerSessions') : t('sidebar.showMoreSessions', { count: sessions.length - MAX_VISIBLE_SESSIONS }) }}
@@ -691,18 +677,12 @@ const machineSummaryUnknown = computed(() => sidebarSummary.value.unknown)
         >
           <div class="sidebar-sticky-header sidebar-sticky-folder" data-sidebar-sticky="folder">
             <WorkspaceContextMenu v-slot="{ openActions }" :workspace-id="workspace.id" :machine-id="machine.id" :name="workspace.name" :directories="workspace.directories" :trusted="workspace.trusted" :disabled="!machine.online || !fleet.canManageCatalog">
-              <SidebarReorderRow
-                v-slot="{ source }"
-                :group="workspaceGroup"
-                :id="workspace.id"
-                :items="visibleActiveWorkspaces"
-                :disabled="group.hidden"
+              <div
                 class="workspace-row group/ws flex min-h-8 items-center rounded-lg py-1 pl-4 pr-1 ui-motion"
                 :class="[group.hidden && 'border border-dashed border-ui-border-strong/70 opacity-75 hover:opacity-100', workspaceActive(workspace.id) ? 'ui-nav-active opacity-100 hover:bg-ui-accent/20' : 'hover:bg-ui-hover']"
               >
                 <component
                   :is="projectHome ? 'button' : CollapsibleTrigger"
-                  v-bind="source"
                   type="button"
                   :data-open-project="projectHome ? '' : undefined"
                   :title="projectHome ? workspace.directories[0]?.path : undefined"
@@ -736,7 +716,7 @@ const machineSummaryUnknown = computed(() => sidebarSummary.value.unknown)
                     <ChevronRight :size="14" :stroke-width="1.75" class="ui-motion" :class="open && 'rotate-90'" aria-hidden="true" />
                   </CollapsibleTrigger>
                 </div>
-              </SidebarReorderRow>
+              </div>
             </WorkspaceContextMenu>
           </div>
           <div class="sidebar-sticky-fade sidebar-sticky-fade-folder" aria-hidden="true" />
@@ -755,9 +735,9 @@ const machineSummaryUnknown = computed(() => sidebarSummary.value.unknown)
                 </UiContextMenu>
               </li>
             </template>
-            <SidebarReorderRow v-for="session in visibleOf(workspace.id, workspace.sessions)" :key="session.id" v-slot="{ source }" as="li" :group="sessionGroup(workspace.id)" :id="session.id" :items="workspace.unpinnedSessions" class="sidebar-session-row" :data-sidebar-session="session.id" :data-sidebar-session-active="activeSessionId === session.id ? 'true' : undefined">
-              <SidebarSessionRow :machine-id="machine.id" :machine-name="machine.name" :session="session" :online="machine.online" :project-worker="projectHome" :drag-source="source" :unread-override="sidebarSummary.workerUnreadById.get(session.id)" :working-override="sidebarSummary.workerWorkingById.get(session.id)" :to="sessionRoute(session.id, workspace.id)" />
-            </SidebarReorderRow>
+            <li v-for="session in visibleOf(workspace.id, workspace.sessions)" :key="session.id" class="sidebar-session-row" :data-sidebar-session="session.id" :data-sidebar-session-active="activeSessionId === session.id ? 'true' : undefined">
+              <SidebarSessionRow :machine-id="machine.id" :machine-name="machine.name" :session="session" :online="machine.online" :project-worker="projectHome" :unread-override="sidebarSummary.workerUnreadById.get(session.id)" :working-override="sidebarSummary.workerWorkingById.get(session.id)" :to="sessionRoute(session.id, workspace.id)" />
+            </li>
             <li v-if="workspace.sessions.length > MAX_VISIBLE_SESSIONS">
               <button type="button" class="ui-nav-item w-full pl-[41px] pr-2.5 text-left text-xs text-ui-text-faint hover:text-ui-text" @click="toggleGroup(workspace.id)">
                 {{ isGroupExpanded(workspace.id) ? t('sidebar.showFewerSessions') : t('sidebar.showMoreSessions', { count: workspace.sessions.length - MAX_VISIBLE_SESSIONS }) }}

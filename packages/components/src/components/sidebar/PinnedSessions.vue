@@ -7,7 +7,6 @@ import { useRoute, useRouter } from "vue-router"
 import { useAccountSession } from "../../composables/useAccountSession.ts"
 import { useSessionLabel } from "../../composables/useSessionLabel.ts"
 import { useSidebarFilter } from "../../composables/useSidebarFilter.ts"
-import { pinnedSessionOrderGroup, useSidebarOrder } from "../../composables/useSidebarOrder.ts"
 import { useWorkspaceAgentSummary } from "../../composables/useWorkspaceAgentSummary.ts"
 import { sessionUnreadKind, type SessionUnreadKind } from "../../services/agent-conversation.ts"
 import { pushMachineRoute } from "../../services/workspace-agent-navigation.ts"
@@ -19,7 +18,6 @@ import SessionHoverTooltip from "./SessionHoverTooltip.vue"
 import SessionWorkingIndicator from "./SessionWorkingIndicator.vue"
 import SessionUnreadIndicator from "./SessionUnreadIndicator.vue"
 import SessionPullRequestIndicators from "./SessionPullRequestIndicators.vue"
-import SidebarReorderRow from "./SidebarReorderRow.vue"
 
 const { t } = useI18n()
 const id = useId()
@@ -36,7 +34,6 @@ const visiblePins = useArrayFilter(() => pins.items, item =>
   && layout.shellScope.allowsPin(item, id => fleet.findSession(id)?.workspace),
 )
 const sidebarFilter = useSidebarFilter()
-const sidebarOrder = useSidebarOrder()
 const filteredPins = computed(() => {
   const mode = sidebarFilter.filter.value
   if (mode === "all") return visiblePins.value
@@ -45,9 +42,6 @@ const filteredPins = computed(() => {
     return mode === "working" ? busy : !busy && pinUnread(item)
   })
 })
-const orderedPins = computed(() => sidebarOrder.ordered(pinnedSessionOrderGroup, filteredPins.value.map(item => ({
-  ...item, id: JSON.stringify([item.machineId, item.sessionId]),
-}))))
 const pinLabel = (item: { sessionId: string; title: string }) => sessionLabel({ id: item.sessionId, title: item.title })
 function pinWorking(item: PinnedSessionItem) {
   if (!item.online) return false
@@ -70,7 +64,7 @@ function open(machineId: string, sessionId: string): void {
 </script>
 
 <template>
-  <section v-if="orderedPins.length" :aria-labelledby="id" data-pinned-sessions class="sidebar-pinned-section mb-5">
+  <section v-if="filteredPins.length" :aria-labelledby="id" data-pinned-sessions class="sidebar-pinned-section mb-5">
     <div class="sidebar-sticky-header sidebar-sticky-section mb-1" data-sidebar-sticky="pinned">
       <h2 :id="id" class="m-0 flex h-7 items-center px-2.5 text-xs font-normal text-ui-text-faint">
         {{ t('pinnedSessions.title') }}
@@ -78,11 +72,10 @@ function open(machineId: string, sessionId: string): void {
     </div>
     <div class="sidebar-sticky-fade sidebar-sticky-fade-pinned" aria-hidden="true" />
     <ul class="m-0 flex list-none flex-col gap-1 p-0">
-      <SidebarReorderRow v-for="item in orderedPins" :key="item.id" v-slot="{ source }" as="li" :group="pinnedSessionOrderGroup" :id="item.id" :items="orderedPins" class="sidebar-pinned-row" :data-pinned-machine="item.machineId" :data-pinned-session="item.sessionId" :data-sidebar-session="item.sessionId" :data-sidebar-session-active="active(item.machineId, item.sessionId) ? 'true' : undefined">
+      <li v-for="item in filteredPins" :key="`${item.machineId}:${item.sessionId}`" class="sidebar-pinned-row" :data-pinned-machine="item.machineId" :data-pinned-session="item.sessionId" :data-sidebar-session="item.sessionId" :data-sidebar-session-active="active(item.machineId, item.sessionId) ? 'true' : undefined">
         <SessionContextMenu :machine-id="item.machineId" :machine-name="item.machineName" :session-id="item.sessionId" :title="item.title" :context="item.context" :archive-state="item.archiveState" :online="item.online" :disabled="!item.online || !item.loaded" :peek-open="() => open(item.machineId, item.sessionId)">
           <SessionHoverTooltip :machine-id="item.machineId" :session-id="item.sessionId" :title="pinLabel(item)" :machine-name="item.machineName" :online="item.online" :context="item.context">
             <button
-              v-bind="source"
               type="button"
               class="ui-nav-item w-full px-2.5 text-left"
               :class="active(item.machineId, item.sessionId) && 'ui-nav-active'"
@@ -101,7 +94,7 @@ function open(machineId: string, sessionId: string): void {
             </button>
           </SessionHoverTooltip>
         </SessionContextMenu>
-      </SidebarReorderRow>
+      </li>
     </ul>
   </section>
 </template>

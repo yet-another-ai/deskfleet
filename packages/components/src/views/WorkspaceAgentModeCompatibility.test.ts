@@ -20,7 +20,6 @@ import { createHiddenWorkspaces } from "../composables/useHiddenWorkspaces.ts"
 import { machineRuntimesKey, type MachineRuntime, type MachineRuntimes } from "../composables/useMachineRuntimes.ts"
 import { platformClientKey } from "../composables/usePlatformClient.ts"
 import { createSidebarFilter, useSidebarFilter } from "../composables/useSidebarFilter.ts"
-import { createSidebarOrder } from "../composables/useSidebarOrder.ts"
 import { createSidebarPanel } from "../composables/useSidebarPanel.ts"
 import { createWorkspaceAgentSummary, workspaceAgentSummaryKey } from "../composables/useWorkspaceAgentSummary.ts"
 import { i18n } from "../i18n/index.ts"
@@ -622,7 +621,6 @@ test("unopened machine in SA mode reports unknown until lightweight summary arri
     opened: shallowReactive(new Map()),
     sidebarScrollTop: 0,
     sidebarFilter,
-    sidebarOrder: createSidebarOrder(computed(() => "scope")),
     sidebarPanel: createSidebarPanel(),
     hiddenWorkspaces: createHiddenWorkspaces(computed(() => "scope")),
     workspaceAgentSummary: summaryStore,
@@ -862,7 +860,6 @@ test("SA sidebar refresh button tracks manual refresh and failure retry catalog 
     opened: shallowReactive(new Map([["m1", runtime]])),
     sidebarScrollTop: 0,
     sidebarFilter,
-    sidebarOrder: createSidebarOrder(computed(() => "scope")),
     sidebarPanel: createSidebarPanel(),
     hiddenWorkspaces: createHiddenWorkspaces(computed(() => "scope")),
     workspaceAgentSummary: createWorkspaceAgentSummary({ session: account }),

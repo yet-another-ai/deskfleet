@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, inject, type Component, type HTMLAttributes } from "vue"
+import { computed, inject, type Component } from "vue"
 import { RouterLink, routerKey, type RouteLocationRaw } from "vue-router"
 import { useAccountSession } from "../../composables/useAccountSession.ts"
 import { router as appRouter } from "../../router/index.ts"
@@ -11,7 +11,6 @@ const props = defineProps<{
   compact?: boolean
   icon?: Component
   label: string
-  dragSource?: HTMLAttributes
   /** Nesting below the machine: 0 for machine items, 1 under a workspace, 2 under a worktree. */
   depth: 0 | 1 | 2
 }>()
@@ -59,8 +58,8 @@ function open(
       ]"
     >
       <a
-        v-bind="dragSource"
         :href="href"
+        draggable="false"
         :title="compact ? label : undefined"
         class="flex min-h-full min-w-0 flex-1 items-center gap-2.5 text-[13px] text-current no-underline active:scale-[0.985]"
         :class="compact ? 'justify-center px-0' : ['py-1', indent[depth], $slots.actions ? 'pr-2.5 group-hover:pr-1 can-hover:group-has-[:focus-visible]:pr-1' : 'pr-2.5']"

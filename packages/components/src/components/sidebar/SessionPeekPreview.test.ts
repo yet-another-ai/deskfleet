@@ -56,6 +56,7 @@ test("long-press opens scrollable peek preview without navigating or marking rea
   vi.useFakeTimers()
   const { router, haptic, readConversationPreview, openSpy, markReadSpy, link } = await renderRow()
 
+  expect(link.attributes("draggable")).toBe("false")
   link.element.dispatchEvent(pointer("pointerdown", 40, 40))
   await vi.advanceTimersByTimeAsync(500)
   await flushPromises()

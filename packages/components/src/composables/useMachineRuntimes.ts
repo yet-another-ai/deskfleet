@@ -11,7 +11,6 @@ import { platformClientKey } from "./usePlatformClient.ts"
 import { createHiddenWorkspaces, type HiddenWorkspaces } from "./useHiddenWorkspaces.ts"
 import { createSidebarFilter, type SidebarFilterState } from "./useSidebarFilter.ts"
 import { createSidebarFolders, type SidebarFolders } from "./useSidebarFolders.ts"
-import { createSidebarOrder, type SidebarOrder } from "./useSidebarOrder.ts"
 import { createSidebarPanel, panelForRouteName, type SidebarPanelState } from "./useSidebarPanel.ts"
 import { createWorkspaceAgentSummary, workspaceAgentSummaryKey, type WorkspaceAgentSummaryStore } from "./useWorkspaceAgentSummary.ts"
 import { getActiveUiShell, provideUiShell } from "../core/container.ts"
@@ -37,7 +36,6 @@ export interface MachineRuntimes {
   opened: Map<string, MachineRuntime>
   sidebarScrollTop: number
   sidebarFilter: SidebarFilterState
-  sidebarOrder: SidebarOrder
   hiddenWorkspaces: HiddenWorkspaces
   sidebarFolders?: SidebarFolders
   workspaceAgentSummary?: WorkspaceAgentSummaryStore
@@ -68,7 +66,6 @@ export function createMachineRuntimes(
     runtime?.dispose()
   }
   const identity = computed(() => JSON.stringify([session.account.value.serverUrl, session.account.value.user?.id, session.teamId.value]))
-  const sidebarOrder = createSidebarOrder(identity)
   const hiddenWorkspaces = createHiddenWorkspaces(identity)
   const sidebarFolders = createSidebarFolders(identity)
   const workspaceAgentSummary = createWorkspaceAgentSummary({ host, session, opened })
@@ -106,7 +103,6 @@ export function createMachineRuntimes(
     opened,
     sidebarScrollTop: 0,
     sidebarFilter,
-    sidebarOrder,
     hiddenWorkspaces,
     sidebarFolders,
     workspaceAgentSummary,

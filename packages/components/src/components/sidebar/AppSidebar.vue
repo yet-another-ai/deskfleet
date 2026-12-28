@@ -14,7 +14,6 @@ import { useRoute } from "vue-router"
 import { useAccountSession } from "../../composables/useAccountSession.ts"
 import { useMachineRuntimes } from "../../composables/useMachineRuntimes.ts"
 import { useSidebarFilter, type SidebarSessionFilter } from "../../composables/useSidebarFilter.ts"
-import { machineOrderGroup, useSidebarOrder } from "../../composables/useSidebarOrder.ts"
 import { useSidebarPanel } from "../../composables/useSidebarPanel.ts"
 import { getSharedSuperAgentSessions, superAgentSessionKey } from "../../composables/useSuperAgentSessionsList.ts"
 import { scrollSpring } from "../../services/spring-scroll.ts"
@@ -119,12 +118,11 @@ onBeforeUnmount(() => {
   if (runtimes && el) runtimes.sidebarScrollTop = el.scrollTop
 })
 const { machines, catalogError, catalogLoading } = storeToRefs(fleet)
-const sidebarOrder = useSidebarOrder()
 const accountMachines = computed(() =>
-  shellScope.value.filterMachines(sidebarOrder.ordered(machineOrderGroup, account?.machines.value ?? [])),
+  shellScope.value.filterMachines(account?.machines.value ?? []),
 )
 const localMachines = computed(() =>
-  shellScope.value.filterMachines(sidebarOrder.ordered(machineOrderGroup, machines.value)),
+  shellScope.value.filterMachines(machines.value),
 )
 const platform = platformClient.platform
 const projectHome = computed(() => usesWorkspaceNavigation(platformClient, !!account))

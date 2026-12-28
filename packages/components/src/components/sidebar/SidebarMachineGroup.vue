@@ -4,10 +4,8 @@ import { CollapsibleContent, CollapsibleRoot, CollapsibleTrigger } from "reka-ui
 import { computed, useSlots } from "vue"
 import { useI18n } from "vue-i18n"
 import { intlLocale, type AppLocale } from "@deskfleet/client/i18n"
-import { machineOrderGroup } from "../../composables/useSidebarOrder.ts"
 import UiContextMenu from "../common/UiContextMenu.vue"
 import MachineBatteryIndicator from "./MachineBatteryIndicator.vue"
-import SidebarReorderRow from "./SidebarReorderRow.vue"
 
 export interface SidebarMachineHeaderItem {
   id: string
@@ -20,7 +18,6 @@ export interface SidebarMachineHeaderItem {
 const props = defineProps<{
   machine: SidebarMachineHeaderItem
   open: boolean
-  reorderItems: readonly { id: string }[]
 }>()
 
 const emit = defineEmits<{ "update:open": [value: boolean] }>()
@@ -47,15 +44,10 @@ const lastSeen = computed(() => {
   >
     <div class="sidebar-sticky-header sidebar-sticky-machine" data-sidebar-sticky="machine">
       <UiContextMenu :label="machine.name" :disabled="!slots.menu" menu-class="min-w-48">
-        <SidebarReorderRow
-          v-slot="{ source }"
-          :group="machineOrderGroup"
-          :id="machine.id"
-          :items="reorderItems"
+        <div
           class="group flex min-h-8 items-center rounded-lg py-1 pl-2.5 pr-1 ui-motion hover:bg-ui-hover"
         >
           <CollapsibleTrigger
-            v-bind="source"
             type="button"
             class="flex min-h-full min-w-0 flex-1 cursor-pointer items-center gap-1.5 pr-1 text-left text-[13px] font-medium text-ui-text-muted ui-motion group-hover:text-ui-text"
           >
@@ -91,7 +83,7 @@ const lastSeen = computed(() => {
               <ChevronRight :size="14" :stroke-width="1.75" class="ui-motion" :class="open && 'rotate-90'" aria-hidden="true" />
             </CollapsibleTrigger>
           </div>
-        </SidebarReorderRow>
+        </div>
         <template v-if="slots.menu" #menu>
           <slot name="menu" />
         </template>

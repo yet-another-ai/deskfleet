@@ -8,7 +8,6 @@ import { useRoute, useRouter } from "vue-router"
 import { useAccountSession } from "../../composables/useAccountSession.ts"
 import { onReplicaEvent } from "../../composables/useRegistrationSync.ts"
 import { scheduleSyncRevision } from "../../composables/useScheduledTasks.ts"
-import { machineOrderGroup, useSidebarOrder } from "../../composables/useSidebarOrder.ts"
 import { pushMachineRoute } from "../../services/workspace-agent-navigation.ts"
 import { useFleetStore } from "../../stores/fleet.ts"
 import ConfirmDialog from "../common/ConfirmDialog.vue"
@@ -31,7 +30,6 @@ const route = useRoute()
 const router = useRouter()
 const account = useAccountSession()
 const fleet = useFleetStore()
-const sidebarOrder = useSidebarOrder()
 
 const states = reactive<Record<string, MachineScheduleState>>({})
 const collapsed = reactive(new Set<string>())
@@ -44,10 +42,7 @@ let disposed = false
 const machines = computed<SidebarMachineHeaderItem[]>(() => {
   if (account) {
     const teamId = account.teamId.value
-    return sidebarOrder.ordered(
-      machineOrderGroup,
-      account.machines.value.filter(m => m.teamId === teamId),
-    ).map(m => ({
+    return account.machines.value.filter(m => m.teamId === teamId).map(m => ({
       id: m.id,
       name: m.name,
       local: m.id === account.localMachineId.value,
@@ -55,7 +50,7 @@ const machines = computed<SidebarMachineHeaderItem[]>(() => {
       lastSeen: m.lastSeenAt ?? undefined,
     }))
   }
-  return sidebarOrder.ordered(machineOrderGroup, fleet.machines).map(m => ({
+  return fleet.machines.map(m => ({
     id: m.id,
     name: m.name,
     local: m.local,
@@ -245,7 +240,6 @@ onBeforeUnmount(() => {
           :key="machine.id"
           :machine="machine"
           :open="isOpen(machine)"
-          :reorder-items="machines"
           @update:open="setOpen(machine, $event)"
         >
           <template v-if="machine.online" #actions>
