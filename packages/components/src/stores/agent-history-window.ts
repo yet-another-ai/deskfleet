@@ -9,8 +9,8 @@ import type { useAgentSessionJournal } from "./agent-sessions-journal.ts"
 
 export type HistoryDestination = "earlier" | "later" | "fill" | "latest" | "all" | { seq: string }
 export type PreparePage = (events: readonly AgentEvent[], snapshot: AgentSnapshot, active: () => boolean, followsLive: boolean) => Promise<void>
-// A whole-turn extension can evict rows at the far edge. A partial turn
-// can also re-key the joining row, even when all its events still fit.
+// Mounted readers extend the event range, including partial turns.
+// A bounded reader can also discard the joining row at a hard cut.
 export type PageChange = "replace" | { first: string; last: string }
 type MayPublish = (change?: PageChange) => boolean
 interface Options {
@@ -112,11 +112,12 @@ export function useAgentHistoryWindow({ views, journal, cache, anchors, online, 
     current.printing = false
     // A trim can detach the reader while the print dialog is open. Keep
     // that anchor pageable, or follow the new live window without a gap.
-    if (previous.hasLater || current.hasLater) {
+    const skipped = current.readers && sequenceCompare(current.historyAfter ?? "0", previous.events.at(-1)?.seq ?? "0") > 0
+    if (previous.hasLater || current.hasLater || skipped) {
       current.events = previous.events
       current.hasEarlier = previous.hasEarlier
       current.hasLater = true
-    } else if (current.historyAfter !== previous.historyAfter) {
+    } else if (!current.readers && current.historyAfter !== previous.historyAfter) {
       journal.showTail(id, journal.ordered(id))
     } else {
       current.events = previous.events
@@ -142,6 +143,7 @@ export function useAgentHistoryWindow({ views, journal, cache, anchors, online, 
     const fill = destination === "fill"
     const target = fill ? (current.hasLater ? "later" : "earlier") : destination
     const adjacent = target === "earlier" || target === "later"
+    const growing = adjacent && !!current.readers
     if (adjacent && !(target === "earlier" ? current.hasEarlier : current.hasLater)) return false
     // A reversed gesture can invalidate a page while its disk read is still
     // in flight. Only that obsolete request may be replaced by another edge.
@@ -241,7 +243,7 @@ export function useAgentHistoryWindow({ views, journal, cache, anchors, online, 
       // turn is huge, taking the far end would skip it on both directions.
       let incoming = slice, expanded = slice
       if (adjacent) {
-        if (!fill) incoming = await fitHistoryPage(boundaries, slice, target === "later", read.active)
+        if (!fill || growing) incoming = await fitHistoryPage(boundaries, slice, target === "later", read.active)
         if (!read.active()) return false
         expanded = target === "earlier" ? incoming.concat(visible) : visible.concat(incoming)
       }
@@ -255,7 +257,9 @@ export function useAgentHistoryWindow({ views, journal, cache, anchors, online, 
       let next: AgentEvent[], anchor: string | undefined, releaseAnchor: boolean, change: PageChange | undefined
       do {
         anchor = adjacent ? anchors.get(id) : undefined
-        next = await fitHistoryPage(boundaries, expanded, fromStart, read.active, anchor)
+        // A mounted pane owns the rows already displayed. Only the incoming
+        // segment has a byte limit, even if the join falls inside a turn.
+        next = growing ? expanded : await fitHistoryPage(boundaries, expanded, fromStart, read.active, anchor)
         if (!read.active()) return false
         if (fill && next.length <= visible.length) return false
         // Chunks of one response project to a single row keyed by its first
@@ -263,7 +267,7 @@ export function useAgentHistoryWindow({ views, journal, cache, anchors, online, 
         // reading position. At a hard cut, meet exactly at the existing edge
         // instead of repeating text or truncating a previously complete turn.
         releaseAnchor = false
-        if (adjacentEvent) {
+        if (adjacentEvent && !growing) {
           const cut = fromStart ? next.at(-1)!.seq : beforeEvent(next[0]!)
           const stable = boundaries.has(join) && (next === expanded || (boundaries.has(cut) && next.includes(adjacentEvent)))
           change = stable ? { first: next[0]!.seq, last: next.at(-1)!.seq } : "replace"
@@ -281,9 +285,30 @@ export function useAgentHistoryWindow({ views, journal, cache, anchors, online, 
         if (prepare) await prepare(next, current.snapshot, read.active, next.at(-1)?.seq === end)
         if (!read.active()) return false
       } while (adjacent && next !== expanded && anchor !== anchors.get(id))
+      if (adjacent && growing !== !!current.readers) return false
+      if (growing) {
+        const edge = target === "earlier" ? 0 : -1
+        const now = toRaw(current.events)
+        if (now.at(edge)?.seq !== visible.at(edge)?.seq) return false
+        // The displayed tail can advance beyond even the journal's retention
+        // limit during preparation. Keep its commits and pending preview intact.
+        if (target === "earlier") {
+          if (incoming.at(-1)?.seq !== to) return false
+          if (now !== displayed || now.length !== visible.length) next = incoming.concat(now)
+        }
+        if (adjacentEvent) change = { first: next[0]!.seq, last: next.at(-1)!.seq }
+      }
       // A reader can reverse within the same tall response without changing
       // its sequence anchor. A late page must not take over that viewport.
       if (mayPublish?.(change) === false) return false
+      if (growing && target === "earlier") {
+        current.hasEarlier = next[0]!.seq !== "1"
+        // A command can advance the checkpoint without a live notification.
+        // Keep the missing event reachable via the forward repair path.
+        if (missingCheckpoint && current.historySeq === end && next.at(-1)!.seq === end) current.hasLater = true
+        current.events = next
+        return true
+      }
       const last = next.at(-1)?.seq
       if (!last) return false
       if (releaseAnchor && anchor === anchors.get(id)) anchors.delete(id)

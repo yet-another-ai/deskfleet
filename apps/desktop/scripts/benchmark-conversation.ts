@@ -88,7 +88,9 @@ async function main(): Promise<void> {
             if (rendererErrors.length) throw new Error("Renderer reported an error while streaming")
           }
           let gestures = 0
-          for (const deltaY of [-result.wheelDelta, result.wheelDelta]) {
+          const deltas = [-result.wheelDelta, result.wheelDelta]
+          if (gate) deltas.unshift(result.wheelDelta)
+          for (const deltaY of deltas) {
             for (let n = 0; ; n++) {
               if (n === (gate ? 600 : 250)) throw new Error(`Wheel failed to reach the ${deltaY < 0 ? "start" : "end"}`)
               await contents.debugger.sendCommand("Input.dispatchMouseEvent", {
@@ -102,6 +104,14 @@ async function main(): Promise<void> {
           if (gate) {
             if (rendererErrors.length) throw new Error("Renderer reported an error during paging")
             Object.assign(result, await contents.executeJavaScript("window.finished()"))
+          } else if (turns === 36) {
+            // Exercise native tab order only after the wheel round trip.
+            await contents.debugger.sendCommand("Emulation.setFocusEmulationEnabled", { enabled: true })
+            await contents.executeJavaScript("window.startTab()")
+            for (const type of ["rawKeyDown", "keyUp"]) {
+              await contents.debugger.sendCommand("Input.dispatchKeyEvent", { type, key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 })
+            }
+            result.tabTarget = await contents.executeJavaScript("window.checkTab()")
           }
         }
         if (config.trace) await contentTracing.stopRecording(resolve(config.output, `${turns}-${round + 1}.pftrace`))

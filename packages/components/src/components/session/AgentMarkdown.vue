@@ -26,6 +26,7 @@ setCustomComponents(CUSTOM_ID, {
 import { useUiShell } from "../../core/container.ts"
 import { usePlatformClient } from "../../composables/usePlatformClient.ts"
 import { textPageSize, useConversationText } from "../../composables/useConversationText.ts"
+import { pagedConversationKey } from "../../composables/useConversationViewport.ts"
 import { markdownLiveNodes } from "../../services/conversation-layout.ts"
 import { watchImmediate } from "@vueuse/core"
 import { MarkdownRender } from "markstream-vue"
@@ -44,11 +45,42 @@ const client = usePlatformClient()
 const uiShell = useUiShell()
 
 const props = defineProps<{ text: string; final?: boolean; api?: FilesApi; basePath?: string }>()
-const parseMarkdown = createAgentMarkdownParser(useId())
-const nodes = computed(() => parseMarkdown(props.text, props.final ?? true))
+const parserId = useId()
+let parser: ReturnType<typeof createAgentMarkdownParser> | undefined
+const nodes = computed(() => {
+  parser ??= createAgentMarkdownParser(parserId)
+  const final = props.final ?? true
+  const result = parser(props.text, final)
+  // Only a growing message needs to keep the incremental parser alive.
+  if (final) parser = undefined
+  return result
+})
 const { expanded, conversation } = useConversationText()
-// Markstream owns the measured block window. A lone text node has no block
-// boundaries to recycle, so page it only if its rendered text is unchanged.
+const paged = inject(pagedConversationKey, undefined)
+// Completed prose needs no streaming renderer or per-word subscriptions.
+// Only accept simple text runs from the same parser. Rich nodes, including
+// links and nested formatting, keep their usual components and behavior.
+const prose = computed(() => {
+  if (!paged?.value || props.final === false) return
+  const paragraphs: { tag: "strong" | "em" | "code" | "span"; text: string }[][] = []
+  for (const node of nodes.value) {
+    if (node.type !== "paragraph" || !Array.isArray(node.children)) return
+    const runs: typeof paragraphs[number] = []
+    for (const child of node.children) {
+      if (child.type === "text" && !child.center) runs.push({ tag: "span", text: child.content })
+      else if (child.type === "inline_code") runs.push({ tag: "code", text: child.code })
+      else if ((child.type === "strong" || child.type === "emphasis") && child.children?.length === 1 && child.children[0]?.type === "text") {
+        runs.push({ tag: child.type === "strong" ? "strong" : "em", text: child.children[0].content })
+      }
+      else return
+    }
+    paragraphs.push(runs)
+  }
+  return paragraphs
+})
+// A Session keeps every loaded Markdown block in flow. A second moving
+// window inside the reply would change paragraph offsets as the reader scrolls.
+// Keep the existing explicit text pages for very large unformatted logs.
 const plain = computed(() => {
   if (!conversation || props.final === false || props.text.length <= textPageSize || nodes.value.length !== 1) return false
   const node = nodes.value[0]
@@ -222,6 +254,11 @@ onBeforeUnmount(() => {
     <div class="ui-markdown" data-reading-surface @click="click" @auxclick="$event.button === 1 && interceptLoopback($event, $event.target)">
       <!-- Chat updates already arrive incrementally; do not queue another delayed reveal. -->
       <AgentTextWindow v-if="plain" format="plain" section="paragraph" :text="text" />
+      <template v-else-if="prose">
+        <p v-for="(runs, i) in prose" :key="i" dir="auto" class="paragraph-node whitespace-pre-wrap">
+          <component :is="run.tag" v-for="(run, j) in runs" :key="j">{{ run.text }}</component>
+        </p>
+      </template>
       <MarkdownRender
         v-else
         :nodes="nodes"
@@ -230,7 +267,7 @@ onBeforeUnmount(() => {
         :parse-options="agentMarkdownParseOptions"
         :smooth-streaming="false"
         :batch-rendering="false"
-        :max-live-nodes="conversation && !expanded && nodes.length > markdownLiveNodes ? markdownLiveNodes : 0"
+        :max-live-nodes="conversation && !paged && !expanded && nodes.length > markdownLiveNodes ? markdownLiveNodes : 0"
         :live-node-buffer="32"
         :typewriter="false"
         :fade="false"

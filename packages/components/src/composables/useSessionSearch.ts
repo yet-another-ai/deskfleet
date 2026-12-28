@@ -64,8 +64,7 @@ export function useSessionSearch(options: UseSessionSearchOptions) {
   }
   let lastOnReady = false
   let scannedThrough: string | undefined
-  // While streaming, re-search only the bounded tail. Locators for evicted
-  // pages and the network scan are independent of individual token commits.
+  // While streaming, re-search the loaded tail and keep earlier locators.
   const updateTail = useDebounceFn(() => {
     const previous = scanned.value
     const tail = options.history?.()?.tail
@@ -83,10 +82,20 @@ export function useSessionSearch(options: UseSessionSearchOptions) {
     if (seq && seq !== scannedThrough) void updateTail()
   }, { flush: "post" })
 
-  // Changes to the resident page, including a jump to a match, must not
-  // restart a network scan. Capture the snapshot only when starting a query.
+  // Loading more pages, including a jump to a match, must not restart a scan.
+  // Capture the snapshot only when starting a query.
   watch(() => open.value && !!options.history?.(), paged => {
-    if (paged && !scanned.value && !scanning.value && !error.value && compiled.value) ++retry.value
+    if (!paged) {
+      // Once every page is loaded, the transcript tracks new tokens directly.
+      // Invalidate an unfinished scan, but let a jump that loaded the final
+      // page finish aligning its match.
+      if (scanning.value) ++retry.value
+      else {
+        updateTail.cancel()
+        scanned.value = undefined
+        error.value = false
+      }
+    } else if (!scanned.value && !scanning.value && !error.value && compiled.value) ++retry.value
   })
   watch([compiled, editing, () => options.loading(), retry], async ([expression, changing, loading], _, onCleanup) => {
     cancelJump()
@@ -143,7 +152,7 @@ export function useSessionSearch(options: UseSessionSearchOptions) {
         if (token !== syncToken || !open.value) return
       }
       if (match.disclosureKey) options.expandDisclosure(match.disclosureKey)
-      // Wait for :pinned/:locate-entry propagation, collapsible watchers, and DOM mount.
+      // Wait for the active match to propagate, disclosures to open and rows to mount.
       await nextTick(); await nextTick(); await nextTick()
       if (token !== syncToken || !open.value || !options.content.value) return
       scrollingSync = false
@@ -217,7 +226,7 @@ export function useSessionSearch(options: UseSessionSearchOptions) {
   watch(options.readingId, () => { open.value ? closeSearch() : clearSessionSearchHighlights(options.content.value) })
 
   // Scrolling alone does not change DOM ranges. Rebuild only when the
-  // virtualizer mounts rows, text streams in, or a disclosure changes.
+  // transcript gains rows, text streams in, or a disclosure changes.
   useMutationObserver(() => open.value ? options.content.value : null, records => {
     for (const record of records) {
       const target = record.target instanceof HTMLElement ? record.target : record.target.parentElement

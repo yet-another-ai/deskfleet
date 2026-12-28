@@ -4,10 +4,11 @@ import { computed } from "vue"
 import { useI18n } from "vue-i18n"
 import { textPageSize, useConversationText } from "../../../composables/useConversationText.ts"
 import { useUiShell } from "../../../core/container.ts"
-import { codeLanguageName } from "../../../services/code-highlight.ts"
+import { canHighlight, codeLanguageName } from "../../../services/code-highlight.ts"
 import { resolveMarkdownCodePreview } from "../../../services/preview.ts"
 import UiScrollArea from "../../common/UiScrollArea.vue"
 import AgentTextWindow from "../AgentTextWindow.vue"
+import MarkdownCodeTokens from "./MarkdownCodeTokens.vue"
 import MarkdownHighlightedCode from "./MarkdownHighlightedCode.vue"
 import MarkdownMathBlock from "./MarkdownMathBlock.vue"
 import MarkdownPreviewBlockNode from "./MarkdownPreviewBlockNode.vue"
@@ -85,6 +86,7 @@ const copyLabel = computed(() => t("common.copy"))
       <AgentTextWindow v-if="large" format="code" :section="`code-${indexKey}`" :text="code" class="!overflow-visible print:whitespace-pre-wrap print:break-all">
         <template #code="{ visible }"><MarkdownHighlightedCode :code="visible" :language="language" /></template>
       </AgentTextWindow>
+      <pre v-else-if="node.loading === false && canHighlight(language)" class="!overflow-visible"><code><MarkdownCodeTokens :code="code" :language="language" /></code></pre>
       <pre v-else class="!overflow-visible"><MarkdownHighlightedCode :code="code" :language="language" /></pre>
     </UiScrollArea>
   </div>

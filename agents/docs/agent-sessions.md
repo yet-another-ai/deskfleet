@@ -1646,62 +1646,55 @@ gap prevents writing the journal to the conversation cache. A cached
 preview stops at the first missing event. A jump to the latest page and
 forward paging at that gap share the live repair. If live events catch up
 first, the reader can continue without waiting for the repair response.
-An earlier reader window can move independently without replaying command
-side effects. A read receipt
-requires the displayed live suffix to cover the completion. Paging uses groups
-of up to six turns or 3,000 events, with up to two parallel reads targeting
-256 KiB each. The reader prefers complete turns and keeps the scroll anchor
-when cutting within a turn. The 8 MiB serialized-event budget counts UTF-16
-JSON and includes a 2 MiB live suffix, a 2.25 MiB reader, a 2 MiB staged
-replacement, both in-flight reads, volatile previews and a display batch.
-The limit measures event data separately from snapshots, indexes and
-renderer heap usage. Automatic paging to fill a short viewport only adds
-events that fit alongside the displayed history. Scrolling within one
-viewport of either end starts the adjacent read. A whole-turn join can
-publish immediately if the fitted window still contains every visible row
-when the read finishes. A split turn or a cut through the viewport waits
-for the physical edge. Wheel, keyboard and touch gestures there can page
-even if a short window has no scrollbar. Reversing during a read cancels
-the swap. Scroll adjustments after a page change or a new
-measurement do not trigger edge paging. Jumping to the latest message
-supersedes an outstanding search or reading-position lookup even if the
-window is already attached. A failed lookup leaves both edges usable.
-The journal publishes an already fitted page without cutting it again from
-the live end. For unmeasured prompts and final replies the virtualizer
-estimates height from the available width and a bounded sample of the
-visible text. Measured heights take precedence. A prepend normally retains
-the visible row. The virtualizer keeps that row in place through later
-measurements of the preceding rows, including while the reader scrolls up
-into the bottom of a long reply. It retries clamped adjustments after
-Vue commits the new list height. A shrinking scroll range that pushes the
-reader up to the new bottom does not resume live following. If prepending
-chunks changes the response row key but preserves the whole suffix, the
-reader keeps its distance from the end. When a long response cannot fit,
-the windows meet at the next event and the reader lands at the adjoining
-edge of the new window.
-Explicit paging in either direction keeps the next adjacent event in view
-even if an old input anchor or a complete turn would exclude it. Moving
-the anchor while that page loads takes precedence.
-The reader assembles pages, measures cold events and prepares the conversation
-in batches with a 4 ms target. Ordinary scheduled tasks allow animation callbacks
-and display timers to run between batches. The reader rechecks the request,
-connection and scroll anchor before publishing the complete page. Commits and
-previews that arrive during preparation remain visible on an attached reader.
-Two inactive Sessions can share another 8 MiB of events. Eviction retains
-pending actions, invalidates in-flight reads, and calls
-`_deskfleet/session/unsubscribe`: idle evicted Sessions detach completely, while
+Reading earlier events never replays command side effects. A read receipt
+requires the displayed live suffix to cover the completion.
+
+While a Machine Session pane is mounted, adjacent reads extend one contiguous
+display range. Scrolling within one viewport of either end starts a read.
+Short transcripts fill automatically, and wheel, keyboard and touch gestures
+work even without a scrollbar. Each read covers up to six turns or 3,000
+events, with up to two parallel requests targeting 256 KiB each. A long turn
+can take several reads. Each adds the next adjacent events and keeps the
+opposite end in place. Scrolling back through loaded rows reuses their DOM
+and Markdown blocks. See
+[Session layout and scrolling](conversation-performance.md#session-layout-and-scrolling).
+
+Page assembly and projection yield between batches with a 4 ms target. The
+reader rechecks the connection, request and joining event before publishing.
+Reversing direction cancels an outstanding read. Commits and previews that
+arrive during a prepend stay visible. Trimming the live journal leaves the
+mounted transcript intact. If a new checkpoint skips a gap, the pane keeps
+its committed range and can read forward to the new suffix. Jumping to the
+latest message supersedes pending search or position restores. Explicit
+jumps can start a different range. A failed lookup leaves both edges usable.
+
+The 8 MiB serialized-event budget counts UTF-16 JSON for a 2 MiB live suffix,
+a 2.25 MiB reader segment, 2 MiB of staging, two in-flight reads, volatile
+previews and a display batch. Previously loaded pages in a mounted pane are
+outside this budget. Memory for events, projections and DOM grows with the
+history visited. The budget excludes snapshots, indexes and renderer overhead.
+Each pane increments `AgentSessionView.readers` while mounted. Releasing
+history cancels pending reads and trims the displayed range for reuse,
+subject to the 24-turn and 2.25 MiB limits. The saved reading anchor can
+load its turn again on return.
+
+Up to two inactive Sessions share another 8 MiB of events. Eviction retains
+pending actions, invalidates in-flight reads and calls
+`_deskfleet/session/unsubscribe`. Idle evicted Sessions detach completely, while
 Sessions with active turns, inputs, approvals, or questions switch to
 `mode: "transcript"` (dropping `acp`, preview, and live traffic) until that work
 settles and they detach completely. Reopening an evicted Session requires a new
 subscription.
 
 Search scans pages up to a fixed watermark and retains match locations. Selecting
-a match or outline item loads its turn before scrolling. Ctrl/Cmd+P captures
-the streaming preview when the scan starts and temporarily loads all committed
-pages through that point. If new turns move the live window during printing,
-an anchored reader can page forward from the saved position. A reader following
-the latest turn resumes at the new live tail. The browser's synchronous print
-event alone can only render pages already present.
+a match or outline item loads its turn if needed. Once all pages are present,
+search follows the loaded transcript directly. Ctrl/Cmd+P captures the streaming
+preview when the scan starts and temporarily loads all committed pages through
+that point. Printing shows all loaded rows, including those offscreen. Closing
+the dialog restores the previous range and joins any contiguous live updates.
+If the journal advanced beyond it, the reader can page forward across the gap.
+The browser's synchronous print event alone can only render pages already present.
+
 Remote Mux clients share a separate logical Agent stream for backfill with
 independent flow control on the same peer. Direct channels keep one stream.
 Pending permissions are reissued on attachment with changes during

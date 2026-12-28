@@ -1,12 +1,11 @@
 import { defaultRangeExtractor, elementScroll, useVirtualizer, type Range } from "@tanstack/vue-virtual"
 import { useEventListener, useResizeObserver } from "@vueuse/core"
-import { computed, inject, nextTick, onScopeDispose, ref, useTemplateRef, watch, type InjectionKey, type Ref } from "vue"
+import { computed, inject, onScopeDispose, ref, useTemplateRef, watch, type InjectionKey, type Ref } from "vue"
 import type { TranscriptEntry } from "../services/agent-conversation.ts"
 import { estimateConversationRowHeight } from "../services/conversation-layout.ts"
 import { rememberRowHeight, type ConversationReading } from "../stores/conversation-reading.ts"
+import { usePagedTranscript } from "./usePagedTranscript.ts"
 import { panelMeasurements } from "./panel-viewport.ts"
-
-type PageAnchor = "earlier" | "later" | { row: string } | (() => number)
 
 /** Fallback when a page retains the joining event but changes its row key. */
 export function capturePageOffset(root: HTMLElement, direction: "earlier" | "later", rowId: string) {
@@ -47,16 +46,19 @@ export function capturePageOffset(root: HTMLElement, direction: "earlier" | "lat
 export interface TranscriptNavigation {
   rows: Readonly<Ref<TranscriptEntry[]>>
   reveal: (id: string) => Promise<boolean>
-  settlePage: (anchor?: PageAnchor) => Promise<void>
+  settlePage?: (offset?: () => number) => void
+  rowAt?: (y: number) => HTMLElement | undefined
+  inputAt?: (y: number) => string | undefined
   takeVirtualTop: () => number | undefined
 }
 export const transcriptNavigationKey: InjectionKey<Ref<TranscriptNavigation | undefined>> = Symbol("transcript navigation")
 export const printingConversationKey: InjectionKey<Readonly<Ref<boolean>>> = Symbol("printing conversation")
 export const hasLaterHistoryKey: InjectionKey<Readonly<Ref<boolean>>> = Symbol("later conversation history")
+export const pagedConversationKey: InjectionKey<Readonly<Ref<boolean>>> = Symbol("paged conversation")
 export const followingConversationKey: InjectionKey<Readonly<Ref<boolean>>> = Symbol("following conversation")
 
-/** Keep the normal document order and the pane's existing scroll element. The
- * virtualizer owns measuring, compensating height changes and prepend anchoring. */
+/** Machine Sessions load history progressively. Standalone transcripts can
+ * supply the entire history up front and still use a virtual viewport. */
 export function useConversationViewport(
   rows: Readonly<Ref<TranscriptEntry[]>>,
   reading: Readonly<Ref<ConversationReading>>,
@@ -73,7 +75,7 @@ export function useConversationViewport(
   const width = ref(0)
   const navigation = inject(transcriptNavigationKey, undefined)
   const following = inject(followingConversationKey, undefined)
-  const retainedRow = ref<string>()
+  const paged = inject(pagedConversationKey, undefined)
   // A prepend or a later row measurement can move scrollTop to keep the
   // same row in place. Keep the browser's actual (possibly clamped) offset
   // as the baseline for the next scroll event.
@@ -88,30 +90,40 @@ export function useConversationViewport(
     virtualTop = undefined
     return top
   }
-  async function settlePage(anchor?: PageAnchor) {
-    retainedRow.value = typeof anchor === "object" ? anchor.row : undefined
-    if (enabled.value) {
-      // During a wheel gesture measureElement defers to ResizeObserver. A
-      // first measurement after landing would apply the entire height of a
-      // newly keyed response as another scroll adjustment.
-      const instance = virtualizer.value
-      const ids = keys.value
-      const measured = Array.from(list.value?.querySelectorAll<HTMLLIElement>(":scope > li[data-index]") ?? [],
-        row => ({ index: instance.indexFromElement(row), height: row.offsetHeight }))
-      for (const { index, height } of measured) if (height) instance.resizeItem(index, height)
-      await nextTick()
-      if (!viewport.value || ids !== keys.value) return
-    }
-    // A disjoint window has no retained key for the virtualizer to anchor.
-    // Track its joining edge through the first measurements of the new rows.
-    if (anchor === "earlier") virtualizer.value.scrollToEnd()
-    if (anchor === "later") virtualizer.value.scrollToOffset(0)
-    if (typeof anchor === "function" && viewport.value) virtualizer.value.scrollToOffset(anchor())
-    // A shorter list can clamp scrollTop without calling scrollToFn.
-    virtualTop = viewport.value?.scrollTop
-  }
   useEventListener("beforeprint", () => { nativePrint.value = true })
   useEventListener("afterprint", () => { nativePrint.value = false })
+  const keys = computed<string[]>(previous => {
+    const next = rows.value.map(key)
+    return previous?.length === next.length && next.every((id, i) => previous[i] === id) ? previous : next
+  })
+  function register(handle: TranscriptNavigation) {
+    if (!navigation) return
+    navigation.value = handle
+    onScopeDispose(() => { if (navigation.value === handle) navigation.value = undefined })
+  }
+  const inFlow = () => rows.value.map((entry, index) => ({ entry, index, top: undefined }))
+  function scrollToRow(index: number, onSettled?: (reached: boolean) => void) {
+    const el = list.value?.querySelector<HTMLElement>(`[data-index="${index}"]`)
+    el?.scrollIntoView({ block: "start", behavior: "instant" })
+    onSettled?.(!!el)
+  }
+  if (paged?.value) {
+    const { track, rowAt, inputAt } = usePagedTranscript(list, viewport, keys, reading,
+      () => !following?.value && !printing.value, top => { virtualTop = top })
+    register({
+      rows, takeVirtualTop, rowAt, inputAt,
+      reveal: async id => rows.value.some(entry => entry.id === id),
+      settlePage(offset) {
+        const root = viewport.value
+        if (!root) return
+        if (offset) root.scrollTop = offset()
+        virtualTop = root.scrollTop
+        track()
+      },
+    })
+    return { visible: computed(inFlow), height: computed(() => undefined), measure: undefined, focus, printing, revealIndex: scrollToRow }
+  }
+
   function updateMargin() {
     const root = viewport.value
     if (!root?.clientHeight || !list.value) return
@@ -120,17 +132,8 @@ export function useConversationViewport(
     width.value = Math.round(bounds.width)
   }
   useResizeObserver(() => list.value?.parentElement, updateMargin)
-  watch(list, () => {
-    retainedRow.value = undefined
-    updateMargin()
-  }, { flush: "post" })
+  watch(list, updateMargin, { flush: "post" })
   const enabled = computed(() => !!viewport.value && !printing.value && (!!navigation || rows.value.length >= 12))
-  // A captured key array lets the library compare the old and new window even
-  // when a prepend simultaneously evicts the tail and leaves count unchanged.
-  const keys = computed<string[]>(previous => {
-    const next = rows.value.map(key)
-    return previous?.length === next.length && next.every((id, i) => previous[i] === id) ? previous : next
-  })
   const options = computed(() => {
     const ids = keys.value
     const remembered = reading.value.rowHeights
@@ -142,7 +145,6 @@ export function useConversationViewport(
       // anchoring, so let TanStack anchor that space along with the rows.
       anchorTo: "end" as const, gap: 24, overscan: 3, paddingStart: margin.value,
       // Keep keyed prepend anchoring, but only pin a live reader to the end.
-      // Even a distance of zero can be the middle of a paged response.
       scrollEndThreshold: following?.value === false ? -1 : 1,
       useAnimationFrameWithResizeObserver: true,
       getItemKey: (i: number) => ids[i]!,
@@ -158,22 +160,15 @@ export function useConversationViewport(
     }
   })
   const virtualizer = useVirtualizer<HTMLElement, HTMLLIElement>(options)
-  // A newly prepended response can reflow while the reader is already
-  // scrolling into it. Anchor the original row like a search hit while it
-  // remains visible. Its screen position can still move with each gesture.
   const visibleTarget = computed(() => {
     const hit = locatedRow()
-    const retained = retainedRow.value
-    if (!hit && !retained) return
+    if (!hit) return
     const instance = virtualizer.value
     const top = instance.scrollOffset ?? 0
     const bottom = top + (instance.scrollRect?.height ?? 0)
-    const visibleIndex = (id?: string) => id === undefined ? undefined : instance.getVirtualItems()
-      .find(item => item.key === id && item.end > top && item.start < bottom)?.index
-    return visibleIndex(hit) ?? visibleIndex(retained)
+    return instance.getVirtualItems().find(item => item.key === hit && item.end > top && item.start < bottom)?.index
   })
   watch([visibleTarget, () => following?.value], ([index, follow]) => {
-    if (follow || index === undefined) retainedRow.value = undefined
     const instance = virtualizer.value
     if (index !== undefined) {
       instance.shouldAdjustScrollPositionOnItemSizeChange = item => item.index < index
@@ -201,12 +196,12 @@ export function useConversationViewport(
   const visible = computed(() => {
     const entries = rows.value
     if (!entries.length || !enabled.value && (list.value || entries.length < 12 || printing.value)) {
-      return entries.map((entry, index) => ({ entry, index, top: undefined }))
+      return inFlow()
     }
     const items = virtualizer.value.getVirtualItems()
     if (!items.length) {
       // Before layout (also in non-layout test renderers), avoid a full-history mount.
-      if (entries.length < 12) return entries.map((entry, index) => ({ entry, index, top: undefined }))
+      if (entries.length < 12) return inFlow()
       const last = entries.length - 1
       const indices = options.value.rangeExtractor({ startIndex: last, endIndex: last, count: entries.length, overscan: 3 })
       return indices.map(index => ({ entry: entries[index]!, index, top: undefined }))
@@ -227,19 +222,12 @@ export function useConversationViewport(
   function revealIndex(index: number, onSettled?: (reached: boolean) => void) {
     if (index < 0 || index >= rows.value.length) return onSettled?.(false)
     if (virtual.value) virtualizer.value.scrollToIndex(index, { align: "start", onSettled })
-    else {
-      list.value?.querySelector<HTMLElement>(`[data-index="${index}"]`)?.scrollIntoView({ block: "start", behavior: "instant" })
-      onSettled?.(true)
-    }
+    else scrollToRow(index, onSettled)
   }
   function reveal(id: string) {
     if (!virtual.value) return Promise.resolve(rows.value.some(entry => entry.id === id))
     return new Promise<boolean>(resolve => revealIndex(rows.value.findIndex(entry => entry.id === id), resolve))
   }
-  if (navigation) {
-    const handle = { rows, reveal, settlePage, takeVirtualTop }
-    navigation.value = handle
-    onScopeDispose(() => { if (navigation.value === handle) navigation.value = undefined })
-  }
+  register({ rows, reveal, takeVirtualTop })
   return { visible, height, measure, focus, printing, revealIndex }
 }

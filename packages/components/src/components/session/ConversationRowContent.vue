@@ -11,7 +11,7 @@ export default defineComponent({
   props: {
     rows: { type: Array as PropType<{ entry: TranscriptEntry; index: number; top?: string }[]>, required: true },
     entryKey: { type: Function as PropType<(entry: TranscriptEntry) => string>, required: true },
-    measure: { type: Function as PropType<(element: unknown) => void>, required: true },
+    measure: { type: Function as PropType<(element: unknown) => void> },
     count: { type: Number, required: true },
     lastInputId: String,
     unattributedUserLabel: String,
@@ -29,7 +29,10 @@ export default defineComponent({
     class="scroll-mt-6" :style="top == null ? undefined : { position: 'absolute', top, width: '100%' }"
     :aria-posinset="index + 1" :aria-setsize="count"
     @focusin="$emit('focusRow', entry.id)" @focusout="$emit('focusRow', undefined)"
-    :class="{ 'ui-conversation-input': entry.kind === 'input' }"
+    :class="{
+      'ui-conversation-input': entry.kind === 'input',
+      'ui-conversation-pinned': index === count - 1 || (entry.kind === 'response' && entry.live) || locate?.rowId === entry.id,
+    }"
     :data-conversation-row="entry.id"
     :data-conversation-entry="entry.kind === 'input' ? entry.id : undefined">
     <div>

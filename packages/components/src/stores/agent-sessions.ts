@@ -67,7 +67,7 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
       const current = views.value[id]
       if (current?.snapshot && !cold.has(id) && !retainedDisplays.has(id)
         && current.historySeq === current.snapshotSeq && current.historySeq === journalTail(id)) {
-        if (current.hasLater || current.printing) {
+        if (current.readers || current.hasLater || current.printing) {
           void cache?.write(id, { snapshot: current.snapshot, events: historyJournal.ordered(id) })
           continue
         }
@@ -586,7 +586,7 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
         historyJournal.dropThrough(id, start)
         current.historyAfter = start
         current.historySeq = start
-        current.hasEarlier = true
+        if (!current.hasLater) current.hasEarlier = true
       }
       current.retainedThrough = through !== current.snapshotSeq ? availableThrough : undefined
       remember(ordered(), { id, complete: true })
@@ -682,7 +682,8 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
     if (deletedSessions.has(id)) return null
     const loaded = views.value[id]
     if (!cold.has(id) && loaded?.snapshot && (loaded.events.length > 0 || loaded.snapshot.inputs.length === 0)) {
-      return { snapshot: loaded.snapshot, events: liveEvents(id), hasEarlier: Boolean(loaded.hasEarlier) }
+      const events = liveEvents(id)
+      return { snapshot: loaded.snapshot, events, hasEarlier: events.length > 0 && events[0]!.seq !== "1" }
     }
     const existing = conversationPreviewLoads.get(id)
     if (existing) return existing
@@ -807,6 +808,9 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
     return loading
   }
   function releaseHistory(id: string): void {
+    // SessionView releases before its child pane unregisters. Another
+    // mounted pane can still be reading this same range.
+    if ((views.value[id]?.readers ?? 0) > 1) return
     if (activeSessionId === id) { retryTail.stop(); tailFailures = 0; activeSessionId = undefined }
     cancelPages(id)
     retain(id, loads.has(id) || reads.has(id))

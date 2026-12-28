@@ -10,6 +10,19 @@ import { conversationReadingKey, createConversationReading } from "../../../stor
 import MarkdownCodeBlock from "./MarkdownCodeBlock.vue"
 import MarkdownCodeTokens from "./MarkdownCodeTokens.vue"
 
+test("completed fences keep literal text, line breaks and both highlight themes on updates", async () => {
+  const node = { language: "typescript", code: 'const markup = "<img>";\n\nconst a = 1;\n', loading: false }
+  const view = mount(MarkdownCodeBlock, { props: { node }, global: { plugins: [i18n] } })
+  try {
+    expect(view.findAll("pre code br")).toHaveLength(2)
+    expect(view.get("pre code").text()).toContain('"<img>"')
+    expect(view.find("img").exists()).toBe(false)
+    expect(view.get("pre code span[style*='--shiki-light']").attributes("style")).toContain("--shiki-dark")
+    await view.setProps({ node: { ...node, code: "const replaced = 2;" } })
+    expect(view.get("pre code").text()).toBe("const replaced = 2;")
+  } finally { view.unmount() }
+})
+
 test("streamed code retains completed chunks and updates the highlighted tail and copy text", async () => {
   let code = 'const value = "hello";\n'.repeat(200)
   const view = mount(MarkdownCodeBlock, { props: { node: { language: "typescript", code } }, global: { plugins: [i18n] } })

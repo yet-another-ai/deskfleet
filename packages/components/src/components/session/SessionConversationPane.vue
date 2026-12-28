@@ -92,6 +92,7 @@ let locatedEntry: string | undefined
 let entryHighlightTimer: ReturnType<typeof setTimeout> | undefined
 let restoringScroll = false
 let followTop: number | undefined
+let followHeight = 0
 let followingSpring: SpringScroll | undefined
 onScopeDispose(() => {
   clearTimeout(entryHighlightTimer)
@@ -114,7 +115,11 @@ const { arrivedState, directions } = useScroll(scroller, {
     followTop = undefined
     if (restoringScroll || followingSpring) return
     if (!props.pauseFollow) {
-      const direction = navigation.scrollDirection(directions.top ? "earlier" : directions.bottom ? "later" : undefined, requested)
+      // Completing a streamed answer can briefly shrink the transcript
+      // and clamp our write before the scroll event arrives. A gesture
+      // clears the pending write, so the reader can always leave the tail.
+      const reflow = props.history && followBottom.value && requested !== undefined && followHeight !== scroller.value?.scrollHeight
+      const direction = reflow ? "layout" : navigation.scrollDirection(directions.top ? "earlier" : directions.bottom ? "later" : undefined, requested)
       // Initial row measurements can move the viewport before the first
       // resize callback. They must not detach a reader following the tail.
       if (direction === "layout") {
@@ -128,6 +133,10 @@ const { arrivedState, directions } = useScroll(scroller, {
     emit("scroll")
   },
 })
+
+useEventListener(pane, ["wheel", "keydown", "pointerdown"], () => {
+  if (props.history) followTop = undefined
+}, { capture: true, passive: true })
 
 // Native scrolling cannot report an outward gesture at an edge, including
 // either direction on a short page of collapsed tools.
@@ -194,9 +203,14 @@ function outlineEntries(): HTMLElement[] {
 
 function updateOutline(): void {
   const el = scroller.value
-  const entries = outlineEntries()
-  if (!el || !entries.length) return
+  if (!el) return
   const threshold = el.getBoundingClientRect().top + 80
+  if (props.history) {
+    activeEntry.value = navigation.inputAt(followBottom.value ? Infinity : threshold)
+    return
+  }
+  const entries = outlineEntries()
+  if (!entries.length) return
   const current = followBottom.value ? entries.at(-1) : entries.findLast(item => item.getBoundingClientRect().top <= threshold) ?? entries[0]
   activeEntry.value = current?.dataset.conversationEntry
 }
@@ -219,6 +233,7 @@ function writeBottom(el: HTMLElement) {
   // adjustment made after this write can supersede the new bottom.
   navigation.discardVirtualTop()
   followTop = el.scrollTop
+  followHeight = el.scrollHeight
 }
 
 function restoreReading() {
@@ -255,6 +270,14 @@ watchImmediate(() => props.readingId, (id, previous) => {
   if (saved && !focusedEntry.value && !pendingLocate.value) followBottom.value = saved.bottom
   void nextTick(() => { if (props.readingId === id) restoreReading() })
 })
+// Reconnecting or finishing print can leave a gap after the displayed
+// range without firing a scroll event. Make the jump to latest available.
+watch(() => !!props.history?.view.hasLater, hasLater => {
+  if (!hasLater || !followBottom.value) return
+  followBottom.value = false
+  followTop = undefined
+  saveReading(props.readingId)
+}, { flush: "post" })
 function followLatest() {
   const el = scroller.value
   if (!el || restoringScroll || props.loading || props.history?.view.hasLater || props.pauseFollow || !followBottom.value || pendingLocate.value) return
@@ -423,6 +446,12 @@ defineExpose({
 </template>
 
 <style>
+@media screen {
+  /* The live end and located rows need layout even when offscreen. */
+  [data-session-conversation-pane] [data-conversation-measured]:not(.ui-conversation-pinned) {
+    content-visibility: auto;
+  }
+}
 @media print {
   [data-session-conversation-pane] [data-ui-scroll-area],
   [data-session-conversation-pane] .ui-scroll-mask,

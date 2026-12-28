@@ -10,7 +10,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, expect, test, vi } from "vi
 import type { FileResourceRequest, FilesApi } from "@deskfleet/client/files"
 import { platformClientKey } from "../../composables/usePlatformClient.ts"
 import { i18n } from "../../i18n/index.ts"
-import { printingConversationKey } from "../../composables/useConversationViewport.ts"
+import { pagedConversationKey, printingConversationKey } from "../../composables/useConversationViewport.ts"
 import { mermaidUiPlugin } from "../../plugins/mermaid/plugin.ts"
 import { previewUiPlugin } from "../../plugins/preview/plugin.ts"
 import { router } from "../../router/index.ts"
@@ -87,7 +87,27 @@ test("streamed content renders without waiting for viewport or idle callbacks", 
   expect(view.find("[data-markstream-viewport-pending]").exists()).toBe(false)
 })
 
-test("long responses window Markdown blocks but expose every block for printing", async () => {
+test("a paged Session keeps all loaded paragraphs in flow, including rich replies", async () => {
+  const text = Array.from({ length: 180 }, (_, i) => `Paragraph **${i}** with *emphasis* and \`<img>\`.`).join("\n\n")
+  const view = wrapper = mount(AgentMarkdown, {
+    attachTo: document.body,
+    props: { text },
+    global: { plugins: [i18n, router], provide: {
+      [printingConversationKey as symbol]: ref(false), [pagedConversationKey as symbol]: ref(true),
+    } },
+  })
+  await flushPromises()
+  expect(view.findAll("strong")).toHaveLength(180)
+  expect(view.get("em").text()).toBe("emphasis")
+  expect(view.get("code").text()).toBe("<img>")
+  expect(view.find("img").exists()).toBe(false)
+  await view.setProps({ text: `[Source](https://example.com)\n\n${text}` })
+  await flushPromises()
+  expect(view.findAll("strong")).toHaveLength(180)
+  expect(view.get("a").text()).toBe("Source")
+})
+
+test("standalone conversations window Markdown blocks but expose every block for printing", async () => {
   const printing = ref(false)
   const text = Array.from({ length: 300 }, (_, i) => `Paragraph **${i}**`).join("\n\n")
   const view = wrapper = mount(AgentMarkdown, {

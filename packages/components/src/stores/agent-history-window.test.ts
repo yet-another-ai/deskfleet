@@ -120,6 +120,15 @@ test("a moved anchor and a new commit during preparation both survive the final 
   expect(view.events).toEqual(events)
 })
 
+test("a page prepared for a mounted reader cannot publish after the pane leaves", async () => {
+  const { reader, view } = history()
+  view.readers = 1
+  const original = view.events
+  expect(await reader.pageHistory("30", "earlier", async () => { view.readers = 0 })).toBe(false)
+  expect(view.events).toBe(original)
+  expect(view.paging).toBe(false)
+})
+
 function longResponse(after: number, through: number) {
   const fixture = history()
   const { events, snapshot } = fixture
