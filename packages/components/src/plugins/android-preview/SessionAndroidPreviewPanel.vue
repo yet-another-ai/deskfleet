@@ -219,7 +219,7 @@ onBeforeUnmount(() => { ++gen; void connection.disconnect() })
           :title="t('androidPreview.errorTitle')"
           :description="errorText ?? failure?.detail ?? t('androidPreview.connectionFailed')"
           :error="errorText ?? failure?.detail"
-          :relay-denied-reason="failure?.relayDeniedReason"
+          :relay-denied-reason="errorText ? undefined : failure?.relayDeniedReason"
         />
         <UiButton size="sm" variant="primary" data-android-preview-retry @click="reload">{{ t('androidPreview.retry') }}</UiButton>
       </div>

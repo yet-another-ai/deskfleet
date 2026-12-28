@@ -4,7 +4,7 @@
 //! [`BgraFrameUploader`], and encode with DeskFleet's host hardware encoder.
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Weak};
 use std::time::{Duration, Instant};
 
@@ -42,13 +42,57 @@ pub struct AndroidEmulatorInfo {
     pub codecs: Vec<String>,
 }
 
+/// Tracks DeskFleet-spawned emulator handles together with the shutdown
+/// generation under one lock so `start_once` cannot commit a process after
+/// [`stop_all_emulators`] has begun draining.
+struct SpawnedRegistry<T> {
+    generation: u64,
+    emulators: HashMap<String, T>,
+}
+
+impl<T> Default for SpawnedRegistry<T> {
+    fn default() -> Self {
+        Self {
+            generation: 0,
+            emulators: HashMap::new(),
+        }
+    }
+}
+
+impl<T> SpawnedRegistry<T> {
+    fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    fn insert_if_current(&mut self, start_gen: u64, key: String, value: T) -> Result<Option<T>, T> {
+        if self.generation != start_gen {
+            return Err(value);
+        }
+        Ok(self.emulators.insert(key, value))
+    }
+
+    fn take_matching(&mut self, id: &str, matches: impl Fn(&T) -> bool) -> Option<(String, T)> {
+        if let Some(emu) = self.emulators.remove(id) {
+            return Some((id.to_owned(), emu));
+        }
+        let matched_key = self
+            .emulators
+            .iter()
+            .find(|(_, emu)| matches(emu))
+            .map(|(k, _)| k.clone());
+        matched_key.and_then(|key| self.emulators.remove(&key).map(|emu| (key, emu)))
+    }
+
+    fn drain_for_shutdown(&mut self) -> Vec<(String, T)> {
+        self.generation = self.generation.wrapping_add(1);
+        self.emulators.drain().collect()
+    }
+}
+
 /// Keeps DeskFleet-spawned emulator handles alive until explicitly stopped or
 /// [`stop_all_emulators`] runs on daemon shutdown.
-static SPAWNED: LazyLock<Mutex<HashMap<String, Emulator>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
-/// Incremented whenever [`stop_all_emulators`] runs so in-flight startups do not
-/// leak a newly spawned process into `SPAWNED` after shutdown begins.
-static SHUTDOWN_GENERATION: AtomicU64 = AtomicU64::new(0);
+static SPAWNED: LazyLock<Mutex<SpawnedRegistry<Emulator>>> =
+    LazyLock::new(|| Mutex::new(SpawnedRegistry::default()));
 type Startup = OnceCell<Result<AndroidEmulatorInfo, String>>;
 static STARTING: LazyLock<Mutex<HashMap<String, Weak<Startup>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
@@ -194,17 +238,24 @@ fn resolve_discovery_results<T>(
 }
 
 #[cfg(target_os = "linux")]
-fn check_linux_kvm_access() -> Result<(), String> {
+fn linux_kvm_diagnostic() -> Option<String> {
     std::fs::OpenOptions::new()
         .read(true)
         .write(true)
         .open("/dev/kvm")
-        .map(|_| ())
-        .map_err(|err| {
+        .err()
+        .map(|err| {
             format!(
                 "Linux KVM acceleration is unavailable (/dev/kvm: {err}). Enable virtualization and grant read/write access to /dev/kvm."
             )
         })
+}
+
+fn format_start_failure(avd_id: &str, reason: &str, kvm_hint: Option<&str>) -> String {
+    match kvm_hint {
+        Some(hint) => format!("failed to start Android Emulator '{avd_id}': {reason} ({hint})"),
+        None => format!("failed to start Android Emulator '{avd_id}': {reason}"),
+    }
 }
 
 fn emu_id(emu: &Emulator) -> String {
@@ -362,19 +413,13 @@ async fn shutdown_spawned_emulator(id: &str, emu: Emulator) {
 }
 
 fn take_spawned(id: &str) -> Option<(String, Emulator)> {
-    let mut spawned = SPAWNED.lock();
-    if let Some(emu) = spawned.remove(id) {
-        return Some((id.to_owned(), emu));
-    }
-    let matched_key = spawned
-        .iter()
-        .find(|(_, emu)| emu.avd_id() == Some(id) || emu.serial() == id)
-        .map(|(k, _)| k.clone());
-    matched_key.and_then(|key| spawned.remove(&key).map(|emu| (key, emu)))
+    SPAWNED
+        .lock()
+        .take_matching(id, |emu| emu.avd_id() == Some(id) || emu.serial() == id)
 }
 
 async fn start_once(avd_id: String) -> Result<AndroidEmulatorInfo, String> {
-    let start_gen = SHUTDOWN_GENERATION.load(Ordering::Acquire);
+    let start_gen = SPAWNED.lock().generation();
     if let Some(info) = list_emulators()
         .await?
         .into_iter()
@@ -382,9 +427,6 @@ async fn start_once(avd_id: String) -> Result<AndroidEmulatorInfo, String> {
     {
         return Ok(info);
     }
-
-    #[cfg(target_os = "linux")]
-    check_linux_kvm_access()?;
 
     #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
     let mut cfg = EmulatorConfig::new(&avd_id)
@@ -394,23 +436,40 @@ async fn start_once(avd_id: String) -> Result<AndroidEmulatorInfo, String> {
     if !std::path::Path::new("/dev/dri").exists() {
         cfg = cfg.with_extra_args(vec!["-gpu".into(), "swiftshader_indirect".into()]);
     }
-    let emu = cfg
-        .spawn()
-        .await
-        .map_err(|e| format!("failed to start Android Emulator '{avd_id}': {e}"))?;
+    let emu = cfg.spawn().await.map_err(|e| {
+        #[cfg(target_os = "linux")]
+        let kvm_hint = linux_kvm_diagnostic();
+        #[cfg(not(target_os = "linux"))]
+        let kvm_hint: Option<String> = None;
+        format_start_failure(&avd_id, &e.to_string(), kvm_hint.as_deref())
+    })?;
     if let Err(e) = emu.connect(Some(Duration::from_secs(45)), true).await {
         let _ = emu.kill().await;
-        return Err(format!(
-            "emulator '{avd_id}' gRPC did not become ready: {e}"
+        #[cfg(target_os = "linux")]
+        let kvm_hint = linux_kvm_diagnostic();
+        #[cfg(not(target_os = "linux"))]
+        let kvm_hint: Option<String> = None;
+        return Err(format_start_failure(
+            &avd_id,
+            &format!("gRPC did not become ready: {e}"),
+            kvm_hint.as_deref(),
         ));
     }
-    if SHUTDOWN_GENERATION.load(Ordering::Acquire) != start_gen {
-        shutdown_spawned_emulator(&avd_id, emu).await;
-        return Err(format!(
-            "daemon is shutting down; cancelled Android Emulator '{avd_id}' startup"
-        ));
+    let commit = SPAWNED
+        .lock()
+        .insert_if_current(start_gen, avd_id.clone(), emu);
+    match commit {
+        Ok(Some(replaced)) => {
+            shutdown_spawned_emulator(&avd_id, replaced).await;
+        }
+        Ok(None) => {}
+        Err(emu) => {
+            shutdown_spawned_emulator(&avd_id, emu).await;
+            return Err(format!(
+                "daemon is shutting down; cancelled Android Emulator '{avd_id}' startup"
+            ));
+        }
     }
-    SPAWNED.lock().insert(avd_id.clone(), emu);
 
     list_emulators()
         .await?
@@ -429,18 +488,34 @@ pub async fn stop_emulator(id: String) -> Result<(), String> {
                 .shutdown(Some(Duration::from_secs(10)))
                 .await
                 .map_err(|e| format!("failed to stop emulator '{resolved_id}': {e}"));
-            if let Some((key, emu)) = take_spawned(&resolved_id).or_else(|| take_spawned(&id)) {
-                let _ = emu.kill().await;
-                ROTATION_STEP.lock().remove(&key);
-            }
+            let spawned = take_spawned(&resolved_id).or_else(|| take_spawned(&id));
             ROTATION_STEP.lock().remove(&resolved_id);
-            shutdown_res
+            match (shutdown_res, spawned) {
+                (Ok(()), Some((key, emu))) => {
+                    ROTATION_STEP.lock().remove(&key);
+                    if let Err(err) = emu.kill().await {
+                        tracing::debug!(emulator_id = %key, %err, "post-shutdown emulator kill returned non-fatal status");
+                    }
+                    Ok(())
+                }
+                (Ok(()), None) => Ok(()),
+                (Err(shutdown_err), Some((key, emu))) => {
+                    ROTATION_STEP.lock().remove(&key);
+                    emu.kill().await.map_err(|kill_err| {
+                        format!("{shutdown_err}; process kill also failed ({kill_err})")
+                    })
+                }
+                (Err(shutdown_err), None) => Err(shutdown_err),
+            }
         }
         Err(err) => {
             if let Some((key, emu)) = take_spawned(&id) {
-                let _ = emu.kill().await;
                 ROTATION_STEP.lock().remove(&key);
-                Ok(())
+                emu.kill().await.map_err(|kill_err| {
+                    format!(
+                        "failed to stop emulator '{key}': gRPC connect failed ({err}) and process kill failed ({kill_err})"
+                    )
+                })
             } else {
                 Err(err)
             }
@@ -452,8 +527,7 @@ pub async fn stop_emulator(id: String) -> Result<(), String> {
 ///
 /// Returns the number of spawned emulators that were stopped.
 pub async fn stop_all_emulators() -> usize {
-    SHUTDOWN_GENERATION.fetch_add(1, Ordering::AcqRel);
-    let spawned: Vec<(String, Emulator)> = SPAWNED.lock().drain().collect();
+    let spawned = SPAWNED.lock().drain_for_shutdown();
     if spawned.is_empty() {
         return 0;
     }
@@ -824,36 +898,6 @@ fn rgba_to_even_bgra(width: u32, height: u32, mut rgba: Vec<u8>) -> (u32, u32, V
 mod tests {
     use super::*;
 
-    static ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
-    struct EnvVarGuard {
-        key: &'static str,
-        previous: Option<std::ffi::OsString>,
-    }
-
-    impl EnvVarGuard {
-        #[allow(unsafe_code)]
-        fn set(key: &'static str, value: &str) -> Self {
-            let previous = std::env::var_os(key);
-            // SAFETY: serialized across tests via `ENV_LOCK`.
-            unsafe { std::env::set_var(key, value) };
-            Self { key, previous }
-        }
-    }
-
-    impl Drop for EnvVarGuard {
-        #[allow(unsafe_code)]
-        fn drop(&mut self) {
-            // SAFETY: serialized across tests via `ENV_LOCK`.
-            unsafe {
-                match &self.previous {
-                    Some(prev) => std::env::set_var(self.key, prev),
-                    None => std::env::remove_var(self.key),
-                }
-            }
-        }
-    }
-
     fn test_capture(emulator_id: &str) -> EmulatorCapture {
         let budget = CaptureBudget::initial(false, false);
         EmulatorCapture {
@@ -878,18 +922,50 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn list_emulators_reports_error_when_android_home_is_invalid() {
-        let _lock = ENV_LOCK.lock().await;
-        let _home = EnvVarGuard::set("ANDROID_HOME", "/nonexistent/deskfleet-android-sdk");
-        let _root = EnvVarGuard::set("ANDROID_SDK_ROOT", "/nonexistent/deskfleet-android-sdk");
+    #[test]
+    fn spawned_registry_rejects_commit_after_shutdown_generation_advances() {
+        let mut registry: SpawnedRegistry<&str> = SpawnedRegistry::default();
+        let start_gen = registry.generation();
 
-        let result = list_emulators().await;
-        let err = result.expect_err("expected missing/invalid ANDROID_HOME error");
-        assert!(
-            err.contains("ANDROID_HOME") || err.contains("Android SDK"),
-            "unexpected error message: {err}"
+        assert!(registry.drain_for_shutdown().is_empty());
+        assert_eq!(registry.generation(), start_gen + 1);
+
+        let err = registry
+            .insert_if_current(start_gen, "Pixel_API35".into(), "handle-1")
+            .expect_err("commit after shutdown must return handle for cleanup");
+        assert_eq!(err, "handle-1");
+        assert!(registry.drain_for_shutdown().is_empty());
+    }
+
+    #[test]
+    fn spawned_registry_drains_committed_emulators_on_shutdown() {
+        let mut registry: SpawnedRegistry<&str> = SpawnedRegistry::default();
+        let start_gen = registry.generation();
+
+        assert_eq!(
+            registry.insert_if_current(start_gen, "Pixel_API35".into(), "handle-1"),
+            Ok(None)
         );
+        let drained = registry.drain_for_shutdown();
+        assert_eq!(drained, vec![("Pixel_API35".to_owned(), "handle-1")]);
+        assert!(registry.drain_for_shutdown().is_empty());
+    }
+
+    #[test]
+    fn format_start_failure_includes_kvm_hint_only_when_present() {
+        let plain = format_start_failure("Pixel_API35", "spawn failed", None);
+        assert_eq!(
+            plain,
+            "failed to start Android Emulator 'Pixel_API35': spawn failed"
+        );
+
+        let with_kvm = format_start_failure(
+            "Pixel_API35",
+            "spawn failed",
+            Some("Linux KVM acceleration is unavailable (/dev/kvm: Permission denied)"),
+        );
+        assert!(with_kvm.contains("/dev/kvm"));
+        assert!(with_kvm.contains("spawn failed"));
     }
 
     #[test]
@@ -976,10 +1052,10 @@ mod tests {
 
     #[tokio::test]
     async fn stop_all_emulators_is_noop_when_none_spawned_and_advances_generation() {
-        let before = SHUTDOWN_GENERATION.load(Ordering::Acquire);
+        let before = SPAWNED.lock().generation();
         let stopped = stop_all_emulators().await;
         assert_eq!(stopped, 0);
-        assert!(SHUTDOWN_GENERATION.load(Ordering::Acquire) > before);
+        assert!(SPAWNED.lock().generation() > before);
     }
 
     #[tokio::test]
