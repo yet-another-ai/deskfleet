@@ -304,12 +304,26 @@ test("classifies draft PRs, granular packaging/mobile paths, and main pushes", c
     before: initial, after: code
   }, cwd), { ...baseFlags, allPlatforms: true, runBackend: true })
 
-  // Pure frontend UI change (apps/web) skips Windows/macOS, backend, mobile, and packaging
+  // Website-only non-Markdown change skips Windows/macOS, backend, mobile, and packaging
+  save("docs/.vitepress/config.ts", "export default {}\n")
+  const websiteCodeSha = snapshot()
+  assert.deepEqual(classifyChanges("pull_request", "refs/pull/1/merge", {
+    pull_request: { base: { sha: code }, head: { sha: websiteCodeSha } }
+  }, cwd), baseFlags)
+
+  // Shared UI or Web frontend change skips Windows/macOS, mobile, and packaging,
+  // but runs the Linux backend job so built Web and Electron client smoke tests execute.
+  save("packages/components/src/stores/agent-sessions.ts", "export const ok = true\n")
+  const componentsSha = snapshot()
+  assert.deepEqual(classifyChanges("pull_request", "refs/pull/1/merge", {
+    pull_request: { base: { sha: websiteCodeSha }, head: { sha: componentsSha } }
+  }, cwd), { ...baseFlags, runBackend: true })
+
   save("apps/web/src/App.vue", "<template>hello</template>\n")
   const frontendSha = snapshot()
   assert.deepEqual(classifyChanges("pull_request", "refs/pull/1/merge", {
-    pull_request: { base: { sha: code }, head: { sha: frontendSha } }
-  }, cwd), baseFlags)
+    pull_request: { base: { sha: componentsSha }, head: { sha: frontendSha } }
+  }, cwd), { ...baseFlags, runBackend: true })
 
   // Draft PR skips runtime matrix, mobile, backend, and packaging
   assert.deepEqual(classifyChanges("pull_request", "refs/pull/1/merge", {
@@ -423,18 +437,25 @@ test("native mobile sources retain their platform checks without desktop fan-out
   assert.equal(isPlatformPath("apps/web/ohos/build-profile.json5"), true)
 })
 
-test("platform and backend detectors cover shared actions and build-env paths", () => {
+test("platform and backend detectors cover shared actions, protocol, frontend, and build-env paths", () => {
   for (const file of [
     ".github/actions/setup-build/action.yml",
     ".config/build-env/macos.toml",
     ".config/build-env/linux.toml",
     ".github/actions/setup-mise/action.yml",
     ".github/workflows/test.yml",
+    "buf.yaml",
+    "buf.gen.yaml",
     "mise.toml",
     "mise.ci.toml",
+    "pnpm-workspace.yaml",
+    "tsconfig.json",
     "packages/agents/core/src/index.ts",
+    "packages/capacitor-bridge/src/index.ts",
     "packages/client/src/file-transfers.ts",
     "packages/mcp/src/index.ts",
+    "packages/protocol/src/agent.ts",
+    "proto/deskfleet/input/v1/input.proto",
   ]) {
     assert.equal(isPlatformPath(file), true, `platform:${file}`)
     assert.equal(isBackendPath(file), true, `backend:${file}`)
@@ -443,11 +464,23 @@ test("platform and backend detectors cover shared actions and build-env paths", 
     "apps/web/capacitor.config.ts",
     "apps/web/android/app/build.gradle.kts",
     "apps/web/ios/App/App.xcodeproj/project.pbxproj",
-    "packages/capacitor-bridge/src/index.ts",
+    "packages/capacitor-bridge/ios/Sources/DeskFleetBridge/Plugin.swift",
   ]) {
     assert.equal(isPlatformPath(file), true, `platform:${file}`)
+    assert.equal(isBackendPath(file), false, `backend:${file}`)
   }
-  for (const file of ["apps/web/src/App.vue", "docs/guide.md", "README.md"]) {
+  for (const file of [
+    "apps/web/src/App.vue",
+    "apps/web/index.html",
+    "apps/web/vite.config.ts",
+    "packages/components/src/App.vue",
+    "packages/components/src/stores/agent-sessions.ts",
+    "packages/components/locales/en-US.json",
+  ]) {
+    assert.equal(isPlatformPath(file), false, `platform:${file}`)
+    assert.equal(isBackendPath(file), true, `backend:${file}`)
+  }
+  for (const file of ["docs/guide.md", "docs/.vitepress/config.ts", "README.md"]) {
     assert.equal(isPlatformPath(file), false, `platform:${file}`)
     assert.equal(isBackendPath(file), false, `backend:${file}`)
   }
@@ -821,4 +854,12 @@ test("Android CI test and build jobs configure the Gradle Maven Central mirror",
     assert.ok(ohosJob, `Missing ohos job in ${workflow}`)
     assert.match(ohosJob, /uses:\s*\.\/\.github\/actions\/setup-ohos-sdk\b/)
   }
+})
+
+test("ios:test runs all native iOS bridge Swift tests without a narrow --filter", () => {
+  const mise = workflowYaml("../mise.toml")
+  const iosTest = mise.match(/^\[tasks\."ios:test"\][\s\S]*?(?=^\[tasks\.|(?![\s\S]))/m)?.[0]
+  assert.ok(iosTest, "Missing [tasks.\"ios:test\"] in mise.toml")
+  assert.match(iosTest, /packages\/capacitor-bridge\/ios\/Tests\/run\.ts"/)
+  assert.doesNotMatch(iosTest, /--filter\b/)
 })
