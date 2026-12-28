@@ -1,11 +1,12 @@
 import type { BrowserWindow } from "electron"
 import type { CentralApi, TeamMember } from "@deskfleet/client/central"
 import type { ActiveDesktopController } from "@deskfleet/protocol/control"
-import { provide, type Container } from "injeca"
+import { optional, provide, type Container } from "injeca"
 import { centralApiSdkKey } from "../sdk/account.ts"
 import type { MainIpcContext } from "./ipc.ts"
-import { attachRemoteControlMiniRendererCoreKey, localAgentCoreKey, remoteControlMiniIpcCoreKey } from "./keys.ts"
+import { attachRemoteControlMiniRendererCoreKey, desktopPreferencesCoreKey, localAgentCoreKey, remoteControlMiniIpcCoreKey } from "./keys.ts"
 import type { LocalAgentController } from "./local-agent-controller.ts"
+import type { DesktopPreferencesStore } from "./preferences-store.ts"
 import {
   createRemoteControlMiniController,
   type RemoteControlMiniController,
@@ -50,6 +51,7 @@ export function createRemoteControlPersonResolver(
 export function createRemoteControlMiniWindowHost(options: {
   central: Pick<CentralApi, "members" | "status" | "onEvent">
   localAgent: Pick<LocalAgentController, "desktopControllers" | "onDesktopControllersChanged">
+  preferences?: DesktopPreferencesStore
   remoteControlMiniIpc?: () => MainIpcContext
   attachRenderer?: (window: BrowserWindow) => void
   createController?: (resolvePerson: (controller: ActiveDesktopController) => Promise<ResolvedRemoteControlPerson | undefined>) => RemoteControlMiniController
@@ -57,6 +59,7 @@ export function createRemoteControlMiniWindowHost(options: {
   const resolver = createRemoteControlPersonResolver(options.central)
   const controller = (options.createController ?? (resolvePerson => createRemoteControlMiniController({
     resolvePerson,
+    ...(options.preferences ? { preferences: options.preferences } : {}),
     ...(options.remoteControlMiniIpc ? { remoteControlMiniIpc: options.remoteControlMiniIpc } : {}),
     ...(options.attachRenderer ? { attachRenderer: options.attachRenderer } : {}),
   })))(resolver)
@@ -79,11 +82,13 @@ export function provideRemoteControl(container: Container) {
       localAgent: localAgentCoreKey,
       remoteControlMiniIpc: remoteControlMiniIpcCoreKey,
       attachRemoteControlMiniRenderer: attachRemoteControlMiniRendererCoreKey,
+      preferences: optional(desktopPreferencesCoreKey),
     },
     build({ dependsOn, on }) {
       const host = createRemoteControlMiniWindowHost({
         central: dependsOn.central,
         localAgent: dependsOn.localAgent,
+        ...(dependsOn.preferences ? { preferences: dependsOn.preferences.value } : {}),
         remoteControlMiniIpc: dependsOn.remoteControlMiniIpc,
         attachRenderer: dependsOn.attachRemoteControlMiniRenderer,
       })

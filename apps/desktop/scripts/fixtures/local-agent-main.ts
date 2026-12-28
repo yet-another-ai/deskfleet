@@ -1,6 +1,5 @@
 import { app, BrowserWindow, net, powerSaveBlocker, protocol } from "electron"
 import { createHash } from "node:crypto"
-import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { startDaemon } from "@deskfleet/daemon"
 import { createMachineFixture } from "../../../daemon/src/fixtures/machine-caller.ts"
@@ -10,14 +9,14 @@ import { readDaemonDiscovery } from "@deskfleet/daemon/control-discovery"
 import { installSmokeMachine } from "./smoke-machine-client.ts"
 import { createContainer, provide, start, stop } from "injeca"
 import { attachMainRenderer, getMainIpc } from "../../src/main/core/ipc.ts"
-import { keepAwakeCoreKey, localAgentCoreKey, mainIpcCoreKey, notificationSettingsCoreKey, privacyScreenCoreKey, updatesCoreKey } from "../../src/main/core/keys.ts"
+import { desktopPreferencesCoreKey, keepAwakeCoreKey, localAgentCoreKey, mainIpcCoreKey, privacyScreenCoreKey, updatesCoreKey } from "../../src/main/core/keys.ts"
 import { keepRunningInBackground } from "../../src/main/core/lifecycle.ts"
 import { KeepAwakeController } from "../../src/main/core/keep-awake.ts"
 import { PrivacyScreenController } from "../../src/main/core/privacy-screen.ts"
-import { NotificationSettingsController } from "../../src/main/core/notification-settings.ts"
-import { UpdateSettingsController } from "../../src/main/core/update-settings.ts"
 import { LocalAgentController } from "../../src/main/core/local-agent-controller.ts"
 import { createLocalAgentRuntime } from "../../src/main/core/local-agent-runtime.ts"
+import { DesktopPreferencesStore } from "../../src/main/core/preferences-store.ts"
+import { createUpdateSettings } from "../../src/main/core/updates.ts"
 import { provideSettings, publishLocalAgentState } from "../../src/main/core/settings.ts"
 import { configureRendererPermissions, registerRendererScheme, resolveRendererResourcePath } from "../../src/main/core/renderer-protocol.ts"
 import { BUNDLED_RENDERER_URL, RENDERER_SCHEME } from "../../src/shared/renderer-security.ts"
@@ -334,8 +333,10 @@ keepRunningInBackground(app, () => {})
 
 void app.whenReady().then(async () => {
   let hosted: Awaited<ReturnType<typeof startDaemon>> | undefined
+  const preferences = new DesktopPreferencesStore(app.getPath("userData"))
+  preferences.migrateLegacy()
   const controller = new LocalAgentController(
-    join(app.getPath("userData"), "settings.json"),
+    preferences,
     // Automated smoke runs must never display operating-system permission prompts.
     createLocalAgentRuntime({
       directory: context.daemonDirectory,
@@ -350,7 +351,7 @@ void app.whenReady().then(async () => {
     state => publishLocalAgentState(state, getMainIpc()),
   )
   let blockerId: number | undefined
-  const keepAwake = new KeepAwakeController(join(app.getPath("userData"), "keep-awake.json"), {
+  const keepAwake = new KeepAwakeController(preferences, {
     start(type) {
       if (type !== "prevent-display-sleep") throw new Error("Keep Awake must prevent both system and display idle sleep")
       blockerId = powerSaveBlocker.start(type)
@@ -370,13 +371,13 @@ void app.whenReady().then(async () => {
   })
   const container = createContainer()
   provide(container, mainIpcCoreKey, () => getMainIpc())
+  provide(container, desktopPreferencesCoreKey, () => preferences)
   provide(container, localAgentCoreKey, () => controller)
   provide(container, keepAwakeCoreKey, () => keepAwake)
-  provide(container, privacyScreenCoreKey, () => new PrivacyScreenController(join(app.getPath("userData"), "privacy-screen.json")))
-  provide(container, notificationSettingsCoreKey, () => new NotificationSettingsController(join(app.getPath("userData"), "notifications.json")))
+  provide(container, privacyScreenCoreKey, () => new PrivacyScreenController(preferences))
   provide(container, updatesCoreKey, () => ({
     controller: {} as never,
-    settings: new UpdateSettingsController(join(app.getPath("userData"), "updates.json")),
+    settings: createUpdateSettings(preferences),
   }))
   provideSettings(container, { daemonDirectory: context.daemonDirectory })
   await start(container)

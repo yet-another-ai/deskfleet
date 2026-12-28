@@ -1,10 +1,10 @@
 import { app, BrowserWindow, screen, type Rectangle, type WebContents } from "electron"
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
-import { dirname, join } from "node:path"
+import { join } from "node:path"
 import type { FileConflict, FileTransfer } from "@deskfleet/client/files"
 import { isTransferMiniRendererUrl, resolveRendererEntrypoint, resolveTransferMiniUrl } from "../../shared/renderer-security.ts"
 import { transferMiniChangedEvent, transferMiniEvents } from "../../shared/ipc-events.ts"
 import { attachTransferMiniRenderer, getTransferMiniIpc, handleApi, senderOf, targetWebContents, type MainIpcContext } from "./ipc.ts"
+import { DesktopPreferencesStore } from "./preferences-store.ts"
 import { secureWebPreferences } from "./windows.ts"
 
 export const TRANSFER_MINI_WIDTH = 360
@@ -61,31 +61,9 @@ function validConflict(value: unknown): FileConflict | undefined {
   throw new Error("Invalid conflict action")
 }
 
-function statePath(): string {
-  return join(app.getPath("userData"), "transfer-mini-window.json")
-}
-
-function readPosition(): { x: number; y: number } | undefined {
-  try {
-    const parsed = JSON.parse(readFileSync(statePath(), "utf8")) as { x?: unknown; y?: unknown }
-    if (typeof parsed.x === "number" && Number.isFinite(parsed.x) && typeof parsed.y === "number" && Number.isFinite(parsed.y)) {
-      return { x: parsed.x, y: parsed.y }
-    }
-  } catch { /* First run or an unreadable file falls back to the default corner. */ }
-  return undefined
-}
-
-function writePosition(position: { x: number; y: number }): void {
-  try {
-    mkdirSync(dirname(statePath()), { recursive: true })
-    writeFileSync(statePath(), JSON.stringify(position))
-  } catch (error) {
-    console.error("Could not save transfer mini window position", error)
-  }
-}
-
-function initialBounds(host: WebContents): Rectangle {
-  const saved = readPosition()
+function initialBounds(preferences: DesktopPreferencesStore, host: WebContents): Rectangle {
+  let saved: { x: number; y: number } | undefined
+  try { saved = preferences.get("miniWindows.transfer") } catch { /* Fall back to default corner. */ }
   if (saved) {
     const display = screen.getDisplayNearestPoint(saved)
     const position = clampTransferMiniPosition(saved.x, saved.y, TRANSFER_MINI_WIDTH, TRANSFER_MINI_EXPANDED_HEIGHT, display.workArea)
@@ -112,11 +90,13 @@ function initialBounds(host: WebContents): Rectangle {
  * instead of creating a second transfer manager.
  */
 export function createTransferMiniController(options: {
+  preferences?: DesktopPreferencesStore
   queueFor(host: WebContents): TransferMiniQueue
   /** Injected from the host's scoped DesktopIpc; defaults to the shared adapter for isolated tests. */
   transferMiniIpc?: () => MainIpcContext
   attachTransferMiniRenderer?: (window: BrowserWindow) => void
 }): TransferMiniController {
+  const getPreferences = () => options.preferences ?? new DesktopPreferencesStore(app.getPath("userData"))
   const byHost = new Map<WebContents, MiniEntry>()
   const byMini = new Map<WebContents, MiniEntry>()
   const getIpc = options.transferMiniIpc ?? getTransferMiniIpc
@@ -155,7 +135,11 @@ export function createTransferMiniController(options: {
       if (entry.window.isDestroyed()) return
       const bounds = entry.window.getBounds()
       entry.expanded = { ...entry.expanded, x: bounds.x, y: bounds.y }
-      writePosition({ x: entry.expanded.x, y: entry.expanded.y })
+      try {
+        getPreferences().set("miniWindows.transfer", { x: entry.expanded.x, y: entry.expanded.y })
+      } catch (error) {
+        console.error("Could not save transfer mini window position", error)
+      }
     }, 150)
   }
 
@@ -190,7 +174,7 @@ export function createTransferMiniController(options: {
       return
     }
     ensureIpc()
-    const bounds = initialBounds(host)
+    const bounds = initialBounds(getPreferences(), host)
     const window = new BrowserWindow({
       ...bounds,
       title: "DeskFleet Transfers",

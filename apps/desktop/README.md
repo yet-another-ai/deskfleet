@@ -121,7 +121,8 @@ and starts before `safeStorage` account decryption, so a locked or cancelled
 Linux keyring prompt does not block remote daemon reconnection or abort startup.
 On Linux, users who want unattended restarts and AppImage updates without system
 keyring prompts can disable **Settings → Preferences → Use system keyring**
-(persisted in `<userData>/linux-keyring.json` and applied via Chromium's
+(persisted under `linuxKeyring.useSystemKeyring` in `<userData>/preferences.json`,
+with fallback to legacy `linux-keyring.json`, and applied via Chromium's
 `--password-store=basic` before `app.whenReady()`), or override the backend with
 `--password-store=<backend>` or `DESKFLEET_PASSWORD_STORE=<backend>`.
 A narrow preload adapter exposes operations and events without exposing that token
@@ -421,6 +422,50 @@ The client opens its normal window and respects the separate **Allow this machin
 preference described below. The switch is unavailable in development runs, which
 use Electron's executable instead of an installed DeskFleet app.
 
+## Desktop preferences
+
+Desktop-installation preferences are stored atomically (mode `0600`) in a single
+sparse JSON file at `<userData>/preferences.json`, owned by
+`src/main/core/preferences-store.ts`. Omitted sections fall back to their
+defaults:
+
+| Section | Shape | Legacy file |
+| --- | --- | --- |
+| `appearance` | `AppearanceSettings` (theme, language, fonts, terminal palette, text scale) | `appearance.json` |
+| `keepAwake` | `{ enabled: boolean }` | `keep-awake.json` |
+| `privacyScreen` | `{ enabled: boolean }` | `privacy-screen.json` |
+| `localAgent` | `{ enabled: boolean }` | `settings.json` (`localAgentEnabled`) |
+| `notifications` | `{ enabled, taskCompleted, taskNeedsInput }` | `notifications.json` |
+| `updates` | `{ enabled, pauseOnMetered, installOnQuit }` | `updates.json` |
+| `onboarding` | `{ flow: "machine-control", step, resumePermission? }` | `onboarding.json` |
+| `linuxKeyring` | `{ useSystemKeyring: boolean }` | `linux-keyring.json` |
+| `miniWindows.remoteControl` | `{ x: number, y: number }` | `remote-control-mini-window.json` |
+| `miniWindows.transfer` | `{ x: number, y: number }` | `transfer-mini-window.json` |
+
+### Legacy migration and separate files
+
+- **Two-stage startup preserved:** On Linux, `configureLinuxPasswordStore` reads
+  `linuxKeyring` synchronously from `preferences.json` (falling back to
+  `linux-keyring.json`) before `app.whenReady()` without writing to disk or
+  touching `safeStorage`. `DesktopCoreContainer` (Stage 1) then owns the shared
+  `DesktopPreferencesStore` and runs atomic legacy migration before controllers
+  start, while `DesktopAccountContainer` (Stage 2) inherits the same store.
+- **Automatic atomic migration:** On startup (and on any preference write), any
+  valid legacy per-feature file whose section is omitted from `preferences.json`
+  is merged and written atomically via temp-file rename (`0600`). Sections
+  already present in `preferences.json` always take precedence over legacy files.
+- **Legacy file retention:** Original legacy files are retained untouched on
+  disk (matching the daemon's `<daemon>/config.json` policy) so rollbacks to
+  older DeskFleet versions remain safe and corrupt legacy files stay inspectable
+  for repair. Fresh installs only ever create `preferences.json`.
+- **Established profile detection:** `establishedDesktopProfile()` treats a
+  profile without onboarding progress as established when `account.json`, legacy
+  `settings.json`, or a `localAgent` section in `preferences.json` exists.
+- **Files kept separate:** `<userData>/account.json` holds `safeStorage`-encrypted
+  authentication credentials owned by Stage 2 (`DesktopAccountContainer`), and
+  `<userData>/daemon/` holds daemon discovery, SQLite catalogs, daemon
+  `config.json`, and Team+Machine registration files.
+
 ## Keep Awake
 
 **Settings → Preferences → Keep Awake** prevents idle system and display sleep
@@ -429,8 +474,9 @@ to the tray. It is disabled by default and applies independently of **Allow this
 machine to be controlled**. Selecting a remote machine does not change which
 computer it affects.
 
-The main process saves the preference in `keep-awake.json` under Electron's
-`userData` directory and restores it on startup. It owns an Electron
+The main process saves the preference under `keepAwake` in `preferences.json`
+under Electron's `userData` directory (migrating legacy `keep-awake.json`) and
+restores it on startup. It owns an Electron
 `powerSaveBlocker` with `prevent-display-sleep`, released when the setting is
 disabled or the app quits. This higher-priority blocker also keeps the system
 awake; a second `prevent-app-suspension` blocker is unnecessary. Existing enabled
@@ -451,8 +497,9 @@ static privacy cover while a non-preview remote desktop viewer is connected to
 the daemon hosted or reused by this desktop client. It is disabled by default
 and is available on macOS and Windows only: Linux screen capture cannot exclude
 Electron cover windows, so the setting is hidden and covers are not shown there.
-The preference is saved in `privacy-screen.json` under Electron's `userData`
-directory and restored on startup.
+The preference is saved under `privacyScreen` in `preferences.json` under
+Electron's `userData` directory (migrating legacy `privacy-screen.json`) and
+restored on startup.
 
 The cover identifies DeskFleet as the controller and explains that the screen is
 hidden for privacy. While the cover is visible, a local emergency shortcut
@@ -498,8 +545,9 @@ the app. Existing worktrees stay at their recorded paths. Sessions using
 **Settings → Notifications** has an overall desktop notification switch and
 separate switches for completed tasks and tasks needing a response. All three
 default to enabled. Disabling the overall switch preserves the category choices.
-These preferences apply to this installation and are saved in `notifications.json`
-under Electron's `userData` directory. The Web client does not expose them.
+These preferences apply to this installation and are saved under `notifications`
+in `preferences.json` under Electron's `userData` directory (migrating legacy
+`notifications.json`). The Web client does not expose them.
 
 The main process observes synchronized Session snapshots for the signed-in
 account's accessible machines, including machines outside the current view.
@@ -547,8 +595,9 @@ cannot save consent reports that limitation, and revoked or expired access can
 require authorization again. macOS and Windows need no AUV step because their
 AUV backends use the executable's existing OS grants.
 
-The desktop host saves the current step in `onboarding.json` under `userData`;
-closing the window or restarting the app resumes the unfinished step. Existing
+The desktop host saves the current step under `onboarding` in `preferences.json`
+under `userData` (migrating legacy `onboarding.json`); closing the window or
+restarting the app resumes the unfinished step. Existing
 unfinished permission-first setups migrate to sign-in and the machine-control
 choice before starting the daemon, then resume only their remaining applicable
 permissions. An old account step does not repeat finished permissions; enabling
@@ -574,8 +623,9 @@ use the same welcome design for account sign-in.
 ## Local Agent
 
 **Settings → Preferences → Allow this machine to be controlled** shares the choice
-made during welcome setup. The main process stores
-`localAgentEnabled` in `settings.json` under Electron's `userData` directory.
+made during welcome setup. The main process stores `localAgent.enabled` in
+`preferences.json` under Electron's `userData` directory (migrating legacy
+`settings.json`'s `localAgentEnabled`).
 Enabling it starts the bundled daemon library in the app's main process, or
 reuses an authenticated standalone daemon explicitly configured to serve the
 same `<userData>/daemon` directory. There is no separate Node.js or daemon

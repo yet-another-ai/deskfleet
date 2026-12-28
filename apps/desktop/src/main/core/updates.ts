@@ -1,17 +1,34 @@
-import { join } from "node:path"
 import { app } from "electron"
 import { isNetworkMetered } from "@deskfleet/native"
-import type { UpdateInstallSource } from "@deskfleet/client/settings"
+import type { AutoDownloadUpdatesState, UpdateInstallSource } from "@deskfleet/client/settings"
 import type { UpdateState } from "@deskfleet/client/updates"
-import { peek, provide, type Container } from "injeca"
+import { optional, peek, provide, type Container } from "injeca"
 import { updatesChangedEvent, updatesEvents } from "../../shared/ipc-events.ts"
 import { desktopLifecycleSystemKey } from "../sdk/system/index.ts"
 import { handleApi, type MainIpcContext } from "./ipc.ts"
-import { exitPromptCoreKey, mainIpcCoreKey, updatesCoreKey } from "./keys.ts"
+import { desktopPreferencesCoreKey, exitPromptCoreKey, mainIpcCoreKey, updatesCoreKey, type UpdateSettingsAdapter } from "./keys.ts"
 import { refreshLaunchAtStartup } from "./launch-at-startup.ts"
+import type { DesktopPreferencesStore, UpdatePreferences } from "./preferences-store.ts"
 import { UpdateController, type UpdateDriver } from "./update-controller.ts"
 import { formatUpdateErrorMessage } from "./update-error.ts"
-import { UpdateSettingsController } from "./update-settings.ts"
+
+export function createUpdateSettings(
+  preferences: DesktopPreferencesStore,
+  onChange: (state: AutoDownloadUpdatesState) => void = () => {},
+  installSource: UpdateInstallSource = "desktop_installer",
+): UpdateSettingsAdapter {
+  const save = (patch: Partial<UpdatePreferences>): AutoDownloadUpdatesState => {
+    const state: AutoDownloadUpdatesState = { ...preferences.set("updates", { ...preferences.get("updates"), ...patch }), installSource }
+    onChange(state)
+    return state
+  }
+  return {
+    get: () => ({ ...preferences.get("updates"), installSource }),
+    setEnabled: enabled => save({ enabled }),
+    setPauseOnMetered: pauseOnMetered => save({ pauseOnMetered }),
+    setInstallOnQuit: installOnQuit => save({ installOnQuit }),
+  }
+}
 
 export function publishUpdateState(state: UpdateState, ctx: MainIpcContext): void {
   void ctx.emit(updatesChangedEvent, state)
@@ -45,10 +62,10 @@ export function resolveDesktopInstallSource(): Extract<UpdateInstallSource, "des
 
 export function provideUpdates(
   container: Container,
-  options: { userData?: string; beforeInstall?: () => Promise<void>; onStateChange?: (state: UpdateState) => void } = {},
+  options: { beforeInstall?: () => Promise<void>; onStateChange?: (state: UpdateState) => void } = {},
 ) {
   const updates = provide(container, updatesCoreKey, {
-    dependsOn: { ctx: mainIpcCoreKey, lifecycle: desktopLifecycleSystemKey },
+    dependsOn: { ctx: mainIpcCoreKey, lifecycle: desktopLifecycleSystemKey, preferences: optional(desktopPreferencesCoreKey) },
     async build({ dependsOn }) {
       const installSource = resolveDesktopInstallSource()
       let driver: UpdateDriver | null = null
@@ -81,10 +98,15 @@ export function provideUpdates(
         const p = peek(container, exitPromptCoreKey)
         return p.kind === "resolved" ? p.value.confirmOrPrompt("restart") : Promise.resolve(true)
       })
-      const settings = options.userData
-        ? new UpdateSettingsController(join(options.userData, "updates.json"), s => controller.setDownloadPreferences(s.enabled, s.pauseOnMetered, s.installOnQuit), installSource)
+      const settings = dependsOn.preferences
+        ? createUpdateSettings(dependsOn.preferences.value, s => controller.setDownloadPreferences(s.enabled, s.pauseOnMetered, s.installOnQuit), installSource)
         : undefined
-      try { settings?.get() } catch (error) { console.error(error) }
+      if (settings) {
+        try {
+          const initial = settings.get()
+          controller.setDownloadPreferences(initial.enabled, initial.pauseOnMetered, initial.installOnQuit)
+        } catch (error) { console.error(error) }
+      }
       return { controller, settings }
     },
   })

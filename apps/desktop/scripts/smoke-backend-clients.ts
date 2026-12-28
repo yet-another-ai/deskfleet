@@ -89,7 +89,7 @@ async function launch(mode: BackendClientsContext["mode"]): Promise<void> {
     teamId: teamId!, localProbePath: join(directory, "local-probe.js"),
   }
   await mkdir(context.profileDirectory, { recursive: true })
-  await writeFile(join(context.profileDirectory, "settings.json"), JSON.stringify({ localAgentEnabled: false }))
+  await writeFile(join(context.profileDirectory, "preferences.json"), JSON.stringify({ localAgent: { enabled: false } }))
   const env: NodeJS.ProcessEnv = { ...process.env }
   delete env.ELECTRON_RUN_AS_NODE
   electron = spawn(executable, [join(directory, "client.mjs"), `--backend-client-context=${JSON.stringify(context)}`], {

@@ -3,6 +3,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, expect, test, vi } from "vitest"
 import { LocalAgentController, type LocalAgentConnection, type LocalAgentRuntime } from "./local-agent-controller.ts"
+import { DesktopPreferencesStore } from "./preferences-store.ts"
 import type { DesktopPermission, DesktopPermissionsState } from "@deskfleet/client/local-agent"
 import type { ActiveDesktopController } from "@deskfleet/protocol/control"
 
@@ -12,7 +13,8 @@ afterEach(async () => { await Promise.all(directories.splice(0).map(path => rm(p
 async function fixture(running = false) {
   const directory = await mkdtemp(join(tmpdir(), "deskfleet-settings-"))
   directories.push(directory)
-  const path = join(directory, "settings.json")
+  const preferences = new DesktopPreferencesStore(directory)
+  const path = preferences.path
   let disconnect: ((error: Error) => void) | undefined
   let current: LocalAgentConnection | undefined
   let permissions: DesktopPermissionsState = { fullDiskAccessPermission: { status: "requesting" }, screenCapturePermission: { status: "requesting" }, accessibilityPermission: { status: "requesting" } }
@@ -53,8 +55,8 @@ async function fixture(running = false) {
   }
   const emit = vi.fn()
   return {
-    path, runtime, emit, shutdown, viewers, disconnectDesktop,
-    controller: new LocalAgentController(path, runtime, emit, viewers),
+    directory, path, preferences, runtime, emit, shutdown, viewers, disconnectDesktop,
+    controller: new LocalAgentController(preferences, runtime, emit, viewers),
     desktopViewerCount: (active: number) => desktopViewersChanged?.(active),
     disconnect: () => { running = false; disconnect?.(new Error("Daemon exited")) },
     fullDiskAccessChanged: (next: DesktopPermission) => { permissions = { ...permissions, fullDiskAccessPermission: next }; permissionsChanged?.(permissions) },
@@ -112,12 +114,12 @@ test("welcome defers daemon startup until the server step is saved", async () =>
 
 test("welcome preserves disabled startup and cannot request access through a stopped daemon", async () => {
   const f = await fixture()
-  await writeFile(f.path, JSON.stringify({ localAgentEnabled: false }))
+  await writeFile(f.path, JSON.stringify({ localAgent: { enabled: false } }))
   expect(await f.controller.initialize({ start: false })).toEqual({ enabled: false, status: "stopped" })
   expect((await f.controller.startIfEnabled()).status).toBe("stopped")
   await expect(f.controller.requestPermission("fullDiskAccess")).rejects.toThrow("disabled")
   expect(f.runtime.start).not.toHaveBeenCalled()
-  expect(JSON.parse(await readFile(f.path, "utf8"))).toEqual({ localAgentEnabled: false })
+  expect(JSON.parse(await readFile(f.path, "utf8"))).toEqual({ localAgent: { enabled: false } })
 })
 
 test("explicit permission reads and requests update local Agent settings", async () => {
@@ -164,8 +166,8 @@ test("switching off shuts down, waits for cleanup, and persists across launches"
   expect((await f.controller.setEnabled(false)).status).toBe("stopped")
   expect(f.shutdown).toHaveBeenCalledOnce()
   expect(f.runtime.waitForShutdown).toHaveBeenCalledOnce()
-  expect(JSON.parse(await readFile(f.path, "utf8"))).toEqual({ localAgentEnabled: false })
-  const next = new LocalAgentController(f.path, f.runtime)
+  expect(JSON.parse(await readFile(f.path, "utf8"))).toEqual({ localAgent: { enabled: false } })
+  const next = new LocalAgentController(f.preferences, f.runtime)
   expect(await next.initialize()).toEqual({ enabled: false, status: "stopped", error: undefined })
   expect(f.runtime.start).toHaveBeenCalledOnce()
   expect((await next.setEnabled(true)).status).toBe("running")
@@ -174,7 +176,7 @@ test("switching off shuts down, waits for cleanup, and persists across launches"
 
 test("disabled auto-start does not terminate a separately running daemon on launch", async () => {
   const f = await fixture(true)
-  await writeFile(f.path, JSON.stringify({ localAgentEnabled: false }))
+  await writeFile(f.path, JSON.stringify({ localAgent: { enabled: false } }))
   expect((await f.controller.initialize()).status).toBe("running")
   expect(f.shutdown).not.toHaveBeenCalled()
   expect(f.runtime.start).not.toHaveBeenCalled()
@@ -211,9 +213,20 @@ test("setting changes cannot overlap while daemon shutdown is pending", async ()
 
 test("invalid settings do not silently enable the Agent", async () => {
   const f = await fixture()
-  await writeFile(f.path, '{"localAgentEnabled":"false"}')
+  await writeFile(f.path, JSON.stringify({ localAgent: { enabled: "false" } }))
   expect((await f.controller.initialize()).error).toBe("Invalid desktop settings")
   expect(f.runtime.start).not.toHaveBeenCalled()
+})
+
+test("legacy settings.json migrates localAgentEnabled transparently and still rejects invalid values", async () => {
+  const f = await fixture()
+  await writeFile(join(f.directory, "settings.json"), JSON.stringify({ localAgentEnabled: false }))
+  expect(await f.controller.initialize({ start: false })).toEqual({ enabled: false, status: "stopped" })
+
+  const bad = await fixture()
+  await writeFile(join(bad.directory, "settings.json"), JSON.stringify({ localAgentEnabled: "false" }))
+  expect((await bad.controller.initialize()).error).toBe("Invalid desktop settings")
+  expect(bad.runtime.start).not.toHaveBeenCalled()
 })
 
 test("permission outcomes update Settings without changing Agent availability", async () => {
@@ -253,7 +266,7 @@ test("a reused daemon supplies its current permission even with auto-start disab
   f.permissionChanged({ status: "granted" })
   f.accessibilityChanged({ status: "denied" })
   f.fullDiskAccessChanged({ status: "denied" })
-  await writeFile(f.path, JSON.stringify({ localAgentEnabled: false }))
+  await writeFile(f.path, JSON.stringify({ localAgent: { enabled: false } }))
   expect(await f.controller.initialize()).toMatchObject({ enabled: false, status: "running", fullDiskAccessPermission: { status: "denied" }, screenCapturePermission: { status: "granted" }, accessibilityPermission: { status: "denied" } })
   expect(f.runtime.start).not.toHaveBeenCalled()
   f.controller.detach()

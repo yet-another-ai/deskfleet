@@ -1,9 +1,8 @@
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises"
-import { dirname } from "node:path"
 import type { LocalAgentState, DesktopPermissionKind, DesktopPermissionsState } from "@deskfleet/client/local-agent"
 import type { CatalogSnapshot } from "@deskfleet/protocol/catalog"
 import type { ActiveDesktopController } from "@deskfleet/protocol/control"
 import type { HostedRunningSession } from "@deskfleet/daemon"
+import type { DesktopPreferencesStore } from "./preferences-store.ts"
 
 export interface LocalAgentRegistrations {
   runningSessions(): Promise<HostedRunningSession[]>
@@ -53,7 +52,7 @@ const clearedPermissions = { linuxDesktopBackend: undefined, fullDiskAccessPermi
 
 /** The preference owns explicit start/stop actions; quitting the app stops the daemon it hosts. */
 export class LocalAgentController {
-  readonly #path: string
+  readonly #preferences: DesktopPreferencesStore
   readonly #runtime: LocalAgentRuntime
   readonly #emit: (state: LocalAgentState) => void
   readonly #onDesktopViewersChanged: (active: number) => void
@@ -64,12 +63,12 @@ export class LocalAgentController {
   readonly #controllerListeners = new Set<(controllers: ActiveDesktopController[]) => void>()
 
   constructor(
-    path: string,
+    preferences: DesktopPreferencesStore,
     runtime: LocalAgentRuntime,
     emit: (state: LocalAgentState) => void = () => {},
     onDesktopViewersChanged: (active: number) => void = () => {},
   ) {
-    this.#path = path
+    this.#preferences = preferences
     this.#runtime = runtime
     this.#emit = emit
     this.#onDesktopViewersChanged = onDesktopViewersChanged
@@ -93,14 +92,7 @@ export class LocalAgentController {
 
   async initialize(options: { start?: boolean } = {}): Promise<LocalAgentState> {
     try {
-      try {
-        const stored: unknown = JSON.parse(await readFile(this.#path, "utf8"))
-        if (!stored || typeof stored !== "object" || !("localAgentEnabled" in stored)
-          || typeof stored.localAgentEnabled !== "boolean") throw new Error("Invalid desktop settings")
-        this.#state.enabled = stored.localAgentEnabled
-      } catch (error) {
-        if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error
-      }
+      this.#state.enabled = this.#preferences.get("localAgent").enabled
       if (options.start === false) return this.state
       // An external daemon is not stopped just because this client launches
       // with auto-start disabled. Explicitly switching off requests shutdown.
@@ -153,10 +145,7 @@ export class LocalAgentController {
     if (this.#operation) return Promise.reject(new Error("Local Agent is changing state"))
     this.#operation = (async () => {
       try {
-        await mkdir(dirname(this.#path), { recursive: true })
-        const temporary = `${this.#path}.tmp`
-        await writeFile(temporary, JSON.stringify({ localAgentEnabled: enabled }, null, 2) + "\n", { mode: 0o600 })
-        await rename(temporary, this.#path)
+        this.#preferences.set("localAgent", { enabled })
         this.#update({ enabled })
         if (enabled) await this.#start()
         else await this.#stop()

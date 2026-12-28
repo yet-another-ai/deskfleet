@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest"
 import { EventEmitter } from "node:events"
-import { mkdtempSync, rmSync } from "node:fs"
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { defineInvokes } from "@moeru/eventa"
@@ -202,6 +202,22 @@ test("the real mini window mirrors the host queue and forwards actions", async (
   await mini.invokes.close!([])
   await vi.waitFor(() => expect(window.isDestroyed()).toBe(true))
   controller.closeForHost(host)
+  controller.closeAll()
+})
+
+test("mini window restores legacy transfer-mini-window.json and persists moves to preferences.json", async () => {
+  writeFileSync(join(stateDir, "transfer-mini-window.json"), JSON.stringify({ x: 80, y: 90 }))
+  const queue = { transfers: vi.fn(async () => []), cancel: vi.fn(async () => {}), retry: vi.fn(async () => {}) }
+  const controller = createTransferMiniController({ queueFor: () => queue })
+  const host = hostContents() as never
+  await controller.open(host)
+  const window = FakeWindow.instances[0]!
+  expect(window.getBounds()).toMatchObject({ x: 80, y: 90 })
+  window.setBounds({ ...window.getBounds(), x: 140, y: 160 })
+  await new Promise(resolve => setTimeout(resolve, 200))
+  expect(JSON.parse(readFileSync(join(stateDir, "preferences.json"), "utf8"))).toEqual({
+    miniWindows: { transfer: { x: 140, y: 160 } },
+  })
   controller.closeAll()
 })
 

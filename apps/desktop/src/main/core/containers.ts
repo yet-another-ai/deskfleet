@@ -30,9 +30,9 @@ import { provideIncomingShare } from "./incoming-share.ts"
 import { attachRemoteControlMiniRenderer, attachTransferMiniRenderer, getRemoteControlMiniIpc, getTransferMiniIpc, type MainIpcContext } from "./ipc.ts"
 import { KeepAwakeController } from "./keep-awake.ts"
 import {
-  auvBinaryCoreKey, auvPermissionsCoreKey, DESKTOP_MAIN_CORE_PRIVATE_KEYS, exitPromptCoreKey,
+  auvBinaryCoreKey, auvPermissionsCoreKey, DESKTOP_MAIN_CORE_PRIVATE_KEYS, desktopPreferencesCoreKey, exitPromptCoreKey,
   attachRemoteControlMiniRendererCoreKey, attachTransferMiniRendererCoreKey, keepAwakeCoreKey, localAgentCoreKey,
-  mainIpcCoreKey, notificationSettingsCoreKey, privacyScreenCoreKey, remoteControlMiniIpcCoreKey, transferMiniIpcCoreKey, updatesCoreKey,
+  mainIpcCoreKey, privacyScreenCoreKey, remoteControlMiniIpcCoreKey, transferMiniIpcCoreKey, updatesCoreKey,
 } from "./keys.ts"
 import type { BackgroundLifecycle } from "./lifecycle.ts"
 import { LocalAgentController, type LocalAgentRuntime } from "./local-agent-controller.ts"
@@ -46,8 +46,8 @@ import {
 } from "./native-exit-prompt.ts"
 import { resolveNativeUiExecutable } from "./native-ui-executable.ts"
 import { provideNetworkDiagnostics } from "./network-diagnostics.ts"
-import { NotificationSettingsController } from "./notification-settings.ts"
 import { DesktopNotifications } from "./notifications.ts"
+import { DesktopPreferencesStore } from "./preferences-store.ts"
 import { createElectronPrivacyScreenHost, PrivacyScreenController, type PrivacyScreenHost } from "./privacy-screen.ts"
 import { provideOnboarding } from "./onboarding.ts"
 import { provideRemoteControl } from "./remote-control.ts"
@@ -77,6 +77,7 @@ export interface DesktopCoreContainerOptions {
   readonly remoteControlMiniIpc?: () => MainIpcContext
   readonly attachRemoteControlMiniRenderer?: (window: BrowserWindow) => void
   readonly userData: string
+  readonly preferences?: DesktopPreferencesStore
   readonly daemonDirectory?: string
   readonly workspaceDirectory?: string
   readonly platform?: NodeJS.Platform
@@ -117,26 +118,38 @@ export function createDesktopCoreContainer(options: DesktopCoreContainerOptions)
 
   provide(container, desktopThemeSdkKey, () => createDesktopThemeSdk())
 
-  const application = provideApplication(container, options.application)
-  const appearance = provideAppearance(container, options.userData, options.onAppearanceReady)
-  const rendererSecurity = options.configureRendererSecurity ? provideRendererSecurity(container) : undefined
-
-  const keepAwake = provide(container, keepAwakeCoreKey, ({ on }) => {
-    const ctrl = new KeepAwakeController(join(options.userData, "keep-awake.json"), options.powerSaveBlocker ?? powerSaveBlocker)
-    on("start", () => { try { ctrl.get() } catch (error) { console.error(error) } })
-    on("stop", () => ctrl.close())
-    return ctrl
+  const preferences = provide(container, desktopPreferencesCoreKey, () => {
+    const store = options.preferences ?? new DesktopPreferencesStore(options.userData)
+    try { store.migrateLegacy() } catch (error) { console.warn("Could not migrate legacy desktop preferences", error) }
+    return store
   })
 
-  const privacyScreen = provide(container, privacyScreenCoreKey, ({ on }) => {
-    const ctrl = new PrivacyScreenController(
-      join(options.userData, "privacy-screen.json"),
-      options.privacyScreenHost ?? createElectronPrivacyScreenHost(platform),
-      platform,
-    )
-    on("start", () => { try { ctrl.get() } catch (error) { console.error(error) } })
-    on("stop", () => ctrl.close())
-    return ctrl
+  const application = provideApplication(container, options.application)
+  const appearance = provideAppearance(container, options.onAppearanceReady)
+  const rendererSecurity = options.configureRendererSecurity ? provideRendererSecurity(container) : undefined
+
+  const keepAwake = provide(container, keepAwakeCoreKey, {
+    dependsOn: { preferences: desktopPreferencesCoreKey },
+    build({ dependsOn, on }) {
+      const ctrl = new KeepAwakeController(dependsOn.preferences, options.powerSaveBlocker ?? powerSaveBlocker)
+      on("start", () => { try { ctrl.get() } catch (error) { console.error(error) } })
+      on("stop", () => ctrl.close())
+      return ctrl
+    },
+  })
+
+  const privacyScreen = provide(container, privacyScreenCoreKey, {
+    dependsOn: { preferences: desktopPreferencesCoreKey },
+    build({ dependsOn, on }) {
+      const ctrl = new PrivacyScreenController(
+        dependsOn.preferences,
+        options.privacyScreenHost ?? createElectronPrivacyScreenHost(platform),
+        platform,
+      )
+      on("start", () => { try { ctrl.get() } catch (error) { console.error(error) } })
+      on("stop", () => ctrl.close())
+      return ctrl
+    },
   })
 
   const googleTag = provideGoogleTag(container)
@@ -153,10 +166,10 @@ export function createDesktopCoreContainer(options: DesktopCoreContainerOptions)
     },
   })
   const localAgent = provide(container, localAgentCoreKey, {
-    dependsOn: { keepAwake: keepAwakeCoreKey, mainIpc: mainIpcCoreKey, auvBinary: auvBinaryCoreKey, privacyScreen: privacyScreenCoreKey },
+    dependsOn: { preferences: desktopPreferencesCoreKey, keepAwake: keepAwakeCoreKey, mainIpc: mainIpcCoreKey, auvBinary: auvBinaryCoreKey, privacyScreen: privacyScreenCoreKey },
     build({ dependsOn, on }) {
       const ctrl = new LocalAgentController(
-        join(options.userData, "settings.json"),
+        dependsOn.preferences,
         options.localAgentRuntime ?? createLocalAgentRuntime({ directory: daemonDirectory, workspaceDirectory, auvPath: dependsOn.auvBinary }),
         state => publishLocalAgentState(state, dependsOn.mainIpc),
         active => dependsOn.privacyScreen.setRemoteDesktopActive(active > 0),
@@ -166,11 +179,10 @@ export function createDesktopCoreContainer(options: DesktopCoreContainerOptions)
       return ctrl
     },
   })
-  const onboarding = provideOnboarding(container, { userData: options.userData, platform })
+  const onboarding = provideOnboarding(container, { platform })
 
   const units = {
-    mainIpc, lifecycle, application,
-    appearanceController: appearance.controller, appearance: appearance.ipc,
+    mainIpc, lifecycle, preferences, application, appearance,
     keepAwake, privacyScreen, googleTag,
     windowsDesktopServiceController: windowsDesktopService.controller, windowsDesktopService: windowsDesktopService.ipc,
     auvBinary, auvPermissions, localAgent,
@@ -218,7 +230,7 @@ export interface DesktopAccountContainerOptions {
   readonly onUpdateState?: (state: UpdateState) => void
   readonly onNotificationSession?: (target: NotificationSessionTarget) => void
   readonly onIncomingShare?: () => void
-  readonly linuxKeyring?: { path: string; appliedUseSystemKeyring: boolean; overriddenExternally: boolean }
+  readonly linuxKeyring?: { appliedUseSystemKeyring: boolean; overriddenExternally: boolean }
   readonly exitPrompt?: {
     onOpenSession?: (target: NotificationSessionTarget) => void
     continuePrompt?: () => string
@@ -247,12 +259,10 @@ export function createDesktopAccountContainer(options: DesktopAccountContainerOp
   const localChannels = provideLocalChannels(container)
   const muxChannels = provideMuxChannels(container)
 
-  const notificationSettings = provide(container, notificationSettingsCoreKey, () =>
-    new NotificationSettingsController(join(options.userData, "notifications.json")))
   const notifications = provide(container, "deskfleet:desktop-main:core:notifications", {
-    dependsOn: { central: centralApiSdkKey, notificationSettings: notificationSettingsCoreKey },
+    dependsOn: { central: centralApiSdkKey, preferences: desktopPreferencesCoreKey },
     build({ dependsOn, on }) {
-      const notifier = new DesktopNotifications(dependsOn.notificationSettings, event => options.onNotificationSession?.(event))
+      const notifier = new DesktopNotifications({ get: () => dependsOn.preferences.get("notifications") }, event => options.onNotificationSession?.(event))
       const monitor = new TaskNotificationMonitor(dependsOn.central, n => notifier.notify(n), console.error)
       if (platform === "win32") app.setAppUserModelId("io.github.yet-another-ai.deskfleet")
       void monitor.start().catch(console.error)
@@ -276,13 +286,13 @@ export function createDesktopAccountContainer(options: DesktopAccountContainerOp
     },
   })
 
-  const updates = provideUpdates(container, { userData: options.userData, beforeInstall: options.closeServices, onStateChange: options.onUpdateState })
+  const updates = provideUpdates(container, { beforeInstall: options.closeServices, onStateChange: options.onUpdateState })
   const settings = provideSettings(container, { daemonDirectory, workspaceDirectory, platform, linuxKeyring: options.linuxKeyring })
 
   const units = {
     central: centralAccount.central, centralApi: centralAccount.api,
     nativeDesktop, applications, networkDiagnostics, speech, files, incomingShare, remoteControl, localChannels, muxChannels,
-    notificationSettings, notifications, exitPrompt,
+    notifications, exitPrompt,
     updates: updates.updates, updatesIpc: updates.ipc,
     hostSettings: settings.hostSettings, linuxKeyring: settings.linuxKeyring, settings: settings.ipc,
   }

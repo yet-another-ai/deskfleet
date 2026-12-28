@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { createContext } from "@moeru/eventa"
 import { afterEach, beforeEach, expect, test, vi } from "vitest"
 import type { UpdateState } from "@deskfleet/client/updates"
@@ -19,7 +22,8 @@ vi.mock("@deskfleet/native", () => ({ isNetworkMetered }))
 vi.mock("./appimage-updater.ts", () => ({ RestartingAppImageUpdater: class { constructor() { createAppImageUpdater(); return appImageUpdater } } }))
 import { desktopLifecycleSystemKey } from "../sdk/system/index.ts"
 import { createTestMainContainer } from "../test/container.ts"
-import { provideUpdates, publishUpdateState, resolveDesktopInstallSource } from "./updates.ts"
+import { DesktopPreferencesStore } from "./preferences-store.ts"
+import { createUpdateSettings, provideUpdates, publishUpdateState, resolveDesktopInstallSource } from "./updates.ts"
 
 const bridge = { platform: "linux" as const, locale: "en-US" as const, includeCentral: false, send() {}, on: () => () => {} }
 const controllers: UpdateController[] = []
@@ -207,4 +211,23 @@ test("failed service shutdown never arms updater quit or launches the installer"
   await expect(controller.install()).rejects.toThrow("Daemon still running")
   expect(background.setInstallingUpdate).not.toHaveBeenCalled()
   expect(driver.install).not.toHaveBeenCalled()
+})
+
+test("createUpdateSettings persists download sub-preferences independently and notifies listeners", () => {
+  const dir = mkdtempSync(join(tmpdir(), "deskfleet-update-settings-"))
+  try {
+    const preferences = new DesktopPreferencesStore(dir)
+    const onChange = vi.fn()
+    const settings = createUpdateSettings(preferences, onChange, "package_manager")
+    expect(settings.get()).toEqual({ enabled: true, pauseOnMetered: true, installOnQuit: true, installSource: "package_manager" })
+    expect(settings.setPauseOnMetered(false)).toEqual({ enabled: true, pauseOnMetered: false, installOnQuit: true, installSource: "package_manager" })
+    expect(settings.setInstallOnQuit(false)).toEqual({ enabled: true, pauseOnMetered: false, installOnQuit: false, installSource: "package_manager" })
+    expect(settings.setEnabled(false)).toEqual({ enabled: false, pauseOnMetered: false, installOnQuit: false, installSource: "package_manager" })
+    expect(onChange).toHaveBeenCalledTimes(3)
+    expect(createUpdateSettings(new DesktopPreferencesStore(dir)).get()).toEqual({
+      enabled: false, pauseOnMetered: false, installOnQuit: false, installSource: "desktop_installer",
+    })
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

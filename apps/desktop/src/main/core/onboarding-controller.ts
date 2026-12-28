@@ -1,13 +1,14 @@
-import { access, mkdir, readFile, rename, writeFile } from "node:fs/promises"
-import { dirname, join } from "node:path"
+import { access, readFile } from "node:fs/promises"
+import { join } from "node:path"
 import { DESKTOP_ONBOARDING_PERMISSIONS, ONBOARDING_PERMISSIONS, onboardingPermissions, type LocalNetworkAccessRequest, type OnboardingPermission, type OnboardingPermissionsState, type OnboardingState, type OnboardingStep } from "@deskfleet/client/onboarding"
 import type { WindowsDesktopServiceState } from "@deskfleet/client/windows-desktop-service"
 import type { LocalAgentController } from "./local-agent-controller.ts"
+import { DESKTOP_PREFERENCES_FILE, type DesktopPreferencesStore } from "./preferences-store.ts"
 import type { WindowsDesktopServiceController } from "./windows-desktop-service-controller.ts"
 import type { AuvPermissionsController } from "./auv-permissions-controller.ts"
 
 interface OnboardingOptions {
-  path: string
+  preferences: DesktopPreferencesStore
   platform: NodeJS.Platform
   localAgent: Pick<LocalAgentController, "state" | "setEnabled" | "refreshPermissions" | "requestPermission">
   windowsDesktopService?: Pick<WindowsDesktopServiceController, "get" | "setEnabled">
@@ -32,10 +33,18 @@ export async function establishedDesktopProfile(directory: string): Promise<bool
       if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error
     }
   }
+  try {
+    const stored: unknown = JSON.parse(await readFile(join(directory, DESKTOP_PREFERENCES_FILE), "utf8"))
+    if (stored && typeof stored === "object" && !Array.isArray(stored) && "localAgent" in stored) {
+      return true
+    }
+  } catch (error) {
+    if (error instanceof SyntaxError) return false
+    if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error
+  }
   return false
 }
 
-const steps: readonly OnboardingStep[] = ["account", "machineControl", ...ONBOARDING_PERMISSIONS, "complete"]
 const onboardingFlow = "machine-control"
 interface OnboardingProgress {
   flow: typeof onboardingFlow
@@ -55,14 +64,14 @@ export class OnboardingController {
 
   async get(): Promise<OnboardingState> {
     if (!this.#state) {
-      try {
-        const stored: unknown = JSON.parse(await readFile(this.#options.path, "utf8"))
-        if (stored && typeof stored === "object" && "step" in stored && stored.step === "server") {
-          return this.#save("account")
-        }
-        if (!stored || typeof stored !== "object" || !("step" in stored) || !steps.includes(stored.step as OnboardingStep)) {
-          throw new Error("Invalid welcome setup progress")
-        }
+      const stored = this.#options.preferences.get("onboarding")
+      if (stored === undefined) {
+        if (await this.#options.established?.()) {
+          try { return await this.#save("complete") }
+          catch { this.#state = { flow: onboardingFlow, step: "complete" } }
+        } else return this.#save("account")
+      } else {
+        if (stored.step === "server") return this.#save("account")
         const step = stored.step as OnboardingStep
         if (!("flow" in stored)) {
           // The previous flow put account after permissions. Unfinished profiles
@@ -79,20 +88,9 @@ export class OnboardingController {
           if (ONBOARDING_PERMISSIONS.includes(step as OnboardingPermission)) return this.#save("account", step as OnboardingPermission)
           this.#state = { flow: onboardingFlow, step }
         } else {
-          const resumePermission = "resumePermission" in stored ? stored.resumePermission : undefined
-          if (stored.flow !== onboardingFlow || resumePermission !== undefined
-            && (step !== "account" && step !== "machineControl"
-              || resumePermission !== "complete" && !ONBOARDING_PERMISSIONS.includes(resumePermission as OnboardingPermission))) {
-            throw new Error("Invalid welcome setup progress")
-          }
-          this.#state = { flow: onboardingFlow, step, ...(resumePermission !== undefined ? { resumePermission: resumePermission as OnboardingPermission | "complete" } : {}) }
+          const resumePermission = stored.resumePermission as OnboardingPermission | "complete" | undefined
+          this.#state = { flow: onboardingFlow, step, ...(resumePermission !== undefined ? { resumePermission } : {}) }
         }
-      } catch (error) {
-        if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error
-        if (await this.#options.established?.()) {
-          try { return await this.#save("complete") }
-          catch { this.#state = { flow: onboardingFlow, step: "complete" } }
-        } else return this.#save("account")
       }
     }
     // The permission list preserves saved Wayland consent while its backend is unknown.
@@ -237,10 +235,7 @@ export class OnboardingController {
       flow: onboardingFlow, step,
       ...((step === "account" || step === "machineControl") && resumePermission !== undefined ? { resumePermission } : {}),
     }
-    const path = this.#options.path
-    await mkdir(dirname(path), { recursive: true })
-    await writeFile(`${path}.tmp`, JSON.stringify(state, null, 2) + "\n", { mode: 0o600 })
-    await rename(`${path}.tmp`, path)
+    this.#options.preferences.set("onboarding", state as unknown as Record<string, unknown>)
     this.#state = state
     return this.#snapshot(state)
   }

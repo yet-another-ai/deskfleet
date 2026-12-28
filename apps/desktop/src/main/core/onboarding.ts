@@ -1,10 +1,9 @@
-import { join } from "node:path"
 import { ONBOARDING_PERMISSIONS, type OnboardingPermission } from "@deskfleet/client/onboarding"
 import { openLocalNetworkSettings, requestLocalNetworkAccess } from "@deskfleet/native"
 import { peek, provide, type Container } from "injeca"
 import { onboardingEvents } from "../../shared/ipc-events.ts"
 import { handleApi, type MainIpcContext } from "./ipc.ts"
-import { auvPermissionsCoreKey, keepAwakeCoreKey, localAgentCoreKey, mainIpcCoreKey, windowsDesktopServiceCoreKey } from "./keys.ts"
+import { auvPermissionsCoreKey, desktopPreferencesCoreKey, keepAwakeCoreKey, localAgentCoreKey, mainIpcCoreKey, windowsDesktopServiceCoreKey } from "./keys.ts"
 import { establishedDesktopProfile, OnboardingController } from "./onboarding-controller.ts"
 
 function permission(value: unknown): OnboardingPermission {
@@ -27,20 +26,21 @@ function bindOnboardingApi(controller: OnboardingController, ctx: MainIpcContext
   })
 }
 
-export function provideOnboarding(container: Container, options: { userData: string; platform: NodeJS.Platform }) {
+export function provideOnboarding(container: Container, options: { platform: NodeJS.Platform }) {
   const controller = provide(container, "deskfleet:desktop-main:core:onboarding-controller", {
     dependsOn: {
+      preferences: desktopPreferencesCoreKey,
       keepAwake: keepAwakeCoreKey, localAgent: localAgentCoreKey,
       windowsDesktopService: windowsDesktopServiceCoreKey, auv: auvPermissionsCoreKey,
     },
     build: ({ dependsOn }) => new OnboardingController({
-      path: join(options.userData, "onboarding.json"),
+      preferences: dependsOn.preferences,
       platform: options.platform,
       localAgent: dependsOn.localAgent,
       windowsDesktopService: dependsOn.windowsDesktopService,
       auv: dependsOn.auv,
       localNetwork: { request: requestLocalNetworkAccess, openSettings: openLocalNetworkSettings },
-      established: () => establishedDesktopProfile(options.userData),
+      established: () => establishedDesktopProfile(dependsOn.preferences.directory),
     }),
   })
   const ipc = provide(container, "deskfleet:desktop-main:core:onboarding", {

@@ -17,7 +17,7 @@ test("welcome IPC validates inputs and exposes only known permission actions", a
     requestPermission: vi.fn(), openLocalNetworkSettings: vi.fn(), advancePermission: vi.fn(),
   }
   const { container, ctx, resolve } = createTestMainContainer()
-  const onboarding = provideOnboarding(container, { userData: "", platform: "linux" })
+  const onboarding = provideOnboarding(container, { platform: "linux" })
   await onboarding.controller.replace(() => controller as unknown as OnboardingController)
   await resolve({ ipc: onboarding.ipc })
   const api = createDesktopRendererClient(bridge, () => {}, { main: ctx }).api.onboarding!

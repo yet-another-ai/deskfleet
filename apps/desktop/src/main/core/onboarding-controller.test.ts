@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, expect, test, vi } from "vitest"
@@ -6,6 +6,7 @@ import type { LocalAgentState, DesktopPermissionKind, DesktopPermissionsState } 
 import type { AuvPermissionsState, LocalNetworkAccessRequest, OnboardingPermission } from "@deskfleet/client/onboarding"
 import type { WindowsDesktopServiceState } from "@deskfleet/client/windows-desktop-service"
 import { establishedDesktopProfile, OnboardingController } from "./onboarding-controller.ts"
+import { DesktopPreferencesStore } from "./preferences-store.ts"
 
 const macPermissions = { permissionSteps: ["localNetwork", "fullDiskAccess", "screenCapture", "accessibility"] }
 const waylandPermissions = { permissionSteps: ["screenCapture", "accessibility", "auv"] }
@@ -18,7 +19,9 @@ afterEach(async () => { await Promise.all(directories.splice(0).map(path => rm(p
 async function fixture(platform: NodeJS.Platform = "darwin") {
   const directory = await mkdtemp(join(tmpdir(), "deskfleet-onboarding-"))
   directories.push(directory)
-  const path = join(directory, "onboarding.json")
+  const preferences = new DesktopPreferencesStore(directory)
+  const path = preferences.path
+  const legacyPath = join(directory, "onboarding.json")
   const permissions: DesktopPermissionsState = { fullDiskAccessPermission: { status: "denied" }, screenCapturePermission: { status: "denied" }, accessibilityPermission: { status: "granted" } }
   const state: LocalAgentState = { enabled: true, status: "stopped", ...(platform === "linux" ? { linuxDesktopBackend: "wayland" as const } : {}) }
   const localAgent = {
@@ -44,10 +47,12 @@ async function fixture(platform: NodeJS.Platform = "darwin") {
     get: vi.fn(async (): Promise<AuvPermissionsState> => ({ status: "not-requested" })),
     request: vi.fn(async (): Promise<AuvPermissionsState> => ({ status: "saved" })),
   }
-  const options = { path, platform, localAgent, localNetwork, windowsDesktopService, auv }
+  const options = { preferences, platform, localAgent, localNetwork, windowsDesktopService, auv }
   const controller = new OnboardingController(options)
   return {
-    ...options, controller, restart: () => new OnboardingController(options),
+    ...options, directory, path, legacyPath, controller, restart: () => new OnboardingController(options),
+    readSaved: async () => JSON.parse(await readFile(path, "utf8")).onboarding,
+    writeSaved: (value: unknown) => writeFile(path, JSON.stringify({ onboarding: value })),
     async choose(enabled = true) {
       await controller.advanceAccount()
       return controller.setMachineControlEnabled(enabled)
@@ -58,7 +63,7 @@ async function fixture(platform: NodeJS.Platform = "darwin") {
 test.each(["darwin", "linux", "win32"] as const)("%s starts with sign-in and a persisted machine-control choice before any permissions", async platform => {
   const f = await fixture(platform)
   expect(await f.controller.get()).toMatchObject({ step: "account", permissionSteps: [] })
-  expect(JSON.parse(await readFile(f.path, "utf8"))).toEqual({ flow, step: "account" })
+  expect(await f.readSaved()).toEqual({ flow, step: "account" })
   expect(await f.restart().get()).toMatchObject({ step: "account", permissionSteps: [] })
   await expect(f.controller.permissions()).rejects.toThrow("permission step")
   await expect(f.controller.requestPermission("screenCapture")).rejects.toThrow("step")
@@ -125,7 +130,7 @@ test("macOS permission progress resumes after restart and completes after the la
   expect(await resumed.get()).toEqual({ ...macPermissions, step: "screenCapture" })
   await resumed.advancePermission("screenCapture")
   expect(await resumed.advancePermission("accessibility")).toEqual({ ...macPermissions, step: "complete" })
-  expect(JSON.parse(await readFile(f.path, "utf8"))).toEqual({ flow, step: "complete" })
+  expect(await f.readSaved()).toEqual({ flow, step: "complete" })
 })
 
 test.each(["attempted", "unavailable", "not-required"] as const)("macOS reports a %s request without claiming authorization or persisting an attempt", async result => {
@@ -204,7 +209,7 @@ test("Windows service setup can be skipped in builds without a helper", async ()
 
 test("completed setup exposes only applicable permission actions without repeating the choice", async () => {
   const f = await fixture()
-  await writeFile(f.path, JSON.stringify({ step: "complete" }))
+  await f.writeSaved({ step: "complete" })
   expect(await f.controller.get()).toEqual({ ...macPermissions, step: "complete" })
   await f.controller.requestPermission("accessibility")
   await f.controller.requestPermission("localNetwork")
@@ -234,7 +239,7 @@ test.each(["darwin", "win32"] as const)("%s welcome never offers or queries Linu
 
 test.each(["linux", "win32"] as const)("completed %s setup rejects irrelevant permissions", async platform => {
   const f = await fixture(platform)
-  await writeFile(f.path, JSON.stringify({ step: "complete" }))
+  await f.writeSaved({ step: "complete" })
   expect(await f.controller.permissions()).toMatchObject(platform === "linux" ? { screenCapturePermission: { status: "denied" } } : { windowsDesktopService: { available: true, installed: false, running: false } })
   await f.controller.requestPermission(platform === "linux" ? "accessibility" : "windowsDesktopService")
   await expect(f.controller.requestPermission("fullDiskAccess")).rejects.toThrow("unavailable")
@@ -244,8 +249,8 @@ test.each(["linux", "win32"] as const)("completed %s setup rejects irrelevant pe
 test("failed progress writes preserve the active step", async () => {
   const f = await fixture()
   await f.controller.get()
-  await mkdir(`${f.path}.tmp`)
-  await expect(f.controller.advanceAccount()).rejects.toThrow()
+  vi.spyOn(f.preferences, "set").mockImplementationOnce(() => { throw new Error("Disk full") })
+  await expect(f.controller.advanceAccount()).rejects.toThrow("Disk full")
   expect(await f.controller.get()).toEqual({ permissionSteps: [], step: "account" })
   expect(await f.restart().get()).toEqual({ permissionSteps: [], step: "account" })
 })
@@ -273,21 +278,28 @@ test("concurrent transitions cannot skip the machine choice or an active permiss
 
 test.each(["account.json", "settings.json"])("an established profile with %s keeps its existing preference and completed setup", async name => {
   const f = await fixture()
-  const directory = join(f.path, "..")
-  expect(await establishedDesktopProfile(directory)).toBe(false)
-  await writeFile(join(directory, name), "{}")
-  expect(await establishedDesktopProfile(directory)).toBe(true)
-  const migrated = new OnboardingController({ ...f, established: () => establishedDesktopProfile(directory) })
+  expect(await establishedDesktopProfile(f.directory)).toBe(false)
+  await writeFile(join(f.directory, name), "{}")
+  expect(await establishedDesktopProfile(f.directory)).toBe(true)
+  const migrated = new OnboardingController({ ...f, established: () => establishedDesktopProfile(f.directory) })
   expect(await migrated.get()).toEqual({ ...macPermissions, step: "complete" })
   expect(await f.restart().get()).toEqual({ ...macPermissions, step: "complete" })
   expect(f.localAgent.setEnabled).not.toHaveBeenCalled()
 })
 
+test("establishedDesktopProfile recognizes localAgent in preferences.json without treating unrelated sections as established", async () => {
+  const f = await fixture()
+  await writeFile(f.path, JSON.stringify({ appearance: { theme: "dark" } }))
+  expect(await establishedDesktopProfile(f.directory)).toBe(false)
+  await writeFile(f.path, JSON.stringify({ localAgent: { enabled: false } }))
+  expect(await establishedDesktopProfile(f.directory)).toBe(true)
+})
+
 test("invalid progress is reported and old server setup returns to account", async () => {
   const f = await fixture()
-  await writeFile(f.path, JSON.stringify({ step: "anything" }))
+  await f.writeSaved({ step: "anything" })
   await expect(f.controller.get()).rejects.toThrow("Invalid welcome setup progress")
-  await writeFile(f.path, JSON.stringify({ step: "server" }))
+  await f.writeSaved({ step: "server" })
   expect(await f.restart().get()).toEqual({ permissionSteps: [], step: "account" })
 })
 
@@ -304,7 +316,7 @@ test.each(["x11", null] as const)("Linux %s keeps only AUV's independent authori
 
 test("a temporarily disconnected Wayland daemon retains saved permission guidance", async () => {
   const f = await fixture("linux")
-  await writeFile(f.path, JSON.stringify({ flow, step: "accessibility" }))
+  await f.writeSaved({ flow, step: "accessibility" })
   f.localAgent.state.linuxDesktopBackend = undefined
   f.localAgent.state.status = "error"
   expect(await f.restart().get()).toEqual({ ...waylandPermissions, step: "accessibility" })
@@ -313,7 +325,7 @@ test("a temporarily disconnected Wayland daemon retains saved permission guidanc
 
 test("a late X11 hello normalizes saved Portal guidance and lets an in-flight Skip finish", async () => {
   const f = await fixture("linux")
-  await writeFile(f.path, JSON.stringify({ flow, step: "screenCapture" }))
+  await f.writeSaved({ flow, step: "screenCapture" })
   f.localAgent.state.linuxDesktopBackend = undefined
   expect(await f.controller.get()).toEqual({ ...waylandPermissions, step: "screenCapture" })
   f.localAgent.refreshPermissions.mockImplementationOnce(async () => {
@@ -331,13 +343,13 @@ test("a late X11 hello normalizes saved Portal guidance and lets an in-flight Sk
 for (const platform of ["darwin", "linux", "win32"] as const) {
   test.each([true, false])(`legacy ${platform} account progress finishes after machine choice without replaying permissions (enabled: %s)`, async enabled => {
     const f = await fixture(platform)
-    await writeFile(f.path, JSON.stringify({ step: "account" }))
+    await writeFile(f.legacyPath, JSON.stringify({ step: "account" }))
     expect(await f.controller.get()).toMatchObject({ step: "account", permissionSteps: [] })
-    expect(JSON.parse(await readFile(f.path, "utf8"))).toEqual({ flow, step: "account", resumePermission: "complete" })
+    expect(await f.readSaved()).toEqual({ flow, step: "account", resumePermission: "complete" })
     const signedIn = f.restart()
     expect(await signedIn.get()).toMatchObject({ step: "account", permissionSteps: [] })
     await signedIn.advanceAccount()
-    expect(JSON.parse(await readFile(f.path, "utf8"))).toEqual({ flow, step: "machineControl", resumePermission: "complete" })
+    expect(await f.readSaved()).toEqual({ flow, step: "machineControl", resumePermission: "complete" })
     const choice = f.restart()
     expect(await choice.get()).toMatchObject({ step: "machineControl", permissionSteps: [] })
     expect(f.localAgent.setEnabled).not.toHaveBeenCalled()
@@ -345,7 +357,7 @@ for (const platform of ["darwin", "linux", "win32"] as const) {
     expect(completed.step).toBe("complete")
     expect(completed).not.toHaveProperty("flow")
     expect(completed).not.toHaveProperty("resumePermission")
-    expect(JSON.parse(await readFile(f.path, "utf8"))).toEqual({ flow, step: "complete" })
+    expect(await f.readSaved()).toEqual({ flow, step: "complete" })
     expect((await f.restart().get()).step).toBe("complete")
     expect(f.localAgent.setEnabled).toHaveBeenCalledExactlyOnceWith(enabled)
     expect(f.localAgent.refreshPermissions).not.toHaveBeenCalled()
@@ -358,12 +370,12 @@ for (const platform of ["darwin", "linux", "win32"] as const) {
   test.each([true, false])(`legacy completed ${platform} setup keeps its existing startup preference (enabled: %s)`, async enabled => {
     const f = await fixture(platform)
     f.localAgent.state.enabled = enabled
-    await writeFile(f.path, JSON.stringify({ step: "complete" }))
+    await writeFile(f.legacyPath, JSON.stringify({ step: "complete" }))
     expect((await f.controller.get()).step).toBe("complete")
     expect((await f.restart().get()).step).toBe("complete")
     expect(f.localAgent.state.enabled).toBe(enabled)
     expect(f.localAgent.setEnabled).not.toHaveBeenCalled()
-    expect(JSON.parse(await readFile(f.path, "utf8"))).toEqual({ step: "complete" })
+    expect(JSON.parse(await readFile(f.legacyPath, "utf8"))).toEqual({ step: "complete" })
   })
 }
 
@@ -375,10 +387,10 @@ const legacyPermissions: { platform: NodeJS.Platform; permission: OnboardingPerm
 for (const { platform, permission } of legacyPermissions) {
   test.each([true, false])(`legacy ${platform} ${permission} progress waits for account and machine choice (enabled: %s)`, async enabled => {
     const f = await fixture(platform)
-    await writeFile(f.path, JSON.stringify({ step: permission }))
+    await writeFile(f.legacyPath, JSON.stringify({ step: permission }))
     const initial = await f.controller.get()
     expect(initial).toEqual({ step: "account", permissionSteps: [], ...(platform === "linux" ? { linuxDesktopBackend: "wayland" } : {}) })
-    expect(JSON.parse(await readFile(f.path, "utf8"))).toEqual({ flow, step: "account", resumePermission: permission })
+    expect(await f.readSaved()).toEqual({ flow, step: "account", resumePermission: permission })
     await expect(f.controller.requestPermission(permission)).rejects.toThrow("step")
     await expect(f.controller.setMachineControlEnabled(enabled)).rejects.toThrow("step has changed")
     const signedIn = f.restart()
@@ -394,7 +406,7 @@ for (const { platform, permission } of legacyPermissions) {
     expect(next.step).toBe(step)
     expect(next).not.toHaveProperty("flow")
     expect(next).not.toHaveProperty("resumePermission")
-    expect(JSON.parse(await readFile(f.path, "utf8"))).toEqual({ flow, step })
+    expect(await f.readSaved()).toEqual({ flow, step })
     expect(await f.restart().get()).toEqual(next)
     expect(f.localAgent.setEnabled).toHaveBeenCalledExactlyOnceWith(enabled)
     expect(f.localNetwork.request).not.toHaveBeenCalled()
@@ -404,7 +416,7 @@ for (const { platform, permission } of legacyPermissions) {
 
 test("legacy Portal progress completes when the chosen machine now uses X11", async () => {
   const f = await fixture("linux")
-  await writeFile(f.path, JSON.stringify({ step: "screenCapture" }))
+  await writeFile(f.legacyPath, JSON.stringify({ step: "screenCapture" }))
   f.localAgent.state.linuxDesktopBackend = undefined
   expect(await f.controller.get()).toEqual({ step: "account", permissionSteps: [] })
   await f.controller.advanceAccount()
@@ -417,7 +429,7 @@ test("legacy Portal progress completes when the chosen machine now uses X11", as
 
 test("legacy progress retains its resume point when a choice fails and rejects duplicate choices", async () => {
   const f = await fixture()
-  await writeFile(f.path, JSON.stringify({ step: "screenCapture" }))
+  await writeFile(f.legacyPath, JSON.stringify({ step: "screenCapture" }))
   await f.controller.advanceAccount()
   let finish!: (value: LocalAgentState) => void
   f.localAgent.setEnabled.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
@@ -426,21 +438,20 @@ test("legacy progress retains its resume point when a choice fails and rejects d
   await expect(f.controller.setMachineControlEnabled(false)).rejects.toThrow("changing state")
   finish({ enabled: true, status: "error", error: "Daemon startup failed" })
   await expect(selecting).rejects.toThrow("Daemon startup failed")
-  expect(JSON.parse(await readFile(f.path, "utf8"))).toEqual({ flow, step: "machineControl", resumePermission: "screenCapture" })
+  expect(await f.readSaved()).toEqual({ flow, step: "machineControl", resumePermission: "screenCapture" })
   const restarted = f.restart()
   expect(await restarted.get()).toEqual({ step: "machineControl", permissionSteps: [] })
   expect(await restarted.setMachineControlEnabled(true)).toEqual({ ...macPermissions, step: "screenCapture" })
-  expect(JSON.parse(await readFile(f.path, "utf8"))).toEqual({ flow, step: "screenCapture" })
+  expect(await f.readSaved()).toEqual({ flow, step: "screenCapture" })
 })
 
 test("failed legacy migration leaves the original progress available for retry", async () => {
   const f = await fixture()
-  await writeFile(f.path, JSON.stringify({ step: "fullDiskAccess" }))
-  await mkdir(`${f.path}.tmp`)
-  await expect(f.controller.get()).rejects.toThrow()
-  expect(JSON.parse(await readFile(f.path, "utf8"))).toEqual({ step: "fullDiskAccess" })
+  await writeFile(f.legacyPath, JSON.stringify({ step: "fullDiskAccess" }))
+  vi.spyOn(f.preferences, "set").mockImplementationOnce(() => { throw new Error("Disk full") })
+  await expect(f.controller.get()).rejects.toThrow("Disk full")
+  expect(JSON.parse(await readFile(f.legacyPath, "utf8"))).toEqual({ step: "fullDiskAccess" })
   expect(f.localAgent.setEnabled).not.toHaveBeenCalled()
-  await rm(`${f.path}.tmp`, { recursive: true })
   expect(await f.controller.get()).toEqual({ step: "account", permissionSteps: [] })
 })
 
@@ -448,13 +459,13 @@ for (const platform of ["darwin", "linux", "win32"] as const) {
   test.each([true, false])(`legacy client-only ${platform} account guides newly enabled daemon permissions (enabled: %s)`, async enabled => {
     const f = await fixture(platform)
     f.localAgent.state.enabled = false
-    await writeFile(f.path, JSON.stringify({ step: "account" }))
+    await writeFile(f.legacyPath, JSON.stringify({ step: "account" }))
     expect(await f.controller.get()).toMatchObject({ step: "account", permissionSteps: [] })
     const firstDaemonPermission = platform === "darwin" ? "fullDiskAccess" : platform === "linux" ? "screenCapture" : "windowsDesktopService"
-    expect(JSON.parse(await readFile(f.path, "utf8"))).toEqual({ flow, step: "account", resumePermission: firstDaemonPermission })
+    expect(await f.readSaved()).toEqual({ flow, step: "account", resumePermission: firstDaemonPermission })
     const signedIn = f.restart()
     await signedIn.advanceAccount()
-    expect(JSON.parse(await readFile(f.path, "utf8"))).toEqual({ flow, step: "machineControl", resumePermission: firstDaemonPermission })
+    expect(await f.readSaved()).toEqual({ flow, step: "machineControl", resumePermission: firstDaemonPermission })
     const choice = f.restart()
     expect(await choice.get()).toMatchObject({ step: "machineControl", permissionSteps: [] })
     expect(f.localAgent.setEnabled).not.toHaveBeenCalled()
@@ -473,9 +484,9 @@ test.each(["wayland", "x11", null] as const)("legacy client-only Linux account w
   const f = await fixture("linux")
   f.localAgent.state.enabled = false
   f.localAgent.state.linuxDesktopBackend = undefined
-  await writeFile(f.path, JSON.stringify({ step: "account" }))
+  await writeFile(f.legacyPath, JSON.stringify({ step: "account" }))
   await f.controller.advanceAccount()
-  expect(JSON.parse(await readFile(f.path, "utf8"))).toEqual({ flow, step: "machineControl", resumePermission: "screenCapture" })
+  expect(await f.readSaved()).toEqual({ flow, step: "machineControl", resumePermission: "screenCapture" })
   const choice = f.restart()
   f.localAgent.setEnabled.mockImplementationOnce(async enabled => {
     Object.assign(f.localAgent.state, { enabled, status: "running", linuxDesktopBackend: backend })
@@ -494,9 +505,9 @@ test("legacy account with a separately running daemon keeps its completed permis
   const f = await fixture()
   f.localAgent.state.enabled = false
   f.localAgent.state.status = "running"
-  await writeFile(f.path, JSON.stringify({ step: "account" }))
+  await writeFile(f.legacyPath, JSON.stringify({ step: "account" }))
   await f.controller.advanceAccount()
-  expect(JSON.parse(await readFile(f.path, "utf8"))).toEqual({ flow, step: "machineControl", resumePermission: "complete" })
+  expect(await f.readSaved()).toEqual({ flow, step: "machineControl", resumePermission: "complete" })
   expect((await f.controller.setMachineControlEnabled(true)).step).toBe("complete")
   expect(f.localAgent.refreshPermissions).not.toHaveBeenCalled()
   expect(f.localAgent.requestPermission).not.toHaveBeenCalled()

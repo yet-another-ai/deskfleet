@@ -1085,8 +1085,9 @@ Worktree; terminal transcripts stay solely on the daemon.
 ## Daemon and session lifecycle
 
 Settings → Appearance belongs to the client viewing the team. Language, color
-theme, interface font, terminal font, and terminal palette are saved in the desktop profile's
-`appearance.json`, or in browser-local storage for Web. They do not modify the
+theme, interface font, terminal font, and terminal palette are saved under
+`appearance` in the desktop profile's `preferences.json` (migrating legacy
+`appearance.json`), or in browser-local storage for Web. They do not modify the
 selected machine or synchronize through the backend. Changes apply to existing
 client windows, including native desktop chrome and menus; new windows load the
 saved preferences before mounting their UI. Font fields accept CSS `font-family`
@@ -1174,8 +1175,9 @@ AUV's installed desktop identity. macOS and Windows need no separate AUV step;
 their AUV backends use the executable's existing TCC and Windows input grants.
 Linux has no Full Disk Access or macOS System Settings instructions.
 
-The host saves the current step and a `machine-control` flow marker in
-`onboarding.json` under its user-data directory and resumes it after restart.
+The host saves the current step and a `machine-control` flow marker under
+`onboarding` in `preferences.json` under its user-data directory (migrating
+legacy `onboarding.json`) and resumes it after restart.
 Unfinished files from the earlier permission-first flow return to sign-in and
 the machine-control choice before daemon startup. Migration retains their next
 permission, or remembers that an old account step already finished its applicable
@@ -1277,9 +1279,9 @@ the page only reads updater state; checking never authorizes installation.
 Preferences enables automatic background downloads by default. When enabled,
 Preferences also shows **Pause on metered networks** and, on desktop, **Install
 updates on quit**. Both sub-preferences default to on and keep their values when
-automatic downloads are disabled. The main process saves these preferences in
-`updates.json`. Existing files without one of the sub-preferences use the
-default.
+automatic downloads are disabled. The main process saves these preferences under `updates` in `preferences.json`
+(migrating legacy `updates.json`). Existing files without one of the
+sub-preferences use the default.
 
 Before an automatic download, the native library reads the current OS network
 cost: NetworkManager's primary connection on Linux, Windows connection cost,

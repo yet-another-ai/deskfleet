@@ -1,32 +1,22 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
-import { dirname } from "node:path"
 import type { PowerSaveBlocker } from "electron"
 import type { KeepAwakeState } from "@deskfleet/client/settings"
+import type { DesktopPreferencesStore } from "./preferences-store.ts"
 
 /** Keeps the system and display awake, independently of windows and the local Agent. */
 export class KeepAwakeController {
-  readonly #path: string
+  readonly #preferences: DesktopPreferencesStore
   readonly #powerSaveBlocker: Pick<PowerSaveBlocker, "start" | "stop">
   #blockerId: number | undefined
   #loaded = false
 
-  constructor(path: string, powerSaveBlocker: Pick<PowerSaveBlocker, "start" | "stop">) {
-    this.#path = path
+  constructor(preferences: DesktopPreferencesStore, powerSaveBlocker: Pick<PowerSaveBlocker, "start" | "stop">) {
+    this.#preferences = preferences
     this.#powerSaveBlocker = powerSaveBlocker
   }
 
   get(): KeepAwakeState {
     if (!this.#loaded) {
-      let enabled = false
-      try {
-        const stored: unknown = JSON.parse(readFileSync(this.#path, "utf8"))
-        if (!stored || typeof stored !== "object" || !("enabled" in stored)
-          || typeof stored.enabled !== "boolean") throw new Error("Invalid Keep Awake settings")
-        enabled = stored.enabled
-      } catch (error) {
-        if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error
-      }
-      this.#apply(enabled)
+      this.#apply(this.#preferences.get("keepAwake").enabled)
       this.#loaded = true
     }
     return { enabled: this.#blockerId !== undefined }
@@ -36,10 +26,7 @@ export class KeepAwakeController {
     const previous = this.#blockerId !== undefined
     this.#apply(enabled)
     try {
-      mkdirSync(dirname(this.#path), { recursive: true })
-      const temporary = `${this.#path}.tmp`
-      writeFileSync(temporary, JSON.stringify({ enabled }, null, 2) + "\n", { mode: 0o600 })
-      renameSync(temporary, this.#path)
+      this.#preferences.set("keepAwake", { enabled })
     } catch (error) {
       this.#apply(previous)
       throw error

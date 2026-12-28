@@ -5,10 +5,10 @@ import { pathToFileURL } from "node:url"
 import { app, BrowserWindow, net, protocol } from "electron"
 import type { DeskfleetDesktopApi } from "@deskfleet/client/desktop-api"
 import { createContainer, provide, start } from "injeca"
-import { AppearanceSettingsController } from "../../src/main/core/appearance-settings.ts"
 import { provideAppearance } from "../../src/main/core/appearance.ts"
 import { attachMainRenderer, getMainIpc, handleApi } from "../../src/main/core/ipc.ts"
-import { mainIpcCoreKey } from "../../src/main/core/keys.ts"
+import { desktopPreferencesCoreKey, mainIpcCoreKey } from "../../src/main/core/keys.ts"
+import { DesktopPreferencesStore } from "../../src/main/core/preferences-store.ts"
 import { configureRendererPermissions, registerRendererScheme, resolveRendererResourcePath } from "../../src/main/core/renderer-protocol.ts"
 import { UpdateController, type UpdateDriver } from "../../src/main/core/update-controller.ts"
 import { provideUpdates, publishUpdateState } from "../../src/main/core/updates.ts"
@@ -68,11 +68,12 @@ void app.whenReady().then(async () => {
     const path = resolveRendererResourcePath(request.url, context.rendererDirectory)
     return request.method === "GET" && path ? net.fetch(pathToFileURL(path).toString()) : new Response(null, { status: 400 })
   })
-  const appearance = new AppearanceSettingsController(join(context.profileDirectory, "appearance.json"))
-  appearance.set({ ...appearance.get(), theme: "light", language: "en-US" })
+  const preferences = new DesktopPreferencesStore(context.profileDirectory)
+  preferences.set("appearance", { ...preferences.get("appearance"), theme: "light", language: "en-US" })
   const container = createContainer()
   provide(container, mainIpcCoreKey, () => getMainIpc())
-  provideAppearance(container, context.profileDirectory)
+  provide(container, desktopPreferencesCoreKey, () => preferences)
+  provideAppearance(container)
   let version: string | null = null
   let downloads = 0
   let installs = 0

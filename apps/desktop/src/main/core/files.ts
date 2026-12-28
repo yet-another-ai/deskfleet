@@ -1,7 +1,7 @@
 import { BrowserWindow, dialog, shell } from "electron"
 import { toStreamHandler } from "@moeru/eventa"
 import type { FileAttachmentUploadRequest, FileConflict, FileLocation, FileResourceRequest, FileTarget, FileTransfer } from "@deskfleet/client/files"
-import { provide, type Container } from "injeca"
+import { optional, provide, type Container } from "injeca"
 import { filesChangedEvent, filesEvents, filesReadResourceEvent, filesUploadAttachmentEvent } from "../../shared/ipc-events.ts"
 import { centralApiSdkKey } from "../sdk/account.ts"
 import { DaemonClient } from "./daemon-client.ts"
@@ -9,7 +9,7 @@ import { WindowFiles } from "./files-controller.ts"
 import { isLocalFileTarget } from "./files-local.ts"
 import { createNativeFileEndpoint } from "./files-peer.ts"
 import { DocumentScope, handleApi, handleStreamInvoke, senderOf, targetWebContents } from "./ipc.ts"
-import { attachTransferMiniRendererCoreKey, mainIpcCoreKey, transferMiniIpcCoreKey } from "./keys.ts"
+import { attachTransferMiniRendererCoreKey, desktopPreferencesCoreKey, mainIpcCoreKey, transferMiniIpcCoreKey } from "./keys.ts"
 import { createTransferMiniController, type TransferMiniController } from "./transfer-mini-window.ts"
 
 function object(value: unknown): Record<string, unknown> {
@@ -61,8 +61,12 @@ export const localDraftAttachmentDirectory = localSessionDirectory
 /** Main owns queues; each renderer document receives its own revocable authority. */
 export function provideFiles(container: Container) {
   return provide(container, "deskfleet:desktop-main:core:files", {
-    dependsOn: { central: centralApiSdkKey, ctx: mainIpcCoreKey, transferMiniIpc: transferMiniIpcCoreKey, attachTransferMiniRenderer: attachTransferMiniRendererCoreKey },
-    build({ dependsOn: { central, ctx, transferMiniIpc, attachTransferMiniRenderer }, on, effect }) {
+    dependsOn: {
+      central: centralApiSdkKey, ctx: mainIpcCoreKey,
+      transferMiniIpc: transferMiniIpcCoreKey, attachTransferMiniRenderer: attachTransferMiniRendererCoreKey,
+      preferences: optional(desktopPreferencesCoreKey),
+    },
+    build({ dependsOn: { central, ctx, transferMiniIpc, attachTransferMiniRenderer, preferences }, on, effect }) {
       let mini: TransferMiniController | undefined
       const scope = new DocumentScope<{ manager: WindowFiles; uploads: Set<AbortController> }>({
         create: contents => {
@@ -108,6 +112,7 @@ export function provideFiles(container: Container) {
         closedError: "File window has closed",
       })
       mini = createTransferMiniController({
+        ...(preferences ? { preferences: preferences.value } : {}),
         queueFor: host => {
           const owner = scope.get(host)
           if (!owner) throw new Error("File transfers are unavailable")

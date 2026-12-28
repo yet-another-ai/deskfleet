@@ -258,7 +258,7 @@ try {
   for (const permission of permissionSteps) {
     await evaluate(`window.deskfleet.onboarding.advancePermission(${JSON.stringify(permission)})`)
   }
-  assert.deepEqual(JSON.parse(await readFile(join(profile, "onboarding.json"), "utf8")), { flow: "machine-control", step: "complete" })
+  assert.deepEqual(JSON.parse(await readFile(join(profile, "preferences.json"), "utf8")).onboarding, { flow: "machine-control", step: "complete" })
   await stop()
 
   // Completed setup retains the enabled machine and its identity after restart.
