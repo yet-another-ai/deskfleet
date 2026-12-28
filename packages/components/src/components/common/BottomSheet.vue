@@ -8,6 +8,7 @@ const props = defineProps<{
   background?: "canvas" | "sidebar"
   fitContent?: boolean
   preventClose?: boolean
+  keepAlive?: boolean
 }>()
 const emit = defineEmits<{ close: []; afterClose: [] }>()
 const opener = shallowRef<HTMLElement | null>(null)
@@ -26,6 +27,7 @@ watch(() => props.open, open => {
     :background="background"
     :fit-content="fitContent"
     :prevent-close="preventClose"
+    :keep-alive="keepAlive"
     :opener="opener"
     @close="emit('close')"
     @after-close="emit('afterClose')"

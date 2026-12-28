@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { X } from "@lucide/vue"
 import { useEventListener, usePreferredReducedMotion, useResizeObserver } from "@vueuse/core"
-import { spring, waapi, type WAAPIAnimation } from "animejs"
+import { cubicBezier, spring, waapi, type WAAPIAnimation } from "animejs"
 import { DialogClose, DialogContent, DialogPortal, DialogRoot, DialogTitle } from "reka-ui"
-import { onBeforeUnmount, ref, useTemplateRef, watch } from "vue"
+import { onBeforeUnmount, nextTick, ref, useTemplateRef, watch } from "vue"
 import { useI18n } from "vue-i18n"
 
 const props = defineProps<{
@@ -12,6 +12,7 @@ const props = defineProps<{
   background?: "canvas" | "sidebar"
   fitContent?: boolean
   preventClose?: boolean
+  keepAlive?: boolean
   opener: HTMLElement | null
 }>()
 const emit = defineEmits<{ close: []; afterClose: [] }>()
@@ -23,14 +24,16 @@ const scrollerRef = useTemplateRef<HTMLElement>("scroller")
 const stageRef = useTemplateRef<HTMLElement>("stage")
 const openSlotRef = useTemplateRef<HTMLElement>("openSlot")
 const openEase = spring({ duration: 500, bounce: 0.16 })
+// Matches iOS WebKit's native scrollTo({ behavior: "smooth" }) (300ms ease-in-out).
+const CLOSE_EASE = "cubic-bezier(0.37, 0, 0.63, 1)"
+const closeEaseFn = cubicBezier(0.37, 0, 0.63, 1)
+const CLOSE_DURATION_MS = 300
 
 const SETTLE_MS = 120
-const CLOSE_SAFETY_MS = 650
 
-let openAnim: WAAPIAnimation | null = null
+let stageAnim: WAAPIAnimation | null = null
 let backdropRaf: number | undefined
 let settleTimer: ReturnType<typeof setTimeout> | undefined
-let closeTimer: ReturnType<typeof setTimeout> | undefined
 let mountedScroller: HTMLElement | null = null
 let dismissedByScroll = false
 let snapSuspended = false
@@ -39,9 +42,8 @@ let handoffTop = 0
 
 const maxScrollTop = () => scrollerRef.value ? Math.max(0, scrollerRef.value.scrollHeight - scrollerRef.value.clientHeight) : 0
 const openTravel = () => maxScrollTop() || stageRef.value?.offsetHeight || 0
-const clearTimers = () => { clearTimeout(settleTimer); clearTimeout(closeTimer); settleTimer = closeTimer = undefined }
-const scrollTo = (el: HTMLElement, top: number, smooth: boolean) =>
-  typeof el.scrollTo === "function" ? el.scrollTo({ top, behavior: smooth ? "smooth" : "instant" }) : (el.scrollTop = top)
+const clearTimers = () => { clearTimeout(settleTimer); settleTimer = undefined }
+const clearStageTransform = () => { if (stageRef.value) stageRef.value.style.transform = "" }
 
 function applyBackdrop(progress: number): void {
   const el = overlayRef.value
@@ -53,12 +55,12 @@ function applyBackdrop(progress: number): void {
   el.style.setProperty("-webkit-backdrop-filter", blur)
 }
 
-function stopOpenAnim(): void {
+function stopStageAnim(): void {
   if (backdropRaf !== undefined) cancelAnimationFrame(backdropRaf)
   backdropRaf = undefined
-  if (!openAnim) return
-  const running = openAnim
-  openAnim = null
+  if (!stageAnim) return
+  const running = stageAnim
+  stageAnim = null
   running.animations.forEach(a => a.finished?.catch(() => {}))
   running.cancel()
 }
@@ -72,14 +74,23 @@ function restoreSnap(): void {
 function finishClosed(): void {
   clearTimers()
   restoreSnap()
-  stopOpenAnim()
+  stopStageAnim()
   mountedScroller = null
   dismissedByScroll = false
-  if (stageRef.value) stageRef.value.style.transform = ""
+  clearStageTransform()
   applyBackdrop(0)
   if (!props.open && present.value) {
     present.value = false
     emit("afterClose")
+    if (props.keepAlive) {
+      void nextTick(() => {
+        if (present.value || !props.opener?.isConnected) return
+        const active = document.activeElement
+        if (!active || active === document.body || stageRef.value?.contains(active)) {
+          props.opener.focus({ preventScroll: true })
+        }
+      })
+    }
   }
 }
 
@@ -92,27 +103,29 @@ function readStageY(): number {
   return 0
 }
 
-function runStageSpring(fromY: number, toY: number, onDone: () => void): void {
+function runStageMotion(fromY: number, toY: number, mode: "open" | "close", onDone: () => void): void {
   const stage = stageRef.value
   const travel = openTravel()
-  stopOpenAnim()
-  if (!stage || travel <= 0 || preferredMotion.value === "reduce" || typeof stage.animate !== "function") {
+  stopStageAnim()
+  const toProgress = travel > 0 ? 1 - toY / travel : toY === 0 ? 1 : 0
+  if (!stage || travel <= 0 || preferredMotion.value === "reduce" || typeof stage.animate !== "function" || Math.abs(toY - fromY) < 0.5) {
     if (stage) stage.style.transform = toY === 0 ? "" : `translate3d(0px, ${toY}px, 0)`
-    applyBackdrop(travel > 0 ? 1 - toY / travel : toY === 0 ? 1 : 0)
+    applyBackdrop(toProgress)
     onDone()
     return
   }
   const fromProgress = 1 - fromY / travel
-  const toProgress = 1 - toY / travel
   applyBackdrop(fromProgress)
   const startedAt = performance.now()
-  const duration = openEase.settlingDuration
+  const isOpen = mode === "open"
+  const duration = isOpen ? openEase.settlingDuration : CLOSE_DURATION_MS
   const anim = waapi.animate(stage, {
     transform: [`translate3d(0px, ${fromY}px, 0)`, `translate3d(0px, ${toY}px, 0)`],
-    ease: openEase,
+    ease: isOpen ? openEase : CLOSE_EASE,
+    ...(isOpen ? {} : { duration }),
     onComplete: () => {
-      if (openAnim !== anim) return
-      openAnim = null
+      if (stageAnim !== anim) return
+      stageAnim = null
       if (backdropRaf !== undefined) cancelAnimationFrame(backdropRaf)
       backdropRaf = undefined
       applyBackdrop(toProgress)
@@ -120,12 +133,13 @@ function runStageSpring(fromY: number, toY: number, onDone: () => void): void {
     },
   })
   anim.animations.forEach(a => a.finished?.catch(() => {}))
-  openAnim = anim
+  stageAnim = anim
+  const sampleEase = isOpen ? openEase.ease : closeEaseFn
   const tickBackdrop = () => {
     backdropRaf = undefined
-    if (openAnim !== anim) return
+    if (stageAnim !== anim) return
     const elapsed = Math.max(0, performance.now() - startedAt)
-    const eased = openEase.ease(Math.min(1, elapsed / duration))
+    const eased = sampleEase(Math.min(1, elapsed / duration))
     applyBackdrop(fromProgress + (toProgress - fromProgress) * eased)
     if (elapsed < duration) backdropRaf = requestAnimationFrame(tickBackdrop)
   }
@@ -137,13 +151,14 @@ function requestClose(): void { if (props.open && !props.preventClose) emit("clo
 function settleScroll(): void {
   clearTimeout(settleTimer)
   settleTimer = undefined
-  if (openAnim || !present.value || !scrollerRef.value) return
+  if (stageAnim || !present.value || !scrollerRef.value) return
   const max = maxScrollTop()
   if (max <= 0) { if (!props.open) finishClosed(); return }
   const top = scrollerRef.value.scrollTop
   if (props.open && props.preventClose && top < max - 2) {
-    scrollTo(scrollerRef.value, max, preferredMotion.value !== "reduce")
-    applyBackdrop(1)
+    const fromY = max - top
+    scrollerRef.value.scrollTop = max
+    runStageMotion(fromY, 0, "open", clearStageTransform)
     return
   }
   applyBackdrop(top / max)
@@ -152,7 +167,7 @@ function settleScroll(): void {
 }
 
 function handleScroll(): void {
-  if (openAnim || !present.value || !scrollerRef.value) return
+  if (stageAnim || !present.value || !scrollerRef.value) return
   const max = maxScrollTop()
   if (max <= 0) return
   const top = scrollerRef.value.scrollTop
@@ -165,12 +180,12 @@ function handleScroll(): void {
 
 function handleTouchStart(): void {
   touching = true
-  if (!openAnim || !props.open) return
+  if (!stageAnim || !props.open) return
   const el = scrollerRef.value
   const max = maxScrollTop()
   const currentY = readStageY()
-  stopOpenAnim()
-  if (stageRef.value) stageRef.value.style.transform = ""
+  stopStageAnim()
+  clearStageTransform()
   if (!el || max <= 0) return
   // Once the spring is within 2px of rest (overshoot/tail), scrollTop is already at max; keep native snap intact.
   if (currentY <= 2) { applyBackdrop(1); return }
@@ -189,13 +204,24 @@ function handleTouchEnd(event?: TouchEvent): void {
   const max = maxScrollTop()
   if (!el || max <= 0) return
   if (el.scrollTop > 2 && el.scrollTop < max - 2) {
-    scrollTo(el, el.scrollTop >= max / 2 ? max : 0, true)
+    if (el.scrollTop >= max / 2 || props.preventClose) {
+      const fromY = max - el.scrollTop
+      el.scrollTop = max
+      runStageMotion(fromY, 0, "open", clearStageTransform)
+    } else if (props.open && !dismissedByScroll) {
+      dismissedByScroll = true
+      emit("close")
+    } else {
+      const fromY = max - el.scrollTop
+      el.scrollTop = max
+      runStageMotion(fromY, openTravel(), "close", finishClosed)
+    }
   } else settleScroll()
 }
 
 useEventListener(scrollerRef, "scrollend", settleScroll, { passive: true })
 useResizeObserver(openSlotRef, () => {
-  if (!props.fitContent || !props.open || !present.value || openAnim || touching) return
+  if (!props.fitContent || !props.open || !present.value || stageAnim || touching) return
   const el = scrollerRef.value
   if (!el) return
   const max = maxScrollTop()
@@ -218,31 +244,37 @@ function syncSheet(): void {
     const max = maxScrollTop()
     if (isFresh) {
       el.scrollTop = max
-      runStageSpring(openTravel(), 0, () => {
-        if (stageRef.value) stageRef.value.style.transform = ""
-      })
+      runStageMotion(openTravel(), 0, "open", clearStageTransform)
       return
     }
-    if (openAnim) {
-      runStageSpring(readStageY(), 0, () => {
-        if (stageRef.value) stageRef.value.style.transform = ""
-      })
+    if (stageAnim) {
+      runStageMotion(readStageY(), 0, "open", clearStageTransform)
       return
     }
-    scrollTo(el, max, !reduced && max > 0)
-    if (reduced || max <= 0) applyBackdrop(1)
+    if (!reduced && max > 0 && el.scrollTop < max - 2) {
+      const fromY = max - el.scrollTop
+      el.scrollTop = max
+      runStageMotion(fromY, 0, "open", clearStageTransform)
+      return
+    }
+    el.scrollTop = max
+    applyBackdrop(1)
     return
   }
 
   clearTimers()
-  if (openAnim) {
-    runStageSpring(readStageY(), openTravel(), finishClosed)
+  const travel = openTravel()
+  if (stageAnim) {
+    const currentY = readStageY()
+    if (travel <= 0 || reduced || currentY >= travel - 2) { finishClosed(); return }
+    runStageMotion(currentY, travel, "close", finishClosed)
     return
   }
   const max = maxScrollTop()
   if (!el || max <= 0 || reduced || el.scrollTop <= 2) { finishClosed(); return }
-  scrollTo(el, 0, true)
-  closeTimer = setTimeout(() => { if (!props.open) finishClosed() }, CLOSE_SAFETY_MS)
+  const fromY = Math.max(0, max - el.scrollTop)
+  if (el.scrollTop !== max) el.scrollTop = max
+  runStageMotion(fromY, travel, "close", finishClosed)
 }
 
 watch(() => props.open, open => {
@@ -254,15 +286,15 @@ watch([() => props.open, scrollerRef], syncSheet, { immediate: true, flush: "pos
 
 watch(() => preferredMotion.value === "reduce", reduced => {
   if (!reduced || !present.value) return
-  stopOpenAnim()
+  stopStageAnim()
   if (!props.open) { finishClosed(); return }
   clearTimers()
   if (scrollerRef.value) scrollerRef.value.scrollTop = maxScrollTop()
-  if (stageRef.value) stageRef.value.style.transform = ""
+  clearStageTransform()
   applyBackdrop(1)
 })
 
-onBeforeUnmount(() => { clearTimers(); stopOpenAnim() })
+onBeforeUnmount(() => { clearTimers(); stopStageAnim() })
 
 function focusPanel(event: Event): void {
   event.preventDefault()
@@ -275,15 +307,15 @@ function restoreFocus(event: Event): void {
 </script>
 
 <template>
-  <DialogRoot :open="present" @update:open="!$event && requestClose()">
-    <DialogPortal v-if="present">
-      <div ref="overlay" aria-hidden="true" class="bottom-sheet-overlay pointer-events-none fixed inset-0 z-50 bg-ui-scrim" />
-      <div ref="stage" class="bottom-sheet-stage fixed inset-0 z-50 will-change-transform">
+  <DialogRoot :open="present" :unmount-on-hide="!keepAlive" @update:open="!$event && requestClose()">
+    <DialogPortal v-if="keepAlive || present">
+      <div ref="overlay" v-show="present" aria-hidden="true" class="bottom-sheet-overlay pointer-events-none fixed inset-0 z-50 bg-ui-scrim" />
+      <div ref="stage" v-show="present" class="bottom-sheet-stage pointer-events-none fixed inset-0 z-50 will-change-transform">
         <div
           ref="scroller"
           data-bottom-sheet-scroller
-          class="bottom-sheet-scroller pointer-events-auto absolute inset-0 snap-y snap-mandatory overflow-x-hidden overscroll-y-none scrollbar-none [-webkit-overflow-scrolling:touch]"
-          :class="preventClose ? 'overflow-y-hidden' : 'overflow-y-auto'"
+          class="bottom-sheet-scroller absolute inset-0 snap-y snap-mandatory overflow-x-hidden overscroll-y-none scrollbar-none [-webkit-overflow-scrolling:touch]"
+          :class="[preventClose ? 'overflow-y-hidden' : 'overflow-y-auto', open ? 'pointer-events-auto' : 'pointer-events-none']"
           @scroll.passive="handleScroll"
           @touchstart.passive="handleTouchStart"
           @touchend.passive="handleTouchEnd"
@@ -293,6 +325,7 @@ function restoreFocus(event: Event): void {
           <div ref="openSlot" class="bottom-sheet-open-slot mx-auto w-full max-w-3xl snap-end snap-always">
             <DialogContent
               force-mount
+              :role="present ? 'dialog' : undefined"
               :aria-describedby="undefined"
               class="bottom-sheet app-no-drag flex w-full flex-col overflow-hidden rounded-t-3xl pb-[var(--safe-area-bottom,env(safe-area-inset-bottom,0px))] shadow-ui-dialog outline-none [contain:layout_paint] [&_[data-reka-scroll-area-viewport]]:overscroll-y-auto"
               :class="[fitContent ? 'h-auto max-h-[88dvh]' : 'h-[88dvh]', background === 'sidebar' ? 'bg-ui-sidebar' : 'bg-ui-canvas']"
