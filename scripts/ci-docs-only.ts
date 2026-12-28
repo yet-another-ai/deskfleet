@@ -148,9 +148,9 @@ export function isPlatformPath(path: string): boolean {
       /^apps\/web\/android\/app\/src\/[^/]+\/(?:(?:java|kotlin)\/.+\.(?:kt|java)|res\/.+\.(?:xml|png|webp))$/u.test(path) ||
       /^apps\/web\/ohos\/(?:entry\/src|AppScope\/resources)\/.+\.(?:ets|json|json5|png|webp|svg)$/u.test(path)) return false
   return path.endsWith(".rs") ||
-    /^(?:crates|apps\/desktop|apps\/desktop-service|apps\/maintenance-service|apps\/daemon|apps\/web\/(?:android|ios|ohos)|packages\/agents|packages\/capacitor-bridge|packages\/client|packages\/mcp|packages\/dsh-runtime|vendor)\//u.test(path) ||
+    /^(?:crates|apps\/desktop|apps\/desktop-service|apps\/maintenance-service|apps\/daemon|apps\/web\/(?:android|ios|ohos)|packages\/agents|packages\/capacitor-bridge|packages\/client|packages\/mcp|packages\/protocol|packages\/dsh-runtime|proto|vendor)\//u.test(path) ||
     path === "apps/web/capacitor.config.ts" ||
-    /^(?:Cargo\.toml|Cargo\.lock|mise\.toml|mise\.ci\.toml|mise\.lock|package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml)$/u.test(path) ||
+    /^(?:Cargo\.toml|Cargo\.lock|buf\.yaml|buf\.gen\.yaml|mise\.toml|mise\.ci\.toml|mise\.lock|package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|tsconfig\.json)$/u.test(path) ||
     /^(?:\.github\/(?:workflows|actions)|scripts)\//u.test(path) ||
     path.startsWith(".config/build-env/") ||
     path.startsWith("patches/")
@@ -158,8 +158,9 @@ export function isPlatformPath(path: string): boolean {
 
 export function isBackendPath(path: string): boolean {
   return path.endsWith(".rs") || rustReplayModels.some(model => path === `specs/${model}.qnt`) ||
-    /^(?:apps\/server|apps\/daemon|apps\/desktop|crates|packages\/agents|packages\/mcp|packages\/client|packages\/dsh-runtime|vendor)\//u.test(path) ||
-    /^(?:Cargo\.toml|Cargo\.lock|compose\.yaml|mise\.toml|mise\.ci\.toml|mise\.lock|package\.json|pnpm-lock\.yaml)$/u.test(path) ||
+    /^(?:apps\/server|apps\/daemon|apps\/desktop|crates|packages\/agents|packages\/capacitor-bridge\/src|packages\/client|packages\/components|packages\/mcp|packages\/protocol|packages\/dsh-runtime|proto|vendor)\//u.test(path) ||
+    /^apps\/web\/(?!(?:android|ios|ohos)\/|capacitor\.config\.ts$)/u.test(path) ||
+    /^(?:Cargo\.toml|Cargo\.lock|buf\.yaml|buf\.gen\.yaml|compose\.yaml|mise\.toml|mise\.ci\.toml|mise\.lock|package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|tsconfig\.json)$/u.test(path) ||
     /^(?:\.github\/(?:workflows|actions)|scripts)\//u.test(path) ||
     path.startsWith(".config/build-env/") ||
     path.startsWith("patches/")

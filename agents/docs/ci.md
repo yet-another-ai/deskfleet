@@ -59,11 +59,16 @@ DEB/RPM validation also runs after packaging builds in `ci.yml`.
   either job fails, so `Gate` requires both. Furthermore, pull requests and
   pushes to `main` filter runtime test jobs by changed paths: cross-platform
   matrix checks (macOS arm64 and Windows x64) run only when
-  native/cross-platform paths are modified (`crates/`, `apps/desktop/`,
-  `apps/daemon/`, `*.rs`, root build configs, workflows, scripts, or patches),
-  running Linux x64 only for frontend-only changes; backend integration tests
-  run only when backend, server, database, or shared protocol files are touched
-  (`apps/server/`, `crates/`, `compose.yaml`, etc.); Android, iOS, and HarmonyOS
+  native/cross-platform or shared protocol paths are modified (`crates/`,
+  `apps/desktop/`, `apps/daemon/`, `packages/protocol/`, `proto/`, `*.rs`, root
+  build configs, workflows, scripts, or patches), running Linux x64 only for
+  Web/component (`apps/web/`, `packages/components/`) or website (`docs/`)
+  changes; backend and built-client integration tests (`backend:test`,
+  `backend:smoke`, and `backend:smoke-clients`) run when backend, daemon,
+  desktop, Web/component frontend, client, or shared protocol files are touched
+  (`apps/server/`, `apps/daemon/`, `apps/desktop/`, `apps/web/`, `crates/`,
+  `packages/components/`, `packages/client/`, `packages/protocol/`, `proto/`,
+  `compose.yaml`, etc., excluding website-only and mobile-native-only edits); Android, iOS, and HarmonyOS
   NEXT (`ohos`) test/build jobs run independently only when their respective
   mobile, Capacitor bridge, native viewer, or shared manifest/lockfile paths
   change. Edits limited to native app sources or resources such as Swift,
