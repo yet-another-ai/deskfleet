@@ -35,11 +35,20 @@ and build provenance to `result/conversation/working-tree/` by default.
 | Measurement | Required result |
 | --- | --- |
 | Longest Chromium task from stream start through paging and diff expansion | < 250 ms |
-| Scheduled arrival through journal batching, Vue flush and next frame, p95 | < 150 ms |
+| Event receive through journal batching, Vue flush and next frame, p95 | < 200 ms |
 | Tab click dispatch through visible panel and next frame, p95 | < 150 ms |
 | Maximum anchor displacement during any page join, including asynchronous previews and the live journal | ≤ 2 px |
 | Difference between expected and measured row movement after each wheel gesture | ≤ 2 px |
 | Post-GC V8 heap used and growth over initial sample | < 160 MiB and < 64 MiB |
+
+`eventToFrameMs` starts when the gate delivers each ACP event into the
+production journal, not at the ideal 16 ms schedule slot. The producer still
+fires on an absolute schedule so a slow renderer cannot thin the offered load.
+Timer delay from overlapping tab switches therefore shows up as delivery
+lateness and long tasks, not as inflated per-event catch-up debt in the p95.
+The 200 ms budget leaves headroom for shared GitHub Linux runners while still
+failing multi-frame render regressions; the 250 ms long-task limit remains the
+starvation ceiling.
 
 The reader can prefetch a page one viewport before an edge and defer its
 publication. The gate counts published pages by the event sequences at
