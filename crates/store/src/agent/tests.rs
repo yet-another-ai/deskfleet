@@ -67,6 +67,24 @@ async fn recovery_and_telemetry_use_work_indexes() {
     ] {
         assert!(telemetry.contains(name), "{name}: {telemetry}");
     }
+    let cleanup = plan(
+        &local,
+        super::snapshots::cleanup_states_query(1, &[1.into()]),
+    )
+    .await;
+    for name in [
+        "idx_agent_turns_active",
+        "idx_agent_runs_active",
+        "idx_agent_inputs_pending",
+        "idx_agent_inputs_dispatching",
+        "idx_agent_permissions_pending",
+        "idx_agent_elicitations_pending",
+        "idx_agent_inputs_session",
+        "idx_agent_turns_session",
+    ] {
+        assert!(cleanup.contains(name), "{name}: {cleanup}");
+    }
+    assert!(!cleanup.contains("TEMP B-TREE"), "{cleanup}");
     local.close().await.unwrap();
 }
 

@@ -118,7 +118,7 @@ export class SessionTransitions {
       const current = await journal.session(sessionId)
       if (automatic) {
         if (!await settingsUnchanged(automatic.settings)) return "skip"
-        if (this.#host.closed() || current.lastEventSeq !== automatic.sequence || !cleanupSessionIdle(await journal.read(sessionId))
+        if (this.#host.closed() || current.lastEventSeq !== automatic.sequence || !cleanupSessionIdle(await journal.runtime(sessionId))
           || presence.userIds(sessionId).length) return "skip"
         const worktree = await catalog.sessionWorktree(sessionId)
         if (worktree && terminals?.list().some(terminal => terminal.worktreeId === worktree.id && terminal.status === "running" && terminal.kind !== "acp")) return "skip"

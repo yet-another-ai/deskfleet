@@ -5,6 +5,7 @@ import { cleanupGitEligible, cleanupSessionIdle, cleanupTimeReason } from "./cle
 import { defaultWorktreePreferences, validateWorktreePreferences } from "@deskfleet/protocol/worktree-preferences"
 import { readWorktreePreferences, writeWorktreePreferences } from "../machine/host-settings.ts"
 import type { AgentSnapshot } from "@deskfleet/protocol/agent"
+import type { AgentCleanupState } from "../agent/store.ts"
 import type { AgentSessions } from "../agent/sessions.ts"
 import type { DaemonCatalog } from "../machine/catalog.ts"
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
@@ -102,12 +103,30 @@ test("preferences round trip, validate day ranges, and reject corrupt saved sett
   await assert.rejects(readWorktreePreferences(directory))
 })
 
+function cleanupStateOf(state: AgentSnapshot): AgentCleanupState {
+  const latestInput = state.inputs.at(-1)
+  const latestTurn = state.turns.at(-1)
+  const firstUserActor = state.inputs.find(input => input.author.kind === "user" && input.author.userId)?.author
+  return {
+    session: structuredClone(state.session),
+    busy: !cleanupSessionIdle({ ...state, session: { ...state.session, context: "worktree", lifecycle: "ready", archiveState: "active" } }),
+    ...(latestInput ? { latestInputCreatedAt: latestInput.createdAt } : {}),
+    ...(latestTurn ? { latestTurn: { state: latestTurn.state, startedAt: latestTurn.startedAt, ...(latestTurn.endedAt ? { endedAt: latestTurn.endedAt } : {}) } } : {}),
+    ...(firstUserActor ? { firstUserActor: structuredClone(firstUserActor) } : {}),
+  }
+}
+
 function serviceFixture() {
   const state = snapshot(), preferences = defaultWorktreePreferences(), removed: string[] = [], errors: string[] = []
   let protectedChanges = false, included = true, watched = false, merged = true, lookups = 0, refreshes = 0
   const agents = {
     resumeArchiving: async () => {},
-    journal: { list: async () => [state.session], readMany: async () => [structuredClone(state)] },
+    journal: {
+      list: async () => [state.session],
+      cleanupStates: async () => [cleanupStateOf(state)],
+      readMany: async () => assert.fail("Unexpected full snapshot batch read"),
+      read: async () => assert.fail("Unexpected full snapshot read"),
+    },
     presence: () => watched ? [{ sessionId: "1", userIds: ["7"] }] : [],
     cleanupWorktree: async (id: string, sequence: string) => { assert.equal(sequence, "12"); removed.push(id) },
   } as unknown as AgentSessions
@@ -147,37 +166,51 @@ test("archived retained checkouts honor their own toggle and inactive cleanup ne
   await f.service.close()
 })
 
-test("cleanup reads worktree snapshots in bounded batches before inspecting candidates", async () => {
+test("cleanup reads lightweight cleanup states in bounded batches and skips watched or directory sessions", async () => {
   const state = snapshot()
+  state.turns[0]!.state = "running"
   const sessions = Array.from({ length: 201 }, (_, index) => ({ ...state.session, id: String(index + 1) }))
   const reads: number[] = []
+  let watched = true
   const agents = {
     resumeArchiving: async () => {},
     journal: {
       list: async () => [...sessions, { ...state.session, context: "directory", id: "other" }],
-      readMany: async (ids: string[]) => {
+      cleanupStates: async (ids: string[]) => {
         reads.push(ids.length)
-        return ids.map(id => ({ ...state, session: { ...state.session, id } }))
+        return ids.map(id => cleanupStateOf({ ...state, session: { ...state.session, id } }))
       },
+      readMany: async () => assert.fail("Unexpected full snapshot batch read"),
+      read: async () => assert.fail("Unexpected full snapshot read"),
     },
-    presence: () => sessions.map(s => ({ sessionId: s.id, userIds: ["7"] })),
+    presence: () => watched ? sessions.map(s => ({ sessionId: s.id, userIds: ["7"] })) : [],
   } as unknown as AgentSessions
   const catalog = { getWorktreePreferences: async () => defaultWorktreePreferences() } as DaemonCatalog
   const service = new WorktreeCleanup({ agents, catalog, pullRequest: () => assert.fail("Unexpected PR lookup") })
   await service.run()
+  assert.deepEqual(reads, [])
+  watched = false
+  await service.run()
   assert.deepEqual(reads, [100, 100, 1])
+  await service.close()
 })
 
-test("cleanup applies per-session project worktree preferences", async () => {
+test("cleanup applies per-session project worktree preferences without reading snapshots for archived sessions", async () => {
   const state = snapshot()
   state.session.archiveState = "archived"
   const hostDefaults = defaultWorktreePreferences()
   const hostDisabled = { ...hostDefaults, cleanup: { ...hostDefaults.cleanup, archived: false, merged: false, inactive: false, settled: false, unchanged: false } }
   const projectEnabled = { ...hostDisabled, cleanup: { ...hostDisabled.cleanup, archived: true } }
   const removed: string[] = []
+  let cleanupStateCalls = 0
   const agents = {
     resumeArchiving: async () => {},
-    journal: { list: async () => [state.session], readMany: async () => [state] },
+    journal: {
+      list: async () => [state.session],
+      cleanupStates: async () => { cleanupStateCalls++; return [cleanupStateOf(state)] },
+      readMany: async () => assert.fail("Unexpected full snapshot batch read"),
+      read: async () => assert.fail("Unexpected full snapshot read"),
+    },
     presence: () => [],
     cleanupWorktree: async (id: string) => { removed.push(id) },
   } as unknown as AgentSessions
@@ -189,5 +222,45 @@ test("cleanup applies per-session project worktree preferences", async () => {
   const service = new WorktreeCleanup({ agents, catalog, pullRequest: () => assert.fail("Unexpected PR lookup") })
   await service.run()
   assert.deepEqual(removed, ["1"])
+  assert.equal(cleanupStateCalls, 0)
   await service.close()
+})
+
+test("cleanup short-circuits before reading snapshots or cleanup states when all cleanup policies are disabled", async () => {
+  const state = snapshot()
+  const disabled = defaultWorktreePreferences()
+  disabled.cleanup = { ...disabled.cleanup, archived: false, inactive: false, settled: false, merged: false, unchanged: false }
+  let cleanupStateCalls = 0
+  let readManyCalls = 0
+  let readCalls = 0
+  const agents = {
+    resumeArchiving: async () => {},
+    journal: {
+      list: async () => [state.session],
+      cleanupStates: async () => { cleanupStateCalls++; return [cleanupStateOf(state)] },
+      readMany: async () => { readManyCalls++; return [structuredClone(state)] },
+      read: async () => { readCalls++; return structuredClone(state) },
+    },
+    presence: () => [],
+  } as unknown as AgentSessions
+  const catalog = {
+    getWorktreePreferences: async () => disabled,
+  } as unknown as DaemonCatalog
+  const service = new WorktreeCleanup({ agents, catalog, pullRequest: () => assert.fail("Unexpected PR lookup") })
+  await service.run()
+  assert.equal(cleanupStateCalls, 0)
+  assert.equal(readManyCalls, 0)
+  assert.equal(readCalls, 0)
+
+  const perSessionCatalog = {
+    getWorktreePreferences: async () => defaultWorktreePreferences(),
+    sessionWorktreePreferences: async () => disabled,
+  } as unknown as DaemonCatalog
+  const perSessionService = new WorktreeCleanup({ agents, catalog: perSessionCatalog, pullRequest: () => assert.fail("Unexpected PR lookup") })
+  await perSessionService.run()
+  assert.equal(cleanupStateCalls, 0)
+  assert.equal(readManyCalls, 0)
+  assert.equal(readCalls, 0)
+  await service.close()
+  await perSessionService.close()
 })

@@ -188,7 +188,7 @@ export class SessionConversation {
         ...(resolvedPermissions.length > 0 ? { permissions: resolvedPermissions } : {}),
         events,
       })
-      return await journal.read(sessionId)
+      return await journal.viewerSnapshot(sessionId)
     })
 
     await journal.complete(command, snapshot)

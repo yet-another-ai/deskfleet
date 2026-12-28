@@ -771,6 +771,20 @@ impl NativeCatalog {
     }
 
     #[napi]
+    pub async fn agent_cleanup_states(&self, session_ids: Vec<String>) -> Result<String> {
+        let ids = session_ids
+            .into_iter()
+            .map(parse_id)
+            .collect::<Result<Vec<_>>>()?;
+        json(
+            self.catalog
+                .agent_cleanup_states(&ids)
+                .await
+                .map_err(native_error)?,
+        )
+    }
+
+    #[napi]
     pub async fn agent_recovery_ids(&self) -> Result<String> {
         json(
             self.catalog
