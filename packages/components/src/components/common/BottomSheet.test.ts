@@ -41,8 +41,27 @@ function stubScrollerGeometry(clientHeight = 844, sheetHeight = 742) {
   }
 }
 
-test("opens via animejs WAAPI spring with overshoot, hands off to scroll-snap, and retains live panel on reversal", async () => {
+function mockStageTransformY(getY: () => number) {
+  const origGetComputedStyle = window.getComputedStyle
+  return vi.spyOn(window, "getComputedStyle").mockImplementation((el, pseudo) => {
+    const base = origGetComputedStyle.call(window, el, pseudo)
+    if (el instanceof HTMLElement && el.classList.contains("bottom-sheet-stage")) {
+      return new Proxy(base, {
+        get(target, prop, receiver) {
+          if (prop === "transform") return `matrix(1, 0, 0, 1, 0, ${getY()})`
+          const value = Reflect.get(target, prop, receiver)
+          return typeof value === "function" ? value.bind(target) : value
+        },
+      })
+    }
+    return base
+  })
+}
+
+test("opens via WAAPI spring, closes via consistent WAAPI curve without smooth scrollTo, and retains live panel on mid-close reversal", async () => {
   const geo = stubScrollerGeometry()
+  let mockedStageY = 260
+  const styleSpy = mockStageTransformY(() => mockedStageY)
   try {
     await wrapper.setProps({ open: true })
     await flushPromises()
@@ -51,6 +70,7 @@ test("opens via animejs WAAPI spring with overshoot, hands off to scroll-snap, a
     const liveOverlay = overlay()!
 
     expect(liveScroller.scrollTop).toBe(geo.maxScroll)
+    expect(liveScroller.className).toContain("pointer-events-auto")
     expect(created).toHaveLength(1)
     expect(created[0]!.keyframes.transform).toEqual([`translate3d(0px, ${geo.maxScroll}px, 0)`, "translate3d(0px, 0px, 0)"])
     const easing = String(created[0]!.options.easing)
@@ -65,24 +85,39 @@ test("opens via animejs WAAPI spring with overshoot, hands off to scroll-snap, a
     const livePanel = panel()!
     await wrapper.setProps({ open: false })
     await flushPromises()
-    expect(geo.calls.at(-1)).toEqual({ top: 0, behavior: "smooth" })
-
-    liveScroller.scrollTop = 200
-    liveScroller.dispatchEvent(new Event("scroll"))
-    expect(Number(liveOverlay.style.opacity)).toBeCloseTo(200 / geo.maxScroll, 2)
+    expect(geo.calls).toHaveLength(0)
+    expect(liveScroller.className).toContain("pointer-events-none")
+    expect(created).toHaveLength(2)
+    expect(created[1]!.keyframes.transform).toEqual(["translate3d(0px, 0px, 0)", `translate3d(0px, ${geo.maxScroll}px, 0)`])
+    expect(created[1]!.options.duration).toBe(300)
+    expect(created[1]!.options.easing).toBe("cubic-bezier(0.37, 0, 0.63, 1)")
 
     await wrapper.setProps({ open: true })
     await flushPromises()
     expect(panel()).toBe(livePanel)
-    expect(geo.calls.at(-1)).toEqual({ top: geo.maxScroll, behavior: "smooth" })
+    expect(geo.calls).toHaveLength(0)
+    expect(created).toHaveLength(3)
+    expect(created[2]!.keyframes.transform).toEqual(["translate3d(0px, 260px, 0)", "translate3d(0px, 0px, 0)"])
+    finishFakeAnim(created[2]!)
+
+    // Closing from a partially dragged scroll position starts WAAPI from the visible offset.
+    liveScroller.scrollTop = 200
+    liveScroller.dispatchEvent(new Event("scroll"))
+    expect(Number(liveOverlay.style.opacity)).toBeCloseTo(200 / geo.maxScroll, 2)
 
     await wrapper.setProps({ open: false })
     await flushPromises()
-    liveScroller.scrollTop = 0
-    liveScroller.dispatchEvent(new Event("scrollend"))
+    expect(geo.calls).toHaveLength(0)
+    expect(liveScroller.scrollTop).toBe(geo.maxScroll)
+    expect(created).toHaveLength(4)
+    expect(created[3]!.keyframes.transform).toEqual([`translate3d(0px, ${geo.maxScroll - 200}px, 0)`, `translate3d(0px, ${geo.maxScroll}px, 0)`])
+    expect(created[3]!.options.duration).toBe(300)
+
+    finishFakeAnim(created[3]!)
     await nextTick()
     expect(panel()).toBeNull()
   } finally {
+    styleSpy.mockRestore()
     geo.restore()
   }
 })
@@ -99,20 +134,26 @@ test("native swipe-down to scrollTop 0 and backdrop tap both emit close", async 
     }, { attachTo: document.body, global: { plugins: [i18n] } })
     await flushPromises()
     finishFakeAnim(created.at(-1)!)
+    const animCountAfterOpen = created.length
 
     const liveScroller = scroller()!
     liveScroller.scrollTop = 0
     liveScroller.dispatchEvent(new Event("scrollend"))
     await flushPromises()
     expect(open.value).toBe(false)
+    expect(created).toHaveLength(animCountAfterOpen)
     expect(panel()).toBeNull()
 
     open.value = true
     await flushPromises()
     finishFakeAnim(created.at(-1)!)
     document.querySelector<HTMLElement>(".bottom-sheet-closed-slot")!.click()
-    await nextTick()
+    await flushPromises()
     expect(open.value).toBe(false)
+    expect(created.at(-1)!.keyframes.transform).toEqual(["translate3d(0px, 0px, 0)", `translate3d(0px, ${geo.maxScroll}px, 0)`])
+    finishFakeAnim(created.at(-1)!)
+    await nextTick()
+    expect(panel()).toBeNull()
   } finally {
     geo.restore()
   }
@@ -120,21 +161,8 @@ test("native swipe-down to scrollTop 0 and backdrop tap both emit close", async 
 
 test("spring-tail touch keeps native scroll-snap; mid-flight drag restores snap before touchend", async () => {
   const geo = stubScrollerGeometry()
-  const origGetComputedStyle = window.getComputedStyle
   let mockedStageY = 1
-  const styleSpy = vi.spyOn(window, "getComputedStyle").mockImplementation((el, pseudo) => {
-    const base = origGetComputedStyle.call(window, el, pseudo)
-    if (el instanceof HTMLElement && el.classList.contains("bottom-sheet-stage")) {
-      return new Proxy(base, {
-        get(target, prop, receiver) {
-          if (prop === "transform") return `matrix(1, 0, 0, 1, 0, ${mockedStageY})`
-          const value = Reflect.get(target, prop, receiver)
-          return typeof value === "function" ? value.bind(target) : value
-        },
-      })
-    }
-    return base
-  })
+  const styleSpy = mockStageTransformY(() => mockedStageY)
   try {
     await wrapper.setProps({ open: true })
     await flushPromises()
@@ -147,8 +175,7 @@ test("spring-tail touch keeps native scroll-snap; mid-flight drag restores snap 
 
     await wrapper.setProps({ open: false })
     await flushPromises()
-    liveScroller.scrollTop = 0
-    liveScroller.dispatchEvent(new Event("scrollend"))
+    finishFakeAnim(created.at(-1)!)
     await flushPromises()
 
     mockedStageY = 240
@@ -196,14 +223,77 @@ test("preventClose blocks dismissal and fitContent emits afterClose once closed"
     document.querySelector<HTMLElement>(".bottom-sheet-closed-slot")!.click()
     await flushPromises()
     expect(onClose).toHaveBeenCalledOnce()
+    expect(onAfterClose).not.toHaveBeenCalled()
 
-    const liveScroller = scroller()!
-    liveScroller.scrollTop = 0
-    liveScroller.dispatchEvent(new Event("scrollend"))
+    finishFakeAnim(created.at(-1)!)
     await flushPromises()
     expect(onAfterClose).toHaveBeenCalledOnce()
     expect(panel()).toBeNull()
   } finally {
+    geo.restore()
+  }
+})
+
+test("keepAlive mounts eagerly hidden before first open, hides without unmounting, clears dialog role, restores focus, and reuses DOM on reopen", async () => {
+  wrapper.unmount()
+  const open = ref(false)
+  const geo = stubScrollerGeometry()
+  const opener = document.createElement("button")
+  opener.textContent = "Open"
+  document.body.appendChild(opener)
+  opener.focus()
+  try {
+    wrapper = mount({
+      components: { BottomSheet },
+      setup: () => ({ open }),
+      template: `<BottomSheet :open="open" title="Workspaces" keep-alive @close="open = false"><div data-kept-slot /></BottomSheet>`,
+    }, { attachTo: document.body, global: { plugins: [i18n] } })
+    await flushPromises()
+    const firstPanel = panel()!
+    const firstSlot = document.querySelector<HTMLElement>("[data-kept-slot]")!
+    expect(firstPanel).toBeTruthy()
+    expect(firstSlot).toBeTruthy()
+    expect(firstPanel.getAttribute("role")).toBeNull()
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+    expect(stage()!.style.display).toBe("none")
+    expect(overlay()!.style.display).toBe("none")
+    expect(document.activeElement).toBe(opener)
+    expect(created).toHaveLength(0)
+
+    open.value = true
+    await flushPromises()
+    expect(panel()).toBe(firstPanel)
+    expect(document.querySelector("[data-kept-slot]")).toBe(firstSlot)
+    expect(firstPanel.getAttribute("role")).toBe("dialog")
+    expect(stage()!.style.display).not.toBe("none")
+    expect(created).toHaveLength(1)
+    expect(created[0]!.keyframes.transform).toEqual([`translate3d(0px, ${geo.maxScroll}px, 0)`, "translate3d(0px, 0px, 0)"])
+    finishFakeAnim(created.at(-1)!)
+
+    open.value = false
+    await flushPromises()
+    finishFakeAnim(created.at(-1)!)
+    await flushPromises()
+
+    expect(panel()).toBe(firstPanel)
+    expect(document.querySelector("[data-kept-slot]")).toBe(firstSlot)
+    expect(firstPanel.getAttribute("role")).toBeNull()
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+    expect(stage()!.style.display).toBe("none")
+    expect(overlay()!.style.display).toBe("none")
+    expect(document.activeElement).toBe(opener)
+
+    const countBeforeReopen = created.length
+    open.value = true
+    await flushPromises()
+    expect(panel()).toBe(firstPanel)
+    expect(document.querySelector("[data-kept-slot]")).toBe(firstSlot)
+    expect(firstPanel.getAttribute("role")).toBe("dialog")
+    expect(stage()!.style.display).not.toBe("none")
+    expect(created).toHaveLength(countBeforeReopen + 1)
+    expect(created.at(-1)!.keyframes.transform).toEqual([`translate3d(0px, ${geo.maxScroll}px, 0)`, "translate3d(0px, 0px, 0)"])
+  } finally {
+    opener.remove()
     geo.restore()
   }
 })

@@ -83,7 +83,8 @@ test("compact drawers preserve desktop sidebar state across viewport changes", a
   })
   const view = await mountApp(`/sessions/${sessionId}`)
   const layout = useLayoutStore(pinia)
-  expect(view.find("aside").exists()).toBe(false)
+  expect(view.find('[role="dialog"]').exists()).toBe(false)
+  expect(view.get<HTMLElement>(".bottom-sheet-stage").element.style.display).toBe("none")
   await view.get('main [aria-label="Show sidebar"]').trigger("click")
   const aside = view.get<HTMLElement>('[role="dialog"] aside')
   expect(aside.element.style.width).toBe("100%")
@@ -102,17 +103,21 @@ test("compact drawers preserve desktop sidebar state across viewport changes", a
   setWidth(768)
   await flushPromises()
   expect(view.find('[role="dialog"]').exists()).toBe(false)
-  expect(view.findAll("aside")).toHaveLength(1)
+  expect(view.get<HTMLElement>("aside:not([aria-label])").element.style.display).toBe("none")
+  expect(view.get<HTMLElement>("aside:not([aria-label])").element.hasAttribute("inert")).toBe(true)
   expect(view.get('aside[aria-label="Changes"]').classes()).toContain("w-full")
   layout.toggleSidebar()
   await flushPromises()
+  expect(view.get<HTMLElement>("aside:not([aria-label])").element.style.display).not.toBe("none")
   expect(view.get<HTMLElement>("aside:not([aria-label])").element.style.width).toBe("420px")
   setWidth(640)
   await flushPromises()
-  expect(view.find("aside").exists()).toBe(false)
+  expect(view.find('[role="dialog"]').exists()).toBe(false)
+  expect(view.get<HTMLElement>(".bottom-sheet-stage").element.style.display).toBe("none")
   setWidth(1280)
   await flushPromises()
   expect(view.findAll("aside")).toHaveLength(2)
+  expect(view.get<HTMLElement>("aside:not([aria-label])").element.style.display).not.toBe("none")
 })
 
 test("Escape closes a compact drawer and returns focus to its visible opener", async () => {
@@ -148,7 +153,7 @@ test("unmounting a machine surface clears its compact drawer before the runtime 
   wrapper = undefined
   const remounted = await mountApp()
   expect(remounted.find('[role="dialog"]').exists()).toBe(false)
-  expect(remounted.find("aside").exists()).toBe(false)
+  expect(remounted.get<HTMLElement>(".bottom-sheet-stage").element.style.display).toBe("none")
 })
 
 test("the overview switches flat views without remounting the conversation or hanging up shells", async () => {
@@ -178,7 +183,7 @@ test("the overview switches flat views without remounting the conversation or ha
   agents.drafts[sessionId] = "Updated while in overview"
   await flushPromises()
   expect(view.get<HTMLTextAreaElement>('[data-view-overview] textarea').element.value).toBe("Updated while in overview")
-  expect(view.find('[role="tablist"]').exists()).toBe(false)
+  expect(view.get("[data-mobile-windows]").find('[role="tablist"]').exists()).toBe(false)
   expect(view.find('[role="dialog"]').exists()).toBe(false)
   expect(view.get("[data-open-overview]").attributes("aria-expanded")).toBe("true")
   await view.get('[data-view-overview] [aria-label="Build shell"]').trigger("click")
@@ -299,4 +304,48 @@ test("mobile settings drills down through developer NAT diagnostics and steps ba
   }
   await view.get("[data-settings-back]").trigger("click")
   await vi.waitFor(() => expect(router.currentRoute.value.path).toBe(`/sessions/${sessionId}`))
+})
+
+test("compact drawer and desktop sidebar mount eagerly hidden, stay alive across hide/show, and restore scroll position", async () => {
+  const view = await mountApp()
+  const mobileAside = view.get<HTMLElement>(".bottom-sheet aside").element
+  expect(view.find('[role="dialog"]').exists()).toBe(false)
+  expect(view.get<HTMLElement>(".bottom-sheet-stage").element.style.display).toBe("none")
+
+  await view.get('main [aria-label="Show sidebar"]').trigger("click")
+  expect(view.get<HTMLElement>('[role="dialog"] aside').element).toBe(mobileAside)
+  const mobileViewport = view.get<HTMLElement>("[data-sidebar-scroll-viewport]").element
+  mobileViewport.scrollTop = 180
+  await view.get('[role="dialog"]').trigger("keydown", { key: "Escape" })
+  await vi.waitFor(() => expect(view.find('[role="dialog"]').exists()).toBe(false))
+  expect(view.get<HTMLElement>(".bottom-sheet aside").element).toBe(mobileAside)
+  expect(view.get<HTMLElement>(".bottom-sheet-stage").element.style.display).toBe("none")
+  // Simulate browser resetting descendant scrollTop under display: none.
+  mobileViewport.scrollTop = 0
+
+  await view.get('main [aria-label="Show sidebar"]').trigger("click")
+  await flushPromises()
+  expect(view.get<HTMLElement>('[role="dialog"] aside').element).toBe(mobileAside)
+  expect(mobileViewport.scrollTop).toBe(180)
+
+  // Switch to desktop and verify desktop AppSidebar stays mounted when hidden and restores scrollTop.
+  setWidth(1280)
+  await flushPromises()
+  const desktopAside = view.get<HTMLElement>("aside").element
+  const desktopViewport = view.get<HTMLElement>("[data-sidebar-scroll-viewport]").element
+  desktopViewport.scrollTop = 240
+  const layout = useLayoutStore(pinia)
+  layout.toggleSidebar()
+  await flushPromises()
+  expect(view.get<HTMLElement>("aside").element).toBe(desktopAside)
+  expect(desktopAside.style.display).toBe("none")
+  expect(desktopAside.hasAttribute("inert")).toBe(true)
+  desktopViewport.scrollTop = 0
+
+  layout.toggleSidebar()
+  await flushPromises()
+  expect(view.get<HTMLElement>("aside").element).toBe(desktopAside)
+  expect(desktopAside.style.display).not.toBe("none")
+  expect(desktopAside.hasAttribute("inert")).toBe(false)
+  expect(desktopViewport.scrollTop).toBe(240)
 })

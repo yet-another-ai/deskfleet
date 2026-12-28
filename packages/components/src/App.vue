@@ -106,7 +106,12 @@ onBeforeUnmount(() => {
 <template>
   <AppContextMenu>
     <div class="flex h-full overflow-clip">
-      <AppSidebar v-if="sidebarOpen && !compact && !route.meta.fullWindow" />
+      <AppSidebar
+        v-if="!compact && !route.meta.fullWindow && !shellScope.chromeless"
+        v-show="sidebarOpen"
+        :aria-hidden="!sidebarOpen || undefined"
+        :inert="!sidebarOpen"
+      />
       <SessionWorkspaceView
         v-if="sessionSurface"
         :session-id="activeSessionId"
@@ -114,7 +119,7 @@ onBeforeUnmount(() => {
         :workspace-id="activeWorkspaceId"
       />
       <main v-else class="relative flex h-full min-h-0 min-w-0 flex-1 flex-col bg-ui-canvas"><RouterView v-if="ownsCurrentRoute" /></main>
-      <BottomSheet v-if="compact && !route.meta.fullWindow && !shellScope.chromeless" :open="sidebarOpen" :title="t(workspaceMode && platformClient.remoteWorkspaceAgent ? 'superAgent.machineNav.machines' : 'catalog.workspaces')" background="sidebar" @close="layout.closeCompactPanel()">
+      <BottomSheet v-if="compact && !route.meta.fullWindow && !shellScope.chromeless" :open="sidebarOpen" :title="t(workspaceMode && platformClient.remoteWorkspaceAgent ? 'superAgent.machineNav.machines' : 'catalog.workspaces')" background="sidebar" keep-alive @close="layout.closeCompactPanel()">
         <AppSidebar />
       </BottomSheet>
       <SeasonalAppIconPrompt v-if="!platformClient.central" />

@@ -8,7 +8,7 @@ import { Crosshair, Plus, RefreshCw, SquarePen } from "@lucide/vue"
 import { useEventListener } from "@vueuse/core"
 import { storeToRefs } from "pinia"
 import { ToggleGroupItem, ToggleGroupRoot } from "reka-ui"
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef } from "vue"
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from "vue"
 import { useI18n } from "vue-i18n"
 import { useRoute } from "vue-router"
 import { useAccountSession } from "../../composables/useAccountSession.ts"
@@ -91,12 +91,30 @@ const filterEmpty = computed(() => {
   return sidebarFilter.filter.value === "unread" && sidebarFilter.totalUnread.value === 0
     || sidebarFilter.filter.value === "working" && sidebarFilter.totalWorking.value === 0
 })
-const { compact, sidebarWidth, shellScope } = storeToRefs(useLayoutStore())
+const { compact, sidebarOpen, sidebarWidth, shellScope } = storeToRefs(useLayoutStore())
 const scrollArea = useTemplateRef<InstanceType<typeof UiScrollArea>>("scrollArea")
-onMounted(() => {
+let savedScrollTop = runtimes?.sidebarScrollTop ?? 0
+function saveScrollTop(): void {
   const el = scrollArea.value?.viewportElement
-  if (runtimes?.sidebarScrollTop && el) el.scrollTop = runtimes.sidebarScrollTop
-})
+  if (!el) return
+  savedScrollTop = el.scrollTop
+  if (runtimes) runtimes.sidebarScrollTop = savedScrollTop
+}
+function restoreScrollTop(): void {
+  const el = scrollArea.value?.viewportElement
+  const target = runtimes?.sidebarScrollTop ?? savedScrollTop
+  if (target && el) el.scrollTop = target
+}
+onMounted(restoreScrollTop)
+watch(sidebarOpen, open => {
+  if (open) return
+  resizing.value = null
+  clearLocateHighlight()
+  saveScrollTop()
+}, { flush: "sync" })
+watch(sidebarOpen, open => {
+  if (open) restoreScrollTop()
+}, { flush: "post" })
 let locateSequence = 0
 let locateHighlightTimer: ReturnType<typeof setTimeout> | undefined
 let locatedElement: HTMLElement | null = null
@@ -114,8 +132,8 @@ function clearLocateHighlight(): void {
 
 onBeforeUnmount(() => {
   clearLocateHighlight()
-  const el = scrollArea.value?.viewportElement
-  if (runtimes && el) runtimes.sidebarScrollTop = el.scrollTop
+  if (sidebarOpen.value) saveScrollTop()
+  else if (runtimes) runtimes.sidebarScrollTop = savedScrollTop
 })
 const { machines, catalogError, catalogLoading } = storeToRefs(fleet)
 const accountMachines = computed(() =>
