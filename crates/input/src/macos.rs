@@ -348,6 +348,46 @@ impl PlatformInput {
         Ok(())
     }
 
+    pub(super) fn text(&mut self, text: &str) -> Result<()> {
+        self.end_active_scroll()?;
+        for segment in split_text_segments(text) {
+            match segment {
+                TextSegment::Enter => {
+                    self.key("Enter", true, false)?;
+                    self.key("Enter", false, false)?;
+                }
+                TextSegment::Tab => {
+                    self.key("Tab", true, false)?;
+                    self.key("Tab", false, false)?;
+                }
+                TextSegment::Unicode(chunk) => {
+                    self.post_unicode_chunk(&chunk)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[allow(unsafe_code)]
+    fn post_unicode_chunk(&mut self, utf16: &[u16]) -> Result<()> {
+        for pressed in [true, false] {
+            let event = CGEvent::new_keyboard_event(Some(&self.source), 0, pressed)
+                .ok_or_else(event_creation_error)?;
+            // SAFETY: `utf16` is a valid non-null slice of `utf16.len()` UTF-16 code units
+            // that outlives `CGEvent::keyboard_set_unicode_string`.
+            unsafe {
+                CGEvent::keyboard_set_unicode_string(
+                    Some(&event),
+                    utf16.len() as _,
+                    utf16.as_ptr(),
+                );
+            }
+            // Clear modifier flags so held Shift/CapsLock never alters Unicode delivery.
+            self.post(&event, CGEventFlags::empty())?;
+        }
+        Ok(())
+    }
+
     fn flags(&self) -> CGEventFlags {
         modifier_flags(&self.modifiers, self.caps_lock)
     }
@@ -367,6 +407,53 @@ impl Drop for PlatformInput {
     fn drop(&mut self) {
         let _ = self.end_active_scroll();
     }
+}
+
+/// Maximum UTF-16 code units accepted by `CGEventKeyboardSetUnicodeString`.
+const MAX_QUARTZ_UNICODE_UNITS: usize = 20;
+
+#[derive(Debug, PartialEq, Eq)]
+enum TextSegment {
+    Enter,
+    Tab,
+    Unicode(Vec<u16>),
+}
+
+fn split_text_segments(text: &str) -> Vec<TextSegment> {
+    let mut out = Vec::new();
+    let mut buf = Vec::new();
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\r' && chars.peek() == Some(&'\n') {
+            continue;
+        }
+        match ch {
+            '\n' | '\r' => {
+                if !buf.is_empty() {
+                    out.push(TextSegment::Unicode(std::mem::take(&mut buf)));
+                }
+                out.push(TextSegment::Enter);
+            }
+            '\t' => {
+                if !buf.is_empty() {
+                    out.push(TextSegment::Unicode(std::mem::take(&mut buf)));
+                }
+                out.push(TextSegment::Tab);
+            }
+            _ => {
+                let mut units = [0u16; 2];
+                let encoded = ch.encode_utf16(&mut units);
+                if buf.len() + encoded.len() > MAX_QUARTZ_UNICODE_UNITS {
+                    out.push(TextSegment::Unicode(std::mem::take(&mut buf)));
+                }
+                buf.extend_from_slice(encoded);
+            }
+        }
+    }
+    if !buf.is_empty() {
+        out.push(TextSegment::Unicode(buf));
+    }
+    out
 }
 
 fn check_permission() -> Result<()> {
@@ -614,5 +701,32 @@ mod tests {
         assert!(gesture.begin_or_continue(t0 + Duration::from_secs(2)));
         assert!(gesture.take_active());
         assert!(!gesture.take_active());
+    }
+
+    #[test]
+    fn unicode_text_chunks_preserve_surrogate_pairs_and_control_keys() {
+        let segments = split_text_segments("p@ss-密码\t👋\r\nend");
+        assert_eq!(
+            segments,
+            [
+                TextSegment::Unicode("p@ss-密码".encode_utf16().collect()),
+                TextSegment::Tab,
+                TextSegment::Unicode("👋".encode_utf16().collect()),
+                TextSegment::Enter,
+                TextSegment::Unicode("end".encode_utf16().collect()),
+            ]
+        );
+        // 19 ASCII units + 1 surrogate pair (2 units) must not split the surrogate pair across 20.
+        let boundary = format!("{}👋", "a".repeat(19));
+        let chunked = split_text_segments(&boundary);
+        assert_eq!(chunked.len(), 2);
+        assert_eq!(
+            chunked[0],
+            TextSegment::Unicode("a".repeat(19).encode_utf16().collect())
+        );
+        assert_eq!(
+            chunked[1],
+            TextSegment::Unicode("👋".encode_utf16().collect())
+        );
     }
 }

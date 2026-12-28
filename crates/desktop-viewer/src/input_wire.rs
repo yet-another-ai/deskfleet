@@ -58,6 +58,19 @@ impl Sender {
         {
             return Err("desktop clipboard text is empty or exceeds the byte limit".into());
         }
+        if let InputEvent::Text { text } = event {
+            if self.protocol != InputProtocol::ProtobufV1 {
+                return Err("direct desktop text injection requires protobuf-v1".into());
+            }
+            if text.is_empty()
+                || text.len() > deskfleet_input::MAX_TEXT_BYTES
+                || text.contains('\0')
+            {
+                return Err(
+                    "desktop text input is empty, contains NUL, or exceeds the byte limit".into(),
+                );
+            }
+        }
         if self.protocol == InputProtocol::JsonSingle {
             // A single ordered stream needs neither motion fences nor paste barriers.
             return encoding::single(event);
@@ -164,6 +177,27 @@ impl Sender {
 
     /// False rejects one oversized operation or excess paste; transport failures remain fatal.
     pub(crate) async fn send(
+        &mut self,
+        sink: &crate::protocol::Sink,
+        peer: &Peer,
+        event: &InputEvent,
+    ) -> Result<bool, Error> {
+        if let InputEvent::Text { text } = event
+            && self.protocol != InputProtocol::ProtobufV1
+        {
+            // Legacy 0.33/0.34 JSON hosts lack InputEvent::Text; degrade to
+            // direct ASCII keystrokes without touching the remote clipboard.
+            for legacy in crate::input_text::legacy_secure_key_events(text) {
+                if !self.send_single(sink, peer, &legacy).await? {
+                    return Ok(false);
+                }
+            }
+            return Ok(true);
+        }
+        self.send_single(sink, peer, event).await
+    }
+
+    async fn send_single(
         &mut self,
         sink: &crate::protocol::Sink,
         peer: &Peer,
@@ -642,6 +676,35 @@ mod tests {
                     text: "a".repeat(deskfleet_input::MAX_CLIPBOARD_BYTES),
                 })
                 .is_ok()
+        );
+    }
+
+    #[test]
+    fn protobuf_encodes_direct_text_and_legacy_json_rejects_raw_text_encoding() {
+        use prost::Message;
+
+        let mut binary = Sender::new(InputProtocol::ProtobufV1);
+        let event = InputEvent::Text {
+            text: "p@ss-密码é".into(),
+        };
+        let encoded = binary.encode(&event).unwrap();
+        let decoded = proto::Input::decode(encoded).unwrap();
+        assert_eq!(decoded.epoch, 1);
+        assert_eq!(decoded.sequence, None);
+        assert_eq!(
+            decoded.event,
+            Some(proto::input::Event::Text("p@ss-密码é".into()))
+        );
+
+        assert!(
+            Sender::new(InputProtocol::JsonSingle)
+                .encode(&event)
+                .is_err()
+        );
+        assert!(
+            Sender::new(InputProtocol::JsonSplit)
+                .encode(&event)
+                .is_err()
         );
     }
 }

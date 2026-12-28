@@ -1,7 +1,9 @@
 import { useDocumentVisibility, useEventListener, watchImmediate } from "@vueuse/core"
 import { onScopeDispose, ref, watch, type Ref } from "vue"
 import { useDesktopTouch, type DesktopPointerMode } from "./useDesktopTouch.ts"
-import { MAX_DESKTOP_CLIPBOARD_BYTES, type DesktopInputMessage, type DesktopPointerButton } from "@deskfleet/client/desktop-input"
+import {
+  MAX_DESKTOP_CLIPBOARD_BYTES, splitDesktopTextChunks, type DesktopInputMessage, type DesktopPointerButton,
+} from "@deskfleet/client/desktop-input"
 
 interface Point { x: number; y: number }
 const buttonMasks: readonly (readonly [DesktopPointerButton, number])[] = [[0, 1], [1, 4], [2, 2], [3, 8], [4, 16]]
@@ -48,6 +50,7 @@ export function useDesktopInput(
   const inferredModifiers = new Set<string>()
   const pointers = new Set<number>()
   const appleClient = /^(Mac|iPad|iPhone|iPod)/.test(navigator.platform)
+  let composing = false
   let lastPoint: Point = { x: 0.5, y: 0.5 }
   let lastObservedLocal: string | null = null
   let lastRemoteSynced: string | null = null
@@ -179,6 +182,7 @@ export function useDesktopInput(
   function release(): void {
     touch.release()
     clearPasteBarrier()
+    composing = false
     if (buttons.size || keys.size) send({ type: "releaseAll" })
     buttons.clear()
     keys.clear()
@@ -309,8 +313,49 @@ export function useDesktopInput(
     if (pressed && !promoted) deliverKeyDown(event.code, event.repeat)
   }
 
+  function sendComposedText(raw: string): void {
+    if (!enabled.value) return
+    const text = raw.replaceAll("\0", "")
+    if (!text) return
+    const chunks = splitDesktopTextChunks(text)
+    let sentAllDirectly = true
+    for (const chunk of chunks) {
+      if (!send({ type: "text", text: chunk })) {
+        sentAllDirectly = false
+        break
+      }
+    }
+    if (sentAllDirectly) return
+    // Legacy 0.33/0.34 JSON hosts do not support direct text injection; fall back to clipboard paste.
+    const sanitized = sanitizeClipboard(text)
+    if (!sanitized) return
+    if (!send({ type: "releaseAll" }) || !send({ type: "clipboard", text: sanitized })) return
+    const pasteModifier = appleClient ? "MetaLeft" : "ControlLeft"
+    if (
+      !send({ type: "key", code: pasteModifier, pressed: true, repeat: false })
+      || !send({ type: "key", code: "KeyV", pressed: true, repeat: false })
+    ) {
+      send({ type: "releaseAll" })
+      return
+    }
+    send({ type: "key", code: "KeyV", pressed: false, repeat: false })
+    send({ type: "key", code: pasteModifier, pressed: false, repeat: false })
+  }
+
+  function compositionStart(): void {
+    if (!enabled.value) return
+    composing = true
+  }
+
+  function compositionEnd(event: CompositionEvent): void {
+    composing = false
+    if (!enabled.value) return
+    if (event.data) sendComposedText(event.data)
+  }
+
   function keyDown(event: KeyboardEvent): void {
-    if (!enabled.value || event.isComposing || !event.code || event.code === "Unidentified") return
+    // Guard Safari WebKit bug 165004 (keyCode === 229 on IME-confirming Enter).
+    if (!enabled.value || event.isComposing || composing || event.keyCode === 229 || !event.code || event.code === "Unidentified") return
     event.preventDefault()
     event.stopPropagation()
     if (pasteBarrierQueue !== null) {
@@ -365,6 +410,8 @@ export function useDesktopInput(
   useEventListener(video, "wheel", wheel, { passive: false })
   useEventListener(video, "keydown", keyDown)
   useEventListener(video, "keyup", keyUp)
+  useEventListener(video, "compositionstart", compositionStart)
+  useEventListener(video, "compositionend", compositionEnd)
   useEventListener(video, "contextmenu", contextMenu)
   useEventListener(video, "paste", handlePaste)
   useEventListener(video, "blur", release)

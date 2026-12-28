@@ -1,8 +1,8 @@
 //! Committed mobile IME text uses the existing bounded clipboard contract,
-//! except secure password fields which type physical keystrokes directly and
-//! never write to the remote clipboard.
+//! except secure password fields which inject layout-independent Unicode text
+//! directly and never write to the remote clipboard.
 
-use deskfleet_input::InputEvent;
+use deskfleet_input::{InputEvent, MAX_TEXT_BYTES};
 use serde::Deserialize;
 
 #[derive(Clone, Copy, Debug, Deserialize)]
@@ -31,8 +31,8 @@ pub(crate) fn mobile_commit_events(
     commit_events(text, code, shift, secure).unwrap_or_else(|| vec![InputEvent::ReleaseAll])
 }
 
-/// Translate committed text into either direct physical keystrokes (for secure
-/// password inputs) or an ordered clipboard + paste batch.
+/// Translate committed text into either layout-independent direct text
+/// injection (for secure password inputs) or an ordered clipboard + paste batch.
 pub(crate) fn commit_events(
     text: String,
     code: PasteCode,
@@ -40,7 +40,7 @@ pub(crate) fn commit_events(
     secure: bool,
 ) -> Option<Vec<InputEvent>> {
     if secure {
-        secure_key_events(&text)
+        secure_text_events(&text)
     } else {
         paste_events(text, code, shift)
     }
@@ -152,12 +152,38 @@ fn ascii_physical_key(ch: char) -> Option<(&'static str, bool)> {
     Some(pair)
 }
 
-/// Convert secure password text into physical keystroke events without touching
-/// the remote clipboard. Unmappable non-ASCII characters are skipped rather than
-/// falling back to clipboard paste.
-pub(crate) fn secure_key_events(text: &str) -> Option<Vec<InputEvent>> {
+/// Convert secure password text into bounded, layout-independent direct text
+/// events without touching the remote clipboard. Preserves all non-ASCII
+/// characters and non-US keyboard layout symbols.
+pub(crate) fn secure_text_events(text: &str) -> Option<Vec<InputEvent>> {
     let text = crate::clipboard::sanitize(text)?;
     let mut events = vec![InputEvent::ReleaseAll];
+    let mut chunk_start = 0;
+    for (idx, ch) in text.char_indices() {
+        let next_end = idx + ch.len_utf8();
+        if next_end - chunk_start > MAX_TEXT_BYTES && idx > chunk_start {
+            events.push(InputEvent::Text {
+                text: text[chunk_start..idx].to_owned(),
+            });
+            chunk_start = idx;
+        }
+    }
+    if chunk_start < text.len() {
+        events.push(InputEvent::Text {
+            text: text[chunk_start..].to_owned(),
+        });
+    }
+    (events.len() > 1).then_some(events)
+}
+
+/// Fallback for legacy 0.33/0.34 JSON hosts that lack `InputEvent::Text`:
+/// convert printable ASCII characters into physical keystroke events without
+/// touching the remote clipboard.
+pub(crate) fn legacy_secure_key_events(text: &str) -> Vec<InputEvent> {
+    let Some(text) = crate::clipboard::sanitize(text) else {
+        return Vec::new();
+    };
+    let mut events = Vec::new();
     let mut shift_down = false;
     let mut chars = text.chars().peekable();
     while let Some(ch) = chars.next() {
@@ -177,7 +203,7 @@ pub(crate) fn secure_key_events(text: &str) -> Option<Vec<InputEvent>> {
     if shift_down {
         events.push(key("ShiftLeft", false));
     }
-    (events.len() > 1).then_some(events)
+    events
 }
 
 /// The paste chord waits for its clipboard sequence across the two channels.
@@ -291,46 +317,26 @@ mod tests {
     }
 
     #[test]
-    fn secure_commits_type_physical_keys_without_touching_clipboard() {
+    fn secure_commits_emit_direct_text_without_touching_clipboard() {
         let events = mobile_commit_events("aBC1!~".into(), PasteCode::MetaLeft, false, true);
         assert!(
             !events
                 .iter()
                 .any(|e| matches!(e, InputEvent::Clipboard { .. }))
         );
-        assert_eq!(events[0], InputEvent::ReleaseAll);
-        let keys: Vec<_> = events[1..]
-            .iter()
-            .map(|event| match event {
-                InputEvent::Key { code, pressed, .. } => (code.as_str(), *pressed),
-                other => panic!("unexpected non-key event: {other:?}"),
-            })
-            .collect();
         assert_eq!(
-            keys,
+            events,
             [
-                ("KeyA", true),
-                ("KeyA", false),
-                ("ShiftLeft", true),
-                ("KeyB", true),
-                ("KeyB", false),
-                ("KeyC", true),
-                ("KeyC", false),
-                ("ShiftLeft", false),
-                ("Digit1", true),
-                ("Digit1", false),
-                ("ShiftLeft", true),
-                ("Digit1", true),
-                ("Digit1", false),
-                ("Backquote", true),
-                ("Backquote", false),
-                ("ShiftLeft", false),
+                InputEvent::ReleaseAll,
+                InputEvent::Text {
+                    text: "aBC1!~".into()
+                },
             ]
         );
     }
 
     #[test]
-    fn secure_commits_cover_every_printable_ascii_char_and_never_paste_non_ascii() {
+    fn legacy_secure_fallback_covers_every_printable_ascii_char_and_never_pastes_non_ascii() {
         for byte in 0x20u8..=0x7eu8 {
             let ch = char::from(byte);
             assert!(
@@ -338,21 +344,80 @@ mod tests {
                 "missing physical key mapping for ASCII {ch:?} (0x{byte:02x})"
             );
         }
-        assert_eq!(
-            mobile_commit_events("密码".into(), PasteCode::MetaLeft, false, true),
-            [InputEvent::ReleaseAll]
-        );
+        assert!(legacy_secure_key_events("密码").is_empty());
         // CRLF produces a single Enter press.
-        let crlf = secure_key_events("x\r\n").unwrap();
         assert_eq!(
-            crlf,
+            legacy_secure_key_events("x\r\n"),
             [
-                InputEvent::ReleaseAll,
                 key("KeyX", true),
                 key("KeyX", false),
                 key("Enter", true),
                 key("Enter", false),
             ]
         );
+        let keys: Vec<_> = legacy_secure_key_events("aBC1!~")
+            .into_iter()
+            .map(|event| match event {
+                InputEvent::Key { code, pressed, .. } => (code, pressed),
+                other => panic!("unexpected non-key event: {other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                ("KeyA".into(), true),
+                ("KeyA".into(), false),
+                ("ShiftLeft".into(), true),
+                ("KeyB".into(), true),
+                ("KeyB".into(), false),
+                ("KeyC".into(), true),
+                ("KeyC".into(), false),
+                ("ShiftLeft".into(), false),
+                ("Digit1".into(), true),
+                ("Digit1".into(), false),
+                ("ShiftLeft".into(), true),
+                ("Digit1".into(), true),
+                ("Digit1".into(), false),
+                ("Backquote".into(), true),
+                ("Backquote".into(), false),
+                ("ShiftLeft".into(), false),
+            ]
+        );
+    }
+
+    #[test]
+    fn repro_secure_commit_preserves_non_ascii_and_avoids_hardcoded_us_qwerty_symbols() {
+        let events = mobile_commit_events("密码é@-/zy".into(), PasteCode::MetaLeft, false, true);
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, InputEvent::Clipboard { .. })),
+            "secure password commit must never touch clipboard"
+        );
+        assert_eq!(
+            events,
+            [
+                InputEvent::ReleaseAll,
+                InputEvent::Text {
+                    text: "密码é@-/zy".into()
+                },
+            ]
+        );
+
+        // Long Unicode password splits cleanly on UTF-8 char boundaries <= MAX_TEXT_BYTES.
+        let long = "密".repeat(400); // 1200 UTF-8 bytes
+        let chunked = secure_text_events(&long).unwrap();
+        assert_eq!(chunked[0], InputEvent::ReleaseAll);
+        let mut reassembled = String::new();
+        for event in &chunked[1..] {
+            match event {
+                InputEvent::Text { text } => {
+                    assert!(text.len() <= MAX_TEXT_BYTES);
+                    reassembled.push_str(text);
+                }
+                other => panic!("unexpected event: {other:?}"),
+            }
+        }
+        assert_eq!(reassembled, long);
     }
 }

@@ -185,6 +185,11 @@ impl InputConnection {
         self.send(input::Action::Key { code, pressed })
     }
 
+    /// Inject layout-aware text using the compositor's active XKB keymap.
+    pub fn text(&mut self, text: &str) -> Result<()> {
+        self.send(input::Action::Text(text.to_owned()))
+    }
+
     /// Smooth scroll deltas in logical pixels, positive right/down.
     pub fn wheel(&mut self, dx: f64, dy: f64) -> Result<()> {
         self.send(input::Action::Wheel { dx, dy })

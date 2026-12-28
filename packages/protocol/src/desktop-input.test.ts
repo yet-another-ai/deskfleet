@@ -53,3 +53,9 @@ test("unknown metadata is harmless but missing events, incomplete updates and un
   assert.throws(() => decodeDesktopInput(Uint8Array.of(...encoded, 0x10, 1)), /sequence/)
   assert.throws(() => decodeDesktopInput(Uint8Array.of(...encoded, 8, 128, 128, 128, 128, 128, 128, 128, 16)), /overflow/)
 })
+
+test("protobuf-v1 encodes and decodes layout-independent direct text events", () => {
+  const packet = { type: "input", epoch: 3, event: { type: "text", text: "p@ss-密码é" } } as const
+  const encoded = encodeDesktopInput(packet)
+  assert.deepEqual(decodeDesktopInput(encoded), packet)
+})

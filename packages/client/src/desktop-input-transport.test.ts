@@ -204,3 +204,21 @@ test("teardown discards pinned clipboard, unreferenced updates and movement", ()
   sender.flush(DESKTOP_POINTER_CHANNEL)
   assert.deepEqual([clipboard.sent, pointer.sent], [[], []])
 })
+
+test("direct text injection uses protobuf-v1 and returns false without consuming epoch on legacy JSON profiles", () => {
+  const binaryLane = {
+    readyState: "open" as const, bufferedAmount: 0, sent: [] as Uint8Array[],
+    send(data: string | Uint8Array) { assert(data instanceof Uint8Array); this.sent.push(data) },
+  }
+  const binarySender = new DesktopInputSender(new Map([[DESKTOP_INPUT_CHANNEL, binaryLane]]), "protobuf-v1")
+  assert.equal(binarySender.send({ type: "text", text: "你好@-/zy" }), true)
+  assert.deepEqual(decodeDesktopInput(binaryLane.sent[0]!), {
+    type: "input", epoch: 1, event: { type: "text", text: "你好@-/zy" },
+  })
+
+  const { input, sender } = fixture()
+  assert.equal(sender.send({ type: "text", text: "你好" }), false)
+  assert.equal(input.sent.length, 0)
+  assert.equal(sender.send({ type: "releaseAll" }), true)
+  assert.equal(JSON.parse(input.sent[0]!).epoch, 1)
+})

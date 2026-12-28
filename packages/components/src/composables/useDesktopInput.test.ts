@@ -485,3 +485,38 @@ test("stale paste clipboard read resolving after barrier timeout is discarded", 
     vi.useRealTimers()
   }
 })
+
+test("forwards CJK IME text committed via compositionend on desktop browsers", () => {
+  const f = fixture("MacIntel")
+  // happy-dom's CompositionEvent constructor omits CompositionEventInit.data.
+  const compositionEnd = (data: string) => {
+    const event = new CompositionEvent("compositionend", { data })
+    if (!event.data) Object.defineProperty(event, "data", { value: data })
+    return event
+  }
+  f.video.focus()
+  f.video.dispatchEvent(new CompositionEvent("compositionstart"))
+  f.key("keydown", "KeyN", false, { isComposing: true })
+  // Safari WebKit bug 165004: confirming Enter can carry keyCode === 229.
+  f.key("keydown", "Enter", false, { keyCode: 229 })
+  expect(f.send).not.toHaveBeenCalled()
+  f.video.dispatchEvent(compositionEnd("你好世界"))
+  expect(f.send.mock.calls).toEqual([
+    [{ type: "text", text: "你好世界" }],
+  ])
+
+  // Legacy 0.33/0.34 JSON host fallback: when direct text returns false, fall back to clipboard paste.
+  f.send.mockClear()
+  f.send.mockImplementation(message => message.type !== "text")
+  f.video.dispatchEvent(new CompositionEvent("compositionstart"))
+  f.video.dispatchEvent(compositionEnd("日本語"))
+  expect(f.send.mock.calls).toEqual([
+    [{ type: "text", text: "日本語" }],
+    [{ type: "releaseAll" }],
+    [{ type: "clipboard", text: "日本語" }],
+    [{ type: "key", code: "MetaLeft", pressed: true, repeat: false }],
+    [{ type: "key", code: "KeyV", pressed: true, repeat: false }],
+    [{ type: "key", code: "KeyV", pressed: false, repeat: false }],
+    [{ type: "key", code: "MetaLeft", pressed: false, repeat: false }],
+  ])
+})

@@ -178,6 +178,7 @@ impl<B: Backend> Controller<B> {
                     }
                 }
             }
+            InputEvent::Text { text } => self.backend.text(&text),
             InputEvent::ReleaseAll => self.release_all(),
         }
     }

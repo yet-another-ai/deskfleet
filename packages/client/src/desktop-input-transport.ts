@@ -1,7 +1,7 @@
 import { encodeDesktopInput, type DesktopInputPacket, type DesktopInputProtocol } from "@deskfleet/protocol/desktop-input"
 import {
   DESKTOP_CLIPBOARD_CHANNEL, DESKTOP_INPUT_CHANNEL, DESKTOP_POINTER_CHANNEL, MAX_DESKTOP_CLIPBOARD_BYTES,
-  type DesktopInputMessage,
+  MAX_DESKTOP_TEXT_BYTES, type DesktopInputMessage,
 } from "./desktop-input.ts"
 
 type Position = { x: number; y: number }
@@ -37,6 +37,14 @@ export class DesktopInputEncoder {
   encode(event: DesktopInputMessage, protocol: DesktopInputProtocol = "json-split"): EncodedInput {
     if (event.type === "clipboard" && (!event.text || utf8.encode(event.text).length > MAX_DESKTOP_CLIPBOARD_BYTES)) {
       throw new RangeError("Desktop clipboard text is empty or exceeds the size limit")
+    }
+    if (event.type === "text") {
+      if (protocol !== "protobuf-v1") {
+        throw new RangeError("Direct text injection requires protobuf-v1 desktop input")
+      }
+      if (!event.text || event.text.includes("\0") || utf8.encode(event.text).length > MAX_DESKTOP_TEXT_BYTES) {
+        throw new RangeError("Desktop text input is empty, contains NUL, or exceeds the size limit")
+      }
     }
     if (protocol === "json-single") return checkedPayload(DESKTOP_INPUT_CHANNEL, JSON.stringify(event))
     let label: string = DESKTOP_INPUT_CHANNEL
@@ -83,6 +91,7 @@ export class DesktopInputSender {
   }
 
   send(event: DesktopInputMessage): boolean {
+    if (event.type === "text" && this.#protocol !== "protobuf-v1") return false
     const reference = this.#encoder.pasteReference(event)
     const referencedClipboard = reference === undefined ? undefined : this.#clipboard.find(update => update.sequence === reference)
     if (referencedClipboard && !referencedClipboard.pinned && this.#clipboard.filter(update => update.pinned).length >= MAX_PINNED_CLIPBOARDS) {

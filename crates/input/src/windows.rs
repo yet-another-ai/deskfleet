@@ -179,6 +179,63 @@ impl PlatformInput {
             },
         }])
     }
+
+    pub(super) fn text(&mut self, text: &str) -> Result<()> {
+        let mut batch = Vec::new();
+        let mut chars = text.chars().peekable();
+        while let Some(ch) = chars.next() {
+            if ch == '\r' && chars.peek() == Some(&'\n') {
+                continue;
+            }
+            match ch {
+                '\n' | '\r' => {
+                    if !batch.is_empty() {
+                        send(&batch)?;
+                        batch.clear();
+                    }
+                    self.key("Enter", true, false)?;
+                    self.key("Enter", false, false)?;
+                }
+                '\t' => {
+                    if !batch.is_empty() {
+                        send(&batch)?;
+                        batch.clear();
+                    }
+                    self.key("Tab", true, false)?;
+                    self.key("Tab", false, false)?;
+                }
+                _ => {
+                    let mut units = [0u16; 2];
+                    for &mut unit in ch.encode_utf16(&mut units) {
+                        batch.push(unicode_input(unit, false));
+                        batch.push(unicode_input(unit, true));
+                    }
+                }
+            }
+        }
+        if !batch.is_empty() {
+            send(&batch)?;
+        }
+        Ok(())
+    }
+}
+
+fn unicode_input(unit: u16, key_up: bool) -> INPUT {
+    let mut flags = KEYEVENTF_UNICODE;
+    if key_up {
+        flags |= KEYEVENTF_KEYUP;
+    }
+    INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VIRTUAL_KEY(0),
+                wScan: unit,
+                dwFlags: flags,
+                ..Default::default()
+            },
+        },
+    }
 }
 
 fn physical_button(button: u8, swapped: bool) -> u8 {

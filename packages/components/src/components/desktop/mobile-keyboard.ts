@@ -1,4 +1,4 @@
-import { MAX_DESKTOP_CLIPBOARD_BYTES, type DesktopInputMessage } from "@deskfleet/client/desktop-input"
+import { MAX_DESKTOP_CLIPBOARD_BYTES, splitDesktopTextChunks, type DesktopInputMessage } from "@deskfleet/client/desktop-input"
 
 type Sender = (message: DesktopInputMessage) => boolean
 
@@ -33,6 +33,17 @@ function asciiPhysicalKey(ch: string): readonly [string, boolean] | undefined {
 }
 
 function sendSecureText(send: Sender, text: string): void {
+  if (!send({ type: "releaseAll" })) return
+  const chunks = splitDesktopTextChunks(text)
+  let sentDirectly = true
+  for (const chunk of chunks) {
+    if (!send({ type: "text", text: chunk })) {
+      sentDirectly = false
+      break
+    }
+  }
+  if (sentDirectly) return
+  // Fall back to physical ASCII keystrokes only for legacy 0.33/0.34 JSON hosts.
   const strokes: (readonly [string, boolean])[] = []
   for (let i = 0; i < text.length; i++) {
     const ch = text[i]!
@@ -40,7 +51,7 @@ function sendSecureText(send: Sender, text: string): void {
     const mapped = asciiPhysicalKey(ch)
     if (mapped) strokes.push(mapped)
   }
-  if (!strokes.length || !send({ type: "releaseAll" })) return
+  if (!strokes.length) return
   let shiftDown = false
   for (const [code, shifted] of strokes) {
     if (shifted !== shiftDown) {

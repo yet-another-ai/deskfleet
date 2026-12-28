@@ -50,6 +50,7 @@ pub(super) struct BackgroundPoll<K, T> {
     task: JoinSet<()>,
 }
 
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
 struct ClipboardSample<C> {
     cursor: C,
     text: Result<Option<String>>,
@@ -57,12 +58,14 @@ struct ClipboardSample<C> {
 
 /// Read clipboard contents off the input thread. Writes stay ordered with
 /// paste keystrokes and establish a new baseline for all subsequent reads.
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
 pub(super) struct ClipboardReader<C> {
     baseline: (u64, C),
     observed: C,
     worker: BackgroundPoll<(u64, C), ClipboardSample<C>>,
 }
 
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
 impl<C: Copy + Eq + Send + 'static> ClipboardReader<C> {
     pub(super) fn new(
         runtime: &ObserverRuntime,
