@@ -129,14 +129,15 @@ into frames of at most 16 KiB, including its header, with per-stream credits and
 fair scheduling: interactive Agent and terminal streams retain a 128 KiB window,
 while `files` streams negotiate an 8 MiB window on `open`/`opened` (falling back
 to 128 KiB with older peers) and coalesce queued credit updates on
-the control lane. While a terminal stream is open the sender limits each
+the control lane. While a terminal is actively sending the sender limits each
 Agent and file stream to 65 KiB of unacknowledged frame credit. This admits a
 full 64 KiB message in four full-size frames and a final frame charged
 1 KiB of credit. Oversized messages fail before enqueue. This keeps SCTP
 from queueing megabytes ahead of input. Existing queued bytes drain normally.
-The limit applies even to an idle terminal and can lower throughput on links
-with a large bandwidth-delay product.
-Closing the last terminal restores the negotiated window in both directions.
+An attached but idle terminal leaves the negotiated windows available; typing
+re-applies the shared-window cap, and 100 ms without terminal sends releases
+it again. Closing the last terminal also restores the negotiated window in
+both directions.
 Browser Mux peers keep interactive lane send buffers at
 16 KiB / 32 KiB low/high water and give the bulk lane (and legacy `deskfleet-files`
 DataChannel) 4 MiB / 8 MiB low/high water. These are application message sizes, not UDP packet sizes;
@@ -570,9 +571,12 @@ the task does not rebuild debug. Both scripts accept `--addon /absolute/path`
 to select a separately built native addon without replacing the installed one.
 The file harness also accepts `--transport mux|legacy|direct` (`native` aliases
 `mux`) to compare Mux, legacy DataChannel, and WebRTC-bypassed runs, `--rtt-ms`
-to inject symmetric simulated latency, and `--profile` to include
-process, filesystem RPC, and native send metrics. RPC latency includes time in
-the endpoint's serialized queue; it is not a measure of disk service time alone.
+to inject symmetric simulated latency, `--terminal-scenario none|silent|typing|closed|compare`
+to keep Agent history load constant while comparing those terminal states
+(including the first input round trip after an idle period for `typing`), and
+`--profile` to include process, filesystem RPC, and native send metrics. RPC
+latency includes time in the endpoint's serialized queue; it is not a measure
+of disk service time alone.
 
 ### Linux TURN and Mux gates
 

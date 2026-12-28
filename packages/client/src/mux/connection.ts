@@ -55,6 +55,8 @@ const dataLanes: MuxDataLane[] = ["terminal", "agent", "bulk"]
 const errorOf = (error: unknown) => error instanceof Error ? error : new Error(String(error))
 // Include a minimum-credit final fragment after four full-size frames.
 const SHARED_WINDOW_BYTES = MUX_MESSAGE_BYTES + muxFrameCost(MUX_HEADER_BYTES)
+/** After the last terminal send, restore negotiated bulk windows. */
+export const MUX_TERMINAL_IDLE_MS = 100
 const CLOSED = "Mux stream is closed"
 
 /** One logical message channel. Closing it aborts pending data, never its siblings. */
@@ -117,6 +119,8 @@ export class MuxConnection {
   #remoteId = 0
   #buffered = 0
   #closed = false
+  #terminalActiveUntil = 0
+  #terminalIdleTimer: ReturnType<typeof setTimeout> | undefined
 
   constructor(options: MuxConnectionOptions) {
     this.#options = options
@@ -262,10 +266,30 @@ export class MuxConnection {
     for (let offset = 0; offset < bytes.length || frames.length === 0; offset += MUX_FRAME_BYTES - MUX_HEADER_BYTES) {
       frames.push(encodeMuxFrame({ id, sequence, offset, total: bytes.length, text: typeof data === "string", data: bytes.subarray(offset, offset + MUX_FRAME_BYTES - MUX_HEADER_BYTES) }))
     }
+    if (state.stream.purpose === "terminal") this.#noteTerminalActivity()
     this.#buffered += size; state.stream.buffered(size)
     const promise = new Promise<void>((resolve, reject) => { state.outgoing.push({ lane, frames, index: 0, resolve, reject }) })
     this.#kick(lane)
     return promise
+  }
+
+  #noteTerminalActivity(): void {
+    this.#terminalActiveUntil = performance.now() + MUX_TERMINAL_IDLE_MS
+    clearTimeout(this.#terminalIdleTimer)
+    this.#terminalIdleTimer = setTimeout(() => {
+      this.#terminalIdleTimer = undefined
+      if (!this.#closed) this.#kickAll()
+    }, MUX_TERMINAL_IDLE_MS)
+  }
+
+  #terminalPacing(): boolean {
+    let open = false, pending = false
+    for (const state of this.#streams.values()) {
+      if (state.stream.purpose !== "terminal" || state.stream.state !== "open") continue
+      open = true
+      if (state.outgoing.length) pending = true
+    }
+    return open && (pending || performance.now() < this.#terminalActiveUntil)
   }
 
   #kickAll(): void { for (const lane of dataLanes) this.#kick(lane) }
@@ -280,7 +304,7 @@ export class MuxConnection {
 
   #next(lane: MuxDataLane): StreamState | undefined {
     const states = [...this.#streams.values()]
-    const sharedWithTerminal = lane !== "terminal" && states.some(state => state.stream.purpose === "terminal")
+    const paceForTerminal = lane !== "terminal" && this.#terminalPacing()
     const last = states.findIndex(state => state.stream.id === this.#last.get(lane))
     for (let offset = 1; offset <= states.length; offset++) {
       const state = states[(last + offset) % states.length]!
@@ -290,8 +314,9 @@ export class MuxConnection {
       if (state.credit < cost) continue
       // SCTP can queue an entire bulk window ahead of an interactive input.
       // Keep the negotiated ceiling, but pace file and Agent data from credit
-      // while a terminal shares this peer. One full message must always fit.
-      if (sharedWithTerminal && state.stream.purpose !== "terminal" && state.sendWindow - state.credit + cost > SHARED_WINDOW_BYTES) continue
+      // while a terminal is actively typing. One full message must always fit.
+      // An idle attached terminal leaves the negotiated window available.
+      if (paceForTerminal && state.stream.purpose !== "terminal" && state.sendWindow - state.credit + cost > SHARED_WINDOW_BYTES) continue
       return state
     }
     return undefined
@@ -315,6 +340,9 @@ export class MuxConnection {
         // is completely sent, even when it uses a different physical lane.
         const nextLane = state.outgoing[0]?.lane
         if (nextLane && nextLane !== lane) this.#kick(nextLane)
+        // Queued terminal output can keep pacing past the idle timer. When that
+        // drain clears the last job after the grace period, wake paced lanes.
+        if (state.stream.purpose === "terminal" && !this.#terminalPacing()) this.#kickAll()
       }
     }
   }
@@ -376,6 +404,8 @@ export class MuxConnection {
   close(error?: Error): void {
     if (this.#closed) return
     this.#closed = true
+    clearTimeout(this.#terminalIdleTimer)
+    this.#terminalIdleTimer = undefined
     for (const state of this.#streams.values()) this.#finish(state, error)
     this.#control.length = 0; this.#controlBytes = 0
   }

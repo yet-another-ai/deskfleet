@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { spawn } from "node:child_process"
 import { createHash } from "node:crypto"
 import { createReadStream } from "node:fs"
 import { mkdir, mkdtemp, open, readdir, rm } from "node:fs/promises"
@@ -18,23 +19,27 @@ import { MUX_LABELS, MUX_PROFILE } from "../packages/protocol/src/mux.ts"
 import type { CentralApi, CentralEvent } from "../packages/client/src/central.ts"
 import { FileTransferManager } from "../packages/client/src/file-transfers.ts"
 import type { FileTransfer, FileTransferRequest } from "../packages/client/src/files.ts"
-import { getMachineMux, type MuxPeerFactory } from "../packages/client/src/mux-client.ts"
+import { FilesRpcClient } from "../packages/client/src/files-rpc.ts"
+import { getMachineMux, type MachineMuxRegistry, type MuxPeerFactory } from "../packages/client/src/mux-client.ts"
+import type { MachineFileTarget } from "../packages/client/src/files-signaling.ts"
 import { testTurn, watchDescriptors } from "./fixtures/benchmark-turn.ts"
 import { impairTurn } from "./fixtures/udp-impairment.ts"
-import { acceptMixedStream, mixedLoad } from "./fixtures/mixed-mux.ts"
+import { acceptMixedStream, mixedLoad, terminalScenarioLoad, type TerminalScenario } from "./fixtures/mixed-mux.ts"
 
+const terminalScenarios = ["none", "silent", "typing", "closed"] as const satisfies readonly TerminalScenario[]
 const { values } = parseArgs({ options: {
   gate: { type: "boolean", default: false },
   seed: { type: "string", default: "1051" }, "loss-percent": { type: "string", default: "1" },
   "size-mib": { type: "string", default: "32" }, rounds: { type: "string", default: "3" },
   "rtt-ms": { type: "string", default: "0" },
+  "terminal-scenario": { type: "string" },
   implementation: { type: "string" }, label: { type: "string", default: "working-tree" },
   transport: { type: "string", default: "native" }, addon: { type: "string" },
   profile: { type: "boolean", default: false },
   help: { type: "boolean", default: false },
 } })
 if (values.help) {
-  console.log("Usage: mise exec -- node scripts/benchmark-files.ts [--gate] [--seed 1051] [--loss-percent 1] [--size-mib 32] [--rounds 3] [--rtt-ms 0] [--label name] [--transport native|mux|legacy|direct] [--addon /absolute/deskfleet.node] [--profile] [--implementation /absolute/snapshot.mjs]\nMeasures native WebRTC uploads/downloads on this machine after connecting, then verifies SHA-256. native/mux exercises the fixed4-v1 Mux transport; legacy exercises the pre-Mux dedicated DataChannel; direct bypasses WebRTC and wire framing. --rtt-ms adds symmetric simulated network RTT on DataChannel frames. --addon selects a build without replacing the installed addon. --profile adds process CPU, event-loop, filesystem RPC call latency (including its serialized queue), and native send metrics. File generation, connection setup, and hashing are excluded. JSON lines contain each result and medians. --gate requires local test coturn on Linux and enforces mixed Mux throughput, terminal input latency, history progress and resource cleanup with seeded UDP loss, jitter and bandwidth limits.")
+  console.log("Usage: mise exec -- node scripts/benchmark-files.ts [--gate] [--seed 1051] [--loss-percent 1] [--size-mib 32] [--rounds 3] [--rtt-ms 0] [--terminal-scenario none|silent|typing|closed|compare] [--label name] [--transport native|mux|legacy|direct] [--addon /absolute/deskfleet.node] [--profile] [--implementation /absolute/snapshot.mjs]\nMeasures native WebRTC uploads/downloads on this machine after connecting, then verifies SHA-256. native/mux exercises the fixed4-v1 Mux transport; legacy exercises the pre-Mux dedicated DataChannel; direct bypasses WebRTC and wire framing. --rtt-ms adds symmetric simulated network RTT on DataChannel frames. --terminal-scenario adds constant Agent history load and compares no terminal, a silent attached terminal, typing resumed after idle, or a closed terminal (compare runs all four). --addon selects a build without replacing the installed addon. --profile adds process CPU, event-loop, filesystem RPC call latency (including its serialized queue), and native send metrics. File generation, connection setup, and hashing are excluded. JSON lines contain each result and medians. --gate requires local test coturn on Linux and enforces mixed Mux throughput, terminal input latency, history progress and resource cleanup with seeded UDP loss, jitter and bandwidth limits.")
   process.exit(0)
 }
 const sizeMiB = Number(values["size-mib"]), rounds = Number(values.rounds), rttMs = Number(values["rtt-ms"])
@@ -42,12 +47,93 @@ assert.ok(Number.isSafeInteger(sizeMiB) && sizeMiB >= 1 && sizeMiB <= 1024, "--s
 assert.ok(Number.isSafeInteger(rounds) && rounds >= 1 && rounds <= 20, "--rounds must be an integer from 1 to 20")
 assert.ok(Number.isSafeInteger(rttMs) && rttMs >= 0 && rttMs <= 2000, "--rtt-ms must be an integer from 0 to 2000")
 assert.ok(["native", "mux", "legacy", "direct"].includes(values.transport), "--transport must be native, mux, legacy, or direct")
+const terminalScenarioArg = values["terminal-scenario"]
+assert.ok(!terminalScenarioArg || terminalScenarioArg === "compare" || (terminalScenarios as readonly string[]).includes(terminalScenarioArg), "--terminal-scenario must be none, silent, typing, closed, or compare")
+if (terminalScenarioArg) assert.ok(["native", "mux"].includes(values.transport) && !values.gate, "--terminal-scenario requires non-gate Mux")
 
 const seed = Number(values.seed), lossPercent = Number(values["loss-percent"])
 assert.ok(Number.isSafeInteger(seed) && seed > 0 && seed <= 0xffffffff, "--seed must be a positive u32")
 assert.ok(Number.isSafeInteger(lossPercent) && lossPercent >= 1 && lossPercent <= 5, "--loss-percent must be 1 to 5")
 if (values.gate) assert.ok(["native", "mux"].includes(values.transport) && !rttMs && !values.implementation, "--gate requires the current Mux and real UDP path")
 const turn = values.gate ? testTurn() : undefined
+const mixedStreams = Boolean(turn || terminalScenarioArg)
+const selectedTerminalScenario = terminalScenarioArg && terminalScenarioArg !== "compare"
+  ? terminalScenarioArg as TerminalScenario : undefined
+
+function muxFileEndpoint(registry: MachineMuxRegistry, target: MachineFileTarget): FilesRpcClient {
+  return new FilesRpcClient(async (receive, failed) => {
+    const stream = await registry.open(target, "files")
+    assert.ok(stream, "Mux file stream unavailable")
+    stream.onClose = error => failed(error ?? new Error("File Mux stream closed"))
+    stream.onData = data => {
+      if (typeof data === "string") { failed(new Error("File Mux stream requires binary frames")); stream.close(); return }
+      receive(data)
+    }
+    return {
+      send: bytes => stream.send(bytes),
+      async close() { stream.onClose = undefined; stream.close() },
+    }
+  })
+}
+
+if (terminalScenarioArg === "compare") {
+  const summaries: Array<{ scenario: TerminalScenario; uploadMiBPerSecond: number; downloadMiBPerSecond: number; firstInputRoundTripMs?: number }> = []
+  for (const scenario of terminalScenarios) {
+    const args: string[] = []
+    for (let index = 1; index < process.argv.length; index++) {
+      const arg = process.argv[index]!
+      if (arg === "--terminal-scenario") { index++; continue }
+      if (arg.startsWith("--terminal-scenario=")) continue
+      args.push(arg)
+    }
+    const child = spawn(process.execPath, [...args, "--terminal-scenario", scenario], { stdio: ["ignore", "pipe", "inherit"] })
+    let output = ""
+    child.stdout.on("data", (chunk: Buffer) => {
+      const text = chunk.toString()
+      output += text
+      process.stdout.write(text)
+    })
+    const code: number = await new Promise((resolveCode, reject) => {
+      child.on("error", reject)
+      child.on("close", resolveCode)
+    })
+    assert.equal(code, 0, `terminal scenario ${scenario} failed`)
+    const summary = output.split("\n").map(line => {
+      try { return JSON.parse(line) as Record<string, unknown> }
+      catch { return undefined }
+    }).findLast(event => event?.event === "summary")
+    assert.ok(summary, `missing summary for ${scenario}`)
+    const resume = output.split("\n").map(line => {
+      try { return JSON.parse(line) as Record<string, unknown> }
+      catch { return undefined }
+    }).filter(event => event?.event === "terminal-resume")
+    const firstInputRoundTripMs = resume.length
+      ? resume.map(event => Number(event!.firstInputRoundTripMs)).sort((a, b) => a - b)[Math.floor(resume.length / 2)]
+      : undefined
+    summaries.push({
+      scenario,
+      uploadMiBPerSecond: Number(summary.uploadMiBPerSecond),
+      downloadMiBPerSecond: Number(summary.downloadMiBPerSecond),
+      firstInputRoundTripMs,
+    })
+  }
+  const baseline = summaries.find(entry => entry.scenario === "none")!
+  console.log(JSON.stringify({
+    event: "terminal-compare",
+    label: values.label,
+    transport: values.transport,
+    rttMs,
+    sizeMiB,
+    rounds,
+    baseline: { uploadMiBPerSecond: baseline.uploadMiBPerSecond, downloadMiBPerSecond: baseline.downloadMiBPerSecond },
+    scenarios: summaries.map(entry => ({
+      ...entry,
+      uploadRelative: entry.uploadMiBPerSecond / baseline.uploadMiBPerSecond,
+      downloadRelative: entry.downloadMiBPerSecond / baseline.downloadMiBPerSecond,
+    })),
+  }))
+  process.exit(0)
+}
 
 interface CallMetric { calls: number; bytes: number; totalCallMs: number; maxCallMs: number; errors: number; backpressure: number }
 let metrics: Record<string, CallMetric> = {}
@@ -188,7 +274,7 @@ async function measure(direction: "upload" | "download", round: number, request:
   assert.equal(await hash(destination), expected, "Transferred file SHA-256 differs")
   const measurement = { direction, round, seconds, mibPerSecond: sizeMiB / seconds, mbPerSecond: bytes / 1_000_000 / seconds }
   results.push(measurement)
-  console.log(JSON.stringify({ event: "result", label: values.label, transport: values.transport, rttMs, sizeMiB, ...measurement, sha256: expected, profile }))
+  console.log(JSON.stringify({ event: "result", label: values.label, transport: values.transport, rttMs, sizeMiB, terminalScenario: selectedTerminalScenario, ...measurement, sha256: expected, profile }))
 }
 
 try {
@@ -222,7 +308,7 @@ try {
         authorize() {},
         failed: error => { if (!stopped) failures.push(error) },
         create(stream) {
-          if (turn && stream.purpose !== "files") return acceptMixedStream(stream)
+          if (mixedStreams && stream.purpose !== "files") return acceptMixedStream(stream)
           assert.equal(stream.purpose, "files")
           const streamChannel = new implementation.FilesChannel(
             remoteService,
@@ -300,16 +386,22 @@ try {
           })
         : nativeMuxPeer
       muxClient = getMachineMux(central, peerFactory)
+      // File transfers must share this registry. createNativeFileEndpoint hardcodes
+      // nativeMuxPeer and would open a second peer when --rtt-ms wraps the factory.
+      remote = muxFileEndpoint(muxClient, target)
+    } else {
+      remote = implementation.createNativeFileEndpoint(central, target)
     }
-    remote = implementation.createNativeFileEndpoint(central, target)
   }
   const local = profileEndpoint(new implementation.FilesService(), "localService")
   manager = new implementation.FileTransferManager({ endpoint: async value => value.kind === "local" ? local : remote, chooseLocalDirectory: async () => null })
   // Both endpoint creation and the ICE/DTLS/DataChannel handshake finish before timing.
   await manager.list({ kind: "local" }, sourceDirectory)
   await manager.list(target, remoteDirectory)
-  console.log(JSON.stringify({ event: "ready", label: values.label, implementation: values.implementation ?? "working-tree", sizeMiB, rounds, rttMs, node: process.versions.node, platform: process.platform, architecture: process.arch, transport: values.transport, addon: loadedAddon ?? values.addon ?? "installed", nativePeers: values.profile ? peerCount : undefined, candidates: values.profile ? [...candidates] : undefined, includes: "enqueue through destination commit; excludes setup and hash", callLatency: values.profile ? "includes FilesService queue wait; totals overlap and are not CPU time" : undefined }))
-  const run = turn ? await mixedLoad(muxClient!, target) : (_direction: string, transfer: () => Promise<void>) => transfer()
+  console.log(JSON.stringify({ event: "ready", label: values.label, implementation: values.implementation ?? "working-tree", sizeMiB, rounds, rttMs, terminalScenario: selectedTerminalScenario, node: process.versions.node, platform: process.platform, architecture: process.arch, transport: values.transport, addon: loadedAddon ?? values.addon ?? "installed", nativePeers: values.profile ? peerCount : undefined, candidates: values.profile ? [...candidates] : undefined, includes: "enqueue through destination commit; excludes setup and hash", callLatency: values.profile ? "includes FilesService queue wait; totals overlap and are not CPU time" : undefined }))
+  const run = turn ? await mixedLoad(muxClient!, target)
+    : selectedTerminalScenario ? await terminalScenarioLoad(muxClient!, target, selectedTerminalScenario)
+      : (_direction: string, transfer: () => Promise<void>) => transfer()
   if (proxy) {
     assert.equal(peerCount, 2, "All Mux lanes must share one native peer pair")
     assert.ok(candidates.size >= 2, "Both peers must gather TURN candidates")
@@ -332,7 +424,7 @@ try {
     const middle = Math.floor(rates.length / 2)
     return rates.length % 2 ? rates[middle]! : (rates[middle - 1]! + rates[middle]!) / 2
   }
-  console.log(JSON.stringify({ event: "summary", label: values.label, transport: values.transport, rttMs, sizeMiB, rounds, uploadMiBPerSecond: median("upload"), downloadMiBPerSecond: median("download") }))
+  console.log(JSON.stringify({ event: "summary", label: values.label, transport: values.transport, rttMs, sizeMiB, rounds, terminalScenario: selectedTerminalScenario, uploadMiBPerSecond: median("upload"), downloadMiBPerSecond: median("download") }))
 } finally {
   try { await manager?.close() }
   finally {
