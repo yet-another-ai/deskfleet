@@ -127,6 +127,11 @@ export function stopAndroidEmulator(id: string): Promise<void> {
   return (bindings ??= loadBindings()).stopAndroidEmulator(id)
 }
 
+/** Stop every DeskFleet-spawned Android Emulator cleanly on daemon shutdown. */
+export function stopAllAndroidEmulators(): Promise<number> {
+  return (bindings ??= loadBindings()).stopAllAndroidEmulators()
+}
+
 export function sendAndroidEmulatorAction(id: string, action: string): Promise<void> {
   return (bindings ??= loadBindings()).sendAndroidEmulatorAction(id, action)
 }

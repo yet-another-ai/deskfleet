@@ -12,7 +12,15 @@ use tokio::runtime::Handle;
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 
-use super::{CONNECT_TIMEOUT, LIVE_LANDSCAPE, connect_by_id};
+use super::{CONNECT_TIMEOUT, LIVE_ORIENTATION, connect_by_id};
+
+fn touch_dimensions(fallback_dims: (u32, u32), live_landscape: Option<bool>) -> (u32, u32) {
+    let (fw, fh) = fallback_dims;
+    match live_landscape {
+        Some(landscape) if landscape != (fw > fh) => (fh, fw),
+        _ => (fw, fh),
+    }
+}
 
 const INPUT_RPC_TIMEOUT: Duration = Duration::from_secs(1);
 
@@ -121,11 +129,10 @@ impl EmulatorInput {
     }
 
     fn send_touch(&mut self, pressed: bool) -> Result<(), InputError> {
-        let (fw, fh) = self.fallback_dims;
-        let (w, h) = match LIVE_LANDSCAPE.lock().get(&self.emulator_id).copied() {
-            Some(landscape) if landscape != (fw > fh) => (fh, fw),
-            _ => (fw, fh),
-        };
+        let (w, h) = touch_dimensions(
+            self.fallback_dims,
+            LIVE_ORIENTATION.is_landscape(&self.emulator_id),
+        );
         let (x, y) = (
             (self.x.clamp(0.0, 1.0) * f64::from(w.saturating_sub(1))).round() as i32,
             (self.y.clamp(0.0, 1.0) * f64::from(h.saturating_sub(1))).round() as i32,
@@ -306,5 +313,35 @@ mod tests {
         .await;
         assert!(matches!(result, Err(InputError::Platform(_))));
         assert_eq!(attempts, 1);
+    }
+
+    #[test]
+    fn touch_dimensions_track_ref_counted_live_orientation() {
+        let id = "input-touch-dims-emu";
+        let fallback = (1080, 2400);
+        assert_eq!(
+            touch_dimensions(fallback, LIVE_ORIENTATION.is_landscape(id)),
+            (1080, 2400)
+        );
+
+        let lease1 = LIVE_ORIENTATION.acquire(id.to_owned());
+        let lease2 = LIVE_ORIENTATION.acquire(id.to_owned());
+        LIVE_ORIENTATION.set_landscape(id, true);
+        assert_eq!(
+            touch_dimensions(fallback, LIVE_ORIENTATION.is_landscape(id)),
+            (2400, 1080)
+        );
+
+        drop(lease1);
+        assert_eq!(
+            touch_dimensions(fallback, LIVE_ORIENTATION.is_landscape(id)),
+            (2400, 1080)
+        );
+
+        drop(lease2);
+        assert_eq!(
+            touch_dimensions(fallback, LIVE_ORIENTATION.is_landscape(id)),
+            (1080, 2400)
+        );
     }
 }

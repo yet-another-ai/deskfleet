@@ -118,6 +118,13 @@ pub async fn stop_android_emulator(id: String) -> Result<()> {
         .map_err(native_error)
 }
 
+/// Stop every DeskFleet-spawned Android Emulator cleanly on daemon shutdown.
+#[napi]
+pub async fn stop_all_android_emulators() -> Result<u32> {
+    let stopped = android_emulator::stop_all_emulators().await;
+    Ok(u32::try_from(stopped).unwrap_or(u32::MAX))
+}
+
 /// Trigger a navigation/hardware action (`back`, `home`, `recents`, `power`, `rotate`).
 #[napi]
 pub async fn send_android_emulator_action(id: String, action: String) -> Result<()> {

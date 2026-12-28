@@ -155,3 +155,75 @@ test("lists running and stopped AVDs, starts a stopped AVD, and triggers navigat
   expect(stopAndroidEmulator).toHaveBeenCalledWith("Pixel_3_XL_31")
   wrapper.unmount()
 })
+
+test("surfaces Android SDK discovery errors visibly instead of hiding them behind empty state", async () => {
+  const sdkError = "Android SDK not found. Install the Android SDK and emulator package or set ANDROID_HOME."
+  const desktop: DesktopMediaApi = {
+    target: async () => ({ id: "machine-1", name: "Dev Machine", online: true, desktop: true }),
+    capabilities: async () => ({ displays: [], audio: false }),
+    androidEmulators: async () => { throw new Error(sdkError) },
+    daemonVersion: async () => "0.37.0",
+    offer: async () => ({ sdp: "" }),
+    candidate: async () => {},
+    start: async () => {},
+    close: async () => {},
+    onEvent: () => () => {},
+  }
+
+  const wrapper = mount(SessionAndroidPreviewPanel, {
+    props: {
+      hostMachine: sampleSessionContext.machine,
+      desktop,
+    },
+    global: {
+      plugins: [createPinia(), i18n],
+    },
+  })
+
+  await flushPromises()
+  const notice = wrapper.find("[data-error-notice]")
+  expect(notice.exists()).toBe(true)
+  expect(notice.text()).toContain(sdkError)
+  expect(wrapper.text()).not.toContain(i18n.global.t("androidPreview.noEmulators"))
+  wrapper.unmount()
+})
+
+test("recovers from an SDK discovery error when retry succeeds and shows empty state when SDK has no AVDs", async () => {
+  let failFirst = true
+  const desktop: DesktopMediaApi = {
+    target: async () => ({ id: "machine-1", name: "Dev Machine", online: true, desktop: true }),
+    capabilities: async () => ({ displays: [], audio: false }),
+    androidEmulators: async () => {
+      if (failFirst) {
+        failFirst = false
+        throw new Error("Android Emulator binary not found at '/bad/emulator'. Check ANDROID_HOME.")
+      }
+      return []
+    },
+    daemonVersion: async () => "0.37.0",
+    offer: async () => ({ sdp: "" }),
+    candidate: async () => {},
+    start: async () => {},
+    close: async () => {},
+    onEvent: () => () => {},
+  }
+
+  const wrapper = mount(SessionAndroidPreviewPanel, {
+    props: {
+      hostMachine: sampleSessionContext.machine,
+      desktop,
+    },
+    global: {
+      plugins: [createPinia(), i18n],
+    },
+  })
+
+  await flushPromises()
+  expect(wrapper.get("[data-error-notice]").text()).toContain("Check ANDROID_HOME.")
+
+  await wrapper.get("[data-android-preview-retry]").trigger("click")
+  await flushPromises()
+  expect(wrapper.find("[data-error-notice]").exists()).toBe(false)
+  expect(wrapper.text()).toContain(i18n.global.t("androidPreview.noEmulators"))
+  wrapper.unmount()
+})
