@@ -72,6 +72,7 @@ const unreadDialog = useTemplateRef<InstanceType<typeof UiDialog>>("unreadDialog
 const pending = ref(false)
 const error = ref<string>()
 const peeking = ref(false)
+const peekOpeningPointerId = ref<number | null>(null)
 let suppressClickUntil = 0
 
 let choice = 0
@@ -176,6 +177,7 @@ onLongPress(peekTrigger, event => {
   suppressClickUntil = performance.now() + 800
   window.getSelection()?.removeAllRanges()
   client.haptic?.("activate")
+  peekOpeningPointerId.value = event.pointerId
   peeking.value = true
 }, { delay: 450, distanceThreshold: 10 })
 
@@ -200,7 +202,7 @@ defineExpose({ cursor: computed(() => menu.value?.cursor), pointerReference: com
       <UiMenuItem v-for="item in menuActions" :key="item.id" :icon="item.icon" :disabled="item.disabled" :data-session-action="item.id" @select="item.run()">{{ item.label }}</UiMenuItem>
     </template>
   </UiContextMenu>
-  <SessionPeekDialog v-if="peeking" :session-id="sessionId" :machine-id="machineId" :machine-name="machineName ?? machineId" :title="title" :context="context" :online="online" :actions="peekActions" @close="peeking = false" />
+  <SessionPeekDialog v-if="peeking" :session-id="sessionId" :machine-id="machineId" :machine-name="machineName ?? machineId" :title="title" :context="context" :online="online" :actions="peekActions" :opening-pointer-id="peekOpeningPointerId" @close="peeking = false; peekOpeningPointerId = null" />
   <p v-if="copyFeedback" data-worker-id-feedback :role="copyFeedback === 'failed' ? 'alert' : 'status'" class="mx-2.5 my-1 text-xs" :class="copyFeedback === 'failed' ? 'text-ui-danger' : 'text-ui-text-muted'">{{ t(copyFeedback === 'copied' ? 'superAgent.workerIdCopied' : 'superAgent.copyWorkerIdFailed') }}</p>
   <p v-if="!dialog && rename?.error" role="alert" class="mx-2.5 my-1 text-xs text-ui-danger">
     {{ rename.error }} <button type="button" :disabled="disabled" @click="choose('rename')">{{ t('folderPicker.retry') }}</button>
