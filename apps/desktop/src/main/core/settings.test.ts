@@ -21,7 +21,7 @@ vi.mock("./launch-at-startup.ts", () => ({ getLaunchAtStartup: vi.fn(), setLaunc
 import { createTestMainContainer } from "../test/container.ts"
 import { getLaunchAtStartup, setLaunchAtStartup } from "./launch-at-startup.ts"
 import { attachMainRenderer, getMainIpc, resetDesktopIpc } from "./ipc.ts"
-import { keepAwakeCoreKey, localAgentCoreKey, notificationSettingsCoreKey, privacyScreenCoreKey, updatesCoreKey } from "./keys.ts"
+import { desktopPreferencesCoreKey, keepAwakeCoreKey, localAgentCoreKey, privacyScreenCoreKey, updatesCoreKey } from "./keys.ts"
 import { provideSettings, publishLocalAgentState } from "./settings.ts"
 
 const closers: Array<() => Promise<void> | void> = []
@@ -42,13 +42,19 @@ async function setup(mocks: {
   controller?: unknown; keepAwake?: unknown; privacyScreen?: unknown; notifications?: unknown
   hostSettings?: unknown; updates?: unknown; linuxKeyring?: unknown
 } = {}) {
+  const preferences = mocks.notifications
+    ? {
+        get: vi.fn(() => (mocks.notifications as { get: () => unknown }).get()),
+        set: vi.fn((_key: string, value: unknown) => (mocks.notifications as { set: (v: unknown) => unknown }).set(value)),
+      }
+    : empty
   const { container, stop, resolve } = createTestMainContainer({
     ctx: getMainIpc(),
     provide: [
       [localAgentCoreKey, mocks.controller ?? empty],
       [keepAwakeCoreKey, mocks.keepAwake ?? empty],
       [privacyScreenCoreKey, mocks.privacyScreen ?? empty],
-      [notificationSettingsCoreKey, mocks.notifications ?? empty],
+      [desktopPreferencesCoreKey, preferences],
       ...(mocks.updates ? [[updatesCoreKey, { controller: empty, settings: mocks.updates }] as const] : []),
     ],
   })

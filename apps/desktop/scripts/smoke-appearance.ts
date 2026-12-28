@@ -53,13 +53,13 @@ try {
   await stat(join(rendererDirectory, "index.html"))
   await mkdir(profileDirectory)
   // A damaged profile must still let the user edit Appearance and repair it through a normal save.
-  await writeFile(join(profileDirectory, "appearance.json"), '{"theme":')
+  await writeFile(join(profileDirectory, "preferences.json"), '{"appearance":')
   await Promise.all([
     build({ entryPoints: [join(import.meta.dirname, "fixtures/appearance-preload.ts")], outfile: preloadPath, bundle: true, platform: "node", format: "cjs", external: ["electron"], target: "node24" }),
     build({ entryPoints: [join(import.meta.dirname, "fixtures/appearance-main.ts")], outfile: join(directory, "main.mjs"), bundle: true, platform: "node", format: "esm", external: ["electron"], target: "node24" }),
   ])
   const changed = await launch("change")
-  const saved = JSON.parse(await readFile(join(profileDirectory, "appearance.json"), "utf8"))
+  const saved = JSON.parse(await readFile(join(profileDirectory, "preferences.json"), "utf8")).appearance
   assert.deepEqual(saved, changed.settings)
   const restored = await launch("restore")
   assert.deepEqual(restored.settings, changed.settings)

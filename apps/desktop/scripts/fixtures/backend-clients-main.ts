@@ -9,14 +9,14 @@ import { provideLocalChannels } from "../../src/main/core/local-channels.ts"
 import { provideMuxChannels } from "../../src/main/core/mux-channels.ts"
 import { nativeMuxPeer } from "../../src/main/core/mux-peer.ts"
 import { attachMainRenderer, getMainIpc } from "../../src/main/core/ipc.ts"
-import { keepAwakeCoreKey, localAgentCoreKey, mainIpcCoreKey, notificationSettingsCoreKey, privacyScreenCoreKey } from "../../src/main/core/keys.ts"
+import { desktopPreferencesCoreKey, keepAwakeCoreKey, localAgentCoreKey, mainIpcCoreKey, privacyScreenCoreKey } from "../../src/main/core/keys.ts"
 import { provideSettings, publishLocalAgentState } from "../../src/main/core/settings.ts"
 import { LocalAgentController } from "../../src/main/core/local-agent-controller.ts"
 import { OnboardingController } from "../../src/main/core/onboarding-controller.ts"
 import { provideOnboarding } from "../../src/main/core/onboarding.ts"
 import { KeepAwakeController } from "../../src/main/core/keep-awake.ts"
+import { DesktopPreferencesStore } from "../../src/main/core/preferences-store.ts"
 import { PrivacyScreenController } from "../../src/main/core/privacy-screen.ts"
-import { NotificationSettingsController } from "../../src/main/core/notification-settings.ts"
 import { createLocalAgentRuntime } from "../../src/main/core/local-agent-runtime.ts"
 import { configureRendererPermissions, registerRendererScheme, resolveRendererResourcePath } from "../../src/main/core/renderer-protocol.ts"
 import { BUNDLED_RENDERER_URL, RENDERER_SCHEME } from "../../src/shared/renderer-security.ts"
@@ -381,21 +381,22 @@ void app.whenReady().then(async () => {
   let container: Container | undefined
   if (context.mode === "electron") {
     const mainIpc = getMainIpc()
-    const agent = new LocalAgentController(join(context.profileDirectory, "settings.json"), createLocalAgentRuntime({ directory: context.daemonDirectory }), state => publishLocalAgentState(state, mainIpc))
-    const awake = new KeepAwakeController(join(context.profileDirectory, "keep-awake.json"), powerSaveBlocker)
+    const preferences = new DesktopPreferencesStore(context.profileDirectory)
+    preferences.migrateLegacy()
+    const agent = new LocalAgentController(preferences, createLocalAgentRuntime({ directory: context.daemonDirectory }), state => publishLocalAgentState(state, mainIpc))
+    const awake = new KeepAwakeController(preferences, powerSaveBlocker)
     controller = agent
     keepAwake = awake
     awake.get()
     await agent.initialize()
     // This fixture exercises signed-in clients; smoke-startup covers first-run setup.
-    const onboardingPath = join(context.profileDirectory, "onboarding.json")
-    await writeFile(onboardingPath, JSON.stringify({ step: "complete" }))
+    preferences.set("onboarding", { flow: "machine-control", step: "complete" })
     container = createContainer()
     provide(container, mainIpcCoreKey, () => mainIpc)
+    provide(container, desktopPreferencesCoreKey, () => preferences)
     provide(container, localAgentCoreKey, () => agent)
     provide(container, keepAwakeCoreKey, () => awake)
-    provide(container, privacyScreenCoreKey, () => new PrivacyScreenController(join(app.getPath("userData"), "privacy-screen.json")))
-    provide(container, notificationSettingsCoreKey, () => new NotificationSettingsController(join(app.getPath("userData"), "notifications.json")))
+    provide(container, privacyScreenCoreKey, () => new PrivacyScreenController(preferences))
     provideSettings(container, { daemonDirectory: context.daemonDirectory })
     provideCentralAccount(container, { openAuthorization: async url => {
       const browser = new BrowserWindow({ show: false, webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false } })
@@ -407,9 +408,9 @@ void app.whenReady().then(async () => {
     provideLocalChannels(container)
     provideMuxChannels(container, (iceServers, events) =>
       nativeMuxPeer(iceServers, events, { relayOnly: context.forceRelay }))
-    const onboarding = provideOnboarding(container, { userData: context.profileDirectory, platform: process.platform })
+    const onboarding = provideOnboarding(container, { platform: process.platform })
     await onboarding.controller.replace(() => new OnboardingController({
-      path: onboardingPath, platform: process.platform, localAgent: agent,
+      preferences, platform: process.platform, localAgent: agent,
       localNetwork: { request: requestLocalNetworkAccess, openSettings: openLocalNetworkSettings },
     }))
     await start(container)

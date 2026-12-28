@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest"
 import { DEFAULT_APPEARANCE_SETTINGS, type AppearanceSettings } from "@deskfleet/client/appearance"
-import type { AppearanceSettingsController } from "./appearance-settings.ts"
 import { createDesktopRendererClient } from "../../renderer/src/desktop-api.ts"
 import { createTestMainContainer } from "../test/container.ts"
+import { desktopPreferencesCoreKey } from "./keys.ts"
+import type { DesktopPreferencesStore } from "./preferences-store.ts"
 
 const { nativeTheme, refreshTrayIcon, refreshTrayMenu } = vi.hoisted(() => ({ nativeTheme: { themeSource: "system" }, refreshTrayIcon: vi.fn(), refreshTrayMenu: vi.fn() }))
 vi.mock("electron", () => ({ ipcMain: {}, nativeTheme, app: { getPreferredSystemLanguages: () => ["en-US"] }, BrowserWindow: { getAllWindows: () => [] } }))
@@ -17,12 +18,12 @@ afterEach(() => { setMainLocale("en-US") })
 async function setup(settings: AppearanceSettings = { ...DEFAULT_APPEARANCE_SETTINGS }) {
   const controller = {
     get: vi.fn(() => settings),
-    set: vi.fn((value: AppearanceSettings) => { settings = value; return value }),
+    set: vi.fn((_key: string, value: AppearanceSettings) => { settings = value; return value }),
   }
-  const { container, ctx, resolve } = createTestMainContainer()
-  const appearance = provideAppearance(container, "")
-  await appearance.controller.replace(() => controller as unknown as AppearanceSettingsController)
-  await resolve({ ipc: appearance.ipc })
+  const { container, ctx, resolve } = createTestMainContainer({
+    provide: [[desktopPreferencesCoreKey, controller as unknown as DesktopPreferencesStore]],
+  })
+  await resolve({ ipc: provideAppearance(container) })
   const client = createDesktopRendererClient(bridge, () => {}, { main: ctx })
   return { controller, api: client.api.appearance! }
 }

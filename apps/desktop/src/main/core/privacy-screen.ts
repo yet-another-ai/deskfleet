@@ -1,9 +1,8 @@
 import { lockScreen as lockNativeScreen } from "@deskfleet/native"
 import { BrowserWindow, globalShortcut, powerMonitor, screen, type Rectangle } from "electron"
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
-import { dirname } from "node:path"
 import type { PrivacyScreenState } from "@deskfleet/client/settings"
 import { t } from "./i18n.ts"
+import type { DesktopPreferencesStore } from "./preferences-store.ts"
 
 /** Native title used by macOS ScreenCaptureKit exclusion and BrowserWindow identity. */
 export const PRIVACY_SCREEN_WINDOW_TITLE = "DeskFleet Privacy Screen"
@@ -201,7 +200,7 @@ export function createElectronPrivacyScreenHost(platform = process.platform): Pr
  * changing the saved preference.
  */
 export class PrivacyScreenController {
-  readonly #path: string
+  readonly #preferences: DesktopPreferencesStore
   readonly #host: PrivacyScreenHost
   readonly #supported: boolean
   readonly #windows = new Map<number, PrivacyScreenWindow>()
@@ -218,11 +217,11 @@ export class PrivacyScreenController {
   #closed = false
 
   constructor(
-    path: string,
+    preferences: DesktopPreferencesStore,
     host: PrivacyScreenHost = createElectronPrivacyScreenHost(),
     platform: NodeJS.Platform = process.platform,
   ) {
-    this.#path = path
+    this.#preferences = preferences
     this.#host = host
     this.#supported = privacyScreenSupported(platform)
     this.#unsubscribeLock = host.onScreenLockChanged(locked => { this.#handleScreenLockChanged(locked) })
@@ -235,16 +234,7 @@ export class PrivacyScreenController {
 
   get(): PrivacyScreenState {
     if (!this.#loaded) {
-      let enabled = false
-      try {
-        const stored: unknown = JSON.parse(readFileSync(this.#path, "utf8"))
-        if (!stored || typeof stored !== "object" || !("enabled" in stored)
-          || typeof stored.enabled !== "boolean") throw new Error("Invalid privacy screen settings")
-        enabled = stored.enabled
-      } catch (error) {
-        if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error
-      }
-      this.#enabled = enabled
+      this.#enabled = this.#preferences.get("privacyScreen").enabled
       this.#loaded = true
       try { this.#sync() }
       catch (error) {
@@ -266,10 +256,7 @@ export class PrivacyScreenController {
       throw error
     }
     try {
-      mkdirSync(dirname(this.#path), { recursive: true })
-      const temporary = `${this.#path}.tmp`
-      writeFileSync(temporary, JSON.stringify({ enabled }, null, 2) + "\n", { mode: 0o600 })
-      renameSync(temporary, this.#path)
+      this.#preferences.set("privacyScreen", { enabled })
     } catch (error) {
       this.#enabled = previous
       this.#syncQuietly()

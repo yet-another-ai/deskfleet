@@ -1,13 +1,11 @@
-import { join } from "node:path"
 import { app, nativeTheme } from "electron"
 import { DEFAULT_APPEARANCE_SETTINGS, validateAppearanceSettings, type AppearanceSettings } from "@deskfleet/client/appearance"
 import { resolveAppLocale } from "@deskfleet/client/i18n"
 import { provide, type Container } from "injeca"
 import { appearanceChangedEvent, appearanceEvents } from "../../shared/ipc-events.ts"
-import { AppearanceSettingsController } from "./appearance-settings.ts"
 import { setMainLocale } from "./i18n.ts"
 import { handleApi } from "./ipc.ts"
-import { mainIpcCoreKey } from "./keys.ts"
+import { desktopPreferencesCoreKey, mainIpcCoreKey } from "./keys.ts"
 import { applyDesktopThemeIcons, onDesktopThemeChanged } from "./seasonal-icon.ts"
 import { refreshTrayIcon, refreshTrayMenu } from "./tray.ts"
 
@@ -19,14 +17,12 @@ function applyAppearance(settings: AppearanceSettings): void {
   refreshTrayMenu()
 }
 
-export function provideAppearance(container: Container, userData: string, onReady?: () => void) {
-  const controller = provide(container, "deskfleet:desktop-main:core:appearance-controller", () =>
-    new AppearanceSettingsController(join(userData, "appearance.json")))
-  const ipc = provide(container, "deskfleet:desktop-main:core:appearance", {
-    dependsOn: { controller, ctx: mainIpcCoreKey },
-    build({ dependsOn: { controller: ctrl, ctx }, effect }) {
+export function provideAppearance(container: Container, onReady?: () => void) {
+  return provide(container, "deskfleet:desktop-main:core:appearance", {
+    dependsOn: { preferences: desktopPreferencesCoreKey, ctx: mainIpcCoreKey },
+    build({ dependsOn: { preferences, ctx }, effect }) {
       // Load native colors and language before constructing windows or the tray.
-      try { applyAppearance(ctrl.get()) } catch (error) {
+      try { applyAppearance(preferences.get("appearance")) } catch (error) {
         console.error(error)
         applyAppearance(DEFAULT_APPEARANCE_SETTINGS)
       }
@@ -35,9 +31,9 @@ export function provideAppearance(container: Container, userData: string, onRead
         refreshTrayIcon()
       }))
       effect(() => handleApi(ctx, appearanceEvents, {
-        get: () => ctrl.get(),
+        get: () => preferences.get("appearance"),
         set: value => {
-          const settings = ctrl.set(validateAppearanceSettings(value))
+          const settings = preferences.set("appearance", validateAppearanceSettings(value))
           applyAppearance(settings)
           void ctx.emit(appearanceChangedEvent, settings)
           return settings
@@ -45,5 +41,4 @@ export function provideAppearance(container: Container, userData: string, onRead
       }))
     },
   })
-  return { controller, ipc }
 }

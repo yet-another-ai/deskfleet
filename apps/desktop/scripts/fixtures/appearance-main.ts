@@ -9,7 +9,8 @@ import { createContainer, provide, start } from "injeca"
 import { provideAppearance } from "../../src/main/core/appearance.ts"
 import { attachMainRenderer, getMainIpc } from "../../src/main/core/ipc.ts"
 import { getMainLocale } from "../../src/main/core/i18n.ts"
-import { mainIpcCoreKey } from "../../src/main/core/keys.ts"
+import { desktopPreferencesCoreKey, mainIpcCoreKey } from "../../src/main/core/keys.ts"
+import { DesktopPreferencesStore } from "../../src/main/core/preferences-store.ts"
 import { configureRendererPermissions, registerRendererScheme, resolveRendererResourcePath } from "../../src/main/core/renderer-protocol.ts"
 import { followSystemTheme, windowChromeOptions } from "../../src/main/core/window-chrome.ts"
 import { installOfflineSmokeStubs } from "./smoke-stubs.ts"
@@ -234,7 +235,8 @@ void app.whenReady().then(async () => {
   })
   const container = createContainer()
   provide(container, mainIpcCoreKey, () => getMainIpc())
-  provideAppearance(container, context.profileDirectory)
+  provide(container, desktopPreferencesCoreKey, () => new DesktopPreferencesStore(context.profileDirectory))
+  provideAppearance(container)
   await start(container)
   installOfflineSmokeStubs("/smoke/worktrees")
   if (context.phase === "restore") {

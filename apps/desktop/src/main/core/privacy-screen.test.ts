@@ -20,6 +20,7 @@ import {
   type PrivacyScreenHost,
   type PrivacyScreenWindow,
 } from "./privacy-screen.ts"
+import { DesktopPreferencesStore } from "./preferences-store.ts"
 
 const directories: string[] = []
 afterEach(async () => { await Promise.all(directories.splice(0).map(path => rm(path, { recursive: true, force: true }))) })
@@ -98,9 +99,9 @@ function fixture() {
 async function controllerFixture(platform: NodeJS.Platform = "darwin") {
   const directory = await mkdtemp(join(tmpdir(), "deskfleet-privacy-screen-"))
   directories.push(directory)
-  const path = join(directory, "preferences", "privacy-screen.json")
+  const preferences = new DesktopPreferencesStore(join(directory, "preferences"))
   const f = fixture()
-  return { ...f, path, controller: new PrivacyScreenController(path, f.host, platform) }
+  return { ...f, path: preferences.path, preferences, controller: new PrivacyScreenController(preferences, f.host, platform) }
 }
 
 test.each(["darwin", "win32"] as const)("privacy screen is supported on %s", platform => {
@@ -117,7 +118,7 @@ test("Linux never creates cover windows even when enabled with an active viewer"
   f.controller.setRemoteDesktopActive(true)
   expect(f.created).toEqual([])
   expect(f.registerEmergencyShortcut).not.toHaveBeenCalled()
-  expect(JSON.parse(await readFile(f.path, "utf8"))).toEqual({ enabled: true })
+  expect(JSON.parse(await readFile(f.path, "utf8"))).toEqual({ privacyScreen: { enabled: true } })
   f.controller.close()
 })
 
@@ -135,7 +136,7 @@ test("defaults off and covers every display only while enabled and a viewer is c
   expect(f.created.every(window => window.shows === 1)).toBe(true)
   expect(f.created.every(window => window.page.includes("DeskFleet is controlling this computer"))).toBe(true)
   expect(f.created.every(window => window.page.includes("Ctrl+Alt+Shift+Esc"))).toBe(true)
-  expect(JSON.parse(await readFile(f.path, "utf8"))).toEqual({ enabled: true })
+  expect(JSON.parse(await readFile(f.path, "utf8"))).toEqual({ privacyScreen: { enabled: true } })
   expect(f.registerEmergencyShortcut).toHaveBeenCalledOnce()
 
   f.setDisplays([
@@ -159,14 +160,14 @@ test("defaults off and covers every display only while enabled and a viewer is c
 test("restores the saved preference and releases overlays on close without rewriting it", async () => {
   const f = await controllerFixture()
   await mkdir(join(f.path, ".."), { recursive: true })
-  await writeFile(f.path, JSON.stringify({ enabled: true }))
-  const controller = new PrivacyScreenController(f.path, f.host, "darwin")
+  await writeFile(f.path, JSON.stringify({ privacyScreen: { enabled: true } }))
+  const controller = new PrivacyScreenController(f.preferences, f.host, "darwin")
   expect(controller.get()).toEqual({ enabled: true })
   controller.setRemoteDesktopActive(true)
   expect(f.created).toHaveLength(2)
   controller.close()
   expect([...f.windows.values()].every(window => window.destroyed)).toBe(true)
-  expect(JSON.parse(await readFile(f.path, "utf8"))).toEqual({ enabled: true })
+  expect(JSON.parse(await readFile(f.path, "utf8"))).toEqual({ privacyScreen: { enabled: true } })
   controller.setRemoteDesktopActive(true)
   expect(f.created).toHaveLength(2)
 })
@@ -189,7 +190,7 @@ test("a failed save restores the previous overlay and preference state", async (
 test("invalid persisted preferences are reported without covering displays", async () => {
   const f = await controllerFixture()
   await mkdir(join(f.path, ".."), { recursive: true })
-  await writeFile(f.path, '{"enabled":"true"}')
+  await writeFile(f.path, JSON.stringify({ privacyScreen: { enabled: "true" } }))
   expect(() => f.controller.get()).toThrow("Invalid privacy screen settings")
   expect(f.created).toEqual([])
 })

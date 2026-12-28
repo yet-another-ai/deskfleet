@@ -204,7 +204,9 @@ test("the real indicator window shows controller identity, resizes, and closes w
 
   window.setBounds({ ...window.getBounds(), x: 100, y: 120 })
   await new Promise(resolve => setTimeout(resolve, 200))
-  expect(JSON.parse(readFileSync(join(stateDir, "remote-control-mini-window.json"), "utf8"))).toEqual({ x: 100, y: 120 })
+  expect(JSON.parse(readFileSync(join(stateDir, "preferences.json"), "utf8"))).toEqual({
+    miniWindows: { remoteControl: { x: 100, y: 120 } },
+  })
 
   controller.update([])
   expect(window.isDestroyed()).toBe(true)

@@ -563,7 +563,8 @@ never replace assets on an existing published release.
 The Electron main process checks for updates on startup and every 30 minutes.
 Settings → Updates shows the installed version and can trigger a check on demand.
 **Settings → Preferences → Automatically download updates** is enabled by default
-and saved in `updates.json` under Electron's `userData` directory. On desktop,
+and saved under `updates` in `preferences.json` under Electron's `userData`
+directory (migrating legacy `updates.json`). On desktop,
 **Install updates on quit** is also enabled by default under that preference.
 When both are enabled, discovered updates download in the background and install
 silently without relaunching when the user quits from the tray. If a download is

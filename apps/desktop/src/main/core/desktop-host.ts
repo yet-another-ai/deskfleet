@@ -15,6 +15,7 @@ import { createDesktopIpc } from "./ipc.ts"
 import { refreshLaunchAtStartup } from "./launch-at-startup.ts"
 import { keepRunningInBackground } from "./lifecycle.ts"
 import { configureLinuxPasswordStore } from "./linux-keyring-settings.ts"
+import { DesktopPreferencesStore } from "./preferences-store.ts"
 import { registerRendererScheme } from "./renderer-protocol.ts"
 import { createTray, destroyTray, setTrayUpdateVersion } from "./tray.ts"
 import type { UpdateController } from "./update-controller.ts"
@@ -24,10 +25,10 @@ export function startDesktopHost(): void {
   // Register before Electron is ready so a launch URL or --share handoff is not missed.
   registerDesktopProtocol()
   receiveIncomingShareArgs(process.argv.slice(1))
-  const linuxKeyringPath = join(app.getPath("userData"), "linux-keyring.json")
+  const preferences = new DesktopPreferencesStore(app.getPath("userData"))
   const { appliedUseSystemKeyring, overriddenExternally } = configureLinuxPasswordStore({
     platform: process.platform,
-    path: linuxKeyringPath,
+    preferences,
     commandLine: app.commandLine,
     env: process.env,
   })
@@ -96,6 +97,7 @@ export function startDesktopHost(): void {
       remoteControlMiniIpc: () => ipc.remoteControlMiniIpc,
       attachRemoteControlMiniRenderer: window => ipc.attachRemoteControlMiniRenderer(window),
       userData,
+      preferences,
       daemonDirectory,
       workspaceDirectory,
       auvPath,
@@ -155,7 +157,7 @@ export function startDesktopHost(): void {
       daemonDirectory,
       workspaceDirectory,
       closeServices,
-      linuxKeyring: { path: linuxKeyringPath, appliedUseSystemKeyring, overriddenExternally },
+      linuxKeyring: { appliedUseSystemKeyring, overriddenExternally },
       exitPrompt: { onOpenSession: target => void windows.openNotificationSession(target) },
       onNotificationSession: event => void windows.openNotificationSession(event),
       onIncomingShare: () => {
