@@ -187,6 +187,7 @@ test("paging through progress to the final answer keeps visible work mounted", a
   await view.setProps({ response: { ...response(more, false), truncatedEnd: true } })
   expect(view.get('[data-conversation-entry="progress"]').element).toBe(progress)
   const update = view.get('[data-conversation-entry="update"]').element
+  const spacing = update.querySelector('[data-content]')!.className
 
   await view.setProps({ response: response([...more, message("answer", "assistant")], false) })
   await flushPromises()
@@ -194,6 +195,7 @@ test("paging through progress to the final answer keeps visible work mounted", a
   expect(view.get('[data-conversation-entry="progress"]').element).toBe(progress)
   expect(view.get('[data-conversation-entry="read"]').element).toBe(read)
   expect(view.get('[data-conversation-entry="update"]').element).toBe(update)
+  expect(update.querySelector('[data-content]')!.className).toBe(spacing)
   expect(view.get('[data-conversation-entry="answer"]').text()).toBe("answer")
 })
 
@@ -474,12 +476,14 @@ test("progress assistant messages stay mounted when followed by tool calls, and 
   const progressEl = view.get('[data-conversation-entry="progress-1"] [data-content]').element
   expect(progressEl.getAttribute("data-final")).toBe("false")
 
+  const spacing = progressEl.className
   const withTool = [...initialSteps, tool("read-1")]
   await view.setProps({ response: response(withTool, true) })
   await flushPromises()
 
   expect(view.get('[data-conversation-entry="progress-1"] [data-content]').element).toBe(progressEl)
   expect(progressEl.getAttribute("data-final")).toBe("true")
+  expect(progressEl.className).toBe(spacing)
   expect(unmounted).toEqual([])
 
   const withFinal = [...withTool, message("answer-1", "assistant", "Completed answer")]

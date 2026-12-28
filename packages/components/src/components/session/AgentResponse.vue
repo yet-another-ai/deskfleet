@@ -4,7 +4,7 @@ import { useIntervalFn, useNow, watchImmediate } from "@vueuse/core"
 import { computed, onMounted, ref, useId, useTemplateRef, watch } from "vue"
 import { CollapsibleContent, CollapsibleRoot, CollapsibleTrigger } from "reka-ui"
 import { useI18n } from "vue-i18n"
-import type { ConversationActivity, ConversationResponse, ConversationStep } from "../../services/agent-conversation.ts"
+import type { ConversationResponse, ConversationStep } from "../../services/agent-conversation.ts"
 import { containsConversationEntry, groupResponseActivity, summarizeTools } from "../../services/agent-conversation.ts"
 import { isRemoteMcpTool } from "../../services/remote-mcp-tool.ts"
 import { isSessionMcpTool } from "../../services/session-mcp-tool.ts"
@@ -82,17 +82,6 @@ const renderedSteps = computed(() => {
   if (open.value) return answer.value ? [...groupedSteps.value, answer.value] : groupedSteps.value
   return answer.value ? [answer.value] : []
 })
-function stepClass(step: ConversationStep | ConversationActivity, index: number): string[] {
-  // Changing an ancestor's margin suppresses scroll anchoring on the answer.
-  if (step.id === answer.value?.id) return []
-  const classes: string[] = []
-  if (index < groupedSteps.value.length - 1) classes.push("pb-2")
-  else if (answer.value) classes.push("mb-3")
-  if (props.response.turn && !props.response.live) {
-    classes.push("border-l border-ui-border pl-4 [--session-sticky-top:calc(var(--session-top-pad,0px)+var(--session-turn-h,2.375rem))]")
-  }
-  return classes
-}
 const summary = computed(() => props.response.live ? [] : summarizeTools(props.response.steps).map(({ kind, count }) => t(`agent.summary.${kind}`, { n: count }, count)))
 const outcome = computed(() => props.response.last && props.response.turn && ["cancelled", "interrupted", "failed"].includes(props.response.turn.state) ? props.response.turn : undefined)
 const thoughts = { has: (id: string) => !!disclosures()[`thought:${id}`], add: (id: string) => { disclosures()[`thought:${id}`] = true }, delete: (id: string) => { disclosures()[`thought:${id}`] = false } }
@@ -130,7 +119,12 @@ watchImmediate([() => props.locateEntry, steps], ([id, currentSteps]) => {
         <p v-else-if="duration" class="m-0 text-ui-text-muted">{{ t('agent.workedFor', { duration }) }}</p>
       </template>
       <div v-if="renderedSteps.length" :id="workId" class="flex flex-col" :class="hasWorkHeader && 'mt-3'">
-        <div v-for="(step, index) in renderedSteps" :key="step.id" :class="stepClass(step, index)">
+        <!-- Space below work keeps a message's top fixed when more steps arrive or work folds. -->
+        <div v-for="(step, index) in renderedSteps" :key="step.id" :class="step.id !== answer?.id && {
+          'pb-2': index < groupedSteps.length - 1,
+          'mb-3': answer && index === groupedSteps.length - 1,
+          'border-l border-ui-border pl-4 [--session-sticky-top:calc(var(--session-top-pad,0px)+var(--session-turn-h,2.375rem))]': response.turn && !response.live,
+        }">
           <ConversationEntry :id="step.kind === 'activity' ? undefined : step.id">
             <AgentActivityGroup v-if="step.kind === 'activity'" :steps="step.steps" :live="response.live" :last-step-id="lastStepId" :expanded-tool-id="endingToolId" :open="activities.get(step.id) ?? step.steps.some(item => item.id === endingToolId)" @update:open="activities.set(step.id, $event)" />
             <AgentToolCall v-else-if="step.kind === 'tool'" :tool="step.tool" :disclosure-id="step.id" :permission="step.permission" :live="response.live" :default-open="step.id === endingToolId" />
@@ -145,7 +139,7 @@ watchImmediate([() => props.locateEntry, steps], ([id, currentSteps]) => {
               </SessionStickyHeader>
               <CollapsibleContent><AgentContent :content="step.content" :disclosure-id="step.id" markdown :final="!response.live || step.id !== lastStepId" class="mt-1.5" /></CollapsibleContent>
             </CollapsibleRoot>
-            <AgentContent v-else :content="step.content" :disclosure-id="step.id" markdown :final="!response.live || step.id !== lastStepId" :class="step.id !== lastStepId && 'py-1'" />
+            <AgentContent v-else :content="step.content" :disclosure-id="step.id" markdown :final="!response.live || step.id !== lastStepId" />
           </ConversationEntry>
         </div>
       </div>
