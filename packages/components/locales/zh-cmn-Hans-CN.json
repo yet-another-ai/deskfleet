@@ -1179,6 +1179,7 @@
     "resizeSidebar": "调整侧边栏宽度",
     "back": "后退",
     "forward": "前进",
+    "home": "返回初始页面",
     "hidePanel": "隐藏变更面板",
     "windows": "工作区窗口",
     "closeWindow": "关闭{title}",

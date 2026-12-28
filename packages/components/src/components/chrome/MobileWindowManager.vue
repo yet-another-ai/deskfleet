@@ -240,7 +240,7 @@ defineExpose({ focus })
         'pl-3': platform !== 'darwin',
       }"
     >
-      <WindowToolbar :history="false" />
+      <WindowToolbar :history="layout.chromelessRouteDiverged" />
       <slot name="prefix" />
       <h1 class="m-0 min-w-0 flex-1 truncate text-sm font-medium">{{ overviewOpen ? t('mobileViews.overview') : activeWindow?.title }}</h1>
       <div v-if="headerActionsFor" :id="headerId" v-show="activeId === headerActionsFor && !overviewOpen" />

@@ -61,7 +61,7 @@ const canGoForward = computed(() => historyEntry("forward"))
       variant="ghost"
       size="icon"
       data-chromeless-home
-      :label="t('folderPicker.home')"
+      :label="t('toolbar.home')"
       @click="layout.returnToScopedRoute()"
     ><Home :size="16" :stroke-width="1.75" aria-hidden="true" /></UiButton>
   </div>

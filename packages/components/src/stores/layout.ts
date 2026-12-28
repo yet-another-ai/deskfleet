@@ -10,27 +10,6 @@ import { createSidebarFolders } from "../composables/useSidebarFolders.ts"
 import { createSidebarPanel, panelForRouteName } from "../composables/useSidebarPanel.ts"
 import { createShellScope, resolveInitialWindowDescriptor } from "../services/shell-scope.ts"
 
-function normalizeRoutePath(path: string): string {
-  return path.length > 1 && path.endsWith("/") ? path.slice(0, -1) : path
-}
-
-function resolveInitialScopedLocation(
-  hash: string,
-  fullPath: string,
-  scopedPath: string | undefined,
-): string | undefined {
-  if (!scopedPath) return undefined
-  const normalizedTarget = normalizeRoutePath(scopedPath)
-  const cleanHash = hash.startsWith("#") ? hash.slice(1) : hash
-  if (cleanHash.startsWith("/") && normalizeRoutePath(cleanHash.split("?", 1)[0]!) === normalizedTarget) {
-    return cleanHash
-  }
-  if (fullPath.startsWith("/") && normalizeRoutePath(fullPath.split("?", 1)[0]!) === normalizedTarget) {
-    return fullPath
-  }
-  return scopedPath
-}
-
 export const useLayoutStore = defineStore("layout", () => {
   const hiddenWorkspaces = markRaw(createHiddenWorkspaces())
   const sidebarFolders = markRaw(createSidebarFolders())
@@ -39,15 +18,10 @@ export const useLayoutStore = defineStore("layout", () => {
     router.currentRoute.value,
   )
   const shellScope = computed(() => createShellScope(initialDescriptor))
-  const initialScopedLocation = resolveInitialScopedLocation(
-    window.location.hash,
-    router.currentRoute.value.fullPath,
-    initialDescriptor?.path,
-  )
   const chromelessRouteDiverged = computed(() => Boolean(
     shellScope.value.chromeless
     && shellScope.value.path
-    && normalizeRoutePath(router.currentRoute.value.path) !== normalizeRoutePath(shellScope.value.path),
+    && router.currentRoute.value.path !== shellScope.value.path,
   ))
 
   // Per-device preferences; scoped windows keep independent transient open state so they do not mutate main preferences.
@@ -56,8 +30,7 @@ export const useLayoutStore = defineStore("layout", () => {
   const sidebarWidth = useLocalStorage("deskfleet.sidebar-width", 260)
   const breakpoints = useBreakpoints({ desktop: 768, split: 1024 })
   const compact = breakpoints.smaller("desktop")
-  const narrowDesktop = breakpoints.smaller("split")
-  const autoOpenSplit = computed(() => !narrowDesktop.value)
+  const shouldAutoOpenSplit = () => breakpoints.isGreaterOrEqual("split")
   const compactPanel = ref<"sidebar" | "details" | null>(null)
   const detailsOpenRequest = ref(0)
   const sidebarOpen = computed({
@@ -101,13 +74,13 @@ export const useLayoutStore = defineStore("layout", () => {
   }
 
   function returnToScopedRoute(): void {
-    if (!initialScopedLocation) return
-    void router.push(initialScopedLocation)
+    const target = shellScope.value.fullPath
+    if (target) void router.push(target)
   }
 
   return {
     compact,
-    autoOpenSplit,
+    shouldAutoOpenSplit,
     closeCompactPanel,
     shellScope,
     chromelessRouteDiverged,

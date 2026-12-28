@@ -70,7 +70,6 @@ const panelSlotNames = computed(() => Object.keys(slots).filter(name => name.sta
 const windowMap = computed(() => new Map(props.windows.map(item => [item.id, item])))
 const companionWindows = computed(() => props.windows.filter(item => item.kind === "companion"))
 const toolbarNeedsTrafficLightInset = computed(() => platform === "darwin" && !layout.sidebarOpen)
-const showChromelessNavigation = computed(() => layout.chromelessRouteDiverged)
 
 const api = shallowRef<DockviewApi>()
 const topLeftGroupId = shallowRef<string>()
@@ -248,16 +247,6 @@ function applyLayout(current: DockviewApi): void {
     })
   } else {
     seedFreshPanels(current, props.windows, targetActive, props.deferRemoval, props.lazyInactiveCompanions)
-    const mainGroup = primaryPanel(current, props.windows)?.api.group
-    for (const group of current.groups) {
-      if (group === mainGroup || group.panels.length === 0) continue
-      const allInactiveCompanions = group.panels.every(panel => {
-        if (panel.id === targetActive) return false
-        const item = windowMap.value.get(panel.id)
-        return item?.kind === "companion" && item.defaultActive === false
-      })
-      if (allInactiveCompanions) group.api.setVisible(false)
-    }
   }
 
   updateTitlebarGroups()
@@ -489,15 +478,15 @@ defineExpose({ focus, openTerminalBelow, visiblePanelCount: () => countVisiblePa
       </template>
       <template #prefixHeaderActions="{ group }">
         <div
-          v-if="group.id === topLeftGroupId && (!layout.shellScope.chromeless || showChromelessNavigation || toolbarNeedsTrafficLightInset || $slots.prefix)"
+          v-if="group.id === topLeftGroupId && (!layout.shellScope.chromeless || layout.chromelessRouteDiverged || toolbarNeedsTrafficLightInset || $slots.prefix)"
           class="ml-1 flex h-full items-center gap-1 pr-[3px]"
           :class="{ 'pl-20': toolbarNeedsTrafficLightInset }"
           :data-window-toolbar-group="group.id"
         >
           <WindowToolbar
-            v-if="!layout.shellScope.chromeless || showChromelessNavigation || toolbarNeedsTrafficLightInset"
+            v-if="!layout.shellScope.chromeless || layout.chromelessRouteDiverged || toolbarNeedsTrafficLightInset"
             class="app-no-drag"
-            :history="showChromelessNavigation"
+            :history="layout.chromelessRouteDiverged"
           />
           <slot name="prefix" />
         </div>

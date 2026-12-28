@@ -16,6 +16,7 @@ import { useTerminalsStore } from "../../stores/terminals.ts"
 import { catalogFixture, sessionId, workspaceId } from "../../test/catalog.ts"
 import { createTestUiShell, type TestUiShellContext } from "../../test/ui-shell.ts"
 import { finishFakeAnim, mockElementAnimate, type FakeAnim } from "../../test/waapi-animate.ts"
+import MobileWindowManager from "./MobileWindowManager.vue"
 import SessionWorkspaceView from "../../views/SessionWorkspaceView.vue"
 
 let wrapper: VueWrapper | undefined
@@ -356,4 +357,41 @@ test("Owner Agent surfaces share SessionWorkspaceView mobile chrome for workspac
   await wrapper.get("[data-insert-github]").trigger("click")
   await flushPromises()
   expect(wrapper.get('[data-mobile-view="chat"]').attributes("aria-hidden")).toBe("false")
+})
+
+test("compact chromeless window exposes Back + Home controls when route diverges", async () => {
+  const initialPath = "/sessions/30?window=chromeless&machine=local-daemon"
+  window.location.hash = `#${initialPath}`
+  await router.replace(initialPath)
+  const localPinia = createPinia()
+  const view = mount(MobileWindowManager, {
+    attachTo: document.body,
+    props: {
+      headerId: "mobile-header",
+      windows: [{ id: "chat", title: "Chat" }],
+      actions: [],
+      defaultActiveId: "chat",
+      showAddMenu: false,
+      onCloseWindow: () => {},
+    },
+    slots: { "panel-chat": "<div data-panel-chat>Chat</div>" },
+    global: { plugins: [localPinia, router, i18n] },
+  })
+  await flushPromises()
+  expect(view.find('button[aria-label="Back"]').exists()).toBe(false)
+  expect(view.find("[data-chromeless-home]").exists()).toBe(false)
+
+  await router.push("/sessions/42")
+  await flushPromises()
+  expect(view.find('button[aria-label="Back"]').exists()).toBe(true)
+  expect(view.find("[data-chromeless-home]").exists()).toBe(true)
+
+  await view.get("[data-chromeless-home]").trigger("click")
+  await flushPromises()
+  expect(router.currentRoute.value.fullPath).toBe(initialPath)
+  expect(view.find("[data-chromeless-home]").exists()).toBe(false)
+
+  view.unmount()
+  disposePinia(localPinia)
+  window.location.hash = ""
 })

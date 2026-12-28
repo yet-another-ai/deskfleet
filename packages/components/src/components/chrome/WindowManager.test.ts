@@ -33,6 +33,7 @@ afterEach(async () => {
     disposePinia(pinia)
     await shell?.dispose()
   }
+  Reflect.get(window, "happyDOM")?.setInnerWidth?.(1024)
   window.localStorage.clear()
   await router.replace("/")
 })
@@ -504,4 +505,29 @@ test("Owner Agent surfaces share SessionWorkspaceView for chat title, side-by-si
   await wrapper.get("[data-stub-github-insert]").trigger("click")
   await flushPromises()
   expect(api.activePanel?.id).toBe("chat")
+})
+
+test("keeps Changes collapsed by default below 1024px while still allowing manual open", async () => {
+  Reflect.get(window, "happyDOM")?.setInnerWidth?.(1023)
+  const { wrapper, api } = await setup()
+  expect(api.getPanel("chat")?.api.group.api.isVisible).toBe(true)
+  expect(api.getPanel("changes")?.api.group.api.isVisible ?? false).toBe(false)
+
+  const chatGroup = wrapper.get('[data-window-tab-id="chat"]').element.closest(".dv-groupview")!
+  ;(chatGroup.querySelector('[aria-label="Add window"]') as HTMLButtonElement).click()
+  await flushPromises()
+  const changesItem = new DOMWrapper(document.body).get('[data-window-type="changes"]')
+  expect(changesItem.attributes("data-disabled")).toBeUndefined()
+  await changesItem.trigger("click")
+  await flushPromises()
+  expect(api.getPanel("changes")?.api.group.api.isVisible).toBe(true)
+  expect(api.getPanel("changes")?.api.isVisible).toBe(true)
+})
+
+test("auto-opens Changes beside Chat at 1024px", async () => {
+  Reflect.get(window, "happyDOM")?.setInnerWidth?.(1024)
+  const { api } = await setup()
+  expect(api.getPanel("chat")?.api.group.api.isVisible).toBe(true)
+  expect(api.getPanel("changes")?.api.group.api.isVisible).toBe(true)
+  expect(api.getPanel("changes")?.api.isVisible).toBe(true)
 })
