@@ -2,6 +2,7 @@ import AuthenticationServices
 import Capacitor
 import Foundation
 import ReplayKit
+import SafariServices
 import UIKit
 import WebKit
 
@@ -65,9 +66,17 @@ private let viewerEventCallback: @convention(c) (UnsafePointer<CChar>?, UnsafePo
 private let portsEventCallback: @convention(c) (UnsafePointer<CChar>?) -> Void = { payloadPtr in
     guard let payloadPtr else { return }
     let payload = String(cString: payloadPtr)
-    for bridge in DeskFleetBridge.liveBridges.allObjects {
-        bridge.notifyListeners("portsEvent", data: ["payload": payload])
-    }
+    let failedPeerId: String? = {
+        guard let data = payload.data(using: .utf8),
+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              (obj["kind"] as? String) == "error",
+              let peerId = obj["peerId"] as? String,
+              !peerId.isEmpty else {
+            return nil
+        }
+        return peerId
+    }()
+    DeskFleetBridge.handlePortsEvent(payload: payload, failedPeerId: failedPeerId)
 }
 
 @objc(DeskFleetBridge)
@@ -631,12 +640,85 @@ public class DeskFleetBridge: CAPPlugin, CAPBridgedPlugin, ASWebAuthenticationPr
         }
     }
 
+    private static func isLoopbackHttpURL(_ url: URL) -> Bool {
+        guard url.scheme?.lowercased() == "http",
+              let host = url.host?.lowercased(),
+              host == "127.0.0.1" || host == "localhost" || host == "::1" || host == "[::1]",
+              let port = url.port,
+              (1...65535).contains(port) else {
+            return false
+        }
+        return true
+    }
+
+    private static func didPortCreateSucceed(_ response: String) -> Bool {
+        guard let data = response.data(using: .utf8),
+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            return false
+        }
+        if let error = obj["error"], !(error is NSNull) {
+            return false
+        }
+        guard let result = obj["result"] as? [String: Any],
+              let portNumber = result["localPort"] as? NSNumber,
+              CFGetTypeID(portNumber) != CFBooleanGetTypeID() else {
+            return false
+        }
+        let port = portNumber.intValue
+        return portNumber.doubleValue == Double(port) && (1...65535).contains(port)
+    }
+
+    fileprivate static func handlePortsEvent(payload: String, failedPeerId: String?) {
+        portsQueue.async {
+            let bridges = liveBridges.allObjects
+            if let failedPeerId {
+                for bridge in bridges {
+                    bridge.ownedPortPeers.remove(failedPeerId)
+                }
+            }
+            for bridge in bridges {
+                bridge.notifyListeners("portsEvent", data: ["payload": payload])
+            }
+        }
+    }
+
     @objc func openExternal(_ call: CAPPluginCall) {
         guard let rawUrl = call.getString("url"),
               let url = URL(string: rawUrl),
               let scheme = url.scheme?.lowercased(),
               scheme == "https" || scheme == "http" else {
             call.reject("Invalid external URL")
+            return
+        }
+        if Self.isLoopbackHttpURL(url) {
+            DispatchQueue.main.async { [weak self] in
+                let root = self?.bridge?.viewController
+                    ?? UIApplication.shared.connectedScenes
+                        .compactMap { $0 as? UIWindowScene }
+                        .flatMap(\.windows)
+                        .first(where: \.isKeyWindow)?
+                        .rootViewController
+                guard let root else {
+                    UIApplication.shared.open(url, options: [:]) { opened in
+                        if opened { call.resolve() }
+                        else { call.reject("Failed to open URL") }
+                    }
+                    return
+                }
+                var top = root
+                while let next = top.presentedViewController, !next.isBeingDismissed {
+                    top = next
+                }
+                let safari = SFSafariViewController(url: url)
+                safari.modalPresentationStyle = .pageSheet
+                if top is SFSafariViewController, let presenter = top.presentingViewController {
+                    top.dismiss(animated: false) {
+                        presenter.present(safari, animated: true) { call.resolve() }
+                    }
+                } else {
+                    top.present(safari, animated: true) { call.resolve() }
+                }
+            }
             return
         }
         DispatchQueue.main.async {
@@ -652,16 +734,16 @@ public class DeskFleetBridge: CAPPlugin, CAPBridgedPlugin, ASWebAuthenticationPr
             call.reject("Missing port forwarding request")
             return
         }
+        let parsedRequest = request.data(using: .utf8)
+            .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        let op = parsedRequest?["op"] as? String
+        let peerId = (parsedRequest?["peerId"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             Self.portsQueue.sync {
                 if let self {
                     Self.liveBridges.add(self)
-                    if let data = request.data(using: .utf8),
-                       let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-                       let op = obj["op"] as? String,
-                       let peerId = obj["peerId"] as? String, !peerId.isEmpty {
-                        if op == "create" { self.ownedPortPeers.insert(peerId) }
-                        else if op == "close" { self.ownedPortPeers.remove(peerId) }
+                    if op == "close", let peerId {
+                        self.ownedPortPeers.remove(peerId)
                     }
                 }
                 if !Self.portsInitialized {
@@ -674,7 +756,15 @@ public class DeskFleetBridge: CAPPlugin, CAPBridgedPlugin, ASWebAuthenticationPr
                 return
             }
             defer { deskfleetIosStringFree(ptr) }
-            call.resolve(["response": String(cString: ptr)])
+            let response = String(cString: ptr)
+            if op == "create", let peerId, Self.didPortCreateSucceed(response) {
+                Self.portsQueue.sync {
+                    if let self {
+                        self.ownedPortPeers.insert(peerId)
+                    }
+                }
+            }
+            call.resolve(["response": response])
         }
     }
 

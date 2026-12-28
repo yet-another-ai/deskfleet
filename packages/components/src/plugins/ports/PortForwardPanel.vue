@@ -5,6 +5,7 @@ import { computed, onScopeDispose, ref, useId } from "vue"
 import { useI18n } from "vue-i18n"
 import type { PortForward, PortForwardHost, PortForwardTarget, PortsApi } from "@deskfleet/client/ports"
 import { usePlatformClient } from "../../composables/usePlatformClient.ts"
+import { useOptionalPluginService, windowsSdkKey } from "../../sdk/index.ts"
 import UiButton from "../../components/common/UiButton.vue"
 import UiContextMenu from "../../components/common/UiContextMenu.vue"
 import { UiMenuItem, UiMenuSeparator } from "../../components/common/ui-menu.ts"
@@ -14,6 +15,7 @@ import UiSelect from "../../components/common/UiSelect.vue"
 const props = defineProps<{ api: PortsApi; target: PortForwardTarget; machineName: string; online: boolean; active: boolean }>()
 const { t } = useI18n()
 const client = usePlatformClient()
+const windows = useOptionalPluginService(windowsSdkKey)
 const fieldId = useId()
 const forwards = ref<PortForward[]>([])
 const loading = ref(false)
@@ -29,6 +31,7 @@ const localPort = ref("")
 const copiedText = ref("")
 const { start: resetCopiedLater, stop: cancelCopiedReset } = useTimeoutFn(() => { copiedText.value = "" }, 1500, { immediate: false })
 const canAdd = computed(() => props.online && !pending.value)
+const canOpenInWebPreview = computed(() => Boolean(windows?.isAvailable("web-preview", { machineId: props.target.machineId })))
 const examples = [
   { icon: Globe, title: "ports.webTitle", description: "ports.webDescription" },
   { icon: Database, title: "ports.databaseTitle", description: "ports.databaseDescription" },
@@ -139,6 +142,13 @@ async function copyAddress(forward: PortForward): Promise<void> {
   catch { if (currentScope === scope) actionError.value = t("ports.copyFailed"); return }
   if (currentScope === scope) { copiedText.value = address; resetCopiedLater() }
 }
+function openForwardInWebPreview(forward: PortForward): void {
+  windows?.openWindow({
+    windowId: "web-preview",
+    target: { machineId: props.target.machineId },
+    params: { url: `http://${remoteAddress(forward)}` },
+  })
+}
 function openForwardInBrowser(forward: PortForward): void {
   const url = `http://${localAddress(forward)}`
   if (client.openExternal) void client.openExternal(url).catch(() => {})
@@ -190,6 +200,7 @@ function openForwardInBrowser(forward: PortForward): void {
             </div>
           </div>
           <template #menu>
+            <UiMenuItem v-if="canOpenInWebPreview" :icon="Globe" data-port-action="web-preview" @select="openForwardInWebPreview(forward)">{{ t("webPreview.openInPreview") }}</UiMenuItem>
             <UiMenuItem :icon="Copy" data-port-action="copy" @select="copyAddress(forward)">{{ t("ports.copy") }}</UiMenuItem>
             <UiMenuItem :icon="ExternalLink" data-port-action="open" @select="openForwardInBrowser(forward)">{{ t("contextMenu.openInBrowser") }}</UiMenuItem>
             <UiMenuSeparator />
