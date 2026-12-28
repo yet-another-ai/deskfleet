@@ -67,7 +67,7 @@ export async function browserClient(
     settings: {
       get: async () => ({ enabled: false, status: "stopped" }), setLocalAgentEnabled: unavailable,
       getLaunchAtStartup: async () => ({ available: false, enabled: false }), setLaunchAtStartup: unavailable,
-      getKeepAwake: async () => ({ enabled: false }), setKeepAwake: unavailable,
+      getKeepAwake: async () => ({ agent: false, remoteControl: false }), setKeepAwake: unavailable,
       getPrivacyScreen: async () => ({ enabled: false }), setPrivacyScreen: unavailable,
       getAutoDownloadUpdates: async () => ({ enabled: false, pauseOnMetered: true, installSource: "web" }), setAutoDownloadUpdates: unavailable,
       setPauseUpdatesOnMetered: unavailable,

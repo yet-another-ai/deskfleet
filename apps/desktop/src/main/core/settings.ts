@@ -2,7 +2,7 @@ import { join } from "node:path"
 import { BrowserWindow, dialog, Notification } from "electron"
 import { checkNotificationAccess, requestNotificationAccess } from "@deskfleet/native"
 import type { LocalAgentState } from "@deskfleet/client/local-agent"
-import { validateNotificationSettings } from "@deskfleet/client/settings"
+import { validateKeepAwakePatch, validateNotificationSettings } from "@deskfleet/client/settings"
 import { getHostSettingValue, HOST_SETTING_BY_KEY, isHostSettingKey, validateHostSettingsPatch } from "@deskfleet/protocol/host-settings"
 import { optional, provide, type Container } from "injeca"
 import { settingsChangedEvent, settingsEvents } from "../../shared/ipc-events.ts"
@@ -81,7 +81,7 @@ export function provideSettings(
         getLaunchAtStartup: () => getLaunchAtStartup(),
         setLaunchAtStartup: v => setLaunchAtStartup(requireBool(v, "Launch at startup setting must be a boolean")),
         getKeepAwake: () => keepAwake.get(),
-        setKeepAwake: v => keepAwake.setEnabled(requireBool(v, "Keep Awake setting must be a boolean")),
+        setKeepAwake: v => keepAwake.set(validateKeepAwakePatch(v)),
         getPrivacyScreen: () => privacyScreen.get(),
         setPrivacyScreen: v => privacyScreen.setEnabled(requireBool(v, "Privacy screen setting must be a boolean")),
         getLinuxKeyring: () => needKeyring().get(),

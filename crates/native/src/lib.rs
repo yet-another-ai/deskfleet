@@ -25,6 +25,8 @@ pub mod git;
 #[cfg(feature = "host")]
 pub mod input;
 #[cfg(feature = "host")]
+pub mod keep_awake;
+#[cfg(feature = "host")]
 pub mod local_applications;
 #[cfg(feature = "host")]
 pub mod local_network;

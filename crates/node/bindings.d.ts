@@ -334,6 +334,18 @@ export interface NativeInfo {
   arch: string
 }
 
+/** Active OS keep-awake assertions reported after applying a request. */
+export interface NativeKeepAwakeOutcome {
+  systemActive: boolean
+  displayActive: boolean
+}
+
+/** Desired OS keep-awake assertions for the local machine. */
+export interface NativeKeepAwakeRequest {
+  system: boolean
+  display: boolean
+}
+
 export interface NativeSpeechEvent {
   sessionId: string
   type: string
@@ -430,6 +442,9 @@ export declare function secureAttentionSupported(): Promise<boolean>
 
 /** Trigger a navigation/hardware action (`back`, `home`, `recents`, `power`, `rotate`). */
 export declare function sendAndroidEmulatorAction(id: string, action: string): Promise<void>
+
+/** Apply OS-level keep-awake assertions for this process. */
+export declare function setKeepAwake(request: NativeKeepAwakeRequest): Promise<NativeKeepAwakeOutcome>
 
 export declare function speechStatus(locale: string): Promise<NativeSpeechStatus>
 

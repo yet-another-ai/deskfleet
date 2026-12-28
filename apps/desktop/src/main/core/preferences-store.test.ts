@@ -23,7 +23,7 @@ function fixture() {
 test("fresh directory returns defaults without creating preferences.json", () => {
   const { directory, store } = fixture()
   expect(store.migrateLegacy()).toBe(false)
-  expect(store.get("keepAwake")).toEqual({ enabled: false })
+  expect(store.get("keepAwake")).toEqual({ agent: false, remoteControl: false })
   expect(store.get("privacyScreen")).toEqual({ enabled: false })
   expect(store.get("localAgent")).toEqual({ enabled: true })
   expect(store.get("notifications")).toEqual({ enabled: true, taskCompleted: true, taskNeedsInput: true })
@@ -56,7 +56,7 @@ test("migrates all valid legacy files atomically into preferences.json while ret
   expect(store.migrateLegacy()).toBe(false)
 
   expect(JSON.parse(readFileSync(store.path, "utf8"))).toEqual({
-    keepAwake: { enabled: true },
+    keepAwake: { agent: true, remoteControl: true },
     privacyScreen: { enabled: true },
     localAgent: { enabled: false },
     notifications: { enabled: false, taskCompleted: true, taskNeedsInput: false },
@@ -74,14 +74,14 @@ test("preferences.json takes precedence over retained legacy files and merges si
   writeFileSync(join(directory, "keep-awake.json"), JSON.stringify({ enabled: true }))
   writeFileSync(join(directory, "privacy-screen.json"), JSON.stringify({ enabled: true }))
   writeFileSync(join(directory, "transfer-mini-window.json"), JSON.stringify({ x: 50, y: 60 }))
-  writeFileSync(store.path, JSON.stringify({ keepAwake: { enabled: false } }))
+  writeFileSync(store.path, JSON.stringify({ keepAwake: { agent: false, remoteControl: false } }))
 
-  expect(store.get("keepAwake")).toEqual({ enabled: false })
+  expect(store.get("keepAwake")).toEqual({ agent: false, remoteControl: false })
   expect(store.get("privacyScreen")).toEqual({ enabled: true })
 
   store.set("miniWindows.remoteControl", { x: 10, y: 20 })
   expect(JSON.parse(readFileSync(store.path, "utf8"))).toEqual({
-    keepAwake: { enabled: false },
+    keepAwake: { agent: false, remoteControl: false },
     privacyScreen: { enabled: true },
     miniWindows: { transfer: { x: 50, y: 60 }, remoteControl: { x: 10, y: 20 } },
   })
@@ -140,7 +140,7 @@ test("notifications and updates validate schemas, preserve sub-preferences, and 
 
   writeFileSync(store.path, '{"keepAwake":')
   expect(() => store.get("keepAwake")).toThrow(InvalidDesktopPreferencesError)
-  expect(() => store.set("keepAwake", { enabled: true })).toThrow(InvalidDesktopPreferencesError)
+  expect(() => store.set("keepAwake", { agent: true, remoteControl: false })).toThrow(InvalidDesktopPreferencesError)
 })
 
 test("corrupt legacy files are skipped during migration and filesystem errors remain actionable", () => {
@@ -149,7 +149,7 @@ test("corrupt legacy files are skipped during migration and filesystem errors re
   writeFileSync(join(directory, "appearance.json"), '{"theme":')
   writeFileSync(join(directory, "notifications.json"), JSON.stringify({ enabled: "bad" }))
   expect(store.migrateLegacy()).toBe(true)
-  expect(JSON.parse(readFileSync(store.path, "utf8"))).toEqual({ keepAwake: { enabled: true } })
+  expect(JSON.parse(readFileSync(store.path, "utf8"))).toEqual({ keepAwake: { agent: true, remoteControl: true } })
   expect(() => store.get("notifications")).toThrow("boolean preferences")
 
   rmSync(store.path)

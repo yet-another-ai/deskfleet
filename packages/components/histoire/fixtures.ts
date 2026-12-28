@@ -966,7 +966,7 @@ export function createStoryDesktopApi(): DeskfleetDesktopApi {
   const central = createStoryCentral()
   const subscribe = () => () => {}
   const profiles = structuredClone(storyProviderProfiles)
-  let keepAwake = false
+  let keepAwake = { agent: false, remoteControl: false }
   let privacyScreen = false
   let autoDownloadUpdates = true
   let pauseUpdatesOnMetered = true
@@ -1048,8 +1048,8 @@ export function createStoryDesktopApi(): DeskfleetDesktopApi {
       setLocalAgentEnabled: async (enabled) => ({ enabled, status: enabled ? "running" : "stopped" }),
       getLaunchAtStartup: async () => ({ available: true, enabled: launchAtStartup }),
       setLaunchAtStartup: async (enabled) => ({ available: true, enabled: (launchAtStartup = enabled) }),
-      getKeepAwake: async () => ({ enabled: keepAwake }),
-      setKeepAwake: async (enabled) => ({ enabled: (keepAwake = enabled) }),
+      getKeepAwake: async () => ({ ...keepAwake }),
+      setKeepAwake: async (patch) => (keepAwake = { agent: patch.agent ?? keepAwake.agent, remoteControl: patch.remoteControl ?? keepAwake.remoteControl }),
       getPrivacyScreen: async () => ({ enabled: privacyScreen }),
       setPrivacyScreen: async (enabled) => ({ enabled: (privacyScreen = enabled) }),
       getAutoDownloadUpdates: async () => ({ enabled: autoDownloadUpdates, pauseOnMetered: pauseUpdatesOnMetered, installOnQuit: installUpdatesOnQuit, installSource: "desktop_installer" }),

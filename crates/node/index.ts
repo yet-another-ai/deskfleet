@@ -2,6 +2,7 @@ import { join } from "node:path"
 import type { AndroidEmulatorInfo, DesktopStreamPool, DisplayInfo, LocalApplication, LocalNetworkAccessRequest, NativeCatalog, NativeInfo, NativePeer, NativeTerminal, NotificationPermission, PeerConfig, SystemStatus, TerminalConfig, LinuxDesktopAccess } from "./bindings.d.ts"
 import type { NatTestResult } from "./bindings.d.ts"
 import type { NativeSpeech, NativeSpeechStatus } from "./bindings.d.ts"
+import type { NativeKeepAwakeOutcome, NativeKeepAwakeRequest } from "./bindings.d.ts"
 
 export type { AndroidEmulatorInfo, DesktopConfig, DesktopStreamPool, DisplayInfo, IceCandidate, IceServer, MediaFailure, NativeInfo, NativePeer, NativeTerminal, NotificationPermission, PeerConfig, PeerEvent, TerminalConfig, TerminalEvent, VideoCodec, LinuxDesktopAccess } from "./bindings.d.ts"
 export type { CatalogDirectory, CatalogSnapshot, CatalogWorkspace, CatalogWorkspaceSession, CatalogWorktree, NativeCatalog } from "./bindings.d.ts"
@@ -11,6 +12,7 @@ export type { LocalNetworkAccessRequest } from "./bindings.d.ts"
 export type { NatMapping, NatFiltering, NatTestStatus, NatTestResult } from "./bindings.d.ts"
 export type { NativeSpeech, NativeSpeechEvent, NativeSpeechStatus } from "./bindings.d.ts"
 export type { GitBranchConfig, GitPolicyPreflight, GitRemote, GitWatchState } from "./bindings.d.ts"
+export type { NativeKeepAwakeOutcome, NativeKeepAwakeRequest } from "./bindings.d.ts"
 
 type Bindings = typeof import("./bindings.d.ts")
 let bindings: Bindings | undefined
@@ -33,6 +35,11 @@ export function nativeInfo(): NativeInfo {
 /** Lock the current interactive OS session for the privacy screen emergency action. */
 export function lockScreen(): Promise<void> {
   return (bindings ??= loadBindings()).lockScreen()
+}
+
+/** Apply native OS keep-awake assertions for this process. */
+export function setKeepAwake(request: NativeKeepAwakeRequest): Promise<NativeKeepAwakeOutcome> {
+  return (bindings ??= loadBindings()).setKeepAwake(request)
 }
 
 export function gitInspectPolicy(path: string, gitDirOnly = false) {

@@ -13,10 +13,10 @@ use dispatch2::DispatchQueue;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2::{AnyThread, DefinedClass, Message, define_class, msg_send};
-use objc2_core_foundation::CFString;
+use objc2_core_foundation::{CFBoolean, CFDictionary, CFString};
 use objc2_core_graphics::{
-    CGDisplayCopyDisplayMode, CGDisplayIsAsleep, CGDisplayMode, CGError, CGGetOnlineDisplayList,
-    kCGColorSpaceSRGB,
+    CGDisplayCopyDisplayMode, CGDisplayIsAsleep, CGDisplayIsBuiltin, CGDisplayMode, CGError,
+    CGGetOnlineDisplayList, kCGColorSpaceSRGB,
 };
 use objc2_core_media::{CMSampleBuffer, CMTime, CMTimeFlags};
 use objc2_core_video::{
@@ -28,8 +28,9 @@ use objc2_core_video::{
 };
 use objc2_foundation::{NSArray, NSError, NSObjectProtocol};
 use objc2_io_kit::{
-    IOPMAssertionDeclareUserActivity, IOPMAssertionID, IOPMUserActiveType, kIOPMNullAssertionID,
-    kIOReturnSuccess,
+    IOObjectRelease, IOPMAssertionDeclareUserActivity, IOPMAssertionID, IOPMUserActiveType,
+    IORegistryEntryCreateCFProperty, IOServiceGetMatchingService, IOServiceMatching,
+    kIOMainPortDefault, kIOPMNullAssertionID, kIOReturnSuccess,
 };
 use objc2_screen_capture_kit::{
     SCContentFilter, SCDisplay, SCShareableContent, SCStream, SCStreamConfiguration,
@@ -99,10 +100,27 @@ static WAKE_ACTIVITY_ASSERTION: Mutex<IOPMAssertionID> = Mutex::new(kIOPMNullAss
 /// When macOS has put all online displays to sleep, `SCShareableContent`
 /// returns an empty list even though displays are attached. In that case,
 /// declare remote user activity via IOKit Power Management so the display wakes
-/// and becomes capturable for remote desktop discovery and connection.
+/// and becomes capturable—unless the MacBook lid is closed with no external
+/// display and macOS clamshell sleep is active, where waking causes a repeated
+/// sleep/wake and network-teardown loop.
 pub fn displays() -> Result<Vec<Display>, CaptureError> {
     let displays = query_sc_displays()?;
-    if !displays.is_empty() || !has_asleep_online_display() {
+    if !displays.is_empty() {
+        return Ok(displays);
+    }
+    let summary = online_display_summary();
+    let clamshell = read_clamshell_power_state();
+    if !should_wake_asleep_displays(
+        summary.has_asleep_online_display,
+        summary.has_external_online_display,
+        clamshell,
+    ) {
+        if summary.has_asleep_online_display {
+            tracing::debug!(
+                ?clamshell,
+                "skipping display wake because closed-lid clamshell sleep is active"
+            );
+        }
         return Ok(displays);
     }
     wake_asleep_displays_and_query(
@@ -113,21 +131,90 @@ pub fn displays() -> Result<Vec<Display>, CaptureError> {
     )
 }
 
-fn has_asleep_online_display() -> bool {
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct OnlineDisplaySummary {
+    has_asleep_online_display: bool,
+    has_external_online_display: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct ClamshellPowerState {
+    lid_closed: bool,
+    clamshell_causes_sleep: bool,
+    sleep_disabled: bool,
+}
+
+const fn should_wake_asleep_displays(
+    has_asleep_online_display: bool,
+    has_external_online_display: bool,
+    clamshell: ClamshellPowerState,
+) -> bool {
+    if !has_asleep_online_display {
+        return false;
+    }
+    if has_external_online_display {
+        return true;
+    }
+    !(clamshell.lid_closed && clamshell.clamshell_causes_sleep && !clamshell.sleep_disabled)
+}
+
+fn online_display_summary() -> OnlineDisplaySummary {
     let mut count = 0u32;
     // SAFETY: Passing a null display buffer queries the online display count.
     let status = unsafe { CGGetOnlineDisplayList(0, std::ptr::null_mut(), &raw mut count) };
     if status != CGError::Success || count == 0 {
-        return false;
+        return OnlineDisplaySummary::default();
     }
     let mut ids = vec![0u32; count as usize];
     let mut actual = 0u32;
     // SAFETY: `ids` has capacity for `count` display IDs and `actual` is a valid out pointer.
     let status = unsafe { CGGetOnlineDisplayList(count, ids.as_mut_ptr(), &raw mut actual) };
-    status == CGError::Success
-        && ids[..actual as usize]
-            .iter()
-            .any(|&id| CGDisplayIsAsleep(id))
+    if status != CGError::Success {
+        return OnlineDisplaySummary::default();
+    }
+    let online = &ids[..actual as usize];
+    OnlineDisplaySummary {
+        has_asleep_online_display: online.iter().any(|&id| CGDisplayIsAsleep(id)),
+        has_external_online_display: online.iter().any(|&id| !CGDisplayIsBuiltin(id)),
+    }
+}
+
+fn read_root_domain_bool(service: u32, key: &'static str) -> bool {
+    let cf_key = CFString::from_static_str(key);
+    // SAFETY: `service` is a valid IORegistry entry owned by the caller and
+    // `cf_key` is a valid CFString.
+    let Some(value) = (unsafe { IORegistryEntryCreateCFProperty(service, Some(&cf_key), None, 0) })
+    else {
+        return false;
+    };
+    value
+        .downcast_ref::<CFBoolean>()
+        .is_some_and(CFBoolean::value)
+}
+
+fn read_clamshell_power_state() -> ClamshellPowerState {
+    // SAFETY: `"IOPMrootDomain"` is a static NUL-terminated C string.
+    let Some(matching) = (unsafe { IOServiceMatching(c"IOPMrootDomain".as_ptr()) }) else {
+        return ClamshellPowerState::default();
+    };
+    // SAFETY: `CFMutableDictionary` is toll-free / layout-compatible with its
+    // supertype `CFDictionary`; transferring the raw pointer preserves the +1
+    // retain count consumed by `IOServiceGetMatchingService`.
+    let service = unsafe {
+        let raw = objc2_core_foundation::CFRetained::into_raw(matching).cast::<CFDictionary>();
+        let dict = objc2_core_foundation::CFRetained::from_raw(raw);
+        IOServiceGetMatchingService(kIOMainPortDefault, Some(dict))
+    };
+    if service == 0 {
+        return ClamshellPowerState::default();
+    }
+    let state = ClamshellPowerState {
+        lid_closed: read_root_domain_bool(service, "AppleClamshellState"),
+        clamshell_causes_sleep: read_root_domain_bool(service, "AppleClamshellCausesSleep"),
+        sleep_disabled: read_root_domain_bool(service, "SleepDisabled"),
+    };
+    IOObjectRelease(service);
+    state
 }
 
 fn declare_display_wake() -> bool {
@@ -939,5 +1026,47 @@ mod tests {
         )
         .expect("timeout returns empty");
         assert!(timed_out.is_empty());
+    }
+
+    #[test]
+    fn closed_lid_clamshell_sleep_blocks_display_wake_without_external_display() {
+        let active_clamshell_sleep = ClamshellPowerState {
+            lid_closed: true,
+            clamshell_causes_sleep: true,
+            sleep_disabled: false,
+        };
+        assert!(!should_wake_asleep_displays(
+            true,
+            false,
+            active_clamshell_sleep
+        ));
+        assert!(should_wake_asleep_displays(
+            true,
+            true,
+            active_clamshell_sleep
+        ));
+        assert!(should_wake_asleep_displays(
+            true,
+            false,
+            ClamshellPowerState {
+                lid_closed: true,
+                clamshell_causes_sleep: true,
+                sleep_disabled: true,
+            }
+        ));
+        assert!(should_wake_asleep_displays(
+            true,
+            false,
+            ClamshellPowerState {
+                lid_closed: false,
+                clamshell_causes_sleep: true,
+                sleep_disabled: false,
+            }
+        ));
+        assert!(!should_wake_asleep_displays(
+            false,
+            true,
+            ClamshellPowerState::default()
+        ));
     }
 }

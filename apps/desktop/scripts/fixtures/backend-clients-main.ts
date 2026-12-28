@@ -387,7 +387,7 @@ void app.whenReady().then(async () => {
     const awake = new KeepAwakeController(preferences, powerSaveBlocker)
     controller = agent
     keepAwake = awake
-    awake.get()
+    await awake.get()
     await agent.initialize()
     // This fixture exercises signed-in clients; smoke-startup covers first-run setup.
     preferences.set("onboarding", { flow: "machine-control", step: "complete" })
@@ -485,7 +485,7 @@ void app.whenReady().then(async () => {
     if(window.__deskfleetRtcGuard.forbiddenAttempts)throw new Error('Local interaction attempted WebRTC');
   })()`)
   process.send?.({ phase: "online", result })
-  const exit = () => { void Promise.all([container ? stop(container) : undefined, controller?.close()]).finally(() => { keepAwake?.close(); app.exit(0) }) }
+  const exit = () => { void Promise.all([container ? stop(container) : undefined, controller?.close()]).finally(() => { void Promise.resolve(keepAwake?.close()).finally(() => app.exit(0)) }) }
   process.on("message", message => {
     if (message && typeof message === "object" && "offline" in message) {
       void window.webContents.executeJavaScript(`(${exercise.toString()})(${JSON.stringify(context)},true)`).then(result => process.send?.({ result }), error => process.send?.({ error: String(error) }))

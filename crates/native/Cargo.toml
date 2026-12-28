@@ -26,8 +26,11 @@ host = [
     "dep:deskfleet-gstreamer-media",
     "dep:deskfleet-x11",
     "dep:android-emulator",
+    "dep:objc2-core-foundation",
+    "dep:objc2-io-kit",
     "dep:tokio-stream",
     "tokio/process",
+    "windows/Win32_System_Power",
     "windows/Win32_System_Threading",
     "windows/Win32_System_Ole",
     "windows/Win32_System_Variant",
@@ -81,6 +84,10 @@ tokio-stream = { version = "0.1", optional = true }
 [target.'cfg(unix)'.dependencies]
 filedescriptor = { workspace = true, optional = true }
 nix = { workspace = true, features = ["net"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-core-foundation = { workspace = true, optional = true }
+objc2-io-kit = { workspace = true, optional = true, features = ["pwr_mgt"] }
 
 [target.'cfg(windows)'.dependencies]
 deskfleet-windows-desktop = { workspace = true, optional = true }

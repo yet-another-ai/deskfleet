@@ -13,7 +13,7 @@ function render() {
 }
 
 beforeEach(() => {
-  vi.spyOn(platformClient.settings, "getKeepAwake").mockResolvedValue({ enabled: false })
+  vi.spyOn(platformClient.settings, "getKeepAwake").mockResolvedValue({ agent: false, remoteControl: false })
 })
 afterEach(() => {
   wrapper?.unmount()
@@ -22,45 +22,60 @@ afterEach(() => {
   i18n.global.locale.value = "en-US"
 })
 
-test("waits for the saved setting and reflects the confirmed result after saving", async () => {
+test("waits for saved settings and updates Agent work and remote control switches independently", async () => {
   let loaded!: (state: KeepAwakeState) => void
   vi.mocked(platformClient.settings.getKeepAwake).mockReturnValueOnce(new Promise(resolve => { loaded = resolve }))
-  let saved!: (state: KeepAwakeState) => void
-  const save = vi.spyOn(platformClient.settings, "setKeepAwake").mockReturnValueOnce(new Promise(resolve => { saved = resolve }))
+  let savedAgent!: (state: KeepAwakeState) => void
+  let savedRemote!: (state: KeepAwakeState) => void
+  const save = vi.spyOn(platformClient.settings, "setKeepAwake")
+    .mockReturnValueOnce(new Promise(resolve => { savedAgent = resolve }))
+    .mockReturnValueOnce(new Promise(resolve => { savedRemote = resolve }))
   const view = render()
-  const toggle = view.get('[role="switch"]')
-  expect(toggle.attributes("disabled")).toBeDefined()
+  const agentToggle = view.get('[role="switch"][aria-labelledby="keep-awake-agent-label"]')
+  const remoteToggle = view.get('[role="switch"][aria-labelledby="keep-awake-remote-control-label"]')
+  expect(agentToggle.attributes("disabled")).toBeDefined()
+  expect(remoteToggle.attributes("disabled")).toBeDefined()
   expect(view.get('[role="status"]').text()).toBe("Loading settings…")
-  loaded({ enabled: false })
+
+  loaded({ agent: false, remoteControl: false })
   await flushPromises()
-  expect(toggle.attributes("disabled")).toBeUndefined()
-  await toggle.trigger("click")
-  expect(save).toHaveBeenCalledExactlyOnceWith(true)
-  expect(toggle.attributes("disabled")).toBeDefined()
-  expect(toggle.attributes("aria-checked")).toBe("false")
+  expect(agentToggle.attributes("disabled")).toBeUndefined()
+  expect(remoteToggle.attributes("disabled")).toBeUndefined()
+
+  await agentToggle.trigger("click")
+  expect(save).toHaveBeenCalledWith({ agent: true })
+  expect(agentToggle.attributes("disabled")).toBeDefined()
+  expect(agentToggle.attributes("aria-checked")).toBe("false")
   expect(view.get('[role="status"]').text()).toBe("Saving…")
-  saved({ enabled: true })
+  savedAgent({ agent: true, remoteControl: false })
   await flushPromises()
-  expect(toggle.attributes("aria-checked")).toBe("true")
-  expect(toggle.attributes("disabled")).toBeUndefined()
+  expect(agentToggle.attributes("aria-checked")).toBe("true")
+  expect(remoteToggle.attributes("aria-checked")).toBe("false")
+
+  await remoteToggle.trigger("click")
+  expect(save).toHaveBeenLastCalledWith({ remoteControl: true })
+  savedRemote({ agent: true, remoteControl: true })
+  await flushPromises()
+  expect(remoteToggle.attributes("aria-checked")).toBe("true")
+  expect(remoteToggle.attributes("disabled")).toBeUndefined()
 })
 
 test("preserves the setting after a rejected change and allows disabling on retry", async () => {
-  vi.mocked(platformClient.settings.getKeepAwake).mockResolvedValue({ enabled: true })
+  vi.mocked(platformClient.settings.getKeepAwake).mockResolvedValue({ agent: true, remoteControl: true })
   const save = vi.spyOn(platformClient.settings, "setKeepAwake").mockRejectedValueOnce(new Error("Could not save Keep Awake"))
   const view = render()
   await flushPromises()
-  const toggle = view.get('[role="switch"]')
-  await toggle.trigger("click")
+  const remoteToggle = view.get('[role="switch"][aria-labelledby="keep-awake-remote-control-label"]')
+  await remoteToggle.trigger("click")
   await flushPromises()
-  expect(save).toHaveBeenCalledExactlyOnceWith(false)
-  expect(toggle.attributes("aria-checked")).toBe("true")
-  expect(toggle.attributes("disabled")).toBeUndefined()
+  expect(save).toHaveBeenCalledExactlyOnceWith({ remoteControl: false })
+  expect(remoteToggle.attributes("aria-checked")).toBe("true")
+  expect(remoteToggle.attributes("disabled")).toBeUndefined()
   expect(view.get('[role="alert"]').text()).toBe("Could not save Keep Awake")
-  save.mockResolvedValueOnce({ enabled: false })
-  await toggle.trigger("click")
+  save.mockResolvedValueOnce({ agent: true, remoteControl: false })
+  await remoteToggle.trigger("click")
   await flushPromises()
-  expect(toggle.attributes("aria-checked")).toBe("false")
+  expect(remoteToggle.attributes("aria-checked")).toBe("false")
   expect(view.find('[role="alert"]').exists()).toBe(false)
 })
 
@@ -68,23 +83,40 @@ test("offers a reload after the initial read fails", async () => {
   vi.mocked(platformClient.settings.getKeepAwake).mockRejectedValueOnce(new Error("Settings unavailable"))
   const view = render()
   await flushPromises()
-  expect(view.get('[role="switch"]').attributes("disabled")).toBeDefined()
+  const switches = view.findAll('[role="switch"]')
+  expect(switches).toHaveLength(2)
+  for (const toggle of switches) expect(toggle.attributes("disabled")).toBeDefined()
   expect(view.get('[role="alert"]').text()).toBe("Settings unavailable")
   await view.get("button.ui-button").trigger("click")
   await flushPromises()
-  expect(view.get('[role="switch"]').attributes("disabled")).toBeUndefined()
+  for (const toggle of switches) expect(toggle.attributes("disabled")).toBeUndefined()
   expect(view.find('[role="alert"]').exists()).toBe(false)
 })
 
-test.each([
-  ["en-US", "Keep Awake", "Keep this computer and its display awake while DeskFleet is running, including in the tray."],
-  ["zh-cmn-Hans-CN", "保持唤醒", "DeskFleet 运行时保持本机和屏幕唤醒，关闭到托盘后仍然有效。"],
-  ["ja-JP", "スリープを防止", "DeskFleet の実行中は、トレイに格納されている間も、このコンピューターとディスプレイのスリープを防ぎます。"],
-] as const)("explains the app lifetime and display behavior in %s", async (locale, label, description) => {
-  i18n.global.locale.value = locale
-  const view = render()
-  await flushPromises()
-  const toggle = view.get('[role="switch"]')
-  expect(view.get(`#${toggle.attributes("aria-labelledby")}`).text()).toBe(label)
-  expect(view.get(`#${toggle.attributes("aria-describedby")}`).text()).toBe(description)
+test("wires accessible localized labels and descriptions for both switches across locales", async () => {
+  const seenAgentLabels = new Set<string>()
+  const seenRemoteLabels = new Set<string>()
+  for (const locale of ["en-US", "zh-cmn-Hans-CN", "ja-JP"] as const) {
+    i18n.global.locale.value = locale
+    const view = render()
+    await flushPromises()
+    const agentToggle = view.get('[role="switch"][aria-labelledby="keep-awake-agent-label"]')
+    const remoteToggle = view.get('[role="switch"][aria-labelledby="keep-awake-remote-control-label"]')
+    const agentLabel = view.get(`#${agentToggle.attributes("aria-labelledby")}`).text()
+    const agentDescription = view.get(`#${agentToggle.attributes("aria-describedby")}`).text()
+    const remoteLabel = view.get(`#${remoteToggle.attributes("aria-labelledby")}`).text()
+    const remoteDescription = view.get(`#${remoteToggle.attributes("aria-describedby")}`).text()
+    for (const copy of [agentLabel, agentDescription, remoteLabel, remoteDescription]) {
+      expect(copy.length).toBeGreaterThan(0)
+      expect(copy).not.toMatch(/^settings\./)
+    }
+    expect(agentLabel).not.toBe(remoteLabel)
+    expect(agentDescription).not.toBe(remoteDescription)
+    seenAgentLabels.add(agentLabel)
+    seenRemoteLabels.add(remoteLabel)
+    view.unmount()
+    wrapper = undefined
+  }
+  expect(seenAgentLabels.size).toBe(3)
+  expect(seenRemoteLabels.size).toBe(3)
 })

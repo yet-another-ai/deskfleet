@@ -6,6 +6,7 @@ mod catalog;
 mod credential_pipe;
 mod desktop_access;
 mod git;
+mod keep_awake;
 mod local_applications;
 mod media;
 mod nat;
@@ -30,6 +31,7 @@ pub use git::{
     GitBranchConfig, GitPolicyPreflight, GitRemote, GitWatchState, git_expand_user_path,
     git_ignored_paths, git_inspect_policy, git_watch_state,
 };
+pub use keep_awake::{NativeKeepAwakeOutcome, NativeKeepAwakeRequest, set_keep_awake};
 pub use local_applications::{
     LocalApplication, LocalApplicationKind, open_local_application, scan_local_applications,
 };

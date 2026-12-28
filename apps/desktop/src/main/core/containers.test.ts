@@ -68,6 +68,7 @@ test("starts Stage 1 local daemon before Stage 2 touches CentralAccount and tear
   const core = createDesktopCoreContainer({
     lifecycle: stubLifecycle, mainIpc: ipc.mainIpc,
     userData, platform: "darwin", auvPath: "/tmp/auv",
+    keepAwakeNative: null,
     powerSaveBlocker: {
       start: () => { events.push("keepAwake:start"); return 1 },
       stop: () => { events.push("keepAwake:stop"); return true },
@@ -78,7 +79,7 @@ test("starts Stage 1 local daemon before Stage 2 touches CentralAccount and tear
   await core.start()
   expect(events).toEqual(["keepAwake:start", "localAgent:start"])
   expect(JSON.parse(await readFile(join(userData, "preferences.json"), "utf8"))).toEqual({
-    keepAwake: { enabled: true },
+    keepAwake: { agent: true, remoteControl: true },
     onboarding: { flow: "machine-control", step: "complete" },
   })
 
@@ -184,6 +185,7 @@ test("stopping Stage 1 while Stage 2 waits on a locked keyring aborts Stage 2 wi
   const core = createDesktopCoreContainer({
     lifecycle: stubLifecycle, mainIpc: ipc.mainIpc,
     userData, platform: "linux", auvPath: "/tmp/auv",
+    keepAwakeNative: null,
     powerSaveBlocker: { start: () => 1, stop: () => { events.push("keepAwake:stop"); return true } },
     localAgentRuntime: stubRuntime(events),
   })
@@ -225,6 +227,7 @@ test("partial resolve with unit.replace builds only the requested dependency sub
   const core = createDesktopCoreContainer({
     lifecycle: stubLifecycle, mainIpc: ipc.mainIpc,
     userData: "/unused", platform: "linux", auvPath: "/tmp/auv",
+    keepAwakeNative: null,
     powerSaveBlocker: { start: () => { events.push("keepAwake:start"); return 1 }, stop: () => true },
     localAgentRuntime: stubRuntime(events),
   })
