@@ -71,22 +71,27 @@ pub async fn sync_histories(
 
 async fn ingest(s: &AppState, m: &MachineAuth, b: HistoryUpload) -> Result<String> {
     let session_id = b.session_id.clone();
-    let (seq, notifications) = s
+    let (seq, notifications, invalidate) = s
         .store
         .sync_machine_history(m, b)
         .await
         .map_err(auth::machine_auth_error)?;
     let team_id = m.machine.team_id.clone();
     let machine_id = m.machine.machine_id.clone();
-    s.notify_team(
-        &team_id,
-        ControlMessage::CatalogChanged {
-            team_id: team_id.clone(),
-            machine_id: machine_id.clone(),
-            session_id: Some(session_id),
-        },
-    )
-    .await?;
+    // Mid-backfill event pages stay quiet. Snapshot acceptance and closing a
+    // contiguous event gap still notify so offline open readers can catch up
+    // without occupying every RegistrationSync turn during the flood.
+    if invalidate {
+        s.notify_team(
+            &team_id,
+            ControlMessage::CatalogChanged {
+                team_id: team_id.clone(),
+                machine_id: machine_id.clone(),
+                session_id: Some(session_id),
+            },
+        )
+        .await?;
+    }
     if !notifications.is_empty()
         && let Some(queue) = &s.push_queue
     {

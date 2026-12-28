@@ -97,12 +97,13 @@ async fn metadata_patch_preserves_detail_and_participants_and_requires_a_committ
     );
     let meter = super::sql_meter::SqlMeter::default();
     store.set_query_metrics(meter.start());
-    let (seq, notifications) = store
+    let (seq, notifications, invalidate) = store
         .sync_machine_history(&fixture.auth, upload("2"))
         .await
         .unwrap();
     meter.finish(16);
     assert_eq!(seq, "2");
+    assert!(invalidate);
     assert_eq!(notifications.len(), 1);
     assert_eq!(notifications[0].title, "Changed");
     assert_eq!(notifications[0].user_ids, ["10", "11", "12"]);

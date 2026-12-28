@@ -91,28 +91,34 @@ impl ControlStore {
         events: Vec<Value>,
         commands: Vec<Value>,
     ) -> Result<(String, Vec<SessionTaskNotification>)> {
-        self.ingest_history(
-            machine_id,
-            None,
-            HistoryUpload {
-                session_id: session_id.to_owned(),
-                receipt_revision: None,
-                more_commands: false,
-                base_seq: None,
-                snapshot,
-                snapshot_seq,
-                events,
-                commands,
-            },
-        )
-        .await
+        let (watermark, notifications, _) = self
+            .ingest_history(
+                machine_id,
+                None,
+                HistoryUpload {
+                    session_id: session_id.to_owned(),
+                    receipt_revision: None,
+                    more_commands: false,
+                    base_seq: None,
+                    snapshot,
+                    snapshot_seq,
+                    events,
+                    commands,
+                },
+            )
+            .await?;
+        Ok((watermark, notifications))
     }
 
+    /// Returns `(lastEventSeq, pushNotifications, invalidateViewers)`.
+    /// `invalidateViewers` is true when a snapshot may have changed or when
+    /// contiguous events catch a leading snapshot. Mid-backfill event pages
+    /// advance durable storage without a live socket hint.
     pub async fn sync_machine_history(
         &self,
         auth: &MachineAuth,
         upload: HistoryUpload,
-    ) -> Result<(String, Vec<SessionTaskNotification>)> {
+    ) -> Result<(String, Vec<SessionTaskNotification>, bool)> {
         self.ingest_history(&auth.machine.id, Some(&auth.token_hash), upload)
             .await
     }
@@ -122,7 +128,7 @@ impl ControlStore {
         machine_id: &str,
         token_hash: Option<&str>,
         upload: HistoryUpload,
-    ) -> Result<(String, Vec<SessionTaskNotification>)> {
+    ) -> Result<(String, Vec<SessionTaskNotification>, bool)> {
         let HistoryUpload {
             session_id,
             base_seq,
@@ -239,6 +245,10 @@ impl ControlStore {
             return Err(Error::HistoryBaseMissing);
         }
         let accepted_snapshot = snapshot.filter(|_| bound >= current_snapshot_seq);
+        // Sidebar and notification summaries come from snapshots. Event pages
+        // stay quiet mid-backfill; closing a contiguous gap wakes viewers once.
+        let gap_before = previous_watermark < current_snapshot_seq;
+        let accepted = accepted_snapshot.is_some();
         if let Some(snapshot) = &accepted_snapshot
             && let Some(generation) = snapshot["session"]["admissionGeneration"].as_str()
         {
@@ -515,7 +525,8 @@ impl ControlStore {
         }
         lifecycle::confirm_registration(&tx, machine, token_hash).await?;
         tx.commit().await?;
-        Ok((watermark.to_string(), notifications))
+        let invalidate_viewers = accepted || (gap_before && watermark >= current_snapshot_seq);
+        Ok((watermark.to_string(), notifications, invalidate_viewers))
     }
 }
 

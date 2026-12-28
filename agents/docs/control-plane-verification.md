@@ -273,8 +273,16 @@ S11 adds 25 ms each way on HTTP while a separate Session uploads 12,000
 events in at least 60 pages. Each of 20 commits must reach both clients.
 The slower projection must stay below 500 ms at p95 and Node event loop
 delay below 50 ms at p99. This measures application of metadata before
-paint. The renderer journal test separately checks the combined 8 MiB
-display and staging budget throughout a 100,000-event turn.
+paint. The gate also prints payload-free stage timings for the p95 sample
+(journal commit, concurrent history pages, client read/apply). Mid-backfill
+event pages advance contiguous storage without a live `CatalogChanged` hint
+or a durable sync-change row, so backfill does not occupy every client
+reader or contend on the registration watermark while independent Session
+heads publish. Snapshot and receipt uploads still invalidate viewers, and
+closing a contiguous event gap (catching a leading snapshot) publishes once
+so an offline open conversation can re-checkpoint. The renderer journal test
+separately checks the combined 8 MiB display and staging budget throughout a
+100,000-event turn.
 
 Run `mise run sync:chaos` with the same database setup. Set `CHAOS_SEED`
 to the printed integer to repeat the fast-check command sequence and HTTP
