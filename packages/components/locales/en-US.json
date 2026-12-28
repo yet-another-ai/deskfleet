@@ -1179,6 +1179,7 @@
     "resizeSidebar": "Resize sidebar",
     "back": "Back",
     "forward": "Forward",
+    "home": "Return to initial view",
     "hidePanel": "Hide changes panel",
     "windows": "Workspace windows",
     "closeWindow": "Close {title}",

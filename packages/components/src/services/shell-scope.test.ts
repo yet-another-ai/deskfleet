@@ -12,16 +12,18 @@ test("resolves explicit window descriptors from hash on every platform, includin
   expect(chromeless).toMatchObject({
     mode: "chromeless",
     path: "/sessions/42",
+    fullPath: "/sessions/42?window=chromeless&team=team-7&machine=pad-1",
     teamId: "team-7",
     machineId: "pad-1",
   })
 
-  const fromRoute = resolveInitialWindowDescriptor("", {
+  const fromRoute = resolveInitialWindowDescriptor("#/machines/pad-1/control", {
     fullPath: "/machines/pad-1/control?window=chromeless&machine=pad-1&team=team-7",
   })
   expect(fromRoute).toMatchObject({
     mode: "chromeless",
     path: "/machines/pad-1/control",
+    fullPath: "/machines/pad-1/control?window=chromeless&machine=pad-1&team=team-7",
     teamId: "team-7",
     machineId: "pad-1",
   })

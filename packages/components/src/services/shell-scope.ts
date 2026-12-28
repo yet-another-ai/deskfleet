@@ -54,12 +54,19 @@ export function decodePanelAddress(
   return { id: descriptor.panelId }
 }
 
+export interface InitialWindowDescriptor extends RendererWindowDescriptor {
+  readonly fullPath?: string
+}
+
 /** Parse an explicit multi-window descriptor from the hash/route on every platform, including Capacitor multi-window hosts that still set `mobile: true`. */
 export function resolveInitialWindowDescriptor(
   hash: string,
   route: Pick<RouteLocationNormalizedLoaded, "fullPath">,
-): RendererWindowDescriptor | undefined {
-  return parseRendererWindowHash(hash) ?? parseRendererWindowHash(`#${route.fullPath}`)
+): InitialWindowDescriptor | undefined {
+  const fromHash = parseRendererWindowHash(hash)
+  if (fromHash) return { ...fromHash, fullPath: hash.startsWith("#") ? hash.slice(1) : hash }
+  const fromRoute = parseRendererWindowHash(`#${route.fullPath}`)
+  return fromRoute ? { ...fromRoute, fullPath: route.fullPath } : undefined
 }
 
 export interface ShellScope {
@@ -67,6 +74,7 @@ export interface ShellScope {
   readonly chromeless: boolean
   readonly showGlobalNavigation: boolean
   readonly path?: string
+  readonly fullPath?: string
   readonly teamId?: string
   readonly machineId?: string
   readonly workspaceId?: string | null
@@ -89,7 +97,7 @@ export interface ShellScope {
   }): boolean
 }
 
-export function createShellScope(descriptor: RendererWindowDescriptor | undefined): ShellScope {
+export function createShellScope(descriptor: InitialWindowDescriptor | undefined): ShellScope {
   const mode: WindowChromeMode = descriptor?.mode ?? "full"
   const chromeless = mode === "chromeless"
   const showGlobalNavigation = mode === "full"
@@ -102,6 +110,7 @@ export function createShellScope(descriptor: RendererWindowDescriptor | undefine
     chromeless,
     showGlobalNavigation,
     path: descriptor?.path,
+    fullPath: descriptor?.fullPath ?? descriptor?.path,
     teamId: descriptor?.teamId,
     machineId,
     workspaceId,

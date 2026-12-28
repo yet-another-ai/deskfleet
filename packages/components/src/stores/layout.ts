@@ -18,12 +18,19 @@ export const useLayoutStore = defineStore("layout", () => {
     router.currentRoute.value,
   )
   const shellScope = computed(() => createShellScope(initialDescriptor))
+  const chromelessRouteDiverged = computed(() => Boolean(
+    shellScope.value.chromeless
+    && shellScope.value.path
+    && router.currentRoute.value.path !== shellScope.value.path,
+  ))
 
   // Per-device preferences; scoped windows keep independent transient open state so they do not mutate main preferences.
   const desktopSidebarOpen = useLocalStorage("deskfleet.sidebar-open", true)
   const scopedSidebarOpen = ref(true)
   const sidebarWidth = useLocalStorage("deskfleet.sidebar-width", 260)
-  const compact = useBreakpoints({ desktop: 768 }).smaller("desktop")
+  const breakpoints = useBreakpoints({ desktop: 768, split: 1024 })
+  const compact = breakpoints.smaller("desktop")
+  const shouldAutoOpenSplit = () => breakpoints.isGreaterOrEqual("split")
   const compactPanel = ref<"sidebar" | "details" | null>(null)
   const detailsOpenRequest = ref(0)
   const sidebarOpen = computed({
@@ -66,10 +73,18 @@ export const useLayoutStore = defineStore("layout", () => {
     else detailsOpenRequest.value++
   }
 
+  function returnToScopedRoute(): void {
+    const target = shellScope.value.fullPath
+    if (target) void router.push(target)
+  }
+
   return {
     compact,
+    shouldAutoOpenSplit,
     closeCompactPanel,
     shellScope,
+    chromelessRouteDiverged,
+    returnToScopedRoute,
     sidebarOpen,
     sidebarWidth,
     detailsOpen,

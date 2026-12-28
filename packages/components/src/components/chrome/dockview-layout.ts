@@ -225,13 +225,16 @@ export function seedFreshPanels(
         }
       }
     } else {
-      addWindowPanel(current, windows, item, { activate: shouldActivate })
+      addWindowPanel(current, windows, item, {
+        activate: shouldActivate,
+        hideIfAlone: item.kind === "companion" && !shouldActivate,
+      })
     }
   }
 
   for (const item of windows) {
     if (item.kind === "companion" && item.defaultActive !== false) {
-      current.getPanel(item.id)?.api.setActive()
+      activatePanelById(current, item.id)
     }
   }
   activatePanelById(current, focusTarget)

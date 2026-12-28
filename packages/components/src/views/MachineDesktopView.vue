@@ -8,6 +8,7 @@ import UiButton from "../components/common/UiButton.vue"
 import { usePlatformClient } from "../composables/usePlatformClient.ts"
 import { defineRecoverableAsyncComponent } from "../services/async-component.ts"
 import { useFleetStore } from "../stores/fleet.ts"
+import { useLayoutStore } from "../stores/layout.ts"
 
 const platformClient = usePlatformClient()
 const platform = platformClient.platform
@@ -20,6 +21,7 @@ const { t } = useI18n()
 const route = useRoute()
 const router = useRouter()
 const fleet = useFleetStore()
+const layout = useLayoutStore()
 
 const machine = computed(() => fleet.findMachine(props.machineId))
 const desktopDisplay = computed(() => {
@@ -34,6 +36,7 @@ watchImmediate(() => machine.value?.local, local => {
 function goBack(): void {
   const state = window.history.state as { back?: string | null } | null
   if (state?.back != null) router.back()
+  else if (layout.chromelessRouteDiverged) layout.returnToScopedRoute()
   else void router.push({ name: "machine-control", params: { machineId: props.machineId } })
 }
 </script>

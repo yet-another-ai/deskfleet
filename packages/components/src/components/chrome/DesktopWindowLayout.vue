@@ -478,12 +478,16 @@ defineExpose({ focus, openTerminalBelow, visiblePanelCount: () => countVisiblePa
       </template>
       <template #prefixHeaderActions="{ group }">
         <div
-          v-if="group.id === topLeftGroupId && (!layout.shellScope.chromeless || toolbarNeedsTrafficLightInset || $slots.prefix)"
+          v-if="group.id === topLeftGroupId && (!layout.shellScope.chromeless || layout.chromelessRouteDiverged || toolbarNeedsTrafficLightInset || $slots.prefix)"
           class="ml-1 flex h-full items-center gap-1 pr-[3px]"
           :class="{ 'pl-20': toolbarNeedsTrafficLightInset }"
           :data-window-toolbar-group="group.id"
         >
-          <WindowToolbar v-if="!layout.shellScope.chromeless || toolbarNeedsTrafficLightInset" :history="false" />
+          <WindowToolbar
+            v-if="!layout.shellScope.chromeless || layout.chromelessRouteDiverged || toolbarNeedsTrafficLightInset"
+            class="app-no-drag"
+            :history="layout.chromelessRouteDiverged"
+          />
           <slot name="prefix" />
         </div>
       </template>
