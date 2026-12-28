@@ -1,10 +1,13 @@
-import { flushPromises, mount, type VueWrapper } from "@vue/test-utils"
-import { reactive } from "vue"
-import { afterEach, expect, test, vi } from "vitest"
+import { getClient } from "@deskfleet/client/platform"
 import type { PortForward, PortForwardRequest, PortsApi } from "@deskfleet/client/ports"
+import { flushPromises, mount, type VueWrapper } from "@vue/test-utils"
+import { computed, reactive } from "vue"
+import { afterEach, expect, test, vi } from "vitest"
 import { i18n } from "../../i18n/index.ts"
-import { deferred } from "../../test/desktop-media.ts"
 import { selectOption } from "../../test/controls.ts"
+import { deferred } from "../../test/desktop-media.ts"
+import { createTestUiShell } from "../../test/ui-shell.ts"
+import { webPreviewUiPlugin } from "../web-preview/plugin.ts"
 import PortForwardPanel from "./PortForwardPanel.vue"
 
 const target = { teamId: "team", machineId: "machine" }
@@ -14,7 +17,12 @@ const forward = (id = "forward", patch: Partial<PortForward> = {}): PortForward 
 let wrapper: VueWrapper | undefined
 afterEach(() => { wrapper?.unmount(); wrapper = undefined; vi.useRealTimers(); vi.restoreAllMocks() })
 
-async function setup(options: { forwards?: PortForward[]; active?: boolean; online?: boolean } = {}) {
+async function setup(options: {
+  forwards?: PortForward[]
+  active?: boolean
+  online?: boolean
+  provide?: Record<PropertyKey, unknown>
+} = {}) {
   let rows = options.forwards ?? []
   const api: PortsApi = {
     list: vi.fn(async () => structuredClone(rows)),
@@ -28,7 +36,11 @@ async function setup(options: { forwards?: PortForward[]; active?: boolean; onli
   wrapper = mount(PortForwardPanel, {
     props: { api, target: reactive({ ...target }), machineName: "Build machine", active: options.active ?? true, online: options.online ?? true },
     attachTo: document.body,
-    global: { plugins: [i18n], stubs: { teleport: { inheritAttrs: false, template: "<slot />" } } },
+    global: {
+      plugins: [i18n],
+      provide: options.provide,
+      stubs: { teleport: { inheritAttrs: false, template: "<slot />" } },
+    },
   })
   await flushPromises()
   return { view: wrapper, api }
@@ -220,4 +232,66 @@ test("preserves a pending start and its result when a roster refresh replaces th
   await flushPromises()
   expect(view.get('[data-forward-id="new"]').text()).toContain("127.0.0.1:15432")
   expect(view.find('[data-forward-id="forward"]').exists()).toBe(true)
+})
+
+test("offers Open in preview first when web-preview is available for the machine and opens the remote address", async () => {
+  const row = forward("ipv6", { targetHost: "::1", targetPort: 5432 })
+  const portsApi: PortsApi = {
+    list: vi.fn(async () => [row]),
+    start: vi.fn(),
+    stop: vi.fn(),
+  }
+  const shell = await createTestUiShell({
+    api: getClient(),
+    ports: portsApi,
+    uiPlugins: [webPreviewUiPlugin],
+  })
+  shell.uiShell.state.activeWindowHosts.value = [{
+    id: Symbol("machine-host"),
+    context: computed(() => ({
+      surface: "machine" as const,
+      scopeId: target.machineId,
+      platform: "web" as const,
+      mobile: true,
+      machine: {
+        id: target.machineId,
+        name: "Build machine",
+        local: false,
+        online: true,
+        currentTarget: true,
+        teamId: target.teamId,
+      },
+    })),
+  }]
+  try {
+    const { view } = await setup({ forwards: [row], provide: shell.provide })
+    view.get('[data-forward-id="ipv6"] [data-ports-copy]').element.dispatchEvent(
+      new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2 }),
+    )
+    await flushPromises()
+
+    const items = view.findAll('[role="menuitem"]')
+    expect(items[0]?.attributes("data-port-action")).toBe("web-preview")
+    expect(items[0]?.text()).toBe("Open in preview")
+
+    await view.get('[data-port-action="web-preview"]').trigger("click")
+    await flushPromises()
+    expect(shell.uiShell.state.lastWindowOpenRequest.value).toMatchObject({
+      windowId: "web-preview",
+      target: { machineId: target.machineId },
+      params: { url: "http://[::1]:5432" },
+    })
+  } finally {
+    await shell.dispose()
+  }
+})
+
+test("hides Open in preview when web-preview is unavailable for the machine", async () => {
+  const { view } = await setup({ forwards: [forward()] })
+  view.get('[data-forward-id="forward"] [data-ports-copy]').element.dispatchEvent(
+    new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2 }),
+  )
+  await flushPromises()
+  expect(view.find('[data-port-action="web-preview"]').exists()).toBe(false)
+  expect(view.findAll('[role="menuitem"]').map(item => item.attributes("data-port-action"))).toEqual(["copy", "open", "stop"])
 })

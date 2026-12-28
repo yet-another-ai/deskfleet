@@ -48,6 +48,7 @@ let package = Package(
                 .linkedFramework("Metal"),
                 .linkedFramework("QuartzCore"),
                 .linkedFramework("ReplayKit"),
+                .linkedFramework("SafariServices"),
                 .linkedFramework("Security"),
                 .linkedFramework("Speech"),
                 .linkedFramework("SystemConfiguration"),
