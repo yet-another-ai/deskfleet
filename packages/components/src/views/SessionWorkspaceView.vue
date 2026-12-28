@@ -198,7 +198,7 @@ const windows = computed<WindowItem[]>(() => {
       icon: "±",
       kind: "companion",
       initialWidth: 288,
-      defaultActive: true,
+      defaultActive: layout.autoOpenSplit,
       lazy: true,
     },
     {

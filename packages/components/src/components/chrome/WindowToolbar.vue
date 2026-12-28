@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ArrowLeft, ArrowRight, PanelBottom, PanelLeft } from "@lucide/vue"
+import { ArrowLeft, ArrowRight, Home, PanelBottom, PanelLeft } from "@lucide/vue"
 import { storeToRefs } from "pinia"
 import { computed } from "vue"
 import { useI18n } from "vue-i18n"
@@ -13,7 +13,7 @@ const props = withDefaults(defineProps<{ sidebar?: boolean; history?: boolean }>
   history: true,
 })
 const layout = useLayoutStore()
-const { compact, sidebarOpen, shellScope } = storeToRefs(layout)
+const { compact, sidebarOpen, shellScope, chromelessRouteDiverged } = storeToRefs(layout)
 const showSidebar = computed(() => props.sidebar && !shellScope.value.chromeless)
 const router = useRouter()
 const route = useRoute()
@@ -56,5 +56,13 @@ const canGoForward = computed(() => historyEntry("forward"))
       :disabled="!canGoForward"
       @click="router.forward()"
     ><ArrowRight :size="16" :stroke-width="1.75" aria-hidden="true" /></UiButton>
+    <UiButton
+      v-if="history && chromelessRouteDiverged"
+      variant="ghost"
+      size="icon"
+      data-chromeless-home
+      :label="t('folderPicker.home')"
+      @click="layout.returnToScopedRoute()"
+    ><Home :size="16" :stroke-width="1.75" aria-hidden="true" /></UiButton>
   </div>
 </template>

@@ -493,10 +493,17 @@ function showInRightTab(): void {
 
 function showInNewWindow(): void {
   const raw = descriptor()
+  // Strip window-scoped local grants so the new window re-issues its own session read grant.
   const item: PreviewDescriptor = raw.resourceRequest?.target.kind === "local"
-    ? { ...raw, resourceRequest: undefined }
+    ? {
+        ...raw,
+        resourceRequest: {
+          ...raw.resourceRequest,
+          target: { kind: "local" },
+        },
+      }
     : raw
-  const targetSessionId = item.source?.sessionId
+  const targetSessionId = item.source?.sessionId || item.resourceRequest?.sessionId
   const machineTarget = item.resourceRequest?.target.kind === "machine" ? item.resourceRequest.target : undefined
   const current = router.currentRoute.value
   const destination = targetSessionId
