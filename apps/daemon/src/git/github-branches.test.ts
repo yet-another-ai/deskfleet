@@ -8,7 +8,7 @@ import test, { type TestContext } from "node:test"
 import { setTimeout as delay } from "node:timers/promises"
 import { promisify } from "node:util"
 import type { CatalogSnapshot } from "@deskfleet/protocol/catalog"
-import { GitHubBranches, githubRepository } from "./github-branches.ts"
+import { checkoutGithubBranches, GitHubBranches, githubRepository, loadSshHostResolver, parseSshConfig } from "./github-branches.ts"
 import { GitHubBranchWatches } from "./github-branch-watches.ts"
 
 const execute = promisify(execFile)
@@ -64,6 +64,94 @@ test("GitHub remote parsing accepts HTTPS and SSH while dropping credentials", (
   for (const value of ["https://github.com.evil.test/owner/repo", "https://example.com/owner/repo", "/local/repo", "https://github.com/owner/repo/extra", "https://github.com/owner/repo?token=secret"]) {
     assert.equal(githubRepository(value), undefined)
   }
+})
+
+test("GitHub remote parsing resolves SSH host aliases, ssh.github.com, and configured GHE hosts", () => {
+  const resolveSshHost = parseSshConfig(`
+    # Multi-account aliases
+    Host github-work github.work
+      HostName github.com
+      User git
+
+    Host github-443
+      HostName = ssh.github.com
+      Port 443
+
+    Host ghe-work
+      HostName "github.company.test"
+
+    Host !blocked.github-alias *.github-alias
+      HostName github.com
+
+    Host gitlab-work
+      HostName gitlab.com
+
+    Match host other-alias
+      HostName github.com
+  `)
+
+  assert.equal(githubRepository("git@github-work:Owner/Repo.git", { resolveSshHost }), "owner/repo")
+  assert.equal(githubRepository("github.work:Owner/Repo.git", { resolveSshHost }), "owner/repo")
+  assert.equal(githubRepository("ssh://git@github-work/Owner/Repo.git", { resolveSshHost }), "owner/repo")
+  assert.equal(githubRepository("ssh://git@github-work:2222/Owner/Repo.git", { resolveSshHost }), "owner/repo")
+  assert.equal(githubRepository("git@github-443:Owner/Repo.git", { resolveSshHost }), "owner/repo")
+  assert.equal(githubRepository("ssh://git@ssh.github.com:443/Owner/Repo.git"), "owner/repo")
+  assert.equal(githubRepository("git@team.github-alias:Owner/Repo.git", { resolveSshHost }), "owner/repo")
+
+  // SSH aliases do not apply to HTTPS remotes or non-GitHub targets or negated/Match blocks.
+  for (const value of [
+    "https://github-work/Owner/Repo.git",
+    "git@gitlab-work:Owner/Repo.git",
+    "git@blocked.github-alias:Owner/Repo.git",
+    "git@other-alias:Owner/Repo.git",
+    "git@github.com.evil.test:Owner/Repo.git",
+    "C:/Owner/Repo",
+  ]) {
+    assert.equal(githubRepository(value, { resolveSshHost }), undefined, value)
+  }
+
+  // GitHub Enterprise hosts work via HTTPS, direct SSH, and SSH aliases when configured.
+  const gheOptions = { hosts: ["github.company.test"], resolveSshHost }
+  for (const value of [
+    "https://github.company.test/Corp/Service.git",
+    "git@github.company.test:Corp/Service.git",
+    "git@ghe-work:Corp/Service.git",
+    "ssh://git@ghe-work/Corp/Service.git",
+  ]) {
+    assert.equal(githubRepository(value, gheOptions), "corp/service", value)
+  }
+  assert.equal(githubRepository("https://github.company.test/Corp/Service.git"), undefined)
+})
+
+test("SSH config Include files and GHE hosts work in GitHubBranches and checkoutGithubBranches", async context => {
+  const sshDir = await realpath(await mkdtemp(join(tmpdir(), "deskfleet-ssh-config-")))
+  const includeDir = join(sshDir, "config.d")
+  await mkdir(includeDir)
+  await writeFile(join(includeDir, "work.conf"), "Host github-work\n  HostName github.com\nHost ghe-corp\n  HostName ghe.example.test\n")
+  const sshConfigPath = join(sshDir, "config")
+  await writeFile(sshConfigPath, "Include config.d/*.conf\n")
+  context.after(() => rm(sshDir, { recursive: true, force: true }))
+
+  const resolver = await loadSshHostResolver(sshConfigPath)
+  assert.equal(resolver("github-work"), "github.com")
+  assert.equal(resolver("ghe-corp"), "ghe.example.test")
+
+  const f = await fixture(context, { sshConfigPath, githubHosts: ["ghe.example.test"] })
+  await git(f.root, "remote", "add", "origin", "git@github-work:acme/aliased.git")
+  await git(f.root, "remote", "add", "enterprise", "git@ghe-corp:corp/internal.git")
+  const snapshot = await f.initial()
+  assert.deepEqual(snapshot.githubBranches, [{
+    sessionId: "3",
+    repositories: [
+      { repository: "acme/aliased", headRepository: "acme/aliased", branch: "main" },
+      { repository: "corp/internal", headRepository: "acme/aliased", branch: "main" },
+    ],
+  }])
+  const cleanupBranches = await checkoutGithubBranches([f.root], { sshConfigPath, githubHosts: ["ghe.example.test"] })
+  assert.deepEqual(cleanupBranches, [
+    { repository: "acme/aliased", headRepository: "acme/aliased", branch: "main" },
+    { repository: "corp/internal", headRepository: "acme/aliased", branch: "main" },
+  ])
 })
 
 test("workspace repositories follow remotes on all configured directories without a Session or branch", async context => {

@@ -120,7 +120,13 @@ pub(super) async fn receive(
 fn supported_action(action: &str) -> bool {
     matches!(
         action,
-        "opened" | "closed" | "reopened" | "converted_to_draft" | "ready_for_review" | "edited"
+        "opened"
+            | "closed"
+            | "reopened"
+            | "converted_to_draft"
+            | "ready_for_review"
+            | "edited"
+            | "synchronize"
     )
 }
 
@@ -250,6 +256,24 @@ mod tests {
                 repo: "deskfleet".into(),
                 head_owner: "contributor".into(),
                 branch: "feat/old".into(),
+            })
+        );
+
+        let synchronize = serde_json::to_vec(&json!({
+            "action": "synchronize",
+            "repository": { "name": "deskfleet", "owner": { "login": "upstream" } },
+            "pull_request": {
+                "head": { "ref": "feat/webhooks", "repo": { "owner": { "login": "contributor" } } }
+            }
+        }))
+        .unwrap();
+        assert_eq!(
+            parse_pull_request_event(&synchronize).unwrap(),
+            Some(ChangedBranch {
+                owner: "upstream".into(),
+                repo: "deskfleet".into(),
+                head_owner: "contributor".into(),
+                branch: "feat/webhooks".into(),
             })
         );
 

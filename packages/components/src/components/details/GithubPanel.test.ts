@@ -17,13 +17,17 @@ const item: GithubRepositoryItem = { repository: "org/site", number: 9, title: "
 let wrapper: VueWrapper
 let pinia: ReturnType<typeof createPinia>
 
-async function setup(githubRepositoryItems: (query: GithubRepositoryItemsQuery) => Promise<GithubRepositoryItemsPage>, access = settings) {
+async function setup(
+  githubRepositoryItems: (query: GithubRepositoryItemsQuery) => Promise<GithubRepositoryItemsPage>,
+  access: GithubAppSettings | (() => Promise<GithubAppSettings>) = settings,
+) {
   pinia = createPinia()
   useFleetStore(pinia).catalog = { ...catalogFixture(), workspaceGithubRepositories: [{ workspaceId, repositories: ["org/site", "org/api"] }] }
+  const githubSettings = typeof access === "function" ? access : async () => access
   wrapper = mount(GithubPanel, {
     props: { sessionId },
     global: { plugins: [pinia, router, i18n], provide: {
-      [accountSessionKey as symbol]: { central: { githubSettings: async () => access, githubRepositoryItems } },
+      [accountSessionKey as symbol]: { central: { githubSettings, githubRepositoryItems } },
     } },
   })
   await flushPromises()
@@ -121,10 +125,34 @@ test("explains how to enable access before listing repository data", async () =>
 })
 
 test("refresh fetches new repository items when the GitHub permissions stay the same", async () => {
-  const list = vi.fn().mockResolvedValueOnce({ items: [], nextCursor: null }).mockResolvedValueOnce({ items: [item], nextCursor: null })
-  await setup(list)
+  const getSettings = vi.fn(async () => settings)
+  const pendingReload = Promise.withResolvers<GithubRepositoryItemsPage>()
+  const list = vi.fn()
+    .mockResolvedValueOnce({ items: [], nextCursor: null })
+    .mockImplementationOnce(() => pendingReload.promise)
+  await setup(list, getSettings)
+  expect(getSettings).toHaveBeenCalledTimes(1)
+  expect(list).toHaveBeenCalledTimes(1)
+  await wrapper.get('[aria-label="Refresh GitHub items"]').trigger("click")
+  // Refresh while already permitted must reload items directly without re-fetching settings or unmounting controls.
+  expect(getSettings).toHaveBeenCalledTimes(1)
+  expect(list).toHaveBeenCalledTimes(2)
+  expect(wrapper.find('[role="switch"]').exists()).toBe(true)
+  pendingReload.resolve({ items: [item], nextCursor: null })
+  await flushPromises()
+  expect(wrapper.text()).toContain(item.title)
+})
+
+test("refresh re-checks GitHub settings when not yet permitted and then loads items", async () => {
+  const getSettings = vi.fn()
+    .mockResolvedValueOnce({ ...settings, actAsYou: false })
+    .mockResolvedValueOnce(settings)
+  const list = vi.fn(async () => ({ items: [item], nextCursor: null }))
+  await setup(list, getSettings)
+  expect(list).not.toHaveBeenCalled()
   await wrapper.get('[aria-label="Refresh GitHub items"]').trigger("click")
   await flushPromises()
-  expect(list).toHaveBeenCalledTimes(2)
+  expect(getSettings).toHaveBeenCalledTimes(2)
+  expect(list).toHaveBeenCalledTimes(1)
   expect(wrapper.text()).toContain(item.title)
 })
