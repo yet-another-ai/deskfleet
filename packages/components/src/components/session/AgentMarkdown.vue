@@ -1,5 +1,6 @@
 <script lang="ts">
 import { setCustomComponents } from "markstream-vue"
+import { agentMarkdownParseOptions, createAgentMarkdownParser } from "../../services/agent-markdown.ts"
 import MarkdownCodeBlock from "./markdown/MarkdownCodeBlock.vue"
 import MarkdownImageNode from "./markdown/MarkdownImageNode.vue"
 import MarkdownLinkNode from "./markdown/MarkdownLinkNode.vue"
@@ -20,6 +21,9 @@ setCustomComponents(CUSTOM_ID, {
   image: MarkdownImageNode,
   link: MarkdownLinkNode,
 })
+
+// Final parses clear their document state. Only streams need a private parser.
+const parseCompleted = createAgentMarkdownParser("deskfleet-completed")
 </script>
 
 <script setup lang="ts">
@@ -33,7 +37,6 @@ import { MarkdownRender } from "markstream-vue"
 import { computed, inject, onBeforeUnmount, provide, reactive, ref, useId } from "vue"
 import { useI18n } from "vue-i18n"
 import { agentResourceContextKey, type AgentResourceContext } from "../../services/agent-resources.ts"
-import { agentMarkdownParseOptions, createAgentMarkdownParser } from "../../services/agent-markdown.ts"
 import { conversationEntryIdKey, previewKindFromMime, previewKindFromUri, sessionConversationLinkKey } from "../../services/preview.ts"
 import { usePreviewActions } from "../../stores/previews.ts"
 import { markdownHostKey, type LoadedImage } from "./markdown/context.ts"
@@ -46,22 +49,15 @@ const uiShell = useUiShell()
 
 const props = defineProps<{ text: string; final?: boolean; api?: FilesApi; basePath?: string }>()
 const parserId = useId()
-let parser: ReturnType<typeof createAgentMarkdownParser> | undefined
-const nodes = computed(() => {
-  parser ??= createAgentMarkdownParser(parserId)
-  const final = props.final ?? true
-  const result = parser(props.text, final)
-  // Only a growing message needs to keep the incremental parser alive.
-  if (final) parser = undefined
-  return result
-})
+const parser = computed(() => props.final === false ? createAgentMarkdownParser(parserId) : parseCompleted)
+const nodes = computed(() => parser.value(props.text, props.final ?? true))
 const { expanded, conversation } = useConversationText()
 const paged = inject(pagedConversationKey, undefined)
-// Completed prose needs no streaming renderer or per-word subscriptions.
-// Only accept simple text runs from the same parser. Rich nodes, including
-// links and nested formatting, keep their usual components and behavior.
+// Choose the light renderer only for history. A streaming answer must
+// keep its paragraph elements when its work folds on completion.
+const historical = computed<boolean>(previous => previous !== false && !!paged?.value && props.final !== false)
 const prose = computed(() => {
-  if (!paged?.value || props.final === false) return
+  if (!historical.value) return
   const paragraphs: { tag: "strong" | "em" | "code" | "span"; text: string }[][] = []
   for (const node of nodes.value) {
     if (node.type !== "paragraph" || !Array.isArray(node.children)) return

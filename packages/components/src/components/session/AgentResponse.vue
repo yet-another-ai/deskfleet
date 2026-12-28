@@ -145,7 +145,7 @@ watchImmediate([() => props.locateEntry, steps], ([id, currentSteps]) => {
               </SessionStickyHeader>
               <CollapsibleContent><AgentContent :content="step.content" :disclosure-id="step.id" markdown :final="!response.live || step.id !== lastStepId" class="mt-1.5" /></CollapsibleContent>
             </CollapsibleRoot>
-            <AgentContent v-else :content="step.content" :disclosure-id="step.id" markdown :final="!response.live || step.id !== lastStepId" :class="step.id !== answer?.id && 'py-1'" />
+            <AgentContent v-else :content="step.content" :disclosure-id="step.id" markdown :final="!response.live || step.id !== lastStepId" :class="step.id !== lastStepId && 'py-1'" />
           </ConversationEntry>
         </div>
       </div>

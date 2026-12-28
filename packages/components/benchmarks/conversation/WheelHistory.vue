@@ -125,13 +125,21 @@ async function checkSubagentCollapse(root: HTMLElement, state: "completed" | "ru
   if (Math.abs(before - 30) > 2 || !document.querySelector("[data-scroll-to-bottom]")) throw new Error(`Failed to detach at the ${state} answer`)
   append("provider", { sessionUpdate: "subagent_update", sessionId, state: { state: "idle", stopReason: "end_turn" } })
   let drift = 0
-  for (let i = 0; i < 12; i++) {
-    await frame()
-    if (!anchor.isConnected) throw new Error(`Subagent collapse replaced the ${state} answer`)
-    drift = Math.max(drift, Math.abs(offset() - before))
-    if (drift > 2) throw new Error(`Subagent collapse displaced the ${state} answer by ${drift}px`)
+  const checkPosition = async () => {
+    for (let i = 0; i < 12; i++) {
+      await frame()
+      if (!anchor.isConnected) throw new Error(`Replaced the ${state} answer`)
+      drift = Math.max(drift, Math.abs(offset() - before))
+      if (drift > 2) throw new Error(`Displaced the ${state} answer by ${drift}px`)
+    }
   }
+  await checkPosition()
   if (trigger.getAttribute("aria-expanded") !== "false" || height - root.scrollHeight < root.clientHeight) throw new Error("Idle subagent did not collapse")
+  if (state === "running") {
+    view.snapshot.turns.at(-1)!.state = "completed"
+    await checkPosition()
+    if (!anchor.closest("[data-conversation-row]")?.querySelector('[data-turn-work][aria-expanded="false"]')) throw new Error("Parent work did not fold")
+  }
   return drift
 }
 

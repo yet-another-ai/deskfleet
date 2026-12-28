@@ -89,8 +89,9 @@ The `turns` field counts turns outside the initial window.
    detached must keep the visible row within two pixels of its position.
    After the round trip, a 100-paragraph subagent collapses above the
    first paragraph of a completed answer and then a live answer.
-   `subagentDriftPx` tracks the largest displacement of those paragraphs
-   over twelve frames and must stay within two pixels.
+   The live answer then completes and its work folds. `subagentDriftPx`
+   tracks the largest displacement of the same DOM paragraph for twelve
+   frames after each change and must stay within two pixels.
 2. One short last turn gains six earlier turns. The adjoining reply has
    200 Markdown paragraphs so its height can change after the first
    measurement. The test watches the original input for ten frames after
@@ -659,9 +660,10 @@ navigation stay fully rendered. Printing includes every loaded row.
 Memory grows with the loaded range until
 the pane releases history or an explicit jump replaces the range.
 
-Completed paragraphs containing plain text, emphasis, strong text or inline
-code use native elements from the same parsed nodes. Richer messages keep
-the full Markdown renderer. Completed code fences retain their highlighted
+Paragraphs loaded from history containing plain text, emphasis, strong text
+or inline code use native elements from the same parsed nodes. Richer messages
+and replies mounted while streaming keep the full renderer through completion.
+Completed code fences retain their highlighted
 spans and release Shiki's token arrays. Streaming code still updates in chunks.
 
 While detached from the live end, the reader tracks a visible row and,

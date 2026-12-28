@@ -15,6 +15,7 @@ import { mermaidUiPlugin } from "../../plugins/mermaid/plugin.ts"
 import { previewUiPlugin } from "../../plugins/preview/plugin.ts"
 import { router } from "../../router/index.ts"
 import { previewSdkKey } from "../../sdk/index.ts"
+import * as agentMarkdown from "../../services/agent-markdown.ts"
 import { agentResourceContextKey, type AgentResourceContext } from "../../services/agent-resources.ts"
 import * as mermaidService from "../../plugins/mermaid/mermaid.ts"
 import * as springScroll from "../../services/spring-scroll.ts"
@@ -91,7 +92,7 @@ test("a paged Session keeps all loaded paragraphs in flow, including rich replie
   const text = Array.from({ length: 180 }, (_, i) => `Paragraph **${i}** with *emphasis* and \`<img>\`.`).join("\n\n")
   const view = wrapper = mount(AgentMarkdown, {
     attachTo: document.body,
-    props: { text },
+    props: { text, final: true },
     global: { plugins: [i18n, router], provide: {
       [printingConversationKey as symbol]: ref(false), [pagedConversationKey as symbol]: ref(true),
     } },
@@ -101,10 +102,28 @@ test("a paged Session keeps all loaded paragraphs in flow, including rich replie
   expect(view.get("em").text()).toBe("emphasis")
   expect(view.get("code").text()).toBe("<img>")
   expect(view.find("img").exists()).toBe(false)
+  const setup = vi.spyOn(agentMarkdown, "createAgentMarkdownParser")
   await view.setProps({ text: `[Source](https://example.com)\n\n${text}` })
   await flushPromises()
   expect(view.findAll("strong")).toHaveLength(180)
   expect(view.get("a").text()).toBe("Source")
+  await view.setProps({ text: ':codex-file-citation{path="/tmp/report.md"}' })
+  await flushPromises()
+  expect(view.get("a").text()).toBe("report.md")
+  expect(setup).not.toHaveBeenCalled()
+})
+
+test("a paged answer keeps its paragraph when streaming finishes", async () => {
+  const view = wrapper = mount(AgentMarkdown, {
+    props: { text: "First **paragraph**.\n\nNext", final: false },
+    global: { plugins: [i18n, router], provide: { [pagedConversationKey as symbol]: ref(true) } },
+  })
+  await flushPromises()
+  const first = view.get(".paragraph-node").element
+  await view.setProps({ text: "First **paragraph**.\n\nNext paragraph.", final: true })
+  await flushPromises()
+  expect(view.get(".paragraph-node").element).toBe(first)
+  expect(view.text()).toContain("Next paragraph.")
 })
 
 test("standalone conversations window Markdown blocks but expose every block for printing", async () => {
