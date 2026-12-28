@@ -1,6 +1,7 @@
 import { flushPromises } from "@vue/test-utils"
 import { createPinia, disposePinia, setActivePinia } from "pinia"
 import { afterEach, beforeEach, expect, test, vi } from "vitest"
+import { HttpError } from "@deskfleet/client/request-diagnostics"
 import type { AgentMethods } from "@deskfleet/protocol/agent"
 import { quintTraces } from "../../../../scripts/quint-traces.ts"
 import { useSessionDraft } from "../composables/useSessionDraft.ts"
@@ -46,6 +47,7 @@ interface CreationStep {
   source: string
   moved: string
   route: string
+  error: boolean
 }
 for (const { file, steps } of quintTraces<CreationStep>("client_session_creation")) {
   test(`Quint Session creation ${file}`, async () => {
@@ -54,6 +56,9 @@ for (const { file, steps } of quintTraces<CreationStep>("client_session_creation
     composer.draft.value = "original"
     const creation = Promise.withResolvers<void>(), registration = Promise.withResolvers<void>()
     const navigation = Promise.withResolvers<void>(), delivery = Promise.withResolvers<void>()
+    const lookup = Promise.withResolvers<void>()
+    let checkReceipt = false
+    let lookupStarted = false
     const options = {
       machineId: "machine",
       create: vi.fn(async () => { await creation.promise; return { id: "a", provider: "test", lifecycle: "ready" as const } }),
@@ -64,9 +69,20 @@ for (const { file, steps } of quintTraces<CreationStep>("client_session_creation
     const submit = vi.spyOn(store, "submit")
     vi.spyOn(AgentClient.prototype, "call").mockImplementation(async (method, params) => {
       if (method === "initialize") return null
+      if (method === "_deskfleet/session/subscribe") {
+        const snapshot = agentSnapshot()
+        snapshot.session.id = "a"
+        return snapshot
+      }
+      if (method === "_deskfleet/session/history") return []
       const { operationId } = params as Submit
       const result = { commandId: "cmd", operationId, sessionId: "a", inputId: "40" }
-      if (method === "_deskfleet/command/get") return { operationId, status: "completed", result }
+      if (method === "_deskfleet/command/get") {
+        if (checkReceipt) return { operationId, status: "completed", result }
+        lookupStarted = true
+        await lookup.promise
+        throw new HttpError(503, "target machine is unavailable", undefined, "machine_offline")
+      }
       if (method !== "_deskfleet/input/submit") throw new Error(method)
       await delivery.promise
       return result
@@ -81,7 +97,13 @@ for (const { file, steps } of quintTraces<CreationStep>("client_session_creation
           case "register": registration.resolve(); break
           case "arrive": navigation.resolve(); break
           case "abort": navigation.reject(new Error("Navigation failed")); break
+          case "lookup":
+            await store.open("a")
+            expect(lookupStarted).toBe(true)
+            break
+          case "offline": lookup.resolve(); break
           case "confirm": {
+            checkReceipt = true
             const [op] = Object.values(store.operations)
             await store.checkOperation(op!.operationId, { refreshSession: false })
             expect(store.operations).toEqual({})
@@ -97,9 +119,10 @@ for (const { file, steps } of quintTraces<CreationStep>("client_session_creation
         expect(submit).toHaveBeenCalledTimes(step.submits)
         expect(composer.draft.value).toBe(step.source)
         expect(store.drafts.a ?? "").toBe(step.moved)
+        expect(Object.values(store.operations)[0]?.error).toBe(step.error ? "Delivery failed" : undefined)
       }
     } finally {
-      creation.resolve(); registration.resolve(); navigation.resolve(); delivery.resolve()
+      creation.resolve(); registration.resolve(); navigation.resolve(); delivery.resolve(); lookup.resolve()
       await Promise.all(attempts)
     }
   })

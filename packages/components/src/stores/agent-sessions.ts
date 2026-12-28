@@ -354,7 +354,7 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
   }
   async function call<M extends AgentMethod>(method: M, params: AgentMethods[M]["params"]): Promise<AgentMethods[M]["result"]> {
     const requestParams = cloneFnJSON(params)
-    const controlled = api.control?.(method, requestParams)
+    const controlled = api.control?.(method, requestParams, state.value)
     if (controlled) return controlled
     const history = api.history
     if (history && !history.available() && state.value !== "connected") {

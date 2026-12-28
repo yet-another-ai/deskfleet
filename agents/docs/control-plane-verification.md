@@ -106,7 +106,7 @@ identical.
 | `specs/client_session_history.qnt` | 1 Session, 1 reader, up to 30 events, a partial replica, two live gaps and a disk preview | 7 steps |
 | `specs/client_session_reader.qnt` | 2 Sessions, 1 outstanding receipt, 1 subscription and 1 delayed lookup | 6 steps |
 | `specs/client_session_submission.qnt` | 2 Sessions with independently editable drafts, 1 pending input per Session | 6 steps |
-| `specs/client_session_creation.qnt` | 1 draft, 1 creation, independent navigation and first delivery | 6 steps |
+| `specs/client_session_creation.qnt` | 1 draft, 1 creation, independent navigation, first delivery and a background receipt lookup | 6 steps |
 | `specs/client_session_dependencies.qnt` | 1 contiguous reader, a lost command response, an older page and a pending save | 6 steps |
 | `specs/ui_session_intent.qnt` | 2 routes, a quota decision, confirmation, configuration and last-active writes | 6 steps |
 | `specs/ui_git.qnt` | 2 repositories, a checkout, commit, push, status and diff | 6 steps |
@@ -214,7 +214,7 @@ and passing test names fail preflight.
 | [Session history](../../packages/components/src/test/session-history-replay.ts) | Outstanding read, snapshot and history cursors, attachment, errors, event continuity and projected reply order. |
 | [Session reader](../../packages/components/src/test/session-reader-replay.ts) | Subscription counts, reader ownership, draft settlement, errors and visible sequences across route changes, lookup, jump and wheel input. |
 | [Session submission](../../packages/components/src/test/session-submission.quint.test.ts) | Reference reads, pending drafts, operation IDs, retry parameters and cleared text across remounts and response loss. |
-| [Session creation](../../packages/components/src/test/session-submission.quint.test.ts) | Count creations and first deliveries while navigation and submission complete or fail in either order. |
+| [Session creation](../../packages/components/src/test/session-submission.quint.test.ts) | Count creations and first deliveries while navigation and submission complete or fail in either order. Check the visible operation error after each step, including an unavailable receipt lookup before or after submission settles. |
 | [Session dependencies](../../packages/components/src/stores/agent-sessions.test.ts) | Open a readable tail with an outstanding lookup. Compare the draft, operation, displayed sequence and page preparation count before and after an event, lookup failure or cache write. |
 
 ### Transport replay

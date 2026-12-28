@@ -2310,6 +2310,20 @@ test("a person opening a Session is remembered, and live attendance ends when th
   assert.deepEqual(f.service.presence(), [])
 })
 
+test("a route replacement during deferred creation can replay the same request without a second Agent", async t => {
+  const f = await setup(t)
+  const params = { ...f.create, operationId: randomUUID(), deferStartup: true }
+  const before = f.provider.clients.length
+  const create = () => f.service.handle("_deskfleet/session/create", { ...params }, f.actor) as Promise<AgentSnapshot>
+  const [original, retry] = await Promise.all([create(), create()])
+  assert.equal(retry.session.id, original.session.id)
+  const read = () => f.service.journal.read(original.session.id)
+  await until(read, snapshot => snapshot.runs.some(run => run.state === "running"))
+  assert.equal((await create()).session.id, original.session.id)
+  assert.equal(f.provider.clients.length, before + 1)
+  assert.equal((await f.service.journal.list()).filter(session => session.admissionGeneration === params.operationId).length, 1)
+})
+
 test("deferStartup creates a provisioning Session immediately and adopts staged draft attachments on submit", async t => {
   const f = await setup(t)
   f.provider.finishImmediately = true

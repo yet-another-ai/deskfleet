@@ -11,6 +11,7 @@ import type { AgentMethod, AgentMethods } from "@deskfleet/protocol/agent"
 import type { TerminalSummary } from "./terminal.ts"
 import { LocalDataChannel } from "./local-channels.ts"
 import type { DataChannel } from "./data-channel.ts"
+import type { ChannelState } from "./message-channel-connection.ts"
 import { getMachineMux, supportsMachineMux } from "./mux-client.ts"
 import { MuxDataChannel } from "./mux-data-channel.ts"
 
@@ -177,9 +178,13 @@ export function remoteMachineClient(host: HostApi, central: CentralApi, machine:
     central.rpc(machine.teamId, machine.id, method, params)
   const userRpc = <M extends ManagementMethod>(method: M, params: ManagementMethods[M]["params"]) =>
     user.rpc(machine.teamId, machine.id, method, params)
-  const control = <M extends AgentMethod>(method: M, params: AgentMethods[M]["params"]) => {
+  const control = <M extends AgentMethod>(method: M, params: AgentMethods[M]["params"], channelState?: ChannelState) => {
     if (!isAgentManagementMethod(method) || local && method === "_deskfleet/git/branches") return undefined
     if (method === "_deskfleet/session/list" && (!online || awaitingRoster)) return undefined
+    // Only reuse the caller's existing Agent grant. A Terminal or Workspace Agent
+    // on this registration cannot carry the Session reader's requests.
+    if (local && host.localChannels && channelState === "connected"
+      && (method === "_deskfleet/session/configuration" || method === "_deskfleet/command/get" || method === "_deskfleet/agent/usage")) return undefined
     // Read project menu choices over the selected local registration's granted Agent channel.
     if (local && host.localChannels && method === "_deskfleet/agent/configuration"
       && "includeMatrix" in params && params.includeMatrix === false) return undefined

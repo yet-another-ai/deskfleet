@@ -3,9 +3,9 @@ import { conversationCacheKey, type ConversationCache } from "../services/conver
 import { createMachinePreview, machinePreviewKey } from "../services/machine-preview.ts"
 import { flushPromises, mount } from "@vue/test-utils"
 import { createPinia, disposePinia, setActivePinia } from "pinia"
-import { afterEach, beforeEach, expect, test, vi } from "vitest"
+import { afterEach, beforeEach, expect, onTestFinished, test, vi } from "vitest"
 import { computed, createApp, defineComponent, h, isReactive, ref } from "vue"
-import type { AgentCommand, AgentEvent, AgentPreview } from "@deskfleet/protocol/agent"
+import type { AgentCommand, AgentEvent, AgentPreview, AgentReceipt } from "@deskfleet/protocol/agent"
 import type { AgentConfiguration } from "@deskfleet/protocol/agent-configuration"
 import { agentElicitation, agentEvent, agentInput, agentPermission, agentSnapshot, actor } from "../test/agent.ts"
 import { catalogFixture } from "../test/catalog.ts"
@@ -1082,6 +1082,48 @@ test("a lost submission response preserves its operation ID and clears only the 
   await store.open("30")
   expect(store.operations).toEqual({})
   expect(store.drafts["30"]).toBe("Second draft")
+  expect(mock.call.mock.calls.filter(([method]) => method === "_deskfleet/input/submit")).toHaveLength(1)
+})
+
+test.each(["succeeds", "fails"])("a failed background receipt lookup leaves the first input pending until submission %s", async outcome => {
+  const previous = platformClient.agent.control
+  const control = vi.fn(() => undefined)
+  platformClient.agent.control = control
+  onTestFinished(() => { platformClient.agent.control = previous })
+  const store = useAgentSessionsStore()
+  const snapshot = agentSnapshot()
+  snapshot.session.lifecycle = "provisioning"
+  const response = Promise.withResolvers<AgentReceipt>()
+  const peer = mock.call.getMockImplementation()!
+  mock.call.mockImplementation(async (method, params) => {
+    if (method === "_deskfleet/input/submit") return response.promise
+    if (method === "_deskfleet/session/subscribe") return snapshot
+    if (method === "_deskfleet/command/get") throw new HttpError(503, "target machine is unavailable", undefined, "machine_offline")
+    return peer(method, params)
+  })
+  mock.state("connected")
+  store.drafts["30"] = "First"
+  const submission = store.submit("30", "First", "backlog")
+  await store.open("30")
+  await flushPromises()
+  const pending = Object.values(store.operations)[0]!
+  expect(control).toHaveBeenCalledWith("_deskfleet/command/get", { operationId: pending.operationId }, "connected")
+  expect(mock.call).toHaveBeenCalledWith("_deskfleet/command/get", { operationId: pending.operationId })
+  expect(pending.error).toBeUndefined()
+  expect(store.drafts["30"]).toBe("First")
+
+  if (outcome === "succeeds") {
+    response.resolve({ operationId: pending.operationId, sessionId: "30", commandId: "50" })
+    await submission
+    expect(store.operations).toEqual({})
+    expect(store.drafts["30"]).toBe("")
+  } else {
+    response.reject(new Error("Agent connection closed"))
+    await expect(submission).rejects.toThrow("Agent connection closed")
+    await expect(store.checkOperation(pending.operationId)).rejects.toMatchObject({ code: "machine_offline" })
+    expect(store.operations[pending.operationId]?.error).toBe("Agent connection closed")
+    expect(store.drafts["30"]).toBe("First")
+  }
   expect(mock.call.mock.calls.filter(([method]) => method === "_deskfleet/input/submit")).toHaveLength(1)
 })
 
