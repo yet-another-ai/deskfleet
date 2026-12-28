@@ -1,5 +1,6 @@
 <script lang="ts">
 import { setCustomComponents } from "markstream-vue"
+import { agentMarkdownParseOptions, createAgentMarkdownParser } from "../../services/agent-markdown.ts"
 import MarkdownCodeBlock from "./markdown/MarkdownCodeBlock.vue"
 import MarkdownImageNode from "./markdown/MarkdownImageNode.vue"
 import MarkdownLinkNode from "./markdown/MarkdownLinkNode.vue"
@@ -20,19 +21,22 @@ setCustomComponents(CUSTOM_ID, {
   image: MarkdownImageNode,
   link: MarkdownLinkNode,
 })
+
+// Final parses clear their document state. Only streams need a private parser.
+const parseCompleted = createAgentMarkdownParser("deskfleet-completed")
 </script>
 
 <script setup lang="ts">
 import { useUiShell } from "../../core/container.ts"
 import { usePlatformClient } from "../../composables/usePlatformClient.ts"
 import { textPageSize, useConversationText } from "../../composables/useConversationText.ts"
+import { pagedConversationKey } from "../../composables/useConversationViewport.ts"
 import { markdownLiveNodes } from "../../services/conversation-layout.ts"
 import { watchImmediate } from "@vueuse/core"
 import { MarkdownRender } from "markstream-vue"
 import { computed, inject, onBeforeUnmount, provide, reactive, ref, useId } from "vue"
 import { useI18n } from "vue-i18n"
 import { agentResourceContextKey, type AgentResourceContext } from "../../services/agent-resources.ts"
-import { agentMarkdownParseOptions, createAgentMarkdownParser } from "../../services/agent-markdown.ts"
 import { conversationEntryIdKey, previewKindFromMime, previewKindFromUri, sessionConversationLinkKey } from "../../services/preview.ts"
 import { usePreviewActions } from "../../stores/previews.ts"
 import { markdownHostKey, type LoadedImage } from "./markdown/context.ts"
@@ -44,11 +48,35 @@ const client = usePlatformClient()
 const uiShell = useUiShell()
 
 const props = defineProps<{ text: string; final?: boolean; api?: FilesApi; basePath?: string }>()
-const parseMarkdown = createAgentMarkdownParser(useId())
-const nodes = computed(() => parseMarkdown(props.text, props.final ?? true))
+const parserId = useId()
+const parser = computed(() => props.final === false ? createAgentMarkdownParser(parserId) : parseCompleted)
+const nodes = computed(() => parser.value(props.text, props.final ?? true))
 const { expanded, conversation } = useConversationText()
-// Markstream owns the measured block window. A lone text node has no block
-// boundaries to recycle, so page it only if its rendered text is unchanged.
+const paged = inject(pagedConversationKey, undefined)
+// Choose the light renderer only for history. A streaming answer must
+// keep its paragraph elements when its work folds on completion.
+const historical = computed<boolean>(previous => previous !== false && !!paged?.value && props.final !== false)
+const prose = computed(() => {
+  if (!historical.value) return
+  const paragraphs: { tag: "strong" | "em" | "code" | "span"; text: string }[][] = []
+  for (const node of nodes.value) {
+    if (node.type !== "paragraph" || !Array.isArray(node.children)) return
+    const runs: typeof paragraphs[number] = []
+    for (const child of node.children) {
+      if (child.type === "text" && !child.center) runs.push({ tag: "span", text: child.content })
+      else if (child.type === "inline_code") runs.push({ tag: "code", text: child.code })
+      else if ((child.type === "strong" || child.type === "emphasis") && child.children?.length === 1 && child.children[0]?.type === "text") {
+        runs.push({ tag: child.type === "strong" ? "strong" : "em", text: child.children[0].content })
+      }
+      else return
+    }
+    paragraphs.push(runs)
+  }
+  return paragraphs
+})
+// A Session keeps every loaded Markdown block in flow. A second moving
+// window inside the reply would change paragraph offsets as the reader scrolls.
+// Keep the existing explicit text pages for very large unformatted logs.
 const plain = computed(() => {
   if (!conversation || props.final === false || props.text.length <= textPageSize || nodes.value.length !== 1) return false
   const node = nodes.value[0]
@@ -222,6 +250,11 @@ onBeforeUnmount(() => {
     <div class="ui-markdown" data-reading-surface @click="click" @auxclick="$event.button === 1 && interceptLoopback($event, $event.target)">
       <!-- Chat updates already arrive incrementally; do not queue another delayed reveal. -->
       <AgentTextWindow v-if="plain" format="plain" section="paragraph" :text="text" />
+      <template v-else-if="prose">
+        <p v-for="(runs, i) in prose" :key="i" dir="auto" class="paragraph-node whitespace-pre-wrap">
+          <component :is="run.tag" v-for="(run, j) in runs" :key="j">{{ run.text }}</component>
+        </p>
+      </template>
       <MarkdownRender
         v-else
         :nodes="nodes"
@@ -230,7 +263,7 @@ onBeforeUnmount(() => {
         :parse-options="agentMarkdownParseOptions"
         :smooth-streaming="false"
         :batch-rendering="false"
-        :max-live-nodes="conversation && !expanded && nodes.length > markdownLiveNodes ? markdownLiveNodes : 0"
+        :max-live-nodes="conversation && !paged && !expanded && nodes.length > markdownLiveNodes ? markdownLiveNodes : 0"
         :live-node-buffer="32"
         :typewriter="false"
         :fade="false"

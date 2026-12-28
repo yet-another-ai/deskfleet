@@ -2957,7 +2957,7 @@ test("remote previews retain a bounded suffix without advancing the journal", as
   } finally { platformClient.agent.history = previous }
 })
 
-test("filling a short viewport never pages the latest turns out of sight and back in", async () => {
+test("filling a mounted short viewport extends past a paged body without losing the latest turns", async () => {
   accelerated = true
   const { events } = pagedSession(9)
   // A collapsed thought can exceed the byte budget without taking up any height.
@@ -2970,7 +2970,7 @@ test("filling a short viewport never pages the latest turns out of sight and bac
   vi.spyOn(store, "pageHistory").mockImplementation(async (id, ...args) => {
     const view = store.views[id]!
     windows.push(`${view.events[0]?.seq}-${view.events.at(-1)?.seq}`)
-    if (windows.length > 2) return false // Bound a regression that would otherwise loop forever.
+    if (windows.length > 3) return false // Bound a regression that would otherwise loop forever.
     return page(id, ...args)
   })
   const wrapper = mount(defineComponent({
@@ -2982,12 +2982,12 @@ test("filling a short viewport never pages the latest turns out of sight and bac
   try {
     await store.open("30")
     await vi.waitFor(() => expect(store.views["30"]!.paging).toBe(false))
-    // Two earlier turns fit alongside the live tail. The next one cannot.
-    expect(windows).toEqual(["13-18", "9-18"])
+    expect(windows).toEqual(["13-18", "9-18", "7-18"])
+    expect(store.views["30"]!.events.map(event => event.seq)).toEqual(events.map(event => event.seq))
     receive(agentEvent(19, "input", agentInput({ acceptedSeq: "19" })))
     await flushPromises()
     expect(store.views["30"]!.events.at(-1)?.seq).toBe("19")
-    expect(windows).toHaveLength(2)
+    expect(windows).toHaveLength(3)
   } finally { wrapper.unmount() }
 })
 
@@ -3054,7 +3054,7 @@ test.each([true, false])("pages whole turns in either direction and repairs only
   expect(current.events.at(-1)).toEqual(permission)
 })
 
-async function detachedAtMissingCheckpoint() {
+async function detachedAtMissingCheckpoint(mounted = false) {
   accelerated = ranges = true
   const { snapshot, events, load } = pagedSession(12)
   const store = useAgentSessionsStore()
@@ -3063,6 +3063,7 @@ async function detachedAtMissingCheckpoint() {
   const view = store.views["30"]!
 
   // The command reply arrived, but its final journal notification did not.
+  if (mounted) view.readers = 1
   const session = { ...snapshot.session, lastEventSeq: "25", yolo: true }
   const missing = agentEvent(25, "session", session)
   events.push(missing)
@@ -3074,6 +3075,14 @@ async function detachedAtMissingCheckpoint() {
   load.mockClear()
   return { store, view, load, missing, snapshot }
 }
+
+test("a mounted reader can repair a checkpoint after prepending earlier turns", async () => {
+  const { store, view, missing } = await detachedAtMissingCheckpoint(true)
+  const previous = [...view.events]
+  expect(await store.pageHistory("30", "later")).toBe(true)
+  expect(view.hasLater).toBe(false)
+  expect(view.events).toEqual([...previous, missing])
+})
 
 test.each(["later", "latest"] as const)("paging %s repairs a checkpoint ahead of the last notification", async target => {
   const { store, view, load, missing } = await detachedAtMissingCheckpoint()
@@ -3370,6 +3379,140 @@ function sessionWithLiveTrim() {
   const advance = () => { for (const event of events.slice(96)) receive(event) }
   return { events, load, advance }
 }
+
+test("a mounted reader grows in both directions while the live and released windows stay bounded", async () => {
+  accelerated = true
+  const { events } = pagedSession()
+  const store = useAgentSessionsStore()
+  await store.open("30")
+  const current = store.views["30"]!
+  current.readers = 1
+  for (let first = 78; first >= -6; first -= 12) {
+    expect(await store.pageHistory("30", "earlier")).toBe(true)
+    expect(current.events).toEqual(events.slice(Math.max(first, 0)))
+    expect(current.hasLater).toBe(false)
+  }
+  expect(current.hasEarlier).toBe(false)
+  expect(store.liveEvents("30")).toEqual(events.slice(90))
+  expect(await store.readConversationPreview("30")).toMatchObject({ events: events.slice(90), hasEarlier: true })
+  expect(await store.pageHistory("30", { seq: "1" })).toBe(true)
+  expect(current.events).toEqual(events.slice(0, 4))
+  for (let last = 16; last <= 100; last += 12) {
+    expect(await store.pageHistory("30", "later")).toBe(true)
+    expect(current.events).toEqual(events.slice(0, last))
+    expect(current.hasEarlier).toBe(false)
+  }
+  expect(current.hasLater).toBe(false)
+  current.readers = 2
+  store.releaseHistory("30")
+  expect(current.events).toEqual(events.slice(0, 100))
+  current.readers = 0
+  store.releaseHistory("30")
+  expect(current.events).toEqual(events.slice(48))
+  expect(current.hasEarlier).toBe(true)
+  expect(store.liveEvents("30")).toEqual(events.slice(90))
+})
+
+test.each(["earlier", "later"] as const)("a mounted reader never replaces a split response while paging %s", async direction => {
+  accelerated = true
+  const { snapshot, events } = pagedSession(1)
+  const body = "a".repeat(8192)
+  events.splice(0, events.length, ...Array.from({ length: 480 }, (_, index) => textChunk(index + 1, body)))
+  snapshot.session.lastEventSeq = String(events.length)
+  const store = useAgentSessionsStore()
+  await store.open("30")
+  const current = store.views["30"]!
+  current.readers = 1
+  if (direction === "later") expect(await store.pageHistory("30", { seq: "1" })).toBe(true)
+  for (let n = 0; n < 8 && current.events.length < events.length; n++) {
+    const previous = current.events.length
+    expect(await store.pageHistory("30", direction)).toBe(true)
+    const added = direction === "earlier" ? current.events.slice(0, -previous) : current.events.slice(previous)
+    expect(added.length).toBeGreaterThan(0)
+    expect(added.reduce((sum, event) => sum + eventBytes(event), 0)).toBeLessThanOrEqual(readerBytes)
+    const expected = direction === "earlier" ? events.slice(-current.events.length) : events.slice(0, current.events.length)
+    expect(current.events.map(event => event.seq)).toEqual(expected.map(event => event.seq))
+  }
+  expect(current.events).toHaveLength(events.length)
+  expect(current.hasEarlier).toBe(false)
+  expect(current.hasLater).toBe(false)
+})
+
+test("a prepend racing a live trim and preview keeps the growing display attached", async () => {
+  accelerated = true
+  vi.useFakeTimers()
+  const { events, advance } = sessionWithLiveTrim()
+  const store = useAgentSessionsStore()
+  await store.open("30")
+  const current = store.views["30"]!
+  current.readers = 1
+  store.setHistoryAnchor("30", "91")
+  expect(await store.pageHistory("30", "earlier", async () => {
+    advance()
+    receivePreview(preview("stream", "146", 0, ["draft"]))
+    await vi.advanceTimersByTimeAsync(33)
+  })).toBe(true)
+  expect(current.hasLater).toBe(false)
+  expect(current.historyAfter).toBe("98")
+  expect(current.events.slice(0, -1)).toEqual(events.slice(78))
+  expect(current.events.at(-1)?.seq).toBe("147")
+  expect(store.liveEvents("30").slice(0, -1)).toEqual(events.slice(98))
+  receive(textChunk(147, "draft"))
+  await vi.advanceTimersByTimeAsync(33)
+  expect(current.historySeq).toBe("147")
+  expect(current.events).toHaveLength(events.length - 78 + 1)
+})
+
+test("a mounted reader keeps every event when one repair exceeds the live journal", async () => {
+  accelerated = true
+  const { events } = sessionWithLiveTrim()
+  const store = useAgentSessionsStore()
+  await store.open("30")
+  const current = store.views["30"]!
+  current.readers = 1
+  await store.pageHistory("30", "earlier")
+  receive(events.at(-1)!)
+  await vi.waitFor(() => expect(current.historySeq).toBe("146"))
+  expect(current.hasLater).toBe(false)
+  expect(current.events).toEqual(events.slice(78))
+  expect(store.liveEvents("30")).toEqual(events.slice(98))
+})
+
+test("printing across a journal gap restores a mounted reader and resumes forward paging", async () => {
+  accelerated = true
+  const { events, advance } = sessionWithLiveTrim()
+  const store = useAgentSessionsStore()
+  await store.open("30")
+  const current = store.views["30"]!
+  current.readers = 1
+  await store.pageHistory("30", "earlier")
+  expect(await store.pageHistory("30", "all")).toBe(true)
+  advance()
+  store.finishPrint("30")
+  expect(current.hasLater).toBe(true)
+  expect(current.events).toEqual(events.slice(78, 96))
+  expect(await store.pageHistory("30", "later")).toBe(true)
+  expect(current.events).toEqual(events.slice(78, 108))
+})
+
+test("a mounted reader can page across a skipped checkpoint without losing its existing transcript", async () => {
+  accelerated = ranges = true
+  const { snapshot, events } = pagedSession(1)
+  const store = useAgentSessionsStore()
+  await store.open("30")
+  const current = store.views["30"]!
+  current.readers = 1
+  snapshot.session.lastEventSeq = "4"
+  events.push(textChunk(3, "missing"), textChunk(4, "tail"))
+  mock.call.mockImplementation(async (method, params) => method === "_deskfleet/session/subscribe" ? snapshot
+    : method === "_deskfleet/session/history" ? params.tail ? events.slice(3) : events.slice(Number(params.afterSeq), Number(params.afterSeq) + params.limit) : {})
+  await store.open("30")
+  expect(current.events).toEqual(events.slice(0, 2))
+  expect(current).toMatchObject({ historyAfter: "3", historySeq: "4", hasEarlier: false, hasLater: true })
+  expect(await store.pageHistory("30", "later")).toBe(true)
+  expect(current.events).toEqual(events)
+  expect(current.hasLater).toBe(false)
+})
 
 test.each([false, true])("printing across a live trim keeps a contiguous reader (anchored %s)", async anchored => {
   accelerated = true

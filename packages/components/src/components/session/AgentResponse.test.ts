@@ -107,9 +107,9 @@ test("streamed content and appended steps preserve the group's chosen expansion 
   expect(view.get("[data-activity-trigger]").text()).toBe("3 tool calls · 1 thought")
 })
 
-test("a finished response keeps the answer visible and stops stale running indicators", async () => {
+test.each([false, true])("a finished live response keeps the answer visible and stops stale running indicators (truncated: %s)", async truncatedEnd => {
   const steps = [message("thought", "thought"), tool("running", { status: "in_progress" })]
-  const view = render(response(steps))
+  const view = render({ ...response(steps), truncatedEnd })
   expect(view.find('[data-activity-trigger] [aria-label="Running"]').exists()).toBe(true)
   await view.setProps({ response: response([...steps, message("answer", "assistant", "All done.")], false) })
 
@@ -174,6 +174,41 @@ test("a history page ending inside a tool group only opens the final result once
   await flushPromises()
   expect(view.get("[data-activity-trigger]").attributes("aria-expanded")).toBe("true")
   expect(view.text()).toContain("Export rows")
+})
+
+test("paging through progress to the final answer keeps visible work mounted", async () => {
+  const steps = [message("progress", "assistant"), tool("read")]
+  const view = render({ ...response(steps, false), truncatedEnd: true })
+  await flushPromises()
+  const progress = view.get('[data-conversation-entry="progress"]').element
+  const read = view.get('[data-conversation-entry="read"]').element
+
+  const more = [...steps, message("update", "assistant")]
+  await view.setProps({ response: { ...response(more, false), truncatedEnd: true } })
+  expect(view.get('[data-conversation-entry="progress"]').element).toBe(progress)
+  const update = view.get('[data-conversation-entry="update"]').element
+  const spacing = update.querySelector('[data-content]')!.className
+
+  await view.setProps({ response: response([...more, message("answer", "assistant")], false) })
+  await flushPromises()
+  expect(view.get("[data-turn-work]").attributes("aria-expanded")).toBe("true")
+  expect(view.get('[data-conversation-entry="progress"]').element).toBe(progress)
+  expect(view.get('[data-conversation-entry="read"]').element).toBe(read)
+  expect(view.get('[data-conversation-entry="update"]').element).toBe(update)
+  expect(update.querySelector('[data-content]')!.className).toBe(spacing)
+  expect(view.get('[data-conversation-entry="answer"]').text()).toBe("answer")
+})
+
+test("paging to the final answer respects work the reader already collapsed", async () => {
+  const steps = [message("progress", "assistant"), tool("read")]
+  const view = render({ ...response(steps, false), truncatedEnd: true })
+  await view.get("[data-turn-work]").trigger("click")
+  await view.setProps({ response: response([...steps, message("answer", "assistant")], false) })
+  await flushPromises()
+
+  expect(view.get("[data-turn-work]").attributes("aria-expanded")).toBe("false")
+  expect(view.find('[data-conversation-entry="progress"]').exists()).toBe(false)
+  expect(view.get('[data-conversation-entry="answer"]').text()).toBe("answer")
 })
 
 test("a completed response containing only one tool exposes its output without a click", async () => {
@@ -441,12 +476,14 @@ test("progress assistant messages stay mounted when followed by tool calls, and 
   const progressEl = view.get('[data-conversation-entry="progress-1"] [data-content]').element
   expect(progressEl.getAttribute("data-final")).toBe("false")
 
+  const spacing = progressEl.className
   const withTool = [...initialSteps, tool("read-1")]
   await view.setProps({ response: response(withTool, true) })
   await flushPromises()
 
   expect(view.get('[data-conversation-entry="progress-1"] [data-content]').element).toBe(progressEl)
   expect(progressEl.getAttribute("data-final")).toBe("true")
+  expect(progressEl.className).toBe(spacing)
   expect(unmounted).toEqual([])
 
   const withFinal = [...withTool, message("answer-1", "assistant", "Completed answer")]

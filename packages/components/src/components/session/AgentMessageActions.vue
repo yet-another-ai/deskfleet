@@ -24,7 +24,12 @@ async function copy(): Promise<void> {
 
 <template>
   <div v-if="text || canFork || canQuote || canLocatePrevious" data-message-actions class="-my-1 flex ui-motion" :class="!alwaysVisible && 'can-hover:opacity-0 group-hover:opacity-100 focus-within:opacity-100'">
-    <UiButton v-if="text" variant="ghost" size="icon" :label="t(copied ? 'agent.copied' : 'agent.copy')" @click="copy"><component :is="copied ? CircleCheck : Copy" :size="16" :stroke-width="1.75" aria-hidden="true" /></UiButton>
+    <!-- Every loaded message has a copy action. Avoid keeping an entire
+         tooltip provider and portal alive for each one. -->
+    <button v-if="text" type="button" class="ui-button-ghost h-7 w-7 shrink-0 p-0"
+      :aria-label="t(copied ? 'agent.copied' : 'agent.copy')" :title="t(copied ? 'agent.copied' : 'agent.copy')" @click="copy">
+      <component :is="copied ? CircleCheck : Copy" :size="16" :stroke-width="1.75" aria-hidden="true" />
+    </button>
     <UiButton v-if="canFork" variant="ghost" size="icon" :label="t('agent.fork')" :disabled="forkDisabled" @click="emit('fork')"><GitFork :size="16" :stroke-width="1.75" aria-hidden="true" /></UiButton>
     <UiButton v-if="canQuote" variant="ghost" size="icon" :label="t('superAgent.quote')" @click="emit('quote')"><CornerUpLeft :size="16" :stroke-width="1.75" aria-hidden="true" /></UiButton>
     <UiButton v-if="canLocatePrevious" variant="ghost" size="icon" data-locate-previous-user :label="t('superAgent.locatePreviousUserMessage')" @click="emit('locatePrevious')"><ArrowUp :size="16" :stroke-width="1.75" aria-hidden="true" /></UiButton>

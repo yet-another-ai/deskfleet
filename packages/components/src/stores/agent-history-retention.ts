@@ -1,6 +1,6 @@
 import type { AgentSnapshot } from "@deskfleet/protocol/agent"
-import type { Ref } from "vue"
-import { eventBytes, residentBytes } from "./agent-history-turns.ts"
+import { toRaw, type Ref } from "vue"
+import { eventBytes, fitHistory, readerBytes, residentBytes } from "./agent-history-turns.ts"
 import type { useAgentSessionJournal } from "./agent-sessions-journal.ts"
 import { readerPrefixLength, type AgentSessionView } from "./agent-sessions-shared.ts"
 
@@ -64,10 +64,20 @@ export function useHistoryRetention({ views, journal, cold, evicted }: Options) 
     if (!current || cold.has(id)) return
     // Invalidate the view identity now, so a late page cannot restart a read.
     if (loading) return evict(id)
+    if (current.readers !== undefined && current.snapshot) {
+      // The pane releases its growing range here. A later visit can restore
+      // the saved anchor through normal history lookup.
+      const displayed = toRaw(current.events)
+      const limited = fitHistory(current.snapshot, displayed, false, undefined, readerBytes)
+      if (limited !== displayed) {
+        current.events = limited
+        current.hasEarlier = true
+      }
+    }
     const extra = current.hasLater ? current.events : current.events.slice(0, readerPrefixLength(current))
-    const readerBytes = extra.reduce((n, event) => n + eventBytes(event), 0)
+    const retainedBytes = extra.reduce((n, event) => n + eventBytes(event), 0)
     inactive.delete(id)
-    inactive.set(id, readerBytes)
+    inactive.set(id, retainedBytes)
     enforceBudget()
   }
 

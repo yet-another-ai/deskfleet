@@ -10,11 +10,12 @@ import { afterAll, afterEach, beforeAll, beforeEach, expect, test, vi } from "vi
 import type { FileResourceRequest, FilesApi } from "@deskfleet/client/files"
 import { platformClientKey } from "../../composables/usePlatformClient.ts"
 import { i18n } from "../../i18n/index.ts"
-import { printingConversationKey } from "../../composables/useConversationViewport.ts"
+import { pagedConversationKey, printingConversationKey } from "../../composables/useConversationViewport.ts"
 import { mermaidUiPlugin } from "../../plugins/mermaid/plugin.ts"
 import { previewUiPlugin } from "../../plugins/preview/plugin.ts"
 import { router } from "../../router/index.ts"
 import { previewSdkKey } from "../../sdk/index.ts"
+import * as agentMarkdown from "../../services/agent-markdown.ts"
 import { agentResourceContextKey, type AgentResourceContext } from "../../services/agent-resources.ts"
 import * as mermaidService from "../../plugins/mermaid/mermaid.ts"
 import * as springScroll from "../../services/spring-scroll.ts"
@@ -87,7 +88,45 @@ test("streamed content renders without waiting for viewport or idle callbacks", 
   expect(view.find("[data-markstream-viewport-pending]").exists()).toBe(false)
 })
 
-test("long responses window Markdown blocks but expose every block for printing", async () => {
+test("a paged Session keeps all loaded paragraphs in flow, including rich replies", async () => {
+  const text = Array.from({ length: 180 }, (_, i) => `Paragraph **${i}** with *emphasis* and \`<img>\`.`).join("\n\n")
+  const view = wrapper = mount(AgentMarkdown, {
+    attachTo: document.body,
+    props: { text, final: true },
+    global: { plugins: [i18n, router], provide: {
+      [printingConversationKey as symbol]: ref(false), [pagedConversationKey as symbol]: ref(true),
+    } },
+  })
+  await flushPromises()
+  expect(view.findAll("strong")).toHaveLength(180)
+  expect(view.get("em").text()).toBe("emphasis")
+  expect(view.get("code").text()).toBe("<img>")
+  expect(view.find("img").exists()).toBe(false)
+  const setup = vi.spyOn(agentMarkdown, "createAgentMarkdownParser")
+  await view.setProps({ text: `[Source](https://example.com)\n\n${text}` })
+  await flushPromises()
+  expect(view.findAll("strong")).toHaveLength(180)
+  expect(view.get("a").text()).toBe("Source")
+  await view.setProps({ text: ':codex-file-citation{path="/tmp/report.md"}' })
+  await flushPromises()
+  expect(view.get("a").text()).toBe("report.md")
+  expect(setup).not.toHaveBeenCalled()
+})
+
+test("a paged answer keeps its paragraph when streaming finishes", async () => {
+  const view = wrapper = mount(AgentMarkdown, {
+    props: { text: "First **paragraph**.\n\nNext", final: false },
+    global: { plugins: [i18n, router], provide: { [pagedConversationKey as symbol]: ref(true) } },
+  })
+  await flushPromises()
+  const first = view.get(".paragraph-node").element
+  await view.setProps({ text: "First **paragraph**.\n\nNext paragraph.", final: true })
+  await flushPromises()
+  expect(view.get(".paragraph-node").element).toBe(first)
+  expect(view.text()).toContain("Next paragraph.")
+})
+
+test("standalone conversations window Markdown blocks but expose every block for printing", async () => {
   const printing = ref(false)
   const text = Array.from({ length: 300 }, (_, i) => `Paragraph **${i}**`).join("\n\n")
   const view = wrapper = mount(AgentMarkdown, {

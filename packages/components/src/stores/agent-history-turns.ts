@@ -5,9 +5,10 @@ import { sequenceCompare } from "./agent-sessions-shared.ts"
 export const pageTurns = 6
 export const residentTurns = 24
 export const residentBytes = 8 * 1024 * 1024
-// A detached live journal, reader and replacement page use 6.25 MiB.
+// A live journal, bounded reader and replacement page use 6.25 MiB.
 // Reserve the rest for two 256 KiB wire reads (up to twice that size
 // in UTF-16), 512 KiB of previews and the 256 KiB display batch.
+// A mounted pane retains previously read pages outside this budget.
 export const liveBytes = residentBytes / 4
 export const readerBytes = 2.25 * 1024 * 1024
 export const stagingBytes = residentBytes / 4

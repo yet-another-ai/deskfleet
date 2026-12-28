@@ -11,8 +11,8 @@ disclosures.
 
 Run `mise exec -- node scripts/benchmark-conversation.ts --gate` after installing
 the pinned dependencies. On headless Linux, prefix the command with
-`xvfb-run -a`. The fixed run uses the production Vapor compiler, the intentional
-VDOM recycling boundary and a fresh Electron window. It writes raw measurements
+`xvfb-run -a`. The fixed run uses the production Vapor compiler, the VDOM
+row component and a fresh Electron window. It writes raw measurements
 and build provenance to `result/conversation/working-tree/` by default.
 
 1. The renderer opens the tail of a 200-turn conversation. Each turn includes
@@ -25,10 +25,11 @@ and build provenance to `result/conversation/working-tree/` by default.
    Dockview chat and terminal tabs. Each switch must finish during streaming
    with the destination tab active and its content laid out. The xterm surface
    has 1,000 lines of fixture output.
-3. Native wheel events traverse all 402 rows in both directions. The production
-   range reader, projector, virtualizer and Session pane handle paging and
-   trimming. The harness checks trusted gesture delivery, visible row overlap,
-   retained row positions across page joins and reattachment to the live end.
+3. After streaming, the harness locates the input 20 turns before the live
+   turn. Native wheel events move forward to the live end, then traverse
+   all 402 rows up and back down. The production range reader, projector
+   and Session pane handle paging. The harness checks trusted gesture
+   delivery, visible row overlap, retained row positions and live following.
 4. The Electron runner requests garbage collection before streaming and again
    after the return trip with the application still mounted.
 
@@ -50,10 +51,11 @@ The 200 ms budget leaves headroom for shared GitHub Linux runners while still
 failing multi-frame render regressions; the 250 ms long-task limit remains the
 starvation ceiling.
 
-The reader can prefetch a page one viewport before an edge and defer its
-publication. The gate counts published pages by the event sequences at
-either end of the displayed range. It requires movement in both directions
-and exactly one measured return to the live journal.
+The gate excludes the initial locate from its page counts. Each adjacent
+read must extend one end of the displayed sequence range and preserve the
+other. The initial forward pass exercises later reads and exactly one join
+to the live journal. The upward pass loads earlier pages. The last pass
+returns through rows already mounted.
 
 Immediately before Vue renders a new range, the gate selects the last
 visible row that was also visible before the gesture. It holds that key
@@ -80,9 +82,16 @@ cases use the real history window with a local journal and range reader.
 The `turns` field counts turns outside the initial window.
 
 1. With all 20 turns resident, 500 px wheel events traverse a 700-paragraph
-   reply. Every paragraph must enter the visible portion of the pane in
-   each direction. Growing and shrinking the status area by 92 px while
+   reply containing headings, short lines and wrapped prose. Every paragraph
+   must enter the visible pane in each direction. `maxParagraphDriftPx`
+   checks movement inside the reply against the gesture, including
+   intermediate frames. Growing and shrinking the status area by 92 px while
    detached must keep the visible row within two pixels of its position.
+   After the round trip, a 100-paragraph subagent collapses above the
+   first paragraph of a completed answer and then a live answer.
+   The live answer then completes and its work folds. `subagentDriftPx`
+   tracks the largest displacement of the same DOM paragraph for twelve
+   frames after each change and must stay within two pixels.
 2. One short last turn gains six earlier turns. The adjoining reply has
    200 Markdown paragraphs so its height can change after the first
    measurement. The test watches the original input for ten frames after
@@ -90,13 +99,15 @@ The `turns` field counts turns outside the initial window.
    must stay within two pixels and the pane must stay detached.
 3. With six initial turns and 36 historical turns, a 140 px wheel event
    follows every two sampled frames. Each range read takes five frames.
-   The reader must cross the 24-turn window limit in both directions
-   without stalling at an intermediate edge.
+   The reader must reach both ends without stalling. After the round trip,
+   a native Tab from the start of the list must focus an action in the
+   first input and bring it onscreen.
 
 All cases require overlapping visible rows between frames, cap displacement
 at the wheel distance with a two-pixel rounding tolerance, and require every
-row to appear in each direction. The return trip must reattach to the live
-end without a button click.
+row to appear in each direction. Each loaded row must keep the same DOM
+element. The return trip must make no further history reads and reattach
+to the live end without a button click.
 
 ## Run a comparison
 
@@ -544,7 +555,7 @@ hashes; production Mermaid code was not changed.
 
 ## Production fixes for parser and browser style costs
 
-`AgentMarkdown` now owns one public Markstream parser per mounted message and
+`AgentMarkdown` uses a public Markstream parser for each growing message and
 passes its structured nodes to `MarkdownRender`. It configures MarkdownIt's
 existing URL validator directly before parsing, allowing filesystem destinations
 without using the `customMarkdownIt` hook that disables incremental tokenization.
@@ -587,7 +598,7 @@ and disclosure state. `scrollbackValidation` reports readiness for these actions
 separately from streaming. Add `--capture` to save the four corresponding
 screenshots; captures also occur outside the measured window.
 That earlier harness used native scroll anchoring to handle changes to intrinsic
-size estimates. The virtualized transcript described below now owns its anchor.
+size estimates.
 
 ### Before/after verification
 
@@ -632,32 +643,54 @@ Metadata records exact build/source hashes. The native-anchor overlay manifest
 records the baseline's benchmark-only changes. The parser/component tests pass
 22/22, the full renderer suite passes 1,391 tests, and root/desktop typechecks pass.
 
-## Recycling historical conversation rows
+## Session layout and scrolling
 
-The [Session reader](agent-sessions.md#replay-recovery-and-ui) requests history
-in both directions. TanStack Virtual measures variable-height rows against the
-existing pane viewport. The virtual list opts out of browser anchoring so
-only the virtualizer compensates for changes above the reader. Its leading
-padding tracks the space above the transcript. The list subtracts that space
-from its own height because the status area already occupies it. Stable row
-IDs and end anchoring preserve the position across prepends and trimming.
-Only nearby rows, the last row, focus and navigation targets need DOM
-elements. Large outlines use a separate fixed-height
-virtualizer. The reading store remembers up to 512 measured heights per Session,
-the visible row and its offset, and disclosure choices. A jump into a remote
-page first loads the corresponding turn, then waits for the virtualizer to
-settle before aligning a nested target.
+The [Machine Session reader](agent-sessions.md#replay-recovery-and-ui) opens
+the recent tail and loads adjacent ranges as the reader scrolls. Loaded rows
+and Markdown blocks stay mounted in document order. Normal flow determines
+each row's height. The pane uses binary search on ordered row rectangles to
+find the visible row and current input without walking every Markdown tree.
 
-Markstream can recycle blocks inside long Markdown responses. Large tool text,
-diffs and code fences reveal text in 32 Ki UTF-16 increments, keeping complete
-copy sources. Large ordinary code fences start with a plain-text preview.
+Once an offscreen row has a measured, nonzero height, the pane enables
+`content-visibility: auto`. It sets `contain-intrinsic-block-size` to
+`auto` followed by the measured height in pixels. The browser can skip
+rendering distant content while preserving its space. Each new row gets
+a real layout first. Live responses, the last row and targets of explicit
+navigation stay fully rendered. Printing includes every loaded row.
+Memory grows with the loaded range until
+the pane releases history or an explicit jump replaces the range.
+
+Paragraphs loaded from history containing plain text, emphasis, strong text
+or inline code use native elements from the same parsed nodes. Richer messages
+and replies mounted while streaming keep the full renderer through completion.
+Completed code fences retain their highlighted
+spans and release Shiki's token arrays. Streaming code still updates in chunks.
+
+While detached from the live end, the reader tracks a visible row and,
+when possible, a block inside it. Native scroll anchoring handles ordinary
+reflow. After a prepend or resize, the pane corrects measured movement if
+the scroll offset stayed unchanged. If a split response changes the joining
+row's key, a prepend preserves the distance from the end and a forward read
+uses a surviving message or activity group. When the next page completes
+a historical reply, its visible work stays open unless the reader chose
+otherwise. The reading store remembers the row, offset, disclosures and
+up to 512 measured heights per Session.
+
+Large tool text, diffs and code fences reveal text in 32 Ki UTF-16 increments,
+keeping complete copy sources. Large ordinary code fences start with a
+plain-text preview.
 **Show more** highlights the revealed prefix with Shiki for supported languages.
 **Collapse** releases those tokens and returns to the plain first page.
 Search reveals full text for its active entry and printing expands resident
 content. These automatic expansions never send additional code to Shiki.
 
-The expanded benchmark visits historical responses before streaming so each
-nested disclosure can be opened on a mounted row. During streaming the harness
+### Standalone transcripts
+
+Transcripts supplied in full can still use TanStack Virtual for rows and
+Markstream for blocks within a long reply. Large outlines use a separate
+fixed-height virtualizer. The standalone expanded benchmark visits historical
+responses before streaming so each nested disclosure can be opened on a
+mounted row. During streaming the harness
 briefly pins the first historical response to exercise its controls. Scrollback
 checks verify that a distant answer's Markdown disconnects, that returning to
 the row restores its disclosures, and that a located thought opens and aligns

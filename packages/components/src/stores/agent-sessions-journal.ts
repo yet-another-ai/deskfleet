@@ -80,13 +80,15 @@ export function useAgentSessionJournal(options: AgentSessionJournalOptions) {
     const end = displayed.at(-1)?.seq
     // A prepared reader page already fits. Trimming from the live end again
     // can undo the page just read. Fit concurrent commits after that page.
-    if (current.snapshot && end && end !== preparedThrough) {
-      displayed = fitHistory(current.snapshot, displayed, !!preparedThrough, preparedThrough ?? options.anchors.get(id), readerBytes)
-    }
     let older = 0
-    for (const event of displayed) {
-      if (journal(id).has(event.seq)) break
-      older += eventBytes(event)
+    if (!current.readers) {
+      if (current.snapshot && end && end !== preparedThrough) {
+        displayed = fitHistory(current.snapshot, displayed, !!preparedThrough, preparedThrough ?? options.anchors.get(id), readerBytes)
+      }
+      for (const event of displayed) {
+        if (journal(id).has(event.seq)) break
+        older += eventBytes(event)
+      }
     }
     prefixBytes.set(id, older)
     current.hasEarlier = !!displayed.length && displayed[0]!.seq !== "1"
@@ -101,7 +103,17 @@ export function useAgentSessionJournal(options: AgentSessionJournalOptions) {
     const current = view(id)
     // An old attached prefix cannot straddle a skipped checkpoint range.
     // A detached reader keeps its position and can still page forward.
-    if (!current.hasLater && !current.printing) current.events = []
+    if (!current.hasLater && !current.printing) {
+      const displayed = toRaw(current.events)
+      if (current.readers && displayed.length && !retainedDisplays.has(id) && sequenceCompare(displayed[0]!.seq, current.historySeq) <= 0) {
+        // The next checkpoint skips a gap. Keep the committed reader range
+        // pageable instead of replacing it with the new live suffix.
+        current.hasLater = true
+        const last = displayed.findLastIndex(event => sequenceCompare(event.seq, current.historySeq) <= 0)
+        if (last + 1 < displayed.length) current.events = displayed.slice(0, last + 1)
+        visiblePreviews.delete(id)
+      } else current.events = []
+    }
     prefixBytes.delete(id)
   }
   function replaceTail(id: string, events: AgentEvent[]): void {
@@ -117,13 +129,14 @@ export function useAgentSessionJournal(options: AgentSessionJournalOptions) {
     if (!snapshot || !additions.length || current.historySeq !== current.snapshotSeq || current.historySeq !== journalTail(id)) return
     const boundary = additions.some(event => event.kind === "turn" || event.kind === "input")
     const bytes = sizes.get(id) ?? 0
-    const over = bytes > liveBytes || bytes + (prefixBytes.get(id) ?? 0) > readerBytes
+    const over = bytes > liveBytes || (!current.readers && bytes + (prefixBytes.get(id) ?? 0) > readerBytes)
     if (!over && !(boundary && snapshot.turns.length > residentTurns) && !additions.some(event => event.historyPart)) return
-    const events = readerTail(id, current)
+    // A mounted reader can span many pages. Only size and trim the journal.
+    const events = current.readers ? ordered(id) : readerTail(id, current)
     const limited = fitHistory(snapshot, events, false, undefined, over ? liveBytes * 3 / 4 : liveBytes)
     if (limited === events) return
     const anchor = options.anchors.get(id)
-    if (anchor && sequenceCompare(anchor, limited[0]!.seq) < 0) current.hasLater = true
+    if (!current.readers && anchor && sequenceCompare(anchor, limited[0]!.seq) < 0) current.hasLater = true
     // Trimming just the reader prefix must not promote it into the live journal.
     if (limited.length < journal(id).size) replaceTail(id, limited)
     current.snapshot = compactConversationSnapshot(snapshot)
@@ -227,15 +240,19 @@ export function useAgentSessionJournal(options: AgentSessionJournalOptions) {
         }
       }
       previews.committed(id, current.historySeq)
+      // A repair may release more buffered events than the journal can keep.
+      // Capture the contiguous display before advancing the journal floor.
+      const repaired = current.readers && history?.id === id && current.events.length && !current.hasLater && !current.printing
+        ? readerTail(id, current) : undefined
       const trimmed = trim(id, current, additions)
       tails.commit(current, trimmed || history?.id === id ? undefined : additions, () => ordered(id))
       if (history?.id === id && (history.complete || !retainedDisplays.has(id))) {
-        if (!current.hasLater && !current.printing) showTail(id, trimmed)
+        if (!current.hasLater && !current.printing) showTail(id, repaired ?? trimmed)
         retainedDisplays.delete(id)
         continue
       }
       if (current.hasLater || current.printing) continue
-      if (trimmed) { showTail(id, trimmed); continue }
+      if (trimmed && !current.readers) { showTail(id, trimmed); continue }
       // A committed preview has exactly the same draft and sequence. Promote it
       // without replacing display history, even when a commit spans many frames.
       const visible = visiblePreviews.get(id)

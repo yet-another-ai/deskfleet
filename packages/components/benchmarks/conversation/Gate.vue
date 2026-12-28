@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { useEventListener, usePerformanceObserver } from "@vueuse/core"
 import { nextTick, watch } from "vue"
+import { useRouter } from "vue-router"
 import DesktopWindowLayout from "../../src/components/chrome/DesktopWindowLayout.vue"
 import type { WindowItem } from "../../src/components/chrome/window-manager-types.ts"
 import AgentConversation from "../../src/components/session/AgentConversation.vue"
@@ -13,6 +14,7 @@ import { sequenceCompare } from "../../src/stores/agent-sessions-shared.ts"
 import { gateHistory } from "./gate-history.ts"
 
 const props = defineProps<{ turns: number; chunks: number; intervalMs: number }>()
+const router = useRouter()
 const { id, view, store, pending, completion, receive } = gateHistory(props.turns, props.chunks)
 const project = createConversationProjector()
 const projection = useConversationProjection(() => view.events, () => view.snapshot, project)
@@ -110,19 +112,22 @@ let maxLiveJoinDriftPx = 0
 let maxWheelDriftPx = 0
 let previous: ReturnType<typeof measureViewport>
 let pageAnchor: { key: string; top: number; live: boolean; frames: number } | undefined
+const forwardTurns = 20
+let firstPass = true
 
-// Prefetch can start before either edge and may never publish. Observe the
-// actual range replacement synchronously, while the old DOM is still mounted.
+// Skip the explicit locate. Observe adjacent reads synchronously while
+// the previous DOM is still mounted, including the first join to live.
 watch(() => view.events, (events, old) => {
-  if (!view.paging) return
+  if (!view.paging || !previous) return
   const earlier = sequenceCompare(events[0]!.seq, old[0]!.seq) < 0
   const later = sequenceCompare(events.at(-1)!.seq, old.at(-1)!.seq) > 0
   if (earlier === later || pageAnchor) throw new Error("Unexpected history window change during a wheel")
+  const farEdge = earlier ? -1 : 0
+  if (events.at(farEdge)!.seq !== old.at(farEdge)!.seq) throw new Error("An adjacent read discarded loaded history")
   if (earlier) earlierPages++
   else laterPages++
   const live = later && !view.hasLater
   if (live) liveJoins++
-  // A newly mounted leading row can still be at its estimated position.
   // Pin a row the reader already saw before the gesture. Never reselect it
   // after seeing how far the published page moved.
   const { rows } = measureViewport()
@@ -154,8 +159,15 @@ async function streamFinished() {
     delivered, painted, pending: pending.length, historySeq: view.historySeq, completionSeq: completion.seq,
     marker: hasMarker(), diagram: hasDiagram(), distanceToBottomPx: distanceToBottom(),
   }))
+  // Growing history needs no forward reads on reversal. Start on a distinct
+  // historical page to exercise forward joins before the full round trip.
+  const entry = `input-${view.snapshot!.inputs[props.turns - forwardTurns]!.id}`
+  await router.replace({ query: { entry } })
+  await until(() => !!view.hasLater && !view.paging && hasDiagram()
+    && !!viewport().querySelector(`[data-conversation-row="${entry}"][data-conversation-located]`), "historical input and diagram")
   for (let i = 0; i < 8; i++) await frame()
   previous = measureViewport()
+  if (!previous.rows.has(entry)) throw new Error("Located input left the viewport before native scrolling")
   for (const key of previous.rows.keys()) seen.add(key)
 }
 
@@ -191,7 +203,10 @@ async function checkWheel(delta: number) {
   previous = current
   const reached = delta < 0 ? !view.hasEarlier && viewport().scrollTop <= 1 : !view.hasLater && bottom()
   if (reached) {
-    if (seen.size !== (props.turns + 1) * 2) throw new Error(`Wheel ${delta} exposed ${seen.size} rows`)
+    if (firstPass) {
+      if (delta < 0 || liveJoins !== 1 || seen.size < (forwardTurns + 1) * 2) throw new Error("Forward traversal missed the live join or intervening rows")
+      firstPass = false
+    } else if (seen.size !== (props.turns + 1) * 2) throw new Error(`Wheel ${delta} exposed ${seen.size} rows`)
     seen.clear()
     for (const key of previous.rows.keys()) seen.add(key)
     if (delta > 0 && document.querySelector("[data-scroll-to-bottom]")) throw new Error("Reader failed to reattach")

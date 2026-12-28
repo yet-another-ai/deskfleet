@@ -16,7 +16,7 @@ async function setup() {
   const page = vi.fn<ConversationHistory["store"]["pageHistory"]>().mockResolvedValue(true)
   const finish = vi.fn<ConversationHistory["store"]["finishPrint"]>(() => { view.printing = false })
   const source = shallowRef<ConversationHistory | undefined>({ view, store: {
-    pageHistory: page, finishPrint: finish, scanHistory: vi.fn(), setHistoryAnchor: vi.fn(),
+    pageHistory: page, finishPrint: finish, scanHistory: vi.fn(),
   } })
   const follow = ref(true)
   const scroller = ref<HTMLElement>()

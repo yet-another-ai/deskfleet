@@ -14,6 +14,8 @@ export interface AgentSessionView {
   snapshot: AgentSnapshot | null
   /** Display history includes an ephemeral preview tail; cursors below are durable. */
   events: AgentEvent[]
+  /** Mounted conversation panes keep the entire range they have read. */
+  readers?: number
   loading: boolean
   syncing?: boolean
   error: string | null

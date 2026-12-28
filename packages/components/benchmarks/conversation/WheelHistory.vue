@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { reactive, ref, shallowRef } from "vue"
+import { reactive, ref, shallowRef, watch } from "vue"
+import type { SessionUpdate } from "@agentclientprotocol/sdk/unstable"
 import type { AgentEvent } from "@deskfleet/protocol/agent"
 import AgentConversation from "../../src/components/session/AgentConversation.vue"
 import SessionConversationPane from "../../src/components/session/SessionConversationPane.vue"
@@ -35,10 +36,16 @@ for (let n = 1; n <= total; n++) {
   }
   snapshot.inputs.push(input)
   snapshot.turns.push(turn)
-  // The adjoining response exceeds Markdown's 128-block window. Its first
-  // measurement is provisional even after Vue has committed the page.
+  // The adjoining response is much taller than the original tail.
   const sections = paragraphCount(n)
-  const text = Array.from({ length: sections }, (_, i) => `Report ${n}, section ${i + 1}.`).join("\n\n")
+  const text = Array.from({ length: sections }, (_, i) => {
+    const label = `Report ${n}, section ${i + 1}.`
+    if (!resident || n !== 12) return label
+    // Mix single lines, wrapped prose and heading margins across block windows.
+    const heading = i % 23 === 0 ? `### Review group ${i / 23 + 1}\n\n` : ""
+    const detail = i % 7 === 0 ? " Compare the **current** results against the previous run.".repeat(3 + i % 5) : ""
+    return heading + label + detail
+  }).join("\n\n")
   events.push({ ...agentEvent(events.length + 1, "input", input), turnId: id })
   events.push({ ...agentEvent(events.length + 1, "acp", { sessionId: "provider", update: {
     sessionUpdate: "agent_message_chunk", content: { type: "text", text },
@@ -55,14 +62,17 @@ const frame = () => new Promise<void>(done => requestAnimationFrame(() => done()
 const retained = "input-7"
 let joinTop: number | undefined
 let reads = 0
+let readsAtStart: number | undefined
+if (!continuous) watch(() => view.events, () => {
+  joinTop = document.querySelector<HTMLElement>(`[data-conversation-row="${retained}"]`)!.getBoundingClientRect().top
+}, { flush: "sync" })
 // Only the wire read and live journal are local. Exercise the real page
-// selection, anchor checks and evictions through the 24-turn reader limit.
+// selection and anchor checks as the mounted transcript grows.
 const store = useAgentHistoryWindow({
   online: () => true, views: shallowRef({ "30": view }), anchors: new Map(), repairTail: () => undefined,
   journal: {
     ordered: () => tail, journalTail: () => end, previewAfter: () => [],
     showTail(_, next = tail) {
-      if (!continuous) joinTop = document.querySelector<HTMLElement>(`[data-conversation-row="${retained}"]`)!.getBoundingClientRect().top
       view.events = next
       view.hasEarlier = next[0]!.seq !== "1"
       view.hasLater = false
@@ -79,6 +89,60 @@ const store = useAgentHistoryWindow({
 })
 const history: ConversationHistory = { view, store }
 
+// Append turns after the resident round trip. The child and the
+// surviving parent answer share one row, so its top cannot detect this jump.
+async function checkSubagentCollapse(root: HTMLElement, state: "completed" | "running") {
+  const turnId = String(view.snapshot.turns.length + 1)
+  const sessionId = `child-${turnId}`
+  const input = agentInput({ id: turnId, turnId, acceptedSeq: String(view.events.length + 1), state: "delivered", actualDelivery: "turn_start" })
+  view.snapshot.inputs.push(input)
+  view.snapshot.turns.push({ id: turnId, initialInputId: input.id, sessionId: "30", dispatchCommandId: turnId,
+    runGeneration: 1, state, startedAt: "2026-01-01T00:00:00Z" })
+  view.events.push({ ...agentEvent(view.events.length + 1, "input", input), turnId })
+  function append(sessionId: string, update: SessionUpdate) {
+    const event = agentEvent(view.events.length + 1, "acp", { sessionId, update })
+    view.events.push({ ...event, turnId })
+    view.snapshot.session.lastEventSeq = view.snapshotSeq = view.historySeq = event.seq
+    return event.seq
+  }
+  const message = (prefix: string, count: number): SessionUpdate => ({
+    sessionUpdate: "agent_message_chunk",
+    content: { type: "text", text: Array.from({ length: count }, (_, i) => `${prefix} paragraph **${i + 1}**.`).join("\n\n") },
+  })
+  append("provider", { sessionUpdate: "subagent_update", sessionId, title: "Reviewer", state: { state: "running" } })
+  append(sessionId, message("Review", 100))
+  const answer = append("provider", message("Answer", 80))
+  for (let i = 0; i < 10; i++) await frame()
+  const anchor = root.querySelector(`[data-conversation-entry="message-${answer}"] .paragraph-node`)
+  // In a completed turn the entire work section closes, including the child trigger.
+  const trigger = anchor?.closest("[data-conversation-row]")?.querySelector(state === "running" ? "[data-subagent] button" : "[data-turn-work]")
+  if (!anchor || trigger?.getAttribute("aria-expanded") !== "true") throw new Error(`Expected a running subagent above the ${state} answer`)
+  const offset = () => anchor.getBoundingClientRect().top - root.getBoundingClientRect().top
+  root.scrollTop += offset() - 30
+  for (let i = 0; i < 10; i++) await frame()
+  const before = offset()
+  const height = root.scrollHeight
+  if (Math.abs(before - 30) > 2 || !document.querySelector("[data-scroll-to-bottom]")) throw new Error(`Failed to detach at the ${state} answer`)
+  append("provider", { sessionUpdate: "subagent_update", sessionId, state: { state: "idle", stopReason: "end_turn" } })
+  let drift = 0
+  const checkPosition = async () => {
+    for (let i = 0; i < 12; i++) {
+      await frame()
+      if (!anchor.isConnected) throw new Error(`Replaced the ${state} answer`)
+      drift = Math.max(drift, Math.abs(offset() - before))
+      if (drift > 2) throw new Error(`Displaced the ${state} answer by ${drift}px`)
+    }
+  }
+  await checkPosition()
+  if (trigger.getAttribute("aria-expanded") !== "false" || height - root.scrollHeight < root.clientHeight) throw new Error("Idle subagent did not collapse")
+  if (state === "running") {
+    view.snapshot.turns.at(-1)!.state = "completed"
+    await checkPosition()
+    if (!anchor.closest("[data-conversation-row]")?.querySelector('[data-turn-work][aria-expanded="false"]')) throw new Error("Parent work did not fold")
+  }
+  return drift
+}
+
 async function run() {
   await document.fonts.ready
   const root = document.querySelector<HTMLElement>("[data-session-scroll-viewport]")!
@@ -88,59 +152,84 @@ async function run() {
   if (!bottom() || range < 1 || (range >= root.clientHeight) !== continuous) throw new Error(`Unexpected initial wheel position ${root.scrollTop}/${range}`)
   const top = root.getBoundingClientRect().top
   const paragraphs = new Set<string>()
+  const mounted = new Map<string, HTMLElement>()
   const visible = () => {
     const rows = new Map<string, number>()
+    const sections = new Map<string, number>()
     const bottom = top + root.clientHeight - 180
-    for (const row of root.querySelectorAll<HTMLElement>("[data-conversation-row]")) {
+    const elements = root.querySelectorAll<HTMLElement>("[data-conversation-row]")
+    for (const row of elements) {
+      const key = row.dataset.conversationRow!
+      if (mounted.has(key) && mounted.get(key) !== row) throw new Error(`Replaced loaded row ${key}`)
+      mounted.set(key, row)
       const rect = row.getBoundingClientRect()
       if (rect.bottom <= top || rect.top >= bottom) continue
-      rows.set(row.dataset.conversationRow!, rect.top)
+      rows.set(key, rect.top)
       // A single row can span dozens of screens. Seeing its key does not
       // guarantee that the reader saw the text inside the Markdown window.
       if (resident) for (const p of row.querySelectorAll(".paragraph-node")) {
         const bounds = p.getBoundingClientRect()
-        if (bounds.bottom > top && bounds.top < bottom && p.textContent.startsWith("Report 12, section ")) paragraphs.add(p.textContent)
+        if (bounds.bottom <= top || bounds.top >= bottom) continue
+        const label = p.textContent.match(/^Report 12, section \d+\./u)?.[0]
+        if (label) {
+          paragraphs.add(label)
+          sections.set(label, bounds.top)
+        }
       }
     }
-    return rows
+    if (elements.length !== mounted.size) throw new Error("A loaded row was unmounted while scrolling")
+    return { rows, sections }
   }
   let previous = visible()
   let maxMovement = 0
+  let maxParagraphDriftPx = 0
   let joinDrift = 0
-  const seen = new Set(previous.keys())
+  const seen = new Set(previous.rows.keys())
   let wheels = 0
   root.addEventListener("wheel", event => { if (event.isTrusted) wheels++ }, { passive: true })
   async function checkWheel(delta: number) {
-    for (let i = 0; i < (continuous ? 2 : 10); i++) {
+    const start = previous.sections
+    const frames = continuous ? 2 : 10
+    for (let i = 0; i < frames; i++) {
       await frame()
       const current = visible()
+      // Report 12 is far from both scroll limits. One gesture must move its
+      // text by the full delta, even when the row's own top never jumps.
+      if (start.size && current.sections.size) {
+        const shared = [...start.keys()].find(key => current.sections.has(key))
+        if (!shared) throw new Error(`Wheel skipped from ${[...start.keys()][0]} to ${[...current.sections.keys()][0]}`)
+        const moved = start.get(shared)! - current.sections.get(shared)!
+        const drift = i === frames - 1 ? Math.abs(moved - delta) : Math.max(0, -moved * Math.sign(delta), Math.abs(moved) - Math.abs(delta))
+        maxParagraphDriftPx = Math.max(maxParagraphDriftPx, drift)
+        if (drift > 2) throw new Error(`${shared} moved ${moved}px after a ${delta}px wheel on frame ${i + 1}`)
+      }
       // The preceding row's own top moves as it reflows. Check the reader's
       // input throughout the join, including frames with no further wheel.
       if (joinTop !== undefined) {
-        const position = current.get(retained)
+        const position = current.rows.get(retained)
         if (position === undefined) throw new Error("Prepend lost the retained input")
         joinDrift = Math.max(joinDrift, Math.abs(position - joinTop))
         if (joinDrift > 2) throw new Error(`Prepend moved the retained input by ${joinDrift}px`)
         if (!document.querySelector("[data-scroll-to-bottom]")) throw new Error("Prepend resumed following")
       }
-      const shared = joinTop !== undefined && previous.has(retained) ? retained : [...current.keys()].findLast(key => previous.has(key))
+      const shared = joinTop !== undefined && previous.rows.has(retained) ? retained : [...current.rows.keys()].findLast(key => previous.rows.has(key))
       if (!shared) throw new Error(`Wheel skipped the visible rows at ${root.scrollTop}`)
-      const movement = previous.get(shared)! - current.get(shared)!
+      const movement = previous.rows.get(shared)! - current.rows.get(shared)!
       if (Math.abs(movement) > Math.abs(delta) + 2 || movement * Math.sign(delta) < -2) {
         throw new Error(`${shared} moved ${movement}px after a ${delta}px wheel`)
       }
       maxMovement = Math.max(maxMovement, Math.abs(movement))
-      for (const key of current.keys()) seen.add(key)
+      for (const key of current.rows.keys()) seen.add(key)
       previous = current
     }
     joinTop = undefined
     if (resident && wheels === 2) {
-      const row = [...previous.keys()][0]!
+      const row = [...previous.rows.keys()][0]!
       for (const height of [120, 28]) {
         statusHeight.value = height
         for (let i = 0; i < 4; i++) await frame()
-        const y = visible().get(row)
-        if (y === undefined || Math.abs(y - previous.get(row)!) > 2) throw new Error("Status resize displaced the reader")
+        const y = visible().rows.get(row)
+        if (y === undefined || Math.abs(y - previous.rows.get(row)!) > 2) throw new Error("Status resize displaced the reader")
       }
     }
     const atEdge = delta < 0 ? root.scrollTop <= 1 : bottom()
@@ -149,16 +238,44 @@ async function run() {
       throw new Error(`Wheel ${wheels} stalled at an interior edge of events ${view.events[0]!.seq}–${view.events.at(-1)!.seq}`)
     }
     if (reached) {
+      if (delta < 0) readsAtStart = reads
+      else if (reads !== readsAtStart) throw new Error(`Returning through loaded rows took ${reads} reads instead of ${readsAtStart} total`)
       if (seen.size !== total * 2) throw new Error(`Wheel ${delta} exposed ${seen.size} of ${total * 2} rows: ${[...seen].join(", ")}`)
       if (resident && paragraphs.size !== paragraphCount(12)) throw new Error(`Wheel ${delta} exposed ${paragraphs.size} of ${paragraphCount(12)} paragraphs`)
       paragraphs.clear()
       seen.clear()
-      for (const key of previous.keys()) seen.add(key)
+      for (const key of previous.rows.keys()) seen.add(key)
       if (delta > 0 && document.querySelector("[data-scroll-to-bottom]")) throw new Error("Reader did not reattach")
     }
-    return { reached, maxMovement, joinDrift, wheels, reads }
+    const subagentDriftPx = reached && delta > 0 && resident
+      ? Math.max(await checkSubagentCollapse(root, "completed"), await checkSubagentCollapse(root, "running"))
+      : undefined
+    return { reached, maxMovement, maxParagraphDriftPx, subagentDriftPx, joinDrift, wheels, reads, readsAtStart, mountedRows: mounted.size }
   }
-  Object.assign(window, { checkWheel })
+  function startTab() {
+    // Start before the first row in tab order but keep the live end on screen.
+    const first = mounted.get("input-1")!
+    const style = getComputedStyle(first)
+    if (style.contentVisibility !== "auto" || !(parseFloat(style.containIntrinsicBlockSize.replace(/^auto /u, "")) > 0)) {
+      throw new Error("Offscreen input missing its measured intrinsic height or content visibility")
+    }
+    const list = first.parentElement!
+    list.tabIndex = -1
+    list.focus({ preventScroll: true })
+    if (document.activeElement !== list || !bottom()) throw new Error("Could not set up offscreen keyboard navigation")
+  }
+  async function checkTab() {
+    await frame()
+    await frame()
+    const active = document.activeElement
+    if (!active || !mounted.get("input-1")!.contains(active)) throw new Error("Tab skipped the first loaded input")
+    const rect = active.getBoundingClientRect()
+    if (!active.checkVisibility({ contentVisibilityAuto: true }) || rect.bottom <= top || rect.top >= top + root.clientHeight - 180) {
+      throw new Error("Focused action remained offscreen after Tab")
+    }
+    return active.closest<HTMLElement>("[data-conversation-row]")!.dataset.conversationRow
+  }
+  Object.assign(window, { checkWheel, startTab, checkTab })
   return { range, wheelDelta: resident ? 500 : continuous ? 140 : 180, rows: total * 2 }
 }
 defineExpose({ run })

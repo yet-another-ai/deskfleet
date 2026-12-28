@@ -1,18 +1,18 @@
-import { useEventListener } from "@vueuse/core"
+import { useEventListener, watchImmediate } from "@vueuse/core"
 import { computed, nextTick, onScopeDispose, provide, ref, shallowRef, watch, type Ref } from "vue"
 import { groupTranscript, projectConversation } from "../services/agent-conversation.ts"
 import { transcriptRowSequences, type SessionSearchHistory, type SessionSearchMatch } from "../services/session-search.ts"
 import type { useAgentSessionsStore } from "../stores/agent-sessions.ts"
-import type { HistoryDestination, PageChange, PreparePage } from "../stores/agent-history-window.ts"
-import { sequenceCompare, type AgentSessionView } from "../stores/agent-sessions-shared.ts"
+import type { HistoryDestination, PreparePage } from "../stores/agent-history-window.ts"
+import type { AgentSessionView } from "../stores/agent-sessions-shared.ts"
 import type { ConversationReading } from "../stores/conversation-reading.ts"
-import { capturePageOffset, followingConversationKey, hasLaterHistoryKey, printingConversationKey, transcriptNavigationKey, type TranscriptNavigation } from "./useConversationViewport.ts"
+import { capturePageOffset, followingConversationKey, hasLaterHistoryKey, pagedConversationKey, printingConversationKey, transcriptNavigationKey, type TranscriptNavigation } from "./useConversationViewport.ts"
 import { findTranscriptTarget } from "./useTranscriptLocate.ts"
 
 export interface ConversationHistory {
   view: AgentSessionView
   prepare?: PreparePage
-  store: Pick<ReturnType<typeof useAgentSessionsStore>, "pageHistory" | "setHistoryAnchor" | "scanHistory" | "finishPrint">
+  store: Pick<ReturnType<typeof useAgentSessionsStore>, "pageHistory" | "scanHistory" | "finishPrint">
 }
 
 type Anchor = NonNullable<ConversationReading["scroll"]>["anchor"]
@@ -44,10 +44,10 @@ export function useConversationHistory(
   provide(transcriptNavigationKey, navigation)
   provide(printingConversationKey, computed(() => !!history()?.view.printing))
   provide(hasLaterHistoryKey, computed(() => !!history()?.view.hasLater))
+  provide(pagedConversationKey, computed(() => !!history()))
   provide(followingConversationKey, followBottom)
   let generation = 0
   let pendingEdge: EdgeRequest | undefined
-  let deferred: { direction: Direction; join: string } | undefined
   const locating = ref(false)
   let retry: (() => Promise<unknown>) | undefined
   let printing: (() => void) | undefined
@@ -65,55 +65,35 @@ export function useConversationHistory(
   function reset() {
     generation++
     pendingEdge = undefined
-    deferred = undefined
     locating.value = false
     retry = undefined
     printing?.()
     printing = undefined
   }
-  watch(() => history()?.view, reset)
+  watchImmediate(() => history()?.view, (view, previous, onCleanup) => {
+    if (previous) reset()
+    if (!view) return
+    view.readers = (view.readers ?? 0) + 1
+    onCleanup(() => { view.readers = view.readers! - 1 })
+  })
   onScopeDispose(reset)
 
+  const inputSequences = computed(() => new Map(history()?.view.snapshot?.inputs.map(input => [input.id, input.acceptedSeq])))
   function capture(): Anchor {
     const root = scroller.value
     const rows = navigation.value?.rows.value
     if (!root || !rows?.length) return
     const top = root.getBoundingClientRect().top
-    const element = [...root.querySelectorAll<HTMLElement>("[data-conversation-row]")].find(row => row.getBoundingClientRect().bottom > top)
+    const element = navigation.value?.rowAt ? navigation.value.rowAt(top)
+      : [...root.querySelectorAll<HTMLElement>("[data-conversation-row]")].find(row => row.getBoundingClientRect().bottom > top)
     const row = element?.dataset.conversationRow
     if (!row || !element) return
-    const index = rows.findIndex(entry => entry.id === row)
-    const input = rows.slice(0, index + 1).findLast(entry => entry.kind === "input")
-    const view = history()?.view
-    const seq = input ? view?.snapshot?.inputs.find(item => item.id === input.input.id)?.acceptedSeq : view?.events[0]?.seq
+    let index = Number(element.dataset.index)
+    if (rows[index]?.id !== row) index = rows.findIndex(entry => entry.id === row)
+    while (index > 0 && rows[index]?.kind !== "input") index--
+    const input = rows[index]
+    const seq = input?.kind === "input" ? inputSequences.value.get(input.input.id) : history()?.view.events[0]?.seq
     return { row, seq, offset: element.getBoundingClientRect().top - top }
-  }
-  function remember(anchor: Anchor) {
-    const source = history()
-    const id = source?.view.snapshot?.session.id
-    if (id) source!.store.setHistoryAnchor(id, anchor?.seq)
-  }
-
-  // A request can finish several wheel events later. Check the rows visible
-  // now, including the far end of the viewport when a full window slides.
-  function retainedViewport(root: HTMLElement, view: AgentSessionView, change: PageChange) {
-    const rows = navigation.value?.rows.value
-    if (change === "replace" || !rows) return
-    const bounds = root.getBoundingClientRect()
-    const visible = [...root.querySelectorAll<HTMLElement>("[data-conversation-row]")].filter(row => {
-      const rect = row.getBoundingClientRect()
-      return rect.bottom > bounds.top && rect.top < bounds.bottom
-    })
-    if (!visible.length) return
-    const first = visible[0]!.dataset.conversationRow
-    if (view.events.length && sequenceCompare(change.first, view.events[0]!.seq) <= 0
-      && sequenceCompare(change.last, view.events.at(-1)!.seq) >= 0) return first
-    const sequences = transcriptRowSequences(rows, view.events)
-    for (const row of visible) {
-      const seq = sequences.get(row.dataset.conversationRow!)
-      if (!seq || sequenceCompare(seq, change.first) < 0 || sequenceCompare(seq, change.last) > 0) return
-    }
-    return first
   }
 
   // Reaching live on a short page produces no native scroll event. Resume
@@ -141,30 +121,26 @@ export function useConversationHistory(
     const current = generation
     const previousError = source.view.pageError
     const towardLive = target === "later" || (target === "fill" && source.view.hasLater)
-    const join = target === "earlier" ? source.view.events[0]?.seq : target === "later" ? source.view.events.at(-1)?.seq : undefined
-    let joinRow = navigation.value?.rows.value.at(target === "earlier" ? 0 : -1)?.id
+    let joinRow: string | undefined
     const root = scroller.value
     let offset: (() => number) | undefined
     let success: boolean
     if (target !== "all") {
       const adjacent = target === "earlier" || target === "later" || target === "fill"
       if (!root || (adjacent && source.view.paging && !pendingEdge?.cancelled)) return false
-      const ahead = (target === "earlier" || target === "later") && !atEdge(root, target)
       const direction = target === "latest" ? "later" : typeof target === "object" ? "locate" : target
       const request: EdgeRequest = { direction, height: root.scrollHeight, viewport: root.clientHeight, cancelled: false }
       pendingEdge = request
       try {
-        success = await source.store.pageHistory(id, target, source.prepare, change => {
+        success = await source.store.pageHistory(id, target, source.prepare, () => {
           if (pendingEdge !== request || request.cancelled || current !== generation || root !== scroller.value || !active()) return false
-          if (ahead && change && join && !atEdge(root, target)) {
-            const retained = retainedViewport(root, source.view, change)
-            if (!retained) {
-              deferred = { direction: target, join }
-              return false
-            }
-            if (target === "earlier") joinRow = retained
+          // An adjacent read keeps every displayed event. Only a response
+          // split at the join can acquire a different row key.
+          if (target === "earlier" || target === "later") {
+            const rows = navigation.value?.rows.value
+            joinRow = target === "earlier" ? capture()?.row ?? rows?.[0]?.id : rows?.at(-1)?.id
+            offset = joinRow ? capturePageOffset(root, target, joinRow) : undefined
           }
-          if (joinRow && (target === "earlier" || target === "later")) offset = capturePageOffset(root, target, joinRow)
           return true
         })
         // Once published, the viewport still needs its joining edge even
@@ -180,10 +156,8 @@ export function useConversationHistory(
     if (current !== generation || source.view !== history()?.view || !active()) return false
     if (!success && source.view.pageError && source.view.pageError !== previousError) retry = () => page(target)
     if (success && (target === "earlier" || target === "later")) {
-      const overlaps = source.view.events.some(event => event.seq === join)
-      const retained = navigation.value?.rows.value.find(entry => entry.id === joinRow)
-      const prepend = target === "earlier" && retained ? { row: retained.id } : undefined
-      await navigation.value?.settlePage(!overlaps ? target : retained ? prepend : offset)
+      const retained = navigation.value?.rows.value.some(entry => entry.id === joinRow)
+      navigation.value?.settlePage?.(retained ? undefined : offset)
     }
     if (success && towardLive && root && !pendingEdge && current === generation && source.view === history()?.view) {
       followIfAtBottom(root)
@@ -233,12 +207,11 @@ export function useConversationHistory(
       }
     }
     if (pendingEdge && !pendingEdge.cancelled) {
-      // A fill may keep exactly the same short page when the next turn
-      // will not fit. An explicit gesture can cross that boundary.
+      // Only an explicit gesture at the edge can supersede a fill.
       if (pendingEdge.direction === "fill" && (!gesture || !reached)) return
       // A resize can move the viewport away from an edge without any
       // reader input. Only a reversal or a scroll in stable geometry
-      // supersedes the request. Virtualizer adjustments were handled above.
+      // supersedes the request. Layout adjustments were handled above.
       if (direction === pendingEdge.direction || (!gesture && pendingEdge.layoutTop === root.scrollTop)) {
         pendingEdge.layoutTop = undefined
         return
@@ -251,16 +224,8 @@ export function useConversationHistory(
       return
     }
     if (direction === "earlier" && !view.hasEarlier) return
-    // Begin reading one viewport ahead on real scroll movement. Leave
-    // key/wheel defaults alone and only replace a split turn at its edge.
-    if (!reached) {
-      if (gesture || edgeDistance(root, direction) > root.clientHeight) return
-      const join = view.events.at(direction === "earlier" ? 0 : -1)?.seq
-      if (deferred?.direction === direction && deferred.join === join) return
-      if (!capture()?.seq) return
-    }
-    deferred = undefined
-    if (gesture) remember(capture())
+    // Begin reading one viewport ahead on real scroll movement.
+    if (!reached && (gesture || edgeDistance(root, direction) > root.clientHeight || !capture()?.seq)) return
     followBottom.value = false
     void page(direction)
     return true
@@ -373,5 +338,5 @@ export function useConversationHistory(
     event.preventDefault()
     void printAll()
   })
-  return { capture, remember, restore, searchHistory, revealMatch, locate, discardVirtualTop, scrollDirection, edge, cancelEdge, measureEdge, page, retry: () => retry?.() }
+  return { capture, inputAt: (y: number) => navigation.value?.inputAt?.(y), restore, searchHistory, revealMatch, locate, discardVirtualTop, scrollDirection, edge, cancelEdge, measureEdge, page, retry: () => retry?.() }
 }
