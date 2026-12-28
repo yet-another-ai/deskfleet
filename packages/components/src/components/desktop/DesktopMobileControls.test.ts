@@ -157,3 +157,18 @@ test("skips auto-open when autoKeyboard is disabled or hardware keyboard input w
   await hardware.wrapper.setProps({ textInputFocus: { id: 2, focused: false, secure: false } })
   expect(hardware.stage.querySelector("[data-desktop-input-bar]")).not.toBeNull()
 })
+
+test("visible mobile input bar enables text selection callout for paste and restores caret after sentinel", async () => {
+  const f = fixture()
+  await f.wrapper.setProps({ textInputFocus: { id: 1, focused: true, secure: false } })
+  const editor = f.editor()
+  expect(editor.classList.contains("select-text")).toBe(true)
+  expect(editor.classList.contains("[-webkit-touch-callout:default]")).toBe(true)
+
+  editor.value = "pasted text\u200b"
+  editor.dispatchEvent(new InputEvent("input", { inputType: "insertFromPaste", data: "pasted text" }))
+  expect(f.send).toHaveBeenCalledWith({ type: "clipboard", text: "pasted text" })
+  expect(editor.value).toBe("\u200b")
+  expect(editor.selectionStart).toBe(1)
+  expect(editor.selectionEnd).toBe(1)
+})

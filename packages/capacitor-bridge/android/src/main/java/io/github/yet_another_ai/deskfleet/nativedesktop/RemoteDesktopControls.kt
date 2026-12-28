@@ -48,7 +48,9 @@ internal class RemoteDesktopControls(
     private var paused = false
     private var fullscreen = true
     private var drawer = false
+    private var keyboardOpen = false
     private var imeVisible = false
+    private var remoteImeBottomPx = 0
     private var suppressingKeyboardDismiss = false
     private var inputSecure = false
     private var composingText = ""
@@ -90,7 +92,10 @@ internal class RemoteDesktopControls(
                 }
             }
         }
-        container.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> publish() }
+        container.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            lastInsets?.let { safe = computeSafeInsets(it, remoteImeBottomPx) }
+            publish()
+        }
         ViewCompat.setOnApplyWindowInsetsListener(container) { _, insets ->
             val effective = ViewCompat.getRootWindowInsets(container) ?: insets
             lastInsets = effective
@@ -120,6 +125,7 @@ internal class RemoteDesktopControls(
 
     fun resetSession() {
         textFocus = defaultTextFocus()
+        keyboardOpen = false
         inputSecure = false
         composingText = ""
         keyboard.secure = false
@@ -192,6 +198,7 @@ internal class RemoteDesktopControls(
                 keyboard.cancelComposition()
                 input.chord(List(codes.length()) { codes.getString(it) })
             }
+            "text" -> input.text(effect.getString("value"))
             "fullscreen" -> {
                 fullscreen = effect.getBoolean("value")
                 setFullscreen(fullscreen)
@@ -235,7 +242,7 @@ internal class RemoteDesktopControls(
         publish()
     }
 
-    fun isKeyboardFocused(): Boolean = keyboard.hasFocus()
+    fun isKeyboardFocused(): Boolean = keyboardOpen || overlay.hasFocus() || keyboard.hasFocus()
 
     fun hasFocusWithin(view: View?): Boolean {
         var current = view
@@ -247,7 +254,7 @@ internal class RemoteDesktopControls(
     }
 
     fun closeKeyboard(): Boolean {
-        if (keyboard.hasFocus()) {
+        if (keyboardOpen || keyboard.hasFocus()) {
             dispatchAction(JSONObject().put("type", "keyboardHidden").toString())
             hideKeyboard()
             return true
@@ -258,7 +265,9 @@ internal class RemoteDesktopControls(
     fun hideKeyboardSilently() {
         suppressingKeyboardDismiss = true
         try {
+            keyboardOpen = false
             imeVisible = false
+            remoteImeBottomPx = 0
             hideKeyboard()
             onInsetsChanged(
                 lastInsets?.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())?.top ?: 0,
@@ -270,12 +279,12 @@ internal class RemoteDesktopControls(
     }
 
     fun focusVideo() {
-        if (input.enabled && !keyboard.hasFocus()) surface.requestFocus()
+        if (input.enabled && !keyboardOpen && !keyboard.hasFocus()) surface.requestFocus()
     }
 
     fun handleHardwareKey(event: KeyEvent, beforeIme: Boolean = false): Boolean {
         if (!input.enabled || destroyed || !surface.hasWindowFocus()) return false
-        if (!keyboard.hasFocus() && DeskFleetBridge.nativeControlsOwnFocus(nativeHandle)) return false
+        if (keyboardOpen || (!keyboard.hasFocus() && DeskFleetBridge.nativeControlsOwnFocus(nativeHandle))) return false
         return keyboard.handleHardware(event, beforeIme)
     }
 
@@ -296,49 +305,68 @@ internal class RemoteDesktopControls(
     private fun resetZoom() = DeskFleetBridge.nativeTouch(sessionId, 17, 0.0, 0.0, 0.0, 0.0)
 
     private fun setKeyboardOpen(open: Boolean) {
+        keyboardOpen = open
+        onKeyboardFocusChanged(open)
         if (!open) hideKeyboard()
-        else {
-            keyboard.requestFocus()
-            context.getSystemService(InputMethodManager::class.java)?.showSoftInput(keyboard, InputMethodManager.SHOW_IMPLICIT)
-        }
     }
 
     private fun hideKeyboard() {
+        keyboardOpen = false
+        onKeyboardFocusChanged(false)
         keyboard.cancelComposition()
-        val token = keyboard.windowToken ?: container.windowToken
+        val token = overlay.windowToken ?: keyboard.windowToken ?: container.windowToken
         if (token != null) {
             context.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(token, 0)
         }
-        if (keyboard.hasFocus()) surface.requestFocus()
+        if (overlay.hasFocus() || keyboard.hasFocus()) surface.requestFocus()
     }
 
     private fun applyInsets(insets: WindowInsetsCompat) {
         val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
         val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
         val rawImeVisible = insets.isVisible(WindowInsetsCompat.Type.ime())
-        val remoteImeActive = rawImeVisible && keyboard.hasFocus()
-        val hiddenByUser = imeVisible && !rawImeVisible && keyboard.hasFocus() && !suppressingKeyboardDismiss
-        if (hiddenByUser) surface.requestFocus()
-        imeVisible = remoteImeActive
-        val remoteImeBottomPx = if (remoteImeActive) ime.bottom else 0
-        onInsetsChanged(bars.top, remoteImeBottomPx)
-        safe = if (drawer) {
-            RectF(
-                bars.left / density,
-                0f,
-                bars.right / density,
-                if (remoteImeBottomPx > 0) 0f else bars.bottom / density,
-            )
-        } else {
-            RectF(
-                bars.left / density,
-                bars.top / density,
-                bars.right / density,
-                maxOf(bars.bottom, remoteImeBottomPx) / density,
-            )
+        val remoteImeActive = rawImeVisible && (keyboardOpen || overlay.hasFocus())
+        val hiddenByUser = imeVisible && !rawImeVisible && keyboardOpen && !suppressingKeyboardDismiss
+        if (hiddenByUser) {
+            keyboardOpen = false
+            onKeyboardFocusChanged(false)
+            surface.requestFocus()
         }
+        imeVisible = remoteImeActive
+        remoteImeBottomPx = if (remoteImeActive) ime.bottom else 0
+        onInsetsChanged(bars.top, remoteImeBottomPx)
+        safe = computeSafeInsets(insets, remoteImeBottomPx)
         if (hiddenByUser) dispatchAction(JSONObject().put("type", "keyboardHidden").toString())
         else publish()
+    }
+
+    private fun computeSafeInsets(insets: WindowInsetsCompat, activeImeBottomPx: Int): RectF {
+        val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+        val gaps = overlayWindowGaps()
+        val rawBottom = if (drawer && activeImeBottomPx > 0) 0 else maxOf(bars.bottom, activeImeBottomPx)
+        val rawTop = if (drawer) 0 else bars.top
+        val overlap = overlapInsetsPx(
+            bars.left, rawTop, bars.right, rawBottom,
+            gaps[0], gaps[1], gaps[2], gaps[3],
+        )
+        return RectF(
+            overlap[0] / density,
+            overlap[1] / density,
+            overlap[2] / density,
+            overlap[3] / density,
+        )
+    }
+
+    private fun overlayWindowGaps(): IntArray {
+        val root = overlay.rootView
+        if (root === overlay || (root.width == 0 && root.height == 0) || (overlay.width == 0 && overlay.height == 0)) {
+            return intArrayOf(0, 0, 0, 0)
+        }
+        val at = IntArray(2)
+        val rootAt = IntArray(2)
+        overlay.getLocationInWindow(at)
+        root.getLocationInWindow(rootAt)
+        return windowGapsPx(at[0], at[1], overlay.width, overlay.height, rootAt[0], rootAt[1], root.width, root.height)
     }
 
     fun hitTest(x: Float, y: Float): Boolean =
@@ -351,7 +379,7 @@ internal class RemoteDesktopControls(
             .put("fullscreen", fullscreen).put("canDrawer", true).put("drawer", drawer)
             .put("dark", context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES)
             .put("pinchZoom", pinchZoom).put("relativeMouse", relative)
-            .put("keyboardOpen", imeVisible).put("autoKeyboard", autoKeyboard)
+            .put("keyboardOpen", keyboardOpen).put("autoKeyboard", autoKeyboard)
             .put("inputSecure", inputSecure).put("composingText", composingText)
             .put("textFocus", textFocus)
             .put("pasteShift", input.pasteShift).put("dragging", dragging)
@@ -367,5 +395,37 @@ internal class RemoteDesktopControls(
         private fun defaultTextFocus(): JSONObject = JSONObject()
             .put("remoteFocused", false).put("secure", false)
             .put("autoOpened", false).put("dismissed", false)
+
+        internal fun windowGapsPx(
+            viewX: Int,
+            viewY: Int,
+            viewWidth: Int,
+            viewHeight: Int,
+            rootX: Int,
+            rootY: Int,
+            rootWidth: Int,
+            rootHeight: Int,
+        ): IntArray = intArrayOf(
+            (viewX - rootX).coerceAtLeast(0),
+            (viewY - rootY).coerceAtLeast(0),
+            ((rootX + rootWidth) - (viewX + viewWidth)).coerceAtLeast(0),
+            ((rootY + rootHeight) - (viewY + viewHeight)).coerceAtLeast(0),
+        )
+
+        internal fun overlapInsetsPx(
+            left: Int,
+            top: Int,
+            right: Int,
+            bottom: Int,
+            gapLeft: Int,
+            gapTop: Int,
+            gapRight: Int,
+            gapBottom: Int,
+        ): IntArray = intArrayOf(
+            (left - gapLeft).coerceAtLeast(0),
+            (top - gapTop).coerceAtLeast(0),
+            (right - gapRight).coerceAtLeast(0),
+            (bottom - gapBottom).coerceAtLeast(0),
+        )
     }
 }

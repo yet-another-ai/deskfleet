@@ -96,6 +96,11 @@ textarea {
 }
 
 input,
+textarea {
+  user-select: text;
+}
+
+input,
 select,
 textarea {
   accent-color: var(--ui-color-accent);

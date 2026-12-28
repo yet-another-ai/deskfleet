@@ -133,6 +133,7 @@ function input(): void {
     return
   }
   editor.value.value = sentinel
+  editor.value.setSelectionRange(sentinel.length, sentinel.length)
   hasComposingText.value = false
   if (!props.enabled || !text) return
   const code = textKey(text)
@@ -222,7 +223,7 @@ useEventListener(document, "visibilitychange", () => { if (document.hidden) rese
           <textarea
             ref="editor"
             rows="1"
-            :class="barVisible ? 'min-h-11 w-full resize-none bg-transparent px-1 py-2.5 text-ui-text outline-none' : 'h-px w-px resize-none opacity-0'"
+            :class="barVisible ? 'min-h-11 w-full resize-none select-text [-webkit-touch-callout:default] bg-transparent px-1 py-2.5 text-ui-text outline-none' : 'h-px w-px resize-none opacity-0'"
             :style="editorStyle"
             :aria-label="t('desktop.systemKeyboard')"
             :disabled="!enabled"

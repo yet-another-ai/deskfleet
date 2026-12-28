@@ -98,6 +98,8 @@ pub enum Effect {
     Modifiers([bool; 4]),
     /// A single ordered input batch, beginning with release-all.
     Chord(Vec<String>),
+    /// Committed or pasted UTF-8 text from the mobile input bar.
+    Text(String),
     Fullscreen(bool),
     Drawer(bool),
     Keyboard(bool),
@@ -200,11 +202,14 @@ impl ControlState {
                     auto_opened: false,
                     ..self.text_focus
                 };
+                let mut effects = Vec::new();
                 if next != self.text_focus {
-                    vec![E::TextFocus(next)]
-                } else {
-                    vec![]
+                    effects.push(E::TextFocus(next));
                 }
+                if self.keyboard_open {
+                    effects.push(E::Keyboard(false));
+                }
+                effects
             }
             Action::RemoteTextInputFocus {
                 focused,
@@ -236,6 +241,9 @@ impl ControlState {
                     .collect();
                 codes.push(key.as_ref().to_owned());
                 vec![E::Modifiers([false; 4]), E::Chord(codes)]
+            }
+            Action::Text(text) if self.mobile && enabled && !text.is_empty() => {
+                vec![E::Text(text.clone())]
             }
             Action::Shortcut(codes) if enabled && !codes.as_ref().is_empty() => {
                 vec![
