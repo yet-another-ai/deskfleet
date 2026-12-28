@@ -436,6 +436,9 @@ export declare function speechStatus(locale: string): Promise<NativeSpeechStatus
 /** Start an installed Android AVD headless and wait until its gRPC endpoint is ready. */
 export declare function startAndroidEmulator(avdId: string): Promise<AndroidEmulatorInfo>
 
+/** Stop every DeskFleet-spawned Android Emulator cleanly on daemon shutdown. */
+export declare function stopAllAndroidEmulators(): Promise<number>
+
 /** Gracefully shut down a running Android Emulator via gRPC. */
 export declare function stopAndroidEmulator(id: string): Promise<void>
 

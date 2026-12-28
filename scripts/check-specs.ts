@@ -28,6 +28,7 @@ const verificationBounds: Record<string, number> = {
   "daemon_terminal_attachment.qnt": 9,
   "daemon_turn_dispatch.qnt": 8,
   "daemon_worker_reply_style.qnt": 12,
+  "native_emulator_lifecycle.qnt": 8,
   "native_service_update.qnt": 9,
   "native_viewer_input.qnt": 8,
   "offer_revocation.qnt": 9,

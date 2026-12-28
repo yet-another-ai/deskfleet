@@ -7,7 +7,7 @@ import {
   checkAccessibilityAccess, checkFullDiskAccess, checkLinuxDesktopAccess, checkScreenCaptureAccess,
   closeLinuxDesktopAccess, linuxDesktopBackend, nativeInfo,
   requestAccessibilityAccess, requestFullDiskAccess, requestLinuxDesktopAccess, requestScreenCaptureAccess,
-  waitLinuxDesktopAccessChange,
+  stopAllAndroidEmulators, waitLinuxDesktopAccessChange,
 } from "@deskfleet/native"
 import { createContainer, createNoopLogger, dispose, peek, provide, start, stop, type Logger } from "injeca"
 import type { AgentProvider } from "./acp/connection.ts"
@@ -42,6 +42,8 @@ export async function startDaemon(port = 0, options: {
   openCatalog?: Parameters<DaemonCatalog["init"]>[0]
   /** The embedding desktop host supplies its system-proxy-aware backend transport. */
   centralTransport?: CentralTransport
+  /** Override spawned Android Emulator shutdown for deterministic tests. */
+  stopAllAndroidEmulators?: () => Promise<number | void>
   logger?: Logger
 } = {}) {
   const logger = options.logger ?? createNoopLogger()
@@ -81,6 +83,11 @@ export async function startDaemon(port = 0, options: {
   let latestControl: Awaited<ReturnType<typeof startControlServer>> | undefined
 
   const permissions = provide(hostContainer, "daemon:permissions", () => new DesktopPermissions(backend))
+  provide(hostContainer, "daemon:android-emulators", ({ on }) => {
+    const cleanup = options.stopAllAndroidEmulators ?? stopAllAndroidEmulators
+    on("stop", async () => { await cleanup() })
+    return true
+  })
   const peers = provide(hostContainer, "daemon:peers", ({ on }) => {
     const value = latestPeers = new PeerSessions()
     on("stop", () => peersClosing ??= Promise.resolve().then(() => value.closeAll()))

@@ -1,11 +1,9 @@
 //! fixed4-v1 logical stream closure must preserve every physical SCTP lane.
 //! The registry replay owns stream IDs, grant admission and fallback.
 use super::*;
+use crate::quint_traces as itf;
 use serde_json::Value;
 use std::collections::HashSet;
-
-#[path = "../../../../../scripts/quint-traces.rs"]
-mod itf;
 
 const LANES: [&str; 4] = [
     "deskfleet-mux-control",

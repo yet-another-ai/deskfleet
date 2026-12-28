@@ -120,3 +120,24 @@ test("startDaemon mounts registrations under hostContainer and closes without wa
   await daemon.close()
   assert.deepEqual(warnings, [])
 })
+
+test("startDaemon stops spawned Android Emulators on shutdown after closing peers", async context => {
+  const directory = await mkdtemp(join(tmpdir(), "df-host-android-cleanup-"))
+  const { logger, warnings } = spyLogger()
+  const events: string[] = []
+  const daemon = await startDaemon(0, {
+    controlDirectory: directory, permissionPlatform: "darwin",
+    agentQuotas: new TestAgentQuotas(), openCatalog: (_path, name) => openInMemoryCatalog(name),
+    requestScreenCaptureAccess: async () => null, requestAccessibilityAccess: async () => null, requestFullDiskAccess: async () => null,
+    stopAllAndroidEmulators: async () => { events.push("android-emulators:stop"); return 1 },
+    logger,
+  })
+  context.after(async () => { await daemon.close(); await rm(directory, { recursive: true, force: true }) })
+
+  const originalCloseAll = daemon.peers.closeAll.bind(daemon.peers)
+  daemon.peers.closeAll = async () => { events.push("peers:closeAll"); await originalCloseAll() }
+
+  await daemon.close()
+  assert.deepEqual(events, ["peers:closeAll", "android-emulators:stop"])
+  assert.deepEqual(warnings, [])
+})

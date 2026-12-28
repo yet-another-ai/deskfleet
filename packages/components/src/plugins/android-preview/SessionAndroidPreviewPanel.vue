@@ -72,7 +72,10 @@ async function refresh(autoConnect = false): Promise<void> {
     const target = selectedId.value ? items.find(e => e.id === selectedId.value) : undefined
     if (autoConnect && target?.running && !["connecting", "starting", "connected"].includes(state.value)) connectTo(target)
   } catch (e) {
-    if (current === gen) errorText.value = e instanceof Error ? e.message : String(e)
+    if (current === gen) {
+      if (!stream.value) emulators.value = []
+      errorText.value = e instanceof Error ? e.message : String(e)
+    }
   } finally {
     if (current === gen) loadingList.value = false
   }
@@ -212,7 +215,12 @@ onBeforeUnmount(() => { ++gen; void connection.disconnect() })
         </UiButton>
       </template>
       <div v-else-if="failure || errorText" class="flex max-w-sm flex-col items-center gap-3">
-        <ErrorNotice :title="t('androidPreview.errorTitle')" :message="errorText ?? failure?.detail ?? t('androidPreview.connectionFailed')" />
+        <ErrorNotice
+          :title="t('androidPreview.errorTitle')"
+          :description="errorText ?? failure?.detail ?? t('androidPreview.connectionFailed')"
+          :error="errorText ?? failure?.detail"
+          :relay-denied-reason="errorText ? undefined : failure?.relayDeniedReason"
+        />
         <UiButton size="sm" variant="primary" data-android-preview-retry @click="reload">{{ t('androidPreview.retry') }}</UiButton>
       </div>
       <div v-else-if="state === 'connecting' || state === 'starting'" class="flex flex-col items-center gap-2 text-center">

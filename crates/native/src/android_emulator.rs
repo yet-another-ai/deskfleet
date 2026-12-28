@@ -12,12 +12,15 @@ use android_emulator::proto::{
     ImageFormat, KeyboardEvent, ParameterValue, PhysicalModelValue, image_format, keyboard_event,
     physical_model_value,
 };
-use android_emulator::{Emulator, EmulatorClient, EmulatorConfig};
+use android_emulator::{Emulator, EmulatorClient, EmulatorConfig, EmulatorError};
 use deskfleet_capture::{BgraFrameUploader, CaptureError, Frame};
 use deskfleet_encoder::{Codec, Encoder, EncoderConfig, EncoderError, H264Profile};
 use parking_lot::Mutex;
 use tokio::sync::OnceCell;
 
+use crate::android_emulator_state::{
+    LiveOrientationLease, LiveOrientationTracker, SpawnedRegistry,
+};
 use crate::media::{
     DesktopConfig, MediaError, Packet, budget::CaptureBudget, pipeline::CaptureBatch,
 };
@@ -42,16 +45,111 @@ pub struct AndroidEmulatorInfo {
     pub codecs: Vec<String>,
 }
 
-/// Keeps DeskFleet-spawned emulator handles alive until explicitly stopped.
-static SPAWNED: LazyLock<Mutex<HashMap<String, Emulator>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
+/// Keeps DeskFleet-spawned emulator handles alive until explicitly stopped or
+/// [`stop_all_emulators`] runs on daemon shutdown.
+static SPAWNED: LazyLock<Mutex<SpawnedRegistry<Emulator>>> =
+    LazyLock::new(|| Mutex::new(SpawnedRegistry::default()));
 type Startup = OnceCell<Result<AndroidEmulatorInfo, String>>;
 static STARTING: LazyLock<Mutex<HashMap<String, Weak<Startup>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 static ROTATION_STEP: LazyLock<Mutex<HashMap<String, u8>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
-static LIVE_LANDSCAPE: LazyLock<Mutex<HashMap<String, bool>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
+pub(super) static LIVE_ORIENTATION: LazyLock<LiveOrientationTracker> =
+    LazyLock::new(LiveOrientationTracker::default);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SdkErrorKind {
+    SdkNotFound,
+    EmulatorToolNotFound,
+    AdbUnavailable,
+    DiscoveryFailed,
+}
+
+fn classify_emulator_error(err: &EmulatorError) -> Option<(SdkErrorKind, String)> {
+    match err {
+        EmulatorError::NoAvdsFound => None,
+        EmulatorError::AndroidHomeNotFound => Some((
+            SdkErrorKind::SdkNotFound,
+            "Android SDK not found. Install the Android SDK and emulator package or set ANDROID_HOME."
+                .to_owned(),
+        )),
+        EmulatorError::EmulatorToolNotFound(path) => Some((
+            SdkErrorKind::EmulatorToolNotFound,
+            format!(
+                "Android Emulator binary not found at '{path}'. Install the Android SDK Emulator package or check ANDROID_HOME."
+            ),
+        )),
+        EmulatorError::AdbError(msg) => Some((
+            SdkErrorKind::AdbUnavailable,
+            format!(
+                "Android ADB is unavailable: {msg}. Install Android SDK Platform-Tools or check ANDROID_HOME."
+            ),
+        )),
+        EmulatorError::IoError(io_err) => Some((
+            SdkErrorKind::AdbUnavailable,
+            format!(
+                "Android SDK tool error: {io_err}. Verify ANDROID_HOME and platform-tools/emulator installation."
+            ),
+        )),
+        other => Some((
+            SdkErrorKind::DiscoveryFailed,
+            format!("Android Emulator discovery failed: {other}"),
+        )),
+    }
+}
+
+fn resolve_discovery_results<T>(
+    avds: Result<Vec<String>, EmulatorError>,
+    running: Result<Vec<T>, EmulatorError>,
+) -> Result<(Vec<String>, Vec<T>), String> {
+    let (installed, avd_err) = match avds {
+        Ok(list) => (list, None),
+        Err(err) => (Vec::new(), classify_emulator_error(&err)),
+    };
+    let (running, running_err) = match running {
+        Ok(list) => (list, None),
+        Err(err) => (Vec::new(), classify_emulator_error(&err)),
+    };
+
+    if installed.is_empty() && running.is_empty() {
+        if let Some((_, msg)) = avd_err {
+            return Err(msg);
+        }
+        if let Some((_, msg)) = running_err {
+            return Err(msg);
+        }
+    } else {
+        if let Some((kind, msg)) = avd_err {
+            tracing::warn!(?kind, %msg, "Android AVD listing failed; returning running emulators");
+        }
+        if let Some((kind, msg)) = running_err {
+            tracing::warn!(?kind, %msg, "Android running emulator listing failed; returning installed AVDs");
+        }
+    }
+
+    Ok((installed, running))
+}
+
+#[cfg(target_os = "linux")]
+fn linux_kvm_diagnostic() -> Option<String> {
+    std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/kvm")
+        .err()
+        .map(|err| {
+            format!(
+                "Linux KVM acceleration is unavailable (/dev/kvm: {err}). Enable virtualization and grant read/write access to /dev/kvm."
+            )
+        })
+}
+
+fn format_start_failure(avd_id: &str, reason: &str, kvm_hint: Option<&str>) -> String {
+    match kvm_hint {
+        Some(hint) => format!("failed to start Android Emulator '{avd_id}': {reason} ({hint})"),
+        None => format!("failed to start Android Emulator '{avd_id}': {reason}"),
+    }
+}
 
 fn emu_id(emu: &Emulator) -> String {
     emu.avd_id()
@@ -94,12 +192,19 @@ async fn connect_by_id(id: &str) -> Result<(String, EmulatorClient), String> {
 }
 
 /// Enumerate running Android Emulators merged with installed (stopped) AVDs.
+///
+/// # Errors
+/// Returns an actionable diagnostic if the Android SDK, emulator binary, or ADB
+/// tools are missing or misconfigured and no emulators/AVDs could be discovered.
 pub async fn list_emulators() -> Result<Vec<AndroidEmulatorInfo>, String> {
     let codecs = tokio::task::spawn_blocking(host_codecs)
         .await
         .map_err(|e| e.to_string())?;
-    let installed = android_emulator::list_avds().await.unwrap_or_default();
-    let running = android_emulator::list_emulators().await.unwrap_or_default();
+    let (avds_res, running_res) = tokio::join!(
+        android_emulator::list_avds(),
+        android_emulator::list_emulators()
+    );
+    let (installed, running) = resolve_discovery_results(avds_res, running_res)?;
 
     let mut by_id: BTreeMap<String, AndroidEmulatorInfo> = BTreeMap::new();
     for avd in installed {
@@ -189,7 +294,25 @@ pub async fn start_emulator(avd_id: String) -> Result<AndroidEmulatorInfo, Strin
         .clone()
 }
 
+async fn shutdown_spawned_emulator(id: &str, emu: Emulator) {
+    if let Ok(mut client) = emu.connect(Some(Duration::from_secs(2)), true).await
+        && let Err(err) = client.shutdown(Some(Duration::from_secs(5))).await
+    {
+        tracing::debug!(emulator_id = %id, %err, "graceful Android Emulator gRPC shutdown failed; falling back to kill");
+    }
+    if let Err(err) = emu.kill().await {
+        tracing::debug!(emulator_id = %id, %err, "Android Emulator process kill completed with non-fatal status");
+    }
+}
+
+fn take_spawned(id: &str) -> Option<(String, Emulator)> {
+    SPAWNED
+        .lock()
+        .take_matching(id, |emu| emu.avd_id() == Some(id) || emu.serial() == id)
+}
+
 async fn start_once(avd_id: String) -> Result<AndroidEmulatorInfo, String> {
+    let start_gen = SPAWNED.lock().generation();
     if let Some(info) = list_emulators()
         .await?
         .into_iter()
@@ -206,15 +329,40 @@ async fn start_once(avd_id: String) -> Result<AndroidEmulatorInfo, String> {
     if !std::path::Path::new("/dev/dri").exists() {
         cfg = cfg.with_extra_args(vec!["-gpu".into(), "swiftshader_indirect".into()]);
     }
-    let emu = cfg
-        .spawn()
-        .await
-        .map_err(|e| format!("failed to start Android Emulator '{avd_id}': {e}"))?;
-    let _ = emu
-        .connect(Some(Duration::from_secs(45)), true)
-        .await
-        .map_err(|e| format!("emulator '{avd_id}' gRPC did not become ready: {e}"))?;
-    SPAWNED.lock().insert(avd_id.clone(), emu);
+    let emu = cfg.spawn().await.map_err(|e| {
+        #[cfg(target_os = "linux")]
+        let kvm_hint = linux_kvm_diagnostic();
+        #[cfg(not(target_os = "linux"))]
+        let kvm_hint: Option<String> = None;
+        format_start_failure(&avd_id, &e.to_string(), kvm_hint.as_deref())
+    })?;
+    if let Err(e) = emu.connect(Some(Duration::from_secs(45)), true).await {
+        let _ = emu.kill().await;
+        #[cfg(target_os = "linux")]
+        let kvm_hint = linux_kvm_diagnostic();
+        #[cfg(not(target_os = "linux"))]
+        let kvm_hint: Option<String> = None;
+        return Err(format_start_failure(
+            &avd_id,
+            &format!("gRPC did not become ready: {e}"),
+            kvm_hint.as_deref(),
+        ));
+    }
+    let commit = SPAWNED
+        .lock()
+        .insert_if_current(start_gen, avd_id.clone(), emu);
+    match commit {
+        Ok(Some(replaced)) => {
+            shutdown_spawned_emulator(&avd_id, replaced).await;
+        }
+        Ok(None) => {}
+        Err(emu) => {
+            shutdown_spawned_emulator(&avd_id, emu).await;
+            return Err(format!(
+                "daemon is shutting down; cancelled Android Emulator '{avd_id}' startup"
+            ));
+        }
+    }
 
     list_emulators()
         .await?
@@ -223,16 +371,78 @@ async fn start_once(avd_id: String) -> Result<AndroidEmulatorInfo, String> {
         .ok_or_else(|| format!("emulator '{avd_id}' started but was not found"))
 }
 
-/// Gracefully shut down a running Android Emulator via gRPC.
+/// Gracefully shut down a running Android Emulator via gRPC, then ensure any
+/// DeskFleet-spawned process group/job is terminated.
 pub async fn stop_emulator(id: String) -> Result<(), String> {
-    let (resolved_id, mut client) = connect_by_id(&id).await?;
-    client
-        .shutdown(Some(Duration::from_secs(10)))
-        .await
-        .map_err(|e| format!("failed to stop emulator '{resolved_id}': {e}"))?;
-    SPAWNED.lock().remove(&resolved_id);
-    ROTATION_STEP.lock().remove(&resolved_id);
-    Ok(())
+    let connect_result = connect_by_id(&id).await;
+    match connect_result {
+        Ok((resolved_id, mut client)) => {
+            let shutdown_res = client
+                .shutdown(Some(Duration::from_secs(10)))
+                .await
+                .map_err(|e| format!("failed to stop emulator '{resolved_id}': {e}"));
+            let spawned = take_spawned(&resolved_id).or_else(|| take_spawned(&id));
+            ROTATION_STEP.lock().remove(&resolved_id);
+            match (shutdown_res, spawned) {
+                (Ok(()), Some((key, emu))) => {
+                    ROTATION_STEP.lock().remove(&key);
+                    if let Err(err) = emu.kill().await {
+                        tracing::debug!(emulator_id = %key, %err, "post-shutdown emulator kill returned non-fatal status");
+                    }
+                    Ok(())
+                }
+                (Ok(()), None) => Ok(()),
+                (Err(shutdown_err), Some((key, emu))) => {
+                    ROTATION_STEP.lock().remove(&key);
+                    emu.kill().await.map_err(|kill_err| {
+                        format!("{shutdown_err}; process kill also failed ({kill_err})")
+                    })
+                }
+                (Err(shutdown_err), None) => Err(shutdown_err),
+            }
+        }
+        Err(err) => {
+            if let Some((key, emu)) = take_spawned(&id) {
+                ROTATION_STEP.lock().remove(&key);
+                emu.kill().await.map_err(|kill_err| {
+                    format!(
+                        "failed to stop emulator '{key}': gRPC connect failed ({err}) and process kill failed ({kill_err})"
+                    )
+                })
+            } else {
+                Err(err)
+            }
+        }
+    }
+}
+
+/// Stop every DeskFleet-spawned Android Emulator process cleanly on daemon shutdown.
+///
+/// Returns the number of spawned emulators that were stopped.
+pub async fn stop_all_emulators() -> usize {
+    let spawned = SPAWNED.lock().drain_for_shutdown();
+    if spawned.is_empty() {
+        return 0;
+    }
+    let count = spawned.len();
+    {
+        let mut rotation = ROTATION_STEP.lock();
+        for (id, _) in &spawned {
+            rotation.remove(id);
+        }
+    }
+    let mut tasks = tokio::task::JoinSet::new();
+    for (id, emu) in spawned {
+        tasks.spawn(async move {
+            shutdown_spawned_emulator(&id, emu).await;
+        });
+    }
+    while let Some(res) = tasks.join_next().await {
+        if let Err(err) = res {
+            tracing::warn!(%err, "Android Emulator shutdown task failed");
+        }
+    }
+    count
 }
 
 /// Trigger a navigation/hardware action (`back`, `home`, `recents`, `power`, `rotate`).
@@ -302,10 +512,10 @@ struct FrameSlot {
 }
 
 pub(crate) struct EmulatorCapture {
-    emulator_id: String,
     slot: Arc<FrameSlot>,
     stop_flag: Arc<AtomicBool>,
     task: Option<tokio::task::JoinHandle<()>>,
+    orientation_lease: Option<LiveOrientationLease<'static>>,
     uploader: BgraFrameUploader,
     encoder: Option<Encoder>,
     retained: Option<Frame>,
@@ -349,17 +559,14 @@ impl EmulatorCapture {
             .into_inner();
 
         let uploader = BgraFrameUploader::new()?;
+        let orientation_lease = LIVE_ORIENTATION.acquire(resolved_id.clone());
         let slot = Arc::new(FrameSlot {
             latest: Mutex::new(None),
             error: Mutex::new(None),
             closed: AtomicBool::new(false),
         });
         let stop_flag = Arc::new(AtomicBool::new(false));
-        let (slot_bg, stop_bg, key) = (
-            Arc::clone(&slot),
-            Arc::clone(&stop_flag),
-            resolved_id.clone(),
-        );
+        let (slot_bg, stop_bg, key) = (Arc::clone(&slot), Arc::clone(&stop_flag), resolved_id);
 
         let task = runtime.spawn(async move {
             let start = Instant::now();
@@ -372,7 +579,7 @@ impl EmulatorCapture {
                             .map(|f| (f.width, f.height))
                             .unwrap_or((0, 0));
                         if w >= 2 && h >= 2 && img.image.len() == (w as usize) * (h as usize) * 4 {
-                            LIVE_LANDSCAPE.lock().insert(key.clone(), w > h);
+                            LIVE_ORIENTATION.set_landscape(&key, w > h);
                             let ts = if img.timestamp_us > 0 {
                                 img.timestamp_us.saturating_mul(1_000)
                             } else {
@@ -400,10 +607,10 @@ impl EmulatorCapture {
         let ceiling = config.bitrate_ceiling();
         let budget = CaptureBudget::initial(false, codec == Codec::PyroWave);
         Ok(Self {
-            emulator_id: resolved_id,
             slot,
             stop_flag,
             task: Some(task),
+            orientation_lease: Some(orientation_lease),
             uploader,
             encoder: None,
             retained: None,
@@ -536,7 +743,7 @@ impl EmulatorCapture {
             task.abort();
         }
         (self.encoder, self.retained) = (None, None);
-        LIVE_LANDSCAPE.lock().remove(&self.emulator_id);
+        self.orientation_lease.take();
         Ok(())
     }
 }
@@ -547,6 +754,7 @@ impl Drop for EmulatorCapture {
         if let Some(task) = self.task.take() {
             task.abort();
         }
+        self.orientation_lease.take();
     }
 }
 
@@ -582,6 +790,166 @@ fn rgba_to_even_bgra(width: u32, height: u32, mut rgba: Vec<u8>) -> (u32, u32, V
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn test_capture(emulator_id: &str) -> EmulatorCapture {
+        let budget = CaptureBudget::initial(false, false);
+        EmulatorCapture {
+            slot: Arc::new(FrameSlot {
+                latest: Mutex::new(None),
+                error: Mutex::new(None),
+                closed: AtomicBool::new(false),
+            }),
+            stop_flag: Arc::new(AtomicBool::new(false)),
+            task: None,
+            orientation_lease: Some(LIVE_ORIENTATION.acquire(emulator_id.to_owned())),
+            uploader: BgraFrameUploader::new().expect("test uploader"),
+            encoder: None,
+            retained: None,
+            dims: (0, 0),
+            codec: Codec::H264,
+            fps: 30.0,
+            bitrate: BitrateController::with_initial(2_000_000, budget.video_bps),
+            pending_keyframe: true,
+            last_ts_ns: 0,
+            origin: Instant::now(),
+        }
+    }
+
+    #[test]
+    fn spawned_registry_rejects_commit_after_shutdown_generation_advances() {
+        let mut registry: SpawnedRegistry<&str> = SpawnedRegistry::default();
+        let start_gen = registry.generation();
+
+        assert!(registry.drain_for_shutdown().is_empty());
+        assert_eq!(registry.generation(), start_gen + 1);
+
+        let err = registry
+            .insert_if_current(start_gen, "Pixel_API35".into(), "handle-1")
+            .expect_err("commit after shutdown must return handle for cleanup");
+        assert_eq!(err, "handle-1");
+        assert!(registry.drain_for_shutdown().is_empty());
+    }
+
+    #[test]
+    fn spawned_registry_drains_committed_emulators_on_shutdown() {
+        let mut registry: SpawnedRegistry<&str> = SpawnedRegistry::default();
+        let start_gen = registry.generation();
+
+        assert_eq!(
+            registry.insert_if_current(start_gen, "Pixel_API35".into(), "handle-1"),
+            Ok(None)
+        );
+        let drained = registry.drain_for_shutdown();
+        assert_eq!(drained, vec![("Pixel_API35".to_owned(), "handle-1")]);
+        assert!(registry.drain_for_shutdown().is_empty());
+    }
+
+    #[test]
+    fn format_start_failure_includes_kvm_hint_only_when_present() {
+        let plain = format_start_failure("Pixel_API35", "spawn failed", None);
+        assert_eq!(
+            plain,
+            "failed to start Android Emulator 'Pixel_API35': spawn failed"
+        );
+
+        let with_kvm = format_start_failure(
+            "Pixel_API35",
+            "spawn failed",
+            Some("Linux KVM acceleration is unavailable (/dev/kvm: Permission denied)"),
+        );
+        assert!(with_kvm.contains("/dev/kvm"));
+        assert!(with_kvm.contains("spawn failed"));
+    }
+
+    #[test]
+    fn resolve_discovery_surfaces_sdk_errors_but_treats_no_avds_as_empty() {
+        // Genuine empty state: SDK works, 0 AVDs, 0 running emulators.
+        let empty = resolve_discovery_results::<()>(Err(EmulatorError::NoAvdsFound), Ok(vec![]));
+        assert_eq!(empty.unwrap(), (vec![], vec![]));
+
+        // Missing SDK is surfaced as an actionable error.
+        let missing_sdk = resolve_discovery_results::<()>(
+            Err(EmulatorError::AndroidHomeNotFound),
+            Err(EmulatorError::AndroidHomeNotFound),
+        )
+        .unwrap_err();
+        assert!(missing_sdk.contains("ANDROID_HOME"));
+
+        // Missing emulator binary is surfaced even if ADB succeeds with no running emulators.
+        let missing_bin = resolve_discovery_results::<()>(
+            Err(EmulatorError::EmulatorToolNotFound(
+                "/bad/emulator/emulator".into(),
+            )),
+            Ok(vec![]),
+        )
+        .unwrap_err();
+        assert!(missing_bin.contains("/bad/emulator/emulator"));
+
+        // ADB failure with no AVDs is surfaced instead of swallowed.
+        let adb_err = resolve_discovery_results::<()>(
+            Err(EmulatorError::NoAvdsFound),
+            Err(EmulatorError::AdbError("adb server unreachable".into())),
+        )
+        .unwrap_err();
+        assert!(adb_err.contains("ADB"));
+
+        // Running emulators are still returned if AVD listing fails.
+        let partial_running = resolve_discovery_results(
+            Err(EmulatorError::EmulatorToolNotFound("/missing".into())),
+            Ok(vec!["running-1"]),
+        )
+        .unwrap();
+        assert_eq!(partial_running, (vec![], vec!["running-1"]));
+    }
+
+    #[test]
+    fn multi_viewer_stop_preserves_live_landscape_for_remaining_viewer() {
+        let id = "repro-multi-viewer-emu";
+        let cap1 = test_capture(id);
+        let cap2 = test_capture(id);
+        LIVE_ORIENTATION.set_landscape(id, true);
+
+        cap1.stop().unwrap();
+        assert_eq!(
+            LIVE_ORIENTATION.is_landscape(id),
+            Some(true),
+            "stopping viewer 1 clobbered LIVE_ORIENTATION while viewer 2 is still active"
+        );
+
+        drop(cap2);
+        assert_eq!(
+            LIVE_ORIENTATION.is_landscape(id),
+            None,
+            "dropping last viewer must clear LIVE_ORIENTATION"
+        );
+
+        // A late frame write after the last viewer leaves must not resurrect stale state.
+        LIVE_ORIENTATION.set_landscape(id, true);
+        assert_eq!(LIVE_ORIENTATION.is_landscape(id), None);
+    }
+
+    #[test]
+    fn drop_without_stop_cleans_up_live_landscape() {
+        let id = "repro-drop-cleanup-emu";
+        {
+            let _cap = test_capture(id);
+            LIVE_ORIENTATION.set_landscape(id, true);
+            assert_eq!(LIVE_ORIENTATION.is_landscape(id), Some(true));
+        }
+        assert_eq!(
+            LIVE_ORIENTATION.is_landscape(id),
+            None,
+            "dropping EmulatorCapture without stop() leaked stale LIVE_ORIENTATION entry"
+        );
+    }
+
+    #[tokio::test]
+    async fn stop_all_emulators_is_noop_when_none_spawned_and_advances_generation() {
+        let before = SPAWNED.lock().generation();
+        let stopped = stop_all_emulators().await;
+        assert_eq!(stopped, 0);
+        assert!(SPAWNED.lock().generation() > before);
+    }
 
     #[tokio::test]
     async fn concurrent_startup_retains_result_for_a_late_waiter_then_allows_retry() {

@@ -34,8 +34,11 @@ const sampleSessionContext: WindowHostContext = {
 }
 
 let activeShell: TestUiShellContext | undefined
+let activeWrapper: ReturnType<typeof mount> | undefined
 
 afterEach(async () => {
+  activeWrapper?.unmount()
+  activeWrapper = undefined
   await activeShell?.dispose()
   activeShell = undefined
 })
@@ -128,7 +131,7 @@ test("lists running and stopped AVDs, starts a stopped AVD, and triggers navigat
     onEvent: () => () => {},
   }
 
-  const wrapper = mount(SessionAndroidPreviewPanel, {
+  const wrapper = activeWrapper = mount(SessionAndroidPreviewPanel, {
     props: {
       hostMachine: sampleSessionContext.machine,
       desktop,
@@ -153,5 +156,127 @@ test("lists running and stopped AVDs, starts a stopped AVD, and triggers navigat
   await wrapper.get('[data-android-preview-stop]').trigger("click")
   await flushPromises()
   expect(stopAndroidEmulator).toHaveBeenCalledWith("Pixel_3_XL_31")
-  wrapper.unmount()
+})
+
+test("surfaces Android SDK discovery errors visibly instead of hiding them behind empty state", async () => {
+  const sdkError = "Android SDK not found. Install the Android SDK and emulator package or set ANDROID_HOME."
+  const desktop: DesktopMediaApi = {
+    target: async () => ({ id: "machine-1", name: "Dev Machine", online: true, desktop: true }),
+    capabilities: async () => ({ displays: [], audio: false }),
+    androidEmulators: async () => { throw new Error(sdkError) },
+    daemonVersion: async () => "0.37.0",
+    offer: async () => ({ sdp: "" }),
+    candidate: async () => {},
+    start: async () => {},
+    close: async () => {},
+    onEvent: () => () => {},
+  }
+
+  const wrapper = activeWrapper = mount(SessionAndroidPreviewPanel, {
+    props: {
+      hostMachine: sampleSessionContext.machine,
+      desktop,
+    },
+    global: {
+      plugins: [createPinia(), i18n],
+    },
+  })
+
+  await flushPromises()
+  const notice = wrapper.find("[data-error-notice]")
+  expect(notice.exists()).toBe(true)
+  expect(notice.text()).toContain(sdkError)
+  expect(wrapper.text()).not.toContain(i18n.global.t("androidPreview.noEmulators"))
+})
+
+test("recovers from an SDK discovery error when retry succeeds and shows empty state when SDK has no AVDs", async () => {
+  let failFirst = true
+  const desktop: DesktopMediaApi = {
+    target: async () => ({ id: "machine-1", name: "Dev Machine", online: true, desktop: true }),
+    capabilities: async () => ({ displays: [], audio: false }),
+    androidEmulators: async () => {
+      if (failFirst) {
+        failFirst = false
+        throw new Error("Android Emulator binary not found at '/bad/emulator'. Check ANDROID_HOME.")
+      }
+      return []
+    },
+    daemonVersion: async () => "0.37.0",
+    offer: async () => ({ sdp: "" }),
+    candidate: async () => {},
+    start: async () => {},
+    close: async () => {},
+    onEvent: () => () => {},
+  }
+
+  const wrapper = activeWrapper = mount(SessionAndroidPreviewPanel, {
+    props: {
+      hostMachine: sampleSessionContext.machine,
+      desktop,
+    },
+    global: {
+      plugins: [createPinia(), i18n],
+    },
+  })
+
+  await flushPromises()
+  expect(wrapper.get("[data-error-notice]").text()).toContain("Check ANDROID_HOME.")
+
+  await wrapper.get("[data-android-preview-retry]").trigger("click")
+  await flushPromises()
+  expect(wrapper.find("[data-error-notice]").exists()).toBe(false)
+  expect(wrapper.text()).toContain(i18n.global.t("androidPreview.noEmulators"))
+})
+
+test("does not let a stale relayDeniedReason override a subsequent SDK discovery error", async () => {
+  const running: AndroidEmulatorSummary = {
+    id: "DeskFleet_API35_arm64",
+    name: "DeskFleet API 35 arm64",
+    running: true,
+    pid: 89327,
+    serial: "emulator-5554",
+    grpcPort: 8554,
+    width: 1080,
+    height: 2400,
+    codecs: ["h264"],
+  }
+  const sdkError = "Android SDK not found. Install the Android SDK and emulator package or set ANDROID_HOME."
+  let callCount = 0
+  const desktop: DesktopMediaApi = {
+    target: async () => ({ id: "machine-1", name: "Dev Machine", online: true, desktop: true }),
+    capabilities: async () => ({ displays: [], audio: false }),
+    androidEmulators: async () => {
+      callCount += 1
+      if (callCount === 1) return [running]
+      throw new Error(sdkError)
+    },
+    daemonVersion: async () => "0.37.0",
+    offer: async () => { throw new Error("relay denied") },
+    connectionFailureReason: () => "turn_quota_exhausted",
+    candidate: async () => {},
+    start: async () => {},
+    close: async () => {},
+    onEvent: () => () => {},
+  }
+
+  const wrapper = activeWrapper = mount(SessionAndroidPreviewPanel, {
+    props: {
+      hostMachine: sampleSessionContext.machine,
+      desktop,
+    },
+    global: {
+      plugins: [createPinia(), i18n],
+    },
+  })
+
+  await flushPromises()
+  await wrapper.get('[data-android-emulator-item="DeskFleet_API35_arm64"]').trigger("click")
+  await flushPromises()
+
+  await wrapper.get("[data-android-preview-refresh]").trigger("click")
+  await flushPromises()
+
+  const notice = wrapper.get("[data-error-notice]")
+  expect(notice.text()).toContain(sdkError)
+  expect(notice.text()).not.toContain(i18n.global.t("errors.turn_quota_exhausted.title"))
 })
