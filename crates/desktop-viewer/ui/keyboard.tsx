@@ -1,5 +1,5 @@
-import { Scroll, Text, View } from "nsh";
-import { Button } from "nsh/base";
+import { Scroll, Text, View, type InputRef } from "nsh";
+import { Button, Input } from "nsh/base";
 import { t } from "nsh/i18n";
 import { store } from "./store";
 import type { LayoutEvent } from "./types";
@@ -77,13 +77,42 @@ export function HackerKeyboardPanel() {
 }
 
 export function MobileInputBar() {
-  const hasText = () => store.host.composingText.length > 0;
-  const displayText = () => {
-    const text = store.host.composingText;
-    if (text.length > 0) {
-      return store.host.inputSecure ? "•".repeat(Array.from(text).length) : text;
+  let inputRef: InputRef | null = null;
+  let sent = store.host.composingText;
+  let composing = false;
+  let pending: string | null = null;
+  let clearing = false;
+
+  const commit = (text: string) => {
+    if (clearing && !text.startsWith(sent)) {
+      clearing = false;
+      sent = text;
+      return;
     }
-    return t(store.host.inputSecure ? "passwordInputPlaceholder" : "inputBoxPlaceholder");
+    if (text.length < sent.length && sent.startsWith(text)) {
+      const removed = Array.from(sent.slice(text.length)).length;
+      sent = text;
+      for (let i = 0; i < removed; i++) store.emit({ type: "key", value: "Backspace" });
+      return;
+    }
+    const prevChars = Array.from(sent);
+    const nextChars = Array.from(text);
+    let shared = 0;
+    while (shared < prevChars.length && shared < nextChars.length && prevChars[shared] === nextChars[shared]) shared++;
+    const added = nextChars.slice(shared).join("");
+    sent = text;
+    if (added.length > 0) store.emit({ type: "text", value: added });
+  };
+
+  const clearInput = () => {
+    if (!inputRef || sent.length === 0) {
+      sent = "";
+      pending = null;
+      return;
+    }
+    clearing = true;
+    inputRef.setSelection(0, sent.length);
+    inputRef.insertText("");
   };
 
   return (
@@ -95,12 +124,48 @@ export function MobileInputBar() {
       <If when={store.host.inputSecure}>
         <Icon name="lock" size={14} />
       </If>
-      <Text
-        class={`flex-1 min-w-0 text-[14px] ${hasText() ? "text-foreground" : "text-muted-foreground"}`}
-        style={{ numberOfLines: 1, textOverflow: hasText() ? "ellipsis-start" : "ellipsis" }}
-      >
-        {displayText()}
-      </Text>
+      <Input
+        ref={(el: InputRef | null) => { inputRef = el; }}
+        class="flex-1 min-w-0 h-full text-[14px] text-foreground placeholder:text-muted-foreground"
+        defaultValue={store.host.composingText}
+        placeholder={t(store.host.inputSecure ? "passwordInputPlaceholder" : "inputBoxPlaceholder")}
+        masked={store.host.inputSecure}
+        autoFocus
+        autoCorrect={false}
+        autoCapitalize="none"
+        submitBehavior="submit"
+        pasteBehavior="report"
+        accessibilityLabel={t("systemKeyboard")}
+        onChange={(e: { value: string }) => {
+          if (composing) pending = e.value;
+          else commit(e.value);
+        }}
+        onCompositionChange={(e: { composing: boolean; text: string }) => {
+          composing = e.composing;
+          if (!e.composing && pending !== null) {
+            const next = pending;
+            pending = null;
+            commit(next);
+          }
+        }}
+        onPaste={(e: { text: string }) => {
+          if (e.text) store.emit({ type: "text", value: e.text });
+        }}
+        onKeyPress={(e: { key: string }) => {
+          if (e.key === "Backspace" && !composing && sent.length === 0) {
+            store.emit({ type: "key", value: "Backspace" });
+          }
+        }}
+        onSubmit={() => {
+          if (pending !== null) {
+            const next = pending;
+            pending = null;
+            commit(next);
+          }
+          store.emit({ type: "key", value: "Enter" });
+          clearInput();
+        }}
+      />
       <Btn variant="icon" title={t("hideKeyboard")} icon="close" onPress={() => store.emit({ type: "toggleKeyboard" })} />
     </View>
   );

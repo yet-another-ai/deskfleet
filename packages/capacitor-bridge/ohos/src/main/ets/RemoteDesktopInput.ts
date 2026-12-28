@@ -3,6 +3,7 @@ import { mapAsciiCharToDomCode, serializeTextCommitCommand } from './ViewerProto
 export interface ParsedControlEffect {
   type: string;
   boolValue: boolean;
+  stringValue: string;
   modifiers: [boolean, boolean, boolean, boolean];
   chordCodes: Array<string>;
   emitJson: string | null;
@@ -36,6 +37,7 @@ export function parseControlEffectsJson(effectsJson: string): Array<ParsedContro
       out.push({
         type,
         boolValue: val === true,
+        stringValue: typeof val === 'string' ? val : '',
         modifiers: mods,
         chordCodes,
         emitJson: type === 'emit' && val !== undefined ? JSON.stringify(val) : null,

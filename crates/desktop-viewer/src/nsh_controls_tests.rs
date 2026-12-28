@@ -3,8 +3,8 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use nsh_core::{
-    ApproxTextEngine, Bounds, EventKind, EventPayload, MountBatch, MountItem, NodeId, Points,
-    PressEvent, Size,
+    ApproxTextEngine, Bounds, EventKind, EventPayload, InputConfig, MountBatch, MountItem, NodeId,
+    PasteBehavior, PasteEvent, PayloadValue, Points, PressEvent, Size, SubmitBehavior,
 };
 use nsh_engine::{Engine, EngineConfig, MountSink};
 
@@ -30,6 +30,7 @@ fn connected(mobile: bool) -> ToolbarState {
 struct MountedTree {
     labels: HashMap<NodeId, String>,
     texts: HashMap<NodeId, String>,
+    inputs: HashMap<NodeId, InputConfig>,
     frames: HashMap<NodeId, Bounds<Points>>,
     errors: Vec<String>,
 }
@@ -41,6 +42,7 @@ impl MountedTree {
                 MountItem::Delete { id } => {
                     self.labels.remove(&id);
                     self.texts.remove(&id);
+                    self.inputs.remove(&id);
                     self.frames.remove(&id);
                 }
                 MountItem::AccessibilityLabel { id, label } => match label {
@@ -61,6 +63,9 @@ impl MountedTree {
                 },
                 MountItem::Text { id, text, .. } => {
                     self.texts.insert(id, text.text.to_string());
+                }
+                MountItem::Input { id, config } => {
+                    self.inputs.insert(id, *config);
                 }
                 MountItem::Frame { id, frame } => {
                     self.frames.insert(id, frame);
@@ -183,15 +188,6 @@ impl TsxHarness {
             .texts
             .values()
             .any(|t| t == wanted)
-    }
-
-    fn text_frame(&self, wanted: &str) -> Option<Bounds<Points>> {
-        let guard = self.tree.lock().expect("test tree lock");
-        let id = guard
-            .texts
-            .iter()
-            .find_map(|(&id, text)| (text == wanted).then_some(id))?;
-        guard.frames.get(&id).copied()
     }
 }
 
@@ -485,27 +481,117 @@ fn rotation_controls_dispatch_and_serialize_cleanly() {
 }
 
 #[test]
-fn mobile_input_bar_renders_placeholder_and_composing_text_with_nonzero_bounds() {
+fn mobile_input_bar_mounts_native_nsh_input_with_paste_typing_and_secure_mode() {
     let mut state = connected(true);
     state.keyboard_open = true;
-    let (harness, _actions) = mount_at(state, 390., 400.);
+    let (harness, actions) = mount_at(state, 390., 400.);
+    let input_id = harness
+        .find("System keyboard")
+        .expect("mobile input bar mounts native NSH Input");
+    let config = harness
+        .tree
+        .lock()
+        .unwrap()
+        .inputs
+        .get(&input_id)
+        .cloned()
+        .expect("mounted Input has InputConfig");
     let frame = harness
-        .text_frame("Type to send to remote desktop…")
-        .expect("mounted placeholder has frame");
+        .tree
+        .lock()
+        .unwrap()
+        .frames
+        .get(&input_id)
+        .copied()
+        .expect("mounted Input has frame");
     assert!(
-        frame.size.width.0 > 100. && frame.size.height.0 > 10.,
-        "placeholder bounds: {frame:?}"
+        frame.size.width.0 > 100. && frame.size.height.0 >= 40.,
+        "input bounds: {frame:?}"
     );
-    harness.update(|s| s.composing_text = "nihao".into());
-    assert!(harness.has_text("nihao"));
+    assert_eq!(config.placeholder, "Type to send to remote desktop…");
+    assert!(!config.secure);
+    assert!(config.auto_focus);
+    assert_eq!(config.paste_behavior, PasteBehavior::Report);
+    assert_eq!(config.submit(), SubmitBehavior::Submit);
 
-    harness.update(|s| {
-        s.input_secure = true;
-        s.composing_text.clear();
-    });
-    assert!(harness.has_text("Password input…"));
-    harness.update(|s| s.composing_text = "abc".into());
-    assert!(harness.has_text("•••"));
+    // Backspace on empty input forwards Backspace.
+    harness.engine.control().dispatch_event(
+        input_id,
+        EventKind::KeyPress,
+        EventPayload::Map(vec![("key", PayloadValue::Str("Backspace".into()))]),
+    );
+    // Native paste menu delivers text directly with newlines intact.
+    let mut paste = PasteEvent::default();
+    paste.text = "hello\nworld".into();
+    harness.engine.control().dispatch_event(
+        input_id,
+        EventKind::Paste,
+        EventPayload::Paste(Box::new(paste)),
+    );
+    // Typing and backspacing through the native input emits incremental commits.
+    harness.engine.control().dispatch_event(
+        input_id,
+        EventKind::ChangeText,
+        EventPayload::Text {
+            text: "ab".into(),
+            count: 1,
+        },
+    );
+    harness.engine.control().dispatch_event(
+        input_id,
+        EventKind::ChangeText,
+        EventPayload::Text {
+            text: "a".into(),
+            count: 2,
+        },
+    );
+    // Return submits Enter without blurring.
+    harness.engine.control().dispatch_event(
+        input_id,
+        EventKind::SubmitEditing,
+        EventPayload::Text {
+            text: "a".into(),
+            count: 2,
+        },
+    );
+    harness.settle();
+
+    assert_eq!(
+        *actions.lock().unwrap(),
+        [
+            ToolbarAction::Key("Backspace"),
+            ToolbarAction::Text("hello\nworld".into()),
+            ToolbarAction::Text("ab".into()),
+            ToolbarAction::Key("Backspace"),
+            ToolbarAction::Key("Enter"),
+        ]
+    );
+
+    // Switching to secure mode updates native masked state and placeholder.
+    harness.update(|s| s.input_secure = true);
+    let secure_cfg = harness
+        .tree
+        .lock()
+        .unwrap()
+        .inputs
+        .get(&input_id)
+        .cloned()
+        .expect("secure Input config");
+    assert!(secure_cfg.secure);
+    assert_eq!(secure_cfg.placeholder, "Password input…");
+
+    // Transient blur (e.g. closing an overlay popover or tapping a modifier key)
+    // does not dismiss the input bar; explicit close emits ToggleKeyboard.
+    actions.lock().unwrap().clear();
+    harness
+        .engine
+        .control()
+        .dispatch_event(input_id, EventKind::Blur, EventPayload::None);
+    harness.settle();
+    assert!(actions.lock().unwrap().is_empty());
+
+    harness.press("Hide keyboard");
+    assert_eq!(*actions.lock().unwrap(), [ToolbarAction::ToggleKeyboard]);
 }
 
 #[test]

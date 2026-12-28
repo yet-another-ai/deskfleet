@@ -52,7 +52,7 @@ pub enum CodecPreference {
     PyroWave,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(
     tag = "type",
     content = "value",
@@ -86,6 +86,7 @@ pub enum Action<Key, Chord> {
     SetPasteShift(bool),
     ToggleModifier(Key),
     Key(Key),
+    Text(String),
     /// One complete chord. Earlier codes are held while the last is pressed.
     Shortcut(Chord),
     ToggleFullscreen,
@@ -141,6 +142,7 @@ impl<Key, Chord> Action<Key, Chord> {
             Self::SetPasteShift(v) => Action::SetPasteShift(v),
             Self::ToggleModifier(k) => Action::ToggleModifier(map_key(k)),
             Self::Key(k) => Action::Key(map_key(k)),
+            Self::Text(text) => Action::Text(text),
             Self::Shortcut(c) => Action::Shortcut(map_chord(c)),
             Self::ToggleFullscreen => Action::ToggleFullscreen,
             Self::ToggleDrawer => Action::ToggleDrawer,

@@ -106,6 +106,7 @@ export struct RemoteDesktopView {
   private dragging: boolean = false;
   private pinchZoom: boolean = true;
   private fullscreen: boolean = deviceInfo.deviceType !== '2in1';
+  private keyboardOpen: boolean = false;
   private imeFocused: boolean = false;
   private imeVisible: boolean = false;
   private suppressImeChange: boolean = false;
@@ -123,8 +124,11 @@ export struct RemoteDesktopView {
   private readonly onKeyboardHeightChange = (heightPx: number): void => {
     const wasVisible = this.imeVisible;
     this.imeVisible = heightPx > 0;
-    if (wasVisible && !this.imeVisible && this.imeFocused) {
+    if (wasVisible && !this.imeVisible && (this.keyboardOpen || this.imeFocused)) {
+      this.keyboardOpen = false;
       this.focusVideoSurface();
+      this.dispatchAction('{"type":"keyboardHidden"}');
+      return;
     }
     this.refreshWindowInsets();
   };
@@ -295,7 +299,7 @@ export struct RemoteDesktopView {
     } catch {
       keyboardPx = 0;
     }
-    const remoteImePx = this.imeFocused ? keyboardPx : 0;
+    const remoteImePx = (this.keyboardOpen || this.imeFocused) ? keyboardPx : 0;
     const topVp = uiCtx.px2vp(topPx);
 
     if (this.inDrawer) {
@@ -335,8 +339,7 @@ export struct RemoteDesktopView {
   }
 
   private snapshotJson(): string {
-    const keyboardOpen = this.imeFocused && this.imeVisible;
-    return `{"ui":${this.ui.rawJson},"mobile":true,"paused":${this.paused},"reverseScroll":${this.reverseScroll},"clipboardSharing":${this.clipboardSharing},"fullscreen":${this.fullscreen},"canDrawer":${this.canDrawer},"drawer":${this.inDrawer},"dark":${this.ui.dark},"pinchZoom":${this.pinchZoom},"relativeMouse":${this.relativeMouse},"keyboardOpen":${keyboardOpen || this.imeFocused},"pasteShift":${this.input.pasteShift},"dragging":${this.dragging},"modifiers":${JSON.stringify(this.input.modifiers)},"insets":${JSON.stringify(this.insets)}}`;
+    return `{"ui":${this.ui.rawJson},"mobile":true,"paused":${this.paused},"reverseScroll":${this.reverseScroll},"clipboardSharing":${this.clipboardSharing},"fullscreen":${this.fullscreen},"canDrawer":${this.canDrawer},"drawer":${this.inDrawer},"dark":${this.ui.dark},"pinchZoom":${this.pinchZoom},"relativeMouse":${this.relativeMouse},"keyboardOpen":${this.keyboardOpen},"inputSecure":${this.input.secure},"pasteShift":${this.input.pasteShift},"dragging":${this.dragging},"modifiers":${JSON.stringify(this.input.modifiers)},"insets":${JSON.stringify(this.insets)}}`;
   }
 
   private publishControls(): void {
@@ -403,6 +406,10 @@ export struct RemoteDesktopView {
         }
         viewerSendChord(this.sessionId, effect.chordCodes);
       }
+      return;
+    }
+    if (kind === 'text') {
+      this.input.commitText(effect.stringValue);
       return;
     }
     if (kind === 'fullscreen') {
@@ -486,12 +493,8 @@ export struct RemoteDesktopView {
   }
 
   private setSoftKeyboardOpen(open: boolean): void {
-    if (open) {
-      this.resetImeBuffer();
-      try {
-        this.getUIContext().getFocusController().requestFocus('deskfleet_hidden_ime');
-      } catch {}
-    } else {
+    this.keyboardOpen = open;
+    if (!open) {
       this.focusVideoSurface();
     }
   }
@@ -545,7 +548,9 @@ export struct RemoteDesktopView {
   }
 
   private handleBackPress(): boolean {
-    if (this.imeFocused) {
+    if (this.keyboardOpen || this.imeFocused) {
+      this.keyboardOpen = false;
+      this.dispatchAction('{"type":"keyboardHidden"}');
       this.focusVideoSurface();
       return true;
     }
@@ -590,7 +595,7 @@ export struct RemoteDesktopView {
     if (!this.input.enabled || this.destroyed) {
       return;
     }
-    if (!this.imeFocused && this.controlsHandle !== 0 && viewerControlsOwnFocus(this.controlsHandle)) {
+    if (this.keyboardOpen || (!this.imeFocused && this.controlsHandle !== 0 && viewerControlsOwnFocus(this.controlsHandle))) {
       return;
     }
     const domCode = mapOhosKeyCodeToDomCode(event.keyCode);
@@ -615,7 +620,7 @@ export struct RemoteDesktopView {
     const bit = this.mouseButtonBit(event.button);
 
     if (event.action === MouseAction.Press && bit !== 0) {
-      if (this.input.enabled && !this.imeFocused) {
+      if (this.input.enabled && !this.keyboardOpen && !this.imeFocused) {
         this.focusVideoSurface();
       }
       const wasEmpty = this.heldMouseMask === 0;
@@ -655,7 +660,7 @@ export struct RemoteDesktopView {
     }
     const uiCtx = this.getUIContext();
     const cancelled = event.type === TouchType.Cancel;
-    if (event.type === TouchType.Down && this.input.enabled && !this.imeFocused) {
+    if (event.type === TouchType.Down && this.input.enabled && !this.keyboardOpen && !this.imeFocused) {
       this.focusVideoSurface();
     }
     let count = 0;

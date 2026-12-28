@@ -253,11 +253,12 @@ fn remote_text_input_focus_auto_opens_respects_dismissal_and_auto_closes() {
         ])
     );
 
-    // Manual hide sets dismissed=true and prevents passive re-opening, while an explicit click (activated=true) re-opens.
+    // Manual hide sets dismissed=true, closes the keyboard, and prevents passive re-opening, while an explicit click (activated=true) re-opens.
     assert_eq!(
         effects(&state, ToolbarAction::KeyboardHidden),
         json!([
-            {"type":"textFocus","value":{"remoteFocused":true,"secure":true,"autoOpened":false,"dismissed":true}}
+            {"type":"textFocus","value":{"remoteFocused":true,"secure":true,"autoOpened":false,"dismissed":true}},
+            {"type":"keyboard","value":false}
         ])
     );
     state["keyboardOpen"] = json!(false);
@@ -299,6 +300,20 @@ fn remote_text_input_focus_auto_opens_respects_dismissal_and_auto_closes() {
         json!([
             {"type":"textFocus","value":{"remoteFocused":false,"secure":false,"autoOpened":false,"dismissed":false}}
         ])
+    );
+
+    // Mobile text commits forward only when mobile and input is enabled.
+    assert_eq!(
+        effects(&window(true), ToolbarAction::Text("你好".into())),
+        json!([{"type":"text","value":"你好"}])
+    );
+    assert_eq!(
+        effects(&window(true), ToolbarAction::Text(String::new())),
+        json!([])
+    );
+    assert_eq!(
+        effects(&window(false), ToolbarAction::Text("你好".into())),
+        json!([])
     );
 }
 

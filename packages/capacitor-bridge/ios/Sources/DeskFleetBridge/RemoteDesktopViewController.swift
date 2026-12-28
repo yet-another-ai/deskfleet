@@ -88,6 +88,7 @@ final class RemoteDesktopViewController: UIViewController, UISheetPresentationCo
     private var reverseScroll = false
     private var clipboardSharing = true
     private var autoKeyboard = true
+    private var keyboardOpen = false
     private var inputSecure = false
     private var composingText = ""
     private var textFocus = RemoteDesktopControlState.defaultTextFocus
@@ -150,17 +151,7 @@ final class RemoteDesktopViewController: UIViewController, UISheetPresentationCo
         keyboard.canForwardShortcut = { [weak self] in self?.inputEnabled == true }
         keyboard.isModifierShortcut = { [weak self] text in self?.modifiers.code(for: text) != nil }
         controls.action = { [weak self] action in self?.handleAction(action) }
-        keyboard.sendText = { [weak self] text in
-            guard let self, self.inputEnabled else { return }
-            if let code = self.modifiers.code(for: text) {
-                self.pressKey(code)
-            } else {
-                self.releaseInput(forTyping: true)
-                let mac = self.state["platform"] as? String == "darwin"
-                self.send(["type": "text", "text": text, "pasteCode": mac ? "MetaLeft" : "ControlLeft", "pasteShift": !mac && self.terminalPaste, "secure": self.inputSecure])
-                self.updateControls()
-            }
-        }
+        keyboard.sendText = { [weak self] text in self?.sendText(text) }
         keyboard.sendKey = { [weak self] code in self?.pressKey(code) }
         keyboard.composingTextChanged = { [weak self] text in
             guard let self, self.composingText != text else { return }
@@ -270,7 +261,7 @@ final class RemoteDesktopViewController: UIViewController, UISheetPresentationCo
         state["inputReady"] = false
         resetSession()
         releaseInput()
-        keyboard.resignFirstResponder()
+        closeKeyboardSilently()
         updateHardwareFocus()
         detachWindow()
     }
@@ -298,7 +289,7 @@ final class RemoteDesktopViewController: UIViewController, UISheetPresentationCo
             resetSession()
             updateHardwareFocus()
             releaseInput()
-            keyboard.resignFirstResponder()
+            closeKeyboardSilently()
             updateControls()
         }
         updateDisplayLink()
@@ -309,14 +300,14 @@ final class RemoteDesktopViewController: UIViewController, UISheetPresentationCo
         let activeInput = viewerVisible && inputEnabled && view.window?.isKeyWindow == true
             && view.window?.windowScene?.activationState == .foregroundActive
         if let pointer { configurePointer(pointer, activeInput, reverseScroll) }
-        let capture = activeInput && !keyboard.isFirstResponder && !controls.ownsKeyboardFocus
+        let capture = activeInput && !keyboardOpen && !keyboard.isFirstResponder && !controls.ownsKeyboardFocus
         if capture && !metalView.isFirstResponder { metalView.becomeFirstResponder() }
         if !capture && metalView.isFirstResponder { metalView.resignFirstResponder() }
     }
 
     private var controlState: RemoteDesktopControlState {
         RemoteDesktopControlState(ui: state, relativeMouse: relative, paused: paused, dragging: dragLocked,
-                                  keyboardOpen: keyboard.isFirstResponder, autoKeyboard: autoKeyboard,
+                                  keyboardOpen: keyboardOpen, autoKeyboard: autoKeyboard,
                                   inputSecure: inputSecure, composingText: composingText, textFocus: textFocus,
                                   pasteShift: terminalPaste, modifiers: modifiers,
                                   reverseScroll: reverseScroll, clipboardSharing: clipboardSharing,
@@ -327,8 +318,22 @@ final class RemoteDesktopViewController: UIViewController, UISheetPresentationCo
 
     private func closeKeyboardSilently() {
         suppressingKeyboardDismiss = true
+        keyboardOpen = false
         keyboard.resignFirstResponder()
+        viewIfLoaded?.endEditing(true)
         suppressingKeyboardDismiss = false
+    }
+
+    private func sendText(_ text: String) {
+        guard inputEnabled else { return }
+        if let code = modifiers.code(for: text) {
+            pressKey(code)
+        } else {
+            releaseInput(forTyping: true)
+            let mac = state["platform"] as? String == "darwin"
+            send(["type": "text", "text": text, "pasteCode": mac ? "MetaLeft" : "ControlLeft", "pasteShift": !mac && terminalPaste, "secure": inputSecure])
+            updateControls()
+        }
     }
 
     func applyRemoteTextInputFocus(_ payload: String) {
@@ -375,6 +380,8 @@ final class RemoteDesktopViewController: UIViewController, UISheetPresentationCo
                 guard let codes = effect["value"] as? [String], !codes.isEmpty else { continue }
                 releaseInput(forTyping: true)
                 sendChord(codes)
+            case "text":
+                if let text = effect["value"] as? String { sendText(text) }
             case "fullscreen":
                 fullscreen = effect["value"] as? Bool == true
                 setNeedsStatusBarAppearanceUpdate()
@@ -385,8 +392,9 @@ final class RemoteDesktopViewController: UIViewController, UISheetPresentationCo
                     onToggleDrawer?(target)
                 }
             case "keyboard":
-                if effect["value"] as? Bool == true { keyboard.becomeFirstResponder() }
-                else { closeKeyboardSilently() }
+                let open = effect["value"] as? Bool == true
+                keyboardOpen = open
+                if !open { closeKeyboardSilently() }
             case "keyboardSecure":
                 inputSecure = effect["value"] as? Bool == true
                 keyboard.configure(secure: inputSecure)
@@ -445,7 +453,7 @@ final class RemoteDesktopViewController: UIViewController, UISheetPresentationCo
 
     @objc private func handleFocusLost() {
         releaseInput()
-        keyboard.resignFirstResponder()
+        closeKeyboardSilently()
         updateControls()
         metalView?.resignFirstResponder()
         if let pointer { configurePointer(pointer, false, reverseScroll) }
@@ -527,7 +535,7 @@ final class RemoteDesktopViewController: UIViewController, UISheetPresentationCo
         state["inputReady"] = false
         resetSession()
         releaseInput()
-        keyboard.resignFirstResponder()
+        closeKeyboardSilently()
         if !closeSent { closeSent = true; sendTouch(7, 0, 0, 0, 0) }
         detachWindow()
         dismiss(animated: false)
@@ -563,6 +571,7 @@ final class RemoteDesktopViewController: UIViewController, UISheetPresentationCo
 
     private func resetSession() {
         textFocus = RemoteDesktopControlState.defaultTextFocus
+        keyboardOpen = false
         inputSecure = false
         composingText = ""
         keyboard.reset(clearPreview: true)

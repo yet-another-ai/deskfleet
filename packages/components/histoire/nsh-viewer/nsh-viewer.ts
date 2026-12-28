@@ -31,7 +31,7 @@ export interface StreamStats {
 export type ToolbarAction =
   | { type: "releaseInput" | "toggleControl" | "toggleMouseMode" | "toggleDrag" | "syncClipboard" | "close" | "toggleKeyboard" | "toggleFullscreen" | "toggleDrawer" | "resetZoom" | "secureAttention" | "reconnect" | "disconnect" }
   | { type: "setAutoKeyboard" | "setPasteShift" | "setControl" | "setAudioMuted" | "setReverseScroll" | "setClipboardSharing" | "setPinchZoom"; value: boolean }
-  | { type: "toggleModifier" | "key"; value: string }
+  | { type: "toggleModifier" | "key" | "text"; value: string }
   | { type: "shortcut"; value: readonly string[] }
   | { type: "selectDisplay"; value: number }
   | { type: "selectCodec"; value: CodecPreference }
