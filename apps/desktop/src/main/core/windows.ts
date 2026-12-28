@@ -85,10 +85,9 @@ export function createDesktopWindows(
     })
   }
 
-  /** Hides the client to the tray; the renderer keeps running. */
+  /** Hides the main window; the renderer and Dock icon stay alive. */
   function hideMainWindow(): void {
     mainWindow?.hide()
-    app.dock?.hide()
   }
 
   function createMainWindow(): BrowserWindow {
@@ -155,8 +154,6 @@ export function createDesktopWindows(
   async function showMainWindow(hash = ""): Promise<void> {
     applySeasonalDockIcon()
     refreshTrayIcon()
-    // The Dock icon is visible only while a window is.
-    await app.dock?.show()
     if (lifecycle.quitting) return
     const entrypoint = resolveRendererEntrypoint(app.isPackaged, process.env.DESKFLEET_RENDERER_URL)
     if (mainWindow && !mainWindow.isDestroyed()) {
@@ -164,8 +161,6 @@ export function createDesktopWindows(
       const needsDocument = mainWindow === startupWindow || !!hash
       startupWindow = null
       if (needsDocument) void mainWindow.loadURL(`${entrypoint.url}${hash}`)
-      // Hiding the Dock icon resets macOS focus, which otherwise tabs into the first control on show.
-      if (!mainWindow.isVisible()) mainWindow.webContents.focus()
       mainWindow.show()
       mainWindow.focus()
       return
