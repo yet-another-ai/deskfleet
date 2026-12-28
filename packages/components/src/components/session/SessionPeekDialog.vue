@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { Folder, FolderOpen, GitBranch, Laptop } from "@lucide/vue"
-import { usePreferredReducedMotion } from "@vueuse/core"
+import { useEventListener, usePreferredReducedMotion } from "@vueuse/core"
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useId, useTemplateRef, watch, type Component } from "vue"
 import { useI18n } from "vue-i18n"
 import { useAccountSession } from "../../composables/useAccountSession.ts"
@@ -30,7 +30,8 @@ const props = withDefaults(defineProps<{
   online?: boolean
   actions?: readonly SessionPeekAction[]
   initialPreview?: SessionConversationPreview | null
-}>(), { online: true })
+  openingPointerId?: number | null
+}>(), { online: true, openingPointerId: null })
 
 const emit = defineEmits<{ close: [] }>()
 
@@ -54,6 +55,32 @@ const error = ref<string | null>(null)
 const preview = shallowRef<SessionConversationPreview | null>(props.initialPreview ?? null)
 let opener: HTMLElement | null = null
 let alive = true
+let activeOpeningPointer: number | null = props.openingPointerId ?? null
+let ignoreOpeningReleaseUntil = 0
+let swallowNextOpeningClick = false
+
+function isOpeningReleaseActive(): boolean {
+  return activeOpeningPointer !== null || performance.now() <= ignoreOpeningReleaseUntil
+}
+function releaseOpeningPointer(event: PointerEvent): void {
+  if (activeOpeningPointer === null || event.pointerId !== activeOpeningPointer) return
+  activeOpeningPointer = null
+  ignoreOpeningReleaseUntil = performance.now() + 400
+  swallowNextOpeningClick = true
+}
+useEventListener(window, "pointerup", releaseOpeningPointer, { capture: true })
+useEventListener(window, "pointercancel", releaseOpeningPointer, { capture: true })
+useEventListener(window, "pointerdown", () => {
+  activeOpeningPointer = null
+  ignoreOpeningReleaseUntil = 0
+  swallowNextOpeningClick = false
+}, { capture: true })
+useEventListener(window, "click", event => {
+  if (activeOpeningPointer === null && !(swallowNextOpeningClick && performance.now() <= ignoreOpeningReleaseUntil)) return
+  swallowNextOpeningClick = false
+  event.preventDefault()
+  event.stopPropagation()
+}, { capture: true })
 
 const targetState = computed(() => props.machineId ? runtimes?.opened.get(props.machineId)?.state : undefined)
 const targetAgents = computed(() => targetState.value
@@ -91,7 +118,12 @@ function runAction(action: SessionPeekAction): void {
   emit("close")
   action.run()
 }
+function handleCancel(): void {
+  if (isOpeningReleaseActive()) return
+  requestClose()
+}
 function handleDialogClick(event: MouseEvent): void {
+  if (isOpeningReleaseActive()) return
   const el = dialogEl.value
   if (!el || event.target !== el || (typeof HTMLDialogElement !== "undefined" && "closedBy" in HTMLDialogElement.prototype)) return
   const r = el.getBoundingClientRect()
@@ -135,7 +167,7 @@ onBeforeUnmount(() => {
     data-session-peek-dialog
     :aria-labelledby="titleId"
     :style="{ opacity: progress, transform: `scale(${0.94 + 0.06 * progress})` }"
-    @cancel.prevent="requestClose"
+    @cancel.prevent="handleCancel"
     @close="!closing && ((closing = true), finishClose())"
     @click="handleDialogClick"
     @keydown.escape.prevent="requestClose"

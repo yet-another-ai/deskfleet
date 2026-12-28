@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { Archive } from "@lucide/vue"
-import { computed, type HTMLAttributes } from "vue"
+import { computed } from "vue"
 import { useI18n } from "vue-i18n"
 import { useRouter, type RouteLocationRaw } from "vue-router"
 import { useAccountSession } from "../../composables/useAccountSession.ts"
@@ -27,7 +27,6 @@ const props = withDefaults(defineProps<{
   projectWorker?: boolean
   depth?: 0 | 1 | 2
   to: RouteLocationRaw
-  dragSource?: HTMLAttributes
   unreadOverride?: SessionUnreadKind | boolean
   workingOverride?: SessionActivity | "archiving" | false
 }>(), {
@@ -81,7 +80,6 @@ const openFromPeek = () => pushMachineRoute(router, account, props.machineId, pr
         :to="to"
         :label="label"
         :depth="depth"
-        :drag-source="dragSource"
       >
         <template #trailing>
           <SessionPullRequestIndicators :machine-id="machineId" :session-id="session.id" />

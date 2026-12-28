@@ -56,6 +56,7 @@ test("long-press opens scrollable peek preview without navigating or marking rea
   vi.useFakeTimers()
   const { router, haptic, readConversationPreview, openSpy, markReadSpy, link } = await renderRow()
 
+  expect(link.attributes("draggable")).toBe("false")
   link.element.dispatchEvent(pointer("pointerdown", 40, 40))
   await vi.advanceTimersByTimeAsync(500)
   await flushPromises()
@@ -122,4 +123,32 @@ test("quick click navigates directly and desktop right-click still opens the con
   await link.trigger("click")
   await flushPromises()
   expect(router.currentRoute.value.params.sessionId).toBe("30")
+})
+
+test("releasing the opening long-press keeps peek open on light-dismiss cancel and swallows accidental action click", async () => {
+  vi.useFakeTimers()
+  const { router, link } = await renderRow()
+
+  link.element.dispatchEvent(pointer("pointerdown", 10, 720))
+  await vi.advanceTimersByTimeAsync(500)
+  await flushPromises()
+
+  const dialog = page().get("[data-session-peek-dialog]")
+  // Lifting the opening finger on the backdrop triggers closedby="any" cancel and a synthetic click.
+  dialog.element.dispatchEvent(pointer("pointerup", 10, 720))
+  dialog.element.dispatchEvent(new Event("cancel", { cancelable: true }))
+  dialog.get('[data-peek-action="open"]').element.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }))
+  await vi.advanceTimersByTimeAsync(600)
+  await flushPromises()
+
+  expect(page().find("[data-session-peek-dialog]").exists()).toBe(true)
+  expect(router.currentRoute.value.params.sessionId).toBe("10")
+
+  // A fresh tap on the backdrop dismisses cleanly.
+  dialog.element.dispatchEvent(pointer("pointerdown", 10, 720))
+  dialog.element.dispatchEvent(pointer("pointerup", 10, 720))
+  dialog.element.dispatchEvent(new Event("cancel", { cancelable: true }))
+  await vi.advanceTimersByTimeAsync(1000)
+  await flushPromises()
+  expect(page().find("[data-session-peek-dialog]").exists()).toBe(false)
 })

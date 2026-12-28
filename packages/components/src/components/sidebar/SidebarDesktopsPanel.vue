@@ -5,7 +5,6 @@ import { useI18n } from "vue-i18n"
 import { RouterLink, useRoute, useRouter } from "vue-router"
 import { useAccountSession } from "../../composables/useAccountSession.ts"
 import { useOpenInNewWindow } from "../../composables/useOpenInNewWindow.ts"
-import { machineOrderGroup, useSidebarOrder } from "../../composables/useSidebarOrder.ts"
 import { pushMachineRoute } from "../../services/workspace-agent-navigation.ts"
 import { useFleetStore } from "../../stores/fleet.ts"
 import UiButton from "../common/UiButton.vue"
@@ -20,12 +19,11 @@ const router = useRouter()
 const account = useAccountSession()
 const newWindow = useOpenInNewWindow()
 const fleet = useFleetStore()
-const sidebarOrder = useSidebarOrder()
 const canOpenControlWindow = computed(() => newWindow.canOpen())
 
 const machines = computed(() => {
   if (account) {
-    return sidebarOrder.ordered(machineOrderGroup, account.machines.value.filter(m => m.teamId === account.teamId.value)).map(m => ({
+    return account.machines.value.filter(m => m.teamId === account.teamId.value).map(m => ({
       id: m.id,
       name: m.name,
       online: m.online,
@@ -33,7 +31,7 @@ const machines = computed(() => {
       desktop: m.capabilities.desktop === true,
     }))
   }
-  return sidebarOrder.ordered(machineOrderGroup, fleet.machines).map(m => ({
+  return fleet.machines.map(m => ({
     id: m.id,
     name: m.name,
     online: m.online,

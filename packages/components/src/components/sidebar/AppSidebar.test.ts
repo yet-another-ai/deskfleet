@@ -1,7 +1,7 @@
 import { flushPromises, mount, type VueWrapper } from "@vue/test-utils"
 import { createPinia, disposePinia, setActivePinia } from "pinia"
 import { afterEach, expect, test, vi } from "vitest"
-import { computed, shallowReactive } from "vue"
+import { shallowReactive } from "vue"
 import { createMemoryHistory, createRouter } from "vue-router"
 import { getClient } from "@deskfleet/client/platform"
 import type { DeskfleetDesktopApi } from "@deskfleet/client/desktop-api"
@@ -10,7 +10,6 @@ import { accountSessionKey, createAccountSession, type AccountSession } from "..
 import { machineRuntimesKey, type MachineRuntime, type MachineRuntimes } from "../../composables/useMachineRuntimes.ts"
 import { platformClientKey } from "../../composables/usePlatformClient.ts"
 import { createSidebarFilter } from "../../composables/useSidebarFilter.ts"
-import { createSidebarOrder } from "../../composables/useSidebarOrder.ts"
 import { createSidebarPanel } from "../../composables/useSidebarPanel.ts"
 import { useWorkspaceAgentMode } from "../../services/workspace-agent-navigation.ts"
 import { useAgentSessionsStore } from "../../stores/agent-sessions.ts"
@@ -228,7 +227,6 @@ test("preserves refresh click dispatch and catalogLoading disabled state without
     opened: shallowReactive(new Map([["m1", runtime]])),
     sidebarScrollTop: 0,
     sidebarFilter: createSidebarFilter(),
-    sidebarOrder: createSidebarOrder(computed(() => "test")),
     sidebarPanel: createSidebarPanel(),
     open: vi.fn(() => runtime),
   } as unknown as MachineRuntimes

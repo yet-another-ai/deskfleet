@@ -7,12 +7,10 @@ import { usePlatformClient } from "../composables/usePlatformClient.ts"
 import { createHiddenWorkspaces } from "../composables/useHiddenWorkspaces.ts"
 import { createSidebarFilter } from "../composables/useSidebarFilter.ts"
 import { createSidebarFolders } from "../composables/useSidebarFolders.ts"
-import { createSidebarOrder } from "../composables/useSidebarOrder.ts"
 import { createSidebarPanel, panelForRouteName } from "../composables/useSidebarPanel.ts"
 import { createShellScope, resolveInitialWindowDescriptor } from "../services/shell-scope.ts"
 
 export const useLayoutStore = defineStore("layout", () => {
-  const sidebarOrder = markRaw(createSidebarOrder())
   const hiddenWorkspaces = markRaw(createHiddenWorkspaces())
   const sidebarFolders = markRaw(createSidebarFolders())
   const initialDescriptor = resolveInitialWindowDescriptor(
@@ -79,7 +77,6 @@ export const useLayoutStore = defineStore("layout", () => {
     conversationPath,
     sessionContext,
     sidebarFilter,
-    sidebarOrder,
     hiddenWorkspaces,
     sidebarFolders,
     sidebarPanel,

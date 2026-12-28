@@ -20,7 +20,6 @@ import { createHiddenWorkspaces, HIDDEN_WORKSPACES_STORAGE_KEY } from "../../com
 import { SIDEBAR_COLLAPSED_FOLDERS_STORAGE_KEY } from "../../composables/useSidebarFolders.ts"
 import { machineRuntimesKey, type MachineRuntimes } from "../../composables/useMachineRuntimes.ts"
 import { createSidebarFilter } from "../../composables/useSidebarFilter.ts"
-import { createSidebarOrder } from "../../composables/useSidebarOrder.ts"
 import { createSidebarPanel } from "../../composables/useSidebarPanel.ts"
 import type { GithubPullRequest } from "@deskfleet/client/central"
 import type { SystemStatus } from "@deskfleet/client/system"
@@ -837,7 +836,6 @@ test("two machines with same-name and same-id workspaces keep hidden state and m
     opened: new Map([["machine-a", {} as never], ["machine-b", {} as never]]),
     sidebarScrollTop: 0,
     sidebarFilter: createSidebarFilter(),
-    sidebarOrder: createSidebarOrder("team-1"),
     sidebarPanel: createSidebarPanel(),
     hiddenWorkspaces: createHiddenWorkspaces("team-1"),
     open: vi.fn(),
