@@ -290,9 +290,13 @@ both client projections. It allows five seconds for matching workspaces,
 Session summaries, unread and archive flags and contiguous events. It never
 requests a refresh. During failover the clock starts when the old socket
 closes and includes route replacement and pending RPC settlement. A silent
-link first needs a ten-second wake probe or a heartbeat check after sixty
-seconds of inactivity. A separate renderer test checks catalog writes on
-each registration after a failed desktop target read.
+link first needs a ten-second wake probe or the next twenty-second heartbeat
+to arm that same ten-second probe. Unfocused desktop hosts still probe;
+OS-suspended hosts skip heartbeats and discard in-flight probe deadlines until
+resume. The chaos half-open scenario reports detection, replacement-socket
+readiness and projection convergence separately and keeps fault-to-ready within
+one heartbeat plus probe. A separate renderer test checks catalog writes on each
+registration after a failed desktop target read.
 
 Inspect `performance.getEntriesByName("deskfleet.sync")` in a foreground
 viewer. The bounded measures contain the page size, result, network read,

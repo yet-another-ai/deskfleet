@@ -250,6 +250,7 @@ export function provideCentralAccount(
         ...desktopCentralTransport,
         suspendEpoch: () => suspendEpoch,
         isForeground: () => !suspended && hasFocusedWindow(),
+        isSuspended: () => suspended,
         account,
         persist: next => saveAccount(path, next),
         authorize: target => authorize(target, options.openAuthorization ?? shell.openExternal, authCallback),

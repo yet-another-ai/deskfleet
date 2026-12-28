@@ -73,6 +73,11 @@ export interface HttpCentralOptions extends CentralTransport {
   openExternal?: (url: string) => Promise<unknown>
   /** Host-supplied foreground check for runtimes without a browser `document` (e.g. Electron main). */
   isForeground?: () => boolean
+  /**
+   * Host sleep (e.g. Electron `powerMonitor` suspend). Distinct from window focus:
+   * unfocused desktop hosts keep probing; sleeping hosts must not.
+   */
+  isSuspended?: () => boolean
   /** Observes external credential changes across native WebViews sharing storage. */
   subscribeAccount?: (listener: (account: SavedAccount) => void) => () => void
 }
@@ -136,7 +141,8 @@ export class HttpCentralClient implements CentralApi, SiteAdministrationApi {
     // A resumed page must prove the link is alive instead of waiting for a tick.
     const fresh = Date.now() - this.#lastReceived <= IDLE_TIMEOUT_MS
     if (socket.readyState === WebSocket.CONNECTING && fresh) return
-    if (socket.readyState === WebSocket.OPEN && fresh) { this.#probeLink(socket); return }
+    // Resume always takes a fresh 10s budget, even if a heartbeat probe is mid-flight.
+    if (socket.readyState === WebSocket.OPEN && fresh) { this.#probeLink(socket, true); return }
     this.#stale(socket, 0)
   }
   readonly #visibility = (): void => {
@@ -148,6 +154,8 @@ export class HttpCentralClient implements CentralApi, SiteAdministrationApi {
   }
   readonly #background = (): void => {
     this.#backgrounded = true
+    // Drop a heartbeat probe started while visible. Resume arms a fresh one.
+    clearTimeout(this.#probeTimer); this.#probeTimer = undefined
   }
   readonly #pageShow = (event: PageTransitionEvent): void => {
     // Initial page load is not recovery; only a restored document needs a probe.
@@ -158,13 +166,19 @@ export class HttpCentralClient implements CentralApi, SiteAdministrationApi {
    * dead. Probe before replacing it so the server never holds two viewer
    * connections that both deliver the same event.
    */
-  #probeLink(socket: CentralSocket): void {
-    if (this.#probeTimer || this.#socket !== socket) return
+  #probeLink(socket: CentralSocket, restart = false): void {
+    if (this.#socket !== socket) return
+    if (this.#probeTimer) {
+      if (!restart) return
+      clearTimeout(this.#probeTimer); this.#probeTimer = undefined
+    }
     const received = this.#lastReceived
     try { socket.send(JSON.stringify({ type: "ping" })) }
     catch { this.#stale(socket, 0); return }
     this.#probeTimer = setTimeout(() => {
       this.#probeTimer = undefined
+      // A probe started before sleep or background must not replace the socket.
+      if (!this.#canProbeHeartbeat()) return
       if (this.#socket === socket && this.#lastReceived === received) this.#stale(socket, 0)
     }, PROBE_TIMEOUT_MS)
   }
@@ -310,6 +324,13 @@ export class HttpCentralClient implements CentralApi, SiteAdministrationApi {
   }
   #isForeground(): boolean {
     if (this.#options.isForeground && !this.#options.isForeground()) return false
+    if (this.#backgrounded) return false
+    if (typeof document !== "undefined" && document.visibilityState === "hidden") return false
+    return true
+  }
+  /** Pages/hosts that cannot answer pings. Unfocused desktop windows keep probing. */
+  #canProbeHeartbeat(): boolean {
+    if (this.#options.isSuspended?.()) return false
     if (this.#backgrounded) return false
     if (typeof document !== "undefined" && document.visibilityState === "hidden") return false
     return true
@@ -756,12 +777,19 @@ export class HttpCentralClient implements CentralApi, SiteAdministrationApi {
     }
     this.#heartbeat = setInterval(() => {
       if (this.#socket !== socket) return
-      // Suspended pages cannot answer pings; reconnect when the page resumes.
-      if (typeof document !== "undefined" && document.visibilityState === "hidden") return
+      // Hidden tabs, backgrounded WebViews, and OS-suspended hosts cannot answer.
+      // Resume probes the link instead of letting a heartbeat probe replace it.
+      // Unfocused desktop windows still probe: the main process can answer.
+      if (!this.#canProbeHeartbeat()) {
+        clearTimeout(this.#probeTimer); this.#probeTimer = undefined
+        return
+      }
       if (Date.now() - this.#lastReceived > IDLE_TIMEOUT_MS) this.#stale(socket)
       // Sending while CONNECTING or CLOSING throws; an unfinished upgrade only ages out.
+      // Active heartbeats reuse the wake probe: an unanswered ping replaces the
+      // socket within PROBE_TIMEOUT_MS instead of waiting for another 60 s of silence.
       else if (socket.readyState === WebSocket.OPEN) {
-        socket.send(JSON.stringify({ type: "ping" }))
+        this.#probeLink(socket)
         if (authenticated && this.#isForeground()) this.#maybeRenewSession()
       }
     }, HEARTBEAT_MS)
