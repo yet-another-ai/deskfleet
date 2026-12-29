@@ -4,7 +4,6 @@ import {
   checkArchitectureRatchet,
   extractDesktopApiFields,
   MAX_OPEN_MACHINE_LET_DECLARATIONS,
-  MAX_OPEN_MACHINE_NEW_EXPRESSIONS,
 } from "./check-architecture-ratchet.ts"
 
 function check(path: string, content: string): string[] {

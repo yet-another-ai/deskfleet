@@ -24,7 +24,7 @@ import {
 import { superDecisionInstructions, superDecisionSchema } from "./model.ts"
 import { routeSuperMessage, type SuperRouteContext, type SuperRouteResult } from "./router.ts"
 import { SuperAgentService } from "./service.ts"
-import { emptyState, type SuperStateStore, type SuperUserState } from "./state.ts"
+import type { SuperStateStore, SuperUserState } from "./state.ts"
 import { LocalSuperStore } from "./store.ts"
 import type { SuperWorkers } from "./worker.ts"
 import { superWorkspaces } from "./workspaces.ts"
@@ -547,7 +547,7 @@ test("read-only investigation inherits room auto-approve, strips inherited write
   t.after(() => service.close())
 
   // Project normally allows auto-approve and workspace-write mode.
-  f.setHandle(async (method, args, _who, fallback) => {
+  f.setHandle(async (method, _args, _who, fallback) => {
     if (method === "_deskfleet/agent/configuration") {
       return {
         provider: { id: "codex", name: "Codex" },
@@ -683,7 +683,7 @@ test("read-only investigation inherits room auto-approve, strips inherited write
   assert.equal(f.calls.filter(c => c.method === "_deskfleet/input/submit").length, submitsBeforeReconcile)
 
   // 4. Uncertain receipt where journal later confirms REJECTED -> retry reconciles to failed and retries on original ticket, original read-only permissions, and original session!
-  f.setRoute(async ctx => ({
+  f.setRoute(async () => ({
     reason: "third investigation",
     evidenceSummary: "1. [read src/sync.ts:10]\nL10: pending flag stays true",
     actions: [{ kind: "create", title: "排查同步卡死", scope: "只读排查同步卡死", prompt: "待查线索：检查 sync.ts 退出分支。", readOnly: true }],
@@ -729,7 +729,7 @@ test("duplicate send, retry, and stop concurrency create at most one ticket with
   const service = f.service()
   let releaseSubmit!: () => void
   let holdSubmit = true
-  f.setHandle(async (method, args, who, fallback) => {
+  f.setHandle(async (method, _args, _who, fallback) => {
     if (method === "_deskfleet/input/submit" && holdSubmit) {
       holdSubmit = false
       await new Promise<void>(resolve => { releaseSubmit = resolve })
@@ -767,7 +767,7 @@ test("duplicate send, retry, and stop concurrency create at most one ticket with
 
   // Stop racing with a failing submit settles cleanly to stopped (never stuck in unconfirmed) and creates at most 1 ticket.
   let releaseFail!: () => void
-  f.setHandle(async (method, args, who, fallback) => {
+  f.setHandle(async (method, _args, _who, fallback) => {
     if (method === "_deskfleet/input/submit") {
       await new Promise<void>(resolve => { releaseFail = resolve })
       throw new Error("Transient submit error")
