@@ -1,6 +1,7 @@
 <script lang="ts">
-/** Shared across nested UiDialog instances so a child exit cannot unlock a parent. */
+/** Shared across nested UiDialog instances so unlocks cannot race a newer modal. */
 let modalLockCount = 0
+let unlockGeneration = 0
 </script>
 
 <script setup lang="ts">
@@ -19,7 +20,6 @@ const motion = useSpring(0, { positionThreshold: 0.001, velocityThreshold: 0.005
 const progress = motion.position
 const present = ref(false)
 let opener: HTMLElement | null = null
-let unlockGeneration = 0
 let holdsModalLock = false
 
 function unlockBodyChrome(): void {
@@ -34,13 +34,13 @@ function releaseModalLock(): void {
 
 function scheduleUnlock(): void {
   const generation = ++unlockGeneration
-  const remaining = modalLockCount
   void nextTick(() => {
-    if (generation !== unlockGeneration || open.value || remaining > 0) return
+    // Live count catches another dialog that opened after this close was scheduled.
+    if (generation !== unlockGeneration || modalLockCount > 0) return
     unlockBodyChrome()
     // Reka may re-apply the lock in the same frame as the open transition.
     requestAnimationFrame(() => {
-      if (generation !== unlockGeneration || open.value || modalLockCount > 0) return
+      if (generation !== unlockGeneration || modalLockCount > 0) return
       unlockBodyChrome()
     })
   })
@@ -48,6 +48,7 @@ function scheduleUnlock(): void {
 
 watch(open, (value, wasOpen) => {
   if (value) {
+    // Invalidate every pending unlock, including ones from other dialog instances.
     unlockGeneration++
     if (!wasOpen && !holdsModalLock) {
       modalLockCount++
