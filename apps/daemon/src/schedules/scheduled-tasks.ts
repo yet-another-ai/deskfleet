@@ -9,7 +9,9 @@ import {
   sameScheduleTarget, scheduleInput, scheduleObject, scheduleOperationId, schedulePlannedId,
   type ScheduleCommandReceipt, type ScheduleInput, type SchedulePrivateEvent, type ScheduleRun, type ScheduledTask,
 } from "@deskfleet/protocol/schedule"
-import { directoryConflictError, findBusyDirectoryConflicts } from "../mcp/conflict-guard.ts"
+import {
+  directoryConflictError, findBusyDirectoryConflicts, isDirectoryConflictError, withDispatchReservation,
+} from "../mcp/conflict-guard.ts"
 import { DEFAULT_MISFIRE_GRACE_MS, isMissedScheduleDeadline, nextScheduleTime } from "./time.ts"
 import { resolveWorktreeSources } from "../worktrees/session-worktrees.ts"
 import { buildHostedReport, hostedSubscription, notificationPolicy, reportInstructions, type HostedReport } from "./hosted-reports.ts"
@@ -172,9 +174,26 @@ export class ScheduledTasks {
     }
   }
 
-  #recordMissedDeadline(task: StoredTask, scheduledFor: string, now: string, pendingEvents: SchedulePrivateEvent[]): void {
+  /** Keep blocking/anchor runs and pending reports when rotating history. */
+  #rotateRuns(task: StoredTask, newest: StoredRun, retained: StoredRun[]): void {
+    const history = [newest, ...task.runs]
+    task.runs = history.slice(0, RUN_HISTORY_LIMIT)
+    for (const anchor of retained) {
+      delete anchor.reportOnly
+      if (!task.runs.includes(anchor)) task.runs.push(anchor)
+    }
+    const visible = new Set(task.runs)
+    const delayed = history.slice(RUN_HISTORY_LIMIT).filter(r => r.reportDelivery === "pending" && !visible.has(r))
+    for (const item of delayed.slice(0, MAX_PENDING_EVENTS)) {
+      item.reportOnly = true
+      task.runs.push(item)
+    }
+  }
+
+  async #recordMissedDeadline(task: StoredTask, scheduledFor: string, now: string, pendingEvents: SchedulePrivateEvent[]): Promise<void> {
     const run = this.#missedRun(task, scheduledFor, now)
-    task.runs = [run, ...task.runs].slice(0, RUN_HISTORY_LIMIT)
+    const { retained } = await this.#overlap(task)
+    this.#rotateRuns(task, run, retained)
     task.nextRunAt = nextScheduleTime(task.trigger, this.#now())
     if (this.#subscribed(task.id, run.ownerUserId ?? task.actor.userId)) {
       pendingEvents.push(this.#runEvent("run_skipped", task, run))
@@ -201,7 +220,8 @@ export class ScheduledTasks {
       const graceMs = this.#misfireGraceMs()
       const now = this.#now()
       const nowIso = now.toISOString()
-      this.#tasks = parsed.tasks.map(value => {
+      const loaded: StoredTask[] = []
+      for (const value of parsed.tasks) {
         const saved = scheduleObject(value)
         if (typeof saved.id !== "string" || !/^[\da-f-]{36}$/u.test(saved.id) || ids.has(saved.id) || !Array.isArray(saved.runs)) throw new Error("Invalid saved scheduled task")
         ids.add(saved.id)
@@ -213,12 +233,13 @@ export class ScheduledTasks {
           const dueMs = Date.parse(task.nextRunAt)
           if (!Number.isFinite(dueMs)) throw new Error("Invalid saved schedule next run")
           if (isMissedScheduleDeadline(dueMs, now.getTime(), graceMs)) {
-            this.#recordMissedDeadline(task, task.nextRunAt, nowIso, startupEvents)
+            await this.#recordMissedDeadline(task, task.nextRunAt, nowIso, startupEvents)
           }
           // Within grace: keep the due nextRunAt so start()/tick() still dispatches it.
         }
-        return task
-      })
+        loaded.push(task)
+      }
+      this.#tasks = loaded
       if (Array.isArray(parsed.commandReceipts)) {
         this.#receipts = (parsed.commandReceipts as ScheduleCommandReceipt[])
           .filter(item => item && typeof item.operationId === "string" && typeof item.paramsHash === "string")
@@ -746,11 +767,37 @@ export class ScheduledTasks {
     }
   }
 
-  async #directoryConflict(task: StoredTask): Promise<Error | undefined> {
+  /** Sibling directory schedules that already claimed/running on this Workspace, before their Session is busy. */
+  #siblingDirectoryConflict(tasks: StoredTask[], task: StoredTask): Error | undefined {
     if (task.target.kind !== "new" || task.target.context !== "directory") return undefined
+    const holders: string[] = []
+    for (const other of tasks) {
+      if (other.id === task.id || other.workspaceId !== task.workspaceId) continue
+      if (other.target.kind !== "new" || other.target.context !== "directory") continue
+      for (const run of other.runs) {
+        if (run.state !== "claimed" && run.state !== "running") continue
+        holders.push(run.sessionId ?? `schedule ${other.id}`)
+      }
+    }
+    if (!holders.length) return undefined
+    return directoryConflictError(task.workspaceId, holders.join(", "))
+  }
+
+  async #directoryConflict(tasks: StoredTask[], task: StoredTask): Promise<Error | undefined> {
+    if (task.target.kind !== "new" || task.target.context !== "directory") return undefined
+    const sibling = this.#siblingDirectoryConflict(tasks, task)
+    if (sibling) return sibling
     const busy = await findBusyDirectoryConflicts(this.#dependencies.agents, task.workspaceId)
     if (!busy.length) return undefined
     return directoryConflictError(task.workspaceId, busy.join(", "))
+  }
+
+  async #skipClaimedRun(taskId: string, run: StoredRun, error: Error): Promise<ScheduleRun> {
+    run.state = "skipped"
+    run.finishedAt = this.#now().toISOString()
+    run.error = message(error)
+    await this.#updateRun(taskId, run, "run_skipped")
+    return publicRun(run)
   }
 
   async #run(id: unknown, manualActor?: AgentActor, scheduledFor?: string, operationId?: string): Promise<ScheduleRun | undefined> {
@@ -772,13 +819,13 @@ export class ScheduledTasks {
       const dueFor = scheduledFor ?? now
       // Automatic ticks past the grace window record a missed occurrence instead of bursting late work.
       if (scheduledFor && isMissedScheduleDeadline(Date.parse(scheduledFor), clock.getTime(), this.#misfireGraceMs())) {
-        this.#recordMissedDeadline(task, scheduledFor, now, pendingEvents)
+        await this.#recordMissedDeadline(task, scheduledFor, now, pendingEvents)
         await this.#save(tasks, receipts, pendingEvents)
         const missed = task.runs[0]!
         return { task: structuredClone(task), run: { ...missed } }
       }
       const { blocking, retained } = await this.#overlap(task)
-      const conflict = blocking ? undefined : await this.#directoryConflict(task)
+      const conflict = blocking ? undefined : await this.#directoryConflict(tasks, task)
       const skipReason = blocking
         ? "The previous scheduled input is still active"
         : conflict?.message
@@ -791,20 +838,9 @@ export class ScheduledTasks {
         scheduledFor: dueFor, startedAt: now,
         ...(skipReason ? { finishedAt: now, error: skipReason } : {}),
       }
-      const history = [run, ...task.runs]
       // Preserve the private report outbox across history rotation. Bound a
       // prolonged outage independently of the normal 50-run history.
-      task.runs = history.slice(0, RUN_HISTORY_LIMIT)
-      for (const anchor of retained) {
-        delete anchor.reportOnly
-        if (!task.runs.includes(anchor)) task.runs.push(anchor)
-      }
-      const visible = new Set(task.runs)
-      const delayed = history.slice(RUN_HISTORY_LIMIT).filter(r => r.reportDelivery === "pending" && !visible.has(r))
-      for (const item of delayed.slice(0, MAX_PENDING_EVENTS)) {
-        item.reportOnly = true
-        task.runs.push(item)
-      }
+      this.#rotateRuns(task, run, retained)
       if (scheduledFor) task.nextRunAt = nextScheduleTime(task.trigger, this.#now())
       if (this.#subscribed(task.id, run.ownerUserId ?? task.actor.userId)) {
         pendingEvents.push(this.#runEvent(skipReason ? "run_skipped" : "run_started", task, run))
@@ -827,42 +863,75 @@ export class ScheduledTasks {
       const actor = await this.#dependencies.authorize(manualActor ?? task.actor)
       if (this.#closed) throw new Error("Scheduler stopped before dispatch")
       await this.#validateTarget(task)
-      let sessionId: string
       if (task.target.kind === "existing") {
-        sessionId = task.target.sessionId
+        const sessionId = task.target.sessionId
         if (task.yolo) {
           await this.#dependencies.agents.handle("_deskfleet/session/yolo", { sessionId, operationId: randomUUID(), enabled: true }, actor)
         }
-      } else {
-        // Re-check immediately before create so a race with interactive/MCP work cannot slip through.
-        if (task.target.context === "directory") {
-          const conflict = await this.#directoryConflict(task)
-          if (conflict) throw conflict
+        // Persist the Session ID before submit so a lost response can still recover the receipt.
+        run.sessionId = sessionId
+        if (this.#closed) throw new Error("Scheduler stopped before input submission")
+        const receipt = await this.#dependencies.agents.handle("_deskfleet/input/submit", {
+          sessionId, operationId: run.inputOperationId, delivery: "backlog",
+          content: [{ type: "text", text: task.subscription ? task.prompt + "\n\n" + reportInstructions : task.prompt }],
+        }, actor) as AgentReceipt
+        run.inputId = receipt.inputId
+        run.state = "running"
+        await this.#updateRun(task.id, run, "run_started")
+      } else if (task.target.context === "directory") {
+        // Share MCP's admission table so in-flight schedule and tool creates cannot both claim the Workspace.
+        try {
+          await withDispatchReservation(
+            this.#dependencies.agents as Parameters<typeof withDispatchReservation>[0],
+            run.inputOperationId,
+            { createId: run.createOperationId, directoryWorkspace: task.workspaceId },
+            {},
+            async () => {
+              const snapshot = await this.#dependencies.agents.handle("_deskfleet/session/create", {
+                workspaceId: task.workspaceId, operationId: run.createOperationId, title: task.title, provider: task.target.provider,
+                context: "directory", ...task.target.configuration, yolo: task.yolo === true,
+              }, actor) as AgentSnapshot
+              run.sessionId = snapshot.session.id
+              await this.#updateRun(task.id, run)
+              if (snapshot.session.lifecycle !== "ready") throw new Error(snapshot.session.error ?? "Scheduled Session provisioning failed")
+              if (this.#closed) throw new Error("Scheduler stopped before input submission")
+              const receipt = await this.#dependencies.agents.handle("_deskfleet/input/submit", {
+                sessionId: snapshot.session.id, operationId: run.inputOperationId, delivery: "backlog",
+                content: [{ type: "text", text: task.subscription ? task.prompt + "\n\n" + reportInstructions : task.prompt }],
+              }, actor) as AgentReceipt
+              run.inputId = receipt.inputId
+              run.state = "running"
+              await this.#updateRun(task.id, run, "run_started")
+            },
+          )
+        } catch (error) {
+          if (isDirectoryConflictError(error) && !run.inputId) return await this.#skipClaimedRun(task.id, run, error as Error)
+          throw error
         }
+      } else {
         // Pass explicit yolo boolean so manual/legacy schedules never inherit interactive auto-approval defaults.
         const snapshot = await this.#dependencies.agents.handle("_deskfleet/session/create", {
           workspaceId: task.workspaceId, operationId: run.createOperationId, title: task.title, provider: task.target.provider,
           ...(task.target.baseBranch && { baseBranch: task.target.baseBranch }),
           context: task.target.context, ...task.target.configuration, yolo: task.yolo === true,
         }, actor) as AgentSnapshot
-        sessionId = snapshot.session.id
-        run.sessionId = sessionId
+        run.sessionId = snapshot.session.id
         await this.#updateRun(task.id, run)
         if (snapshot.session.lifecycle !== "ready") throw new Error(snapshot.session.error ?? "Scheduled Session provisioning failed")
+        if (this.#closed) throw new Error("Scheduler stopped before input submission")
+        const receipt = await this.#dependencies.agents.handle("_deskfleet/input/submit", {
+          sessionId: snapshot.session.id, operationId: run.inputOperationId, delivery: "backlog",
+          content: [{ type: "text", text: task.subscription ? task.prompt + "\n\n" + reportInstructions : task.prompt }],
+        }, actor) as AgentReceipt
+        run.inputId = receipt.inputId
+        run.state = "running"
+        await this.#updateRun(task.id, run, "run_started")
       }
-      run.sessionId = sessionId
-      if (this.#closed) throw new Error("Scheduler stopped before input submission")
-      const receipt = await this.#dependencies.agents.handle("_deskfleet/input/submit", {
-        sessionId, operationId: run.inputOperationId, delivery: "backlog",
-        content: [{ type: "text", text: task.subscription ? task.prompt + "\n\n" + reportInstructions : task.prompt }],
-      }, actor) as AgentReceipt
-      run.inputId = receipt.inputId
-      run.state = "running"
-      await this.#updateRun(task.id, run, "run_started")
       await this.#reconcile(task.id, run.id)
       const saved = this.#tasks.find(value => value.id === task.id)?.runs.find(value => value.id === run.id)
       return publicRun(saved ?? run)
     } catch (error) {
+      if (isDirectoryConflictError(error) && !run.inputId) return await this.#skipClaimedRun(task.id, run, error as Error)
       let failure: "failed" | "interrupted" = "failed"
       if (run.sessionId && !run.inputId) {
         try {
@@ -884,7 +953,7 @@ export class ScheduledTasks {
     }
   }
 
-  #updateRun(taskId: string, run: StoredRun, emitKind?: "run_started" | "run_finished"): Promise<void> {
+  #updateRun(taskId: string, run: StoredRun, emitKind?: "run_started" | "run_finished" | "run_skipped"): Promise<void> {
     return this.#serial(async () => {
       const tasks = structuredClone(this.#tasks)
       const pendingEvents = [...this.#pendingEvents]

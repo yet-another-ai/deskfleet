@@ -3,11 +3,20 @@ import { execFileSync } from "node:child_process"
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { setTimeout as delay } from "node:timers/promises"
 import test from "node:test"
 import type { AgentActor, AgentCommand, AgentEvent, AgentSnapshot } from "@deskfleet/protocol/agent"
 import type { ScheduleInput, ScheduleRun, ScheduledTask } from "@deskfleet/protocol/schedule"
 import { ScheduledTasks } from "./scheduled-tasks.ts"
 import { buildHostedReport, hostedSubscription, reportedOutcome } from "./hosted-reports.ts"
+
+async function until(predicate: () => boolean | Promise<boolean>, label: string): Promise<void> {
+  for (let attempt = 0; attempt < 200; attempt += 1) {
+    if (await predicate()) return
+    await delay(10)
+  }
+  throw new Error(`Timed out waiting for ${label}`)
+}
 
 const actor: AgentActor = { kind: "user", userId: "user-1", deviceId: "login-1" }
 const input: ScheduleInput = { title: "Review changes", prompt: "Review yesterday's commits", workspaceId: "1", enabled: true,
@@ -658,6 +667,100 @@ test("directory schedules skip when another busy directory Session holds the Wor
   assert.equal(run.state, "running", run.error)
   assert.equal(f.calls[0]!.method, "_deskfleet/session/create")
   assert.equal(f.calls[0]!.params.context, "directory")
+})
+
+test("directory schedules skip when a sibling schedule already claimed the Workspace", async t => {
+  const f = await fixture(t)
+  const first = await f.create({ title: "First", trigger: { kind: "manual" } })
+  const second = await f.create({ title: "Second", trigger: { kind: "manual" } })
+  let releaseCreate!: () => void
+  const createGate = new Promise<void>(resolve => { releaseCreate = resolve })
+  const agents = f.dependencies.agents as {
+    handle: (method: string, params: Record<string, unknown>, actor: AgentActor) => Promise<unknown>
+  }
+  const originalHandle = agents.handle.bind(agents)
+  agents.handle = async (method, params, handleActor) => {
+    if (method === "_deskfleet/session/create") await createGate
+    return originalHandle(method, params, handleActor)
+  }
+  const firstRun = f.scheduler.handle("scheduleRun", { scheduleId: first.id }, actor) as Promise<ScheduleRun>
+  await until(async () => {
+    const listed = await f.list()
+    return listed.find(task => task.id === first.id)?.runs.some(run => run.state === "claimed" || run.state === "running") === true
+  }, "first schedule claim")
+  const skipped = await f.scheduler.handle("scheduleRun", { scheduleId: second.id }, actor) as ScheduleRun
+  assert.equal(skipped.state, "skipped")
+  assert.match(skipped.error!, /already has active directory Session\(s\)/u)
+  releaseCreate()
+  const finished = await firstRun
+  assert.equal(finished.state, "running", finished.error)
+})
+
+test("late directory conflict after claim skips instead of failing the run", async t => {
+  const f = await fixture(t)
+  const task = await f.create({ trigger: { kind: "manual" } })
+  let lists = 0
+  const journal = f.dependencies.agents.journal as {
+    list: () => Promise<AgentSnapshot["session"][]>
+  }
+  const originalList = journal.list.bind(journal)
+  journal.list = async () => {
+    lists++
+    if (lists >= 2) {
+      const busy = snapshot("busy-late")
+      busy.turns.push({
+        id: "turn-late", sessionId: "busy-late", initialInputId: "user-1", dispatchCommandId: "1",
+        runGeneration: 1, state: "running", startedAt: "2026-10-26T00:00:00Z",
+      })
+      f.snapshots.set("busy-late", busy)
+    }
+    return originalList()
+  }
+  const skipped = await f.scheduler.handle("scheduleRun", { scheduleId: task.id }, actor) as ScheduleRun
+  assert.equal(skipped.state, "skipped", skipped.error)
+  assert.match(skipped.error!, /already has active directory Session\(s\): busy-late/u)
+  assert.equal(f.calls.filter(call => call.method === "_deskfleet/session/create").length, 0)
+})
+
+test("missed-deadline history rotation retains overlap anchors", async t => {
+  const f = await fixture(t)
+  await f.create()
+  await f.scheduler.close()
+  const path = join(f.directory, "scheduled-tasks.json")
+  const saved = JSON.parse(await readFile(path, "utf8"))
+  const filler = Array.from({ length: 50 }, (_, index) => ({
+    id: `old-${index}`,
+    createOperationId: `create-${index}`,
+    inputOperationId: `input-${index}`,
+    ownerUserId: "user-1",
+    state: "completed",
+    scheduledFor: `2026-10-25T00:${String(index).padStart(2, "0")}:00.000Z`,
+    startedAt: `2026-10-25T00:${String(index).padStart(2, "0")}:00.000Z`,
+    finishedAt: `2026-10-25T00:${String(index).padStart(2, "0")}:01.000Z`,
+    sessionId: "1",
+    inputId: `old-input-${index}`,
+  }))
+  saved.tasks[0].runs = [
+    ...filler,
+    {
+      id: "keep-claimed",
+      createOperationId: "create-keep",
+      inputOperationId: "input-keep",
+      ownerUserId: "user-1",
+      state: "claimed",
+      scheduledFor: "2026-10-25T01:00:00.000Z",
+      startedAt: "2026-10-25T01:00:00.000Z",
+    },
+  ]
+  await writeFile(path, JSON.stringify(saved))
+  f.setTime("2026-10-27T00:00:00Z")
+  const reopened = new ScheduledTasks(f.directory, f.dependencies)
+  t.after(() => reopened.close())
+  await reopened.init()
+  const listed = await reopened.handle("scheduleList", {}, actor) as ScheduledTask[]
+  assert.equal(listed[0]!.runs[0]!.state, "skipped")
+  assert.match(listed[0]!.runs[0]!.error!, /Missed schedule deadline/u)
+  assert.ok(listed[0]!.runs.some(run => run.id === "keep-claimed"), "overlap claim must survive missed-run rotation")
 })
 
 test("changing configuration with cancelPrevious retires the previous target run", async t => {

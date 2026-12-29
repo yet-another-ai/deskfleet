@@ -90,6 +90,10 @@ export function directoryConflictError(workspaceId: string, holder: string): Err
   return directoryConflict(workspaceId, holder)
 }
 
+export function isDirectoryConflictError(error: unknown): boolean {
+  return error instanceof Error && /already has active directory Session\(s\)/u.test(error.message)
+}
+
 export function resourceLockConflictError(detail: string): Error {
   return resourceConflict(detail)
 }
