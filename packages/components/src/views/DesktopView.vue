@@ -83,11 +83,13 @@ function onToolbarPointerDown(event: PointerEvent): void {
   event.preventDefault()
 }
 
-/** Prevent Safari body blur, then focus the handle so arrow keys can nudge. */
+/** Prevent Safari body blur; focus the handle for nudge only when the IME is not open. */
 function onGripPointerDown(event: PointerEvent): void {
   event.preventDefault()
-  const handle = event.currentTarget
-  if (handle instanceof HTMLElement) handle.focus({ preventScroll: true })
+  if (!mobileKeyboardOpen()) {
+    const handle = event.currentTarget
+    if (handle instanceof HTMLElement) handle.focus({ preventScroll: true })
+  }
   startDrag(event)
 }
 
