@@ -16,6 +16,7 @@ import type { ControlPeers } from "../control/server.ts"
 import { DaemonCatalog } from "../machine/catalog.ts"
 import { readDefaultShell, readRemoteAgentSettings } from "../machine/host-settings.ts"
 import { MachineOperations } from "../machine/operations.ts"
+import { RegistrationCleanupError } from "../machine/registration-startup.ts"
 import { dispatchMcp } from "../mcp/dispatch.ts"
 import { RemoteMcp } from "../mcp/remote.ts"
 import { SessionResultDelivery } from "../mcp/results.ts"
@@ -529,7 +530,7 @@ export function createMachineContainer(
         await start(runtimeContainer)
       } catch (error) {
         try { await closeAll() }
-        catch (cleanupError) { throw new AggregateError([error, cleanupError], "Machine startup and cleanup failed", { cause: error }) }
+        catch (cleanupError) { throw new RegistrationCleanupError([error, cleanupError], "Machine startup and cleanup failed", { cause: error }) }
         throw error
       }
     },

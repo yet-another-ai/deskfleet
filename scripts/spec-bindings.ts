@@ -20,7 +20,6 @@ export const standaloneModels = [
   "credential_close",
   "daemon_attendance",
   "daemon_file_handles",
-  "daemon_mcp_conflict_guard",
   "daemon_mcp_session_lifecycle",
   "daemon_permission",
   "daemon_schedule_claim",

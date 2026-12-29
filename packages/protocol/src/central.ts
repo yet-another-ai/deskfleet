@@ -19,7 +19,7 @@ export interface MachineCredentials {
 
 export type MachineEnrollment = Omit<MachineCredentials, "serverId" | "revoked"> & { originId: string }
 export interface EnrollmentTarget { serverUrl: string; teamId: string }
-export interface HostCentralStatus { machineName: string; registrations: CentralStatus[] }
+export interface HostCentralStatus { machineName: string; registrations: CentralStatus[]; failedRegistrations?: EnrollmentTarget[] }
 export interface PreparedEnrollment extends CentralStatus { identityToken: string }
 export interface CentralStatus {
   configured: boolean

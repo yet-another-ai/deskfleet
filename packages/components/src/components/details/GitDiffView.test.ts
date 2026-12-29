@@ -7,7 +7,7 @@ import { pendingCommentLocate } from "../../composables/useInlineComments.ts"
 import { i18n } from "../../i18n"
 import { commentThreadsToBlocks } from "../../services/inline-comments.ts"
 import { useAgentSessionsStore } from "../../stores/agent-sessions"
-import { useInlineCommentsStore } from "../../stores/inline-comments.ts"
+import { LOCAL_INLINE_COMMENTS_STORAGE_KEY, useInlineCommentsStore } from "../../stores/inline-comments.ts"
 import { agentInput } from "../../test/agent.ts"
 import AgentUserMessage from "../session/AgentUserMessage.vue"
 import GitDiffView from "./GitDiffView.vue"
@@ -34,7 +34,7 @@ afterEach(() => {
   host?.remove()
   host = null
   pendingCommentLocate.value = null
-  localStorage.removeItem("deskfleet.inline-comments")
+  localStorage.removeItem(LOCAL_INLINE_COMMENTS_STORAGE_KEY)
   vi.restoreAllMocks()
 })
 
@@ -87,14 +87,14 @@ test("selection helpers filter non-commentable lines, build thread inputs, and s
   expect(formatDiffSelectionLabel(parseGitDiffLines("@@ -5,3 +5,1 @@\n-a\n-b\n c"), { startIndex: 1, endIndex: 2 })).toBe("L5-L6")
 
   const input = buildDiffThreadInput(makeDiff({ path: "src/my file.ts" }), lines, { startIndex: 6, endIndex: 12 })
-  const expectedUri = `deskfleet://git-diff/${encodeURIComponent("src/my file.ts · L2-L12")}`
+  const expectedUri = `deskfleet://git-diff/repo-1/${encodeURIComponent("src/my file.ts · L2-L12")}`
   expect(input).toMatchObject({
     sessionId: "sess-1",
     label: "src/my file.ts · L2-L12",
     uri: expectedUri,
     anchor: {
       kind: "lines",
-      targetKey: "git-diff:unstaged:src/my file.ts",
+      targetKey: "git-diff:repo-1:unstaged:src/my file.ts",
       origin: { kind: "git-diff", repositoryId: "repo-1", path: "src/my file.ts", changeKind: "unstaged" },
       startIndex: 6,
       endIndex: 12,
@@ -141,7 +141,7 @@ test("clicking a line opens and focuses an inline foundation thread without touc
     messages: [],
     anchor: {
       kind: "lines",
-      targetKey: "git-diff:unstaged:src/app.ts",
+      targetKey: "git-diff:repo-1:unstaged:src/app.ts",
       origin: { kind: "git-diff", repositoryId: "repo-1", path: "src/app.ts", changeKind: "unstaged" },
       startIndex: 7,
       endIndex: 7,
@@ -256,14 +256,14 @@ test("findDiffThreadForSelection matches saved threads and buildDiffThreadExtend
     messages: [{ id: "m1", author: "user" as const, body: "Saved", createdAt: "2026-01-01T00:00:00.000Z" }],
     createdAt: "2026-01-01T00:00:00.000Z",
     updatedAt: "2026-01-01T00:00:00.000Z",
-    anchor: { kind: "lines" as const, targetKey: "git-diff:unstaged:src/app.ts", startIndex: 7, endIndex: 7 },
+    anchor: { kind: "lines" as const, targetKey: "git-diff:repo-1:unstaged:src/app.ts", startIndex: 7, endIndex: 7 },
   }
   const second = {
     ...first,
     id: "t2",
     label: "src/app.ts · L12",
     messages: [],
-    anchor: { kind: "lines" as const, targetKey: "git-diff:unstaged:src/app.ts", startIndex: 12, endIndex: 12 },
+    anchor: { kind: "lines" as const, targetKey: "git-diff:repo-1:unstaged:src/app.ts", startIndex: 12, endIndex: 12 },
   }
   expect(findDiffThreadForSelection([first, second], { startIndex: 7, endIndex: 7 })?.id).toBe("t1")
   expect(findDiffThreadForSelection([first], { startIndex: 9, endIndex: 9 })).toBeUndefined()
@@ -318,6 +318,25 @@ test("thread delete and resolve controls update the foundation store", async () 
   await flushPromises()
   expect(comments.threadsForSession("sess-1")).toHaveLength(0)
   expect(wrapper.find("[data-git-inline-comment]").exists()).toBe(false)
+})
+
+test("identical patches in sibling repositories keep separate widgets, selections and ACP resources", async () => {
+  const lines = parseGitDiffLines(PATCH)
+  const selection = { startIndex: 7, endIndex: 7 }
+  const left = buildDiffThreadInput(makeDiff(), lines, selection)
+  const rightDiff = makeDiff({ repositoryId: "repo-2" })
+  const right = buildDiffThreadInput(rightDiff, lines, selection)
+  const { wrapper, comments } = await mountDiff({}, ({ comments }) => {
+    comments.createThread({ ...left, body: "Left only" })
+  })
+  const threads = comments.pendingThreads("sess-1")
+  expect(wrapper.get("[data-inline-comment-body]").text()).toContain("Left only")
+  expect(selectedDiffThreadIndices(threads, rightDiff, lines.length).size).toBe(0)
+  await wrapper.setProps({ diff: rightDiff })
+  await flushPromises()
+  expect(wrapper.find("[data-inline-comment-thread]").exists()).toBe(false)
+  const other = comments.createThread({ ...right, body: "Left only" })
+  expect(commentThreadsToBlocks(threads)).not.toEqual(commentThreadsToBlocks([other]))
 })
 
 test("locates and opens a thread when its diff mounts", async () => {

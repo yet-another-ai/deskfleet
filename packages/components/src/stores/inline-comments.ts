@@ -1,7 +1,9 @@
 import { useEventListener } from "@vueuse/core"
 import { defineStore } from "pinia"
 import { ref, shallowRef, watch } from "vue"
+import { useAccountSession } from "../composables/account-session-context.ts"
 import { pendingCommentLocate, pulseComment, requestCommentLocate, type CommentLocateRequest } from "../composables/useInlineComments.ts"
+import { usePlatformClient } from "../composables/usePlatformClient.ts"
 import {
   hasCommentBody,
   isPendingCommentThread,
@@ -12,7 +14,21 @@ import {
 } from "../services/inline-comments.ts"
 import type { useLayoutStore } from "./layout.ts"
 
-export const INLINE_COMMENTS_STORAGE_KEY = "deskfleet.inline-comments"
+const STORAGE_PREFIX = "deskfleet.inline-comments:"
+export const LOCAL_INLINE_COMMENTS_STORAGE_KEY = STORAGE_PREFIX + "local"
+
+// Capture the owning runtime once. Session IDs are local to a registration,
+// and the previous unscoped key carries no evidence of who wrote its drafts.
+function draftStorageKey(): string | undefined {
+  const session = useAccountSession()
+  const host = usePlatformClient()
+  const target = host.target
+  if (!session && !host.central && !target) return LOCAL_INLINE_COMMENTS_STORAGE_KEY
+  const account = session?.account?.value
+  if (!account?.serverUrl || !account.user?.id || !target?.id || !target.teamId
+    || session?.teamId?.value !== target.teamId) return
+  return STORAGE_PREFIX + JSON.stringify([account.serverUrl, account.user.id, target.teamId, target.id])
+}
 
 function isCommentThread(value: unknown): value is CommentThread {
   if (!value || typeof value !== "object") return false
@@ -50,9 +66,10 @@ export function sanitizePersistedThreads(
   return next
 }
 
-function readPersistedThreads(): Record<string, CommentThread[]> {
+function readPersistedThreads(key: string | undefined): Record<string, CommentThread[]> {
+  if (!key) return {}
   try {
-    const raw = localStorage.getItem(INLINE_COMMENTS_STORAGE_KEY)
+    const raw = localStorage.getItem(key)
     return raw ? sanitizePersistedThreads(JSON.parse(raw)) : {}
   } catch {
     return {}
@@ -98,20 +115,21 @@ export function mergePersistedDrafts(
 export const useInlineCommentsStore = defineStore("inline-comments", () => {
   // In-memory catalog holds the full live set. Persistence only snapshots draft
   // threads with bodies, and storage events merge without wiping live state.
-  const threadsBySession = ref<Record<string, CommentThread[]>>(readPersistedThreads())
+  const storageKey = draftStorageKey()
+  const threadsBySession = ref<Record<string, CommentThread[]>>(readPersistedThreads(storageKey))
   const activeThreadId = ref<string | null>(null)
   const hoveredThreadId = ref<string | null>(null)
   const pulsedThreadId = ref<string | null>(null)
   const pendingLocate = shallowRef<CommentLocateRequest | null>(null)
   let pulseTimer: ReturnType<typeof setTimeout> | undefined
-  let writingStorage = false
+  let syncingStorage = false
   // Sessions this window last wrote with drafts; used to emit [] tombstones.
   let persistedDraftSessions = new Set(Object.keys(threadsBySession.value))
 
-  function writePersistedThreads(value: Record<string, CommentThread[]>): void {
+  function writePersistedThreads(key: string, value: Record<string, CommentThread[]>): void {
     const drafts = sanitizePersistedThreads(value)
     if (!Object.keys(drafts).length) {
-      localStorage.removeItem(INLINE_COMMENTS_STORAGE_KEY)
+      localStorage.removeItem(key)
       persistedDraftSessions = new Set()
       return
     }
@@ -121,25 +139,32 @@ export const useInlineCommentsStore = defineStore("inline-comments", () => {
     for (const sessionId of persistedDraftSessions) {
       if (!(sessionId in next)) next[sessionId] = []
     }
-    localStorage.setItem(INLINE_COMMENTS_STORAGE_KEY, JSON.stringify(next))
+    localStorage.setItem(key, JSON.stringify(next))
     persistedDraftSessions = new Set(Object.keys(drafts))
   }
 
   watch(threadsBySession, (value) => {
-    writingStorage = true
-    try { writePersistedThreads(value) }
-    finally { writingStorage = false }
+    if (!storageKey || syncingStorage) return
+    syncingStorage = true
+    try { writePersistedThreads(storageKey, value) }
+    catch { /* Storage may be disabled or full. Keep the in-memory draft. */ }
+    finally { syncingStorage = false }
   }, { deep: true, flush: "sync" })
 
   useEventListener(window, "storage", (event: StorageEvent) => {
-    if (writingStorage || event.key !== INLINE_COMMENTS_STORAGE_KEY) return
-    const cleared = event.newValue === null
-    let incoming: Record<string, CommentThread[]> = {}
-    if (event.newValue) {
-      try { incoming = sanitizePersistedThreads(JSON.parse(event.newValue), { keepTombstones: true }) }
-      catch { return }
+    if (!storageKey || syncingStorage || event.key !== storageKey) return
+    try {
+      // Delivery can lag a local edit or submission. Never restore an obsolete snapshot.
+      if (event.storageArea && event.storageArea !== localStorage) return
+      if (localStorage.getItem(storageKey) !== event.newValue) return
+      const incoming = event.newValue ? sanitizePersistedThreads(JSON.parse(event.newValue), { keepTombstones: true }) : {}
+      syncingStorage = true
+      threadsBySession.value = mergePersistedDrafts(threadsBySession.value, incoming, { cleared: event.newValue === null })
+      persistedDraftSessions = new Set(Object.keys(sanitizePersistedThreads(threadsBySession.value)))
+    } catch { /* Ignore malformed or inaccessible storage. */ }
+    finally {
+      syncingStorage = false
     }
-    threadsBySession.value = mergePersistedDrafts(threadsBySession.value, incoming, { cleared })
   })
 
   const threadsForSession = (sessionId: string) => threadsBySession.value[sessionId] ?? []

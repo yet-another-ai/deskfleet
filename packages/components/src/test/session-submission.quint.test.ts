@@ -82,6 +82,11 @@ test("submitToSession invalidates only .drafts uploads on failure while keeping 
 interface CreationStep {
   op: string
   phase: string
+  target: "directory" | "worktree"
+  receipt: string
+  replayed: boolean
+  assigned: string
+  prompt: string
   creates: number
   submits: number
   source: string
@@ -96,14 +101,25 @@ for (const { file, steps } of quintTraces<CreationStep>("client_session_creation
     const composer = useSessionDraft("new", { kind: "local" })
     composer.draft.value = "original"
     composer.attachments.value = [draftImage()]
-    const creation = Promise.withResolvers<void>(), registration = Promise.withResolvers<void>()
+    let creation = Promise.withResolvers<void>()
+    const registration = Promise.withResolvers<void>()
     const navigation = Promise.withResolvers<void>(), delivery = Promise.withResolvers<void>()
     const lookup = Promise.withResolvers<void>()
     let checkReceipt = false
     let lookupStarted = false
+    let target: CreationStep["target"] = "directory"
+    let receipt = "none"
+    let replays = 0
+    type Create = AgentMethods["_deskfleet/session/create"]["params"]
+    const requests = new Map<string, Create>()
+    const snapshot = (id: string) => {
+      const result = agentSnapshot()
+      result.session = { ...result.session, id, provider: "test", context: id === "a" ? "directory" : "worktree" }
+      return result
+    }
     const options = {
       machineId: "machine",
-      create: vi.fn(async () => { await creation.promise; return { id: "a", provider: "test", lifecycle: "ready" as const } }),
+      create: async (title: string) => (await store.create("20", title, target, "test")).session,
       afterCreate: vi.fn(() => registration.promise),
       onTransition: vi.fn(() => navigation.promise),
     }
@@ -111,15 +127,27 @@ for (const { file, steps } of quintTraces<CreationStep>("client_session_creation
     const submit = vi.spyOn(store, "submit")
     vi.spyOn(AgentClient.prototype, "call").mockImplementation(async (method, params) => {
       if (method === "initialize") return null
+      if (method === "_deskfleet/session/create") {
+        const request = params as Create
+        const previous = requests.get(request.operationId)
+        if (previous) { replays++; expect(request).toEqual(previous) }
+        else requests.set(request.operationId, request)
+        const id = request.operationId === requests.keys().next().value ? "a" : "b"
+        await creation.promise
+        return snapshot(id)
+      }
       if (method === "_deskfleet/session/subscribe") {
-        const snapshot = agentSnapshot()
-        snapshot.session.id = "a"
-        return snapshot
+        await creation.promise
+        return snapshot((params as AgentMethods["_deskfleet/session/subscribe"]["params"]).sessionId)
       }
       if (method === "_deskfleet/session/history") return []
       const { operationId } = params as Submit
-      const result = { commandId: "cmd", operationId, sessionId: "a", inputId: "40" }
+      const result = { commandId: "cmd", operationId, sessionId: target === "directory" ? "a" : "b", inputId: "40" }
       if (method === "_deskfleet/command/get") {
+        if (requests.has(operationId)) {
+          if (receipt === "unknown") return null
+          return { operationId, status: receipt, result: receipt === "completed" ? { kind: "session_snapshot", sessionId: "a" } : undefined }
+        }
         if (checkReceipt) return { operationId, status: "completed", result }
         lookupStarted = true
         await lookup.promise
@@ -134,13 +162,19 @@ for (const { file, steps } of quintTraces<CreationStep>("client_session_creation
       for (const step of steps) {
         switch (step.op) {
           case "send": attempts.push(composer.createAndSubmit(options).catch(error => error)); break
+          case "lost": receipt = step.receipt; creation.reject(new Error("Lost create response")); break
+          case "retarget": target = step.target; break
+          case "retry":
+            creation = Promise.withResolvers<void>()
+            attempts.push(composer.createAndSubmit(options).catch(error => error))
+            break
           case "edit": composer.draft.value = "newer"; break
           case "created": creation.resolve(); break
           case "register": registration.resolve(); break
           case "arrive": navigation.resolve(); break
           case "abort": navigation.reject(new Error("Navigation failed")); break
           case "lookup":
-            await store.open("a")
+            await store.open(step.assigned)
             expect(lookupStarted).toBe(true)
             break
           case "offline": lookup.resolve(); break
@@ -156,24 +190,37 @@ for (const { file, steps } of quintTraces<CreationStep>("client_session_creation
           default: throw new Error(step.op)
         }
         await flushPromises()
-        expect(options.create).toHaveBeenCalledTimes(step.creates)
+        expect(requests.size).toBe(step.creates)
+        expect(replays).toBe(step.replayed ? 1 : 0)
+        if (step.assigned) {
+          expect(options.afterCreate).toHaveBeenCalledWith(step.assigned, step.prompt)
+          expect([...requests.values()].at(-1)?.context).toBe(step.target)
+        }
         expect(options.onTransition).toHaveBeenCalledTimes(step.route === "idle" ? 0 : 1)
         expect(submit).toHaveBeenCalledTimes(step.submits)
+        if (step.submits) {
+          expect(submit.mock.calls[0]?.[0]).toBe(step.assigned)
+          expect(submit.mock.calls[0]?.[4]).toBe(step.prompt)
+        }
         expect(composer.draft.value).toBe(step.source)
-        expect(store.drafts.a ?? "").toBe(step.moved)
-        expect(Object.values(store.operations)[0]?.error).toBe(step.error ? "Delivery failed" : undefined)
-        if (step.phase === "pending" && store.optimisticInputs.a) {
-          expect(store.optimisticInputs.a.content).toEqual([
+        expect(store.drafts[step.assigned] ?? "").toBe(step.moved)
+        const pending = Object.values(store.operations)
+        if (step.assigned) expect(pending.some(op => op.method === "_deskfleet/session/create")).toBe(false)
+        expect(pending.find(op => op.method === "_deskfleet/input/submit")?.error).toBe(step.error ? "Delivery failed" : undefined)
+        const optimistic = store.optimisticInputs[step.assigned]
+        if (step.phase === "pending" && optimistic) {
+          expect(optimistic.content).toEqual([
             { type: "image", mimeType: "image/png", data: bytesToBase64(PNG_BYTES) },
-            { type: "text", text: "original" },
+            { type: "text", text: step.prompt },
           ])
         }
         if (step.draftUpload === "invalidated") {
-          const restored = store.draftAttachments.a?.[0] as Extract<ComposerAttachment, { kind: "local_file" }> | undefined
+          const restored = store.draftAttachments[step.assigned]?.[0] as Extract<ComposerAttachment, { kind: "local_file" }> | undefined
+          expect(restored).toBeDefined()
           expect(restored?.uploadedUri).toBeUndefined()
           expect(restored?.attachmentGrant).toBeUndefined()
         } else if (step.phase === "done") {
-          expect(store.draftAttachments.a ?? []).toEqual([])
+          expect(store.draftAttachments[step.assigned] ?? []).toEqual([])
         }
       }
     } finally {

@@ -13,6 +13,7 @@ import type { ScheduleSnapshot, SearchPage, SearchQuery } from "./search.ts"
 import type { CatalogSnapshot } from "./catalog.ts"
 import type { ChangePage, MachineWatermark, SyncPosition } from "./registration-sync.ts"
 import type { AgentEvent, AgentSnapshot } from "@deskfleet/protocol/agent"
+import type { CentralStatus, HostCentralStatus } from "@deskfleet/protocol/central"
 import type { DesktopEvent, DesktopStart, IceCandidate, VideoCodec } from "./desktop-media.ts"
 import type { NotificationSettings } from "./settings.ts"
 import type { User, Team as WireTeam, Machine as WireMachine, PeerAuthorization, ControlMessage, SiteSettings, TelemetryConsentUpdate, TurnSettings, CloudflareTurnSettings, CloudflareTurnSettingsUpdate, TeamTurnSettings, TeamTurnSettingsUpdate } from "@deskfleet/protocol/generated/central-control"
@@ -57,11 +58,8 @@ export interface AdminAccount { id: string; name: string; email: string; disable
 export interface CreateAccountInput { name: string; email: string; password: string }
 export interface TeamUsage { relayedBytes: string; activeSessionCount: number; memberCount: number }
 export type Machine = Omit<WireMachine, "capabilities" | "lastSeenAt"> & { capabilities: Record<string, unknown>; lastSeenAt?: WireMachine["lastSeenAt"] }
-export interface LocalEnrollment {
-  configured: boolean; connected: boolean; revoked: boolean; serverUrl?: string; machineId?: string; teamId?: string
-  identity: { originId: string; machineId: string }; machineName: string
-}
-export interface LocalMachineStatus { machineName: string; registrations: LocalEnrollment[] }
+export type LocalEnrollment = CentralStatus
+export type LocalMachineStatus = HostCentralStatus
 export interface MachineEnrollmentRequest { name: string; originId: string; localMachineId: string; identityToken: string }
 export interface PeerGrant { peerId: string; authorization: PeerAuthorization; iceServers: RTCIceServer[]; relayDeniedReason?: RelayDeniedReason | null }
 /** Media preferences only; SDP belongs in the offer body and session IDs stay local. */

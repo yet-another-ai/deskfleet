@@ -930,6 +930,14 @@ turns without replaying events or interpreting context-window updates as spend.
 - Never hold a database transaction while waiting for Git, a provider, a prompt
   response, or a human decision.
 
+After losing a create response, the composer compares the saved execution
+parameters with the retry, including provider configuration and ordered
+directories. The prompt-derived title can change independently. For the same
+target the client consumes a completed receipt or replays the original request
+with its original operation ID. A different target gets a fresh operation ID
+and the first input follows the new Session. Any Session already created for
+the earlier target remains in the catalog.
+
 Creation atomically allocates the catalog Session, provisioning metadata, and
 command binding before filesystem work. Interrupted create retries return a full
 Session snapshot rather than allocating another Session. Interactive new-Session

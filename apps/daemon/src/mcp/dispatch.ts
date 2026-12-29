@@ -21,10 +21,9 @@ import {
   validateFileList, validateFileReadText, validateProviderTarget,
   isRemoteSchedule, remoteSchedules, validateWorkspaceDelete, validateWorkspaceUpdate,
 } from "./inspection.ts"
-import { collectMachineRuntimeStatus, enrichSessionRecords, summarizeSessionSnapshot } from "./telemetry.ts"
-import {
-  beginResourceLockClaim, findResourceLockConflicts, isMissingSessionError, resourceLocksSchema,
-} from "./resource-locks.ts"
+import { collectMachineRuntimeStatus, enrichSessionRecords } from "./telemetry.ts"
+import { beginResourceLockClaim, resourceLocksSchema } from "./resource-locks.ts"
+import { withDispatchReservation } from "./conflict-guard.ts"
 import type { ScheduledTask } from "@deskfleet/protocol/schedule"
 import type { RemoteMcpOperation, RemoteMcpRequest } from "@deskfleet/protocol/generated/central-control"
 
@@ -200,34 +199,6 @@ function mcpSender(actor: AgentActor, sourceSuperAgent: boolean | undefined): Ag
   return { ...actor, via: sourceSuperAgent ? "super_agent_mcp" : "mcp" }
 }
 
-async function findBusyDirectoryConflicts(
-  agents: MachineOperations["agents"],
-  workspaceId: string,
-  excludeSessionId?: string,
-): Promise<string[]> {
-  const sessions = await agents.journal.list()
-  const candidates = sessions.filter(session =>
-    session.workspaceId === workspaceId
-    && session.context === "directory"
-    && !session.superAgent
-    && session.archiveState !== "archived"
-    && session.lifecycle !== "deleting"
-    && session.id !== excludeSessionId,
-  )
-  const conflicts: string[] = []
-  for (const session of candidates) {
-    try {
-      const snapshot = await agents.journal.read(session.id)
-      if (summarizeSessionSnapshot(snapshot).busy) {
-        conflicts.push(session.id)
-      }
-    } catch (error) {
-      if (!isMissingSessionError(error)) throw error
-    }
-  }
-  return conflicts
-}
-
 export async function answerMcpSession(agents: MachineOperations["agents"], params: Record<string, unknown>, actor: AgentActor, source: DelegationSource) {
   if (source.kind !== "superAgent" || actor.kind !== "user" || !actor.userId || !actor.deviceId) throw new Error("A Team coordinator is required")
   const { sessionId, elicitationId, assignmentRequestId, content } = sessionAnswerSchema.parse(params)
@@ -251,9 +222,10 @@ async function releaseSupersededAssignment(
 
 export async function createMcpSession(agents: MachineOperations["agents"], params: Record<string, unknown>, actor: AgentActor,
   source: DelegationSource, catalog?: MachineOperations["catalog"]): Promise<unknown> {
-  const { requestId, supersedesRequestId, workspaceId, provider, context, title, prompt, baseBranch, reviewRevision, allowConcurrentDirectory, resourceLocks, forceResourceLock, yolo, configuration } = validateSessionCreate(params)
+  const options = validateSessionCreate(params)
+  const { requestId, supersedesRequestId, workspaceId, provider, context, title, prompt, baseBranch, reviewRevision, yolo, configuration } = options
   if (await assignmentStopped(agents.journal, source, actor, requestId)) throw new Error("This assignment has been stopped")
-  let baseRevisions
+  let baseRevisions: Awaited<ReturnType<typeof reviewBaseRevisions>> | undefined
   if (reviewRevision) {
     const workspace = (await catalog?.native.snapshot())?.workspaces.find(w => w.id === workspaceId)
     const main = workspace?.worktrees.find(tree => !tree.sessionId)
@@ -263,125 +235,78 @@ export async function createMcpSession(agents: MachineOperations["agents"], para
   await releaseSupersededAssignment(agents, source, actor, supersedesRequestId)
   const sender = mcpSender(actor, source.kind === "superAgent")
   const step = (name: string) => delegationOperationId(source, actor, requestId, name)
-  const hasPrompt = prompt !== undefined
-  const needsPrecheck = hasPrompt && (
-    (context === "directory" && Boolean(workspaceId) && allowConcurrentDirectory !== true)
-    || (Boolean(resourceLocks?.length) && forceResourceLock !== true)
-  )
-  const existingCreate = needsPrecheck ? await agents.journal.command?.(step("create")) : undefined
-  if (hasPrompt && context === "directory" && workspaceId && allowConcurrentDirectory !== true && !existingCreate) {
-    const conflicts = await findBusyDirectoryConflicts(agents, workspaceId)
-    if (conflicts.length > 0) {
-      throw new Error(
-        `Directory Workspace ${workspaceId} already has active directory Session(s): ${conflicts.join(", ")}. `
-        + `Use context="worktree" for isolated Git work, choose another machine, or pass allowConcurrentDirectory=true to override.`,
-      )
-    }
-  }
-  if (hasPrompt && resourceLocks?.length && forceResourceLock !== true && !existingCreate) {
-    const lockConflicts = await findResourceLockConflicts(agents, resourceLocks)
-    if (lockConflicts.length > 0) {
-      const detail = lockConflicts.map(c => `${c.lock} (held by Session ${c.sessionId})`).join(", ")
-      throw new Error(
-        `Resource lock conflict on this machine: ${detail}. Choose another idle machine, wait for the holding Session to finish, or pass forceResourceLock=true to override.`,
-      )
-    }
-  }
   const origin: SessionOrigin = { kind: "delegated", sessionId: source.sessionId }
   if (source.machineId) origin.machineId = source.machineId
   if (source.kind === "superAgent") origin.ownerAgent = true
   // Always pass an explicit boolean so MCP child creation obeys resolveChildYolo
   // and never silently inherits interactive new-session auto-approval defaults.
-  const snapshot = await agents.handle("_deskfleet/session/create", {
-    ...(workspaceId ? { workspaceId } : {}), operationId: step("create"), ...(title ? { title } : {}),
-    provider, context, ...(baseBranch ? { baseBranch } : {}), ...(baseRevisions && { baseRevisions }), yolo: yolo === true, origin, ...configuration,
-  }, sender) as AgentSnapshot
-  if (snapshot.session?.lifecycle && snapshot.session.lifecycle !== "ready") throw new Error(snapshot.session.error ?? "Session provisioning failed")
-  if (snapshot.session?.error) throw new Error(snapshot.session.error)
-  if (prompt === undefined) return snapshot
-  // A retry after an accepted submission must reuse that receipt, including
-  // if the reviewer has since started work or changed the checkout.
-  if (reviewRevision && !await agents.journal.command(step("submit")) &&
-      (!catalog || await checkoutRevision(catalog, snapshot) !== reviewRevision)) {
-    throw new Error("The review worktree is not clean at the requested commit")
+  const createId = step("create")
+  async function create() {
+    const snapshot = await agents.handle("_deskfleet/session/create", {
+      ...(workspaceId ? { workspaceId } : {}), operationId: createId, ...(title ? { title } : {}),
+      provider, context, ...(baseBranch ? { baseBranch } : {}), ...(baseRevisions && { baseRevisions }), yolo: yolo === true, origin, ...configuration,
+    }, sender) as AgentSnapshot
+    if (snapshot.session?.lifecycle && snapshot.session.lifecycle !== "ready") throw new Error(snapshot.session.error ?? "Session provisioning failed")
+    if (snapshot.session?.error) throw new Error(snapshot.session.error)
+    return snapshot
   }
-  const lockClaim = snapshot.session?.id ? beginResourceLockClaim(agents, snapshot.session.id, resourceLocks) : undefined
-  let receipt: AgentReceipt
-  try {
-    receipt = await submitDelegatedInput(agents, snapshot.session.id, prompt, "backlog", undefined, sender, source, requestId, step("submit"))
-    lockClaim?.commit()
-  } catch (error) {
-    lockClaim?.rollback()
-    throw error
-  }
-  const current = await agents.handle("_deskfleet/session/subscribe", { sessionId: snapshot.session.id }, actor) as AgentSnapshot
+  if (prompt === undefined) return create()
+  const submitId = step("submit")
+  const target = { createId, directoryWorkspace: context === "directory" ? workspaceId : undefined }
+  const { sessionId, receipt } = await withDispatchReservation(agents, submitId, target, options, async replay => {
+    const snapshot = await create()
+    if (reviewRevision && !replay && (!catalog || await checkoutRevision(catalog, snapshot) !== reviewRevision)) {
+      throw new Error("The review worktree is not clean at the requested commit")
+    }
+    const sessionId = snapshot.session.id
+    const receipt = await submitDelegatedInput(agents, sessionId, prompt, "backlog", undefined, sender, source, requestId, submitId,
+      replay ? undefined : options.resourceLocks)
+    return { sessionId, receipt }
+  })
+  const current = await agents.handle("_deskfleet/session/subscribe", { sessionId }, actor) as AgentSnapshot
   return { ...current, delegationReceipt: receipt }
 }
 
 export async function sendMcpSession(agents: MachineOperations["agents"], params: Record<string, unknown>, actor: AgentActor, source: DelegationSource): Promise<unknown> {
-  const { requestId, supersedesRequestId, sessionId, prompt, delivery, turnId, provider, configuration, allowConcurrentDirectory, resourceLocks, forceResourceLock } = validateSessionSend(params)
+  const options = validateSessionSend(params)
+  const { requestId, supersedesRequestId, sessionId, prompt, delivery, turnId, provider, configuration } = options
   if (await assignmentStopped(agents.journal, source, actor, requestId)) throw new Error("This assignment has been stopped")
   await releaseSupersededAssignment(agents, source, actor, supersedesRequestId)
   const sender = mcpSender(actor, source.kind === "superAgent")
   const step = (name: string) => delegationOperationId(source, actor, requestId, name)
-  const existingSubmit = await agents.journal.command?.(step("submit"))
-  if (!existingSubmit) {
-    if (allowConcurrentDirectory !== true) {
-      let targetSnapshot: AgentSnapshot | undefined
-      try {
-        targetSnapshot = await agents.journal.read(sessionId)
-      } catch (error) {
-        if (!isMissingSessionError(error)) throw error
-      }
-      const targetSession = targetSnapshot?.session
-      if (targetSession?.context === "directory" && targetSession.workspaceId && !targetSession.superAgent) {
-        const conflicts = await findBusyDirectoryConflicts(agents, targetSession.workspaceId, sessionId)
-        if (conflicts.length > 0) {
-          throw new Error(
-            `Directory Workspace ${targetSession.workspaceId} already has active directory Session(s): ${conflicts.join(", ")}. `
-            + `Use context="worktree" for isolated Git work, choose another machine, or pass allowConcurrentDirectory=true to override.`,
-          )
-        }
-      }
+  const submitId = step("submit")
+  return withDispatchReservation(agents, submitId, { sessionId }, options, async replay => {
+    if (provider !== undefined) {
+      const switched = await agents.handle("_deskfleet/session/switch-agent", { sessionId, operationId: step("switch"), provider }, sender) as AgentSnapshot | undefined
+      if (switched?.session?.error) throw new Error(switched.session.error)
     }
-    if (resourceLocks?.length && forceResourceLock !== true) {
-      const lockConflicts = await findResourceLockConflicts(agents, resourceLocks, sessionId)
-      if (lockConflicts.length > 0) {
-        const detail = lockConflicts.map(c => `${c.lock} (held by Session ${c.sessionId})`).join(", ")
-        throw new Error(
-          `Resource lock conflict on this machine: ${detail}. Choose another idle machine, wait for the holding Session to finish, or pass forceResourceLock=true to override.`,
-        )
-      }
+    if (hasConfigurationSelection(configuration)) {
+      await agents.handle("_deskfleet/session/configure", { sessionId, operationId: step("configure"), ...configuration }, sender)
     }
-  }
-  if (provider !== undefined) {
-    const switched = await agents.handle("_deskfleet/session/switch-agent", { sessionId, operationId: step("switch"), provider }, sender) as AgentSnapshot | undefined
-    if (switched?.session?.error) throw new Error(switched.session.error)
-  }
-  if (hasConfigurationSelection(configuration)) {
-    await agents.handle("_deskfleet/session/configure", { sessionId, operationId: step("configure"), ...configuration }, sender)
-  }
-  const lockClaim = beginResourceLockClaim(agents, sessionId, resourceLocks)
-  try {
-    const receipt = await submitDelegatedInput(agents, sessionId, prompt, delivery, turnId, sender, source, requestId, step("submit"))
-    lockClaim.commit()
-    return receipt
-  } catch (error) {
-    lockClaim.rollback()
-    throw error
-  }
+    return submitDelegatedInput(agents, sessionId, prompt, delivery, turnId, sender, source, requestId, submitId,
+      replay ? undefined : options.resourceLocks)
+  })
 }
 
-function submitDelegatedInput(
+async function submitDelegatedInput(
   agents: MachineOperations["agents"], sessionId: string, prompt: string, delivery: "backlog" | "steer",
   turnId: string | undefined, sender: AgentActor, source: DelegationSource, requestId: string, operationId: string,
+  locks: string[] | undefined,
 ): Promise<AgentReceipt> {
-  return agents.handle("_deskfleet/input/submit", {
-    sessionId, operationId, delivery, ...(turnId ? { turnId } : {}),
-    content: [{ type: "text", text: prompt, _meta: {
-      "deskfleet/delegation": { source, requestId, submitOperationId: operationId },
-    } }],
-  }, sender) as Promise<AgentReceipt>
+  const claim = beginResourceLockClaim(agents, sessionId, locks)
+  try {
+    const receipt = await agents.handle("_deskfleet/input/submit", {
+      sessionId, operationId, delivery, ...(turnId ? { turnId } : {}),
+      content: [{ type: "text", text: prompt, _meta: {
+        "deskfleet/delegation": { source, requestId, submitOperationId: operationId },
+      } }],
+    }, sender) as AgentReceipt
+    claim.commit()
+    return receipt
+  } catch (error) {
+    claim.rollback()
+    throw error
+  }
 }
 
 function object(value: unknown): Record<string, unknown> {

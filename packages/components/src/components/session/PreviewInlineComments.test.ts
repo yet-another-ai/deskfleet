@@ -14,7 +14,7 @@ import { instantiateMermaidSvg } from "../../plugins/mermaid/mermaid-svg.ts"
 import * as mermaidService from "../../plugins/mermaid/mermaid.ts"
 import { resolvePreviewCommentKind, resolvePreviewFormat } from "../../services/preview.ts"
 import { useAgentSessionsStore } from "../../stores/agent-sessions.ts"
-import { useInlineCommentsStore } from "../../stores/inline-comments.ts"
+import { LOCAL_INLINE_COMMENTS_STORAGE_KEY, useInlineCommentsStore } from "../../stores/inline-comments.ts"
 import { createTestUiShell, type TestUiShellContext } from "../../test/ui-shell.ts"
 import SessionComposer from "../composer/SessionComposer.vue"
 import PreviewViewer from "./PreviewViewer.vue"
@@ -34,7 +34,7 @@ afterEach(() => {
   wrapper?.unmount(); composer?.unmount(); host?.remove()
   wrapper = composer = host = null
   hoveredCommentId.value = pulsedCommentId.value = pendingCommentLocate.value = null
-  localStorage.removeItem("deskfleet.inline-comments")
+  localStorage.removeItem(LOCAL_INLINE_COMMENTS_STORAGE_KEY)
   vi.restoreAllMocks(); vi.useRealTimers()
 })
 

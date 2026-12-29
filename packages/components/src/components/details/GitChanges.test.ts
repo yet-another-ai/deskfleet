@@ -8,7 +8,7 @@ import { commentThreadsToBlocks } from "../../services/inline-comments.ts"
 import { gitDiffCardKey, type GitDiffCard } from "./git-diff-card.ts"
 import { i18n } from "../../i18n/index.ts"
 import { useAgentSessionsStore } from "../../stores/agent-sessions.ts"
-import { useInlineCommentsStore } from "../../stores/inline-comments.ts"
+import { LOCAL_INLINE_COMMENTS_STORAGE_KEY, useInlineCommentsStore } from "../../stores/inline-comments.ts"
 import GitChanges from "./GitChanges.vue"
 import GitChangesToolbar from "./GitChangesToolbar.vue"
 
@@ -84,7 +84,7 @@ beforeEach(() => {
 afterEach(() => {
   for (const wrapper of wrappers.splice(0)) wrapper.unmount()
   pendingCommentLocate.value = null
-  localStorage.removeItem("deskfleet.inline-comments")
+  localStorage.removeItem(LOCAL_INLINE_COMMENTS_STORAGE_KEY)
 })
 
 test("lists each checkout once, separates staged and unstaged versions, and expands each diff card", async () => {
@@ -670,6 +670,27 @@ test("unhides and scrolls to a viewed file when locating its comment", async () 
   scroll.mockRestore()
 })
 
+test("locating a comment from an absent repository leaves a sibling's identical file hidden", async () => {
+  state.snapshot.value = {
+    sessionId: "11",
+    repositories: [{ id: "sibling", root: "/code/sibling", branch: "main", head: null, changes: [change({ path: "src/app.ts" })] }],
+    directories: [],
+  }
+  const pinia = createPinia()
+  const comments = useInlineCommentsStore(pinia)
+  const thread = comments.createThread({ ...reviewThread("src/app.ts", "unstaged", "L2"), sessionId: "11", body: "Only in repo" })
+  const view = mount(GitChanges, { props: { sessionId: "11", enabled: true }, global: { ...global, plugins: [pinia, i18n] } })
+  wrappers.push(view)
+  await view.get("[data-git-viewed-checkbox]").trigger("click")
+  const toolbar = view.findComponent(GitChangesToolbar)
+  toolbar.vm.$emit("update:hideViewed", true)
+  await flushPromises()
+  comments.locateThread("11", thread.id)
+  await flushPromises()
+  expect(toolbar.props("hideViewed")).toBe(true)
+  expect(view.find("[data-git-cards] article").exists()).toBe(false)
+})
+
 test("distinguishes an all-viewed hidden repository from a clean repository", async () => {
   state.snapshot.value = {
     sessionId: "11",
@@ -723,11 +744,11 @@ test("requests diff context and updates whitespace hiding from the settings menu
 function reviewThread(path: string, kind: "staged" | "unstaged", range: string) {
   return {
     label: `${path} · ${range}`,
-    uri: `deskfleet://git-diff/${encodeURIComponent(`${path} · ${range}`)}`,
+    uri: `deskfleet://git-diff/repo/${encodeURIComponent(`${path} · ${range}`)}`,
     quote: `@@ ${path} (${kind}, ${range}) @@\n-old\n+new`,
     anchor: {
       kind: "lines" as const,
-      targetKey: `git-diff:${kind}:${path}`,
+      targetKey: `git-diff:repo:${kind}:${path}`,
       origin: { kind: "git-diff" as const, repositoryId: "repo", path, changeKind: kind },
       startIndex: 1,
       endIndex: 1,

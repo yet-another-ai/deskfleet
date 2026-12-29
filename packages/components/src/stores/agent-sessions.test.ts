@@ -5,7 +5,7 @@ import { flushPromises, mount } from "@vue/test-utils"
 import { createPinia, disposePinia, setActivePinia } from "pinia"
 import { afterEach, beforeEach, expect, onTestFinished, test, vi } from "vitest"
 import { computed, createApp, defineComponent, h, isReactive, ref } from "vue"
-import type { AgentCommand, AgentEvent, AgentPreview, AgentReceipt } from "@deskfleet/protocol/agent"
+import type { AgentCommand, AgentEvent, AgentMethods, AgentPreview, AgentReceipt } from "@deskfleet/protocol/agent"
 import type { AgentConfiguration } from "@deskfleet/protocol/agent-configuration"
 import { agentElicitation, agentEvent, agentInput, agentPermission, agentSnapshot, actor } from "../test/agent.ts"
 import { catalogFixture } from "../test/catalog.ts"
@@ -728,6 +728,65 @@ test.each([false, true])("a completed create event survives a lost response with
   expect(mock.call.mock.calls.filter(([method]) => method === "_deskfleet/session/create")).toHaveLength(1)
   expect(mock.call.mock.calls.filter(([method, params]) => method === "_deskfleet/session/subscribe" && params.sessionId === "31").length).toBeGreaterThan(0)
   expect(sessionActions().filter(event => event.outcome === "success")).toEqual([{ action: "create", outcome: "success", context: "directory", scope: "workspace", provider: "codex" }])
+  expect(store.operations).toEqual({})
+})
+
+const revisions = [{ path: "/repo", revision: "a".repeat(40) }, { path: "/other", revision: "b".repeat(40) }]
+test.each([
+  ["provider", {}, { provider: "other" }],
+  ["context", {}, { context: "worktree" }],
+  ["machine cwd", { workspaceId: undefined, cwd: "/first" }, { cwd: "/second" }],
+  ["workspace cwd", { cwd: "/first" }, { cwd: "/second" }],
+  ["branch", { context: "worktree", baseBranch: "main" }, { baseBranch: "feature" }],
+  ["revisions", { context: "worktree", baseRevisions: revisions }, { baseRevisions: revisions.toReversed() }],
+  ["model", {}, { model: "other" }],
+  ["mode", {}, { mode: "plan" }],
+  ["effort", {}, { reasoningEffort: "high" }],
+  ["configuration", {}, { configValues: { review: true } }],
+  ["approval", {}, { yolo: true }],
+  ["startup", {}, { deferStartup: true }],
+] as const)("a changed %s cannot consume the previous create receipt", async (_, initial, change) => {
+  const store = useAgentSessionsStore(); await store.open("30")
+  type Target = Omit<AgentMethods["_deskfleet/session/create"]["params"], "operationId">
+  const create = ({ workspaceId, context, provider, baseBranch, baseRevisions, yolo, cwd, deferStartup, ...config }: Target) => {
+    store.draftConfiguration = { provider, ...config }
+    return store.create(workspaceId, "Draft", context, provider, baseBranch, baseRevisions, yolo, { cwd, deferStartup })
+  }
+  const target: Target = { workspaceId: "20", provider: "codex", context: "directory", ...initial }
+  mock.call.mockRejectedValueOnce(new Error("Lost create response"))
+  await expect(create(target)).rejects.toThrow("Lost create response")
+  const op = Object.values(store.operations)[0]!
+  receive(agentEvent(1, "command", {
+    id: "50", operationId: op.operationId, actor, sessionId: "31", method: op.method, params: op.params,
+    isCanonical: true, status: "completed", result: { kind: "session_snapshot", sessionId: "31" }, receivedAt: "now",
+  }))
+  expect(op.result).toEqual({ kind: "session_snapshot", sessionId: "31" })
+  const created = agentSnapshot(); created.session.id = "32"
+  mock.call.mockResolvedValueOnce(created)
+  await expect(create({ ...target, ...change })).resolves.toEqual(created)
+  expect(mock.call).toHaveBeenLastCalledWith("_deskfleet/session/create", expect.objectContaining({
+    ...change, operationId: expect.not.stringMatching(op.operationId),
+  }))
+  expect(store.operations).toEqual({})
+})
+
+test("machine and Super Agent drafts keep separate retries when both have no workspace", async () => {
+  const store = useAgentSessionsStore(); await store.open("30")
+  const create = (superAgent: boolean) => store.create(undefined, "Draft", "directory", "codex", undefined, undefined, false, {
+    deferStartup: true, superAgent, cwd: "/repo",
+  })
+  mock.call.mockRejectedValueOnce(new Error("Disconnected")).mockRejectedValueOnce(new Error("Disconnected"))
+  await expect(create(false)).rejects.toThrow("Disconnected")
+  await expect(create(true)).rejects.toThrow("Disconnected")
+  const operations = Object.values(store.operations)
+  expect(operations).toHaveLength(2)
+  for (const operation of operations.toReversed()) {
+    const created = agentSnapshot()
+    created.session.id = operation.params.superAgent ? "31" : "32"
+    mock.call.mockResolvedValueOnce(null).mockResolvedValueOnce(created)
+    await expect(create(!!operation.params.superAgent)).resolves.toEqual(created)
+    expect(mock.call).toHaveBeenLastCalledWith("_deskfleet/session/create", operation.params)
+  }
   expect(store.operations).toEqual({})
 })
 
@@ -2235,7 +2294,7 @@ test.each([false, true])("pending catalog reads preserve concurrent session chan
   } finally { platformClient.agent.history = previous }
 })
 
-test("session creation unwraps reactive parameters for structuredClone and recovers from failed or modified retries", async () => {
+test("session creation unwraps reactive parameters and recovers from lost responses and failed commands", async () => {
   const store = useAgentSessionsStore(); await store.open("30")
   const reactiveRevisions = ref([{ path: "/repo", revision: "a".repeat(40) }])
   expect(() => structuredClone(reactiveRevisions.value)).toThrow()
@@ -2243,7 +2302,8 @@ test("session creation unwraps reactive parameters for structuredClone and recov
   const created = agentSnapshot()
   created.session = { ...created.session, id: "31", workspaceId: "20", context: "worktree" }
 
-  // 1. Transport failure before daemon records command: retry with identical params reuses operationId and plain params.
+  // A missing command may race admission. Title edits preserve the original wire request.
+  store.draftConfiguration = { provider: "codex", configValues: { review: true, safety: "strict" } }
   mock.call.mockImplementationOnce(async (_method: string, params: unknown) => {
     structuredClone(params)
     throw new Error("Lost create response")
@@ -2253,6 +2313,7 @@ test("session creation unwraps reactive parameters for structuredClone and recov
   expect(isReactive(firstOperation.params)).toBe(false)
   expect(() => structuredClone(firstOperation.params)).not.toThrow()
 
+  store.draftConfiguration = { provider: "codex", configValues: { safety: "strict", review: true } }
   mock.call
     .mockImplementationOnce(async (method: string, params: unknown) => {
       structuredClone(params)
@@ -2265,10 +2326,10 @@ test("session creation unwraps reactive parameters for structuredClone and recov
       expect(params).toEqual(firstOperation.params)
       return created
     })
-  await expect(store.create("20", "First attempt", "worktree", "codex", undefined, reactiveRevisions.value)).resolves.toEqual(created)
+  await expect(store.create("20", "Edited prompt", "worktree", "codex", undefined, reactiveRevisions.value)).resolves.toEqual(created)
   expect(store.operations).toEqual({})
 
-  // 2. Failed command on daemon or modified parameters replaces the failed operation instead of wedging future creates.
+  // A terminal failure permits a fresh command even on the same target.
   mock.call.mockRejectedValueOnce(new Error("Worktree creation failed"))
   await expect(store.create("20", "Broken branch", "worktree", "codex", "missing-branch")).rejects.toThrow("Worktree creation failed")
   const failedOperation = Object.values(store.operations)[0]!
@@ -2283,7 +2344,7 @@ test("session creation unwraps reactive parameters for structuredClone and recov
       expect((params as { operationId: string }).operationId).not.toBe(failedOperation.operationId)
       return created
     })
-  await expect(store.create("20", "Fixed branch", "worktree", "codex", "main")).resolves.toEqual(created)
+  await expect(store.create("20", "Restored branch", "worktree", "codex", "missing-branch")).resolves.toEqual(created)
   expect(store.operations).toEqual({})
 })
 
