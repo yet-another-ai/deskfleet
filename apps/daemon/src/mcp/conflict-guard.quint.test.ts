@@ -253,7 +253,7 @@ test("duplicate submitIds serialize across the receipt lookup so only one admiss
 })
 
 interface Slot {
-  phase: "absent" | "creating" | "idle" | "sending" | "busy"
+  phase: "absent" | "admitted" | "creating" | "idle" | "sending" | "busy"
   ctx: Context
   lock: boolean
   allowDir: boolean
@@ -324,10 +324,15 @@ for (const { file, steps } of quintTraces<Step>("daemon_mcp_conflict_guard")) {
       for (const id of ["a", "b"] as const) {
         const slot = step[id]
         const snapshot = snapshots.get(id)
-        assert.equal(!!snapshot, slot.phase !== "absent" && slot.phase !== "creating")
+        // Admitted is unpublished intent: no Session yet, and no lock ownership.
+        const provisioned = slot.phase !== "absent" && slot.phase !== "creating" && slot.phase !== "admitted"
+        assert.equal(!!snapshot, provisioned)
         assert.equal(!!snapshot?.turns.length, slot.phase === "busy")
         // A create has no Session ID for telemetry until provisioning finishes.
-        assert.equal(locks.some(l => l.sessionId === id), slot.lock && slot.phase !== "creating")
+        assert.equal(
+          locks.some(l => l.sessionId === id),
+          slot.lock && (slot.phase === "sending" || slot.phase === "busy"),
+        )
       }
     }
     for (const settle of pending.values()) await settle(false)

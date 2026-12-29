@@ -246,14 +246,13 @@ export class AuthorizedPeers {
   async #checkFileConsent(id: string, owned: AuthorizedPeer): Promise<void> {
     if (!this.#authorizeMcpFiles) throw new Error("MCP file transfer is unavailable")
     const sourceMachine = owned.authorization.actor.sourceMachine
-    const source = sourceMachine && typeof sourceMachine === "object"
+    const stamped = sourceMachine && typeof sourceMachine === "object"
+      ? sourceMachine as Record<string, unknown>
+      : undefined
+    const source = stamped
       ? {
-        ...(typeof (sourceMachine as { kind?: unknown }).kind === "string"
-          ? { kind: (sourceMachine as { kind: string }).kind }
-          : {}),
-        ...(typeof (sourceMachine as { id?: unknown }).id === "string"
-          ? { machineId: (sourceMachine as { id: string }).id }
-          : {}),
+        ...(typeof stamped.kind === "string" ? { kind: stamped.kind } : {}),
+        ...(typeof stamped.id === "string" ? { machineId: stamped.id } : {}),
       }
       : undefined
     await this.#authorizeMcpFiles(
