@@ -79,6 +79,33 @@ class DeskFleetBridge : Plugin() {
         val output: java.io.FileOutputStream,
     )
 
+    private fun storeShareExport(exportId: String, session: ShareExportSession): Boolean {
+        synchronized(shareExportsLock) {
+            if (shareExportsDisposed) return false
+            shareExports[exportId] = session
+            return true
+        }
+    }
+
+    private fun shareExport(exportId: String): ShareExportSession? {
+        synchronized(shareExportsLock) {
+            return if (shareExportsDisposed) null else shareExports[exportId]
+        }
+    }
+
+    private fun removeShareExport(exportId: String): ShareExportSession? {
+        synchronized(shareExportsLock) {
+            return shareExports.remove(exportId)
+        }
+    }
+
+    private fun takeShareExports(): List<ShareExportSession> {
+        synchronized(shareExportsLock) {
+            shareExportsDisposed = true
+            return shareExports.values.toList().also { shareExports.clear() }
+        }
+    }
+
     override fun load() {
         super.load()
         appContext = context.applicationContext
@@ -261,16 +288,7 @@ class DeskFleetBridge : Plugin() {
                     ?: "*/*"
                 val exportId = UUID.randomUUID().toString()
                 val session = ShareExportSession(dir, stagedFile, mimeType, output)
-                // Atomically refuse inserts once destroy has started, so a late
-                // begin cannot orphan a FileOutputStream after the drain.
-                val stored = synchronized(shareExportsLock) {
-                    if (shareExportsDisposed) false
-                    else {
-                        shareExports[exportId] = session
-                        true
-                    }
-                }
-                if (!stored) {
+                if (!storeShareExport(exportId, session)) {
                     runCatching { output.close() }
                     dir.deleteRecursively()
                     return@execute call.reject("Share export is unavailable")
@@ -287,7 +305,7 @@ class DeskFleetBridge : Plugin() {
         val exportId = call.getString("exportId") ?: return call.reject("Missing share export id")
         val encoded = call.getString("dataBase64") ?: return call.reject("Missing share export chunk")
         shareExecutor.execute {
-            val session = shareExports[exportId] ?: return@execute call.reject("Share export is closed")
+            val session = shareExport(exportId) ?: return@execute call.reject("Share export is closed")
             try {
                 session.output.write(Base64.decode(encoded, Base64.DEFAULT))
                 call.resolve()
@@ -301,7 +319,7 @@ class DeskFleetBridge : Plugin() {
     fun shareFilePresent(call: PluginCall) {
         val exportId = call.getString("exportId") ?: return call.reject("Missing share export id")
         shareExecutor.execute {
-            val session = shareExports.remove(exportId) ?: return@execute call.reject("Share export is closed")
+            val session = removeShareExport(exportId) ?: return@execute call.reject("Share export is closed")
             try {
                 session.output.flush()
                 session.output.close()
@@ -360,7 +378,7 @@ class DeskFleetBridge : Plugin() {
     fun shareFileAbort(call: PluginCall) {
         val exportId = call.getString("exportId") ?: return call.reject("Missing share export id")
         shareExecutor.execute {
-            shareExports.remove(exportId)?.let { session ->
+            removeShareExport(exportId)?.let { session ->
                 runCatching { session.output.close() }
                 session.directory.deleteRecursively()
             }
@@ -898,13 +916,9 @@ class DeskFleetBridge : Plugin() {
         }
         portsExecutor.shutdown()
         // Refuse new exports and drain without blocking the activity thread.
-        // Synchronize with shareFileBegin's insert so a racing begin cannot
-        // store a session after this drain and leave it unowned.
-        val pending = synchronized(shareExportsLock) {
-            shareExportsDisposed = true
-            shareExports.values.toList().also { shareExports.clear() }
-        }
-        for (session in pending) {
+        // All map ownership transfers go through shareExportsLock helpers so
+        // present/abort cannot claim the same session teardown is closing.
+        for (session in takeShareExports()) {
             runCatching { session.output.close() }
             session.directory.deleteRecursively()
         }
