@@ -75,7 +75,7 @@ test("templates resolve their own binary defaults and cannot change after creati
   const directory = await mkdtemp(join(tmpdir(), "df-providers-"))
   t.after(() => rm(directory, { recursive: true, force: true }))
   const fixture = { id: "fixture", connect: async () => { throw new Error("fixture") } }
-  const registry = new AgentProviders(directory, fixture)
+  const registry = new AgentProviders(directory, fixture, undefined, async () => undefined)
   await registry.init()
   const codex = await registry.create({ template: "codex", name: "Codex", inheritShellEnvironment: false, env: {} })
   assert.equal((await registry.resolve(codex.id)).provider, fixture)
