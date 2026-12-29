@@ -369,15 +369,24 @@ export class AgentSessions {
   }
 
   async requireActive(sessionId: string): Promise<AgentSnapshot> {
-    const snapshot = await this.journal.read(sessionId)
-    requireActiveSession(snapshot.session)
-    return snapshot
+    const session = await this.journal.session(sessionId)
+    requireActiveSession(session)
+    if (!session.superAgent) {
+      return { session, runs: [], inputs: [], turns: [], permissions: [], elicitations: [] }
+    }
+    const state = await this.journal.runtime(sessionId)
+    requireActiveSession(state.session)
+    const activeTurn = state.turns.findLast(turn => turn.state === "running" || turn.state === "starting")
+    if (!activeTurn || state.inputs.some(input => input.id === activeTurn.initialInputId)) return state
+    const active = await this.journal.runtime(sessionId, { inputId: activeTurn.initialInputId, includeSteering: true })
+    requireActiveSession(active.session)
+    return active
   }
 
   /** Serialize resource admission with archive, without holding a database transaction. */
   withActiveSession<T>(sessionId: string, action: () => Promise<T>): Promise<T> {
     return this.journal.serial(sessionId, async () => {
-      await this.requireActive(sessionId)
+      requireActiveSession(await this.journal.session(sessionId))
       if (this.#closed) throw new Error("Agent service is stopping")
       return action()
     })
@@ -729,8 +738,9 @@ export class AgentSessions {
     }
     if (existing.status === "completed") {
       if (!isSnapshotReference(existing.result)) return existing.result
-      return returnsSessionUpdate(method)
-        ? { session: await this.journal.session(existing.result.sessionId) }
+      if (returnsSessionUpdate(method)) return { session: await this.journal.session(existing.result.sessionId) }
+      return method === "_deskfleet/session/yolo"
+        ? this.journal.viewerSnapshot(existing.result.sessionId)
         : this.journal.read(existing.result.sessionId)
     }
     if (existing.sessionId && (method === "_deskfleet/session/create"

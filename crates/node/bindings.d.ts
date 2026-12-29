@@ -44,6 +44,7 @@ export declare class NativeCatalog {
   agentConfigurationEvents(sessionId: string, through: string): Promise<string>
   agentSnapshot(sessionId: string): Promise<string>
   agentSnapshots(sessionIds: Array<string>): Promise<string>
+  agentCleanupStates(sessionIds: Array<string>): Promise<string>
   agentRecoveryIds(): Promise<string>
   agentCreationActors(sessionIds: Array<string>): Promise<string>
   agentHistory(sessionId: string, afterSeq: string, limit: number, pageBytes?: number | undefined | null, tail?: boolean | undefined | null): Promise<string>

@@ -40,6 +40,20 @@ export interface AgentTelemetry {
   pendingElicitationCount: number
 }
 
+export interface AgentCleanupTurn {
+  state: AgentTurn["state"]
+  startedAt: string
+  endedAt?: string
+}
+
+export interface AgentCleanupState {
+  session: AgentSessionRecord
+  busy: boolean
+  latestInputCreatedAt?: string
+  latestTurn?: AgentCleanupTurn
+  firstUserActor?: AgentActor
+}
+
 export interface AgentPersistence {
   agentHistoryPages(cursors: string): Promise<string>
   agentHistoryCaptures(cursors: string): Promise<string>
@@ -62,6 +76,7 @@ export interface AgentPersistence {
   agentPromptContext(sessionId: string): Promise<string>
   agentConfigurationEvents(sessionId: string, through: string): Promise<string>
   agentSnapshots(sessionIds: string[]): Promise<string>
+  agentCleanupStates(sessionIds: string[]): Promise<string>
   agentRecoveryIds(): Promise<string>
   agentHistory(sessionId: string, afterSeq: string, limit: number, pageBytes?: number, tail?: boolean): Promise<string>
   agentCommand(operationId: string): Promise<string>
@@ -165,6 +180,9 @@ export class AgentJournal {
   }
   async readMany(ids: string[]): Promise<AgentSnapshot[]> {
     return JSON.parse(await this.native.agentSnapshots(ids))
+  }
+  async cleanupStates(ids: string[]): Promise<AgentCleanupState[]> {
+    return JSON.parse(await this.native.agentCleanupStates(ids))
   }
   async recoveryIds(): Promise<string[]> { return JSON.parse(await this.native.agentRecoveryIds()) }
   async command(operationId: string): Promise<AgentCommand | null> {

@@ -486,3 +486,75 @@ async fn acknowledged_metadata_queries_are_bounded_across_large_old_inputs() {
     reader.close().await.unwrap();
     local.close().await.unwrap();
 }
+
+#[tokio::test]
+async fn cleanup_states_return_lightweight_facts_in_request_order() {
+    let local = LocalCatalog::open_in_memory("cleanup-states")
+        .await
+        .unwrap();
+    let idle = create(&local).await.session;
+    let busy = create(&local).await.session;
+
+    let cmd = command(&local, Some(idle.id)).await;
+    let mut delivered = input(&local, &cmd, 1).await;
+    delivered.state = InputState::Delivered;
+    delivered.author = parse(json!({"kind":"user","userId":"user-42"}));
+    delivered.content[0]["text"] = json!("x".repeat(256 * 1024));
+    let mut running_run = run(idle.id, 1);
+    running_run.state = RunState::Running;
+    let finished_turn: AgentTurn = parse(json!({
+        "id": local.agent_allocate_id().await.unwrap().to_string(),
+        "sessionId": idle.id,
+        "initialInputId": delivered.id,
+        "dispatchCommandId": cmd.id,
+        "runGeneration": 1,
+        "state": "completed",
+        "startedAt": TIME,
+        "endedAt": "2026-10-23T01:00:00Z",
+    }));
+    let mut idle_change = transaction(&idle);
+    idle_change.runs.push(running_run);
+    idle_change.inputs.push(delivered.clone());
+    idle_change.turns.push(finished_turn.clone());
+    idle_change.command = Some(cmd);
+    idle_change.events = vec![
+        event(idle.id, EventKind::Input, &delivered),
+        event(idle.id, EventKind::Turn, &finished_turn),
+    ];
+    local.agent_commit(idle_change).await.unwrap();
+
+    let mut starting_run = run(busy.id, 1);
+    starting_run.state = RunState::Starting;
+    let mut busy_change = transaction(&busy);
+    busy_change.runs.push(starting_run.clone());
+    busy_change.events = vec![event(busy.id, EventKind::Run, &starting_run)];
+    local.agent_commit(busy_change).await.unwrap();
+
+    let missing = AgentSessionId::from(999);
+    let states = local
+        .agent_cleanup_states(&[busy.id, missing, idle.id, busy.id])
+        .await
+        .unwrap();
+    assert_eq!(states.len(), 2);
+    assert_eq!(states[0].session.id, busy.id);
+    assert!(states[0].busy);
+    assert!(states[0].latest_turn.is_none());
+    assert!(states[0].first_user_actor.is_none());
+
+    assert_eq!(states[1].session.id, idle.id);
+    assert!(!states[1].busy);
+    assert_eq!(
+        states[1].latest_input_created_at.as_deref(),
+        Some(delivered.created_at.as_str())
+    );
+    assert_eq!(
+        states[1]
+            .latest_turn
+            .as_ref()
+            .map(|turn| (turn.state, turn.ended_at.as_deref())),
+        Some((TurnState::Completed, Some("2026-10-23T01:00:00Z")))
+    );
+    assert_eq!(states[1].first_user_actor, Some(delivered.author));
+    assert!(serde_json::to_vec(&states).unwrap().len() < 8 * 1024);
+    local.close().await.unwrap();
+}

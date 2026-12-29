@@ -1,10 +1,17 @@
-import { sessionIdPages } from "../agent/store.ts"
+import { sessionIdPages, type AgentCleanupState } from "../agent/store.ts"
 import type { AgentSessions } from "../agent/sessions.ts"
 import type { DaemonCatalog } from "../machine/catalog.ts"
-import type { AgentActor, AgentSnapshot } from "@deskfleet/protocol/agent"
+import type { AgentActor, AgentSessionRecord } from "@deskfleet/protocol/agent"
 import type { GithubPullRequestQuery, GithubPullRequest } from "@deskfleet/client/central"
+import type { WorktreePreferences } from "@deskfleet/protocol/worktree-preferences"
 import { cleanupGitEligible, cleanupSessionIdle, cleanupTimeReason } from "./cleanup-policy.ts"
 import { worktreeCleanupFingerprint } from "./cleanup-inspection.ts"
+
+const hasAnyCleanup = (cleanup: WorktreePreferences["cleanup"]) =>
+  cleanup.archived || cleanup.inactive || cleanup.settled || cleanup.merged || cleanup.unchanged
+
+const hasActiveCleanup = (cleanup: WorktreePreferences["cleanup"]) =>
+  cleanup.inactive || cleanup.settled || cleanup.merged || cleanup.unchanged
 
 interface CleanupOptions {
   agents: AgentSessions
@@ -51,47 +58,93 @@ export class WorktreeCleanup {
   async #run(): Promise<void> {
     const { agents, catalog } = this.#options
     await agents.resumeArchiving()
-    const ids = (await agents.journal.list()).filter(session => session.context === "worktree"
-      && ["ready", "provision_failed"].includes(session.lifecycle) && session.archiveState !== "archiving").map(session => session.id)
-    if (ids.length === 0) return
-    for (const page of sessionIdPages(ids)) {
+    const watched = new Set(agents.presence().filter(presence => presence.userIds.length > 0).map(presence => presence.sessionId))
+    const candidates = (await agents.journal.list()).filter(session =>
+      session.context === "worktree"
+      && session.archiveState !== "archiving"
+      && (session.lifecycle === "ready" || (session.archiveState === "archived" && session.lifecycle === "provision_failed"))
+      && !watched.has(session.id))
+    if (candidates.length === 0) return
+
+    const hasSessionPreferences = typeof catalog.sessionWorktreePreferences === "function"
+    const hostCleanup = hasSessionPreferences ? undefined : (await catalog.getWorktreePreferences()).cleanup
+    if (hostCleanup && !hasAnyCleanup(hostCleanup)) return
+
+    const archivedCandidates: { session: AgentSessionRecord; cleanup: WorktreePreferences["cleanup"] }[] = []
+    const activeCleanupById = new Map<string, WorktreePreferences["cleanup"]>()
+    for (const session of candidates) {
       if (this.#closed) return
-      let snapshots: AgentSnapshot[]
-      try { snapshots = await agents.journal.readMany(page) }
-      catch {
-        // A damaged row must not prevent cleanup for the rest of the registration.
-        snapshots = []
-        for (const id of page) {
-          if (this.#closed) return
-          try { snapshots.push(await agents.journal.read(id)) } catch (error) { this.#report(id, error) }
-        }
+      let cleanup: WorktreePreferences["cleanup"]
+      try {
+        cleanup = hostCleanup ?? (await catalog.sessionWorktreePreferences(session.id)).cleanup
+      } catch (error) {
+        this.#report(session.id, error)
+        continue
       }
-      for (const snapshot of snapshots) {
+      if (session.archiveState === "archived") {
+        if (cleanup.archived) archivedCandidates.push({ session, cleanup })
+      } else if (session.archiveState === "active" && hasActiveCleanup(cleanup)) {
+        activeCleanupById.set(session.id, cleanup)
+      }
+    }
+
+    for (const { session, cleanup } of archivedCandidates) {
+      if (this.#closed) return
+      try {
+        if (agents.presence().some(presence => presence.sessionId === session.id && presence.userIds.length)) continue
+        const inspection = await catalog.inspectSessionWorktreeCleanup(session.id, cleanup.keepLocalChanges)
+        if (!inspection?.hasCheckouts || inspection.protected) continue
         if (this.#closed) return
-        const { session } = snapshot
+        await agents.cleanupWorktree(session.id, session.lastEventSeq, cleanup)
+      } catch (error) { this.#report(session.id, error) }
+    }
+
+    const activeIds = [...activeCleanupById.keys()]
+    if (activeIds.length === 0) return
+    for (const page of sessionIdPages(activeIds)) {
+      if (this.#closed) return
+      const states = await this.#loadCleanupStates(page)
+      for (const state of states) {
+        if (this.#closed) return
+        const { session } = state
+        const cleanup = activeCleanupById.get(session.id)
+        if (!cleanup) continue
         try {
-          if (!cleanupSessionIdle(snapshot) || agents.presence().some(presence => presence.sessionId === session.id && presence.userIds.length)) continue
-          const { cleanup } = await (catalog.sessionWorktreePreferences ? catalog.sessionWorktreePreferences(session.id) : catalog.getWorktreePreferences())
-          if (![cleanup.archived, cleanup.inactive, cleanup.settled, cleanup.merged, cleanup.unchanged].some(Boolean)) continue
+          if (!cleanupSessionIdle(state) || agents.presence().some(presence => presence.sessionId === session.id && presence.userIds.length)) continue
           const now = (this.#options.now ?? Date.now)()
-          const timed = cleanupTimeReason(snapshot, cleanup, now)
-          const gitEligible = cleanupGitEligible(snapshot, now) && (cleanup.unchanged || cleanup.merged)
+          const timed = cleanupTimeReason(state, cleanup, now)
+          const gitEligible = cleanupGitEligible(state, now) && (cleanup.unchanged || cleanup.merged)
           if (!timed && !gitEligible) continue
           if (!timed) await catalog.refreshSessionWorktreeDefaults(session.id)
           const inspection = await catalog.inspectSessionWorktreeCleanup(session.id, cleanup.keepLocalChanges)
           if (!inspection?.hasCheckouts || inspection.protected) continue
           const included = inspection.repositories.length > 0 && inspection.repositories.every(repository => repository.includedInDefault)
-          if (!timed && !(included && (cleanup.unchanged || cleanup.merged && await this.#merged(snapshot, inspection.repositories.map(repo => repo.path))))) continue
+          if (!timed && !(included && (cleanup.unchanged || cleanup.merged && await this.#merged(state, inspection.repositories.map(repo => repo.path))))) continue
           if (this.#closed) return
-          await agents.cleanupWorktree(session.id, snapshot.session.lastEventSeq, cleanup, timed ? undefined : worktreeCleanupFingerprint(inspection))
+          await agents.cleanupWorktree(session.id, session.lastEventSeq, cleanup, timed ? undefined : worktreeCleanupFingerprint(inspection))
         } catch (error) { this.#report(session.id, error) }
       }
     }
   }
 
-  async #merged(snapshot: AgentSnapshot, paths: string[]): Promise<boolean> {
-    const actor = snapshot.inputs.find(input => input.author.kind === "user" && input.author.userId)?.author
-    if (!actor) return false
+  async #loadCleanupStates(page: string[]): Promise<AgentCleanupState[]> {
+    const { agents } = this.#options
+    try {
+      return await agents.journal.cleanupStates(page)
+    } catch {
+      // A damaged row must not prevent cleanup for the rest of the registration.
+      const states: AgentCleanupState[] = []
+      for (const id of page) {
+        if (this.#closed) return states
+        try { states.push(...await agents.journal.cleanupStates([id])) } catch (error) { this.#report(id, error) }
+      }
+      return states
+    }
+  }
+
+  async #merged(state: AgentCleanupState, paths: string[]): Promise<boolean> {
+    const actor = state.firstUserActor
+    if (!actor || actor.kind !== "user" || !actor.userId) return false
     const branches = await this.#options.catalog.checkoutGithubBranches(paths)
     if (!branches.length) return false
     const groups = new Map<string, typeof branches>()

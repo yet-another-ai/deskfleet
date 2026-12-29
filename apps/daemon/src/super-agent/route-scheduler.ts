@@ -11,7 +11,7 @@ import { HistoricalSessionUnavailable, inspectHistoricalWorker, resolveWorkerTar
 import { createSuperEvidence, superHistoryExcerpt } from "./evidence.ts"
 import { attachedKeys, frontendContext, ticketOfQuote, routeSuperMessage } from "./router.ts"
 import { bumpVisibleSeq, errorText, missingCoordinatorProvider, roomFor, superTaskText, type SuperRoom } from "./state.ts"
-import { activeTurn } from "./worker.ts"
+import { activeTurn, readWorkerRuntime, readWorkerSession } from "./worker.ts"
 import { routeWorkerCommand } from "./command.ts"
 import { questionAssignment, submitWorkerAnswer } from "./worker-question.ts"
 import { executeSuperScheduleAction, type ScheduleCommandHost, type ScheduleExecutionResult } from "./schedule.ts"
@@ -164,9 +164,9 @@ export class SuperRouteScheduler {
             return JSON.stringify(await workers.handle("_deskfleet/git/branches", { workspaceId: id }, actor))
           },
           readGitStatus: async (id, mode) => {
-            const snapshot = await workers.journal.read(id)
+            const session = await readWorkerSession(workers.journal, id)
             const expected = workspaceId ?? room.tickets.find(t => t.sessionId === id)?.executionWorkspaceId
-            if (!expected || snapshot.session.workspaceId !== expected) throw new Error("Session is outside this workspace")
+            if (!expected || session.workspaceId !== expected) throw new Error("Session is outside this workspace")
             return JSON.stringify(await workers.handle("_deskfleet/git/status", { sessionId: id, ...(mode ? { mode } : {}) }, actor))
           },
           readReport: async (id, offset) => {
@@ -181,13 +181,13 @@ export class SuperRouteScheduler {
             return JSON.stringify({ title, scope, ...(readOnly ? { readOnly: true } : {}), latestAcceptance, summary, status, sessionId, lastEventSeq, historySources, referenceTicketId })
           },
           readHistory: async (id, after) => {
-            const snapshot = await workers.journal.read(id)
+            const session = await readWorkerSession(workers.journal, id)
             const expected = workspaceId
               ?? room.tickets.find(t => t.sessionId === id)?.executionWorkspaceId
               ?? scheduleHost?.listSchedules().find(t =>
                 (t.target.kind === "existing" && t.target.sessionId === id) || t.runs.some(r => r.sessionId === id))?.workspaceId
-            if (!expected || snapshot.session.workspaceId !== expected) throw new Error("Session is outside this workspace")
-            const end = BigInt(snapshot.session.lastEventSeq)
+            if (!expected || session.workspaceId !== expected) throw new Error("Session is outside this workspace")
+            const end = BigInt(session.lastEventSeq)
             const from = after ?? (end > 100n ? end - 100n : 0n).toString()
             if (!/^\d+$/u.test(from)) throw new Error("Invalid history cursor")
             const page = await workers.journal.history(id, from, 100)
@@ -277,7 +277,7 @@ export class SuperRouteScheduler {
             const ticket = room.tickets.find(item => item.id === action.ticketId)
             if (ticket?.objective || ticket?.objectiveId) continue
             if (!ticket?.sessionId) throw new Error("Ticket has no active worker to interrupt")
-            const snapshot = await workers.journal.read(ticket.sessionId)
+            const snapshot = await readWorkerRuntime(workers.journal, ticket.sessionId)
             if (snapshot.session.workspaceId !== ticket.executionWorkspaceId) throw new Error("Worker workspace changed")
             const active = snapshot.turns.findLast(activeTurn)
             if (!active) throw new HistoricalSessionUnavailable(ticket.sessionId, "The worker has no active turn to interrupt")

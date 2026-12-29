@@ -15,7 +15,7 @@ import { formatRunEvidenceLine, inspectScheduleRunsWithEvidence } from "./schedu
 import type { SuperWorkspace, SuperWorkspaceId } from "@deskfleet/protocol/super-agent"
 import type { SuperRoom } from "./state.ts"
 import { ownedByActor } from "./target.ts"
-import type { SuperWorkers } from "./worker.ts"
+import { readWorkerSession, type SuperWorkers } from "./worker.ts"
 
 export interface SuperScheduleAction {
   kind: "schedule"
@@ -330,15 +330,15 @@ export async function executeSuperScheduleAction(params: {
     let target: ScheduleInput["target"]
     if (action.targetKind === "existing" || action.sessionId) {
       if (!action.sessionId) throw new Error("Specify which existing session this schedule should target")
-      const snapshot = await workers.journal.read(action.sessionId)
-      if (snapshot.session.workspaceId !== project.id) throw new Error("The selected session does not belong to this project")
-      if (snapshot.session.archiveState !== "active" || snapshot.session.lifecycle !== "ready") {
+      const session = await readWorkerSession(workers.journal, action.sessionId)
+      if (session.workspaceId !== project.id) throw new Error("The selected session does not belong to this project")
+      if (session.archiveState !== "active" || session.lifecycle !== "ready") {
         throw new Error("The selected session is archived or unavailable. Choose an active session or create a new-session schedule.")
       }
-      if (!await ownedByActor(workers, snapshot.session.id, actor)) {
+      if (!await ownedByActor(workers, session.id, actor)) {
         throw new Error("The selected session belongs to a different or unknown owner and cannot be targeted automatically.")
       }
-      target = { kind: "existing", sessionId: snapshot.session.id }
+      target = { kind: "existing", sessionId: session.id }
     } else {
       const providerId = action.provider && providers.some(p => p.id === action.provider)
         ? action.provider
@@ -527,15 +527,15 @@ export async function executeSuperScheduleAction(params: {
     if (wantsExisting) {
       const targetSessionId = action.sessionId ?? (targetTask.target.kind === "existing" ? targetTask.target.sessionId : undefined)
       if (!targetSessionId) throw new Error("Specify which existing session this schedule should target")
-      const snapshot = await workers.journal.read(targetSessionId)
-      if (snapshot.session.workspaceId !== project.id) throw new Error("The selected session does not belong to this project")
-      if (snapshot.session.archiveState !== "active" || snapshot.session.lifecycle !== "ready") {
+      const session = await readWorkerSession(workers.journal, targetSessionId)
+      if (session.workspaceId !== project.id) throw new Error("The selected session does not belong to this project")
+      if (session.archiveState !== "active" || session.lifecycle !== "ready") {
         throw new Error("The selected session is archived or unavailable. Choose an active session or switch to a working directory / new worktree target.")
       }
-      if (!await ownedByActor(workers, snapshot.session.id, actor)) {
+      if (!await ownedByActor(workers, session.id, actor)) {
         throw new Error("The selected session belongs to a different or unknown owner and cannot be targeted automatically.")
       }
-      changes.target = { kind: "existing", sessionId: snapshot.session.id }
+      changes.target = { kind: "existing", sessionId: session.id }
     } else if (action.targetKind === "directory" || action.targetKind === "worktree" || targetTask.target.kind === "new") {
       const currentNew = targetTask.target.kind === "new" ? targetTask.target : undefined
       const providerId = action.provider && providers.some(p => p.id === action.provider)

@@ -12,7 +12,22 @@ export interface SuperWorkers {
   onEvent: AgentSessions["onEvent"]
   onPreview?: AgentSessions["onPreview"]
   preview?: AgentSessions["preview"]
-  journal: Pick<AgentSessions["journal"], "list" | "read" | "command" | "commands" | "history">
+  journal: Pick<AgentSessions["journal"], "list" | "read" | "command" | "commands" | "history"> & {
+    session?: AgentSessions["journal"]["session"]
+    runtime?: (id: string, options?: Parameters<AgentSessions["journal"]["runtime"]>[1]) => Promise<AgentSnapshot>
+  }
+}
+
+export async function readWorkerSession(journal: SuperWorkers["journal"], sessionId: string): Promise<AgentSessionRecord> {
+  return journal.session ? journal.session(sessionId) : (await journal.read(sessionId)).session
+}
+
+export async function readWorkerRuntime(
+  journal: SuperWorkers["journal"],
+  sessionId: string,
+  options?: Parameters<AgentSessions["journal"]["runtime"]>[1],
+): Promise<AgentSnapshot> {
+  return journal.runtime ? journal.runtime(sessionId, options) : journal.read(sessionId)
 }
 export const activeTurn = (turn: AgentTurn) => turn.state === "starting" || turn.state === "running" || turn.state === "cancelling"
 
@@ -60,11 +75,11 @@ export async function deliverSuperIntent(ctx: DispatchContext): Promise<void> {
     if (!sessionId) {
       if (operation.operation !== "submit") throw new Error("No worker session to interrupt")
       const saved = await workers.journal.command(operation.createId)
-      let snapshot: AgentSnapshot
+      let session: AgentSessionRecord
       if (saved) {
         checkCommand(saved)
         if (saved.status !== "completed" || !saved.sessionId) throw new UnknownDelivery("Session creation has no confirmed outcome. Inspect the original command.")
-        snapshot = await workers.journal.read(saved.sessionId)
+        session = await readWorkerSession(workers.journal, saved.sessionId)
       } else {
         if (ctx.suspended?.() || ctx.current()?.stop) return
         const explicitYolo = ctx.autoApproveNewWorker()
@@ -91,7 +106,7 @@ export async function deliverSuperIntent(ctx: DispatchContext): Promise<void> {
           }
         }
         const effectiveContext = operation.context || workspace.context
-        snapshot = await workers.handle("_deskfleet/session/create", {
+        const snapshot = await workers.handle("_deskfleet/session/create", {
           operationId: operation.createId, workspaceId: workspace.id, provider: operation.provider,
           ...selection,
           ...(readOnly && { readOnly: true }),
@@ -99,11 +114,12 @@ export async function deliverSuperIntent(ctx: DispatchContext): Promise<void> {
           ...(effectiveContext === "worktree" && operation.baseBranch ? { baseBranch: operation.baseBranch } : {}),
           title: operation.prompt.split("\n")[0]!.slice(0, 100), context: effectiveContext,
         }, actor) as AgentSnapshot
+        session = snapshot.session
       }
-      if (snapshot.session.workspaceId !== workspace.id) throw new Error("Worker is outside the ticket workspace")
-      await ctx.checkpoint({ sessionId: snapshot.session.id }, snapshot.session)
-      sessionId = snapshot.session.id
-      if (snapshot.session.lifecycle !== "ready") throw new Error(snapshot.session.error || "Worker provisioning failed")
+      if (session.workspaceId !== workspace.id) throw new Error("Worker is outside the ticket workspace")
+      await ctx.checkpoint({ sessionId: session.id }, session)
+      sessionId = session.id
+      if (session.lifecycle !== "ready") throw new Error(session.error || "Worker provisioning failed")
     }
     const savedSubmission = await workers.journal.command(operation.submitId)
     if (savedSubmission) {
@@ -112,22 +128,26 @@ export async function deliverSuperIntent(ctx: DispatchContext): Promise<void> {
       await ctx.checkpoint({ phase: "sent", inputId: result.inputId })
       return
     }
-    const snapshot = await workers.journal.read(sessionId)
-    if (snapshot.session.workspaceId !== workspace.id) throw new Error("Worker is outside the ticket workspace")
-    if (snapshot.session.archiveState !== "active" || snapshot.session.lifecycle !== "ready") throw new Error("The worker is archived or unavailable. Inspect its session before resuming.")
+    const needsTurns = operation.operation === "stop" || operation.operation === "steer"
+    const runtimeSnapshot = needsTurns
+      ? await readWorkerRuntime(workers.journal, sessionId, operation.turnId ? { turnId: operation.turnId } : undefined)
+      : undefined
+    const session = runtimeSnapshot ? runtimeSnapshot.session : await readWorkerSession(workers.journal, sessionId)
+    if (session.workspaceId !== workspace.id) throw new Error("Worker is outside the ticket workspace")
+    if (session.archiveState !== "active" || session.lifecycle !== "ready") throw new Error("The worker is archived or unavailable. Inspect its session before resuming.")
     const boundInvocation = !!operation.commandName || !!operation.skills?.length
-    if (snapshot.session.provider !== operation.provider) {
+    if (session.provider !== operation.provider) {
       if (boundInvocation) throw new Error("The worker provider changed. Select the command or skill again.")
       // A normal follow-up belongs to the Session even when its user switched Agent.
-      await ctx.checkpoint({ provider: snapshot.session.provider })
+      await ctx.checkpoint({ provider: session.provider })
     }
     if (operation.adoptHistory) await ctx.inspectHistory(sessionId, actor)
     let result: AgentReceipt
-    if (operation.operation === "stop" || operation.operation === "steer") {
-      if (!operation.turnId || !snapshot.turns.some(turn => turn.id === operation.turnId && activeTurn(turn))) {
+    if (needsTurns) {
+      if (!operation.turnId || !runtimeSnapshot!.turns.some(turn => turn.id === operation.turnId && activeTurn(turn))) {
         throw new Error("The selected turn is no longer active. No other turn was interrupted.")
       }
-      if (operation.operation === "steer" && !snapshot.session.capabilities?.steering) throw new Error("This worker cannot be steered in its active turn. Open the session to take over.")
+      if (operation.operation === "steer" && !session.capabilities?.steering) throw new Error("This worker cannot be steered in its active turn. Open the session to take over.")
     }
     if (ctx.suspended?.() || ctx.current()?.phase === "withdrawn") return
     if (operation.operation === "stop") {
@@ -168,8 +188,8 @@ export async function deliverSuperIntent(ctx: DispatchContext): Promise<void> {
       const creation = await workers.journal.command(operation.createId)
       if (creation) {
         if (creation.sessionId && !ctx.current()?.sessionId) {
-          const snapshot = await workers.journal.read(creation.sessionId)
-          if (snapshot.session.workspaceId === ctx.current()?.workspaceId) await ctx.checkpoint({ sessionId: creation.sessionId }, snapshot.session)
+          const session = await readWorkerSession(workers.journal, creation.sessionId)
+          if (session.workspaceId === ctx.current()?.workspaceId) await ctx.checkpoint({ sessionId: creation.sessionId }, session)
         }
         checkCommand(creation)
         if (creation.status === "accepted") throw new UnknownDelivery("Worker creation outcome requires inspection")
@@ -214,7 +234,10 @@ export async function inspectDispatchRetryOutcome(
       if (!sessionId || (intent.sessionId && sessionId !== intent.sessionId) || (intent.operation !== "stop" && !receipt?.inputId)) {
         return { outcome: "unconfirmed", error: "Delivery receipt is incomplete. Inspect the worker session before retrying." }
       }
-      const snapshot = await workers.journal.read(sessionId)
+      const snapshot = await readWorkerRuntime(workers.journal, sessionId, {
+        ...(receipt?.inputId ? { inputId: receipt.inputId } : {}),
+        includeLatestTurn: true,
+      })
       if (intent.workspaceId && snapshot.session.workspaceId !== intent.workspaceId) {
         return { outcome: "unconfirmed", error: "Worker is outside the ticket workspace." }
       }
@@ -238,7 +261,10 @@ export async function inspectDispatchRetryOutcome(
 
   const rotateSubmitId = submit ? true : undefined
   if (intent.sessionId) {
-    const snapshot = await workers.journal.read(intent.sessionId)
+    const snapshot = await readWorkerRuntime(workers.journal, intent.sessionId, {
+      ...(intent.inputId ? { inputId: intent.inputId } : {}),
+      includeLatestTurn: true,
+    })
     if (intent.workspaceId && snapshot.session.workspaceId !== intent.workspaceId) {
       return { outcome: "unconfirmed", error: "Worker is outside the ticket workspace." }
     }
@@ -271,7 +297,7 @@ export async function inspectDispatchRetryOutcome(
     return { outcome: "unconfirmed", error: creation.error || "Worker creation outcome is still unconfirmed. Inspect the session before retrying." }
   }
   if (creation.status === "completed" && creation.sessionId) {
-    const snapshot = await workers.journal.read(creation.sessionId)
+    const snapshot = await readWorkerRuntime(workers.journal, creation.sessionId, { includeLatestTurn: true })
     if (intent.workspaceId && snapshot.session.workspaceId !== intent.workspaceId) {
       return { outcome: "unconfirmed", error: "Worker is outside the ticket workspace." }
     }

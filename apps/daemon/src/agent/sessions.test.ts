@@ -2762,3 +2762,62 @@ test("exit interruption ignores idle sessions, marks active work interrupted, an
     assert.ok(f.provider.prompts.at(-1)?.includes(promptText))
   } finally { await restarted.close() }
 })
+
+test("withActiveSession, requireActive, and setYolo do not read full AgentSnapshots", async t => {
+  const f = await setup(t)
+  const superCreated = await f.service.handle("_deskfleet/session/create", {
+    ...f.create, operationId: randomUUID(), context: "directory", superAgent: true,
+  }, f.actor) as AgentSnapshot
+  await f.service.handle("_deskfleet/input/submit", {
+    sessionId: superCreated.session.id, operationId: randomUUID(),
+    content: [{ type: "text", text: "super-agent human prompt" }], delivery: "backlog",
+  }, f.actor)
+  await until(() => f.service.journal.runtime(superCreated.session.id), s => s.turns.some(turn => turn.state === "running"))
+
+  const snapshotReads = t.mock.method(f.catalog.native, "agentSnapshot")
+  const batchReads = t.mock.method(f.catalog.native, "agentSnapshots")
+
+  const admitted = await f.service.withActiveSession(f.sessionId, async () => "ok")
+  assert.equal(admitted, "ok")
+  assert.equal(snapshotReads.mock.callCount(), 0, "withActiveSession must not read full AgentSnapshot")
+  assert.equal(batchReads.mock.callCount(), 0, "withActiveSession must not batch-read full AgentSnapshots")
+
+  const active = await f.service.requireActive(f.sessionId)
+  assert.equal(active.session.id, f.sessionId)
+  assert.equal(snapshotReads.mock.callCount(), 0, "requireActive must not read full AgentSnapshot")
+
+  const superActive = await f.service.requireActive(superCreated.session.id)
+  assert.equal(superActive.session.superAgent, true)
+  const runningTurn = superActive.turns.findLast(turn => turn.state === "running" || turn.state === "starting")
+  assert.ok(runningTurn, "requireActive on superAgent keeps active turn for objective verification")
+  assert.ok(superActive.inputs.some(input => input.id === runningTurn.initialInputId && input.content[0]?.type === "text" && input.content[0].text === "super-agent human prompt"))
+  assert.equal(snapshotReads.mock.callCount(), 0, "requireActive on superAgent must not read full AgentSnapshot")
+
+  const yoloOpId = randomUUID()
+  const yolo = await f.service.handle("_deskfleet/session/yolo", {
+    sessionId: f.sessionId, operationId: yoloOpId, enabled: true,
+  }, f.actor) as AgentSnapshot
+  assert.equal(yolo.session.yolo, true)
+  const replayedYolo = await f.service.handle("_deskfleet/session/yolo", {
+    sessionId: f.sessionId, operationId: yoloOpId, enabled: true,
+  }, f.actor) as AgentSnapshot
+  assert.equal(replayedYolo.session.yolo, true)
+  assert.equal(snapshotReads.mock.callCount(), 0, "setYolo and replay must not read full AgentSnapshot")
+  assert.equal(batchReads.mock.callCount(), 0, "setYolo must not batch-read full AgentSnapshots")
+
+  const cleanupStatesSpy = t.mock.method(f.catalog.native, "agentCleanupStates")
+  const { WorktreeCleanup } = await import("../worktrees/cleanup.ts")
+  const cleanup = new WorktreeCleanup({
+    agents: f.service,
+    catalog: f.catalog,
+    pullRequest: async () => ({ pullRequest: null }),
+  })
+  try {
+    await cleanup.run()
+    assert.ok(cleanupStatesSpy.mock.callCount() >= 1, "WorktreeCleanup should query lightweight cleanup states")
+    assert.equal(snapshotReads.mock.callCount(), 0, "WorktreeCleanup must not read full AgentSnapshot")
+    assert.equal(batchReads.mock.callCount(), 0, "WorktreeCleanup must not batch-read full AgentSnapshots")
+  } finally {
+    await cleanup.close()
+  }
+})
