@@ -18,6 +18,7 @@ export interface SessionPeekAction {
   icon: Component
   tone?: "accent" | "danger"
   disabled?: boolean
+  opensDialog?: boolean
   run: () => void
 }
 

@@ -38,6 +38,7 @@ import {
   type ComposerAttachment,
 } from "../../services/composer-attachments.ts"
 import { fileSize } from "../../services/file-format.ts"
+import { isImeKeyEvent } from "../../services/ime.ts"
 import { githubItemDragType, githubReferenceLabel, readGithubItemDrag, withGithubReference } from "../../services/github-composer-reference.ts"
 import { commandDraft, type ComposerMention } from "../../services/composer-mentions.ts"
 import { previewKindFromMime, previewKindFromUri, type PreviewDescriptor } from "../../services/preview.ts"
@@ -514,9 +515,9 @@ function submit(): void {
   emit("submit", steerOnSend.value ? "steer" : "backlog")
 }
 function keydown(event: KeyboardEvent): void {
+  // WebKit can deliver compositionend before the IME's confirming Enter/Escape.
+  if (isImeKeyEvent(event) || completion.composing) return
   if (event.key === "Escape" && dictation.active) { event.preventDefault(); dictation.cancel(); return }
-  // WebKit can deliver compositionend before the IME's confirming Enter.
-  if (event.isComposing || completion.composing || (event.key === "Enter" && event.keyCode === 229)) return
   if (completion.keydown(event)) return
   if (client.mobile) return
   if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); submit() }
@@ -788,7 +789,7 @@ onBeforeUnmount(() => {
         <UiDropdownMenu v-if="canCompose" :label="t('composer.attach')" :title="t('composer.attach')" trigger-class="ui-button-ghost h-7 w-7 shrink-0 p-0" :trigger-attrs="{ 'data-composer-attach': '' }" :disabled="disabled || submitting" side="top" menu-class="min-w-52">
           <template #trigger><Plus :size="16" :stroke-width="1.75" aria-hidden="true" /></template>
           <UiMenuItem :icon="Upload" data-attach-local @select="fileInput?.click()">{{ t("composer.uploadLocalFiles") }}</UiMenuItem>
-          <UiMenuItem v-if="location" :icon="HardDrive" :disabled="!fileTarget || !filesApi" data-attach-machine @select="filePickerOpen = true">{{ t("composer.chooseMachineFiles") }}</UiMenuItem>
+          <UiMenuItem v-if="location" :icon="HardDrive" :disabled="!fileTarget || !filesApi" data-attach-machine opens-dialog @select="filePickerOpen = true">{{ t("composer.chooseMachineFiles") }}</UiMenuItem>
         </UiDropdownMenu>
         <slot name="toolbar" />
         <AgentConfigurationSelector v-if="location && !workspaceAgent" ref="configurationSelector" :workspace-id="location.workspace?.id" :session-id="location.session?.id" :machine-name="location.machine.name" :disabled="settingsDisabled || activeTurn" @loading="configurationLoading = $event" @configuration="configuration = $event" />

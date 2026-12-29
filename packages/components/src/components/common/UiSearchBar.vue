@@ -3,6 +3,7 @@ import { ArrowDown, ArrowUp, CaseSensitive, Regex, WholeWord, X } from "@lucide/
 import { useFocus } from "@vueuse/core"
 import { computed, nextTick, useTemplateRef, watch } from "vue"
 import { useI18n } from "vue-i18n"
+import { isImeKeyEvent } from "../../services/ime.ts"
 
 const props = defineProps<{
   open: boolean; label: string; placeholder: string; matchCount: number; activeIndex: number
@@ -41,7 +42,7 @@ async function focusInput(): Promise<void> {
 watch(() => props.open, value => { if (value) void focusInput() })
 
 function keydown(event: KeyboardEvent): void {
-  if (event.isComposing || (event.key === "Enter" && event.keyCode === 229)) return
+  if (isImeKeyEvent(event)) return
   if (event.key === "Escape") { event.preventDefault(); emit("close") }
   else if ((event.key === "Enter" && event.target === input.value) || event.key === "F3") {
     event.preventDefault()

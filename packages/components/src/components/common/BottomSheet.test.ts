@@ -212,7 +212,7 @@ test("preventClose blocks dismissal and fitContent emits afterClose once closed"
     await flushPromises()
     finishFakeAnim(created.at(-1)!)
 
-    expect(panel()?.className).toContain("max-h-[88dvh]")
+    expect(panel()?.className).toContain("max-h-[min(88dvh,calc(var(--app-viewport-height,100dvh)*0.88))]")
     document.querySelector<HTMLElement>(".bottom-sheet-closed-slot")!.click()
     await nextTick()
     expect(onClose).not.toHaveBeenCalled()

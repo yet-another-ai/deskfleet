@@ -255,7 +255,7 @@ function selectOnTouch(role: Role, row: Row, event: Event) {
         :data-project-model-row="group.role + '-' + row.field" content-class="max-h-[min(20rem,var(--reka-popper-available-height))] min-w-44 max-w-[min(20rem,calc(100vw-16px))]"
         @update:open="toggle(group.role + '-' + row.field, $event)"
       >
-        <UiMenuItem v-if="row.field === 'model' && isAntigravity(group.role)" :data-project-periodic-table="group.role" :disabled="busy || row.disabled" @select="showTable(group.role)">{{ t("composer.geminiPeriodicTable.trigger") }}</UiMenuItem>
+        <UiMenuItem v-if="row.field === 'model' && isAntigravity(group.role)" :data-project-periodic-table="group.role" :disabled="busy || row.disabled" opens-dialog @select="showTable(group.role)">{{ t("composer.geminiPeriodicTable.trigger") }}</UiMenuItem>
         <UiMenuRadioGroup :model-value="row.value ?? ''">
           <UiMenuRadioItem v-for="choice in row.choices" :key="choice.id" :value="choice.id" :data-project-model-choice="choice.id || 'default'" :disabled="busy" :disabled-reason="choice.disabledReason" prevent-close @select="choose(group.role, row, choice.id)">{{ choice.name }}</UiMenuRadioItem>
         </UiMenuRadioGroup>

@@ -8,6 +8,7 @@ import { useI18n } from "vue-i18n"
 import type { FileEntry, FileListing, FilesApi, FileTarget } from "@deskfleet/client/files"
 import type { DirectoryListing } from "@deskfleet/client/filesystem"
 import { fileSize } from "../../services/file-format.ts"
+import { isImeKeyEvent } from "../../services/ime.ts"
 import UiCheckbox from "./UiCheckbox.vue"
 import UiDialog from "./UiDialog.vue"
 import UiScrollArea from "./UiScrollArea.vue"
@@ -98,6 +99,18 @@ function submitPathInput(): boolean | Promise<boolean> {
   return true
 }
 
+function onPathEnter(event: KeyboardEvent): void {
+  if (isImeKeyEvent(event)) return
+  event.preventDefault()
+  void submitPathInput()
+}
+function onPathEscape(event: KeyboardEvent): void {
+  if (isImeKeyEvent(event)) return
+  event.stopPropagation()
+  event.preventDefault()
+  editingPath.value = false
+}
+
 async function select(): Promise<void> {
   if (!open.value || !canSelect.value) return
   if (files.value) selection = selectedEntries.value
@@ -140,8 +153,8 @@ onBeforeUnmount(() => { requestId++ })
           :aria-label="t('folderPicker.location')"
           autocomplete="off"
           :spellcheck="false"
-          @keydown.enter.prevent="submitPathInput"
-          @keydown.esc.stop.prevent="editingPath = false"
+          @keydown.enter="onPathEnter"
+          @keydown.esc.stop="onPathEscape"
         />
         <UiButton variant="ghost" size="icon" :label="t('folderPicker.applyPath')" :disabled="loading || !pathInput.trim()" data-apply-path @click="submitPathInput"><Check :size="16" :stroke-width="1.75" aria-hidden="true" /></UiButton>
       </template>

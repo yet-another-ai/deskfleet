@@ -10,6 +10,7 @@ import { elicitationUrl, validateElicitationResponse } from "@deskfleet/protocol
 import { cursorPlanApproval } from "@deskfleet/protocol/agents/cursor"
 import { grokPlanInterview, grokPlanOutcome } from "@deskfleet/protocol/agents/grok"
 import { elicitationContent, elicitationDefaults, elicitationForm, elicitationInputType, type ElicitationField, type ElicitationValue } from "../../services/agent-elicitation.ts"
+import { isImeKeyEvent } from "../../services/ime.ts"
 import { useAgentSessionsStore } from "../../stores/agent-sessions.ts"
 import AgentActor from "./AgentActor.vue"
 import AgentPlanApproval from "./AgentPlanApproval.vue"
@@ -104,14 +105,17 @@ function displayAnswer(field: ElicitationField, value: unknown): string {
   const label = (item: unknown) => field.choices.find(choice => choice.value === item)?.title ?? String(item)
   return Array.isArray(value) ? value.map(label).join(", ") : label(value)
 }
+function onFormKeydown(event: KeyboardEvent): void {
+  if (isImeKeyEvent(event) && (event.key === "Enter" || event.key === "Escape")) event.preventDefault()
+}
 </script>
 
 <template>
   <AgentPlanApproval v-if="plan" :elicitation="elicitation" :plan="plan" :disabled="disabled" @answered="emit('answered')" />
-  <section v-spring-enter v-else class="ui-rise-in rounded-xl border border-ui-border bg-ui-surface p-4 text-sm" data-testid="agent-elicitation" :data-elicitation-id="elicitation.id" :aria-label="t('agent.questions.title')">
+  <section v-spring-enter v-else class="ui-rise-in select-text rounded-xl border border-ui-border bg-ui-surface p-4 text-sm" data-testid="agent-elicitation" :data-elicitation-id="elicitation.id" :aria-label="t('agent.questions.title')">
     <p class="m-0 mb-2 flex items-center gap-2 font-medium"><CircleHelp :size="16" :stroke-width="1.75" class="shrink-0 text-ui-text-muted" aria-hidden="true" /><span>{{ t(pending ? url ? 'agent.questions.urlTitle' : 'agent.questions.title' : `agent.questions.${status}`) }}<template v-if="!pending && elicitation.actor"> · <AgentActor :actor="elicitation.actor" /></template></span></p>
     <p class="m-0 whitespace-pre-wrap break-words">{{ elicitation.request.message }}</p>
-    <form v-if="pending" ref="formElement" class="mt-4 flex flex-col gap-4" @submit.prevent="respond('accept')">
+    <form v-if="pending" ref="formElement" class="mt-4 flex flex-col gap-4" @submit.prevent="respond('accept')" @keydown="onFormKeydown">
       <div v-if="url" class="flex flex-col gap-2">
         <p class="m-0 font-medium break-all" data-testid="elicitation-host">{{ url.host }}</p>
         <p class="m-0 text-ui-text-muted">{{ t('agent.questions.urlConsent', { host: url.host }) }}</p>

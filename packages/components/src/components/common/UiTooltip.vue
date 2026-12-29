@@ -16,7 +16,7 @@ export default defineComponent({
 </script>
 
 <template>
-  <TooltipProvider :delay-duration="400" :disabled="disabled || touch">
+  <TooltipProvider :delay-duration="400" :disabled="disabled || touch" ignore-non-keyboard-focus disable-hoverable-content>
     <TooltipRoot>
       <TooltipTrigger as-child><slot /></TooltipTrigger>
       <TooltipPortal :to="portalTo">

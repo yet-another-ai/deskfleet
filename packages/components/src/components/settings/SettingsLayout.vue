@@ -89,7 +89,7 @@ function stepBack(): void {
 }
 
 useEventListener(window, "keydown", (event: KeyboardEvent) => {
-  if (event.key !== "Escape" || event.defaultPrevented || document.querySelector('dialog[open], [data-dismissable-layer]:not([data-state="closed"]):not(:has([role="tooltip"]))')) return
+  if (event.key !== "Escape" || event.defaultPrevented || document.querySelector('dialog[open], [data-dismissable-layer]:not([data-state="closed"]):not([inert]):not(:has([role="tooltip"]))')) return
   if (mobileTwoLevel.value) stepBack()
   else emit("back")
 })

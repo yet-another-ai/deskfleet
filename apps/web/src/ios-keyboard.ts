@@ -48,9 +48,21 @@ export function syncIosKeyboardInset(
     if (height > 0) {
       root.dataset.keyboardOpen = "true"
       root.style.setProperty("--app-keyboard-inset", `${height}px`)
+      // keyboardWillShow fires before visualViewport shrinks; write an interim
+      // --app-viewport-height so #root can animate without later double-subtracting inset.
+      const viewport = typeof window !== "undefined" ? window.visualViewport : null
+      const layoutHeight = typeof window !== "undefined" ? window.innerHeight : 0
+      const visible = viewport ? Math.round(viewport.height * viewport.scale) : layoutHeight
+      if (layoutHeight > 0 && visible >= layoutHeight - 8) {
+        root.style.setProperty("--app-viewport-height", `${Math.max(0, layoutHeight - height)}px`)
+      }
     } else {
       delete root.dataset.keyboardOpen
       root.style.setProperty("--app-keyboard-inset", "0px")
+      // Expand early while visualViewport may still report the shrunk height.
+      if (typeof window !== "undefined" && window.innerHeight > 0) {
+        root.style.setProperty("--app-viewport-height", `${window.innerHeight}px`)
+      }
     }
   }
 

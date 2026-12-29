@@ -188,6 +188,7 @@ export function useComposerCompletions(options: {
   }
   function keydown(event: KeyboardEvent): boolean {
     if (!trigger.value) return false
+    if (event.isComposing || event.keyCode === 229) return false
     if (event.key === "Escape") { event.preventDefault(); dismissed.value = triggerKey.value; return true }
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault()

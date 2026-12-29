@@ -167,7 +167,7 @@ async function closeOptions(control: Control): Promise<void> {
 function choose(control: Control, value: string): void {
   void closeOptions(control)
   if (control === "agent" && props.sessionId) {
-    if (value !== providerId.value) pendingProvider.value = value
+    if (value !== providerId.value) root.value?.openDialog(() => { pendingProvider.value = value })
     return
   }
   if (control === "agent") {
@@ -280,12 +280,12 @@ function toggleSubmenu(key: string, value: boolean): void { active.value = value
       </template>
       <template v-if="canLoginProvider && !error">
         <UiMenuSeparator />
-        <UiMenuItem :icon="LogIn" prevent-close :disabled="loginBusy" data-agent-login @select="openLogin">{{ loginActionLabel }}</UiMenuItem>
+        <UiMenuItem :icon="LogIn" opens-dialog :disabled="loginBusy" data-agent-login @select="openLogin">{{ loginActionLabel }}</UiMenuItem>
       </template>
       <div v-if="error" class="-mx-1 mt-1 border-t border-ui-border px-1 pt-2 text-xs">
         <p role="alert" class="m-0 break-words px-2.5 text-ui-danger">{{ error }}</p>
         <UiMenuItem class="mt-2" prevent-close @select="reload">{{ t('composer.reloadConfiguration') }}</UiMenuItem>
-        <UiMenuItem v-if="canLoginProvider" :icon="LogIn" class="mt-2" prevent-close :disabled="loginBusy" data-agent-login-error @select="openLogin">{{ loginActionLabel }}</UiMenuItem>
+        <UiMenuItem v-if="canLoginProvider" :icon="LogIn" class="mt-2" opens-dialog :disabled="loginBusy" data-agent-login-error @select="openLogin">{{ loginActionLabel }}</UiMenuItem>
       </div>
       <p v-if="loginError" role="alert" class="mx-1 mt-1 border-t border-ui-border px-2.5 pt-2 text-xs break-words text-ui-danger">{{ loginError }}</p>
     </UiDropdownMenu>

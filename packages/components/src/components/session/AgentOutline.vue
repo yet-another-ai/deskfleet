@@ -295,7 +295,7 @@ watch(currentActive, id => {
     :style="{ width: `${scrub ? Math.max(SCRUB_WIDTH, baseWidth) : baseWidth}px` }"
     class="pointer-events-none flex max-h-full max-w-[calc(100%-0.5rem)] flex-col"
   >
-    <TooltipProvider :delay-duration="250" :disabled="touch || !!scrub">
+    <TooltipProvider :delay-duration="250" :disabled="touch || !!scrub" ignore-non-keyboard-focus disable-hoverable-content>
       <div class="ui-scroll-mask flex min-h-0 flex-col" :style="fadeStyle">
         <ol
           ref="list"

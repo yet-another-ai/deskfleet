@@ -57,7 +57,7 @@ function onTouchBlur(): void {
         >
           <span class="truncate">{{ t("superAgent.reEdit.bannerTitle") }}</span><span v-if="hasStashedDraft" data-reedit-stashed-badge class="shrink-0 text-ui-text-faint"> · {{ t("superAgent.reEdit.bannerStashed") }}</span>
         </button>
-        <TooltipProvider v-else :delay-duration="200">
+        <TooltipProvider v-else :delay-duration="200" ignore-non-keyboard-focus disable-hoverable-content>
           <TooltipRoot v-model:open="hintOpen">
             <TooltipTrigger as-child>
               <span

@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import SpringSurface from "./SpringSurface.ts"
 import { DialogContent, DialogOverlay, DialogPortal, DialogRoot, DialogTitle } from "reka-ui"
-import { ref, watch } from "vue"
+import { nextTick, ref, watch } from "vue"
 import { useSpring } from "../../composables/useSpring.ts"
+import { isImeKeyEvent } from "../../services/ime.ts"
 
 defineOptions({ inheritAttrs: false })
 const props = defineProps<{ preventClose?: boolean; title?: string; described?: boolean }>()
@@ -13,11 +14,24 @@ const motion = useSpring(0, { positionThreshold: 0.001, velocityThreshold: 0.005
 const progress = motion.position
 const present = ref(false)
 let opener: HTMLElement | null = null
+
+function unlockBodyChrome(): void {
+  // Reka keeps modal locks while `present` is true; clear them as soon as close starts
+  // so the exit fade does not swallow clicks and scrolls for ~600ms.
+  if (document.body.style.pointerEvents === "none") document.body.style.pointerEvents = ""
+}
+
 watch(open, value => {
   if (value) {
     // Reversing an exit keeps the original outside focus destination.
     if (!present.value) opener = document.activeElement instanceof HTMLElement ? document.activeElement : null
     present.value = true
+  } else if (present.value) {
+    void nextTick(() => {
+      unlockBodyChrome()
+      // Reka may re-apply the lock in the same frame as the open transition.
+      requestAnimationFrame(unlockBodyChrome)
+    })
   }
   motion.setTarget(value ? 1 : 0)
 }, { immediate: true, flush: "sync" })
@@ -40,20 +54,31 @@ function restoreFocus(event: Event): void {
   event.preventDefault()
   if (opener?.isConnected) opener.focus()
 }
+function onEscapeKeyDown(event: KeyboardEvent): void {
+  if (isImeKeyEvent(event) || !open.value || props.preventClose) event.preventDefault()
+}
+function onPointerDownOutside(event: Event): void {
+  // Keep the exit fade non-interactive; allow backdrop dismiss for ordinary dialogs.
+  if (props.preventClose || !open.value) event.preventDefault()
+}
 </script>
 
 <template>
   <!-- Reka owns focus and dismissal until the visible spring exit completes. -->
   <DialogRoot :open="present" @update:open="changeOpen">
     <DialogPortal v-if="present">
-      <DialogOverlay force-mount class="ui-dialog-overlay" :style="{ opacity: Math.max(0, Math.min(1, progress)) }" />
+      <DialogOverlay
+        force-mount
+        class="ui-dialog-overlay"
+        :style="{ opacity: Math.max(0, Math.min(1, progress)), pointerEvents: open ? 'auto' : 'none' }"
+      />
       <DialogContent :as="SpringSurface" motion="none" force-mount
         class="ui-dialog ui-dialog-content app-no-drag"
         v-bind="{ ...(!described && { 'aria-describedby': undefined }), ...$attrs }"
-        :style="{ opacity: Math.max(0, Math.min(1, progress)), scale: 0.98 + 0.02 * progress }"
+        :style="{ opacity: Math.max(0, Math.min(1, progress)), scale: 0.98 + 0.02 * progress, pointerEvents: open ? 'auto' : 'none' }"
         :inert="!open"
-        @escape-key-down="(!open || preventClose) && $event.preventDefault()"
-        @pointer-down-outside.prevent
+        @escape-key-down="onEscapeKeyDown"
+        @pointer-down-outside="onPointerDownOutside"
         @open-auto-focus="emit('openAutoFocus', $event)"
         @close-auto-focus="restoreFocus"
       >
