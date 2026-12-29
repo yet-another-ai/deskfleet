@@ -35,6 +35,12 @@ use crate::macos_keys as keys;
 /// unlock activity wait without spamming `powerd` on high-rate pointer motion.
 const USER_ACTIVITY_INTERVAL: Duration = Duration::from_secs(2);
 
+/// Minimum interval between closed-lid clamshell probes while input is arriving.
+/// Shorter than `USER_ACTIVITY_INTERVAL` so opening the lid can declare activity
+/// for display wake / lock-screen unlock without waiting out a full declare
+/// throttle started by a skipped probe.
+const CLOSED_LID_PROBE_INTERVAL: Duration = Duration::from_millis(500);
+
 /// Idle gap after which a continuous macOS scroll gesture closes with `Ended`.
 const SCROLL_END_TIMEOUT: Duration = Duration::from_millis(150);
 
@@ -178,6 +184,7 @@ fn read_clamshell_power_state() -> ClamshellPowerState {
 struct UserActivity {
     name: CFRetained<CFString>,
     last_declared: Option<Instant>,
+    last_closed_lid_probe: Option<Instant>,
 }
 
 impl UserActivity {
@@ -185,22 +192,28 @@ impl UserActivity {
         Self {
             name: CFString::from_static_str(USER_ACTIVITY_NAME),
             last_declared: None,
+            last_closed_lid_probe: None,
         }
     }
 
     fn declare(&mut self) {
         let mut assertion_id = SHARED_ACTIVITY_ASSERTION.load(Ordering::Acquire);
-        self.declare_at(Instant::now(), &mut assertion_id, |name, assertion_id| {
-            let clamshell = read_clamshell_power_state();
-            if !should_declare_user_activity(has_external_online_display(), clamshell) {
-                tracing::debug!(
-                    ?clamshell,
-                    "skipping remote user activity because closed-lid clamshell sleep is active"
-                );
-                return kIOReturnSuccess;
-            }
-            declare_remote_user_activity(name, assertion_id)
-        });
+        self.declare_at(
+            Instant::now(),
+            &mut assertion_id,
+            || {
+                let clamshell = read_clamshell_power_state();
+                let allow = should_declare_user_activity(has_external_online_display(), clamshell);
+                if !allow {
+                    tracing::debug!(
+                        ?clamshell,
+                        "skipping remote user activity because closed-lid clamshell sleep is active"
+                    );
+                }
+                allow
+            },
+            declare_remote_user_activity,
+        );
         SHARED_ACTIVITY_ASSERTION.store(assertion_id, Ordering::Release);
     }
 
@@ -208,6 +221,7 @@ impl UserActivity {
         &mut self,
         now: Instant,
         assertion_id: &mut IOPMAssertionID,
+        allow: impl FnOnce() -> bool,
         declare: impl FnOnce(&CFString, &mut IOPMAssertionID) -> IOReturn,
     ) {
         if self
@@ -216,6 +230,19 @@ impl UserActivity {
         {
             return;
         }
+        if self
+            .last_closed_lid_probe
+            .is_some_and(|last| now.saturating_duration_since(last) < CLOSED_LID_PROBE_INTERVAL)
+        {
+            return;
+        }
+        if !allow() {
+            // Probe-only throttle: do not start the declare window, so a later
+            // lid-open / SleepDisabled transition can declare promptly.
+            self.last_closed_lid_probe = Some(now);
+            return;
+        }
+        self.last_closed_lid_probe = None;
         self.last_declared = Some(now);
         let status = declare(&self.name, assertion_id);
         if status != kIOReturnSuccess {
@@ -732,17 +759,23 @@ mod tests {
         let mut seen = Vec::new();
         let start = Instant::now();
 
-        activity.declare_at(start, &mut assertion_id, |_, id| {
-            seen.push(*id);
-            *id = 42;
-            kIOReturnSuccess
-        });
+        activity.declare_at(
+            start,
+            &mut assertion_id,
+            || true,
+            |_, id| {
+                seen.push(*id);
+                *id = 42;
+                kIOReturnSuccess
+            },
+        );
         assert_eq!(assertion_id, 42);
 
         // Inside the throttle window, IOKit is not called again.
         activity.declare_at(
             start + USER_ACTIVITY_INTERVAL - Duration::from_millis(1),
             &mut assertion_id,
+            || true,
             |_, id| {
                 seen.push(*id);
                 *id = 99;
@@ -756,6 +789,7 @@ mod tests {
         activity.declare_at(
             start + USER_ACTIVITY_INTERVAL,
             &mut assertion_id,
+            || true,
             |_, id| {
                 seen.push(*id);
                 -1
@@ -768,6 +802,7 @@ mod tests {
         activity.declare_at(
             start + USER_ACTIVITY_INTERVAL * 2,
             &mut assertion_id,
+            || true,
             |_, id| {
                 seen.push(*id);
                 *id = 88;
@@ -776,6 +811,61 @@ mod tests {
         );
         assert_eq!(assertion_id, 88);
         assert_eq!(seen, [kIOPMNullAssertionID, 42, kIOPMNullAssertionID]);
+    }
+
+    #[test]
+    fn skipped_closed_lid_probe_does_not_start_declare_throttle() {
+        let mut activity = UserActivity::new();
+        let mut assertion_id = kIOPMNullAssertionID;
+        let mut calls = 0usize;
+        let start = Instant::now();
+
+        activity.declare_at(
+            start,
+            &mut assertion_id,
+            || false,
+            |_, _| {
+                calls += 1;
+                kIOReturnSuccess
+            },
+        );
+        assert_eq!(calls, 0);
+        assert!(activity.last_declared.is_none());
+        assert_eq!(activity.last_closed_lid_probe, Some(start));
+
+        // Still inside the probe window: allow is not consulted again.
+        activity.declare_at(
+            start + CLOSED_LID_PROBE_INTERVAL - Duration::from_millis(1),
+            &mut assertion_id,
+            || true,
+            |_, id| {
+                calls += 1;
+                *id = 7;
+                kIOReturnSuccess
+            },
+        );
+        assert_eq!(calls, 0);
+        assert!(activity.last_declared.is_none());
+
+        // After the probe interval, a safe declare runs without waiting out
+        // USER_ACTIVITY_INTERVAL from the skipped attempt.
+        activity.declare_at(
+            start + CLOSED_LID_PROBE_INTERVAL,
+            &mut assertion_id,
+            || true,
+            |_, id| {
+                calls += 1;
+                *id = 7;
+                kIOReturnSuccess
+            },
+        );
+        assert_eq!(calls, 1);
+        assert_eq!(assertion_id, 7);
+        assert_eq!(
+            activity.last_declared,
+            Some(start + CLOSED_LID_PROBE_INTERVAL)
+        );
+        assert!(activity.last_closed_lid_probe.is_none());
     }
 
     #[test]
