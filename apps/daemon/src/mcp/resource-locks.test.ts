@@ -9,7 +9,10 @@ import { makeTestOperations } from "./test-fixtures.ts"
 import { AgentSessionNotFoundError } from "../agent/store.ts"
 import { writeRemoteAgentSettings } from "../machine/host-settings.ts"
 import { RemoteMcp } from "./remote.ts"
-import { activeResourceLocks, beginResourceLockClaim, isMissingSessionError } from "./resource-locks.ts"
+import {
+  activeResourceLocks, beginResourceLockClaim, isMissingSessionError,
+  persistSessionResourceLocks, restoreResourceLocks, sessionResourceLocks,
+} from "./resource-locks.ts"
 
 const actor = { kind: "user" as const, userId: "alice", deviceId: "dev-1" }
 
@@ -39,7 +42,19 @@ test("resource locks prevent conflicting non-filesystem claims, surface in telem
       journal: {
         list: async () => sessions,
         read: async (id: string) => snapshotFor(id),
+        session: async (id: string) => {
+          const session = sessions.find(entry => entry.id === id)
+          if (!session) throw new AgentSessionNotFoundError(`Agent Session was not found: ${id}`)
+          return session
+        },
         command: async () => null,
+        commit: async (_current: unknown, changes: { session?: AgentSessionRecord }) => {
+          if (changes.session) {
+            const index = sessions.findIndex(entry => entry.id === changes.session!.id)
+            if (index >= 0) sessions[index] = changes.session
+          }
+          return []
+        },
       },
       handle: async (method: string, params: Record<string, unknown>) => {
         if (method === "_deskfleet/session/create") {
@@ -147,7 +162,19 @@ test("resource locks survive discovery polls during in-flight submission and tra
           if (failReads) throw new Error("EBUSY transient read failure")
           return snapshotFor(id)
         },
+        session: async (id: string) => {
+          const session = sessions.find(entry => entry.id === id)
+          if (!session) throw new AgentSessionNotFoundError(`Agent Session was not found: ${id}`)
+          return session
+        },
         command: async () => null,
+        commit: async (_current: unknown, changes: { session?: AgentSessionRecord }) => {
+          if (changes.session) {
+            const index = sessions.findIndex(entry => entry.id === changes.session!.id)
+            if (index >= 0) sessions[index] = changes.session
+          }
+          return []
+        },
       },
       handle: async (method: string, params: Record<string, unknown>) => {
         if (method === "_deskfleet/session/create") {
@@ -210,6 +237,57 @@ test("resource locks survive discovery polls during in-flight submission and tra
   assert.deepEqual(await activeResourceLocks(operations.agents), [{ lock: "desktop", sessionId: "s-inflight" }])
   turnStateBySession.set("s-inflight", "completed")
   assert.deepEqual(await activeResourceLocks(operations.agents), [])
+})
+
+test("committed resource locks persist on the Session record and restore after a WeakMap loss", async () => {
+  const sessions: AgentSessionRecord[] = [{
+    id: "s-busy", workspaceId: "ws-1", provider: "codex", title: "busy",
+    context: "worktree", lifecycle: "ready", archiveState: "active",
+    lastEventSeq: "1", createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z",
+    resourceLocks: ["desktop"],
+  }]
+  const busy = { "s-busy": { busy: true, runState: "running", pendingInputCount: 1, pendingPermissionCount: 0, pendingElicitationCount: 0 } }
+  const agentsA = makeTestOperations({
+    agents: {
+      journal: {
+        list: async () => sessions,
+        session: async (id: string) => sessions.find(s => s.id === id)!,
+        telemetry: async () => busy,
+        commit: async (_current: unknown, changes: { session?: AgentSessionRecord }) => {
+          if (changes.session) {
+            const index = sessions.findIndex(entry => entry.id === changes.session!.id)
+            if (index >= 0) sessions[index] = changes.session
+          }
+          return []
+        },
+      },
+    },
+  }).agents
+  beginResourceLockClaim(agentsA, "s-busy", ["desktop"]).commit()
+  await persistSessionResourceLocks(agentsA.journal, "s-busy", ["desktop"])
+  assert.deepEqual(sessions[0]?.resourceLocks, ["desktop"])
+
+  // A new AgentSessions instance has an empty WeakMap; restore rebuilds claims.
+  const agentsB = makeTestOperations({
+    agents: {
+      journal: {
+        list: async () => sessions,
+        session: async (id: string) => sessions.find(s => s.id === id)!,
+        telemetry: async () => busy,
+        commit: async (_current: unknown, changes: { session?: AgentSessionRecord }) => {
+          if (changes.session) {
+            const index = sessions.findIndex(entry => entry.id === changes.session!.id)
+            if (index >= 0) sessions[index] = changes.session
+          }
+          return []
+        },
+      },
+    },
+  }).agents
+  assert.deepEqual(sessionResourceLocks(agentsB, "s-busy"), [])
+  await restoreResourceLocks(agentsB)
+  assert.deepEqual(sessionResourceLocks(agentsB, "s-busy"), ["desktop"])
+  assert.deepEqual(await activeResourceLocks(agentsB), [{ lock: "desktop", sessionId: "s-busy" }])
 })
 
 test("isMissingSessionError matches only session-not-found errors and rejects generic storage/schema errors", () => {

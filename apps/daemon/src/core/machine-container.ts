@@ -20,6 +20,7 @@ import { MachineOperations } from "../machine/operations.ts"
 import { RegistrationCleanupError } from "../machine/registration-startup.ts"
 import { dispatchMcp } from "../mcp/dispatch.ts"
 import { RemoteMcp } from "../mcp/remote.ts"
+import { restoreResourceLocks } from "../mcp/resource-locks.ts"
 import { SessionResultDelivery } from "../mcp/results.ts"
 import { McpServers } from "../mcp/servers.ts"
 import { McpServerInspector } from "../mcp/status.ts"
@@ -296,6 +297,7 @@ export function createMachineContainer(
       ))
       on("stop", registerStop(value, () => value.close()))
       await value.init()
+      await restoreResourceLocks(value)
       effect(() => value.onSessionArchive(worktreeId => dependsOn.terminals.stopOwned(worktreeId)))
       void value.resumeArchiving().catch(error => console.error("Could not resume Session archiving", error))
       return value

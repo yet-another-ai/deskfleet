@@ -22,7 +22,9 @@ import {
   isRemoteSchedule, remoteSchedules, validateWorkspaceDelete, validateWorkspaceUpdate,
 } from "./inspection.ts"
 import { collectMachineRuntimeStatus, enrichSessionRecords } from "./telemetry.ts"
-import { beginResourceLockClaim, resourceLocksSchema } from "./resource-locks.ts"
+import {
+  beginResourceLockClaim, persistSessionResourceLocks, resourceLocksSchema, sessionResourceLocks,
+} from "./resource-locks.ts"
 import { withDispatchReservation } from "./conflict-guard.ts"
 import type { ScheduledTask } from "@deskfleet/protocol/schedule"
 import type { RemoteMcpOperation, RemoteMcpRequest } from "@deskfleet/protocol/generated/central-control"
@@ -293,7 +295,18 @@ async function submitDelegatedInput(
   turnId: string | undefined, sender: AgentActor, source: DelegationSource, requestId: string, operationId: string,
   locks: string[] | undefined,
 ): Promise<AgentReceipt> {
+  // Pending in-memory claim first so concurrent conflict scans see the locks,
+  // then durable Session metadata before submit so a crash after the receipt
+  // cannot leave a busy Session without restored ownership.
   const claim = beginResourceLockClaim(agents, sessionId, locks)
+  if (locks?.length) {
+    try {
+      await persistSessionResourceLocks(agents.journal, sessionId, sessionResourceLocks(agents, sessionId))
+    } catch (error) {
+      claim.rollback()
+      throw error
+    }
+  }
   try {
     const receipt = await agents.handle("_deskfleet/input/submit", {
       sessionId, operationId, delivery, ...(turnId ? { turnId } : {}),
@@ -305,6 +318,9 @@ async function submitDelegatedInput(
     return receipt
   } catch (error) {
     claim.rollback()
+    if (locks?.length) {
+      await persistSessionResourceLocks(agents.journal, sessionId, sessionResourceLocks(agents, sessionId)).catch(() => {})
+    }
     throw error
   }
 }

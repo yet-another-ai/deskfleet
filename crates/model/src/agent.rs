@@ -245,6 +245,9 @@ pub struct AgentSessionRecord {
     /// Whether this Session acts as a Team Super Agent with cross-workspace delegation.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub super_agent: bool,
+    /// Machine resource locks held by a busy MCP-dispatched Session.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub resource_locks: Vec<String>,
     /// Actor recorded with the creation command. Absent on older Sessions.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub created_by: Option<AgentActor>,
