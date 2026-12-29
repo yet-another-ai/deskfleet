@@ -1,7 +1,7 @@
 import type { CentralApi, Machine } from "./central.ts"
 import { browserMuxPeer, type MuxPeerFactory } from "./mux-peer.ts"
 import { connectMachineMux, type ConnectedMux, type MuxTarget } from "./mux-signaling.ts"
-import { MUX_PROFILE, type MuxPurpose } from "@deskfleet/protocol/mux"
+import { MUX_PREVIEW_STOPPED, MUX_PROFILE, type MuxPurpose } from "@deskfleet/protocol/mux"
 import type { MuxStream } from "./mux/connection.ts"
 import { PEER_SETUP_TIMEOUT_MS } from "./peer-lifecycle.ts"
 
@@ -15,6 +15,7 @@ export type { MuxTarget } from "./mux-signaling.ts"
 export const supportsMachineMux = (machine: Pick<Machine, "capabilities">): boolean =>
   machine.capabilities.mux === MUX_PROFILE && machine.capabilities.muxServer === MUX_PROFILE
 const keyOf = (target: MuxTarget) => JSON.stringify([target.teamId, target.machineId])
+type PendingMux = Promise<ConnectedMux | undefined>
 
 /** The authenticated central client owns transport lifetime, independent of individual views. */
 export class MachineMuxRegistry {
@@ -23,7 +24,8 @@ export class MachineMuxRegistry {
   readonly #known = new Map<string, boolean>()
   readonly #unsupported = new Set<string>()
   readonly #rosters = new Map<string, Promise<void>>()
-  readonly #peers = new Map<string, Promise<ConnectedMux | undefined>>()
+  readonly #peers = new Map<string, PendingMux>()
+  readonly #draining = new Set<PendingMux>()
   readonly #idlePreviews = new Map<string, { peer: ConnectedMux; timer: ReturnType<typeof setTimeout> }>()
   readonly #releasing = new Set<Promise<void>>()
   readonly #unsubscribe: () => void
@@ -96,10 +98,13 @@ export class MachineMuxRegistry {
   async open(target: MuxTarget, purpose: MuxPurpose): Promise<MuxStream | undefined> {
     if (this.#closed) throw new Error("Machine transports are closed")
     const scope = this.#scope, key = keyOf(target)
-    let pending = this.#peers.get(key)
-    if (pending) this.#cancelRelease(key)
-    else {
-      if (purpose === "preview" && this.#peers.size >= PREVIEW_MACHINE_LIMIT) {
+    const existing = this.#peers.get(key)
+    let pending: PendingMux
+    if (existing) {
+      pending = existing
+      this.#cancelRelease(key)
+    } else {
+      if (purpose === "preview" && this.#peers.size + this.#draining.size >= PREVIEW_MACHINE_LIMIT) {
         const idle = this.#idlePreviews.values().next().value
         if (!idle) throw new Error("Too many machines open for live desktop previews")
         this.#releasePreview(idle.peer)
@@ -110,12 +115,23 @@ export class MachineMuxRegistry {
         if (scope.signal.aborted) throw new Error("Machine account changed")
         if (!supported) return undefined
         const connected = await connectMachineMux(this.#central, target, this.#factory, scope.signal, () => {
+          this.#draining.delete(pending)
           if (this.#peers.get(key) !== pending) return
           this.#cancelRelease(key)
           this.#peers.delete(key)
         })
-        if (connected) connected.connection.onIdle = last => {
-          if (last === "preview") this.#releaseWhenIdle(key, connected)
+        if (connected) {
+          connected.connection.onRemoteClose = (purpose, error) => {
+            if (purpose !== "preview" || error !== MUX_PREVIEW_STOPPED || this.#peers.get(key) !== pending) return
+            // Never replay a stopped request. The next open needs a fresh grant,
+            // but the old peer still owns its siblings and counts toward quota.
+            this.#peers.delete(key)
+            this.#draining.add(pending)
+          }
+          connected.connection.onIdle = last => {
+            if (this.#draining.has(pending)) this.#releasePreview(connected)
+            else if (last === "preview") this.#releaseWhenIdle(key, connected)
+          }
         }
         if (!connected && scope === this.#scope) { this.#known.set(key, false); this.#unsupported.add(key) }
         return connected
@@ -128,13 +144,14 @@ export class MachineMuxRegistry {
     const peer = await pending
     if (scope.signal.aborted) throw new Error("Machine account changed")
     if (!peer) return undefined
+    if (purpose === "preview" && this.#draining.has(pending)) throw new Error(MUX_PREVIEW_STOPPED)
     // An older daemon treats unknown stream types as fatal to all four lanes.
     // Only send the new stream type when the grant confirms both endpoints.
     if (purpose === "preview" && !peer.preview) {
       this.#releaseWhenIdle(key, peer)
       return undefined
     }
-    this.#cancelRelease(key)
+    if (this.#peers.get(key) === pending) this.#cancelRelease(key)
     const stream = peer.connection.open(purpose)
     const abort = () => stream.close(new Error("Machine account changed"))
     scope.signal.addEventListener("abort", abort, { once: true })
@@ -152,8 +169,8 @@ export class MachineMuxRegistry {
   async #reset(): Promise<void> {
     this.#scope.abort(); this.#scope = new AbortController()
     this.#releasing.clear()
-    const peers = [...this.#peers.values()]
-    this.#peers.clear(); this.#known.clear(); this.#unsupported.clear(); this.#rosters.clear()
+    const peers = [...this.#peers.values(), ...this.#draining]
+    this.#peers.clear(); this.#draining.clear(); this.#known.clear(); this.#unsupported.clear(); this.#rosters.clear()
     // Abort tears down immediately; late grant/factory results clean themselves up.
     await Promise.allSettled(peers.map(async pending => (await pending)?.close()))
   }

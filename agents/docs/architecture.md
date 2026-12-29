@@ -1702,6 +1702,11 @@ process, or closing sibling streams. Peer failure, grant expiry, revocation, and
 account changes release all streams. Business requests are never automatically
 replayed after a transport failure.
 
+When the host stops a desktop preview, the registry retires that Mux grant
+from reuse. The next request negotiates a fresh grant. Existing streams on
+the old peer stay connected until they close. While grants for the same
+Machine overlap, each counts toward the preview limit.
+
 Daemon capability `mux` and the API-derived `muxServer` marker must both name
 `fixed4-v1`. Missing or incompatible capabilities select the existing separate
 peer paths without attempting Mux. A grant explicitly rejected as unsupported

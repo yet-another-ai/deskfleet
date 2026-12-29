@@ -800,9 +800,12 @@ and hosts without JPEG support still allow the full viewer to open.
 Pausing, hiding the page, scrolling a card out of view or narrowing the
 Session's scope ends the relevant subscriptions. Changing Sessions restores
 the owning Machine scope. The client releases the idle peer after two seconds
-if a preview was the last stream to close. The Mux registry stops creating
-peers for thumbnails at 12 machines to leave room under the login limit of
-16 grants. Existing peers can still carry additional displays.
+if a preview was the last stream to close. To leave room under the 16-grant
+login limit, the registry stops opening new peers for thumbnails when it has
+12 Mux peers. Existing peers can still carry additional displays.
+
+A host emergency stop ends the preview without automatic retry. Refresh
+requests a new grant. The old peer closes as soon as its remaining streams finish.
 
 ### Opening a display
 

@@ -17,7 +17,7 @@ import { FILES_CHANNEL } from "@deskfleet/protocol/files"
 import { FilesService } from "../files/service.ts"
 import { AuthorizedMux } from "./authorized-mux.ts"
 import { PeerAdmission } from "./admission.ts"
-import { MUX_FRAME_BYTES, MUX_HEADER_BYTES, type MuxPurpose } from "@deskfleet/protocol/mux"
+import { MUX_FRAME_BYTES, MUX_HEADER_BYTES, MUX_PREVIEW_STOPPED, type MuxPurpose } from "@deskfleet/protocol/mux"
 
 const DAY_MS = 86_400_000
 const AGENT_READ = new Set<AgentMethod>([
@@ -284,7 +284,7 @@ export class AuthorizedPeers {
           }
           if (!required[stream.purpose].some(action => permissions.includes(action))) throw new Error("Peer grant does not allow this stream")
           if (stream.purpose === "preview") {
-            if (!owned.desktopStreams) throw new Error("Desktop preview disconnected by host")
+            if (!owned.desktopStreams) throw new Error(MUX_PREVIEW_STOPPED)
             const previews = owned.desktopStreams.previews ??= new DesktopPreviews(this.#desktopPermissions)
             return previews.open(stream)
           }

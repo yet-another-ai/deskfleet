@@ -1,5 +1,7 @@
 /** Capability profile, independent of the provisional control protocol version. */
 export const MUX_PROFILE = "fixed4-v1"
+/** A preview close with this reason retires the grant for future previews. */
+export const MUX_PREVIEW_STOPPED = "Desktop preview disconnected by host"
 export const MUX_LABELS = {
   control: "deskfleet-mux-control",
   terminal: "deskfleet-mux-terminal",

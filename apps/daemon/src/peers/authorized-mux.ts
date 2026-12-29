@@ -1,6 +1,6 @@
 import type { NativePeer, PeerEvent } from "@deskfleet/native"
 import { MuxConnection, type MuxStream } from "@deskfleet/client/mux/connection"
-import { MUX_LABELS, type MuxLane } from "@deskfleet/protocol/mux"
+import { MUX_LABELS, MUX_PREVIEW_STOPPED, type MuxLane } from "@deskfleet/protocol/mux"
 
 export interface MuxHandler {
   receive(data: string | Uint8Array): void
@@ -84,7 +84,7 @@ export class AuthorizedMux {
 
   async closePreviews(): Promise<number> {
     const previews = [...this.#handlers.keys()].filter(stream => stream.purpose === "preview")
-    for (const stream of previews) stream.close(new Error("Desktop preview disconnected by host"))
+    for (const stream of previews) stream.close(new Error(MUX_PREVIEW_STOPPED))
     await this.#waitForCleanup(previews)
     return previews.length
   }
