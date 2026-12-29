@@ -73,7 +73,7 @@ export function useAgentSessionChannel({ api, isDisposed, stateChanged, notifica
     const attempt = new Deferred()
     initialized = attempt.promise
     void client.call<void>("initialize", {
-      protocolVersion: 1, clientInfo: { name: "deskfleet", title: "DeskFleet", version: "0.39.3" }, clientCapabilities: {},
+      protocolVersion: 1, clientInfo: { name: "deskfleet", title: "DeskFleet", version: "0.39.4" }, clientCapabilities: {},
     }).then(attempt.resolve, reason => {
       if (initialized === attempt.promise) initialized = null
       attempt.reject(reason)
