@@ -254,7 +254,8 @@ async function exerciseAgent(context: AgentSmokeContext): Promise<AgentSmokeResu
     await until(() => !!button("Session actions") && !button("Session actions")!.disabled, "Session actions trigger")
     const trigger = button("Session actions")!
     require(trigger.getAttribute("aria-haspopup") === "menu" && trigger.getAttribute("aria-expanded") === "false", "Session action IconButton must retain its menu trigger attributes")
-    trigger.focus()
+    // UiTooltip uses ignore-non-keyboard-focus; Reka only opens when :focus-visible matches.
+    trigger.focus({ focusVisible: true })
     // A hidden BrowserWindow updates activeElement without emitting native focus.
     trigger.dispatchEvent(new FocusEvent("focus"))
     await until(() => {
