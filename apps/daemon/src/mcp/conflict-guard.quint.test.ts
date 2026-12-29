@@ -223,6 +223,35 @@ test("a durable submit receipt replays without reacquiring locks held by a peer"
   assert.deepEqual(sessionResourceLocks(agents, "a"), ["desktop"])
 })
 
+test("duplicate submitIds serialize across the receipt lookup so only one admission is live", async () => {
+  const lookup = deferred<void>()
+  const resume = deferred<void>()
+  const { agents, create, effects } = fixture()
+  const original = agents.journal.command.bind(agents.journal)
+  let commands = 0
+  let gated = false
+  agents.journal.command = async (op: string) => {
+    commands++
+    // 1=assignmentStopped, 2=submit-receipt probe inside the reserved slot.
+    if (commands < 2 || gated) return original(op)
+    gated = true
+    lookup.resolve()
+    await resume.promise
+    return original(op)
+  }
+  const request = create("a", "worktree", { resourceLocks: ["desktop"] })
+  const first = request()
+  await lookup.promise
+  // Same submitId must wait on the live admission instead of publishing a second claim.
+  const second = request()
+  assert.deepEqual(effects, [])
+  resume.resolve()
+  await first
+  await second
+  assert.deepEqual(sessionResourceLocks(agents, "a"), ["desktop"])
+  assert.equal(effects.filter(effect => effect === "_deskfleet/session/create:a").length, 1)
+})
+
 interface Slot {
   phase: "absent" | "creating" | "idle" | "sending" | "busy"
   ctx: Context

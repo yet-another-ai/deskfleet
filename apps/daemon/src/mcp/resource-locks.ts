@@ -85,15 +85,18 @@ export function sessionCommittedResourceLocks(agents: MachineOperations["agents"
 }
 
 /**
- * Persist the live committed set inside the Session journal queue so a stale
- * idle clear cannot overwrite a newer claim that committed in the gap.
+ * Persist locks inside the Session journal queue. Re-reads the live committed
+ * set under the queue so a concurrent claim, rollback, or idle clear cannot
+ * overwrite with a stale snapshot. Pass `claimed` for an in-flight reservation
+ * that should survive a crash after submit acceptance but before commit.
  */
 export async function persistLiveCommittedResourceLocks(
   agents: MachineOperations["agents"],
   sessionId: string,
+  claimed: readonly string[] = [],
 ): Promise<void> {
   await agents.journal.serial(sessionId, async () => {
-    const next = sessionCommittedResourceLocks(agents, sessionId)
+    const next = sortedLocks([...sessionCommittedResourceLocks(agents, sessionId), ...claimed])
     const current = await agents.journal.session(sessionId)
     const previous = sortedLocks(current.resourceLocks ?? [])
     if (sameLocks(previous, next)) return

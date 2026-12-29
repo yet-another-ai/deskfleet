@@ -23,8 +23,7 @@ import {
 } from "./inspection.ts"
 import { collectMachineRuntimeStatus, enrichSessionRecords } from "./telemetry.ts"
 import {
-  beginResourceLockClaim, persistSessionResourceLocks, resourceLocksSchema,
-  sessionCommittedResourceLocks,
+  beginResourceLockClaim, persistLiveCommittedResourceLocks, resourceLocksSchema,
 } from "./resource-locks.ts"
 import { withDispatchReservation } from "./conflict-guard.ts"
 import type { ScheduledTask } from "@deskfleet/protocol/schedule"
@@ -297,15 +296,12 @@ async function submitDelegatedInput(
   locks: string[] | undefined,
 ): Promise<AgentReceipt> {
   // Pending in-memory claim first so concurrent conflict scans see the locks.
-  // Persist only committed∪this-claim (never other in-flight pending) so a
-  // restart cannot promote uncommitted reservations into ownership.
+  // Persist under the journal queue as live committed∪this-claim, then again
+  // after commit/rollback so a peer write cannot leave a stale durable set.
   const claim = beginResourceLockClaim(agents, sessionId, locks)
   if (locks?.length) {
     try {
-      await persistSessionResourceLocks(agents.journal, sessionId, [
-        ...sessionCommittedResourceLocks(agents, sessionId),
-        ...locks,
-      ])
+      await persistLiveCommittedResourceLocks(agents, sessionId, locks)
     } catch (error) {
       claim.rollback()
       throw error
@@ -319,11 +315,14 @@ async function submitDelegatedInput(
       } }],
     }, sender) as AgentReceipt
     claim.commit()
+    if (locks?.length) {
+      await persistLiveCommittedResourceLocks(agents, sessionId).catch(() => {})
+    }
     return receipt
   } catch (error) {
     claim.rollback()
     if (locks?.length) {
-      await persistSessionResourceLocks(agents.journal, sessionId, sessionCommittedResourceLocks(agents, sessionId)).catch(() => {})
+      await persistLiveCommittedResourceLocks(agents, sessionId).catch(() => {})
     }
     throw error
   }
