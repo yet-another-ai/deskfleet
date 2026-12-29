@@ -598,6 +598,43 @@ test("Excel-style paste prefers text/plain over a clipboard bitmap and unfolds a
   }
 })
 
+test("single-cell spreadsheet paste inserts short text instead of the clipboard bitmap", async () => {
+  const uploadAttachment = vi.spyOn(platformClient.files!, "uploadAttachment")
+  pinia = createPinia()
+  const modelValue = ref("")
+  const attachments = ref<ComposerAttachment[]>([])
+  const wrapper = mount(SessionComposer, {
+    attachTo: document.body,
+    props: {
+      location: yoloLocation,
+      modelValue: modelValue.value,
+      "onUpdate:modelValue": (value: string) => { modelValue.value = value; void wrapper.setProps({ modelValue: value }) },
+      attachments: attachments.value,
+      "onUpdate:attachments": (value: ComposerAttachment[]) => { attachments.value = value; void wrapper.setProps({ attachments: value }) },
+    },
+    global: { plugins: [pinia, router, i18n], stubs: { AgentConfigurationSelector: true } },
+  })
+  try {
+    await flushPromises()
+    const pasteEvent = new Event("paste", { bubbles: true, cancelable: true })
+    Object.defineProperty(pasteEvent, "clipboardData", {
+      value: {
+        files: [new File(["bitmap"], "sheet.png", { type: "image/png" })],
+        getData: (type: string) => (type === "text/plain" ? "42" : ""),
+      },
+    })
+    wrapper.get("textarea").element.dispatchEvent(pasteEvent)
+    await flushPromises()
+    expect(pasteEvent.defaultPrevented).toBe(true)
+    expect(uploadAttachment).not.toHaveBeenCalled()
+    expect(attachments.value).toHaveLength(0)
+    expect(modelValue.value).toBe("42")
+  } finally {
+    wrapper.unmount()
+    uploadAttachment.mockRestore()
+  }
+})
+
 test("dropping a local file starts uploading immediately, renders a circular progress bar, blocks submission until complete, and reuses the staged URI", async () => {
   let reportProgress!: (transferredBytes: number, totalBytes: number) => void
   let finishUpload!: (result: { path: string; uri: string; name: string; size: number }) => void

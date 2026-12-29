@@ -517,24 +517,35 @@ function updatePastedText(item: ComposerAttachment, text: string): void {
     ? { ...entry, text, lines: countLines(text) }
     : entry)
 }
-function prefersClipboardTextOverFiles(text: string): boolean {
-  // Spreadsheet apps put cell text and a bitmap snapshot on the clipboard together.
-  // Prefer that text. Short single-line captions (image URLs/paths) stay with files.
-  return text.includes("\n") || text.includes("\t") || shouldFoldPastedText(text)
+function looksLikeClipboardFileCaption(text: string): boolean {
+  const trimmed = text.trim()
+  if (!trimmed || trimmed.includes("\n") || trimmed.includes("\t")) return false
+  return /^(https?:|file:|data:|\/\/|[a-zA-Z]:[\\/]|\/|\.{0,2}\/)/i.test(trimmed)
+}
+function prefersClipboardTextOverFiles(text: string, files: File[]): boolean {
+  // Spreadsheet apps put cell text (including a single cell) and a bitmap together.
+  // Prefer that text unless the text is only a URL/path caption for an image paste.
+  if (!text.trim()) return false
+  if (looksLikeClipboardFileCaption(text) && files.every(file => file.type.startsWith("image/"))) return false
+  return true
 }
 function onPaste(event: ClipboardEvent): void {
   if (props.disabled || props.submitting) return
   const text = typeof event.clipboardData?.getData === "function" ? event.clipboardData.getData("text/plain") : ""
   const files = event.clipboardData?.files
   const fileList = files && files.length > 0 ? Array.from(files) : []
-  if (text && (!fileList.length || prefersClipboardTextOverFiles(text))) {
-    if (!shouldFoldPastedText(text)) return
+  if (text && (!fileList.length || prefersClipboardTextOverFiles(text, fileList))) {
+    if (!fileList.length && !shouldFoldPastedText(text)) return
     event.preventDefault()
-    const input = textarea.value
-    const start = input?.selectionStart ?? draft.value.length
-    const end = input?.selectionEnd ?? start
-    if (start !== end) draft.value = draft.value.slice(0, start) + draft.value.slice(end)
-    attachments.value = [...attachments.value, createPastedTextAttachment(text)]
+    if (shouldFoldPastedText(text)) {
+      const input = textarea.value
+      const start = input?.selectionStart ?? draft.value.length
+      const end = input?.selectionEnd ?? start
+      if (start !== end) draft.value = draft.value.slice(0, start) + draft.value.slice(end)
+      attachments.value = [...attachments.value, createPastedTextAttachment(text)]
+    } else {
+      replaceDraftSelection(text)
+    }
     return
   }
   if (fileList.length) {

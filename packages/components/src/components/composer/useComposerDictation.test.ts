@@ -219,6 +219,19 @@ test("cancel during stop reports cancelled instead of completed", async () => {
   expect(f.dictation.active.value).toBe(false)
 })
 
+test("speech errors during stop report failed instead of cancelled", async () => {
+  const f = await fixture("draft")
+  await f.dictation.toggle()
+  f.emit({ type: "result", text: "spoken", final: false } as SpeechEvent)
+  const stopping = f.dictation.stop()
+  f.emit({ type: "error", code: "no-speech" } as SpeechEvent)
+  f.emit({ type: "ended" })
+  await expect(stopping).resolves.toBe("failed")
+  expect(f.draft.value).toBe("draft spoken")
+  expect(f.dictation.error.value).toBe("no-speech")
+  expect(f.dictation.active.value).toBe(false)
+})
+
 test("editing recognized text cancels recognition and preserves the user's correction", async () => {
   const f = await fixture("before end", 7)
   await f.dictation.toggle()

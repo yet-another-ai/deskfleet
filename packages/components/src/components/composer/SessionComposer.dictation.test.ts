@@ -208,6 +208,24 @@ test("submit stays enabled during empty dictation, ignores a second click, and a
   expect(f.composer.emitted("submit")).toBeUndefined()
 })
 
+test("submit still sends after a speech error while stopping dictation", async () => {
+  const f = await fixture()
+  await f.composer.get("[data-composer-dictation]").trigger("click")
+  const sessionId = vi.mocked(f.speech.start).mock.calls[0]![0].sessionId
+  f.emit({ type: "started", sessionId })
+  f.emit({ type: "result", text: "Ship it", final: false, sessionId })
+  await flushPromises()
+  const submitted = f.composer.get("button.composer-send").trigger("click")
+  await flushPromises()
+  expect(f.speech.stop).toHaveBeenCalledWith(sessionId)
+  f.emit({ type: "error", code: "no-speech", sessionId })
+  f.emit({ type: "ended", sessionId })
+  await submitted
+  await flushPromises()
+  expect(f.draft.value).toBe("Ship it")
+  expect(f.composer.emitted("submit")).toEqual([["backlog"]])
+})
+
 test("unsupported devices hide the microphone while preserving the stored preference", async () => {
   const f = await fixture(false)
   expect(f.composer.find("[data-composer-dictation]").exists()).toBe(false)

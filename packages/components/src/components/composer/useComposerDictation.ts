@@ -46,7 +46,7 @@ export function useComposerDictation(options: DictationOptions) {
   let statusGeneration = 0
   let selectionGeneration = 0
   let stopWaiters: Array<() => void> = []
-  let stopOutcome: "completed" | "cancelled" | undefined
+  let stopOutcome: "completed" | "cancelled" | "failed" | undefined
 
   function notifyStopped(): void {
     const waiters = stopWaiters
@@ -54,26 +54,26 @@ export function useComposerDictation(options: DictationOptions) {
     for (const waiter of waiters) waiter()
   }
 
-  function cancel(): void {
+  function cancel(reason: "user" | "system" = "user"): void {
     const previous = recording
     recording = undefined
     state.value = "idle"
     selectionGeneration++
     levels.value = levels.value.map(() => 0)
     if (previous) {
-      stopOutcome = "cancelled"
+      stopOutcome = reason === "user" ? "cancelled" : "failed"
       void options.api?.cancel(previous.id).catch(() => {})
     }
     notifyStopped()
   }
 
   function fail(code: SpeechError): void {
-    cancel()
+    cancel("system")
     error.value = code
   }
 
-  useEventListener(document, "visibilitychange", () => { if (document.hidden) cancel() })
-  useEventListener(window, "pagehide", cancel)
+  useEventListener(document, "visibilitychange", () => { if (document.hidden) cancel("system") })
+  useEventListener(window, "pagehide", () => cancel("system"))
 
   function updateDraft(current: Recording, recognized: string): void {
     const text = recognized.trim()
@@ -148,7 +148,7 @@ export function useComposerDictation(options: DictationOptions) {
   }, { immediate: true })
 
   watch([options.scope, options.locale, () => options.enabled.value, options.disabled], () => {
-    cancel()
+    cancel("system")
     error.value = undefined
   }, { flush: "sync" })
 
@@ -191,10 +191,11 @@ export function useComposerDictation(options: DictationOptions) {
     return current
   }
 
-  async function stop(): Promise<"completed" | "cancelled" | "idle"> {
+  async function stop(): Promise<"completed" | "cancelled" | "failed" | "idle"> {
     const current = recording
     if (!current) {
       if (stopOutcome === "cancelled") return "cancelled"
+      if (stopOutcome === "failed") return "failed"
       if (stopOutcome === "completed") return "completed"
       return "idle"
     }
@@ -208,11 +209,13 @@ export function useComposerDictation(options: DictationOptions) {
       catch {
         if (recording === current) fail("failed")
         await finished
-        return stopOutcome === "cancelled" ? "cancelled" : "idle"
+        return stopOutcome === "cancelled" ? "cancelled" : "failed"
       }
     }
     await finished
-    return stopOutcome === "cancelled" ? "cancelled" : "completed"
+    if (stopOutcome === "cancelled") return "cancelled"
+    if (stopOutcome === "failed") return "failed"
+    return "completed"
   }
 
   async function toggle(): Promise<void> {
