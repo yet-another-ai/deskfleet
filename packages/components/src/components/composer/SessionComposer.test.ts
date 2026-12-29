@@ -620,7 +620,11 @@ test("single-cell spreadsheet paste inserts short text instead of the clipboard 
     Object.defineProperty(pasteEvent, "clipboardData", {
       value: {
         files: [new File(["bitmap"], "sheet.png", { type: "image/png" })],
-        getData: (type: string) => (type === "text/plain" ? "42" : ""),
+        getData: (type: string) => {
+          if (type === "text/plain") return "42"
+          if (type === "text/html") return "<table><tr><td>42</td></tr></table>"
+          return ""
+        },
       },
     })
     wrapper.get("textarea").element.dispatchEvent(pasteEvent)
@@ -629,6 +633,44 @@ test("single-cell spreadsheet paste inserts short text instead of the clipboard 
     expect(uploadAttachment).not.toHaveBeenCalled()
     expect(attachments.value).toHaveLength(0)
     expect(modelValue.value).toBe("42")
+  } finally {
+    wrapper.unmount()
+    uploadAttachment.mockRestore()
+  }
+})
+
+test("image paste with a short non-URL caption still attaches the file", async () => {
+  const uploadAttachment = vi.spyOn(platformClient.files!, "uploadAttachment").mockImplementation(async request => ({
+    path: `/tmp/.drafts/${request.draftId}/${request.name}`,
+    uri: `file:///tmp/.drafts/${request.draftId}/${request.name}`,
+    name: request.name,
+    size: request.data?.byteLength ?? 0,
+  }))
+  pinia = createPinia()
+  const attachments = ref<ComposerAttachment[]>([])
+  const wrapper = mount(SessionComposer, {
+    attachTo: document.body,
+    props: {
+      location: yoloLocation,
+      attachments: attachments.value,
+      "onUpdate:attachments": (value: ComposerAttachment[]) => { attachments.value = value; void wrapper.setProps({ attachments: value }) },
+    },
+    global: { plugins: [pinia, router, i18n], stubs: { AgentConfigurationSelector: true } },
+  })
+  try {
+    await flushPromises()
+    const pasteEvent = new Event("paste", { bubbles: true, cancelable: true })
+    Object.defineProperty(pasteEvent, "clipboardData", {
+      value: {
+        files: [new File([new Uint8Array([137, 80, 78, 71])], "vacation.png", { type: "image/png" })],
+        getData: (type: string) => (type === "text/plain" ? "Beach sunset" : ""),
+      },
+    })
+    wrapper.get("textarea").element.dispatchEvent(pasteEvent)
+    await flushPromises()
+    expect(uploadAttachment).toHaveBeenCalledOnce()
+    expect(attachments.value).toHaveLength(1)
+    expect(attachments.value[0]?.kind).toBe("local_file")
   } finally {
     wrapper.unmount()
     uploadAttachment.mockRestore()

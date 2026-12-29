@@ -61,7 +61,9 @@ export function useComposerDictation(options: DictationOptions) {
     selectionGeneration++
     levels.value = levels.value.map(() => 0)
     if (previous) {
-      stopOutcome = reason === "user" ? "cancelled" : "failed"
+      // Only an explicit `"system"` reason is a failure. Template `@click="dictation.cancel"`
+      // passes the MouseEvent, which must still count as a user cancel.
+      stopOutcome = reason === "system" ? "failed" : "cancelled"
       void options.api?.cancel(previous.id).catch(() => {})
     }
     notifyStopped()

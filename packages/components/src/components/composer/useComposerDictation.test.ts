@@ -219,6 +219,17 @@ test("cancel during stop reports cancelled instead of completed", async () => {
   expect(f.dictation.active.value).toBe(false)
 })
 
+test("a click-event cancel during stop still reports cancelled", async () => {
+  const f = await fixture("draft")
+  await f.dictation.toggle()
+  f.emit({ type: "result", text: "spoken", final: false } as SpeechEvent)
+  const stopping = f.dictation.stop()
+  // Vue `@click="dictation.cancel"` passes the MouseEvent as the first argument.
+  f.dictation.cancel({ type: "click" } as unknown as "user")
+  await expect(stopping).resolves.toBe("cancelled")
+  expect(f.dictation.active.value).toBe(false)
+})
+
 test("speech errors during stop report failed instead of cancelled", async () => {
   const f = await fixture("draft")
   await f.dictation.toggle()

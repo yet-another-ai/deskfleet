@@ -517,24 +517,33 @@ function updatePastedText(item: ComposerAttachment, text: string): void {
     ? { ...entry, text, lines: countLines(text) }
     : entry)
 }
-function looksLikeClipboardFileCaption(text: string): boolean {
+function looksLikeClipboardFileCaption(text: string, files: File[]): boolean {
   const trimmed = text.trim()
   if (!trimmed || trimmed.includes("\n") || trimmed.includes("\t")) return false
-  return /^(https?:|file:|data:|\/\/|[a-zA-Z]:[\\/]|\/|\.{0,2}\/)/i.test(trimmed)
+  if (/^(https?:|file:|data:|\/\/|[a-zA-Z]:[\\/]|\/|\.{0,2}\/)/i.test(trimmed)) return true
+  // Finder/Photos and file managers often put the filename beside the payload.
+  return files.some(file => file.name === trimmed || trimmed.endsWith(`/${file.name}`) || trimmed.endsWith(`\\${file.name}`))
 }
-function prefersClipboardTextOverFiles(text: string, files: File[]): boolean {
+function looksLikeSpreadsheetHtml(html: string): boolean {
+  return /<table\b/i.test(html)
+    || /schemas-microsoft-com:office:(?:excel|spreadsheet)/i.test(html)
+    || /content="(?:Excel\.Sheet|Numbers|WPS)/i.test(html)
+}
+function prefersClipboardTextOverFiles(text: string, files: File[], html = ""): boolean {
   // Spreadsheet apps put cell text (including a single cell) and a bitmap together.
-  // Prefer that text unless the text is only a URL/path caption for an image paste.
+  // Prefer that text when the clipboard looks tabular; keep short captions with files.
   if (!text.trim()) return false
-  if (looksLikeClipboardFileCaption(text) && files.every(file => file.type.startsWith("image/"))) return false
-  return true
+  if (looksLikeSpreadsheetHtml(html)) return true
+  if (looksLikeClipboardFileCaption(text, files)) return false
+  return text.includes("\n") || text.includes("\t") || shouldFoldPastedText(text)
 }
 function onPaste(event: ClipboardEvent): void {
   if (props.disabled || props.submitting) return
   const text = typeof event.clipboardData?.getData === "function" ? event.clipboardData.getData("text/plain") : ""
+  const html = typeof event.clipboardData?.getData === "function" ? event.clipboardData.getData("text/html") : ""
   const files = event.clipboardData?.files
   const fileList = files && files.length > 0 ? Array.from(files) : []
-  if (text && (!fileList.length || prefersClipboardTextOverFiles(text, fileList))) {
+  if (text && (!fileList.length || prefersClipboardTextOverFiles(text, fileList, html))) {
     if (!fileList.length && !shouldFoldPastedText(text)) return
     event.preventDefault()
     if (shouldFoldPastedText(text)) {
@@ -856,7 +865,7 @@ onBeforeUnmount(() => {
           <!-- Animate compositor scale on fixed-size bars instead of height so iOS WebKit does not reallocate backing IOSurfaces every frame. -->
           <span v-for="(level, index) in dictation.levels" :key="index" class="h-[26px] w-0.5 origin-center rounded-full bg-ui-accent [scale:1] transition-opacity duration-100 motion-reduce:transition-none" v-spring="{ scale: `1 ${(3 + level * 23) / 26}` }" :style="{ opacity: 0.3 + level * 0.7 }" />
         </div>
-        <UiButton variant="ghost" size="icon" type="button" class="absolute right-2 h-7 w-7" :title="t('dictation.cancel')" :aria-label="t('dictation.cancel')" data-dictation-cancel @click="dictation.cancel"><X :size="14" aria-hidden="true" /></UiButton>
+        <UiButton variant="ghost" size="icon" type="button" class="absolute right-2 h-7 w-7" :title="t('dictation.cancel')" :aria-label="t('dictation.cancel')" data-dictation-cancel @click="dictation.cancel()"><X :size="14" aria-hidden="true" /></UiButton>
       </div>
       <div class="flex items-center gap-1 px-3 pb-2.5">
         <UiDropdownMenu v-if="canCompose" :label="t('composer.attach')" :title="t('composer.attach')" trigger-class="ui-button-ghost h-7 w-7 shrink-0 p-0" :trigger-attrs="{ 'data-composer-attach': '' }" :disabled="disabled || submitting" side="top" menu-class="min-w-52">
