@@ -31,7 +31,11 @@ test("renders template labels, radio groups, checkboxes, separators, and prevent
     `,
   }), { attachTo: document.body })
 
-  await wrapper.get('button[aria-label="Actions"]').trigger("click"); await flushPromises()
+  const trigger = wrapper.get('button[aria-label="Actions"]')
+  const pointer = new PointerEvent("pointerdown", { bubbles: true, cancelable: true })
+  trigger.element.dispatchEvent(pointer)
+  expect(pointer.defaultPrevented).toBe(true)
+  await trigger.trigger("click"); await flushPromises()
   expect(page().findAll('[role="separator"]')).toHaveLength(1)
   expect(page().get('[data-team="team-a"]').attributes("aria-checked")).toBe("true")
 

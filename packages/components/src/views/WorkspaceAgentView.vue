@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ArrowRight, ChevronRight, ClipboardList, CornerUpLeft, ExternalLink, Folder, MessagesSquare, X } from "@lucide/vue"
 import { PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger } from "reka-ui"
-import { useOnline, useTimeoutFn } from "@vueuse/core"
+import { useMediaQuery, useOnline, useTimeoutFn } from "@vueuse/core"
 import { computed, nextTick, onBeforeUnmount, ref, useId, useTemplateRef, watch, type FunctionalComponent } from "vue"
 import { useI18n } from "vue-i18n"
 import { RouterLink, useRouter } from "vue-router"
@@ -47,7 +47,9 @@ import { previewKindFromMime, previewKindFromUri } from "../services/preview.ts"
 import { useAgentSessionsStore } from "../stores/agent-sessions.ts"
 import { useConversationReadingStore } from "../stores/conversation-reading.ts"
 import { useFleetStore } from "../stores/fleet.ts"
+import { useLayoutStore } from "../stores/layout.ts"
 import { useProvidersStore } from "../stores/providers.ts"
+import type { TranscriptEntry } from "../services/agent-conversation.ts"
 
 const props = defineProps<{ api: NonNullable<DeskfleetDesktopApi["superAgent"]>; workspaceId: SuperWorkspaceId }>()
 const router = useRouter()
@@ -57,8 +59,10 @@ const newWindow = useOpenInNewWindow()
 const agents = useAgentSessionsStore()
 const providers = useProvidersStore()
 const client = usePlatformClient()
+const layout = useLayoutStore()
+const coarsePointer = useMediaQuery("(pointer: coarse)")
 const saSummaryStore = useWorkspaceAgentSummary()
-const touchWorkspace = !!(client.mobile && client.remoteWorkspaceAgent)
+const touchWorkspace = computed(() => layout.compact || coarsePointer.value || !!(client.mobile && client.remoteWorkspaceAgent))
 const { t } = useI18n()
 const { displayName: assistantDisplayName } = useWorkspaceAgentDisplayName(() => t("superAgent.role.assistant"))
 const workspaceName = (id: string) => fleet.findWorkspace(id)?.workspace.name ?? t("superAgent.workspace")
@@ -335,6 +339,35 @@ const allArchivedSegmentIds = computed(() => {
   return ids
 })
 const transcriptEntries = computed(() => buildWorkspaceTranscript(displayedRows.value, stoppedTurns.value, manuallyFoldedIds.value, { foldArchived: !focusedTicket.value }))
+const searchableTranscript = computed<TranscriptEntry[]>(() => displayedRows.value.map(row => {
+  const content = [{ type: "text" as const, text: row.message.text }]
+  if (row.message.role === "user") {
+    return {
+      id: row.message.id,
+      kind: "input" as const,
+      input: {
+        id: row.message.id,
+        author: { kind: "user" as const, userId: row.message.author?.userId ?? "user" },
+        content,
+        state: "delivered" as const,
+        createdAt: row.message.createdAt,
+      },
+    }
+  }
+  return {
+    id: row.message.id,
+    kind: "response" as const,
+    live: false,
+    last: true,
+    steps: [{ id: row.message.id, kind: "message" as const, role: "assistant" as const, content }],
+  }
+}))
+let stopTranscriptSearch: (() => void) | undefined
+watch(pane, current => {
+  stopTranscriptSearch?.()
+  stopTranscriptSearch = current?.registerTranscript(searchableTranscript)
+}, { immediate: true })
+onBeforeUnmount(() => { stopTranscriptSearch?.() })
 const locateTargets = computed(() => indexWorkspaceTranscriptLocateTargets(transcriptEntries.value))
 const expandedApprovals = ref(new Set<string>())
 const expandedSupersededTurns = ref(new Set<string>())
@@ -835,7 +868,6 @@ function hasVisibleFeedbackGroup(row: WorkspaceRow): boolean {
     :revision="transcriptRevision"
     :show-composer="true"
     :composer-active="true"
-    :bottom-threshold="100"
     :pause-follow="!!focusedTicket || restoringFocusScroll || suppressAutoFollow"
     @scroll="handlePaneScroll"
   >
@@ -867,7 +899,7 @@ function hasVisibleFeedbackGroup(row: WorkspaceRow): boolean {
                   </button>
                 </li>
                 <template v-for="row in (!group.approvals || expandedApprovals.has(group.id) ? group.rows : [])" :key="row.message.id">
-                  <li :data-super-message="row.message.id" :data-folded-history-member="entry.kind === 'foldedStoppedTurn' ? entry.id : undefined" :data-conversation-located="locatedMessage === row.message.id || undefined" :data-outline-source="sourceForOutline(row.message)" :data-conversation-entry="row.message.role === 'user' ? row.message.id : undefined" class="min-w-0 scroll-mt-6"
+                  <li :data-super-message="row.message.id" :data-folded-history-member="entry.kind === 'foldedStoppedTurn' ? entry.id : undefined" :data-conversation-located="locatedMessage === row.message.id || undefined" :data-outline-source="sourceForOutline(row.message)" :data-conversation-entry="row.message.id" class="min-w-0 scroll-mt-6"
                     :class="[{ 'workspace-touch-actions': touchWorkspace, 'ui-conversation-history': !row.progress && row.message.id !== displayedRows.at(-1)?.message.id && details !== row.message.id && activeEntry !== row.message.id && locatedMessage !== row.message.id, 'ui-conversation-input': row.message.role === 'user' }, entry.kind === 'foldedStoppedTurn' && 'border-l-2 border-ui-border/70 pl-3 opacity-90']">
                     <WorkspaceMessage :assistant-name="assistantDisplayName" :accent-tickets="row.linkedTickets" :resource-target="row.message.role === 'worker' ? resourceTarget : undefined" :read-attachment="readAttachment" :message="row.message" :touch="touchWorkspace" :animate-send="row.message.id === lastUserMessage" :can-fork="!!row.fork && supportsFork(row.fork.sessionId)" :fork-disabled="!!offlineMachine" :can-locate-previous="touchWorkspace && row.message.role === 'user' && !!previousUserMessageId(displayedRows, row.message.id)"
                       @quote="quote(row.message)" @fork="row.fork && openFork(row.fork.sessionId, row.fork.turnId)" @avatar-dblclick="locatePreviousUserMessage(row.message.id)" @locate-previous="locatePreviousUserMessage(row.message.id)">
@@ -991,7 +1023,7 @@ function hasVisibleFeedbackGroup(row: WorkspaceRow): boolean {
       </ol>
     </template>
     <template #outline>
-      <AgentOutline v-if="outline.length" :entries="outline" :active="activeEntry" class="absolute left-1 top-1/2 z-20 max-h-[calc(100%-2rem)] -translate-y-1/2" @select="locateEntry" />
+      <AgentOutline v-if="outline.length" :entries="outline" :active="activeEntry" class="absolute left-1 top-1/2 z-20 max-h-[calc(100%-2rem)] -translate-y-1/2" :class="layout.compact && 'left-2'" @select="locateEntry" />
     </template>
     <template #notices>
       <div v-if="snapshot?.pendingRequests?.length" class="flex max-h-[36dvh] w-full flex-col gap-2 overflow-y-auto overscroll-contain" :aria-label="t('agent.permissions')" role="region">

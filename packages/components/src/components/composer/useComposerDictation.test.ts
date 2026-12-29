@@ -165,6 +165,29 @@ test.each([false, true])("replacing a selected shared prefix collapses the selec
   expect(document.activeElement).toBe(f.textarea)
 })
 
+test("edits strictly before the dictated span only shift recognition", async () => {
+  const f = await fixture("hello world", 6)
+  await f.dictation.toggle()
+  f.emit({ type: "result", text: "voice", final: false } as SpeechEvent)
+  f.draft.value = "hello! voice world"
+  f.emit({ type: "result", text: "voice again", final: true } as SpeechEvent)
+  expect(f.draft.value).toBe("hello! voice again world")
+  expect(f.api.cancel).not.toHaveBeenCalled()
+})
+
+test("stop waits for recognition to end after the final transcript", async () => {
+  const f = await fixture("draft")
+  await f.dictation.toggle()
+  f.emit({ type: "result", text: "spoken", final: false } as SpeechEvent)
+  const stopping = f.dictation.stop()
+  expect(f.api.stop).toHaveBeenCalledWith(f.id())
+  f.emit({ type: "result", text: "spoken words", final: true } as SpeechEvent)
+  f.emit({ type: "ended" })
+  await stopping
+  expect(f.draft.value).toBe("draft spoken words")
+  expect(f.dictation.active.value).toBe(false)
+})
+
 test("editing recognized text cancels recognition and preserves the user's correction", async () => {
   const f = await fixture("before end", 7)
   await f.dictation.toggle()

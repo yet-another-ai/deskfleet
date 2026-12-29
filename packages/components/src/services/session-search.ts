@@ -24,6 +24,22 @@ export const SESSION_SEARCH_MARKER_BUCKETS = 100
 export const SESSION_SEARCH_HIGHLIGHT_ALL = "session-search-results"
 export const SESSION_SEARCH_HIGHLIGHT_ACTIVE = "session-search-active"
 
+export function sessionSearchHighlightNames(scope?: string): { all: string; active: string } {
+  if (!scope) return { all: SESSION_SEARCH_HIGHLIGHT_ALL, active: SESSION_SEARCH_HIGHLIGHT_ACTIVE }
+  const suffix = scope.replace(/[^a-zA-Z0-9_-]/gu, "_")
+  return { all: `${SESSION_SEARCH_HIGHLIGHT_ALL}--${suffix}`, active: `${SESSION_SEARCH_HIGHLIGHT_ACTIVE}--${suffix}` }
+}
+
+function ensureScopedHighlightStyles(all: string, active: string): void {
+  if (typeof document === "undefined" || all === SESSION_SEARCH_HIGHLIGHT_ALL) return
+  const id = `deskfleet-${all}`
+  if (document.getElementById(id)) return
+  const style = document.createElement("style")
+  style.id = id
+  style.textContent = `::highlight(${all}){background-color:var(--ui-search-match-bg,#fde68a);color:var(--ui-search-match-text,#1b1f2b)}::highlight(${active}){background-color:var(--ui-search-active-bg,#4a5bd4);color:var(--ui-search-active-text,#ffffff);text-decoration:underline}`
+  document.head.append(style)
+}
+
 const INPUT_ROW_HEIGHT_ESTIMATE = 80
 const RESPONSE_ROW_HEIGHT_ESTIMATE = 384
 
@@ -224,11 +240,12 @@ export function computeSessionSearchMarkers(
   return [...buckets.values()]
 }
 
-export function clearSessionSearchHighlights(container?: HTMLElement | null): void {
+export function clearSessionSearchHighlights(container?: HTMLElement | null, scope?: string): void {
   for (const el of container?.querySelectorAll<HTMLElement>("[data-search-located]") ?? []) delete el.dataset.searchLocated
   if (!hasCustomHighlights()) return
-  CSS.highlights.delete(SESSION_SEARCH_HIGHLIGHT_ALL)
-  CSS.highlights.delete(SESSION_SEARCH_HIGHLIGHT_ACTIVE)
+  const names = sessionSearchHighlightNames(scope)
+  CSS.highlights.delete(names.all)
+  CSS.highlights.delete(names.active)
 }
 
 function* collectEntryRanges(el: HTMLElement, regex: RegExp, wholeWord: boolean, limit: number): Generator<void, Range[]> {
@@ -274,6 +291,7 @@ export async function applySessionSearchHighlights(
   current: () => boolean,
   activeMatch?: SessionSearchMatch,
   scrollViewport?: HTMLElement,
+  scope?: string,
 ): Promise<boolean> {
   const activeElement = activeMatch && (
     container.querySelector<HTMLElement>(`[data-conversation-entry="${CSS.escape(activeMatch.entryId)}"]`)
@@ -315,9 +333,11 @@ export async function applySessionSearchHighlights(
     ? rect.top - scrollViewport.getBoundingClientRect().top + scrollViewport.scrollTop - scrollViewport.clientHeight / 2 + rect.height / 2
     : undefined
 
-  clearSessionSearchHighlights(container)
-  if (allRanges.length) { const h = new Highlight(...allRanges); h.priority = 0; CSS.highlights.set(SESSION_SEARCH_HIGHLIGHT_ALL, h) }
-  if (activeRange) { const h = new Highlight(activeRange); h.priority = 1; CSS.highlights.set(SESSION_SEARCH_HIGHLIGHT_ACTIVE, h) }
+  const names = sessionSearchHighlightNames(scope)
+  ensureScopedHighlightStyles(names.all, names.active)
+  clearSessionSearchHighlights(container, scope)
+  if (allRanges.length) { const h = new Highlight(...allRanges); h.priority = 0; CSS.highlights.set(names.all, h) }
+  if (activeRange) { const h = new Highlight(activeRange); h.priority = 1; CSS.highlights.set(names.active, h) }
   else if (activeElement) activeElement.dataset.searchLocated = "true"
   if (scrollViewport) {
     if (scrollTop === undefined) activeElement?.scrollIntoView({ block: "center", behavior: "instant" })

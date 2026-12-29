@@ -45,6 +45,13 @@ export function useComposerDictation(options: DictationOptions) {
   let disposed = false
   let statusGeneration = 0
   let selectionGeneration = 0
+  let stopWaiters: Array<() => void> = []
+
+  function notifyStopped(): void {
+    const waiters = stopWaiters
+    stopWaiters = []
+    for (const waiter of waiters) waiter()
+  }
 
   function cancel(): void {
     const previous = recording
@@ -53,6 +60,7 @@ export function useComposerDictation(options: DictationOptions) {
     selectionGeneration++
     levels.value = levels.value.map(() => 0)
     if (previous) void options.api?.cancel(previous.id).catch(() => {})
+    notifyStopped()
   }
 
   function fail(code: SpeechError): void {
@@ -116,7 +124,7 @@ export function useComposerDictation(options: DictationOptions) {
       case "result": updateDraft(current, event.text); break
       case "level": levels.value = [...levels.value.slice(1), Math.max(0, Math.min(1, event.level))]; break
       case "error": fail(event.code); break
-      case "ended": recording = undefined; state.value = "idle"; break
+      case "ended": recording = undefined; state.value = "idle"; notifyStopped(); break
     }
   })
 
@@ -142,6 +150,15 @@ export function useComposerDictation(options: DictationOptions) {
     if (!current || current.draft === after) return
     const before = current.draft
     current.draft = after
+    const delta = after.length - before.length
+    // Prefix/suffix diffs can walk a matching character typed before the span
+    // into the dictated range. An intact suffix from the span start means the
+    // edit stayed strictly before recognition and should only shift it.
+    if (current.start + delta >= 0 && before.slice(current.start) === after.slice(current.start + delta)) {
+      current.start += delta
+      current.end += delta
+      return
+    }
     const [start, oldEnd, newEnd] = changedRange(before, after)
     if (oldEnd <= current.start) {
       current.start += newEnd - oldEnd
@@ -152,13 +169,26 @@ export function useComposerDictation(options: DictationOptions) {
     }
   }, { flush: "sync" })
 
+  async function beginStop(): Promise<Recording | undefined> {
+    if (!recording) return undefined
+    const current = recording
+    if (state.value !== "stopping") {
+      state.value = "stopping"
+      try { await options.api?.stop(current.id) }
+      catch { if (recording === current) fail("failed"); return undefined }
+    }
+    return current
+  }
+
+  async function stop(): Promise<void> {
+    const current = await beginStop()
+    if (current && recording === current) await new Promise<void>(resolve => { stopWaiters.push(resolve) })
+  }
+
   async function toggle(): Promise<void> {
     if (state.value === "stopping") return
     if (recording) {
-      const current = recording
-      state.value = "stopping"
-      try { await options.api?.stop(current.id) }
-      catch { if (recording === current) fail("failed") }
+      await beginStop()
       return
     }
     if (!visible.value || options.disabled() || !options.api) return
@@ -187,5 +217,5 @@ export function useComposerDictation(options: DictationOptions) {
   }
 
   onScopeDispose(() => { disposed = true; statusGeneration++; cancel(); unsubscribe?.() })
-  return { supported, visible, state, active, levels, error, toggle, cancel }
+  return { supported, visible, state, active, levels, error, toggle, stop, cancel }
 }

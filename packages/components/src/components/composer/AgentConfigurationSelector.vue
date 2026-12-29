@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ChevronDown, LoaderCircle, LogIn } from "@lucide/vue"
+import { useMediaQuery } from "@vueuse/core"
 import { computed, nextTick, ref, shallowRef, useTemplateRef, watch } from "vue"
 import { useI18n } from "vue-i18n"
 import type { SessionConfigOption } from "@agentclientprotocol/sdk/unstable"
@@ -10,6 +11,7 @@ import { useAgentConfiguration } from "./useAgentConfiguration.ts"
 import AgentProviderUsageMenu from "./AgentProviderUsageMenu.vue"
 import GeminiPeriodicTableDialog from "./GeminiPeriodicTableDialog.vue"
 import ProviderIcon from "../common/ProviderIcon.vue"
+import BottomSheet from "../common/BottomSheet.vue"
 import ConfirmDialog from "../common/ConfirmDialog.vue"
 import UiDropdownMenu from "../common/UiDropdownMenu.vue"
 import { UiMenuCheckboxItem, UiMenuItem, UiMenuLabel, UiMenuRadioGroup, UiMenuRadioItem, UiMenuSeparator, UiMenuSub } from "../common/ui-menu.ts"
@@ -18,10 +20,14 @@ import { findGemini4ElementById } from "../../services/gemini-periodic-table.ts"
 import { useMachineClient } from "../../composables/usePlatformClient.ts"
 import { useProvidersStore } from "../../stores/providers.ts"
 import { useAgentSessionsStore, type AgentSelection } from "../../stores/agent-sessions.ts"
+import { useLayoutStore } from "../../stores/layout.ts"
 
 const props = defineProps<{ workspaceId?: string; sessionId?: string; providerId?: string; selection?: AgentSelection; machineName?: string; disabled?: boolean }>()
 const emit = defineEmits<{ loading: [value: boolean]; configuration: [value: AgentConfiguration | null]; "update:providerId": [value: string]; "update:selection": [value: AgentSelection] }>()
 const { t, te } = useI18n()
+const layout = useLayoutStore()
+const coarsePointer = useMediaQuery("(pointer: coarse)")
+const touch = computed(() => layout.compact || coarsePointer.value)
 const providers = useProvidersStore()
 const agents = useAgentSessionsStore()
 const draftSelection = computed({
@@ -219,15 +225,34 @@ function extraSelectSummary(option: Exclude<SessionConfigOption, { type: "boolea
   return String(option.currentValue ?? "")
 }
 function toggleSubmenu(key: string, value: boolean): void { active.value = value ? key : active.value === key ? null : active.value }
+function selectOnTouch(control: Control, event: Event): void {
+  const select = event.currentTarget as HTMLSelectElement
+  choose(control, select.value)
+}
+function selectExtraOnTouch(optionId: string, event: Event): void {
+  const select = event.currentTarget as HTMLSelectElement
+  active.value = null
+  void changeConfigOption(optionId, select.value)
+}
 </script>
 
 <template>
   <div data-agent-configuration class="flex min-w-0 items-center gap-1">
-    <UiDropdownMenu ref="root" :open="expanded" :label="t('composer.configureAgent', { selection: summary })" :menu-label="t('composer.configuration')"
+    <UiDropdownMenu ref="root" :open="!touch && expanded" :label="t('composer.configureAgent', { selection: summary })" :menu-label="t('composer.configuration')"
       :title="t('composer.provider')" trigger-class="ui-text-button min-w-0 max-w-full px-1.5 leading-5"
       :trigger-attrs="{ 'data-agent-configuration-trigger': '', 'data-composer-context': '' }"
-      side="top" :side-offset="8" menu-class="w-72" :content-attrs="{ 'data-agent-configuration-menu': '', 'aria-busy': loading }" scrollable @update:open="setOpen"
+      side="top" :side-offset="8" menu-class="w-72" :content-attrs="{ 'data-agent-configuration-menu': '', 'aria-busy': loading }" scrollable :portal-disabled="touch" @update:open="value => !touch && setOpen(value)"
     >
+      <template #trigger-root="{ Trigger }">
+        <component :is="touch ? 'button' : Trigger" type="button" data-agent-configuration-trigger data-composer-context v-bind="touch ? { 'aria-haspopup': 'dialog', 'aria-expanded': expanded, 'aria-label': t('composer.configureAgent', { selection: summary }), onPointerdown: (event: PointerEvent) => event.preventDefault(), onClick: () => setOpen(true) } : {}" :disabled="disabled" class="ui-text-button min-w-0 max-w-full px-1.5 leading-5">
+          <span v-if="providerPending" class="h-4 w-4 shrink-0 rounded bg-ui-border" data-provider-pending aria-hidden="true" />
+          <ProviderIcon v-else :icon="selectedProvider?.icon" :template="selectedProvider?.template" :size="16" />
+          <span class="truncate">{{ modelName ?? providerName }}</span>
+          <template v-if="effortLabel">{{ " " }}<span class="shrink-0 text-ui-text-faint">{{ effortLabel }}</span></template>
+          <LoaderCircle v-if="requestedModel" :size="14" :stroke-width="1.75" class="shrink-0 animate-spin" aria-hidden="true" />
+          <ChevronDown :size="14" :stroke-width="1.75" class="shrink-0" aria-hidden="true" />
+        </component>
+      </template>
       <template #trigger>
         <span v-if="providerPending" class="h-4 w-4 shrink-0 rounded bg-ui-border" data-provider-pending aria-hidden="true" />
         <ProviderIcon v-else :icon="selectedProvider?.icon" :template="selectedProvider?.template" :size="16" />
@@ -289,6 +314,44 @@ function toggleSubmenu(key: string, value: boolean): void { active.value = value
       </div>
       <p v-if="loginError" role="alert" class="mx-1 mt-1 border-t border-ui-border px-2.5 pt-2 text-xs break-words text-ui-danger">{{ loginError }}</p>
     </UiDropdownMenu>
+    <BottomSheet v-if="touch" :open="expanded" :title="t('composer.configuration')" @close="setOpen(false)">
+      <div data-agent-configuration-menu class="flex flex-col gap-3 px-4 pb-4" :aria-busy="loading">
+        <p v-if="loading" data-agent-configuration-loading class="m-0 flex items-center gap-1.5 text-sm text-ui-text-muted" role="status"><LoaderCircle :size="13" class="shrink-0 animate-spin" aria-hidden="true" />{{ t('composer.loadingConfiguration') }}</p>
+        <label v-for="control in controls" :key="control.id" class="relative flex min-h-11 items-center gap-3 border-b border-ui-border px-1 py-2 text-sm last:border-b-0">
+          <span class="shrink-0">{{ control.label }}</span>
+          <span aria-hidden="true" class="ml-auto min-w-0 truncate text-ui-text-muted">{{ control.name ?? (loading ? t('composer.loading') : t('composer.unavailable')) }}</span>
+          <ChevronDown :size="15" class="shrink-0 text-ui-text-muted" aria-hidden="true" />
+          <select :aria-label="control.label" :data-agent-control="control.id" :data-value="control.value" :disabled="control.disabled" class="absolute inset-0 h-full w-full opacity-0" @change="selectOnTouch(control.id, $event)">
+            <option v-if="!control.options.some(option => option.id === control.value)" :value="control.value ?? ''" selected disabled>{{ control.name ?? control.label }}</option>
+            <option v-for="option in control.options" :key="option.id" :value="option.id" :selected="option.id === control.value">{{ option.name }}</option>
+          </select>
+        </label>
+        <template v-for="option in extraOptions" :key="option.id">
+          <label v-if="option.type === 'boolean'" class="flex min-h-11 items-center gap-3 border-b border-ui-border px-1 py-2 text-sm">
+            <span>{{ option.name }}</span>
+            <input type="checkbox" class="ml-auto" :checked="option.currentValue" :disabled="extraDisabled" :data-agent-config-id="option.id" @change="changeConfigOption(option.id, ($event.currentTarget as HTMLInputElement).checked)">
+          </label>
+          <label v-else class="relative flex min-h-11 items-center gap-3 border-b border-ui-border px-1 py-2 text-sm">
+            <span class="shrink-0">{{ option.name }}</span>
+            <span aria-hidden="true" class="ml-auto min-w-0 truncate text-ui-text-muted">{{ extraSelectSummary(option) }}</span>
+            <ChevronDown :size="15" class="shrink-0 text-ui-text-muted" aria-hidden="true" />
+            <select :aria-label="option.name" :data-agent-config-id="option.id" :disabled="extraDisabled || !option.options.length" class="absolute inset-0 h-full w-full opacity-0" @change="selectExtraOnTouch(option.id, $event)">
+              <template v-for="group in extraSelectGroups(option)" :key="group.id">
+                <optgroup v-if="group.label" :label="group.label">
+                  <option v-for="choice in group.options" :key="choice.value" :value="choice.value" :selected="choice.value === option.currentValue">{{ choice.name }}</option>
+                </optgroup>
+                <option v-else v-for="choice in group.options" :key="choice.value" :value="choice.value" :selected="choice.value === option.currentValue">{{ choice.name }}</option>
+              </template>
+            </select>
+          </label>
+        </template>
+        <button v-if="canLoginProvider && !error" type="button" class="ui-text-button min-h-11 text-ui-accent" data-agent-login :disabled="loginBusy" @click="openLogin">{{ loginActionLabel }}</button>
+        <div v-if="error" class="text-sm">
+          <p role="alert" class="m-0 break-words text-ui-danger">{{ error }}</p>
+          <button type="button" class="ui-text-button min-h-11 text-ui-accent" @click="reload">{{ t('composer.reloadConfiguration') }}</button>
+        </div>
+      </div>
+    </BottomSheet>
     <button
       v-if="isAntigravity"
       type="button"

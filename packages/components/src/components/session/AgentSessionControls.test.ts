@@ -86,6 +86,7 @@ test("only pending permissions are actionable and an answer is recorded on its t
     },
   })
   const view = mount(AgentPermissions, { attachTo: document.body, props: { permissions: [first, second], disabled: false }, global: { plugins: [i18n] } }); wrappers.push(view)
+  expect(view.get("section").classes()).toEqual(expect.arrayContaining(["max-h-[36dvh]", "overflow-y-auto"]))
   expect(view.findAll("[data-permission-id]")).toHaveLength(1)
   expect(view.get("[data-permission-queue]").text()).toBe("1 / 2")
   await view.get("[data-permission-next]").trigger("click")

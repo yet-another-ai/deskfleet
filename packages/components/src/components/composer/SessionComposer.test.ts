@@ -510,6 +510,52 @@ test("composer folds long pasted text into an attachment chip, allows attachment
   expect(card.get("pre").text()).toContain("line 30: diagnostic output")
 })
 
+test("Excel-style paste prefers text/plain over a clipboard bitmap and unfolds a pasted_text chip", async () => {
+  pinia = createPinia()
+  const modelValue = ref("")
+  const attachments = ref<ComposerAttachment[]>([])
+  const wrapper = mount(SessionComposer, {
+    attachTo: document.body,
+    props: {
+      location: yoloLocation,
+      modelValue: modelValue.value,
+      "onUpdate:modelValue": (value: string) => { modelValue.value = value; void wrapper.setProps({ modelValue: value }) },
+      attachments: attachments.value,
+      "onUpdate:attachments": (value: ComposerAttachment[]) => { attachments.value = value; void wrapper.setProps({ attachments: value }) },
+    },
+    global: { plugins: [pinia, router, i18n], stubs: { AgentConfigurationSelector: true } },
+  })
+  try {
+    await flushPromises()
+    const longText = Array.from({ length: 30 }, (_, index) => `cell ${index + 1}`).join("\n")
+    const pasteEvent = new Event("paste", { bubbles: true, cancelable: true })
+    Object.defineProperty(pasteEvent, "clipboardData", {
+      value: {
+        files: [new File(["bitmap"], "sheet.png", { type: "image/png" })],
+        getData: (type: string) => (type === "text/plain" ? longText : ""),
+      },
+    })
+    wrapper.get("textarea").element.dispatchEvent(pasteEvent)
+    await flushPromises()
+    expect(attachments.value).toHaveLength(1)
+    expect(attachments.value[0]?.kind).toBe("pasted_text")
+    expect(attachments.value[0]).toMatchObject({ text: longText })
+
+    await wrapper.get("[data-attachment-expand]").trigger("click")
+    const payload = wrapper.get<HTMLTextAreaElement>("[data-attachment-payload-text]")
+    expect(payload.element.tagName).toBe("TEXTAREA")
+    await payload.setValue(`${longText}\nedited`)
+    expect(attachments.value[0]).toMatchObject({ text: `${longText}\nedited` })
+
+    await wrapper.get("[data-attachment-unfold]").trigger("click")
+    await flushPromises()
+    expect(attachments.value).toHaveLength(0)
+    expect(modelValue.value).toContain("cell 1")
+  } finally {
+    wrapper.unmount()
+  }
+})
+
 test("dropping a local file starts uploading immediately, renders a circular progress bar, blocks submission until complete, and reuses the staged URI", async () => {
   let reportProgress!: (transferredBytes: number, totalBytes: number) => void
   let finishUpload!: (result: { path: string; uri: string; name: string; size: number }) => void
@@ -690,8 +736,12 @@ test("removing an uploading attachment aborts the upload and retrying a failed u
   }
 })
 
-test("mobile session composer lets Enter insert a newline instead of submitting", async () => {
+test("soft-keyboard composers let Enter insert a newline and submit with Cmd/Ctrl+Enter", async () => {
   pinia = createPinia()
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    matches: query.includes("pointer: coarse"), media: query, onchange: null,
+    addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false,
+  }))
   const wrapper = mount(SessionComposer, {
     props: { location: yoloLocation, modelValue: "First line" },
     global: {
@@ -707,7 +757,31 @@ test("mobile session composer lets Enter insert a newline instead of submitting"
     expect(event.defaultPrevented).toBe(false)
     expect(wrapper.emitted("submit")).toBeUndefined()
 
-    await wrapper.get("button.composer-send").trigger("click")
+    const chord = new KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true, cancelable: true })
+    wrapper.get("textarea").element.dispatchEvent(chord)
+    expect(chord.defaultPrevented).toBe(true)
+    expect(wrapper.emitted("submit")).toEqual([["backlog"]])
+  } finally {
+    wrapper.unmount()
+    vi.unstubAllGlobals()
+  }
+})
+
+test("native mobile hosts keep Enter as a newline and submit with Cmd/Ctrl+Enter", async () => {
+  pinia = createPinia()
+  const wrapper = mount(SessionComposer, {
+    props: { location: yoloLocation, modelValue: "First line" },
+    global: {
+      plugins: [pinia, router, i18n],
+      provide: { [platformClientKey as symbol]: { ...getClient(), platform: "web", mobile: true } },
+      stubs: { AgentConfigurationSelector: true },
+    },
+  })
+  try {
+    await flushPromises()
+    await wrapper.get("textarea").trigger("keydown", { key: "Enter" })
+    expect(wrapper.emitted("submit")).toBeUndefined()
+    await wrapper.get("textarea").trigger("keydown", { key: "Enter", ctrlKey: true })
     expect(wrapper.emitted("submit")).toEqual([["backlog"]])
   } finally {
     wrapper.unmount()
