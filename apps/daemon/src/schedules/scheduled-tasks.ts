@@ -882,54 +882,57 @@ export class ScheduledTasks {
         run.inputId = receipt.inputId
         run.state = "running"
         await this.#updateRun(task.id, run, "run_started")
-      } else if (task.target.context === "directory") {
-        // Share MCP's admission table so in-flight schedule and tool creates cannot both claim the Workspace.
-        try {
-          await withDispatchReservation(
-            this.#dependencies.agents as Parameters<typeof withDispatchReservation>[0],
-            run.inputOperationId,
-            { createId: run.createOperationId, directoryWorkspace: task.workspaceId },
-            {},
-            async () => {
-              const snapshot = await this.#dependencies.agents.handle("_deskfleet/session/create", {
-                workspaceId: task.workspaceId, operationId: run.createOperationId, title: task.title, provider: task.target.provider,
-                context: "directory", ...task.target.configuration, yolo: task.yolo === true,
-              }, actor) as AgentSnapshot
-              run.sessionId = snapshot.session.id
-              await this.#updateRun(task.id, run)
-              if (snapshot.session.lifecycle !== "ready") throw new Error(snapshot.session.error ?? "Scheduled Session provisioning failed")
-              if (this.#closed) throw new Error("Scheduler stopped before input submission")
-              const receipt = await this.#dependencies.agents.handle("_deskfleet/input/submit", {
-                sessionId: snapshot.session.id, operationId: run.inputOperationId, delivery: "backlog",
-                content: [{ type: "text", text: task.subscription ? task.prompt + "\n\n" + reportInstructions : task.prompt }],
-              }, actor) as AgentReceipt
-              run.inputId = receipt.inputId
-              run.state = "running"
-              await this.#updateRun(task.id, run, "run_started")
-            },
-          )
-        } catch (error) {
-          if (isDirectoryConflictError(error) && !run.inputId) return await this.#skipClaimedRun(task.id, run, error as Error)
-          throw error
-        }
       } else {
-        // Pass explicit yolo boolean so manual/legacy schedules never inherit interactive auto-approval defaults.
-        const snapshot = await this.#dependencies.agents.handle("_deskfleet/session/create", {
-          workspaceId: task.workspaceId, operationId: run.createOperationId, title: task.title, provider: task.target.provider,
-          ...(task.target.baseBranch && { baseBranch: task.target.baseBranch }),
-          context: task.target.context, ...task.target.configuration, yolo: task.yolo === true,
-        }, actor) as AgentSnapshot
-        run.sessionId = snapshot.session.id
-        await this.#updateRun(task.id, run)
-        if (snapshot.session.lifecycle !== "ready") throw new Error(snapshot.session.error ?? "Scheduled Session provisioning failed")
-        if (this.#closed) throw new Error("Scheduler stopped before input submission")
-        const receipt = await this.#dependencies.agents.handle("_deskfleet/input/submit", {
-          sessionId: snapshot.session.id, operationId: run.inputOperationId, delivery: "backlog",
-          content: [{ type: "text", text: task.subscription ? task.prompt + "\n\n" + reportInstructions : task.prompt }],
-        }, actor) as AgentReceipt
-        run.inputId = receipt.inputId
-        run.state = "running"
-        await this.#updateRun(task.id, run, "run_started")
+        const target = task.target
+        if (target.context === "directory") {
+          // Share MCP's admission table so in-flight schedule and tool creates cannot both claim the Workspace.
+          try {
+            await withDispatchReservation(
+              this.#dependencies.agents as Parameters<typeof withDispatchReservation>[0],
+              run.inputOperationId,
+              { createId: run.createOperationId, directoryWorkspace: task.workspaceId },
+              {},
+              async () => {
+                const snapshot = await this.#dependencies.agents.handle("_deskfleet/session/create", {
+                  workspaceId: task.workspaceId, operationId: run.createOperationId, title: task.title, provider: target.provider,
+                  context: "directory", ...target.configuration, yolo: task.yolo === true,
+                }, actor) as AgentSnapshot
+                run.sessionId = snapshot.session.id
+                await this.#updateRun(task.id, run)
+                if (snapshot.session.lifecycle !== "ready") throw new Error(snapshot.session.error ?? "Scheduled Session provisioning failed")
+                if (this.#closed) throw new Error("Scheduler stopped before input submission")
+                const receipt = await this.#dependencies.agents.handle("_deskfleet/input/submit", {
+                  sessionId: snapshot.session.id, operationId: run.inputOperationId, delivery: "backlog",
+                  content: [{ type: "text", text: task.subscription ? task.prompt + "\n\n" + reportInstructions : task.prompt }],
+                }, actor) as AgentReceipt
+                run.inputId = receipt.inputId
+                run.state = "running"
+                await this.#updateRun(task.id, run, "run_started")
+              },
+            )
+          } catch (error) {
+            if (isDirectoryConflictError(error) && !run.inputId) return await this.#skipClaimedRun(task.id, run, error as Error)
+            throw error
+          }
+        } else {
+          // Pass explicit yolo boolean so manual/legacy schedules never inherit interactive auto-approval defaults.
+          const snapshot = await this.#dependencies.agents.handle("_deskfleet/session/create", {
+            workspaceId: task.workspaceId, operationId: run.createOperationId, title: task.title, provider: target.provider,
+            ...(target.baseBranch && { baseBranch: target.baseBranch }),
+            context: target.context, ...target.configuration, yolo: task.yolo === true,
+          }, actor) as AgentSnapshot
+          run.sessionId = snapshot.session.id
+          await this.#updateRun(task.id, run)
+          if (snapshot.session.lifecycle !== "ready") throw new Error(snapshot.session.error ?? "Scheduled Session provisioning failed")
+          if (this.#closed) throw new Error("Scheduler stopped before input submission")
+          const receipt = await this.#dependencies.agents.handle("_deskfleet/input/submit", {
+            sessionId: snapshot.session.id, operationId: run.inputOperationId, delivery: "backlog",
+            content: [{ type: "text", text: task.subscription ? task.prompt + "\n\n" + reportInstructions : task.prompt }],
+          }, actor) as AgentReceipt
+          run.inputId = receipt.inputId
+          run.state = "running"
+          await this.#updateRun(task.id, run, "run_started")
+        }
       }
       await this.#reconcile(task.id, run.id)
       const saved = this.#tasks.find(value => value.id === task.id)?.runs.find(value => value.id === run.id)

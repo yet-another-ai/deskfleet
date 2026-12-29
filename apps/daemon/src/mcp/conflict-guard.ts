@@ -69,7 +69,7 @@ function checkPending(pending: Map<string, Admission>, target: Claim, options: O
 
 /** Busy directory Sessions that would collide with a new directory Session in this Workspace. */
 export async function findBusyDirectoryConflicts(
-  agents: Agents,
+  agents: Pick<Agents, "journal">,
   workspaceId: string,
   excludeSessionId?: string,
 ): Promise<string[]> {
