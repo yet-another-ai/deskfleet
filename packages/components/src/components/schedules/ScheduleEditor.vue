@@ -127,7 +127,8 @@ async function submit(): Promise<void> {
   if (!canSave.value || confirmingTargetSwitch.value) return
   error.value = undefined
   const choices = selection.value.provider === providerId.value ? selection.value : undefined
-  const configuration = choices ? { model: choices.model, reasoningEffort: choices.reasoningEffort, mode: choices.mode,
+  const configuration = choices ? { model: choices.model, reasoningEffort: choices.reasoningEffort,
+    ...(choices.mode !== undefined && { mode: choices.mode }),
     ...(choices.configValues && { configValues: choices.configValues }),
   } : undefined
   const schedule: ScheduleInput = {
