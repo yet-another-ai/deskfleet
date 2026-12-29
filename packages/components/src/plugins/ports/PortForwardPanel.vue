@@ -1,9 +1,17 @@
 <script setup lang="ts">
 import { ArrowRight, Cable, Check, Code2, Copy, Database, ExternalLink, Globe, Plus, RefreshCw, Square } from "@lucide/vue"
-import { useIntervalFn, useTimeoutFn, watchImmediate } from "@vueuse/core"
+import { useEventListener, useIntervalFn, useTimeoutFn, watchImmediate } from "@vueuse/core"
 import { computed, onScopeDispose, ref, useId } from "vue"
 import { useI18n } from "vue-i18n"
-import type { PortForward, PortForwardHost, PortForwardTarget, PortsApi } from "@deskfleet/client/ports"
+import { APP_FOREGROUND_EVENT } from "@deskfleet/client/app-foreground"
+import {
+  PORTS_SERVICE_TIMEOUT_EVENT,
+  type PortForward,
+  type PortForwardHost,
+  type PortForwardTarget,
+  type PortsApi,
+  type PortsServiceTimeoutDetail,
+} from "@deskfleet/client/ports"
 import { usePlatformClient } from "../../composables/usePlatformClient.ts"
 import { useOptionalPluginService, windowsSdkKey } from "../../sdk/index.ts"
 import UiButton from "../../components/common/UiButton.vue"
@@ -11,6 +19,11 @@ import UiContextMenu from "../../components/common/UiContextMenu.vue"
 import { UiMenuItem, UiMenuSeparator } from "../../components/common/ui-menu.ts"
 import UiDialog from "../../components/common/UiDialog.vue"
 import UiSelect from "../../components/common/UiSelect.vue"
+
+function isNativeOhos(): boolean {
+  const capacitor = (globalThis as { Capacitor?: { isNativePlatform?: () => boolean; getPlatform?: () => string } }).Capacitor
+  return Boolean(capacitor?.isNativePlatform?.() && capacitor.getPlatform?.() === "ohos")
+}
 
 const props = defineProps<{ api: PortsApi; target: PortForwardTarget; machineName: string; online: boolean; active: boolean }>()
 const { t } = useI18n()
@@ -23,6 +36,7 @@ const loaded = ref(false)
 const pending = ref<string>()
 const listError = ref("")
 const actionError = ref("")
+const serviceTimeoutMessage = ref("")
 const dialogError = ref("")
 const dialogOpen = ref(false)
 const targetHost = ref<PortForwardHost>("localhost")
@@ -32,6 +46,8 @@ const copiedText = ref("")
 const { start: resetCopiedLater, stop: cancelCopiedReset } = useTimeoutFn(() => { copiedText.value = "" }, 1500, { immediate: false })
 const canAdd = computed(() => props.online && !pending.value)
 const canOpenInWebPreview = computed(() => Boolean(windows?.isAvailable("web-preview", { machineId: props.target.machineId })))
+const ohosNative = isNativeOhos()
+const showBackgroundSuspensionWarning = computed(() => ohosNative && forwards.value.length > 0)
 const examples = [
   { icon: Globe, title: "ports.webTitle", description: "ports.webDescription" },
   { icon: Database, title: "ports.databaseTitle", description: "ports.databaseDescription" },
@@ -70,7 +86,7 @@ watchImmediate([() => props.api, () => props.target.teamId, () => props.target.m
   loading.value = false
   loaded.value = false
   pending.value = undefined
-  listError.value = actionError.value = dialogError.value = ""
+  listError.value = actionError.value = serviceTimeoutMessage.value = dialogError.value = ""
   copiedText.value = ""
   dialogOpen.value = false
   void refresh()
@@ -79,6 +95,21 @@ watchImmediate(() => props.active, enabled => {
   if (enabled) { resume(); void refresh() }
   else pause()
 })
+if (typeof window !== "undefined") {
+  useEventListener<CustomEvent<PortsServiceTimeoutDetail>>(window, PORTS_SERVICE_TIMEOUT_EVENT, event => {
+    scope++
+    revision++
+    loading.value = false
+    pending.value = undefined
+    forwards.value = []
+    serviceTimeoutMessage.value = event.detail?.error?.trim() || t("ports.backgroundServiceTimeout")
+    if (props.active) void refresh()
+    else loaded.value = false
+  })
+  useEventListener(window, APP_FOREGROUND_EVENT, () => {
+    if (props.active) void refresh()
+  })
+}
 onScopeDispose(() => { scope++; revision++ })
 
 function openDialog(): void {
@@ -112,6 +143,7 @@ async function start(): Promise<void> {
     if (currentScope !== scope) return
     forwards.value.push(forward)
     actionError.value = ""
+    serviceTimeoutMessage.value = ""
     dialogOpen.value = false
   } catch (reason) {
     if (currentScope === scope) dialogError.value = message(reason)
@@ -170,6 +202,8 @@ function openForwardInBrowser(forward: PortForward): void {
     </div>
 
     <p v-if="!online" role="status" class="mb-4 rounded-lg bg-ui-warning/10 px-4 py-3 text-sm text-ui-warning">{{ t('ports.offline') }}</p>
+    <p v-if="serviceTimeoutMessage" role="alert" data-ports-service-timeout class="mb-4 break-words rounded-lg bg-ui-warning/10 px-4 py-3 text-sm text-ui-warning">{{ serviceTimeoutMessage }}</p>
+    <p v-if="showBackgroundSuspensionWarning" role="status" data-ports-background-warning class="mb-4 rounded-lg bg-ui-warning/10 px-4 py-3 text-sm text-ui-warning">{{ t('ports.ohosBackgroundSuspension') }}</p>
     <p v-if="listError || actionError" role="alert" class="mb-4 break-words rounded-lg bg-ui-danger/10 px-4 py-3 text-sm text-ui-danger">{{ actionError || listError }}</p>
     <div v-if="!loaded && loading" role="status" class="flex min-h-56 items-center justify-center gap-2 text-sm text-ui-text-muted"><RefreshCw :size="17" class="animate-spin" aria-hidden="true" />{{ t('ports.loading') }}</div>
     <div v-else-if="!forwards.length" class="rounded-xl border border-ui-border bg-ui-surface px-5 py-8 text-center">

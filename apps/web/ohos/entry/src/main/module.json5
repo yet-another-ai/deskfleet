@@ -21,6 +21,9 @@
       },
       {
         "name": "ohos.permission.VIBRATE"
+      },
+      {
+        "name": "ohos.permission.KEEP_BACKGROUND_RUNNING"
       }
     ],
     "abilities": [
@@ -34,6 +37,9 @@
         "startWindowBackground": "$color:start_window_background",
         "exported": true,
         "orientation": "auto_rotation_restricted",
+        "backgroundModes": [
+          "dataTransfer"
+        ],
         "supportWindowMode": [
           "fullscreen",
           "split",
@@ -88,6 +94,9 @@
         "exported": false,
         "launchType": "multiton",
         "orientation": "auto_rotation_restricted",
+        "backgroundModes": [
+          "dataTransfer"
+        ],
         "supportWindowMode": [
           "fullscreen",
           "split",

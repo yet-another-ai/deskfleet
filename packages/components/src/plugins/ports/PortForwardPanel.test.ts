@@ -1,5 +1,6 @@
+import { APP_FOREGROUND_EVENT } from "@deskfleet/client/app-foreground"
 import { getClient } from "@deskfleet/client/platform"
-import type { PortForward, PortForwardRequest, PortsApi } from "@deskfleet/client/ports"
+import { PORTS_SERVICE_TIMEOUT_EVENT, type PortForward, type PortForwardRequest, type PortsApi } from "@deskfleet/client/ports"
 import { flushPromises, mount, type VueWrapper } from "@vue/test-utils"
 import { computed, reactive } from "vue"
 import { afterEach, expect, test, vi } from "vitest"
@@ -294,4 +295,58 @@ test("hides Open in preview when web-preview is unavailable for the machine", as
   await flushPromises()
   expect(view.find('[data-port-action="web-preview"]').exists()).toBe(false)
   expect(view.findAll('[role="menuitem"]').map(item => item.attributes("data-port-action"))).toEqual(["copy", "open", "stop"])
+})
+
+test.each([
+  ["ohos", "HarmonyOS"],
+  ["android", null],
+  ["ios", null],
+] as const)("background suspension warning on %s matches platform expectation", async (platform, expectedText) => {
+  vi.stubGlobal("Capacitor", { isNativePlatform: () => true, getPlatform: () => platform })
+  try {
+    const { view } = await setup({ forwards: [forward()] })
+    const warning = view.find("[data-ports-background-warning]")
+    expect(warning.exists()).toBe(expectedText !== null)
+    if (expectedText) expect(warning.text()).toContain(expectedText)
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})
+
+test("reconciles UI on serviceTimeout, ignores stale in-flight starts, and clears banner on a new forward", async () => {
+  const { view, api } = await setup({ forwards: [forward()] })
+  const inFlightStart = deferred<PortForward>()
+  vi.mocked(api.start).mockReturnValueOnce(inFlightStart.promise)
+  await add(view)
+  await view.get("[data-ports-form]").trigger("submit")
+
+  vi.mocked(api.list).mockResolvedValueOnce([])
+  window.dispatchEvent(new CustomEvent(PORTS_SERVICE_TIMEOUT_EVENT, {
+    detail: {
+      error: "Port forwarding stopped because Android reached its background service time limit.",
+    },
+  }))
+  inFlightStart.resolve(forward("stale-start"))
+  await flushPromises()
+
+  expect(view.find("[data-forward-id]").exists()).toBe(false)
+  expect(view.get("[data-ports-service-timeout]").text()).toContain("background service time limit")
+
+  // Starting a new forward clears the prior service timeout banner.
+  await add(view)
+  await view.get("[data-ports-form]").trigger("submit")
+  await flushPromises()
+  expect(view.find("[data-ports-service-timeout]").exists()).toBe(false)
+})
+
+test("refreshes active port forwards when the native app returns to foreground", async () => {
+  const { view, api } = await setup({ forwards: [forward()] })
+  expect(api.list).toHaveBeenCalledTimes(1)
+
+  vi.mocked(api.list).mockResolvedValueOnce([])
+  window.dispatchEvent(new Event(APP_FOREGROUND_EVENT))
+  await flushPromises()
+
+  expect(api.list).toHaveBeenCalledTimes(2)
+  expect(view.find('[data-forward-id="forward"]').exists()).toBe(false)
 })

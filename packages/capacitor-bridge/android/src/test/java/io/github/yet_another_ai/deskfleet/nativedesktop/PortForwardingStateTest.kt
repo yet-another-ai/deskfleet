@@ -94,4 +94,69 @@ class PortForwardingStateTest {
             content.actions.map { it.label },
         )
     }
+
+    @Test
+    fun serviceTimeoutAndDrainClearActiveEntriesAndRejectStaleInFlightCreates() {
+        val tracker = PortForwardingTracker()
+        val gen1 = tracker.beginCreate("p1")
+        assertTrue(
+            tracker.recordCreate(
+                """{"op":"create","peerId":"p1","targetHost":"localhost","targetPort":5173}""",
+                """{"result":{"localPort":54321}}""",
+                gen1,
+            ),
+        )
+
+        // Start a second create before timeout fires; timeout/drain must invalidate it.
+        val staleGen = tracker.beginCreate("p-in-flight")
+        val drained = tracker.drain()
+        assertEquals(listOf("p1"), drained.map { it.peerId })
+        assertTrue(tracker.snapshot().isEmpty())
+        assertFalse(
+            tracker.recordCreate(
+                """{"op":"create","peerId":"p-in-flight","targetHost":"localhost","targetPort":5174}""",
+                """{"result":{"localPort":54322}}""",
+                staleGen,
+            ),
+        )
+        assertTrue(tracker.snapshot().isEmpty())
+
+        // serviceTimeout event clears all active entries as well.
+        val gen2 = tracker.beginCreate("p2")
+        assertTrue(
+            tracker.recordCreate(
+                """{"op":"create","peerId":"p2","targetHost":"localhost","targetPort":5175}""",
+                """{"result":{"localPort":54323}}""",
+                gen2,
+            ),
+        )
+        assertTrue(tracker.recordEvent(buildServiceTimeoutEventJson()))
+        assertTrue(tracker.snapshot().isEmpty())
+    }
+
+    @Test
+    fun earlyErrorOrCloseInvalidatesInFlightCreate() {
+        val tracker = PortForwardingTracker()
+        val errorGen = tracker.beginCreate("p-err")
+        assertFalse(tracker.recordEvent("""{"peerId":"p-err","kind":"error","error":"peer dropped early"}"""))
+        assertFalse(
+            tracker.recordCreate(
+                """{"op":"create","peerId":"p-err","targetHost":"localhost","targetPort":5173}""",
+                """{"result":{"localPort":54324}}""",
+                errorGen,
+            ),
+        )
+        assertTrue(tracker.snapshot().isEmpty())
+
+        val closeGen = tracker.beginCreate("p-close")
+        assertFalse(tracker.recordClose("""{"op":"close","peerId":"p-close"}"""))
+        assertFalse(
+            tracker.recordCreate(
+                """{"op":"create","peerId":"p-close","targetHost":"localhost","targetPort":5173}""",
+                """{"result":{"localPort":54325}}""",
+                closeGen,
+            ),
+        )
+        assertTrue(tracker.snapshot().isEmpty())
+    }
 }
