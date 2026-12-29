@@ -346,7 +346,12 @@ async fn force_archive_and_stale_admission_release_free_offline_machine_capacity
     );
     assert!(matches!(
         store
-            .reserve_session(&online.id, &uuid::Uuid::new_v4().to_string(), "create", None)
+            .reserve_session(
+                &online.id,
+                &uuid::Uuid::new_v4().to_string(),
+                "create",
+                None
+            )
             .await,
         Err(deskfleet_control_store::Error::Conflict(
             "active_session_limit"
@@ -378,7 +383,12 @@ async fn force_archive_and_stale_admission_release_free_offline_machine_capacity
         0
     );
     store
-        .reserve_session(&online.id, &uuid::Uuid::new_v4().to_string(), "create", None)
+        .reserve_session(
+            &online.id,
+            &uuid::Uuid::new_v4().to_string(),
+            "create",
+            None,
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -402,10 +412,7 @@ async fn force_archive_and_stale_admission_release_free_offline_machine_capacity
         )
         .await
         .unwrap();
-    store
-        .force_archive_session(&online.id, "10")
-        .await
-        .unwrap();
+    store.force_archive_session(&online.id, "10").await.unwrap();
     store
         .sync_history(
             &online.id,
@@ -417,8 +424,7 @@ async fn force_archive_and_stale_admission_release_free_offline_machine_capacity
         .await
         .unwrap();
     assert_eq!(
-        store.session_snapshot(&online.id, "10").await.unwrap()["snapshot"]["session"]
-            ["archiveState"],
+        store.session_snapshot(&online.id, "10").await.unwrap()["snapshot"]["session"]["archiveState"],
         "archived"
     );
     assert_eq!(

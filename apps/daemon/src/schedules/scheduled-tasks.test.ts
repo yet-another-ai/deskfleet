@@ -842,4 +842,42 @@ test("completed new-Session runs auto-archive when the worktree is clean unless 
   f.emit(keptState.session.id)
   await new Promise(resolve => setTimeout(resolve, 50))
   assert.equal(keptState.session.archiveState, "active")
+
+  const reenabled = await f.scheduler.handle("scheduleUpdate", {
+    scheduleId: kept.id, changes: { archiveCompleted: true },
+  }, actor) as ScheduledTask
+  assert.equal(reenabled.archiveCompleted, undefined)
+  assert.equal((await f.list()).find(item => item.id === kept.id)?.archiveCompleted, undefined)
+})
+
+test("auto-archive waits for later Session follow-up activity", async t => {
+  const f = await fixture(t)
+  const task = await f.create()
+  const run = await f.scheduler.handle("scheduleRun", { scheduleId: task.id }, actor) as ScheduleRun
+  const state = f.snapshots.get(run.sessionId!)!
+  state.inputs[0]!.state = "delivered"
+  state.inputs[0]!.turnId = "30"
+  state.turns.push({
+    id: "30", sessionId: state.session.id, initialInputId: run.inputId!, dispatchCommandId: "20",
+    runGeneration: 1, state: "completed", startedAt: run.startedAt, endedAt: run.startedAt,
+  })
+  state.inputs.push({
+    id: "99", sessionId: state.session.id, submissionCommandId: "21", author: actor,
+    content: [{ type: "text", text: "follow up" }] as never, acceptedSeq: "2", state: "pending",
+    requestedDelivery: "backlog", createdAt: run.startedAt,
+  })
+  f.emit(state.session.id)
+  await new Promise(resolve => setTimeout(resolve, 50))
+  assert.equal(state.session.archiveState, "active")
+  assert.ok(!f.calls.some(call => call.method === "_deskfleet/session/archive" && call.params.sessionId === state.session.id))
+
+  state.inputs[1]!.state = "delivered"
+  state.inputs[1]!.turnId = "31"
+  state.turns.push({
+    id: "31", sessionId: state.session.id, initialInputId: "99", dispatchCommandId: "21",
+    runGeneration: 1, state: "completed", startedAt: run.startedAt, endedAt: run.startedAt,
+  })
+  f.emit(state.session.id)
+  await new Promise(resolve => setTimeout(resolve, 50))
+  assert.equal(state.session.archiveState, "archived")
 })

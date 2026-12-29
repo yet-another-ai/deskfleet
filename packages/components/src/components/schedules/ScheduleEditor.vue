@@ -134,7 +134,7 @@ async function submit(): Promise<void> {
     // Pause and Resume own the enabled state; saving the form keeps whatever it currently is.
     title: title.value.trim(), prompt: prompt.value.trim(), workspaceId: workspaceId.value, enabled: props.initial?.enabled ?? true,
     yolo: yolo.value,
-    ...(destination.value !== "existing" && archiveCompleted.value === false ? { archiveCompleted: false } : {}),
+    ...(destination.value !== "existing" ? { archiveCompleted: archiveCompleted.value } : {}),
     target: destination.value === "existing" ? { kind: "existing", sessionId: sessionId.value }
       : { kind: "new", provider: providerId.value, context: destination.value, ...(configuration && { configuration }),
         ...(destination.value === "worktree" && baseBranch.value.trim() && { baseBranch: baseBranch.value.trim() }) },

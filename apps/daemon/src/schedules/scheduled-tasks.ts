@@ -594,8 +594,9 @@ export class ScheduledTasks {
       }
       if (changes.notifyOn !== undefined) task.notifyOn = notificationPolicy(task.subscription, changes.notifyOn)
       if (targetChanged) task.targetVersion = nextVersion
-      // scheduleInput omits false YOLO; drop a previously saved flag when disabled.
+      // scheduleInput omits false YOLO and default archiveCompleted; drop saved flags when cleared.
       if (!input.yolo) delete task.yolo
+      if (input.archiveCompleted !== false) delete task.archiveCompleted
       if (reschedule) task.nextRunAt = input.enabled ? nextScheduleTime(input.trigger, this.#now()) : undefined
       const result = publicTask(task)
       if (operationId) {
@@ -845,8 +846,13 @@ export class ScheduledTasks {
   #event(event: AgentEvent): void {
     if (this.#closed || !["input", "turn", "run", "session"].includes(event.kind)) return
     for (const task of this.#tasks) for (const run of task.runs) {
-      if (run.sessionId === event.sessionId && run.inputId && ["running", "failed", "interrupted"].includes(run.state)) {
+      if (run.sessionId !== event.sessionId || !run.inputId) continue
+      if (["running", "failed", "interrupted"].includes(run.state)) {
         void this.#track(this.#reconcile(task.id, run.id)).catch(error => console.error("Schedule result update failed", message(error)))
+      } else if (run.state === "completed" && shouldArchiveCompleted(task) && !run.reportOnly) {
+        // Retry after a delayed follow-up or dirty worktree clears.
+        void this.#track(this.#maybeArchiveCompletedRun(task.id, run.id)).catch(error =>
+          console.error("Scheduled Session auto-archive failed", message(error)))
       }
     }
   }
@@ -930,12 +936,9 @@ export class ScheduledTasks {
     catch { return }
     if (snapshot.session.archiveState !== "active") return
     if (!["ready", "provision_failed"].includes(snapshot.session.lifecycle)) return
-    const input = snapshot.inputs.find(item => item.id === run.inputId)
-    const turn = snapshot.turns.find(item => item.id === input?.turnId)
-      ?? snapshot.turns.find(item => item.id === input?.requestedTurnId)
-      ?? snapshot.turns.findLast(item => item.initialInputId === run.inputId)
-    if (input && pendingInput(input.state)) return
-    if (turn && activeTurn(turn.state)) return
+    // Any later follow-up on this Session must block archive, not only the scheduled turn.
+    if (snapshot.inputs.some(item => pendingInput(item.state))) return
+    if (snapshot.turns.some(item => activeTurn(item.state))) return
     if (task.target.kind === "new" && task.target.context === "worktree") {
       const preferences = await this.#dependencies.catalog.sessionWorktreePreferences(run.sessionId)
       const inspection = await this.#dependencies.catalog.inspectSessionWorktreeCleanup(
