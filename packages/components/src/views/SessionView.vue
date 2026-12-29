@@ -468,8 +468,8 @@ async function archiveSession(sessionId: string): Promise<void> {
   const teamId = account?.teamId.value
   if (target && !target.machine.online && teamId && account) {
     await account.central.forceArchiveSession(teamId, target.machine.id, sessionId)
-    const current = agents.sessions[sessionId] ?? snapshot.value?.session ?? target.session
-    if (current) agents.applyArchiveState(sessionId, "archived", current.lastEventSeq)
+    const current = agents.sessions[sessionId] ?? snapshot.value?.session
+    agents.applyArchiveState(sessionId, "archived", current?.lastEventSeq ?? "0")
     return
   }
   await agents.archive(sessionId)

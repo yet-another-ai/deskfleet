@@ -220,7 +220,6 @@ export class SessionAdmissions {
       const sessions = await this.#journal.list()
       const generations = new Map(sessions.map(session => [session.admissionGeneration, session]))
       const sessionIds = new Set(sessions.map(session => session.id))
-      const live = new Set(admissions.map(receipt => receipt.generation))
       for (const receipt of admissions) {
         if (active.has(receipt.generation) || this.#active.has(receipt.generation) || receipt.status === "released") continue
         const current = generations.get(receipt.generation)

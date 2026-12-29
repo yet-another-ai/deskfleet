@@ -879,6 +879,10 @@ export function createStoryCentral(): CentralApi & SiteAdministrationApi {
         elicitations: [{ id: "elic-1", state: "pending", createdAt: "2026-10-29T14:21:00Z" }],
       },
     ],
+    forceArchiveSession: async (_teamId: string, _machineId: string, sessionId: string) => ({
+      sessionId, archiveState: "archived" as const,
+    }),
+    forceReleaseMachineCapacity: async () => ({ archivedSessionIds: [] as string[], releasedReservations: 0 }),
     session: async () => ({
       snapshot: structuredClone(storySessionSnapshot),
       lastEventSeq: "6",
