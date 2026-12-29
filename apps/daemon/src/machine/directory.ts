@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from "node:crypto"
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises"
+import { mkdir, readFile, rename, stat, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { centralUrl, type MachineCredentials } from "@deskfleet/protocol/central"
 
@@ -7,6 +7,7 @@ const REGISTRATIONS = "machine-registrations.json"
 const IDENTITY = "machine-identity.json"
 
 export interface MachineRegistration { serverUrl: string; teamId: string; directory: string }
+export class RegistrationIdentityError extends Error {}
 
 async function readJson(path: string): Promise<unknown> {
   try { return JSON.parse(await readFile(path, "utf8")) }
@@ -72,6 +73,22 @@ export async function loadMachineRegistrations(hostDirectory: string): Promise<{
 
 export function registrationKey(target: { serverUrl: string; teamId: string }): string {
   return JSON.stringify([centralUrl(target.serverUrl), target.teamId])
+}
+
+/** A pending registration has no credential. Otherwise check the binding before
+ * runtime services can connect, even if opening this catalog will later fail. */
+export async function registrationMachineId(hostDirectory: string, registration: MachineRegistration): Promise<string | undefined> {
+  const directory = join(hostDirectory, registration.directory)
+  // The container creates new directories. A missing mount must never cause
+  // it to initialize a replacement for an existing registration.
+  if (!(await stat(directory)).isDirectory()) throw new Error("Machine registration directory is unavailable")
+  const saved = await readJson(join(directory, "central.json")) as MachineCredentials | undefined
+  if (saved === undefined) return undefined
+  if (centralUrl(saved.serverUrl) !== registration.serverUrl || saved.teamId !== registration.teamId) {
+    throw new RegistrationIdentityError("Machine registration does not match its catalog credential")
+  }
+  if (typeof saved.machineId !== "string" || !saved.machineId) throw new RegistrationIdentityError("Invalid registered Machine ID")
+  return saved.machineId
 }
 
 export async function saveMachineRegistrations(hostDirectory: string, registrations: MachineRegistration[]): Promise<void> {

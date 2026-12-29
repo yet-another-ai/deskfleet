@@ -5,10 +5,10 @@ import { mount } from "@vue/test-utils"
 import { useSessionDraft } from "../composables/useSessionDraft.ts"
 import { commentThreadsToBlocks, commentThreadToBlocks, formatCommentThreadText } from "../services/inline-comments.ts"
 import { useAgentSessionsStore } from "./agent-sessions.ts"
-import { INLINE_COMMENTS_STORAGE_KEY, mergePersistedDrafts, sanitizePersistedThreads, useInlineCommentsStore } from "./inline-comments.ts"
+import { LOCAL_INLINE_COMMENTS_STORAGE_KEY, mergePersistedDrafts, sanitizePersistedThreads, useInlineCommentsStore } from "./inline-comments.ts"
 
 beforeEach(() => {
-  localStorage.removeItem(INLINE_COMMENTS_STORAGE_KEY)
+  localStorage.removeItem(LOCAL_INLINE_COMMENTS_STORAGE_KEY)
   setActivePinia(createPinia())
 })
 
@@ -132,7 +132,7 @@ test("sanitizePersistedThreads keeps only draft threads with bodies and moveSess
     quote: "@@ plan.md (L1) @@\n# Title",
     anchor: { kind: "blocks", targetKey: "preview:plan.md:markdown", startIndex: 0, endIndex: 0, startLine: 1, endLine: 1 },
   })
-  expect(JSON.parse(localStorage.getItem(INLINE_COMMENTS_STORAGE_KEY)!)).toEqual({
+  expect(JSON.parse(localStorage.getItem(LOCAL_INLINE_COMMENTS_STORAGE_KEY)!)).toEqual({
     "draft-key": [expect.objectContaining({ id: draft.id, status: "draft" })],
   })
   expect(sanitizePersistedThreads({
@@ -217,12 +217,12 @@ test("clearing the last draft for a session writes a tombstone so peers observe 
     anchor: { kind: "blocks", targetKey: "t2", startIndex: 1, endIndex: 1, startLine: 2, endLine: 2 },
   })
   store.removeThread("s2", second.id)
-  expect(JSON.parse(localStorage.getItem(INLINE_COMMENTS_STORAGE_KEY)!)).toEqual({
+  expect(JSON.parse(localStorage.getItem(LOCAL_INLINE_COMMENTS_STORAGE_KEY)!)).toEqual({
     s1: [expect.objectContaining({ id: first.id })],
     s2: [],
   })
   expect(sanitizePersistedThreads(
-    JSON.parse(localStorage.getItem(INLINE_COMMENTS_STORAGE_KEY)!),
+    JSON.parse(localStorage.getItem(LOCAL_INLINE_COMMENTS_STORAGE_KEY)!),
     { keepTombstones: true },
   )).toEqual({
     s1: [expect.objectContaining({ id: first.id })],

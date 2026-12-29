@@ -1,0 +1,121 @@
+import type { MachineOperations } from "../machine/operations.ts"
+import { findResourceLockConflicts, isMissingSessionError } from "./resource-locks.ts"
+import { summarizeSessionSnapshot } from "./telemetry.ts"
+
+type Agents = MachineOperations["agents"]
+type Destination = { sessionId: string } | { createId: string; directoryWorkspace?: string }
+interface Options {
+  resourceLocks?: string[]
+  allowConcurrentDirectory?: boolean
+  forceResourceLock?: boolean
+}
+interface Claim {
+  sessionId?: string
+  directoryWorkspace?: string
+  locks: string[]
+}
+
+interface Admission {
+  done: Promise<void>
+  claim?: Claim
+}
+
+// A create has no Session ID until provisioning starts. Keep its reservation
+// under the submission operation ID in the target registration meanwhile.
+const admissions = new WeakMap<Agents, Map<string, Admission>>()
+
+async function destinationClaim(agents: Agents, target: Destination, locks: string[]): Promise<Claim> {
+  if ("createId" in target) {
+    const created = await agents.journal.command(target.createId)
+    return { sessionId: created?.sessionId, directoryWorkspace: target.directoryWorkspace, locks }
+  }
+  const { sessionId } = target
+  try {
+    const { session } = await agents.journal.read(sessionId)
+    const directoryWorkspace = session.context === "directory" && !session.superAgent ? session.workspaceId : undefined
+    return { sessionId, directoryWorkspace, locks }
+  } catch (error) {
+    if (!isMissingSessionError(error)) throw error
+    // The command handler owns validation of missing/deleted Sessions.
+    return { sessionId, locks }
+  }
+}
+
+function directoryConflict(workspaceId: string, holder: string): Error {
+  return new Error(
+    `Directory Workspace ${workspaceId} already has active directory Session(s): ${holder}. `
+    + 'Use context="worktree" for isolated Git work, choose another machine, or pass allowConcurrentDirectory=true to override.',
+  )
+}
+
+function resourceConflict(detail: string): Error {
+  return new Error(
+    `Resource lock conflict on this machine: ${detail}. Choose another idle machine, wait for the holding Session to finish, or pass forceResourceLock=true to override.`,
+  )
+}
+
+function checkPending(pending: Map<string, Admission>, target: Claim, options: Options): void {
+  for (const { claim } of pending.values()) {
+    if (!claim || (target.sessionId && target.sessionId === claim.sessionId)) continue
+    if (!options.allowConcurrentDirectory && target.directoryWorkspace && target.directoryWorkspace === claim.directoryWorkspace) {
+      throw directoryConflict(target.directoryWorkspace, claim.sessionId ?? "dispatch in progress")
+    }
+    if (!options.forceResourceLock) {
+      const lock = target.locks.find(value => claim.locks.includes(value))
+      if (lock) throw resourceConflict(`${lock} (dispatch in progress)`)
+    }
+  }
+}
+
+async function checkActive(agents: Agents, claim: Claim, options: Options): Promise<void> {
+  const { directoryWorkspace, sessionId, locks } = claim
+  if (directoryWorkspace && !options.allowConcurrentDirectory) {
+    const conflicts: string[] = []
+    for (const session of await agents.journal.list()) {
+      if (session.workspaceId !== directoryWorkspace || session.context !== "directory" || session.superAgent
+        || session.archiveState === "archived" || session.lifecycle === "deleting" || session.id === sessionId) continue
+      try {
+        if (summarizeSessionSnapshot(await agents.journal.read(session.id)).busy) conflicts.push(session.id)
+      } catch (error) {
+        if (!isMissingSessionError(error)) throw error
+      }
+    }
+    if (conflicts.length) throw directoryConflict(directoryWorkspace, conflicts.join(", "))
+  }
+  if (locks.length && !options.forceResourceLock) {
+    const conflicts = await findResourceLockConflicts(agents, locks, sessionId)
+    if (conflicts.length) throw resourceConflict(conflicts.map(c => `${c.lock} (held by Session ${c.sessionId})`).join(", "))
+  }
+}
+
+/** Reserve before reading active owners. Release only once submission has
+ * published its journal entry and committed locks, or a failure rolls back. */
+export async function withDispatchReservation<T>(
+  agents: Agents, submitId: string, target: Destination, options: Options,
+  deliver: (replay: boolean) => Promise<T>,
+): Promise<T> {
+  let pending = admissions.get(agents)
+  if (!pending) {
+    pending = new Map()
+    admissions.set(agents, pending)
+  }
+  // Serialize only duplicate request IDs. Each caller still replays its own
+  // parameters and actor through the daemon's normal command validation.
+  while (pending.has(submitId)) await pending.get(submitId)!.done
+  let finish!: () => void
+  const entry: Admission = { done: new Promise<void>(resolve => { finish = resolve }) }
+  pending.set(submitId, entry)
+  try {
+    // A create receipt alone cannot prove that its first input was accepted.
+    if (await agents.journal.command(submitId)) return await deliver(true)
+    const claim = await destinationClaim(agents, target, options.resourceLocks ?? [])
+    // No await between testing all dimensions and publishing the whole claim.
+    checkPending(pending, claim, options)
+    entry.claim = claim
+    await checkActive(agents, claim, options)
+    return await deliver(false)
+  } finally {
+    pending.delete(submitId)
+    finish()
+  }
+}

@@ -30,7 +30,8 @@ export function formatDiffSelectionLabel(lines: readonly GitDiffLine[], selectio
   return first === undefined || last === undefined ? "" : first === last ? `L${first}` : `L${first}-L${last}`
 }
 
-export const diffCommentTargetKey = (diff: Pick<GitFileDiff, "path" | "kind">) => `git-diff:${diff.kind}:${diff.path}`
+export const diffCommentTargetKey = (diff: Pick<GitFileDiff, "repositoryId" | "path" | "kind">) =>
+  `git-diff:${encodeURIComponent(diff.repositoryId)}:${diff.kind}:${diff.path}`
 
 const METADATA_LINE = /^(?:old mode |new mode |new file mode |deleted file mode |similarity index |dissimilarity index |rename from |rename to |copy from |copy to |Binary files )/u
 
@@ -75,7 +76,7 @@ export function buildDiffThreadInput(
   return {
     sessionId: diff.sessionId,
     label,
-    uri: `deskfleet://git-diff/${encodeURIComponent(label)}`,
+    uri: `deskfleet://git-diff/${encodeURIComponent(diff.repositoryId)}/${encodeURIComponent(label)}`,
     quote,
     anchor: {
       kind: "lines",
@@ -90,7 +91,7 @@ export function buildDiffThreadInput(
 /** Line indices covered by active (non-resolved) comment threads for this diff. */
 export function selectedDiffThreadIndices(
   threads: readonly CommentThread[],
-  diff: Pick<GitFileDiff, "path" | "kind">,
+  diff: Pick<GitFileDiff, "repositoryId" | "path" | "kind">,
   lineCount: number,
 ): Set<number> {
   const targetKey = diffCommentTargetKey(diff)

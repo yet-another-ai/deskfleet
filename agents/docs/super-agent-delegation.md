@@ -287,12 +287,23 @@ lifecycle controls to schedule multi-machine work without collisions:
   read-only `git_branches`, `git_status`, and `git_diff` backed by the daemon's
   existing Git policy layer. `deskfleet_team_objective` assignments support
   `context` (`worktree` or `directory`), `baseBranch`, `configuration`, `yolo`,
-  and `resourceLocks`. Both `deskfleet_team_objective` planning and daemon
-  `sessionCreate` reject colliding concurrent `directory` dispatches on the same
-  `(machine, Workspace)` unless explicitly overridden with
-  `allowConcurrentDirectory: true`, and reject overlapping `resourceLocks`
-  (auto-released when the holding Session becomes idle, stops, archives, or
-  deletes) unless overridden with `forceResourceLock: true`.
+  and `resourceLocks`. In addition to `deskfleet_team_objective` planning checks,
+  the destination daemon guards local and remote MCP `sessionCreate` with a
+  prompt and every `sessionSend`. Within a Team registration, concurrent work
+  in distinct directory Sessions in one Workspace requires
+  `allowConcurrentDirectory: true`. Overlapping `resourceLocks` require a
+  separate `forceResourceLock: true` override.
+  The daemon reserves both dimensions together before checking busy Sessions,
+  provisioning a checkout, switching providers, or submitting input. Other
+  Workspaces and unrelated locks can proceed. Failed attempts release their
+  reservations. Accepted input transfers ownership to the busy Session until
+  it becomes idle, stops, archives, or deletes. Concurrent retries of the same
+  operation wait for the first attempt. Only a durable submit receipt permits
+  replay without reacquiring locks. A create receipt alone requires fresh
+  checks. The [dispatch model](../../specs/daemon_mcp_conflict_guard.qnt)
+  exercises these interleavings against the daemon dispatch handlers.
+  The [lock lifetime model](../../specs/daemon_mcp_lock_lifetime.qnt) checks
+  that a late idle read cannot hide or expire a newer claim.
 - **Full lifecycle, unified inspection, and branch recovery.** Local and remote
   MCP expose Session lifecycle controls (`session_cancel`, `session_stop`,
   `session_archive`, `session_restore`, `session_fork`, `session_delete`),

@@ -15,6 +15,16 @@ export interface AgentSessionOperationsOptions {
   refreshActive(id: string): Promise<void>
 }
 
+// The title comes from editable prompt text. All other create parameters,
+// including provider-specific options, bind the draft to an execution target.
+// Preserve directory order while ignoring object property insertion order.
+function creationTarget(params: Record<string, unknown>): string {
+  return JSON.stringify({ ...params, operationId: undefined, title: undefined }, (_, value: unknown) => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return value
+    return Object.fromEntries(Object.entries(value).toSorted(([a], [b]) => a < b ? -1 : a > b ? 1 : 0))
+  })
+}
+
 /**
  * Idempotent command ledger: each mutation keeps its operation identity until the
  * daemon confirms it, so a lost response can be checked or replayed without duplication.
@@ -133,15 +143,22 @@ export function useAgentSessionOperations({ call, sessionUpdated, snapshotReceiv
   }
 
   async function createSession(params: Omit<AgentMethods["_deskfleet/session/create"]["params"], "operationId">): Promise<AgentSnapshot> {
-    const pending = Object.values(operations.value).find(op => op.method === "_deskfleet/session/create" && op.workspaceId === params.workspaceId)
+    const pending = Object.values(operations.value).find(op => op.method === "_deskfleet/session/create"
+      && op.workspaceId === params.workspaceId && op.params.superAgent === params.superAgent)
     if (!pending) return mutation("_deskfleet/session/create", params)
     const { operationId } = pending
+    // A different target supersedes this draft's retry. Retire only the local
+    // receipt, leaving any Session already created on the daemon untouched.
+    if (creationTarget(params) !== creationTarget(pending.params)) {
+      completeOperation(operationId)
+      return mutation("_deskfleet/session/create", params)
+    }
     const command = pending.result ? undefined : await call("_deskfleet/command/get", { operationId })
     if (command?.status === "completed") pending.result ??= command.result
     if (pending.result) return consumeSnapshot(pending)
-    // An accepted command owns the intent even when the draft has since changed.
-    if (command?.status === "accepted" || command?.status === "completed"
-      || !command && JSON.stringify({ ...params, operationId }) === JSON.stringify(pending.params)) {
+    // A missing receipt can race admission. Replay the original wire payload
+    // and identity even if the prompt (and thus its derived title) changed.
+    if (!command || command.status === "accepted" || command.status === "completed") {
       return send("_deskfleet/session/create", pending)
     }
     delete operations.value[operationId]

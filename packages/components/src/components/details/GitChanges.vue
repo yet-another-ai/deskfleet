@@ -315,9 +315,10 @@ function viewFile(repositoryId: string, change: GitFileChange): void {
   })
 }
 watch([pendingCommentLocate, repositories], ([req, repos]) => {
-  const origin = req?.sessionId === props.sessionId && req.comment.origin?.kind === "git-diff" ? req.comment.origin : undefined
-  if (!origin) return
-  const repo = repos.find(r => r.id === origin.repositoryId) ?? repos[0]
+  if (req?.sessionId !== props.sessionId) return
+  const origin = inlineComments?.findThread(props.sessionId, req.id)?.anchor.origin
+  if (origin?.kind !== "git-diff") return
+  const repo = repos.find(r => r.id === origin.repositoryId)
   const change = repo?.changes.find(c => c.path === origin.path && c.kind === origin.changeKind)
   if (repo && change) reveal(repo.id, change)
 }, { immediate: true })

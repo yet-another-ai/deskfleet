@@ -1,12 +1,12 @@
 import { expect, test, vi } from "vitest"
-import type { CentralApi, LocalEnrollment } from "@deskfleet/client/central"
+import type { CentralApi, LocalEnrollment, LocalMachineStatus } from "@deskfleet/client/central"
 import { enrollLocalMachine } from "./local-enrollment.ts"
 
 function setup(revoked = false, configured = true) {
   const current: LocalEnrollment = { configured, connected: false, revoked, serverUrl: "https://fleet.example", teamId: "original-team", machineId: "same-machine", identity: { originId: "old-origin", machineId: "1" }, machineName: "My computer" }
   const fresh = { configured: false, connected: false, revoked: false, identity: { originId: "fresh-origin", machineId: "1" }, machineName: "My computer", identityToken: "host-identity-secret" }
   const local = {
-    status: vi.fn(async () => ({ machineName: current.machineName, registrations: configured ? [current] : [] })),
+    status: vi.fn(async (): Promise<LocalMachineStatus> => ({ machineName: current.machineName, registrations: configured ? [current] : [] })),
     prepare: vi.fn(async ({ teamId }: { serverUrl: string; teamId: string }) => teamId === current.teamId && configured ? { ...current, identityToken: fresh.identityToken } : fresh),
     enroll: vi.fn(async () => ({ ...fresh, configured: true, teamId: "original-team", machineId: "same-machine" })),
   }
@@ -36,6 +36,16 @@ test("joining the same active Team returns its existing registration without rot
   expect(await enrollLocalMachine(f.central, f.local, "original-team")).toEqual(f.current)
   expect(f.local.prepare).not.toHaveBeenCalled()
   expect(f.central.enrollHeadless).not.toHaveBeenCalled()
+})
+
+test("a registration recovered during prepare keeps its credential and returns no host token", async () => {
+  const f = setup()
+  const target = { serverUrl: "https://fleet.example", teamId: "original-team" }
+  f.local.status.mockResolvedValueOnce({ machineName: f.current.machineName, registrations: [], failedRegistrations: [target] })
+  expect(await enrollLocalMachine(f.central, f.local, "original-team")).toEqual(f.current)
+  expect(f.local.prepare).toHaveBeenCalledExactlyOnceWith(target)
+  expect(f.central.enrollHeadless).not.toHaveBeenCalled()
+  expect(f.local.enroll).not.toHaveBeenCalled()
 })
 
 test("the Team display name defaults to the hostname and rejects non-text IPC input", async () => {

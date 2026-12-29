@@ -62,6 +62,7 @@ function replayTypeScript() {
     ...generate("client_session_dependencies", "Session dependencies"),
     ...generate("client_session_submission", "Session submission"),
     ...generate("client_session_creation", "Session creation"),
+    ...generate("client_inline_comments", "inline comments"),
     ...generate("client_session_inventory", "Session inventory"),
     ...generate("client_session_progress", "Session progress"),
     ...generate("client_workspace_catalog", "workspace catalog"),
@@ -79,6 +80,9 @@ function replayTypeScript() {
     ...generate("daemon_durable_sync", "durable sync"),
     ...generate("daemon_terminal_attachment", "terminal attachment"),
     ...generate("daemon_credential_grace", "credential grace"),
+    ...generate("daemon_mcp_conflict_guard", "MCP conflict guard"),
+    ...generate("daemon_mcp_lock_lifetime", "MCP lock lifetime"),
+    ...generate("daemon_registration_startup", "registration startup"),
   ]
   // Every new model must be driven by an implementation test. The same
   // model may drive both Rust and TypeScript, as mux_streams does.
@@ -92,7 +96,7 @@ function replayTypeScript() {
     "--project", "renderer", "--project", "main", "registration-sync.quint.test.ts",
     "mux-client.test.ts", "http-central-recovery.test.ts",
     "stores/agent-sessions.test.ts", "stores/fleet.test.ts", "stores/pinned-sessions.test.ts",
-    "session-submission.quint.test.ts", "-t", "Quint ",
+    "session-submission.quint.test.ts", "inline-comments.quint.test.ts", "-t", "Quint ",
     "--silent", "--reporter=default", "--reporter=json", `--outputFile.json=${report}`,
   ], { ...options, cwd: "apps/desktop", env })
 
@@ -107,6 +111,7 @@ function replayTypeScript() {
     "--test", "--test-isolation=none", "--test-reporter=tap", "--test-name-pattern=^Quint ",
     "apps/daemon/src/central/sync.quint.test.ts", "apps/daemon/src/central/live-sync.test.ts",
     "apps/daemon/src/terminals/attachment.quint.test.ts", "apps/daemon/src/terminals/credential-grace.quint.test.ts",
+    "apps/daemon/src/mcp/conflict-guard.quint.test.ts", "apps/daemon/src/machine/registration-startup.quint.test.ts",
   ], { env, windowsHide: true, encoding: "utf8" })
   if (result.error) throw result.error
   if (result.status !== 0) throw new Error(result.stdout + result.stderr)
