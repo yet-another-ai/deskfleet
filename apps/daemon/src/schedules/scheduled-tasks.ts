@@ -9,7 +9,8 @@ import {
   sameScheduleTarget, scheduleInput, scheduleObject, scheduleOperationId, schedulePlannedId,
   type ScheduleCommandReceipt, type ScheduleInput, type SchedulePrivateEvent, type ScheduleRun, type ScheduledTask,
 } from "@deskfleet/protocol/schedule"
-import { nextScheduleTime } from "./time.ts"
+import { directoryConflictError, findBusyDirectoryConflicts } from "../mcp/conflict-guard.ts"
+import { DEFAULT_MISFIRE_GRACE_MS, isMissedScheduleDeadline, nextScheduleTime } from "./time.ts"
 import { resolveWorktreeSources } from "../worktrees/session-worktrees.ts"
 import { buildHostedReport, hostedSubscription, notificationPolicy, reportInstructions, type HostedReport } from "./hosted-reports.ts"
 
@@ -43,13 +44,20 @@ interface Dependencies {
   /** Optional predicate identifying owners with global schedule takeover enabled so new creates emit a private event. */
   shouldEmitCreated?: (ownerUserId: string) => boolean
   now?: () => Date
+  /**
+   * How late a due `nextRunAt` may be after restart or sleep/wake and still dispatch.
+   * Past this window the occurrence is recorded as skipped/missed and advanced.
+   */
+  misfireGraceMs?: number
 }
 const MAX_RECEIPTS = 500
 const MAX_PENDING_EVENTS = 2000
 const RUN_HISTORY_LIMIT = 50
+const MISSED_DEADLINE_ERROR = "Missed schedule deadline (outside grace window)"
 const message = (error: unknown) => error instanceof Error ? error.message : String(error)
 const activeTurn = (state: string) => ["starting", "running", "cancelling"].includes(state)
 const pendingInput = (state: string) => state === "pending" || state === "dispatching"
+const terminalWithoutSession = (state: ScheduleRun["state"]) => state === "completed" || state === "skipped"
 
 function verified(actor: AgentActor): AgentActor {
   if (actor.kind !== "user" || !actor.userId || !actor.deviceId) throw new Error("A verified user and login session are required")
@@ -141,8 +149,37 @@ export class ScheduledTasks {
   }
 
   #now(): Date { return this.#dependencies.now?.() ?? new Date() }
+  #misfireGraceMs(): number {
+    const value = this.#dependencies.misfireGraceMs
+    return value === undefined ? DEFAULT_MISFIRE_GRACE_MS : value
+  }
   #subscribed(scheduleId: string, ownerUserId?: string): boolean { return this.#isSubscribed?.(scheduleId, ownerUserId) === true }
   #autoAdoptOwner(ownerUserId: string | undefined): boolean { return !!ownerUserId && this.#shouldEmitCreated?.(ownerUserId) === true }
+
+  #missedRun(task: StoredTask, scheduledFor: string, now: string): StoredRun {
+    return {
+      id: randomUUID(),
+      createOperationId: randomUUID(),
+      inputOperationId: randomUUID(),
+      ownerUserId: task.actor.userId!,
+      scheduleVersion: task.version ?? 1,
+      notifyOn: task.notifyOn,
+      state: "skipped",
+      scheduledFor,
+      startedAt: now,
+      finishedAt: now,
+      error: MISSED_DEADLINE_ERROR,
+    }
+  }
+
+  #recordMissedDeadline(task: StoredTask, scheduledFor: string, now: string, pendingEvents: SchedulePrivateEvent[]): void {
+    const run = this.#missedRun(task, scheduledFor, now)
+    task.runs = [run, ...task.runs].slice(0, RUN_HISTORY_LIMIT)
+    task.nextRunAt = nextScheduleTime(task.trigger, this.#now())
+    if (this.#subscribed(task.id, run.ownerUserId ?? task.actor.userId)) {
+      pendingEvents.push(this.#runEvent("run_skipped", task, run))
+    }
+  }
 
   /** Attach or update the private SA subscriber check without mutating public schedule behavior. */
   setSubscriberCheck(check: ((scheduleId: string, ownerUserId?: string) => boolean) | undefined): void {
@@ -160,6 +197,10 @@ export class ScheduledTasks {
       const parsed = scheduleObject(JSON.parse(await readFile(this.#path, "utf8")))
       if (!Array.isArray(parsed.tasks)) throw new Error("Invalid scheduled tasks file")
       const ids = new Set<string>()
+      const startupEvents: SchedulePrivateEvent[] = []
+      const graceMs = this.#misfireGraceMs()
+      const now = this.#now()
+      const nowIso = now.toISOString()
       this.#tasks = parsed.tasks.map(value => {
         const saved = scheduleObject(value)
         if (typeof saved.id !== "string" || !/^[\da-f-]{36}$/u.test(saved.id) || ids.has(saved.id) || !Array.isArray(saved.runs)) throw new Error("Invalid saved scheduled task")
@@ -167,7 +208,15 @@ export class ScheduledTasks {
         const task = { ...saved, ...scheduleInput(saved), actor: verified(saved.actor as AgentActor) } as unknown as StoredTask
         if (!Number.isFinite(Date.parse(task.createdAt)) || !Number.isFinite(Date.parse(task.updatedAt))) throw new Error("Invalid saved schedule timestamp")
         if (!task.enabled || task.trigger.kind === "manual") task.nextRunAt = undefined
-        else if (!task.nextRunAt || Date.parse(task.nextRunAt) <= this.#now().getTime()) task.nextRunAt = nextScheduleTime(task.trigger, this.#now())
+        else if (!task.nextRunAt) task.nextRunAt = nextScheduleTime(task.trigger, now)
+        else {
+          const dueMs = Date.parse(task.nextRunAt)
+          if (!Number.isFinite(dueMs)) throw new Error("Invalid saved schedule next run")
+          if (isMissedScheduleDeadline(dueMs, now.getTime(), graceMs)) {
+            this.#recordMissedDeadline(task, task.nextRunAt, nowIso, startupEvents)
+          }
+          // Within grace: keep the due nextRunAt so start()/tick() still dispatches it.
+        }
         return task
       })
       if (Array.isArray(parsed.commandReceipts)) {
@@ -180,7 +229,7 @@ export class ScheduledTasks {
           .filter(item => item && typeof item.id === "string" && typeof item.scheduleId === "string")
           .slice(-MAX_PENDING_EVENTS)
       }
-      const recoveredEvents: SchedulePrivateEvent[] = []
+      const recoveredEvents: SchedulePrivateEvent[] = [...startupEvents]
       for (const task of this.#tasks) for (const run of task.runs) {
         if (run.state !== "claimed") continue
         const creation = await this.#dependencies.agents.journal.command(run.createOperationId)
@@ -556,7 +605,7 @@ export class ScheduledTasks {
       const targetChanged = !sameScheduleTarget(task.target, input.target)
       const nextSessionId = input.target.kind === "existing" ? input.target.sessionId : undefined
       const runsToRetire = targetChanged
-        ? task.runs.filter(run => run.sessionId && run.inputId && run.sessionId !== nextSessionId && !["completed", "skipped"].includes(run.state)).map(run => ({ ...run }))
+        ? task.runs.filter(run => run.sessionId && run.inputId && run.sessionId !== nextSessionId && !terminalWithoutSession(run.state)).map(run => ({ ...run }))
         : []
       const scopeChanged = input.prompt !== task.prompt
         || JSON.stringify(input.target) !== JSON.stringify(task.target)
@@ -662,7 +711,7 @@ export class ScheduledTasks {
     for (const run of task.runs) {
       if (!runMatchesTarget(task, run)) continue
       if (run.state === "claimed") { blocking ??= run; retained.push(run); continue }
-      if (!run.sessionId || run.state === "completed" || run.state === "skipped") continue
+      if (!run.sessionId || terminalWithoutSession(run.state)) continue
       const activity = await this.#activity(run)
       if (activity === "blocking") { blocking ??= run; retained.push(run) }
       else if (activity === "anchor") retained.push(run)
@@ -697,6 +746,13 @@ export class ScheduledTasks {
     }
   }
 
+  async #directoryConflict(task: StoredTask): Promise<Error | undefined> {
+    if (task.target.kind !== "new" || task.target.context !== "directory") return undefined
+    const busy = await findBusyDirectoryConflicts(this.#dependencies.agents, task.workspaceId)
+    if (!busy.length) return undefined
+    return directoryConflictError(task.workspaceId, busy.join(", "))
+  }
+
   async #run(id: unknown, manualActor?: AgentActor, scheduledFor?: string, operationId?: string): Promise<ScheduleRun | undefined> {
     const claimed = await this.#serial(async () => {
       if (this.#closed) throw new Error("Scheduler is stopping")
@@ -711,16 +767,29 @@ export class ScheduledTasks {
       const task = this.#find(tasks, id)
       // Competing ticks may observe the same deadline; only its first claim wins.
       if (scheduledFor && (!task.enabled || task.nextRunAt !== scheduledFor)) return undefined
-      const now = this.#now().toISOString()
+      const clock = this.#now()
+      const now = clock.toISOString()
+      const dueFor = scheduledFor ?? now
+      // Automatic ticks past the grace window record a missed occurrence instead of bursting late work.
+      if (scheduledFor && isMissedScheduleDeadline(Date.parse(scheduledFor), clock.getTime(), this.#misfireGraceMs())) {
+        this.#recordMissedDeadline(task, scheduledFor, now, pendingEvents)
+        await this.#save(tasks, receipts, pendingEvents)
+        const missed = task.runs[0]!
+        return { task: structuredClone(task), run: { ...missed } }
+      }
       const { blocking, retained } = await this.#overlap(task)
+      const conflict = blocking ? undefined : await this.#directoryConflict(task)
+      const skipReason = blocking
+        ? "The previous scheduled input is still active"
+        : conflict?.message
       const run: StoredRun = {
         id: randomUUID(), createOperationId: randomUUID(), inputOperationId: randomUUID(),
         ownerUserId: task.actor.userId!, ...(manualActor ? { manualRunByUserId: manualActor.userId! } : {}),
         scheduleVersion: task.version ?? 1,
         notifyOn: task.notifyOn,
-        state: blocking ? "skipped" : "claimed",
-        scheduledFor: scheduledFor ?? now, startedAt: now,
-        ...(blocking ? { finishedAt: now, error: "The previous scheduled input is still active" } : {}),
+        state: skipReason ? "skipped" : "claimed",
+        scheduledFor: dueFor, startedAt: now,
+        ...(skipReason ? { finishedAt: now, error: skipReason } : {}),
       }
       const history = [run, ...task.runs]
       // Preserve the private report outbox across history rotation. Bound a
@@ -738,7 +807,7 @@ export class ScheduledTasks {
       }
       if (scheduledFor) task.nextRunAt = nextScheduleTime(task.trigger, this.#now())
       if (this.#subscribed(task.id, run.ownerUserId ?? task.actor.userId)) {
-        pendingEvents.push(this.#runEvent(blocking ? "run_skipped" : "run_started", task, run))
+        pendingEvents.push(this.#runEvent(skipReason ? "run_skipped" : "run_started", task, run))
       }
       if (operationId && manualActor) {
         receipts.push({
@@ -765,6 +834,11 @@ export class ScheduledTasks {
           await this.#dependencies.agents.handle("_deskfleet/session/yolo", { sessionId, operationId: randomUUID(), enabled: true }, actor)
         }
       } else {
+        // Re-check immediately before create so a race with interactive/MCP work cannot slip through.
+        if (task.target.context === "directory") {
+          const conflict = await this.#directoryConflict(task)
+          if (conflict) throw conflict
+        }
         // Pass explicit yolo boolean so manual/legacy schedules never inherit interactive auto-approval defaults.
         const snapshot = await this.#dependencies.agents.handle("_deskfleet/session/create", {
           workspaceId: task.workspaceId, operationId: run.createOperationId, title: task.title, provider: task.target.provider,

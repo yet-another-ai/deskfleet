@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { scheduleInput, scheduleTrigger } from "@deskfleet/protocol/schedule"
-import { nextScheduleTime } from "./time.ts"
+import { sameScheduleTarget, scheduleInput, scheduleTrigger } from "@deskfleet/protocol/schedule"
+import { DEFAULT_MISFIRE_GRACE_MS, isMissedScheduleDeadline, nextScheduleTime, withinMisfireGrace } from "./time.ts"
 
 test("daily and weekly schedules follow their explicit time zone", () => {
   assert.equal(nextScheduleTime({ kind: "daily", time: "09:00", timeZone: "Asia/Singapore" }, new Date("2026-10-26T00:00:00Z")), "2026-10-26T01:00:00.000Z")
@@ -44,4 +44,43 @@ test("schedule YOLO is optional, defaults off, and rejects non-booleans", () => 
   assert.deepEqual(scheduleInput({ ...legacy, yolo: true }).yolo, true)
   assert.equal("yolo" in scheduleInput({ ...legacy, yolo: false }), false)
   assert.throws(() => scheduleInput({ ...legacy, yolo: "yes" }), /YOLO/u)
+})
+
+test("misfire grace treats late wakes inside the window as due and past it as missed", () => {
+  const due = Date.parse("2026-10-26T00:05:00.000Z")
+  assert.equal(withinMisfireGrace(due, due, DEFAULT_MISFIRE_GRACE_MS), true)
+  assert.equal(withinMisfireGrace(due, due + DEFAULT_MISFIRE_GRACE_MS, DEFAULT_MISFIRE_GRACE_MS), true)
+  assert.equal(withinMisfireGrace(due, due + DEFAULT_MISFIRE_GRACE_MS + 1, DEFAULT_MISFIRE_GRACE_MS), false)
+  assert.equal(isMissedScheduleDeadline(due, due + DEFAULT_MISFIRE_GRACE_MS, DEFAULT_MISFIRE_GRACE_MS), false)
+  assert.equal(isMissedScheduleDeadline(due, due + DEFAULT_MISFIRE_GRACE_MS + 1, DEFAULT_MISFIRE_GRACE_MS), true)
+  assert.equal(isMissedScheduleDeadline(due, due - 1, DEFAULT_MISFIRE_GRACE_MS), false)
+})
+
+test("sameScheduleTarget includes configuration so model/mode changes cancel previous runs", () => {
+  const base = { kind: "new" as const, provider: "codex", context: "directory" as const }
+  assert.equal(sameScheduleTarget(base, base), true)
+  assert.equal(sameScheduleTarget(
+    { ...base, configuration: { model: "a", mode: "readonly" } },
+    { ...base, configuration: { model: "a", mode: "readonly" } },
+  ), true)
+  assert.equal(sameScheduleTarget(
+    { ...base, configuration: { model: "a", mode: "readonly" } },
+    { ...base, configuration: { model: "b", mode: "readonly" } },
+  ), false)
+  assert.equal(sameScheduleTarget(
+    { ...base, configuration: { model: "a", mode: "readonly" } },
+    { ...base, configuration: { model: "a", mode: "agent" } },
+  ), false)
+  assert.equal(sameScheduleTarget(
+    { ...base, configuration: { configValues: { "fast-mode": true, collaboration_mode: "plan" } } },
+    { ...base, configuration: { configValues: { collaboration_mode: "plan", "fast-mode": true } } },
+  ), true)
+  assert.equal(sameScheduleTarget(
+    { ...base, configuration: { model: "a" } },
+    base,
+  ), false)
+  assert.equal(sameScheduleTarget(
+    { kind: "existing", sessionId: "1" },
+    { kind: "existing", sessionId: "1" },
+  ), true)
 })

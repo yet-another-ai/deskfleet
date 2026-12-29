@@ -47,14 +47,20 @@ saving time is skipped; a repeated wall time uses its first occurrence only.
 The UI shows the next occurrence and its time zone. Intervals advance from the
 current dispatch time and do not replay a backlog of missed occurrences.
 
-On startup, expired deadlines advance to the next future occurrence. There is
-no catch-up burst after a machine has been off. A timer that wakes late while
-the daemon is running claims one due occurrence and advances to the next one.
-Pause disables automatic triggers; Run now can still execute a paused or
-manual task. Switching a task's target withdraws any unstarted pending
+Missed-run policy is shared across daemon restart and late timer wakes (for
+example after OS sleep). A due `nextRunAt` that is still inside the misfire
+grace window (default five minutes, overridable by the scheduler) remains due
+and is dispatched once. Past that window the occurrence is recorded as a
+`skipped` history entry with an explicit missed-deadline error, `nextRunAt`
+advances to the next future occurrence, and there is no catch-up burst. A late
+wake inside the grace window still claims that one due occurrence and advances
+normally. Pause disables automatic triggers; Run now can still execute a paused
+or manual task. Switching a task's target withdraws any unstarted pending
 scheduled input on previous target Sessions and, when confirmed in the editor,
 cancels an active turn started by that task without affecting unrelated turns;
-other edits affect future claims only.
+other edits affect future claims only. Changing model, mode, or other
+configuration on a new-Session target counts as a target change for
+`cancelPrevious`.
 
 ## Execution and recovery
 
@@ -68,7 +74,10 @@ the current target still has a pending or dispatching input or an active turn,
 another occurrence is recorded as skipped rather than creating overlapping
 scheduled work; an interrupted turn whose input ended in `uncertain` does not
 block subsequent occurrences, and runs from a previous target never block a
-newly selected target.
+newly selected target. New directory-context Sessions also consult the shared
+busy-directory conflict guard before create; a colliding active directory
+Session in the same Workspace records a skipped conflict entry instead of
+starting concurrent directory work.
 Once a Session finishes archiving, its retained inputs no longer block later
 occurrences. Restoring it makes any still-pending input on the current target
 count toward overlap again. A Session still closing during archive continues to

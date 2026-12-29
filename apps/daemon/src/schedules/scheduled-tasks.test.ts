@@ -572,7 +572,7 @@ test("every dispatch revalidates Team membership and failures are not retried", 
   assert.equal(f.authorizations.length, 1)
 })
 
-test("restart skips missed deadlines and never replays a claimed dispatch", async t => {
+test("restart records missed deadlines outside grace and never replays a claimed dispatch", async t => {
   const f = await fixture(t)
   const task = await f.create()
   await f.scheduler.close()
@@ -586,9 +586,107 @@ test("restart skips missed deadlines and never replays a claimed dispatch", asyn
   await reopened.init()
   await reopened.tick()
   const result = await reopened.handle("scheduleList", {}, actor) as ScheduledTask[]
-  assert.equal(result[0]!.lastRun?.state, "interrupted")
+  assert.equal(result[0]!.runs[0]!.state, "skipped")
+  assert.match(result[0]!.runs[0]!.error!, /Missed schedule deadline/u)
+  assert.equal(result[0]!.runs[0]!.scheduledFor, task.nextRunAt)
+  assert.equal(result[0]!.runs.find(run => run.id === "interrupted-run")?.state, "interrupted")
   assert.equal(result[0]!.nextRunAt, "2026-10-27T00:05:00.000Z")
   assert.equal(f.calls.length, 0)
+})
+
+test("restart inside misfire grace keeps the due run and dispatches it once", async t => {
+  const f = await fixture(t)
+  const task = await f.create()
+  await f.scheduler.close()
+  f.setTime("2026-10-26T00:07:00Z")
+  const reopened = new ScheduledTasks(f.directory, { ...f.dependencies, misfireGraceMs: 5 * 60_000 })
+  t.after(() => reopened.close())
+  await reopened.init()
+  const before = await reopened.handle("scheduleList", {}, actor) as ScheduledTask[]
+  assert.equal(before[0]!.nextRunAt, task.nextRunAt)
+  assert.equal(before[0]!.runs.length, 0)
+  await reopened.tick()
+  const after = await reopened.handle("scheduleList", {}, actor) as ScheduledTask[]
+  assert.equal(after[0]!.lastRun?.state, "running")
+  assert.equal(after[0]!.lastRun?.scheduledFor, task.nextRunAt)
+  assert.equal(after[0]!.nextRunAt, "2026-10-26T00:12:00.000Z")
+  assert.equal(f.calls.filter(call => call.method === "_deskfleet/session/create").length, 1)
+})
+
+test("sleep-wake past misfire grace records a missed run instead of bursting late work", async t => {
+  const f = await fixture(t)
+  const task = await f.create()
+  f.setTime("2026-10-26T01:00:00Z")
+  await f.scheduler.tick()
+  const listed = await f.list()
+  assert.equal(listed[0]!.lastRun?.state, "skipped")
+  assert.match(listed[0]!.lastRun!.error!, /Missed schedule deadline/u)
+  assert.equal(listed[0]!.lastRun?.scheduledFor, task.nextRunAt)
+  assert.equal(listed[0]!.nextRunAt, "2026-10-26T01:05:00.000Z")
+  assert.equal(f.calls.length, 0)
+})
+
+test("sleep-wake inside misfire grace still dispatches the due occurrence", async t => {
+  const f = await fixture(t)
+  const task = await f.create()
+  f.setTime("2026-10-26T00:08:00Z")
+  await f.scheduler.tick()
+  const listed = await f.list()
+  assert.equal(listed[0]!.lastRun?.state, "running")
+  assert.equal(listed[0]!.lastRun?.scheduledFor, task.nextRunAt)
+  assert.equal(listed[0]!.nextRunAt, "2026-10-26T00:13:00.000Z")
+  assert.equal(f.calls.filter(call => call.method === "_deskfleet/session/create").length, 1)
+})
+
+test("directory schedules skip when another busy directory Session holds the Workspace", async t => {
+  const f = await fixture(t)
+  const busy = snapshot("busy-dir")
+  busy.turns.push({
+    id: "turn-busy", sessionId: "busy-dir", initialInputId: "user-1", dispatchCommandId: "1",
+    runGeneration: 1, state: "running", startedAt: "2026-10-26T00:00:00Z",
+  })
+  f.snapshots.set("busy-dir", busy)
+  const task = await f.create({ trigger: { kind: "manual" } })
+  const skipped = await f.scheduler.handle("scheduleRun", { scheduleId: task.id }, actor) as ScheduleRun
+  assert.equal(skipped.state, "skipped")
+  assert.match(skipped.error!, /already has active directory Session\(s\): busy-dir/u)
+  assert.equal(f.calls.length, 0)
+
+  busy.turns[0]!.state = "completed"
+  busy.turns[0]!.endedAt = "2026-10-26T00:01:00Z"
+  const run = await f.scheduler.handle("scheduleRun", { scheduleId: task.id }, actor) as ScheduleRun
+  assert.equal(run.state, "running", run.error)
+  assert.equal(f.calls[0]!.method, "_deskfleet/session/create")
+  assert.equal(f.calls[0]!.params.context, "directory")
+})
+
+test("changing configuration with cancelPrevious retires the previous target run", async t => {
+  const f = await fixture(t)
+  const task = await f.create({ trigger: { kind: "manual" } })
+  const first = await f.scheduler.handle("scheduleRun", { scheduleId: task.id }, actor) as ScheduleRun
+  assert.equal(first.state, "running")
+  const state = f.snapshots.get(first.sessionId!)!
+  state.inputs[0]!.state = "dispatching"
+  state.inputs[0]!.turnId = "31"
+  state.turns.push({
+    id: "31", sessionId: first.sessionId!, initialInputId: first.inputId!, dispatchCommandId: "20",
+    runGeneration: 1, state: "running", startedAt: "2026-10-26T00:00:00Z",
+  })
+  f.emit(first.sessionId!)
+  await f.scheduler.handle("scheduleUpdate", {
+    scheduleId: task.id,
+    changes: {
+      target: {
+        kind: "new",
+        provider: "codex",
+        context: "directory",
+        configuration: { model: "model-b", mode: "agent", configValues: { "fast-mode": true, collaboration_mode: "plan" } },
+      },
+    },
+    cancelPrevious: true,
+  }, actor)
+  assert.equal(state.turns[0]!.state, "cancelling")
+  assert.equal(f.calls.some(call => call.method === "_deskfleet/turn/cancel"), true)
 })
 
 test("targets are scoped to an immutable Workspace and latest author owns future runs", async t => {

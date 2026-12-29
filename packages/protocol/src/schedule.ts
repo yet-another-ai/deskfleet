@@ -178,8 +178,29 @@ export function scheduleInput(value: unknown): ScheduleInput {
     enabled: input.enabled, ...(input.yolo === true ? { yolo: true } : {}), target: parsed, trigger: scheduleTrigger(input.trigger) }
 }
 
+function sameScheduleConfiguration(
+  left: ScheduleTarget & { kind: "new" },
+  right: ScheduleTarget & { kind: "new" },
+): boolean {
+  const a = left.configuration
+  const b = right.configuration
+  if (a === b) return true
+  if (!a || !b) return !a && !b
+  if (a.model !== b.model || a.reasoningEffort !== b.reasoningEffort || a.mode !== b.mode) return false
+  const leftValues = a.configValues ?? {}
+  const rightValues = b.configValues ?? {}
+  const leftKeys = Object.keys(leftValues).sort()
+  const rightKeys = Object.keys(rightValues).sort()
+  if (leftKeys.length !== rightKeys.length) return false
+  return leftKeys.every((key, index) => key === rightKeys[index] && leftValues[key] === rightValues[key])
+}
+
 export function sameScheduleTarget(left: ScheduleTarget, right: ScheduleTarget): boolean {
   return left.kind === "existing"
     ? right.kind === "existing" && left.sessionId === right.sessionId
-    : right.kind === "new" && left.context === right.context && left.provider === right.provider && left.baseBranch === right.baseBranch
+    : right.kind === "new"
+      && left.context === right.context
+      && left.provider === right.provider
+      && left.baseBranch === right.baseBranch
+      && sameScheduleConfiguration(left, right)
 }

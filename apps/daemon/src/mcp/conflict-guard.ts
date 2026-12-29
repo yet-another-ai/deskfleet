@@ -67,19 +67,37 @@ function checkPending(pending: Map<string, Admission>, target: Claim, options: O
   }
 }
 
+/** Busy directory Sessions that would collide with a new directory Session in this Workspace. */
+export async function findBusyDirectoryConflicts(
+  agents: Agents,
+  workspaceId: string,
+  excludeSessionId?: string,
+): Promise<string[]> {
+  const conflicts: string[] = []
+  for (const session of await agents.journal.list()) {
+    if (session.workspaceId !== workspaceId || session.context !== "directory" || session.superAgent
+      || session.archiveState === "archived" || session.lifecycle === "deleting" || session.id === excludeSessionId) continue
+    try {
+      if (summarizeSessionSnapshot(await agents.journal.read(session.id)).busy) conflicts.push(session.id)
+    } catch (error) {
+      if (!isMissingSessionError(error)) throw error
+    }
+  }
+  return conflicts
+}
+
+export function directoryConflictError(workspaceId: string, holder: string): Error {
+  return directoryConflict(workspaceId, holder)
+}
+
+export function resourceLockConflictError(detail: string): Error {
+  return resourceConflict(detail)
+}
+
 async function checkActive(agents: Agents, claim: Claim, options: Options): Promise<void> {
   const { directoryWorkspace, sessionId, locks } = claim
   if (directoryWorkspace && !options.allowConcurrentDirectory) {
-    const conflicts: string[] = []
-    for (const session of await agents.journal.list()) {
-      if (session.workspaceId !== directoryWorkspace || session.context !== "directory" || session.superAgent
-        || session.archiveState === "archived" || session.lifecycle === "deleting" || session.id === sessionId) continue
-      try {
-        if (summarizeSessionSnapshot(await agents.journal.read(session.id)).busy) conflicts.push(session.id)
-      } catch (error) {
-        if (!isMissingSessionError(error)) throw error
-      }
-    }
+    const conflicts = await findBusyDirectoryConflicts(agents, directoryWorkspace, sessionId)
     if (conflicts.length) throw directoryConflict(directoryWorkspace, conflicts.join(", "))
   }
   if (locks.length && !options.forceResourceLock) {
