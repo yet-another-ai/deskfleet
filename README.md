@@ -339,6 +339,8 @@ Contributions are welcome! Please read [CONTRIBUTING.md](CONTRIBUTING.md) for de
 
 The DeskFleet client, daemon, and server are licensed under the [Apache-2.0 License](LICENSE). Vendored agent skills in `.agents/skills/` retain their upstream licenses.
 
+Desktop previews use [jpeg-encoder](https://crates.io/crates/jpeg-encoder). This software is based in part on the work of the Independent JPEG Group.
+
 ## Star History
 
 <a href="https://www.star-history.com/#yet-another-ai/deskfleet&type=date&legend=top-left">

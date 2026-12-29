@@ -99,6 +99,19 @@ impl Client {
         self.ready(Request::InputStart { display_id })
     }
 
+    pub(crate) fn start_preview(&mut self, display_id: u32) -> Result<(), MediaError> {
+        self.ready(Request::PreviewStart { display_id })
+    }
+
+    pub(crate) fn poll_preview(&mut self) -> Result<Option<Vec<u8>>, MediaError> {
+        match self.call(Request::PreviewPoll)? {
+            Reply::Preview { length } => {
+                protocol::read_preview(&mut self.pipe, length).map_err(failure)
+            }
+            _ => Err(failure("unexpected preview response from desktop helper")),
+        }
+    }
+
     pub(crate) fn input(&mut self, event: InputEvent) -> Result<(), MediaError> {
         self.ready(Request::Input { event })
     }

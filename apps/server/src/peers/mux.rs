@@ -28,7 +28,7 @@ pub(super) fn actions(capabilities: &Value, transport: PeerTransport) -> Result<
             "target does not support the fixed4-v1 mux transport",
         ));
     }
-    Ok(vec![
+    let mut actions = vec![
         "agent:read",
         "agent:execute",
         "git:read",
@@ -36,7 +36,11 @@ pub(super) fn actions(capabilities: &Value, transport: PeerTransport) -> Result<
         "terminal:write",
         "files:read",
         "files:write",
-    ])
+    ];
+    if capabilities["desktop"] == true && capabilities["desktopPreview"] == "jpeg-v1" {
+        actions.push("desktop:preview");
+    }
+    Ok(actions)
 }
 
 #[cfg(test)]
@@ -56,6 +60,22 @@ mod tests {
                 capabilities.get("muxServer"),
                 (profile == Some(PROFILE)).then_some(&json!(PROFILE)),
             );
+        }
+    }
+
+    #[test]
+    fn only_preview_capable_desktops_receive_read_only_preview_access() {
+        for (desktop, preview, allowed) in [
+            (true, "jpeg-v1", true),
+            (false, "jpeg-v1", false),
+            (true, "unknown", false),
+        ] {
+            let capabilities =
+                json!({"mux": PROFILE, "desktop": desktop, "desktopPreview": preview});
+            let granted = actions(&capabilities, PeerTransport::Webrtc).unwrap();
+            assert_eq!(granted.contains(&"desktop:preview"), allowed);
+            assert!(!granted.contains(&"desktop:stream"));
+            assert!(!granted.contains(&"desktop:control"));
         }
     }
 

@@ -475,7 +475,7 @@ cannot agree on a DMA-BUF layout. If initial import fails, the worker retries
 with system-memory input to the GPU converter. The worker retains the latest output
 surface for keyframe requests, allowing PipeWire to reclaim its input buffer.
 The encoder shares the capture VA display and receives a new timestamped
-`GstBuffer` header referencing the same NV12 memory. Bounded previews use a VA
+`GstBuffer` header referencing the same NV12 memory. Bounded video streams use a VA
 scaling pass when the captured pixel dimensions exceed the requested size.
 
 If VA capture or encoding fails for that source, the worker reopens the same
@@ -725,8 +725,8 @@ control. Active audio also reserves 24 kb/s for packet overhead and 16–128 kb/
 for Opus. Muting removes that subscriber's audio reservation. Shared video
 uses the smallest active video allocation, and shared audio uses the smallest
 allocation among listeners. Disconnecting removes both allocations. The
-encoder clamps video to its configured ceiling (including the 150 kb/s
-preview ceiling), with a 32 kb/s floor where the ceiling permits it. The
+encoder clamps video to its configured ceiling, with a 32 kb/s floor where
+the ceiling permits it. The
 transport floor remains 100 kb/s. The Android scrcpy source still sets its
 configured bitrate only at launch. The shared worker coalesces requests for
 keyframes at least 300 ms apart and retains a pending request across a pause.
@@ -776,26 +776,37 @@ The 150 ms threshold controls admission, not a hard end-to-end latency guarantee
 an already encoded IDR still needs to cross the available network. Framerate
 and resolution ladders remain outside this control loop.
 
-The Session's right-hand Desktops tab requests one silent, read-only stream per display
-with `fps: 1`, `bitrateBps: 150_000`, `maxWidth: 320`, and `maxHeight: 180`.
-Multiple viewers using the same negotiated codec reuse this preview's capture
-and encoder. A full-resolution viewer or a different codec uses a separate profile.
-Preview peers negotiate H.264 only, because HEVC and AV1 receive support varies
-across clients and platforms and a thumbnail must decode everywhere it is shown.
-The full viewer keeps the AV1 → HEVC → H.264 preference.
-Preview video elements use a dynamic native `video` tag so Vapor creates them in
-the active document instead of cloning them from an HTML template. This avoids
-the [iOS 27 WebKit MediaStream painting regression](https://bugs.webkit.org/show_bug.cgi?id=320979)
-where a template-cloned video can play and decode frames while remaining black.
-The production Vapor regression test covers element creation and stream binding;
-VDOM-only component tests do not exercise this creation path.
-It initially shows the Session's owning machine. Users can switch to all
-remote machines in the current Team; narrowing the scope closes the other peers.
-Offline machines, unavailable capture, and individual connection failures remain
-visible in the panel. Pausing, selecting another tab, or hiding the page closes
-its preview peers; returning resumes them. Leaving the Session disposes its
-machine adapters. Changing Sessions restores the Session-machine scope. Selecting
-a preview opens that display in the normal viewer without preview limits, with
+## Desktop thumbnails
+
+The Team overview and the Session's Desktops tab enumerate displays with
+`capabilities({ preview: true })`, skipping video encoder probes. Each visible
+card opens a read-only `preview` stream on the [Machine Mux](architecture.md#remote-webrtc-transport).
+All displays on a Machine share the same peer. The client sends a display ID
+and acknowledges each binary JPEG with `next`. The daemon sends only the latest
+changed frame on the bulk lane, with one frame outstanding per stream.
+
+Within one Machine registration, subscribers to a display share one capture
+worker and one in-memory JPEG. Native capture fits the screen within 320 × 180
+at up to 1 fps. Windows samples the monitor with Win32 `StretchBlt` so
+the interactive viewer can still claim DXGI Desktop Duplication for that
+output. An installed Windows desktop service must advertise preview support
+before its worker receives a JPEG request. macOS sizes the ScreenCaptureKit
+output, and Linux captures BGRA. The Rust `jpeg-encoder`
+library encodes at quality 75, retrying at 50 if needed to fit the 64 KiB
+message limit. The last subscriber releases capture. There is no audio, input
+channel or video encoder session. Encoded-only scrcpy and self screen bridges
+and hosts without JPEG support still allow the full viewer to open.
+
+Pausing, hiding the page, scrolling a card out of view or narrowing the
+Session's scope ends the relevant subscriptions. Changing Sessions restores
+the owning Machine scope. The client releases the idle peer after two seconds
+if a preview was the last stream to close. The Mux registry stops creating
+peers for thumbnails at 12 machines to leave room under the login limit of
+16 grants. Existing peers can still carry additional displays.
+
+### Opening a display
+
+Selecting a display opens the normal viewer with
 mouse/keyboard control and supported system audio enabled by default.
 Display, system audio, and control settings remain editable while connecting or
 streaming. Embedded browser viewers negotiate supported audio and a settings/input channel
@@ -1993,7 +2004,21 @@ Run a separate service-required smoke while the host is already locked to check
 fresh display discovery, capture startup, and input-controller attach/detach.
 Remove `Env:DESKFLEET_SMOKE_CAPTURE_SECONDS` afterward to restore the quick check.
 
-To verify preview scaling and frame pacing against a real desktop on Windows:
+To exercise live JPEG capture over a native WebRTC loopback, build the native
+addon and run the following on a supported host with a display. The smoke
+checks the JPEG envelope, dimensions and message limit, then disconnects the
+preview and checks that other streams survive. It saves no screen images.
+
+```powershell
+mise run native:debug
+$env:DESKFLEET_SMOKE_JPEG = "1"
+mise exec -- node --test --test-isolation=none apps/daemon/src/peers/mux-rtc.test.ts
+Remove-Item Env:DESKFLEET_SMOKE_JPEG
+```
+
+To verify bounded H.264 scaling and frame pacing against a real desktop on
+Windows, use the legacy video smoke profile. This exercises the media pipeline
+separately from the JPEG thumbnails.
 
 ```powershell
 $env:DESKFLEET_SMOKE_CAPTURE = "1"

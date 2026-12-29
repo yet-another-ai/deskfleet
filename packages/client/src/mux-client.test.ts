@@ -22,7 +22,7 @@ function fixture(capabilities: Record<string, unknown> = { mux: MUX_PROFILE, mux
   const central = {
     onEvent: (listener: (event: CentralEvent) => void) => { listeners.add(listener); return () => { listeners.delete(listener) } },
     machines: vi.fn(async () => [machine]),
-    createPeer: vi.fn(async () => ({ peerId: `peer-${++nextId}`, authorization: { expiresAt: new Date(Date.now() + 3_600_000).toISOString() }, iceServers: [], relayDeniedReason: "free_plan" })),
+    createPeer: vi.fn(async () => ({ peerId: `peer-${++nextId}`, authorization: { actions: ["desktop:preview"], expiresAt: new Date(Date.now() + 3_600_000).toISOString() }, iceServers: [], relayDeniedReason: "free_plan" })),
     offerPeer: vi.fn(async () => ({ sdp })), candidatePeer: vi.fn(async () => {}), closePeer: vi.fn(async () => {}),
   } as unknown as CentralApi
   const factory: MuxPeerFactory = vi.fn(async (_ice, events) => {
@@ -39,6 +39,71 @@ function fixture(capabilities: Record<string, unknown> = { mux: MUX_PROFILE, mux
   cleanup.push(() => registry.close())
   return { central, factory, registry, peers, machine, emit: (event: CentralEvent) => { for (const listener of listeners) listener(event) } }
 }
+
+test("two screens share one Mux grant and release it only after the final preview goes idle", async () => {
+  vi.useFakeTimers()
+  const f = fixture()
+  const [left, right] = await Promise.all([f.registry.open(target, "preview"), f.registry.open(target, "preview")])
+  expect(f.central.createPeer).toHaveBeenCalledExactlyOnceWith("team", "machine", "mux")
+  const jpeg = new Uint8Array(24_000).fill(42)
+  const frame = vi.fn()
+  right!.onData = frame
+  left!.close()
+  await f.peers[0]!.streams[1]!.send(jpeg)
+  await vi.advanceTimersByTimeAsync(3_000)
+  expect(frame).toHaveBeenCalledWith(jpeg)
+  expect(f.central.closePeer).not.toHaveBeenCalled()
+  right!.close()
+  await vi.advanceTimersByTimeAsync(3_000)
+  expect(f.central.closePeer).toHaveBeenCalledExactlyOnceWith("peer-1")
+})
+
+test("opening a terminal during preview retirement keeps the shared connection", async () => {
+  vi.useFakeTimers()
+  const f = fixture()
+  const preview = await f.registry.open(target, "preview")
+  preview!.close()
+  const terminal = await f.registry.open(target, "terminal")
+  await vi.advanceTimersByTimeAsync(3_000)
+  expect(terminal!.state).toBe("open")
+  expect(f.central.createPeer).toHaveBeenCalledOnce()
+  expect(f.central.closePeer).not.toHaveBeenCalled()
+})
+
+test("preview admission reclaims offscreen peers and leaves room for interactive use", async () => {
+  const f = fixture()
+  const machines = Array.from({ length: 14 }, (_, index) => ({ ...target, machineId: String(index) }))
+  for (const machine of machines) f.registry.observe({ ...f.machine, id: machine.machineId })
+  const streams = await Promise.all(machines.slice(0, 12).map(machine => f.registry.open(machine, "preview")))
+  await expect(f.registry.open(machines[12]!, "preview")).rejects.toThrow("Too many machines")
+  expect((await f.registry.open(machines[1]!, "preview"))!.state).toBe("open")
+  // Reclaiming an offscreen preview must not race a terminal reusing it.
+  streams[2]!.close()
+  const terminal = f.registry.open(machines[2]!, "terminal")
+  await expect(f.registry.open(machines[12]!, "preview")).rejects.toThrow("Too many machines")
+  expect((await terminal)!.state).toBe("open")
+  const release = Promise.withResolvers<void>()
+  vi.mocked(f.central.closePeer).mockReturnValueOnce(release.promise)
+  streams[0]!.close()
+  const replacement = f.registry.open(machines[12]!, "preview")
+  await new Promise(resolve => setTimeout(resolve, 0))
+  expect(f.central.closePeer).toHaveBeenCalledExactlyOnceWith("peer-1")
+  expect(f.central.createPeer).toHaveBeenCalledTimes(12)
+  release.resolve()
+  expect((await replacement)!.state).toBe("open")
+  expect((await f.registry.open(machines[13]!, "agent"))!.state).toBe("open")
+})
+
+test("a grant without preview access cannot send a new stream type on an existing terminal peer", async () => {
+  const f = fixture()
+  vi.mocked(f.central.createPeer).mockResolvedValueOnce({
+    peerId: "legacy", authorization: { actions: ["terminal:read"], expiresAt: new Date(Date.now() + 60_000).toISOString() } as never, iceServers: [],
+  })
+  const terminal = await f.registry.open(target, "terminal")
+  expect(await f.registry.open(target, "preview")).toBeUndefined()
+  expect(f.peers[0]!.streams.map(stream => stream.purpose)).toEqual(["terminal"])
+  expect(terminal!.state).toBe("open")
+})
 
 test("concurrent Agent, terminal views and files share one authorized peer, retaining independent streams", async () => {
   const f = fixture()

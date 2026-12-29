@@ -20,7 +20,7 @@ function identifier(value: unknown): string {
 function openRequest(value: unknown): LocalChannelOpen {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid message channel request")
   const input = value as Record<string, unknown>
-  if (input.purpose !== "agent" && input.purpose !== "terminal") throw new Error("Unsupported message channel purpose")
+  if (input.purpose !== "agent" && input.purpose !== "terminal" && input.purpose !== "preview") throw new Error("Unsupported message channel purpose")
   return { connectionId: identifier(input.connectionId), teamId: identifier(input.teamId), machineId: identifier(input.machineId), purpose: input.purpose }
 }
 

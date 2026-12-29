@@ -4,9 +4,9 @@ import { setTimeout as delay } from "node:timers/promises"
 import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
-import { createPeer, type NativePeer } from "@deskfleet/native"
+import { captureDisplays, createPeer, desktopPreviewSupported, type NativePeer } from "@deskfleet/native"
 import { MuxConnection } from "@deskfleet/client/mux/connection"
-import { MUX_LABELS, muxLane, type MuxLane } from "@deskfleet/protocol/mux"
+import { MUX_LABELS, MUX_MESSAGE_BYTES, muxLane, type MuxLane } from "@deskfleet/protocol/mux"
 import { FilesRpcClient } from "@deskfleet/client/files-rpc"
 import { FILE_CHUNK_BYTES } from "@deskfleet/protocol/files"
 import { AuthorizedPeers } from "./authorized-peers.ts"
@@ -75,6 +75,8 @@ test("native WebRTC carries multiple Agent and terminal streams on exactly four 
     await Promise.all([pumping, remoteAdding])
   })
   for (const label of Object.values(MUX_LABELS)) await client.createDataChannel(label)
+  const smoke = process.env.DESKFLEET_SMOKE_JPEG === "1"
+  if (smoke) assert.ok(await desktopPreviewSupported(), "JPEG smoke requires a supported capture backend")
   const now = Date.now()
   const authorization: PeerAuthorization = {
     peerId: "mux", serverId: "server", teamId: "team", purpose: "mux", transport: "webrtc",
@@ -83,6 +85,7 @@ test("native WebRTC carries multiple Agent and terminal streams on exactly four 
     issuedAt: new Date(now).toISOString(), expiresAt: new Date(now + 60_000).toISOString(),
     actions: ["agent:read", "agent:execute", "git:read", "terminal:read", "terminal:write", "files:read", "files:write"],
   }
+  if (smoke) authorization.actions.push("desktop:preview")
   const offer = await client.createOffer()
   const answer = await server.offer({ peerId: "mux", sdp: offer, authorization, iceServers: [] })
   await client.acceptAnswer(answer.sdp)
@@ -109,6 +112,10 @@ test("native WebRTC carries multiple Agent and terminal streams on exactly four 
     throw new Error("Timed out waiting for native Mux data")
   }
   await until(() => opened.size === 4)
+  if (!smoke) {
+    // The original Mux actions alone do not grant read-only display access.
+    await assert.rejects(mux.open("preview").ready, /Peer grant does not allow this stream/u)
+  }
   let unblockBulk!: () => void, bulkStarted = false
   const bulkGate = new Promise<void>(resolve => { unblockBulk = resolve })
   const files = new FilesRpcClient(async (receive, failed) => {
@@ -159,6 +166,32 @@ test("native WebRTC carries multiple Agent and terminal streams on exactly four 
   // Agent requests or another terminal's replay/ready transition.
   unblockBulk()
   assert.deepEqual(Buffer.concat((await downloaded).map(reply => Buffer.from(reply.data!))), contents)
+  if (smoke) {
+    const [display] = await captureDisplays()
+    assert.ok(display, "JPEG smoke requires a live display")
+    const preview = mux.open("preview")
+    let jpeg: Buffer | undefined
+    preview.onData = data => {
+      if (typeof data === "string") throw new Error("Expected binary JPEG")
+      jpeg = Buffer.from(data)
+    }
+    await preview.ready
+    await preview.send(JSON.stringify({ displayId: display.id }))
+    await until(() => !!jpeg || preview.state === "closed")
+    if (preview.error) throw preview.error
+    assert.ok(jpeg && jpeg.byteLength <= MUX_MESSAGE_BYTES)
+    assert.equal(jpeg.readUInt16BE(), 0xffd8)
+    assert.equal(jpeg.readUInt16BE(jpeg.length - 2), 0xffd9)
+    const header = jpeg.indexOf(Buffer.of(0xff, 0xc0))
+    assert.ok(header > 0)
+    const height = jpeg.readUInt16BE(header + 5), width = jpeg.readUInt16BE(header + 7)
+    assert.ok(width > 0 && width <= 320 && height > 0 && height <= 180)
+    t.diagnostic(`JPEG over Mux: ${width}x${height}, ${jpeg.length} bytes`)
+    await preview.send("next")
+    assert.equal(await server.closeDesktopPeers(), 1)
+    await until(() => preview.state === "closed")
+    assert.equal(terminal.state, "open")
+  }
   first.close()
   await second.send(rpc(3, "_deskfleet/session/list"))
   await until(() => replies[1]!.some(value => value.id === 3))

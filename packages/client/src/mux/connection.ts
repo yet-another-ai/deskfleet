@@ -107,6 +107,8 @@ export class MuxStream {
 
 /** Four physical lanes, bounded logical streams, and consumption-based receive credit. */
 export class MuxConnection {
+  /** Last logical stream retired while the physical peer is still open. */
+  onIdle?: (lastPurpose: MuxPurpose) => void
   readonly #options: MuxConnectionOptions
   readonly #streams = new Map<number, StreamState>()
   readonly #pumping = new Set<MuxDataLane>()
@@ -398,6 +400,7 @@ export class MuxConnection {
     for (const job of state.outgoing) job.reject(error ?? new Error(CLOSED))
     state.outgoing = []; state.incoming.clear()
     state.stream.closed(error)
+    if (!this.#closed && !this.#streams.size) this.onIdle?.(state.stream.purpose)
   }
 
   close(error?: Error): void {

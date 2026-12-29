@@ -31,6 +31,8 @@ export function parseMachineRequest(method: string, value: unknown): MachineRequ
       validateCatalogParams(method, params)
       break
     case "capabilities":
+      if (params.preview !== undefined && typeof params.preview !== "boolean") throw new Error("Invalid desktop preview flag")
+      break
     case "androidEmulatorList":
     case "systemStatus":
     case "terminalList":

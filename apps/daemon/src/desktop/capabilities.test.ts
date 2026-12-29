@@ -33,6 +33,16 @@ test("desktop capabilities keep codecs attached to each display's GPU", async ()
   ])
 })
 
+test("preview discovery enumerates displays without probing encoders, audio or control", async () => {
+  const display = { id: 7, name: "DP-2", width: 2560, height: 1440, refreshRateHz: 60 }
+  const unexpected = () => assert.fail("Preview discovery should only enumerate displays")
+  const result = await desktopCapabilities({
+    captureDisplays: async () => [display],
+    supportedVideoCodecs: unexpected, desktopAudioSupported: unexpected, secureAttentionSupported: unexpected,
+  }, true)
+  assert.deepEqual(result, { displays: [{ ...display, codecs: [] }], audio: false })
+})
+
 test("display names and user numbers do not replace capture IDs during codec discovery", async () => {
   const displays = [
     { id: 65537, name: "Dell U2723QE (DISPLAY1)", displayNumber: 1, width: 3840, height: 2160, refreshRateHz: 60 },

@@ -9,6 +9,7 @@ import type { LocalPeerGrant, MachineCredentials, PeerAuthorization, PeerOffer, 
 import { TerminalChannel } from "../terminals/channel.ts"
 import { TERMINAL_CHANNEL } from "@deskfleet/protocol/terminal"
 import { DESKTOP_ERROR_DRAIN_TIMEOUT_MS, DesktopInputChannel } from "../desktop/input.ts"
+import { DesktopPreviews, type PreviewPermissions } from "../desktop/preview.ts"
 import { acceptDesktopInput, answerDesktopInput } from "@deskfleet/protocol/desktop-input"
 import type { TerminalSessions } from "../terminals/terminals.ts"
 import { FilesChannel, fileAction } from "../files/channel.ts"
@@ -43,6 +44,7 @@ interface AuthorizedChannels {
 interface RegistrationDesktopStreams {
   scope: string
   pool?: DesktopStreamPool
+  previews?: DesktopPreviews
 }
 
 interface AuthorizedPeer extends AuthorizedChannels {
@@ -108,6 +110,7 @@ export class AuthorizedPeers {
   readonly #signal: (peerId: string, event: PeerSignal) => void
   readonly #now: () => number
   readonly #desktopErrorDrainMs: number
+  readonly #desktopPermissions?: PreviewPermissions
   readonly #onDesktopViewersChanged?: (active: number) => void
   readonly #onDesktopControllersChanged?: (controllers: ActiveDesktopController[]) => void
   readonly #peers = new Map<string, AuthorizedPeer>()
@@ -127,6 +130,7 @@ export class AuthorizedPeers {
     superAgentFeedback?: AgentChannelSessions["superAgentFeedback"]
     signal: (peerId: string, event: PeerSignal) => void; now?: () => number
     desktopErrorDrainMs?: number
+    desktopPermissions?: PreviewPermissions
     authorizeMcpPorts?: () => Promise<void>
     onDesktopViewersChanged?: (active: number) => void
     onDesktopControllersChanged?: (controllers: ActiveDesktopController[]) => void
@@ -148,6 +152,7 @@ export class AuthorizedPeers {
     }
     this.#now = options.now ?? Date.now
     this.#desktopErrorDrainMs = options.desktopErrorDrainMs ?? DESKTOP_ERROR_DRAIN_TIMEOUT_MS
+    this.#desktopPermissions = options.desktopPermissions
     this.#onDesktopControllersChanged = options.onDesktopControllersChanged
   }
 
@@ -250,7 +255,7 @@ export class AuthorizedPeers {
       release,
       authorization: structuredClone(params.authorization), native, remoteSdp: params.sdp,
       audioOffered: purpose === "desktop" ? (params.options?.audio ?? false) : undefined,
-      desktopStreams: purpose === "desktop" ? this.#desktopStreams : undefined,
+      desktopStreams: purpose === "desktop" || purpose === "mux" ? this.#desktopStreams : undefined,
       timer: setTimeout(() => { void this.close(params.peerId).catch(error => console.error("Expired peer cleanup failed", error)) }, Date.parse(params.authorization.expiresAt) - this.#now()),
     }
     owned.timer.unref()
@@ -275,8 +280,13 @@ export class AuthorizedPeers {
           const permissions = this.#live(params.peerId).authorization.actions
           const required: Record<MuxPurpose, string[]> = {
             agent: ["agent:read"], terminal: ["terminal:read", "terminal:write"], files: ["files:read", "files:write"],
+            preview: ["desktop:preview"],
           }
           if (!required[stream.purpose].some(action => permissions.includes(action))) throw new Error("Peer grant does not allow this stream")
+          if (stream.purpose === "preview") {
+            const previews = owned.desktopStreams!.previews ??= new DesktopPreviews(this.#desktopPermissions)
+            return previews.open(stream)
+          }
           const failed = (error: unknown) => stream.close(error instanceof Error ? error : new Error(String(error)))
           const channels = this.#channels(params.peerId, owned, (data, isString, lane) => stream.send(isString ? data.toString("utf8") : data, lane), failed, stream.purpose)
           return {
@@ -628,15 +638,17 @@ export class AuthorizedPeers {
     return release
   }
 
-  /** Emergency stop: close every desktop peer, including previews and pending starts. */
+  /** Emergency stop includes pending previews, preserving unrelated Mux streams. */
   async closeDesktopPeers(): Promise<number> {
-    const ids = [...this.#peers.values()]
-      .filter(peer => peer.authorization.purpose === "desktop")
-      .map(peer => peer.authorization.peerId)
-    const results = await Promise.allSettled(ids.map(id => this.close(id)))
+    const results = await Promise.allSettled([...this.#peers.values()].map(async peer => {
+      if (peer.mux) return peer.mux.closePreviews()
+      if (peer.authorization.purpose !== "desktop") return 0
+      await this.close(peer.authorization.peerId)
+      return 1
+    }))
     const failures = results.flatMap(result => result.status === "rejected" ? [result.reason] : [])
     if (failures.length) throw new AggregateError(failures, "Failed to close remote desktop peers")
-    return ids.length
+    return results.reduce((count, result) => count + (result.status === "fulfilled" ? result.value : 0), 0)
   }
 
   async closeAll(): Promise<void> {

@@ -95,6 +95,23 @@ pub fn connect() -> io::Result<Option<Pipe>> {
     Ok(Some(pipe))
 }
 
+/// Discover JPEG support without launching a privileged worker or opening a display.
+/// Older brokers reply with an unknown-operation error. Only an absent service
+/// allows capture in the local process.
+pub fn preview_supported() -> io::Result<bool> {
+    let Some(pid) = super::install::service_pid()? else {
+        return Ok(true);
+    };
+    if pid == 0 {
+        return Ok(false);
+    }
+    let mut broker = Pipe::open(BROKER_PIPE, pid)?;
+    broker.write_all(b"DF\x03")?;
+    let reply: BrokerReply = read_json(&mut broker)?;
+    broker.write_all(&[1])?;
+    Ok(reply.error.is_none() && reply.worker.is_none())
+}
+
 /// Ask the actual SCM service to deliver Ctrl+Alt+Del to this console session.
 pub fn send_secure_attention() -> io::Result<()> {
     let pid = super::install::service_pid()?
@@ -194,6 +211,10 @@ fn admission(pipe: &mut Pipe, workers: &Workers) -> io::Result<Admission> {
     }
     let identity = pipe_client(pipe.handle())?;
     require_console(&identity)?;
+    if signature[2] == 3 {
+        // The worker is a copy of this executable and supports PreviewStart.
+        return Ok(Admission::Success);
+    }
     if signature[2] == 2 {
         impersonate(pipe.handle(), super::sas::send)?;
         return Ok(Admission::Success);

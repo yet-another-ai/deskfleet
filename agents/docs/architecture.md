@@ -1592,6 +1592,7 @@ created on demand.
 | File browsing, transfer, and Agent file references | Authorized files stream on the shared Mux peer, or a legacy files WebRTC DataChannel |
 | Client and machine-hosted Agent loopback TCP forwarding | Independently authorized ports WebRTC DataChannel; byte transport stays in Rust |
 | Desktop video/audio | WebRTC media tracks |
+| Desktop thumbnails | Read-only JPEG streams on the shared Machine Mux bulk channel |
 | Desktop input | WebRTC DataChannel |
 | Local discovery, host setup, and enrollment | Authenticated IPC; discovery credentials do not authorize Team resources |
 
@@ -1661,7 +1662,7 @@ cover both transports.
 ### Remote WebRTC transport
 
 For clients, API servers, and daemons supporting `fixed4-v1`, Agent/Git,
-terminals, and files share one PeerConnection per authenticated backend login,
+terminals, files, and supported desktop previews share one PeerConnection per authenticated backend login,
 Team, and Machine. Four reliable, ordered DataChannels are negotiated once:
 
 | Lane | Responsibility |
@@ -1669,7 +1670,7 @@ Team, and Machine. Four reliable, ordered DataChannels are negotiated once:
 | Control | Logical stream open/close and consumption credits |
 | Terminal | Terminal requests, readiness, and live output |
 | Agent | ACP requests, replies, and Session notifications |
-| Bulk | File frames and terminal history replay |
+| Bulk | File frames, terminal history replay, and JPEG thumbnails |
 
 The [Mux engine](../../packages/client/src/mux/connection.ts) supplies independent
 logical streams with bounded queues, receive credits (128 KiB for Agent and
@@ -1880,7 +1881,8 @@ Each Session's right-hand window group includes a Desktops tab beside Changes.
 Its default scope comes from that Session's owning machine, independently of
 account navigation or the new-session workspace selection. Users can switch to
 all remote machines in the current Team. It discovers their displays and opens
-independent, read-only preview peers at up to 320 x 180 and 1 fps. Panel-owned
+read-only [JPEG preview streams](media.md#desktop-thumbnails) for visible displays
+at up to 320 x 180 and 1 fps. Panel-owned
 adapters retain explicit Team and Machine scope without opening workspace
 catalogs. Inactive or hidden tabs and paused previews stop their streams; closing
 the Session releases its adapters. Changing Sessions resets the scope. The compact
@@ -1912,7 +1914,7 @@ by concurrent reads without a background polling service.
 The sidebar's Remote desktop capsule opens an independent, Team-wide overview.
 It defaults to a single responsive grid of every remote machine's displays, with
 the machine name on each thumbnail. Like the Session previews, it excludes the
-viewing Electron client's own machine and uses silent, read-only preview peers.
+viewing Electron client's own machine and uses silent, read-only JPEG previews.
 The overview owns its adapters without opening the other machines' catalogs;
 pausing or hiding the page stops streams, and leaving it releases the adapters.
 Opening a display on another machine keeps the overview in navigation history.

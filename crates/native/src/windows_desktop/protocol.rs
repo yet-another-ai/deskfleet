@@ -20,6 +20,10 @@ const MAX_PACKETS: usize = 256;
 pub(super) enum Request {
     Displays,
     AudioSupported,
+    PreviewStart {
+        display_id: u32,
+    },
+    PreviewPoll,
     Codecs {
         display_id: u32,
     },
@@ -130,6 +134,9 @@ pub(super) enum Reply {
     AudioSupported {
         supported: bool,
     },
+    Preview {
+        length: usize,
+    },
     Codecs {
         codecs: Vec<String>,
     },
@@ -172,6 +179,30 @@ pub(super) fn read_json<T: DeserializeOwned>(reader: &mut impl Read) -> io::Resu
     let mut data = vec![0; length];
     reader.read_exact(&mut data)?;
     serde_json::from_slice(&data).map_err(|error| invalid(error.to_string()))
+}
+
+pub(super) fn write_preview(writer: &mut impl Write, jpeg: Option<&[u8]>) -> io::Result<()> {
+    let bytes = jpeg.unwrap_or_default();
+    write_json(
+        writer,
+        &Reply::Preview {
+            length: bytes.len(),
+        },
+    )?;
+    writer.write_all(bytes)?;
+    writer.flush()
+}
+
+pub(super) fn read_preview(reader: &mut impl Read, length: usize) -> io::Result<Option<Vec<u8>>> {
+    if length == 0 {
+        return Ok(None);
+    }
+    if length > crate::media::preview::MAX_JPEG_BYTES {
+        return Err(invalid("desktop preview exceeds its limit"));
+    }
+    let mut bytes = vec![0; length];
+    reader.read_exact(&mut bytes)?;
+    Ok(Some(bytes))
 }
 
 fn validate_packets(packets: &[PacketInfo]) -> io::Result<()> {
@@ -267,6 +298,25 @@ fn invalid(message: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> io::
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    #[test]
+    fn jpeg_preview_preserves_binary_framing_and_rejects_oversized_frames() {
+        let mut wire = Vec::new();
+        write_preview(&mut wire, None).unwrap();
+        let bytes = [0xff, 0xd8, 0, 0xff, 0xd9];
+        write_preview(&mut wire, Some(&bytes)).unwrap();
+        let mut reader = Cursor::new(wire);
+        for expected in [None, Some(bytes.to_vec())] {
+            let Reply::Preview { length } = read_json(&mut reader).unwrap() else {
+                panic!("expected JPEG metadata");
+            };
+            assert_eq!(read_preview(&mut reader, length).unwrap(), expected);
+        }
+        assert_eq!(
+            read_preview(&mut reader, 65_537).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+    }
 
     #[test]
     fn binary_video_and_audio_roundtrip_in_playback_order() {

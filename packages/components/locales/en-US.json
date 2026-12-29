@@ -1852,6 +1852,7 @@
     "displayCount": "{count} displays",
     "display": "Display {id}",
     "openDisplay": "Open {machine}, {display}",
+    "previewUnavailable": "Preview unavailable",
     "connecting": "Connecting preview…"
   },
   "desktop": {

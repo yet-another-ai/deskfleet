@@ -14,6 +14,7 @@ import { AuthorizedPeers, type LocalPeerSink } from "../peers/authorized-peers.t
 import { centralUrl, type CentralStatus, type LocalPeerGrant, type MachineCredentials, type MachineEnrollment, type PeerOffer, type ServerMessage } from "@deskfleet/protocol/central"
 import { CentralSync } from "./sync.ts"
 import type { ControlPeers } from "../control/server.ts"
+import type { PreviewPermissions } from "../desktop/preview.ts"
 import { desktopErrorReason, type ActiveDesktopController, type IceCandidate } from "@deskfleet/protocol/control"
 import { validateRelayedDesktopStart } from "../control/request.ts"
 import type { MachineOperations } from "../machine/operations.ts"
@@ -77,7 +78,11 @@ export class CentralClient {
   readonly #remoteMcp?: RemoteMcp
   readonly #transport?: CentralTransport
 
-  constructor(directory: string, operations: MachineOperations, peers: ControlPeers, shutdownTimeoutMs = 5_000, remoteMcp?: RemoteMcp, centralTransport?: CentralTransport, superAgent?: SuperHandler, superAgentFeedback?: SuperFeedbackSubscribeHandler, lifecycle?: { onDesktopControllersChanged?: (controllers: ActiveDesktopController[]) => void; onDesktopViewersChanged?: (active: number) => void }) {
+  constructor(directory: string, operations: MachineOperations, peers: ControlPeers, shutdownTimeoutMs = 5_000, remoteMcp?: RemoteMcp, centralTransport?: CentralTransport, superAgent?: SuperHandler, superAgentFeedback?: SuperFeedbackSubscribeHandler, lifecycle?: {
+    onDesktopControllersChanged?: (controllers: ActiveDesktopController[]) => void
+    onDesktopViewersChanged?: (active: number) => void
+    desktopPermissions?: PreviewPermissions
+  }) {
     this.#remoteMcp = remoteMcp
     this.#transport = centralTransport
     this.#shutdownTimeoutMs = shutdownTimeoutMs
@@ -90,6 +95,7 @@ export class CentralClient {
       signal: (peerId, event) => this.#send({ type: "peerEvent", peerId, event }),
       onDesktopControllersChanged: lifecycle?.onDesktopControllersChanged,
       onDesktopViewersChanged: lifecycle?.onDesktopViewersChanged,
+      desktopPermissions: lifecycle?.desktopPermissions,
     })
     this.#sync = new CentralSync(operations.agents, operations.catalog, operations.providers, (path, body, signal) => this.#http(path, body, signal), undefined, operations.schedules, operations.providerUpdates, !!superAgent,
       async ids => JSON.parse(await operations.agents.journal.native.agentSyncIndex(ids)))

@@ -21,6 +21,14 @@ impl From<desktop_access::DesktopAccess> for LinuxDesktopAccess {
     }
 }
 
+/// Check whether the selected desktop can supply unencoded preview frames.
+#[napi]
+pub async fn desktop_preview_supported() -> Result<bool> {
+    desktop_access::preview_supported()
+        .await
+        .map_err(native_error)
+}
+
 /// Probe native desktop support without opening an authorization dialog.
 #[napi]
 pub async fn desktop_supported() -> Result<bool> {

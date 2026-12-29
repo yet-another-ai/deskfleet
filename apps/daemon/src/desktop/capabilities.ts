@@ -14,8 +14,11 @@ export async function desktopCapabilities(
     secureAttentionSupported: typeof secureAttentionSupported
     desktopAudioSupported?: typeof desktopAudioSupported
   } = { captureDisplays, supportedVideoCodecs, secureAttentionSupported, desktopAudioSupported },
+  preview = false,
 ): Promise<DesktopCapabilities> {
   const displays = await native.captureDisplays()
+  // JPEG previews never negotiate audio, control or a video encoder.
+  if (preview) return { displays: displays.map(display => ({ ...display, codecs: [] })), audio: false }
   const secureAttention = native.secureAttentionSupported().catch(error => {
     console.error("Secure attention capability probe failed", error)
     return false

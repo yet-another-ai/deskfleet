@@ -20,8 +20,8 @@ export class AuthorizedMux {
   readonly #authorize: () => void
   readonly #connection: MuxConnection
   readonly #opened = new Map<MuxLane, ReturnType<typeof opened>>()
-  readonly #handlers = new Map<number, MuxHandler>()
-  readonly #closing = new Set<Promise<void>>()
+  readonly #handlers = new Map<MuxStream, MuxHandler>()
+  readonly #closing = new Map<MuxStream, Promise<void>>()
   #closed = false
 
   constructor(options: {
@@ -39,12 +39,12 @@ export class AuthorizedMux {
       accept: stream => {
         this.#authorize()
         const handler = options.create(stream)
-        this.#handlers.set(stream.id, handler)
+        this.#handlers.set(stream, handler)
         stream.onData = data => {
           this.#authorize()
           handler.receive(data)
         }
-        stream.onClose = () => { this.#closeHandler(stream.id) }
+        stream.onClose = () => { this.#closeHandler(stream) }
       },
       failed: options.failed,
     })
@@ -69,17 +69,30 @@ export class AuthorizedMux {
     await this.#peer.sendData(MUX_LABELS[lane], Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength), true)
   }
 
-  #closeHandler(id: number): void {
-    const handler = this.#handlers.get(id)
+  #closeHandler(stream: MuxStream): void {
+    const handler = this.#handlers.get(stream)
     if (!handler) return
-    this.#handlers.delete(id)
+    this.#handlers.delete(stream)
     const pending = Promise.resolve().then(() => handler.close())
-    this.#closing.add(pending)
+    this.#closing.set(stream, pending)
     // Cleanup belongs to the retired stream. Report it without failing siblings,
     // and retain the rejection for the eventual peer cleanup barrier.
-    void pending.then(() => this.#closing.delete(pending), error => {
+    void pending.then(() => this.#closing.delete(stream), error => {
       if (!this.#closed) console.error("Mux stream cleanup failed", error)
     })
+  }
+
+  async closePreviews(): Promise<number> {
+    const previews = [...this.#handlers.keys()].filter(stream => stream.purpose === "preview")
+    for (const stream of previews) stream.close(new Error("Desktop preview disconnected by host"))
+    await this.#waitForCleanup(previews)
+    return previews.length
+  }
+
+  async #waitForCleanup(streams: Iterable<MuxStream>): Promise<void> {
+    const results = await Promise.allSettled(Array.from(streams, stream => this.#closing.get(stream)))
+    const failures = results.flatMap(result => result.status === "rejected" ? [result.reason] : [])
+    if (failures.length) throw new AggregateError(failures, "Failed to close Mux streams")
   }
 
   async close(): Promise<void> {
@@ -88,10 +101,8 @@ export class AuthorizedMux {
       const error = new Error("Mux peer closed")
       for (const ready of this.#opened.values()) ready.reject(error)
       this.#connection.close(error)
-      for (const id of this.#handlers.keys()) this.#closeHandler(id)
+      for (const stream of this.#handlers.keys()) this.#closeHandler(stream)
     }
-    const results = await Promise.allSettled(this.#closing)
-    const failures = results.flatMap(result => result.status === "rejected" ? [result.reason] : [])
-    if (failures.length) throw new AggregateError(failures, "Failed to close Mux streams")
+    await this.#waitForCleanup(this.#closing.keys())
   }
 }

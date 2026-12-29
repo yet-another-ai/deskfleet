@@ -120,7 +120,7 @@ async function capture(this: AgentJournal, cursors: Record<string, HistoryCursor
 }
 
 test("catalog publication reports runtime desktop support and updates after authorization changes", async t => {
-  let desktop = false
+  let desktop = false, preview = false
   const agents = { onEvent: () => () => {}, journal: { id: journalIds(), list: async () => [] } } as unknown as AgentSessions
   const githubBranches = [{ sessionId: "1", repositories: [{ repository: "owner/repo", headRepository: "owner/repo", branch: "feature" }] }]
   const catalog = { snapshot: async () => ({ githubBranches }), onChange: () => () => {} } as unknown as DaemonCatalog
@@ -129,16 +129,20 @@ test("catalog publication reports runtime desktop support and updates after auth
   const sync = new CentralSync(agents, catalog, providers, async (_path, body) => {
     assert.deepEqual((body as { snapshot: unknown }).snapshot, { githubBranches })
     assert.equal((body as { capabilities: { mux: string } }).capabilities.mux, "fixed4-v1")
+    assert.equal((body as { capabilities: { desktopPreview?: string } }).capabilities.desktopPreview, preview ? "jpeg-v1" : undefined)
     assert.equal("muxServer" in (body as { capabilities: object }).capabilities, false, "only the backend advertises its own support")
     published.push((body as { capabilities: { desktop: boolean } }).capabilities.desktop)
-  }, async () => desktop)
+  }, async probe => probe ? preview : desktop)
   t.after(() => sync.close())
   sync.enable()
   await sync.flush()
   desktop = true
   sync.changed()
   await sync.flush()
-  assert.deepEqual(published, [false, true])
+  preview = true
+  sync.changed()
+  await sync.flush()
+  assert.deepEqual(published, [false, true, true])
 })
 
 test("catalog revisions are allocated before capture and advance through retries and synchronization restart", async t => {

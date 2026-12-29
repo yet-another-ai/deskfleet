@@ -14,6 +14,8 @@ use pipeline::{CaptureBatch, CapturePipeline};
 pub(crate) mod budget;
 use budget::CaptureBudget;
 mod keyframes;
+pub(crate) mod preview;
+pub use preview::DesktopPreview;
 mod shared;
 pub use shared::{DesktopStream, DesktopStreamPool};
 
@@ -276,18 +278,22 @@ impl DesktopConfig {
         let (Some(max_width), Some(max_height)) = (self.max_width, self.max_height) else {
             return (width, height);
         };
-        let width = u64::from(width.max(2));
-        let height = u64::from(height.max(2));
-        let max_width = u64::from(max_width).min(width);
-        let max_height = u64::from(max_height).min(height);
-        let (width, height) = if max_width * height <= max_height * width {
-            (max_width, height * max_width / width)
-        } else {
-            (width * max_height / height, max_height)
-        };
-        // Each result is bounded by its original u32 input.
-        (((width as u32) & !1).max(2), ((height as u32) & !1).max(2))
+        fit_dimensions(width, height, max_width, max_height)
     }
+}
+
+fn fit_dimensions(width: u32, height: u32, max_width: u32, max_height: u32) -> (u32, u32) {
+    let width = u64::from(width.max(2));
+    let height = u64::from(height.max(2));
+    let max_width = u64::from(max_width).min(width);
+    let max_height = u64::from(max_height).min(height);
+    let (width, height) = if max_width * height <= max_height * width {
+        (max_width, height * max_width / width)
+    } else {
+        (width * max_height / height, max_height)
+    };
+    // Each result is bounded by its original u32 input.
+    (((width as u32) & !1).max(2), ((height as u32) & !1).max(2))
 }
 
 #[derive(Clone)]

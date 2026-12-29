@@ -1,10 +1,10 @@
 import { join } from "node:path"
-import type { AndroidEmulatorInfo, DesktopStreamPool, DisplayInfo, LocalApplication, LocalNetworkAccessRequest, NativeCatalog, NativeInfo, NativePeer, NativeTerminal, NotificationPermission, PeerConfig, SystemStatus, TerminalConfig, LinuxDesktopAccess } from "./bindings.d.ts"
+import type { AndroidEmulatorInfo, DesktopPreview, DesktopStreamPool, DisplayInfo, LocalApplication, LocalNetworkAccessRequest, NativeCatalog, NativeInfo, NativePeer, NativeTerminal, NotificationPermission, PeerConfig, SystemStatus, TerminalConfig, LinuxDesktopAccess } from "./bindings.d.ts"
 import type { NatTestResult } from "./bindings.d.ts"
 import type { NativeSpeech, NativeSpeechStatus } from "./bindings.d.ts"
 import type { NativeKeepAwakeOutcome, NativeKeepAwakeRequest } from "./bindings.d.ts"
 
-export type { AndroidEmulatorInfo, DesktopConfig, DesktopStreamPool, DisplayInfo, IceCandidate, IceServer, MediaFailure, NativeInfo, NativePeer, NativeTerminal, NotificationPermission, PeerConfig, PeerEvent, TerminalConfig, TerminalEvent, VideoCodec, LinuxDesktopAccess } from "./bindings.d.ts"
+export type { AndroidEmulatorInfo, DesktopConfig, DesktopPreview, DesktopStreamPool, DisplayInfo, IceCandidate, IceServer, MediaFailure, NativeInfo, NativePeer, NativeTerminal, NotificationPermission, PeerConfig, PeerEvent, TerminalConfig, TerminalEvent, VideoCodec, LinuxDesktopAccess } from "./bindings.d.ts"
 export type { CatalogDirectory, CatalogSnapshot, CatalogWorkspace, CatalogWorkspaceSession, CatalogWorktree, NativeCatalog } from "./bindings.d.ts"
 export type { SystemStatus } from "./bindings.d.ts"
 export type { LocalApplication, LocalApplicationKind } from "./bindings.d.ts"
@@ -90,6 +90,10 @@ export function createPeer(config: PeerConfig = {}): Promise<NativePeer> {
 /** Allocate a registration's sharing pool without starting capture. */
 export function createDesktopStreamPool(): DesktopStreamPool {
   return new (bindings ??= loadBindings()).DesktopStreamPool()
+}
+
+export function createDesktopPreview(displayId: number): DesktopPreview {
+  return new (bindings ??= loadBindings()).DesktopPreview(displayId)
 }
 
 export function createTerminal(config: TerminalConfig): Promise<NativeTerminal> {
@@ -221,6 +225,11 @@ export function waitLinuxDesktopAccessChange(seen: number): Promise<number | nul
 /** Close the daemon's Linux desktop access resources. */
 export function closeLinuxDesktopAccess(): Promise<void> {
   return (bindings ??= loadBindings()).closeLinuxDesktopAccess()
+}
+
+/** Check whether the selected desktop can supply unencoded preview frames. */
+export function desktopPreviewSupported(): Promise<boolean> {
+  return (bindings ??= loadBindings()).desktopPreviewSupported()
 }
 
 /** Discover platform desktop support without opening a consent dialog. */

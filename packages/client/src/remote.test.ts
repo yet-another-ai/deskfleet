@@ -159,7 +159,36 @@ test("native desktop opens the adapter's authorized machine and outlives rendere
   expect(open).toHaveBeenCalledOnce()
 })
 
-test("desktop preview settings reach the authorized peer HTTP start without the local session ID", async () => {
+test("desktop previews subscribe and acknowledge JPEGs through main without creating desktop peers", async () => {
+  let deliver!: (event: LocalChannelEvent) => void
+  const bridge: LocalChannelsApi = {
+    open: vi.fn(async () => {}), send: vi.fn(async () => {}), close: vi.fn(async () => {}),
+    onEvent(listener) { deliver = listener; return () => {} },
+  }
+  const f = fixture({ platform: "win32", muxChannels: bridge })
+  expect(f.remote.api.desktop.preview).toBeUndefined()
+  f.remote.updateMachine({ ...f.machine, online: true, capabilities: {
+    desktop: true, desktopPreview: "jpeg-v1", mux: "fixed4-v1", muxServer: "fixed4-v1",
+  } })
+  await f.remote.api.desktop.capabilities({ preview: true })
+  expect(f.rpc).toHaveBeenCalledWith("team2", "central7", "capabilities", { preview: true })
+  const frame = vi.fn(), failure = vi.fn()
+  const stop = f.remote.api.desktop.preview!(4, frame, failure)
+  await vi.waitFor(() => expect(bridge.send).toHaveBeenCalledOnce())
+  const [request] = vi.mocked(bridge.open).mock.calls[0]!
+  expect(request).toMatchObject({ teamId: "team2", machineId: "central7", purpose: "preview" })
+  expect(bridge.send).toHaveBeenCalledWith(request.connectionId, JSON.stringify({ displayId: 4 }))
+  const data = Uint8Array.of(255, 216, 255, 217)
+  deliver({ connectionId: request.connectionId, kind: "message", data })
+  expect(frame).toHaveBeenCalledWith(data)
+  expect(bridge.send).toHaveBeenLastCalledWith(request.connectionId, "next")
+  stop()
+  expect(bridge.close).toHaveBeenCalledExactlyOnceWith(request.connectionId)
+  expect(failure).not.toHaveBeenCalled()
+  expect(f.central.createPeer).not.toHaveBeenCalled()
+})
+
+test("bounded desktop settings reach the authorized peer HTTP start without the local session ID", async () => {
   const f = offerHttpFixture()
   const client = new HttpCentralClient({ account: { serverUrl: "https://fleet.example", token: "application-token" }, persist: async () => {}, authorize: async () => {}, fetch: f.fetch })
   disposers.push(() => client.dispose())

@@ -13,6 +13,7 @@ import { SessionDefaultsStore } from "../agent/session-defaults.ts"
 import { AgentSessions } from "../agent/sessions.ts"
 import { CentralClient } from "../central/client.ts"
 import type { ControlPeers } from "../control/server.ts"
+import type { PreviewPermissions } from "../desktop/preview.ts"
 import { DaemonCatalog } from "../machine/catalog.ts"
 import { readDefaultShell, readRemoteAgentSettings } from "../machine/host-settings.ts"
 import { MachineOperations } from "../machine/operations.ts"
@@ -40,7 +41,8 @@ import { WorktreeCleanup } from "../worktrees/cleanup.ts"
 
 export interface MachineOptions {
   peers: ControlPeers
-  capabilities: () => Promise<DesktopCapabilities>
+  capabilities: (preview?: boolean) => Promise<DesktopCapabilities>
+  desktopPermissions?: PreviewPermissions
   agentProvider?: AgentProvider
   superRoute?: typeof routeSuperMessage
   agentQuotas?: AgentQuotaAuthority
@@ -421,6 +423,7 @@ export function createMachineContainer(
         {
           onDesktopControllersChanged: options.onDesktopControllersChanged,
           onDesktopViewersChanged: () => options.desktopViewersChanged?.(),
+          desktopPermissions: options.desktopPermissions,
         },
       ))
       dependsOn.centralFinalizer.attach(value)

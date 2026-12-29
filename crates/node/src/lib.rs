@@ -23,9 +23,9 @@ pub use catalog::{
 };
 pub use credential_pipe::{NativeCredentialPipe, create_credential_pipe, windows_askpass_launcher};
 pub use desktop_access::{
-    LinuxDesktopAccess, check_linux_desktop_access, close_linux_desktop_access, desktop_supported,
-    linux_desktop_backend, request_linux_desktop_access, secure_attention_supported,
-    wait_linux_desktop_access_change,
+    LinuxDesktopAccess, check_linux_desktop_access, close_linux_desktop_access,
+    desktop_preview_supported, desktop_supported, linux_desktop_backend,
+    request_linux_desktop_access, secure_attention_supported, wait_linux_desktop_access_change,
 };
 pub use git::{
     GitBranchConfig, GitPolicyPreflight, GitRemote, GitWatchState, git_expand_user_path,
@@ -36,10 +36,10 @@ pub use local_applications::{
     LocalApplication, LocalApplicationKind, open_local_application, scan_local_applications,
 };
 pub use media::{
-    AndroidEmulatorInfo, DesktopConfig, DesktopStreamPool, DisplayInfo, capture_displays,
-    desktop_audio_supported, list_android_emulators, send_android_emulator_action,
-    start_android_emulator, stop_all_android_emulators, stop_android_emulator,
-    supported_video_codecs,
+    AndroidEmulatorInfo, DesktopConfig, DesktopPreview, DesktopStreamPool, DisplayInfo,
+    capture_displays, desktop_audio_supported, list_android_emulators,
+    send_android_emulator_action, start_android_emulator, stop_all_android_emulators,
+    stop_android_emulator, supported_video_codecs,
 };
 pub use nat::{NatFiltering, NatMapping, NatTestResult, NatTestStatus, test_nat};
 pub use network_cost::is_network_metered;

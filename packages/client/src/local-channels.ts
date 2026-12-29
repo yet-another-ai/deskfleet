@@ -8,7 +8,7 @@ export interface LocalChannelOpen {
   connectionId: string
   teamId: string
   machineId: string
-  purpose: "agent" | "terminal"
+  purpose: "agent" | "terminal" | "preview"
 }
 export type LocalChannelEvent =
   | { connectionId: string; kind: "message"; data: string | Uint8Array }

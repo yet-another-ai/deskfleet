@@ -36,6 +36,8 @@ pub use types::{CaptureConfig, Display};
 pub use linux::system_audio_supported as linux_audio_supported;
 
 #[cfg(target_os = "windows")]
+pub use windows::ThumbnailCapture;
+#[cfg(target_os = "windows")]
 pub use windows::create_d3d11_device as create_d3d11_device_for_display;
 #[cfg(target_os = "windows")]
 pub use windows::windows_audio_supported;

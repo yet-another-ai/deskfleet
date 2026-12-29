@@ -1852,6 +1852,7 @@
     "displayCount": "{count} 台のディスプレイ",
     "display": "ディスプレイ {id}",
     "openDisplay": "{machine} の{display}を開く",
+    "previewUnavailable": "プレビューは利用できません",
     "connecting": "プレビューに接続中…"
   },
   "desktop": {
