@@ -28,6 +28,3 @@ export interface SpeechApi {
   cancel(sessionId: string): Promise<void>
   onEvent(listener: (event: SpeechEvent) => void): () => void
 }
-
-export const SPEECH_CHANNEL = "deskfleet:speech"
-export const SPEECH_EVENT = "deskfleet:speech-event"

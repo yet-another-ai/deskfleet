@@ -1,5 +1,3 @@
-export const NETWORK_DIAGNOSTICS_CHANNEL = "deskfleet:network-diagnostics"
-
 export type NatBehavior = "unknown" | "endpoint-independent" | "address-dependent" | "address-and-port-dependent"
 
 /** A point-in-time observation of the local client's IPv4 UDP path to one STUN server. */

@@ -1,5 +1,3 @@
-export const WINDOWS_DESKTOP_SERVICE_CHANNEL = "deskfleet:windows-desktop-service"
-
 export interface WindowsDesktopServiceState {
   available: boolean
   installed: boolean

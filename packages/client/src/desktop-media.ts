@@ -2,7 +2,6 @@ import type {
   AndroidEmulatorAction,
   AndroidEmulatorSummary,
   DesktopCapabilities,
-  DesktopErrorReason,
   DesktopEvent,
   DesktopOffer,
   DesktopStart,
@@ -61,8 +60,3 @@ export interface DesktopMediaApi {
   close(sessionId: string): Promise<void>
   onEvent(listener: (event: DesktopEvent) => void): () => void
 }
-
-export type DesktopMediaResult<T> = { ok: true; value: T } | { ok: false; error: string; reason?: DesktopErrorReason }
-
-export const DESKTOP_MEDIA_CHANNEL = "deskfleet:desktop-media"
-export const DESKTOP_MEDIA_EVENT = "deskfleet:desktop-event"

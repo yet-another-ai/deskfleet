@@ -120,10 +120,6 @@ export function encoderFailure(message: string): Error & { reason: DesktopErrorR
   return Object.assign(new Error(message), { reason: "encoder" as const })
 }
 
-export function isEncoderFailure(error: unknown): error is Error & { reason: DesktopErrorReason } {
-  return typeof error === "object" && error !== null && (error as { reason?: unknown }).reason === "encoder"
-}
-
 function failureMessage(error: unknown): string {
   if (error instanceof AggregateError) return `${error.message}: ${error.errors.map(failureMessage).join("; ")}`
   return error instanceof Error ? error.message : String(error)

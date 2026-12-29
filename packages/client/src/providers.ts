@@ -23,8 +23,6 @@ export interface ProviderDisplaySnapshot {
   updates?: ProviderTemplateUpdates
 }
 
-export const PROVIDERS_CHANGED_EVENT = "deskfleet:providers-changed"
-
 /** Provider settings belong to the executing machine's daemon. */
 export interface ProvidersApi {
   list(options?: { background?: boolean }): Promise<ProviderSnapshot>

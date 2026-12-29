@@ -86,7 +86,3 @@ export interface FilesApi {
   saveBytes?(name: string, data: Uint8Array): Promise<string | null>
   uploadAttachment?(request: FileAttachmentUploadRequest, options?: FileAttachmentUploadOptions): Promise<FileAttachmentUploadResult>
 }
-export const FILES_IPC_CHANNEL = "deskfleet:files"
-export const FILES_CHANGED_EVENT = "deskfleet:files-changed"
-export const FILES_RESOURCE_PROGRESS_EVENT = "deskfleet:files-resource-progress"
-

@@ -31,5 +31,3 @@ export interface NativeDesktopApi {
   present?(sessionId: string): Promise<void>
   disconnect?(sessionId: string): Promise<void>
 }
-
-export const NATIVE_DESKTOP_CHANNEL = "deskfleet:native-desktop"

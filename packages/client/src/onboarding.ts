@@ -1,7 +1,6 @@
 import type { DesktopPermissionsState } from "./local-agent.ts"
 import type { WindowsDesktopServiceState } from "./windows-desktop-service.ts"
 
-export const ONBOARDING_CHANNEL = "deskfleet:onboarding"
 export const DESKTOP_ONBOARDING_PERMISSIONS = ["fullDiskAccess", "screenCapture", "accessibility"] as const
 const MACOS_ONBOARDING_PERMISSIONS = ["localNetwork", ...DESKTOP_ONBOARDING_PERMISSIONS] as const
 export const ONBOARDING_PERMISSIONS = [...MACOS_ONBOARDING_PERMISSIONS, "windowsDesktopService", "auv"] as const
