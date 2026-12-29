@@ -217,6 +217,36 @@ test.each([false, true])("a pending bottom write survives a layout clamp unless 
   expect(useConversationReadingStore().session("30").scroll?.bottom).toBe(!gesture)
 })
 
+test.each(["wheel", "PageUp", "nested output", "zoom"])("streaming between %s and the scroll event respects the reader's destination", async gesture => {
+  const { root, pane, view } = await shortHistory()
+  view.hasEarlier = view.hasLater = false
+  let height = 2700
+  const viewport = root.element
+  Object.defineProperties(viewport, { clientHeight: { value: 600 }, scrollHeight: { get: () => height } })
+  vi.spyOn(viewport, "scrollTo").mockImplementation(() => { viewport.scrollTop = height - 600 })
+  await pane.setProps({ revision: 1 })
+  await root.trigger("scroll")
+  expect(viewport.scrollTop).toBe(2100)
+  if (gesture === "nested output") {
+    const output = document.createElement("div")
+    output.style.overflowY = "auto"
+    Object.defineProperties(output, { clientHeight: { value: 100 }, scrollHeight: { value: 500 } })
+    viewport.append(output)
+    output.scrollTop = 180
+    output.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: -70 }))
+  } else if (gesture === "PageUp") await root.trigger("keydown", { key: "PageUp" })
+  else await root.trigger("wheel", { deltaY: -70, ctrlKey: gesture === "zoom" })
+
+  const moved = gesture === "wheel" || gesture === "PageUp"
+  if (moved) viewport.scrollTop -= 70
+  // A child update reaches Vue before Chromium delivers the scroll event.
+  height += 90
+  await pane.setProps({ revision: 2 })
+  expect(viewport.scrollTop).toBe(moved ? 2030 : 2190)
+  await root.trigger("scroll")
+  expect(useConversationReadingStore().session("30").scroll?.bottom).toBe(!moved)
+})
+
 test("a wheel prepend preserves the actual row through subsequent reflow and reader input", async () => {
   const measure = observeTranscriptRows()
   vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400)

@@ -1,5 +1,6 @@
 import { useEventListener, useResizeObserver } from "@vueuse/core"
-import { shallowRef, watch, type Ref } from "vue"
+import { nextTick, shallowRef, watch, type Ref } from "vue"
+import type { TranscriptEntry } from "../services/agent-conversation.ts"
 import { rememberRowHeight, type ConversationReading } from "../stores/conversation-reading.ts"
 
 type ElementRef = Readonly<Ref<HTMLElement | null>>
@@ -22,6 +23,7 @@ export function usePagedTranscript(
   list: ElementRef,
   viewport: ElementRef,
   keys: Readonly<Ref<string[]>>,
+  rows: Readonly<Ref<TranscriptEntry[]>>,
   reading: Readonly<Ref<ConversationReading>>,
   enabled: () => boolean,
   adjusted: (top: number) => void,
@@ -52,10 +54,10 @@ export function usePagedTranscript(
       anchor = undefined
       return
     }
-    // A reply can span many screens. Anchor a paragraph inside it so a
-    // diagram or image loading earlier in the same reply cannot move it.
+    // Several live subagents can share a single response row. Anchor a
+    // tool or paragraph so changes to earlier siblings leave it in place.
     const hit = root.ownerDocument.elementFromPoint(bounds.left + bounds.width / 2, bounds.top + 48)
-    const block = hit?.closest("p, pre, tr, li, h1, h2, h3, h4, h5, h6")
+    const block = hit?.closest("p, pre, tr, li, h1, h2, h3, h4, h5, h6, [data-conversation-entry], [data-activity-group]")
     const target = block && row.contains(block) ? block : row
     anchor = { row, target, offset: target.getBoundingClientRect().top - bounds.top, scrollTop: root.scrollTop }
   }
@@ -74,6 +76,18 @@ export function usePagedTranscript(
   }
 
   useEventListener(viewport, "scroll", track, { passive: true })
+  // When an update and a wheel share a frame, scroll can run before the
+  // resize observer. Preserve any movement already applied by the browser,
+  // then settle the changed row before scroll records a new reading point.
+  watch(rows, (next, previous) => {
+    if (!enabled()) return
+    if (anchor) {
+      const index = Number(anchor.row.dataset.index)
+      if (next[index] === previous[index]) return
+    }
+    if (!anchor || viewport.value?.scrollTop !== anchor.scrollTop) track()
+    void nextTick(compensate)
+  })
   watch(keys, track)
   watch([list, keys], () => {
     observed.value = Array.from(list.value?.querySelectorAll<HTMLElement>(":scope > li[data-conversation-row]") ?? [])
