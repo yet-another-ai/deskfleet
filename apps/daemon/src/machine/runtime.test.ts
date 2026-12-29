@@ -209,6 +209,7 @@ for (const [failed, healthy] of [[targetA, targetB], [targetB, targetA]] as cons
     const opened: string[] = []
     runtime = new MachineRuntime(directory, {
       ...options,
+      terminalFactory: async () => { throw new Error("Reached host terminal factory") },
       openCatalog: async (path, name) => {
         opened.push(path)
         const catalog = await openCatalog(path, name)
@@ -221,6 +222,15 @@ for (const [failed, healthy] of [[targetA, targetB], [targetB, targetA]] as cons
     })
     await runtime.init()
     const sibling = runtime.forTeam(healthy)
+    const checkTerminals = async (machine: typeof sibling) => {
+      assert.equal(machine.terminals.directory, join(machine.directory, "terminals"))
+      // Fail at the native boundary so a closed registry or a dropped factory is observable.
+      await assert.rejects(machine.terminals.run({
+        terminalId: randomUUID(), title: "Probe", command: process.execPath, args: ["--version"], cols: 80, rows: 24,
+      }), /Reached host terminal factory/)
+    }
+    await checkTerminals(sibling)
+    const originalTerminals = sibling.terminals
     assert.deepEqual(runtime.status().registrations.map(entry => entry.teamId), [healthy.teamId])
     assert.deepEqual(runtime.status().failedRegistrations, [failed])
     assert.throws(() => runtime.forTeam(failed))
@@ -230,6 +240,7 @@ for (const [failed, healthy] of [[targetA, targetB], [targetB, targetA]] as cons
     assert.deepEqual(JSON.parse(await readFile(indexPath, "utf8")), saved)
     const third = { serverUrl, teamId: "team-c" }
     const prepared = await runtime.prepareEnrollment(third)
+    await checkTerminals(runtime.forTeam(third))
     await assert.rejects(runtime.enroll({ ...third, machineId: "another-id", originId: prepared.identity.originId, token: "new" }), /retain this host/)
     const appended = JSON.parse(await readFile(indexPath, "utf8"))
     assert.deepEqual(appended.slice(0, 2), saved)
@@ -246,6 +257,12 @@ for (const [failed, healthy] of [[targetA, targetB], [targetB, targetA]] as cons
     assert.equal(recovered.machineId, credentials.machineId)
     assert.equal(runtime.forTeam(failed).directory, original.directory)
     assert.equal(runtime.forTeam(healthy), sibling)
+    assert.equal(sibling.terminals, originalTerminals)
+    await checkTerminals(runtime.forTeam(failed))
+    await runtime.restartRuntimes()
+    await assert.rejects(originalTerminals.init(), /closed/)
+    await checkTerminals(sibling)
+    await checkTerminals(runtime.forTeam(failed))
     await sibling.catalog.native.snapshot()
     assert.equal(runtime.status().failedRegistrations, undefined)
     assert.deepEqual(JSON.parse(await readFile(indexPath, "utf8")), appended)

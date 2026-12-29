@@ -24,7 +24,7 @@ export interface HostedRunningSession extends RunningAgentSession {
 export class MachineRuntime {
   readonly #directory: string
   readonly #options: MachineOptions
-  readonly #registrations = new MachineRegistrations((registration, first) => this.#openRegistration(registration, first))
+  readonly #registrations = new MachineRegistrations(registration => this.#openRegistration(registration))
   readonly #machines = this.#registrations.active
   readonly #machineIds = new Map<string, string>()
   readonly #preparing = new Map<string, Promise<PreparedEnrollment>>()
@@ -115,12 +115,10 @@ export class MachineRuntime {
     return machineId
   }
 
-  async #openRegistration(registration: MachineRegistration, first: boolean): Promise<Machine> {
+  async #openRegistration(registration: MachineRegistration): Promise<Machine> {
     const { serverUrl, teamId, directory } = registration
     const machineId = await this.#loadIdentity(registration)
-    const machine = await this.#open(join(this.#directory, directory), {
-      ...this.#options, serverUrl, teamId, terminals: first ? this.#options.terminals : undefined,
-    })
+    const machine = await this.#open(join(this.#directory, directory), { ...this.#options, serverUrl, teamId })
     const status = machine.central.status()
     if (status.machineId !== machineId || status.configured && (status.serverUrl !== serverUrl || status.teamId !== teamId)) {
       const error = new RegistrationIdentityError("Machine registration does not match its catalog credential")
@@ -193,7 +191,7 @@ export class MachineRuntime {
       const entry = await this.#registrations.prepare(target, async saved => {
         const directory = this.#initial?.directory ?? await newMachineDirectory(this.#directory)
         const machine = this.#initial?.machine ?? await this.#open(join(this.#directory, directory), {
-          ...this.#options, serverUrl: target.serverUrl, teamId: target.teamId, terminals: undefined,
+          ...this.#options, serverUrl: target.serverUrl, teamId: target.teamId,
         })
         const registration = { ...target, directory }
         try {

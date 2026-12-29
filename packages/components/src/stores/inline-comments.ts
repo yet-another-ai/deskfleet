@@ -23,7 +23,12 @@ function draftStorageKey(): string | undefined {
   const session = useAccountSession()
   const host = usePlatformClient()
   const target = host.target
-  if (!session && !host.central && !target) return LOCAL_INLINE_COMMENTS_STORAGE_KEY
+  if (!session && !host.central && host.platform !== "web") {
+    if (!target) return LOCAL_INLINE_COMMENTS_STORAGE_KEY
+    // A registered Machine can also use local IPC. It still needs an account owner.
+    if (target.local && target.id && !target.teamId) return LOCAL_INLINE_COMMENTS_STORAGE_KEY + ":" + target.id
+    return
+  }
   const account = session?.account?.value
   if (!account?.serverUrl || !account.user?.id || !target?.id || !target.teamId
     || session?.teamId?.value !== target.teamId) return

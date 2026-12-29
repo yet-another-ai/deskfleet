@@ -40,13 +40,11 @@ for (const { file, steps } of quintTraces<Step>("daemon_registration_startup")) 
       }
     })
   }
-  const registrations = new MachineRegistrations(async (registration, first) => {
+  const registrations = new MachineRegistrations(async (registration) => {
     if (phase !== "starting") {
-      assert.equal(first, false)
       assert.deepEqual(registration, disk.find(entry => entry.teamId === registration.teamId))
       return hold(registration)
     }
-    assert.equal(first, !opened.length)
     opened.push(registration.teamId)
     switch (outcomes.shift()) {
       case "ok": return registration.directory

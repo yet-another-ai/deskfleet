@@ -776,8 +776,10 @@ active registrations. A catalog that fails to open after successful cleanup
 remains indexed and appears in `failedRegistrations` by backend and Team.
 Healthy registrations stay available. Preparing the failed Team retries its
 original directory. Desktop reuses an already configured registration after
-recovery. A shared identity conflict, failed startup cleanup or failure of
-every saved registration aborts startup.
+recovery. The host can supply a terminal factory. Every runtime owns a fresh
+terminal registry backed by its registration's history directory, including
+after a retry or runtime restart. A shared identity conflict, failed startup
+cleanup or failure of every saved registration aborts startup.
 
 This boundary isolates DeskFleet APIs, resource records, and history. All
 registrations still execute as the same OS user and can use the same source
@@ -1858,7 +1860,8 @@ After an invalidation, identical diff responses keep their rendered cards.
 
 Inline comment drafts use the owning server, user, Team and Machine as their
 storage scope. Session numbers are local to that scope. Local-only desktop
-has a separate key. A partial account stays in memory. Unscoped legacy data
+keeps the default catalog and explicitly selected local Machines under
+separate keys. A partial account stays in memory. Unscoped legacy data
 remains untouched because it has no verifiable owner. Peer events must match
 both the scope and the current stored value. Git anchors include repository
 ID, change kind and path. ACP resource URIs carry the repository ID, and

@@ -176,9 +176,7 @@ test("machine shutdown releases ACP terminal handles before closing their regist
   const directory = await mkdtemp(join(tmpdir(), "df-machine-acp-terminal-"))
   const repository = join(directory, "repository")
   await mkdir(repository)
-  const history = join(directory, "terminal-history")
   const native = new FakeTerminal()
-  const terminals = new TerminalSessions({ directory: history, factory: async () => native as NativeTerminal })
   let connection!: AgentConnection
   const connections: AgentConnection[] = []
   let providerClosed = false
@@ -198,7 +196,7 @@ test("machine shutdown releases ACP terminal handles before closing their regist
     },
   }
   const runtime = new MachineRuntime(directory, {
-    agentProvider: provider, terminals, agentQuotas: new TestAgentQuotas(),
+    agentProvider: provider, terminalFactory: async () => native as NativeTerminal, agentQuotas: new TestAgentQuotas(),
     peers: { create: async () => { throw new Error("Unexpected peer creation") }, close: async () => {} },
     capabilities: async () => ({ displays: [], audio: false }),
     openCatalog: (_path, name) => openInMemoryCatalog(name),
@@ -212,6 +210,8 @@ test("machine shutdown releases ACP terminal handles before closing their regist
   })
   await runtime.init()
   const machine = runtime.current
+  const { terminals } = machine
+  const history = terminals.directory
   const configured = await machine.providers.create({ template: "codex", name: "Terminal fixture", env: {} })
   const workspace = await machine.catalog.native.createWorkspace("Shutdown", [{ path: repository }])
   const created = await machine.agents.handle("_deskfleet/session/create", {

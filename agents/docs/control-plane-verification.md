@@ -107,7 +107,7 @@ identical.
 | `specs/client_session_reader.qnt` | 2 Sessions, 1 outstanding receipt, 1 subscription and 1 delayed lookup | 6 steps |
 | `specs/client_session_submission.qnt` | 2 Sessions with independently editable drafts, 1 pending input per Session | 6 steps |
 | `specs/client_session_creation.qnt` | 1 draft, 2 execution targets, a lost create response, navigation, first delivery and a background receipt lookup | 6 steps |
-| `specs/client_inline_comments.qnt` | 2 registrations sharing a Session number, one composer and a delayed peer write or removal | 6 steps |
+| `specs/client_inline_comments.qnt` | 2 Machines sharing a Session number, one composer and a delayed peer write or removal | 6 steps |
 | `specs/client_session_dependencies.qnt` | 1 contiguous reader, a lost command response, an older page and a pending save | 6 steps |
 | `specs/ui_session_intent.qnt` | 2 routes, a quota decision, confirmation, configuration and last-active writes | 6 steps |
 | `specs/ui_git.qnt` | 2 repositories, a checkout, commit, push, status and diff | 6 steps |
@@ -210,7 +210,7 @@ and passing test names fail preflight.
 | [Workspace catalog](../../packages/components/src/stores/fleet.test.ts) | Directory paths, names, selection and write availability after overlapping reads, writes and a peer rename. |
 | [Session inventory](../../packages/components/src/test/session-inventory-replay.ts) | Membership, title, event sequence, activity and archive state when filtered and full lists arrive in either order. |
 | [Remote pin](../../packages/components/src/stores/pinned-sessions.test.ts) | Saved title, visible item and read count across removal, re-registration, archive and further hints. |
-| [Registration startup](../../apps/daemon/src/machine/registration-startup.quint.test.ts) | Compare saved and active directories after partial startup, blocked startup, append failure and retry. |
+| [Registration startup](../../apps/daemon/src/machine/registration-startup.quint.test.ts) | Compare saved and active directories after partial startup, blocked startup, append failure and retry. [Runtime tests](../../apps/daemon/src/machine/runtime.test.ts) check each Team's terminal factory and registry lifetime through recovery and restart. |
 | [MCP lock lifetime](../../apps/daemon/src/mcp/conflict-guard.quint.test.ts) | Compare telemetry and lock ownership across late idle observations, overlapping submissions and stop. |
 | [MCP conflict guard](../../apps/daemon/src/mcp/conflict-guard.quint.test.ts) | Pause create or send, observe admission of a competing request and check lock ownership after commit, rollback, stop and receipt replay. |
 | [Central sync](../../apps/daemon/src/central/sync.quint.test.ts) | Catalog acknowledgement before a new Session head, published versions, outstanding sends and history attempts under a simulated clock. The [scheduler tests](../../apps/daemon/src/central/sync.test.ts) also check repeated failures. |
@@ -220,7 +220,7 @@ and passing test names fail preflight.
 | [Session progress](../../packages/components/src/test/session-progress-replay.ts) | Ordered visible events, read count, independent body retry after a 503 and cancellation after leaving the reader. |
 | [Session history](../../packages/components/src/test/session-history-replay.ts) | Outstanding read, snapshot and history cursors, attachment, errors, event continuity and projected reply order. |
 | [Session reader](../../packages/components/src/test/session-reader-replay.ts) | Subscription counts, reader ownership, draft settlement, errors and visible sequences across route changes, lookup, jump and wheel input. |
-| [Inline comments](../../packages/components/src/test/inline-comments.quint.test.ts) | Compare pending bodies and both registrations’ reloaded drafts across owner switches, local edits, submission and delayed storage events. |
+| [Inline comments](../../packages/components/src/test/inline-comments.quint.test.ts) | Replay each trace for registered and local-only Machines using the same IDs and storage. Compare reloaded drafts after owner switches, edits, submission and delayed storage events. |
 | [Session submission](../../packages/components/src/test/session-submission.quint.test.ts) | Reference reads, pending drafts, operation IDs, retry parameters and cleared text across remounts and response loss. |
 | [Session creation](../../packages/components/src/test/session-submission.quint.test.ts) | Count distinct create operation IDs, replays and first deliveries. Verify the destination after losing a create response, editing the prompt or changing execution target. Check the visible operation error after each step, including an unavailable receipt lookup before or after submission settles. |
 | [Session dependencies](../../packages/components/src/stores/agent-sessions.test.ts) | Open a readable tail with an outstanding lookup. Compare the draft, operation, displayed sequence and page preparation count before and after an event, lookup failure or cache write. |

@@ -1,6 +1,7 @@
-// Two registrations reuse Session 1. A mounted composer may switch owners
-// while a peer's storage event is in flight. One thread per registration,
-// with a distinct body for each author and "" denoting no pending draft.
+// Two owners reuse Session 1. Replay for registered and local-only Machines.
+// A composer may switch owners while a peer's storage event is in flight.
+// Each owner has one thread with a distinct body for each author.
+// The empty string denotes no pending draft.
 module client_inline_comments {
   type State = {
     op: str, owner: str, visible: str, a: str, b: str,

@@ -11,9 +11,9 @@ type Active<T> = { registration: MachineRegistration; machine: T }
 export class MachineRegistrations<T> {
   readonly #saved = new Map<string, MachineRegistration>()
   readonly #active = new Map<string, Active<T>>()
-  readonly #open: (registration: MachineRegistration, first: boolean) => Promise<T>
+  readonly #open: (registration: MachineRegistration) => Promise<T>
 
-  constructor(open: (registration: MachineRegistration, first: boolean) => Promise<T>) {
+  constructor(open: (registration: MachineRegistration) => Promise<T>) {
     this.#open = open
   }
 
@@ -25,11 +25,11 @@ export class MachineRegistrations<T> {
 
   async restore(registrations: MachineRegistration[]): Promise<void> {
     const failures: unknown[] = []
-    for (const [index, registration] of registrations.entries()) {
+    for (const registration of registrations) {
       const key = registrationKey(registration)
       this.#saved.set(key, registration)
       try {
-        const machine = await this.#open(registration, index === 0)
+        const machine = await this.#open(registration)
         this.#active.set(key, { registration, machine })
       } catch (error) {
         if (error instanceof RegistrationIdentityError || error instanceof RegistrationCleanupError) throw error
@@ -48,7 +48,7 @@ export class MachineRegistrations<T> {
     if (active) return active
     const registration = this.#saved.get(key)
     const entry = registration
-      ? { registration, machine: await this.#open(registration, false) }
+      ? { registration, machine: await this.#open(registration) }
       : await append([...this.#saved.values()])
     this.#saved.set(key, entry.registration)
     this.#active.set(key, entry)
