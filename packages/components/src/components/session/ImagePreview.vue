@@ -32,6 +32,7 @@ useResizeObserver(canvas, entries => {
 })
 let cancelRegion = () => {}
 const { scale, panX, panY, dragging, moved, holdRing, cancelHold, zoomIn, zoomOut, resetView, setView, startDrag, moveDrag, endDrag } = usePanZoom({
+  disabled: () => Boolean(props.commentMode),
   onPanActivate: () => cancelRegion(),
 })
 const { canComment, regions, mediaBox, updateMediaBox, removeRegion, cancelSelection } = useRegionComments({
@@ -73,6 +74,7 @@ watchEffect(() => {
 onBeforeUnmount(() => { registerActions?.([]) })
 
 function onWheel(event: WheelEvent): void {
+  if (props.commentMode) return
   if (!event.ctrlKey && !event.metaKey && props.mode === "inline" && !props.fullscreen) return
   event.preventDefault()
   if (event.deltaY < 0) zoomIn()
@@ -80,6 +82,7 @@ function onWheel(event: WheelEvent): void {
 }
 
 function focusImage(): void {
+  if (props.commentMode) return
   if (props.mode === "inline" && !props.fullscreen && !moved.value) emit("focus")
 }
 

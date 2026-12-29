@@ -139,6 +139,16 @@ const mediaCanvasSize = ref({ width: 0, height: 0 })
 const nativeFullscreen = ref(false)
 const fallbackFullscreen = ref(false)
 const isFullscreen = computed(() => nativeFullscreen.value || fallbackFullscreen.value)
+const iframeMasked = ref(false)
+
+function isSplitterTarget(target: EventTarget | null): boolean {
+  return target instanceof Element && Boolean(target.closest(".dv-sash, .ui-sash"))
+}
+
+function dismissOpenMenus(): void {
+  if (!document.querySelector('[role="menu"]')) return
+  window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
+}
 let htmlPreviewSent = false
 let loadGeneration = 0
 let disposed = false
@@ -224,6 +234,11 @@ watch([url, () => activeView.value === "video"], () => { videoRotation.value = 0
 useEventListener(document, "fullscreenchange", () => {
   nativeFullscreen.value = Boolean(root.value && document.fullscreenElement === root.value)
 })
+useEventListener(document, "pointerdown", event => {
+  if (isSplitterTarget(event.target)) iframeMasked.value = true
+}, { capture: true })
+useEventListener(document, ["pointerup", "pointercancel"], () => { iframeMasked.value = false }, { capture: true })
+useEventListener(window, "blur", dismissOpenMenus)
 
 async function exitFullscreen(): Promise<void> {
   fallbackFullscreen.value = false
@@ -622,6 +637,7 @@ onBeforeUnmount(() => {
       trigger-class="relative flex min-h-0 flex-1 flex-col"
       :touch-long-press="false"
       :before-open="preparePreviewMenu"
+      :portal-to="isFullscreen ? (root ?? undefined) : undefined"
     >
       <div ref="surface" data-preview-surface class="relative flex min-h-0 flex-1 flex-col">
         <p v-if="actionError" role="alert" class="m-0 shrink-0 px-3 py-2 text-sm text-ui-danger">{{ actionError }}</p>
@@ -654,7 +670,10 @@ onBeforeUnmount(() => {
           </template>
           <template v-else>
             <CodeSourcePreview v-if="activeView === 'source' && sourceText !== undefined" :content="sourceText" :filename="filename" :requested-lines="requestedLines" :compact="compact" :comment-target="activeCommentTarget" :comment-ranges="blockCommentRanges" :block-ranges="sourceBlockRanges" />
-            <iframe v-else-if="activeView === 'html' && sourceText !== undefined" data-html-preview src="./html-preview.html" sandbox="allow-scripts allow-forms" :title="title" class="w-full bg-white" :class="compact ? 'h-[60vh] rounded border border-ui-border' : 'min-h-0 flex-1 border-0'" @load="sendHtmlPreview" />
+            <div v-else-if="activeView === 'html' && sourceText !== undefined" class="relative min-h-0" :class="compact ? 'h-[60vh]' : 'flex-1'">
+              <iframe data-html-preview src="./html-preview.html" sandbox="allow-scripts allow-forms" :title="title" class="h-full w-full bg-white" :class="[compact ? 'rounded border border-ui-border' : 'border-0', iframeMasked && 'pointer-events-none']" @load="sendHtmlPreview" @focus="dismissOpenMenus" />
+              <div v-if="iframeMasked" class="absolute inset-0 z-10" aria-hidden="true" />
+            </div>
             <MarkdownPreview v-else-if="activeView === 'markdown' && sourceText !== undefined" data-markdown-preview :text="sourceText" :api="filesApi" :base-path="basePath" :compact="compact" :comment-target="markdownCommentTarget" @scroll="onPaneScroll" />
             <component
               :is="activePluginContribution.viewer"

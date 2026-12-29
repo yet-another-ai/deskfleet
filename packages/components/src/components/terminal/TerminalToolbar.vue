@@ -88,7 +88,7 @@ defineExpose({
 </script>
 
 <template>
-  <TerminalSearch ref="search" :terminal="terminal" class="absolute right-2 top-2 z-10" style="max-width: calc(100% - 1rem)" />
+  <TerminalSearch ref="search" :terminal="terminal" class="absolute right-2 top-2 z-30" style="max-width: calc(100% - 1rem)" />
   <div v-if="pendingClipboard !== null" class="flex min-w-0 shrink-0 items-center gap-2 border-t border-ui-border bg-ui-surface px-2 py-1 text-xs text-ui-text" role="status">
     <span class="shrink-0">{{ t('terminal.clipboardRequest') }}</span>
     <span class="min-w-0 flex-1 truncate font-mono" :title="pendingClipboard">{{ pendingClipboard }}</span>
@@ -96,7 +96,7 @@ defineExpose({
     <button type="button" class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded ui-motion hover:bg-ui-hover" :aria-label="t('terminal.dismissClipboard')" @click="pendingClipboard = null"><X :size="13" aria-hidden="true" /></button>
   </div>
   <TerminalKeypad v-if="showKeypad" ref="keypad" :terminal="terminal" />
-  <div class="flex h-7 min-w-0 shrink-0 items-center gap-1 border-t border-ui-border bg-ui-surface px-1.5 text-ui-text-muted" data-terminal-toolbar>
+  <div class="flex h-7 min-w-0 shrink-0 items-center gap-1 border-t border-ui-border bg-ui-surface px-1.5 text-ui-text-muted" data-terminal-toolbar @pointerdown.prevent>
     <div class="flex min-w-0 flex-1 items-center gap-2 px-1 text-[11px]">
       <template v-if="progress.state !== 0">
         <div

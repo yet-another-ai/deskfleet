@@ -120,3 +120,33 @@ test("parent route teardown reports the removed preview and cancels its frame lo
   expect(closed).toHaveBeenCalledOnce()
   expect(frames.size).toBe(0)
 })
+
+test("Escape dismisses an open overlay unless a nested handler already consumed the key", async () => {
+  const dismissed = vi.fn()
+  const content = ref<Preview | undefined>(first)
+  wrapper = mount(defineComponent({
+    components: { FocusOverlay },
+    setup: () => ({ content, dismissed }),
+    template: '<div><button data-background>Behind</button><FocusOverlay :content="content" data-focus-overlay @dismiss="dismissed" v-slot="{ content: shown }"><span>{{ shown.title }}</span></FocusOverlay></div>',
+  }), { attachTo: document.body })
+  await nextTick()
+  const background = wrapper.get("[data-background]").element as HTMLElement
+  expect(background.inert).toBe(true)
+  expect(background.getAttribute("aria-hidden")).toBe("true")
+
+  const consumed = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })
+  consumed.preventDefault()
+  window.dispatchEvent(consumed)
+  await Promise.resolve()
+  expect(dismissed).not.toHaveBeenCalled()
+
+  window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }))
+  await Promise.resolve()
+  expect(dismissed).toHaveBeenCalledOnce()
+
+  content.value = undefined
+  await nextTick()
+  await nextTick()
+  expect(background.inert).toBe(false)
+  expect(background.hasAttribute("aria-hidden")).toBe(false)
+})

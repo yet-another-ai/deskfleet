@@ -64,6 +64,16 @@ const fitToStage = ref(true)
 const stageRef = useTemplateRef<HTMLElement>("stageRef")
 const { width: stageWidth, height: stageHeight } = useElementSize(stageRef)
 const drag = ref<{ x: number; y: number; w: number; h: number; scale: number } | null>(null)
+const iframeMasked = ref(false)
+
+function isSplitterTarget(target: EventTarget | null): boolean {
+  return target instanceof Element && Boolean(target.closest(".dv-sash, .ui-sash"))
+}
+
+function dismissOpenMenus(): void {
+  if (!document.querySelector('[role="menu"]')) return
+  window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
+}
 
 const account = useAccountSession()
 const machine = computed(() =>
@@ -180,6 +190,11 @@ useEventListener("pointermove", event => {
   }
 })
 useEventListener(["pointerup", "pointercancel"], () => { drag.value = null })
+useEventListener(document, "pointerdown", event => {
+  if (isSplitterTarget(event.target)) iframeMasked.value = true
+}, { capture: true })
+useEventListener(document, ["pointerup", "pointercancel"], () => { iframeMasked.value = false }, { capture: true })
+useEventListener(window, "blur", dismissOpenMenus)
 
 async function ensureForwardAlive(): Promise<boolean> {
   const current = forward.value
@@ -332,9 +347,9 @@ function onCornerKeydown(event: KeyboardEvent): void {
           :class="viewport.mode === 'fixed' ? 'overflow-hidden rounded-[5px]' : 'h-full w-full'"
           :style="viewport.mode === 'fixed' ? { width: `${viewport.width}px`, height: `${viewport.height}px`, transform: fixedScale < 1 ? `scale(${fixedScale})` : undefined, transformOrigin: 'top left' } : undefined"
         >
-          <iframe :key="iframeKey" :src="actualUrl" :title="title" sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-downloads" data-web-preview-iframe class="block h-full w-full border-0 bg-white" @load="finishPageLoad" @error="finishPageLoad" />
+          <iframe :key="iframeKey" :src="actualUrl" :title="title" sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-downloads" data-web-preview-iframe class="block h-full w-full border-0 bg-white" :class="iframeMasked && 'pointer-events-none'" @load="finishPageLoad" @error="finishPageLoad" @focus="dismissOpenMenus" />
         </div>
-        <div v-if="drag" class="absolute inset-0 z-10" aria-hidden="true" />
+        <div v-if="drag || iframeMasked" class="absolute inset-0 z-10" aria-hidden="true" />
         <button v-if="viewport.mode === 'fixed'" type="button" data-web-preview-resize="corner" :aria-label="t('webPreview.resizeViewport')" class="absolute -bottom-2 -right-2 z-20 h-3.5 w-3.5 cursor-nwse-resize touch-none select-none rounded-full border border-ui-surface bg-ui-border ui-motion hover:bg-ui-accent focus-visible:bg-ui-accent focus-visible:outline-none" @pointerdown="startCornerResize" @keydown="onCornerKeydown" />
       </div>
     </div>

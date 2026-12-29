@@ -177,6 +177,20 @@ test("opens search from the toolbar button", async () => {
   expect(search.open).toHaveBeenCalledOnce()
 })
 
+test("keeps the search overlay above text selection and prevents toolbar gaps from stealing focus", async () => {
+  const { view } = fixture()
+  expect(view.get(".z-30").classes()).toContain("z-30")
+  const toolbar = view.get("[data-terminal-toolbar]")
+  const event = new PointerEvent("pointerdown", { bubbles: true, cancelable: true })
+  toolbar.element.dispatchEvent(event)
+  expect(event.defaultPrevented).toBe(true)
+  await view.get("[data-terminal-keypad-toggle]").trigger("click")
+  const keypad = view.get("[data-terminal-keypad]")
+  const gap = new PointerEvent("pointerdown", { bubbles: true, cancelable: true })
+  keypad.element.dispatchEvent(gap)
+  expect(gap.defaultPrevented).toBe(true)
+})
+
 test("toggles the terminal keypad, sends primary and expanded keys, and respects application cursor mode", async () => {
   const { view, input, focus, modes } = fixture()
   expect(view.find("[data-terminal-keypad]").exists()).toBe(false)

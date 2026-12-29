@@ -324,3 +324,19 @@ test("reused panel navigates same-origin paths without restarting tunnel and rel
   expect(remote.startMock).toHaveBeenCalledTimes(1)
   expect(remote.wrapper.get("[data-web-preview-iframe]").element).not.toBe(firstIframe)
 })
+
+test("masks the iframe during splitter drags so sash pointer events are not swallowed", async () => {
+  const { wrapper } = await setup({ local: true, initialUrl: "http://localhost:5173" })
+  const iframe = wrapper.get("[data-web-preview-iframe]")
+  expect(iframe.classes()).not.toContain("pointer-events-none")
+  const sash = document.createElement("div")
+  sash.className = "dv-sash"
+  document.body.appendChild(sash)
+  sash.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }))
+  await flushPromises()
+  expect(wrapper.get("[data-web-preview-iframe]").classes()).toContain("pointer-events-none")
+  document.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }))
+  await flushPromises()
+  expect(wrapper.get("[data-web-preview-iframe]").classes()).not.toContain("pointer-events-none")
+  sash.remove()
+})

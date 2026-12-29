@@ -90,6 +90,20 @@ test("supports keyboard open, Escape focus restoration, and single active menu e
   } finally { second.unmount() }
 })
 
+test("portals into a provided host and closes when the window blurs", async () => {
+  const host = document.createElement("div")
+  host.id = "menu-portal-host"
+  document.body.appendChild(host)
+  const view = render(() => h(UiMenuItem, { onSelect: vi.fn() }, () => "Copy"), { portalTo: host })
+  view.get("button").element.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2 }))
+  await flushPromises()
+  expect(host.querySelector('[role="menu"]')).not.toBeNull()
+  window.dispatchEvent(new Event("blur"))
+  await flushPromises()
+  expect(page().find('[role="menu"]').exists()).toBe(false)
+  host.remove()
+})
+
 test("keeps pointer anchor pinned until unmount and clears stale pointer on close", async () => {
   const view = render(() => h(UiMenuItem, { onSelect: vi.fn() }, () => "Copy"))
   const exposed = view.vm as unknown as { open: boolean; cursor?: { x: number; y: number }; pointerReference?: { getBoundingClientRect(): DOMRect } | null; close: () => void }
