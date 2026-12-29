@@ -164,6 +164,33 @@ test.each(["earlier", "later"] as const)("one %s gesture crosses folded subagent
   } finally { wrapper.unmount() }
 })
 
+test.each(["publication", "yield"] as const)("a folded prepend continues when the viewport grows during %s", async phase => {
+  const { wrapper, view, history, page, root } = await setup()
+  try {
+    let viewport = 600
+    let content = 580
+    Object.defineProperties(root, {
+      clientHeight: { get: () => viewport },
+      scrollHeight: { get: () => Math.max(viewport, content) },
+    })
+    vi.stubGlobal("scheduler", { postTask: async () => { viewport = 700 } })
+    page.mockImplementationOnce(async () => {
+      if (phase === "publication") viewport = 700
+      content += 20
+      view.events.unshift(agentEvent(39, "input", agentInput()))
+      return true
+    }).mockImplementationOnce(async () => {
+      content += 800
+      view.events.unshift(agentEvent(38, "input", agentInput()))
+      return true
+    })
+    await history.page("earlier")
+    await flushPromises()
+    expect(page.mock.calls.map(call => call[1])).toEqual(["earlier", "earlier"])
+    expect(root.scrollHeight).toBeGreaterThan(root.clientHeight)
+  } finally { wrapper.unmount() }
+})
+
 test("a short page keeps the requested direction and stops when the cursor stalls", async () => {
   const { wrapper, view, history, page, root } = await setup()
   try {

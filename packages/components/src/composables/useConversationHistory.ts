@@ -163,13 +163,16 @@ export function useConversationHistory(
           const more = target === "earlier" ? source.view.hasEarlier : source.view.hasLater
           const advanced = start && end && sequenceCompare(end, start) === (target === "earlier" ? -1 : 1)
           const waiting = () => ownsRequest() && root.clientHeight && atEdge(root, target)
-          if (more && advanced && waiting() && root.scrollHeight <= beforeHeight + 1) {
+          // A taller viewport can increase scrollHeight without exposing
+          // any scroll range. Recheck both measurements after yielding.
+          const needsPage = () => root.scrollHeight <= Math.max(beforeHeight, root.clientHeight) + 1
+          if (more && advanced && waiting() && needsPage()) {
             const tail = source.view.events.at(-1)?.seq
             await yieldToMain()
             // More live output can grow the bottom without exposing any
             // earlier history at the top.
             const appended = target === "earlier" && source.view.events.at(-1)?.seq !== tail
-            if (waiting() && (appended || root.scrollHeight <= beforeHeight + 1)) {
+            if (waiting() && (appended || needsPage())) {
               pendingEdge = undefined
               edge(target)
             }
@@ -257,11 +260,13 @@ export function useConversationHistory(
     void page(direction)
     return true
   }
-  // A short page can produce no scroll event. Only retry when the edge we
-  // want to extend moves, not on each new chunk at the live end.
+  // A short page can produce no scroll event. At the live end, watch the
+  // first event only while following. Resuming follow after a forward read
+  // or jump to latest then rechecks the page without waiting for a scroll.
   function fillEdge() {
     const view = history()?.view
-    return view?.hasLater ? view.events.at(-1)?.seq : view?.events[0]?.seq
+    if (view?.hasLater) return view.events.at(-1)?.seq
+    return followBottom.value ? view?.events[0]?.seq : undefined
   }
   watch([() => history()?.view, fillEdge, () => history()?.view.syncing, scroller, locating], () => {
     // The edge read owns continuation, even on a short page with two possible directions.
