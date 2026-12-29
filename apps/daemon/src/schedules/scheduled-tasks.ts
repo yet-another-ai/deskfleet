@@ -22,6 +22,8 @@ interface StoredRun extends ScheduleRun {
   notifyOn?: ScheduledTask["notifyOn"]
   pendingReport?: HostedReport
   reportOnly?: true
+  /** Set once auto-archive succeeds so a later restore does not re-archive. */
+  autoArchived?: true
 }
 interface StoredTask extends Omit<ScheduledTask, "lastRun" | "runs"> {
   actor: AgentActor
@@ -849,7 +851,7 @@ export class ScheduledTasks {
       if (run.sessionId !== event.sessionId || !run.inputId) continue
       if (["running", "failed", "interrupted"].includes(run.state)) {
         void this.#track(this.#reconcile(task.id, run.id)).catch(error => console.error("Schedule result update failed", message(error)))
-      } else if (run.state === "completed" && shouldArchiveCompleted(task) && !run.reportOnly) {
+      } else if (run.state === "completed" && shouldArchiveCompleted(task) && !run.reportOnly && !run.autoArchived) {
         // Retry after a delayed follow-up or dirty worktree clears.
         void this.#track(this.#maybeArchiveCompletedRun(task.id, run.id)).catch(error =>
           console.error("Scheduled Session auto-archive failed", message(error)))
@@ -927,14 +929,18 @@ export class ScheduledTasks {
     if (this.#closed) return
     const task = this.#tasks.find(item => item.id === taskId)
     const run = task?.runs.find(item => item.id === runId)
-    if (!task || !run || !shouldArchiveCompleted(task) || run.state !== "completed" || !run.sessionId || !run.finishedAt) return
+    if (!task || !run || run.autoArchived || !shouldArchiveCompleted(task) || run.state !== "completed" || !run.sessionId || !run.finishedAt) return
     if (task.subscription) {
       if (!run.reportDelivery || run.reportDelivery === "pending") return
     }
     let snapshot: AgentSnapshot
     try { snapshot = await this.#dependencies.agents.journal.read(run.sessionId) }
     catch { return }
-    if (snapshot.session.archiveState !== "active") return
+    if (snapshot.session.archiveState !== "active") {
+      // Session already archived (including by a prior auto-archive before this flag existed).
+      await this.#markAutoArchived(taskId, runId)
+      return
+    }
     if (!["ready", "provision_failed"].includes(snapshot.session.lifecycle)) return
     // Any later follow-up on this Session must block archive, not only the scheduled turn.
     if (snapshot.inputs.some(item => pendingInput(item.state))) return
@@ -950,6 +956,17 @@ export class ScheduledTasks {
     await this.#dependencies.agents.handle("_deskfleet/session/archive", {
       sessionId: run.sessionId, operationId: randomUUID(),
     }, actor)
+    await this.#markAutoArchived(taskId, runId)
+  }
+
+  #markAutoArchived(taskId: string, runId: string): Promise<void> {
+    return this.#serial(async () => {
+      const tasks = structuredClone(this.#tasks)
+      const run = tasks.find(item => item.id === taskId)?.runs.find(item => item.id === runId)
+      if (!run || run.autoArchived) return
+      run.autoArchived = true
+      await this.#save(tasks, this.#receipts, this.#pendingEvents)
+    })
   }
 
   async close(): Promise<void> {

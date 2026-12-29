@@ -880,4 +880,9 @@ test("auto-archive waits for later Session follow-up activity", async t => {
   f.emit(state.session.id)
   await new Promise(resolve => setTimeout(resolve, 50))
   assert.equal(state.session.archiveState, "archived")
+
+  state.session = { ...state.session, archiveState: "active" }
+  f.emit(state.session.id)
+  await new Promise(resolve => setTimeout(resolve, 50))
+  assert.equal(state.session.archiveState, "active", "restore must not be undone by scheduled auto-archive")
 })
