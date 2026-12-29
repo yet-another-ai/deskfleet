@@ -2,9 +2,10 @@
 
 use core::ffi::{c_char, c_int, c_void};
 
-pub const PYROWAVE_API_VERSION_MAJOR: u32 = 1;
-pub const PYROWAVE_API_VERSION_MINOR: u32 = 0;
-pub const PYROWAVE_API_VERSION_PATCH: u32 = 0;
+#[path = "common.rs"]
+mod common;
+pub use common::*;
+
 pub const PYROWAVE_MAX_FRAME_CONTEXTS: c_int = 2;
 
 pub const VK_UUID_SIZE: usize = 16;
@@ -46,22 +47,9 @@ pub type PFN_vkGetInstanceProcAddr =
     Option<unsafe extern "system" fn(VkInstance, *const c_char) -> *const c_void>;
 
 pub type pyrowave_os_handle = usize;
-pub type pyrowave_message_cb =
-    Option<unsafe extern "C" fn(userdata: *mut c_void, msg: *const c_char)>;
+
 pub type pyrowave_queue_lock_cb = Option<unsafe extern "C" fn(userdata: *mut c_void)>;
 
-#[repr(C)]
-pub struct pyrowave_encoder_opaque {
-    _private: [u8; 0],
-}
-#[repr(C)]
-pub struct pyrowave_decoder_opaque {
-    _private: [u8; 0],
-}
-#[repr(C)]
-pub struct pyrowave_device_opaque {
-    _private: [u8; 0],
-}
 #[repr(C)]
 pub struct pyrowave_sync_object_opaque {
     _private: [u8; 0],
@@ -71,9 +59,6 @@ pub struct pyrowave_image_opaque {
     _private: [u8; 0],
 }
 
-pub type pyrowave_encoder = *mut pyrowave_encoder_opaque;
-pub type pyrowave_decoder = *mut pyrowave_decoder_opaque;
-pub type pyrowave_device = *mut pyrowave_device_opaque;
 pub type pyrowave_sync_object = *mut pyrowave_sync_object_opaque;
 pub type pyrowave_image = *mut pyrowave_image_opaque;
 
@@ -91,14 +76,6 @@ pub enum pyrowave_result {
     PYROWAVE_ERROR_UNSUPPORTED_EXTERNAL_HANDLE = -7,
     PYROWAVE_ERROR_FAILED_EXTERNAL_HANDLE = -8,
     PYROWAVE_ERROR_INT_MAX = 0x7fff_ffff,
-}
-
-#[repr(i32)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum pyrowave_chroma_subsampling {
-    PYROWAVE_CHROMA_SUBSAMPLING_420 = 0,
-    PYROWAVE_CHROMA_SUBSAMPLING_444 = 1,
-    PYROWAVE_CHROMA_SUBSAMPLING_INT_MAX = 0x7fff_ffff,
 }
 
 #[repr(i32)]
@@ -207,22 +184,6 @@ pub struct pyrowave_image_create_info {
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
-pub struct pyrowave_encoder_create_info {
-    pub device: pyrowave_device,
-    pub width: c_int,
-    pub height: c_int,
-    pub chroma: pyrowave_chroma_subsampling,
-}
-
-#[repr(C)]
-#[derive(Debug, Clone, Copy, Default)]
-pub struct pyrowave_packet {
-    pub offset: usize,
-    pub size: usize,
-}
-
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
 pub struct pyrowave_sync_point {
     pub semaphore: VkSemaphore,
     pub value: u64,
@@ -251,23 +212,6 @@ pub struct pyrowave_gpu_sync_operation {
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
-pub struct pyrowave_cpu_buffer {
-    pub data: [*mut c_void; 3],
-    pub row_stride_in_bytes: [usize; 3],
-    pub plane_size_in_bytes: [usize; 3],
-    pub width: c_int,
-    pub height: c_int,
-    pub format: pyrowave_cpu_buffer_format,
-}
-
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct pyrowave_rate_control {
-    pub maximum_bitstream_size: usize,
-}
-
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
 pub struct pyrowave_scaled_encode_info {
     pub view: pyrowave_image_view,
     pub input_color_space: VkColorSpaceKHR,
@@ -292,9 +236,6 @@ pub struct pyrowave_decoder_create_info {
 }
 
 unsafe extern "C" {
-    pub fn pyrowave_get_api_version(major: *mut u32, minor: *mut u32, patch: *mut u32);
-
-    pub fn pyrowave_create_default_device(device: *mut pyrowave_device) -> pyrowave_result;
     pub fn pyrowave_create_device(
         info: *const pyrowave_device_create_info,
         device: *mut pyrowave_device,
@@ -309,12 +250,7 @@ unsafe extern "C" {
         device: *mut pyrowave_device,
     ) -> pyrowave_result;
     pub fn pyrowave_device_get_global_priority(device: pyrowave_device) -> VkQueueGlobalPriority;
-    pub fn pyrowave_device_report_performance_stats(
-        device: pyrowave_device,
-        cb: pyrowave_message_cb,
-        userdata: *mut c_void,
-        reset: bool,
-    );
+
     pub fn pyrowave_device_get_vk_device_handles(
         device: pyrowave_device,
         vk_instance: *mut VkInstance,
@@ -327,7 +263,6 @@ unsafe extern "C" {
         queue_flags: VkQueueFlagBits,
     ) -> pyrowave_result;
     pub fn pyrowave_device_confirm_interop_support(device: pyrowave_device) -> bool;
-    pub fn pyrowave_device_destroy(device: pyrowave_device);
 
     pub fn pyrowave_sync_object_create(
         info: *const pyrowave_sync_object_create_info,
@@ -362,10 +297,6 @@ unsafe extern "C" {
     ) -> pyrowave_result;
     pub fn pyrowave_image_destroy(image: pyrowave_image);
 
-    pub fn pyrowave_encoder_create(
-        info: *const pyrowave_encoder_create_info,
-        encoder: *mut pyrowave_encoder,
-    ) -> pyrowave_result;
     pub fn pyrowave_encoder_set_ycbcr_scaling_factor(encoder: pyrowave_encoder, factor: f32);
     pub fn pyrowave_encoder_encode_gpu(
         encoder: pyrowave_encoder,
@@ -390,84 +321,9 @@ unsafe extern "C" {
         buffers: *const pyrowave_cpu_buffer,
         rate_control: *const pyrowave_rate_control,
     ) -> pyrowave_result;
-    pub fn pyrowave_encoder_compute_num_packets(
-        encoder: pyrowave_encoder,
-        packet_boundary: usize,
-        num_packets: *mut usize,
-    ) -> pyrowave_result;
-    pub fn pyrowave_encoder_compute_num_packets_with_padding(
-        encoder: pyrowave_encoder,
-        packet_boundary: usize,
-        padding_size: usize,
-        num_packets: *mut usize,
-    ) -> pyrowave_result;
-    pub fn pyrowave_encoder_compute_num_critical_packets(
-        encoder: pyrowave_encoder,
-        bands: c_int,
-        packet_boundary: usize,
-        padding_size: usize,
-        num_packets: *mut usize,
-    ) -> pyrowave_result;
-    pub fn pyrowave_encoder_packetize(
-        encoder: pyrowave_encoder,
-        packets: *mut pyrowave_packet,
-        packet_boundary: usize,
-        out_packets: *mut usize,
-        bitstream: *mut c_void,
-        size: usize,
-    ) -> pyrowave_result;
-    pub fn pyrowave_encoder_packetize_with_padding(
-        encoder: pyrowave_encoder,
-        packets: *mut pyrowave_packet,
-        packet_boundary: usize,
-        padding_size: usize,
-        out_packets: *mut usize,
-        bitstream: *mut c_void,
-        size: usize,
-    ) -> pyrowave_result;
-    pub fn pyrowave_encoder_get_mapped_raw_bitstream(
-        encoder: pyrowave_encoder,
-        mapped_bitstream: *mut *const c_void,
-        mapped_bitstream_size: *mut usize,
-        mapped_metadata: *mut *const c_void,
-        mapped_metadata_size: *mut usize,
-    ) -> pyrowave_result;
-    pub fn pyrowave_encoder_get_num_active_blocks(
-        encoder: pyrowave_encoder,
-        bands: c_int,
-        num_active_blocks: *mut usize,
-    ) -> pyrowave_result;
-    pub fn pyrowave_encoder_compute_block_active_words(
-        encoder: pyrowave_encoder,
-        bands: c_int,
-        words: *mut u32,
-        word_count: usize,
-    ) -> pyrowave_result;
-    pub fn pyrowave_encoder_destroy(encoder: pyrowave_encoder);
 
     pub fn pyrowave_decoder_device_prefers_fragment_path(device: pyrowave_device) -> bool;
-    pub fn pyrowave_decoder_create(
-        info: *const pyrowave_decoder_create_info,
-        decoder: *mut pyrowave_decoder,
-    ) -> pyrowave_result;
-    pub fn pyrowave_decoder_clear(decoder: pyrowave_decoder);
-    pub fn pyrowave_decoder_push_packet(
-        decoder: pyrowave_decoder,
-        data: *const c_void,
-        size: usize,
-    ) -> pyrowave_result;
-    pub fn pyrowave_decoder_decode_is_ready(
-        decoder: pyrowave_decoder,
-        allow_partial_frame: bool,
-    ) -> bool;
-    pub fn pyrowave_decoder_decode_is_ready_with_sideband(
-        decoder: pyrowave_decoder,
-        allow_partial_frame: bool,
-        num_pristine_bands: c_int,
-        minimum_packet_ratio: f32,
-        active_block_mask: *const u32,
-        word_count: usize,
-    ) -> bool;
+
     pub fn pyrowave_decoder_decode_gpu_buffer(
         decoder: pyrowave_decoder,
         acquire: *const pyrowave_gpu_sync_operation,
@@ -489,7 +345,6 @@ unsafe extern "C" {
         context: c_int,
     ) -> pyrowave_result;
     pub fn pyrowave_decoder_set_ycbcr_scaling_factor(decoder: pyrowave_decoder, factor: f32);
-    pub fn pyrowave_decoder_destroy(decoder: pyrowave_decoder);
 }
 
 /// Dedicated image allocation exported from a PyroWave device.

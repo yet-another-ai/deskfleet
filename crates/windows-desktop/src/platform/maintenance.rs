@@ -7,15 +7,13 @@
 //! verifies SHA-256, ML-DSA-65 signature, and anti-downgrade version rules before
 //! atomically replacing `deskfleet-desktop-service.exe`.
 
-use parking_lot::Mutex;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use sha2::{Digest as _, Sha256};
 use windows::Win32::System::Services::*;
-use windows::core::{PCWSTR, PWSTR};
 
 use super::identity::{pipe_client, require_console, require_system};
 use super::install::{
@@ -25,7 +23,7 @@ use super::install::{
 };
 use super::{
     BUNDLED_MANIFEST_FILE, MAINTENANCE_PIPE, MAINTENANCE_SERVICE_NAME, Pipe, SERVICE_NAME, denied,
-    error, executable_path, maintenance_executable_path, wide,
+    error, executable_path, maintenance_executable_path, service, wide,
 };
 use crate::install_files::PreparedInstall;
 use crate::manifest::{
@@ -36,9 +34,6 @@ use crate::manifest::{
 const MAX_MESSAGE: usize = 16 * 1024;
 const IDLE_ACCEPT_TIMEOUT: Duration = Duration::from_secs(30);
 const HANDSHAKE_MAGIC: [u8; 3] = *b"DM\x01";
-
-static STOP: AtomicBool = AtomicBool::new(false);
-static FAILURE: Mutex<Option<String>> = Mutex::new(None);
 
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -61,7 +56,7 @@ struct MaintenanceReply {
 /// Returns an error for unknown arguments or SCM service execution failures.
 pub fn run_maintenance_cli(args: &[String]) -> io::Result<()> {
     match args.first().map(String::as_str) {
-        Some("--service") if args.len() == 1 => run_service(),
+        Some("--service") if args.len() == 1 => service::run_maintenance(),
         _ => Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "expected --service",
@@ -69,89 +64,10 @@ pub fn run_maintenance_cli(args: &[String]) -> io::Result<()> {
     }
 }
 
-fn run_service() -> io::Result<()> {
-    STOP.store(false, Ordering::Release);
-    let mut name = wide(MAINTENANCE_SERVICE_NAME);
-    let table = [
-        SERVICE_TABLE_ENTRYW {
-            lpServiceName: PWSTR(name.as_mut_ptr()),
-            lpServiceProc: Some(service_main),
-        },
-        SERVICE_TABLE_ENTRYW::default(),
-    ];
-    // SAFETY: The terminated service table and callback remain valid for the
-    // blocking dispatcher lifetime; callbacks catch panics before crossing FFI.
-    unsafe { StartServiceCtrlDispatcherW(table.as_ptr()) }.map_err(error)?;
-    if let Some(failure) = FAILURE.lock().take() {
-        return Err(io::Error::other(failure));
-    }
-    Ok(())
-}
-
-unsafe extern "system" fn service_main(_: u32, _: *mut PWSTR) {
-    let result = std::panic::catch_unwind(|| {
-        let name = wide(MAINTENANCE_SERVICE_NAME);
-        // SAFETY: The service name is null terminated and the handler is static.
-        let handle =
-            unsafe { RegisterServiceCtrlHandlerExW(PCWSTR(name.as_ptr()), Some(control), None) }
-                .map_err(error)?;
-        report(handle, SERVICE_START_PENDING, 0)?;
-        let result = serve(&STOP, || report(handle, SERVICE_RUNNING, 0));
-        let code = if result.is_ok() { 0 } else { 1066 };
-        report(handle, SERVICE_STOPPED, code)?;
-        result
-    });
-    let failure = match result {
-        Ok(Ok(())) => None,
-        Ok(Err(error)) => Some(error.to_string()),
-        Err(_) => Some("maintenance service panicked".into()),
-    };
-    *FAILURE.lock() = failure;
-}
-
-unsafe extern "system" fn control(
-    code: u32,
-    _: u32,
-    _: *mut std::ffi::c_void,
-    _: *mut std::ffi::c_void,
-) -> u32 {
-    match code {
-        SERVICE_CONTROL_STOP | SERVICE_CONTROL_SHUTDOWN => {
-            STOP.store(true, Ordering::Release);
-            0
-        }
-        SERVICE_CONTROL_INTERROGATE => 0,
-        _ => 120,
-    }
-}
-
-fn report(
-    handle: SERVICE_STATUS_HANDLE,
-    state: SERVICE_STATUS_CURRENT_STATE,
-    exit_code: u32,
+pub(super) fn serve(
+    stop: &'static AtomicBool,
+    ready: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<()> {
-    let status = SERVICE_STATUS {
-        dwServiceType: SERVICE_WIN32_OWN_PROCESS,
-        dwCurrentState: state,
-        dwControlsAccepted: if state == SERVICE_RUNNING {
-            SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN
-        } else {
-            0
-        },
-        dwWin32ExitCode: exit_code,
-        dwServiceSpecificExitCode: u32::from(exit_code != 0),
-        dwWaitHint: if state == SERVICE_START_PENDING {
-            10_000
-        } else {
-            0
-        },
-        ..Default::default()
-    };
-    // SAFETY: The handler and status structure remain valid for the synchronous call.
-    unsafe { SetServiceStatus(handle, &status) }.map_err(error)
-}
-
-fn serve(stop: &'static AtomicBool, ready: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
     require_system()?;
     if fs::canonicalize(std::env::current_exe()?)?
         != fs::canonicalize(maintenance_executable_path()?)?
