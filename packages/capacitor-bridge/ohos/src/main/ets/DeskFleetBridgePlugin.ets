@@ -329,7 +329,10 @@ export class DeskFleetBridgePlugin extends CapacitorPlugin implements ShareRecei
       'testNat',
       'haptic',
       'capturePage',
-      'shareFile',
+      'shareFileBegin',
+      'shareFileAppend',
+      'shareFilePresent',
+      'shareFileAbort',
       'getNetworkCost',
       'getInstallSource',
       'setTelemetryConsent',
@@ -397,12 +400,28 @@ export class DeskFleetBridgePlugin extends CapacitorPlugin implements ShareRecei
       this.capturePage(call);
       return;
     }
-    if (methodName === 'shareFile') {
+    if (methodName === 'shareFileBegin') {
       if (!this.host) {
         call.unavailable('Bridge context unavailable');
         return;
       }
-      this.filesBridge.shareFile(this.host.getContext(), call);
+      this.filesBridge.shareFileBegin(this.host.getContext(), call);
+      return;
+    }
+    if (methodName === 'shareFileAppend') {
+      this.filesBridge.shareFileAppend(call);
+      return;
+    }
+    if (methodName === 'shareFilePresent') {
+      if (!this.host) {
+        call.unavailable('Bridge context unavailable');
+        return;
+      }
+      this.filesBridge.shareFilePresent(this.host.getContext(), call);
+      return;
+    }
+    if (methodName === 'shareFileAbort') {
+      this.filesBridge.shareFileAbort(call);
       return;
     }
     if (methodName === 'getNetworkCost') {

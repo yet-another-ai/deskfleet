@@ -316,18 +316,26 @@ test("createCapacitorCapturePageApi forwards rect and decodes base64 PNG bytes",
   await expect(api()).resolves.toBeNull()
 })
 
-test("createCapacitorShareFileApi base64-encodes multi-chunk binary payloads for DeskFleetBridge", async () => {
-  const shareFile = vi.fn<ShareFileBridgePlugin["shareFile"]>(async () => {})
-  const api = createCapacitorShareFileApi({ shareFile })
+test("createCapacitorShareFileApi stages bounded Base64 chunks across DeskFleetBridge", async () => {
+  const begin = vi.fn<ShareFileBridgePlugin["shareFileBegin"]>(async () => ({ exportId: "export-1" }))
+  const append = vi.fn<ShareFileBridgePlugin["shareFileAppend"]>(async () => {})
+  const present = vi.fn<ShareFileBridgePlugin["shareFilePresent"]>(async () => {})
+  const abort = vi.fn<ShareFileBridgePlugin["shareFileAbort"]>(async () => {})
+  const api = createCapacitorShareFileApi({
+    shareFileBegin: begin,
+    shareFileAppend: append,
+    shareFilePresent: present,
+    shareFileAbort: abort,
+  })
   const payload = new Uint8Array(20_000)
   for (let i = 0; i < payload.length; i++) payload[i] = i % 251
 
   await api({ name: "screenshot.png", mimeType: "image/png", data: payload })
 
-  expect(shareFile).toHaveBeenCalledOnce()
-  const call = shareFile.mock.calls[0]?.[0]
-  expect(call?.name).toBe("screenshot.png")
-  expect(call?.mimeType).toBe("image/png")
-  const decoded = Uint8Array.from(atob(call?.dataBase64 ?? ""), ch => ch.charCodeAt(0))
+  expect(begin).toHaveBeenCalledExactlyOnceWith({ name: "screenshot.png", mimeType: "image/png" })
+  expect(append).toHaveBeenCalledOnce()
+  const decoded = Uint8Array.from(atob(append.mock.calls[0]?.[0].dataBase64 ?? ""), ch => ch.charCodeAt(0))
   expect(decoded).toEqual(payload)
+  expect(present).toHaveBeenCalledExactlyOnceWith({ exportId: "export-1" })
+  expect(abort).not.toHaveBeenCalled()
 })

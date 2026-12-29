@@ -211,7 +211,7 @@ const CURSOR_SEQUENCES: Record<string, { alt: string; meta: string } | undefined
 // iPadOS also requests desktop pages using the MacIntel platform identifier.
 const appleMobile = /iPad|iPhone|iPod/.test(navigator.platform) || /iPad|iPhone|iPod/.test(navigator.userAgent)
   || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1)
-const mobileKeyboard = appleMobile || /Android/i.test(navigator.userAgent)
+const mobileKeyboard = appleMobile || /Android|OpenHarmony|ArkWeb/i.test(navigator.userAgent)
 const desktopMac = navigator.platform.startsWith("Mac") && !appleMobile
 const desktopWindows = !mobileKeyboard && (/^Win/i.test(navigator.platform) || /Windows/i.test(navigator.userAgent))
 terminal.loadAddon(fit)

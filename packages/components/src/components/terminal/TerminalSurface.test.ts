@@ -467,8 +467,9 @@ test.each([
   { platform: "MacIntel", userAgent: "Safari", touchPoints: 5 },
   { platform: "iPhone", userAgent: "iPhone Safari", touchPoints: 5 },
   { platform: "Linux aarch64", userAgent: "Android Chrome", touchPoints: 5 },
+  { platform: "Linux aarch64", userAgent: "Mozilla/5.0 (Phone; OpenHarmony 5.0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/114.0.0.0 Safari/537.36 ArkWeb/4.1.6.1 Mobile", touchPoints: 5 },
   { platform: "Linux x86_64", userAgent: "Desktop Chrome", touchPoints: 5 },
-])("$platform forwards mobile hardware shortcuts exactly once and preserves composition", ({ platform, userAgent, touchPoints }) => {
+])("$platform / $userAgent forwards mobile hardware shortcuts exactly once and preserves composition", ({ platform, userAgent, touchPoints }) => {
   vi.spyOn(navigator, "platform", "get").mockReturnValue(platform)
   vi.spyOn(navigator, "userAgent", "get").mockReturnValue(userAgent)
   vi.spyOn(navigator, "maxTouchPoints", "get").mockReturnValue(touchPoints)

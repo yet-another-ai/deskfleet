@@ -71,14 +71,14 @@ test("cancelling the native download picker creates no staging files", async () 
   expect(plugin.filesCall).not.toHaveBeenCalled()
 })
 
-test("HarmonyOS downloads use Documents without replacing explicit folder selection", async () => {
+test("HarmonyOS downloads use Documents and skips unsupported external folder picking", async () => {
   vi.spyOn(Capacitor, "getPlatform").mockReturnValue("ohos")
   const plugin = bridge()
   const endpoint = new CapacitorFilesEndpoint(plugin)
   expect(await endpoint.choose("download")).toEqual(documents)
   expect(plugin.filesChooseDirectory).not.toHaveBeenCalled()
   expect(await endpoint.choose()).toBeNull()
-  expect(plugin.filesChooseDirectory).toHaveBeenCalledOnce()
+  expect(plugin.filesChooseDirectory).not.toHaveBeenCalled()
   await endpoint.close()
 })
 

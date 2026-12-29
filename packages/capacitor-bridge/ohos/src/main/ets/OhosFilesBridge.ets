@@ -18,11 +18,20 @@ import {
 const SHARE_EXPORT_DIR_NAME: string = 'deskfleet_share_export';
 const SHARE_EXPORT_MAX_AGE_MS: number = 60 * 60 * 1000;
 
+interface ShareExportSession {
+  directory: string;
+  filePath: string;
+  handle: number;
+  mimeType: string | null;
+  name: string;
+}
+
 let shareSweepCompleted: boolean = false;
 
 /** Owns per-bridge HarmonyOS local file endpoints and share inbox bridge calls. */
 export class OhosFilesBridge {
   private readonly endpoints: Map<string, OhosLocalFilesEndpoint> = new Map<string, OhosLocalFilesEndpoint>();
+  private readonly shareExports: Map<string, ShareExportSession> = new Map<string, ShareExportSession>();
 
   sweepStaleOnce(context: common.UIAbilityContext): void {
     if (shareSweepCompleted) {
@@ -76,7 +85,8 @@ export class OhosFilesBridge {
       call.reject('Local file access is closed');
       return;
     }
-    call.reject('Choosing external folders is not supported on HarmonyOS yet. Use the Documents folder instead.');
+    // External folder picking is unsupported; treat as a cancelled chooser.
+    call.resolve(new JSObject().put('value', null));
   }
 
   call(call: PluginCall): void {
@@ -148,14 +158,9 @@ export class OhosFilesBridge {
     }
   }
 
-  shareFile(context: common.UIAbilityContext, call: PluginCall): void {
+  shareFileBegin(context: common.UIAbilityContext, call: PluginCall): void {
     const safeName = sanitizeShareFileName(call.getString('name') ?? 'File');
     const explicitMime = call.getString('mimeType');
-    const dataBase64 = call.getString('dataBase64');
-    if (dataBase64 === null || dataBase64 === undefined) {
-      call.reject('Missing file data');
-      return;
-    }
     const exportRoot = `${context.cacheDir}/${SHARE_EXPORT_DIR_NAME}`;
     let handle: number = -1;
     try {
@@ -164,14 +169,62 @@ export class OhosFilesBridge {
       ohosFileSystem.mkdirp(directory);
       const filePath = `${directory}/${safeName}`;
       handle = ohosFileSystem.openWriteCreate(filePath);
-      ohosFileSystem.writeChunk(handle, ohosFileSystem.decodeBase64(dataBase64));
-      ohosFileSystem.closeHandle(handle);
-      handle = -1;
-      const utdId = this.resolveShareUtd(safeName, explicitMime);
+      const exportId = ohosFileSystem.generateId();
+      this.shareExports.set(exportId, {
+        directory,
+        filePath,
+        handle,
+        mimeType: explicitMime,
+        name: safeName,
+      });
+      call.resolve(new JSObject().put('exportId', exportId));
+    } catch (e) {
+      if (handle >= 0) {
+        try { ohosFileSystem.closeHandle(handle); } catch { /* ignore */ }
+      }
+      this.rejectError(call, e as Error, 'Could not prepare file for sharing');
+    }
+  }
+
+  shareFileAppend(call: PluginCall): void {
+    const exportId = call.getString('exportId');
+    const dataBase64 = call.getString('dataBase64');
+    if (!exportId || dataBase64 === null || dataBase64 === undefined) {
+      call.reject('Missing share export chunk');
+      return;
+    }
+    const session = this.shareExports.get(exportId);
+    if (session === undefined) {
+      call.reject('Share export is closed');
+      return;
+    }
+    try {
+      ohosFileSystem.writeChunk(session.handle, ohosFileSystem.decodeBase64(dataBase64));
+      call.resolve();
+    } catch (e) {
+      this.rejectError(call, e as Error, 'Could not write share export chunk');
+    }
+  }
+
+  shareFilePresent(context: common.UIAbilityContext, call: PluginCall): void {
+    const exportId = call.getString('exportId');
+    if (!exportId) {
+      call.reject('Missing share export id');
+      return;
+    }
+    const session = this.shareExports.get(exportId);
+    if (session === undefined) {
+      call.reject('Share export is closed');
+      return;
+    }
+    this.shareExports.delete(exportId);
+    try {
+      ohosFileSystem.closeHandle(session.handle);
+      const utdId = this.resolveShareUtd(session.name, session.mimeType);
       const shareData = new systemShare.SharedData({
         utd: utdId,
-        uri: fileUri.getUriFromPath(filePath),
-        title: safeName,
+        uri: fileUri.getUriFromPath(session.filePath),
+        title: session.name,
       });
       new systemShare.ShareController(shareData).show(context, {
         selectionMode: systemShare.SelectionMode.SINGLE,
@@ -180,11 +233,26 @@ export class OhosFilesBridge {
         .then((): void => { call.resolve(); })
         .catch((err: Error): void => { this.rejectError(call, err, 'Could not open share sheet'); });
     } catch (e) {
-      if (handle >= 0) {
-        try { ohosFileSystem.closeHandle(handle); } catch { /* ignore */ }
-      }
+      try { ohosFileSystem.closeHandle(session.handle); } catch { /* ignore */ }
       this.rejectError(call, e as Error, 'Could not prepare file for sharing');
     }
+  }
+
+  shareFileAbort(call: PluginCall): void {
+    const exportId = call.getString('exportId');
+    if (!exportId) {
+      call.reject('Missing share export id');
+      return;
+    }
+    const session = this.shareExports.get(exportId);
+    if (session === undefined) {
+      call.resolve();
+      return;
+    }
+    this.shareExports.delete(exportId);
+    try { ohosFileSystem.closeHandle(session.handle); } catch { /* ignore */ }
+    try { ohosFileSystem.removeRecursive(session.directory); } catch { /* ignore */ }
+    call.resolve();
   }
 
   private resolveShareUtd(fileName: string, explicitMime: string | null | undefined): string {
@@ -215,6 +283,11 @@ export class OhosFilesBridge {
       }
     });
     this.endpoints.clear();
+    this.shareExports.forEach((session: ShareExportSession): void => {
+      try { ohosFileSystem.closeHandle(session.handle); } catch { /* ignore */ }
+      try { ohosFileSystem.removeRecursive(session.directory); } catch { /* ignore */ }
+    });
+    this.shareExports.clear();
   }
 
   private rejectError(call: PluginCall, error: Error, fallback: string): void {
