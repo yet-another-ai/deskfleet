@@ -14,7 +14,7 @@ const snippets = usePromptSnippetsStore()
 const signedIn = computed(() => !!account && !!account.account.value.user)
 const editor = ref<{ initial?: PromptSnippet }>()
 const removing = ref<PromptSnippet>()
-const ordered = computed(() => [...snippets.snippets].sort((left, right) => left.command.localeCompare(right.command)))
+const ordered = computed(() => snippets.snippets.toSorted((left, right) => left.command.localeCompare(right.command)))
 
 function save(input: PromptSnippetInput): void {
   const initial = editor.value?.initial

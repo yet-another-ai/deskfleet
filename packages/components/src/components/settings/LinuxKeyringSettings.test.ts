@@ -58,9 +58,16 @@ test("toggling system keyring persists the preference and offers an inline resta
   expect(toggle.attributes("aria-checked")).toBe("false")
   expect(view.get('[role="status"]').text()).toBe("Restart DeskFleet to apply")
 
+  restart.mockRejectedValueOnce(new Error("Restart failed"))
   await view.get("button.ui-button").trigger("click")
   await flushPromises()
   expect(restart).toHaveBeenCalledOnce()
+  expect(view.get('[role="alert"]').text()).toBe("Restart failed")
+  expect(toggle.attributes("aria-checked")).toBe("false")
+  await view.get("button.ui-button").trigger("click")
+  await flushPromises()
+  expect(restart).toHaveBeenCalledTimes(2)
+  expect(view.find('[role="alert"]').exists()).toBe(false)
 })
 
 test("surfaces load failures with retry and write failures inline", async () => {

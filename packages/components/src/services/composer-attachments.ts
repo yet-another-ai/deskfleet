@@ -5,9 +5,9 @@ import type { GitChangeKind } from "@deskfleet/protocol/git"
 import type { SuperAttachmentInfo, SuperAttachmentRequest } from "@deskfleet/protocol/super-agent"
 import { truncateGeneratedTitle } from "@deskfleet/protocol/titles"
 import { filePathToUri, type FileEntry, type FilesApi, type FileTarget } from "@deskfleet/client/files"
-import { getActiveCommentsSdk } from "../core/container.ts"
 import { githubReferenceLabel } from "./github-composer-reference.ts"
-import { resolvePreviewContribution, type PreviewCommentWindow } from "./preview.ts"
+import { textContentToBlocks } from "./inline-comments.ts"
+import type { PreviewCommentWindow } from "./preview.ts"
 
 export const PASTED_TEXT_LINE_THRESHOLD = 25
 export const PASTED_TEXT_CHAR_THRESHOLD = 1500
@@ -313,36 +313,12 @@ function attachmentToBlocks(item: Exclude<ComposerAttachment, { kind: "stored_wo
   }
   if (item.kind === "image") return [{ type: "image", mimeType: item.mimeType, data: item.data }]
   if (item.kind === "pasted_text") {
-    const resourceUri = item.uri ?? `deskfleet://pasted-text/${item.id}.txt`
-    if (item.comment) {
-      const normalizeContext = {
-        uri: resourceUri,
-        text: item.text,
-        label: item.label,
-        comment: item.comment,
-        previewImage: item.previewImage,
-      }
-      if (item.comment.origin?.kind === "plugin") {
-        const originContribution = getActiveCommentsSdk()?.resolveOrigin(item.comment.origin.originId)
-        if (originContribution?.normalizeToLlmContent) {
-          return originContribution.normalizeToLlmContent(normalizeContext)
-        }
-      }
-      const colonIndex = item.comment.targetKey.lastIndexOf(":")
-      const inferredPreviewId = item.comment.previewId
-        ?? (colonIndex >= 0 ? item.comment.targetKey.slice(colonIndex + 1) : undefined)
-      const contribution = resolvePreviewContribution(inferredPreviewId)
-      if (contribution?.comments) {
-        return contribution.comments.normalizeToLlmContent(normalizeContext)
-      }
-    }
-    const resource: AgentInput["content"][number] = {
-      type: "resource",
-      resource: { uri: resourceUri, mimeType: "text/plain", text: item.text },
-    }
-    return item.previewImage
-      ? [resource, { type: "image", mimeType: item.previewImage.mimeType, data: item.previewImage.data }]
-      : [resource]
+    return textContentToBlocks({
+      uri: item.uri ?? `deskfleet://pasted-text/${item.id}.txt`,
+      text: item.text,
+      label: item.label,
+      previewImage: item.previewImage,
+    }, item.comment)
   }
   if (item.kind === "machine_file") return [{ type: "resource_link", uri: item.uri, name: item.name, ...(item.size !== undefined ? { size: item.size } : {}) }]
   return [{

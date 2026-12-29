@@ -316,26 +316,6 @@ export async function disableFollowUpOnMachine(
   }
 }
 
-/** Stop ALL proactive follow-up grants for the signed-in user on this execution machine. */
-export async function revokeAllFollowUpOnMachine(
-  api: SuperAgentApi | undefined,
-  scope: FollowUpScope,
-): Promise<FollowUpAuthReceipt> {
-  if (!api) throw new Error("Target machine does not support proactive background follow-up")
-  const installationId = getClientInstallationId()
-  const receipt = await api.followUpAuth({ action: "revoke_all", installationId })
-  revocations.remove(scope)
-  installationGrants.remove(scope)
-  machineStates.set(scope, {
-    installationId,
-    knownAuthVersion: receipt.authVersion,
-    authorized: false,
-    deviceAuthorized: false,
-    lastConfirmedAt: new Date().toISOString(),
-  })
-  return receipt
-}
-
 /** Return all unconfirmed pending revocations for this account across all teams and machines. */
 export function listPendingRevocationsForAccount(
   serverUrl: string | undefined,

@@ -2,6 +2,7 @@
 import { ChevronDown, ChevronUp, FolderSync, X } from "@lucide/vue"
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from "vue"
 import { useI18n } from "vue-i18n"
+import FileTransferProgress from "./FileTransferProgress.vue"
 import type { FileTransfer, TransferMiniApi } from "@deskfleet/client/files"
 import { useTransferActions } from "./useTransferActions.ts"
 import FileTransferRow from "./FileTransferRow.vue"
@@ -40,19 +41,19 @@ async function refresh(): Promise<void> {
     if (!disposed) error.value = reason
   }
 }
-async function operation(action: () => Promise<unknown>): Promise<void> {
+async function toggleCollapsed(): Promise<void> {
   if (busy.value) return
+  const next = !collapsed.value
   busy.value = true
   error.value = undefined
-  try { await action() } catch (reason) { if (!disposed) error.value = reason }
-  finally { if (!disposed) busy.value = false }
-}
-function toggleCollapsed(): void {
-  const next = !collapsed.value
-  void operation(async () => {
+  try {
     await props.api.setCollapsed(next)
     if (!disposed) collapsed.value = next
-  })
+  } catch (reason) {
+    if (!disposed) error.value = reason
+  } finally {
+    if (!disposed) busy.value = false
+  }
 }
 function close(): void { void props.api.close().catch(() => {}) }
 
@@ -86,14 +87,7 @@ onBeforeUnmount(() => { disposed = true; unsubscribe() })
     </header>
 
     <div v-if="collapsed" class="flex shrink-0 items-center px-3 pb-2">
-      <progress
-        v-if="summaryPercent !== undefined"
-        class="transfer-progress h-1 flex-1"
-        max="100"
-        :value="summaryPercent"
-        :aria-label="t('files.mini.title')"
-      />
-      <div v-else-if="activeCount" class="transfer-progress-track h-1 flex-1" aria-hidden="true"><div class="transfer-progress-waiting" /></div>
+      <FileTransferProgress v-if="summaryPercent !== undefined || activeCount" :value="summaryPercent" :label="t('files.mini.title')" />
     </div>
 
     <div v-else class="flex min-h-0 flex-1 flex-col">
@@ -125,63 +119,5 @@ onBeforeUnmount(() => { disposed = true; unsubscribe() })
 .transfer-mini-scroll {
   scrollbar-width: thin;
   scrollbar-color: var(--ui-color-border-strong) transparent;
-}
-
-.transfer-progress {
-  appearance: none;
-  border: 0 solid;
-  overflow: clip;
-  border-radius: 999px;
-  inline-size: 100%;
-  background: var(--ui-color-hover, color-mix(in srgb, currentColor 12%, transparent));
-}
-
-.transfer-progress::-webkit-progress-bar {
-  background: transparent;
-}
-
-.transfer-progress::-webkit-progress-value {
-  background: var(--ui-color-accent);
-  border-radius: 999px;
-  transition: inline-size 0.3s ease;
-}
-
-.transfer-progress::-moz-progress-bar {
-  background: var(--ui-color-accent);
-  border-radius: 999px;
-}
-
-.transfer-progress-track {
-  overflow: hidden;
-  border-radius: 999px;
-  background: var(--ui-color-hover, color-mix(in srgb, currentColor 12%, transparent));
-  container-type: inline-size;
-}
-
-.transfer-progress-waiting {
-  inline-size: 35%;
-  block-size: 100%;
-  border-radius: inherit;
-  background: var(--ui-color-accent);
-  animation: transfer-progress-indeterminate 1.4s infinite linear;
-}
-
-@keyframes transfer-progress-indeterminate {
-  from {
-    translate: -100%;
-  }
-  to {
-    translate: 100cqi;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .transfer-progress::-webkit-progress-value {
-    transition: none;
-  }
-
-  .transfer-progress-waiting {
-    animation-duration: 10s;
-  }
 }
 </style>

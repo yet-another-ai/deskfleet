@@ -187,14 +187,6 @@ export function promotedPendingInputs(
   return pending.filter(input => promotedIds.has(input.id))
 }
 
-/** The earliest unconsumed pending input shown in the conversation while no turn is active. */
-export function promotedPendingInput(
-  snapshot: Pick<AgentSnapshot, "inputs" | "turns"> | null | undefined,
-  events: readonly AgentEvent[] = [],
-): AgentInput | undefined {
-  return promotedPendingInputs(snapshot, events)[0]
-}
-
 export type SessionActivity = "working" | "permission" | "question"
 
 /** Projects the highest-priority live activity for a Session snapshot. */
