@@ -48,7 +48,7 @@ const scrollerEl = useTemplateRef<HTMLElement>("scrollerEl")
 const reducedMotion = usePreferredReducedMotion()
 const motion = useSpring(0, { positionThreshold: 0.001, velocityThreshold: 0.005 })
 const progress = computed(() => reducedMotion.value === "reduce" ? 1 : Math.max(0, Math.min(1, motion.position.value)))
-const dialogAttrs = { closedby: "any" } as Record<string, string>
+const closedBy = ref<"closerequest" | "any">(props.openingPointerId != null ? "closerequest" : "any")
 const closing = ref(false)
 const loading = ref(props.initialPreview === undefined)
 const error = ref<string | null>(null)
@@ -67,13 +67,16 @@ function releaseOpeningPointer(event: PointerEvent): void {
   activeOpeningPointer = null
   ignoreOpeningReleaseUntil = performance.now() + 400
   swallowNextOpeningClick = true
+  closedBy.value = "any"
 }
 useEventListener(window, "pointerup", releaseOpeningPointer, { capture: true })
 useEventListener(window, "pointercancel", releaseOpeningPointer, { capture: true })
-useEventListener(window, "pointerdown", () => {
-  activeOpeningPointer = null
+useEventListener(window, "pointerdown", event => {
+  if (activeOpeningPointer !== null) return
+  if (isOpeningReleaseActive() && event.pointerId === props.openingPointerId) return
   ignoreOpeningReleaseUntil = 0
   swallowNextOpeningClick = false
+  closedBy.value = "any"
 }, { capture: true })
 useEventListener(window, "click", event => {
   if (activeOpeningPointer === null && !(swallowNextOpeningClick && performance.now() <= ignoreOpeningReleaseUntil)) return
@@ -162,7 +165,7 @@ onBeforeUnmount(() => {
 <template>
   <dialog
     ref="dialogEl"
-    v-bind="dialogAttrs"
+    :closedby="closedBy"
     class="session-peek-dialog app-no-drag select-none [-webkit-user-select:none] [-webkit-touch-callout:none]"
     data-session-peek-dialog
     :aria-labelledby="titleId"

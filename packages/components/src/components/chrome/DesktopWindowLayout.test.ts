@@ -73,3 +73,24 @@ test.each(["linux", "darwin"] as const)(
     expect(wrapper.find("[data-chromeless-home]").exists()).toBe(false)
   },
 )
+
+test("desktop Dockview toolbar keeps Back and Forward after the sidebar collapses", async () => {
+  const pinia = createPinia()
+  const wrapper = mount(DesktopWindowLayout, {
+    attachTo: document.body,
+    props: {
+      windows: [{ id: "chat", title: "Chat" }],
+      actions: [],
+      defaultActiveId: "chat",
+      showAddMenu: false,
+    },
+    slots: { "panel-chat": "<div data-panel-chat>Chat</div>" },
+    global: { plugins: [pinia, router, i18n] },
+  })
+  mounted.push({ wrapper, pinia })
+  await flushPromises()
+  expect(wrapper.find('button[aria-label="Back"]').exists()).toBe(true)
+  expect(wrapper.find('button[aria-label="Forward"]').exists()).toBe(true)
+  expect(wrapper.find('[aria-label="Hide sidebar"]').exists()).toBe(true)
+})
+

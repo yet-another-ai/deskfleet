@@ -68,7 +68,7 @@ test("long-press opens scrollable peek preview without navigating or marking rea
   expect(router.currentRoute.value.params.sessionId).toBe("10")
 
   const dialog = page().get("[data-session-peek-dialog]")
-  expect(dialog.attributes("closedby")).toBe("any")
+  expect(dialog.attributes("closedby")).toBe("closerequest")
   expect(dialog.find("[data-peek-scroll]").exists()).toBe(true)
   expect(dialog.find("[data-peek-open]").exists()).toBe(false)
   expect(dialog.find("[data-peek-close]").exists()).toBe(false)
@@ -111,6 +111,28 @@ test("Escape dismisses peek preview without changing the route", async () => {
   expect(router.currentRoute.value.params.sessionId).toBe("10")
 })
 
+test("desktop mouse hold does not open peek preview", async () => {
+  vi.useFakeTimers()
+  const { readConversationPreview, link } = await renderRow()
+  const down = new PointerEvent("pointerdown", { bubbles: true, cancelable: true, pointerType: "mouse", button: 0, clientX: 40, clientY: 40 })
+  link.element.dispatchEvent(Object.defineProperties(down, { x: { value: 40 }, y: { value: 40 } }))
+  await vi.advanceTimersByTimeAsync(600)
+  await flushPromises()
+  expect(readConversationPreview).not.toHaveBeenCalled()
+  expect(page().find("[data-session-peek-dialog]").exists()).toBe(false)
+})
+
+test("dragstart cancels a pending peek long-press", async () => {
+  vi.useFakeTimers()
+  const { readConversationPreview, link } = await renderRow()
+  link.element.dispatchEvent(pointer("pointerdown", 40, 40))
+  link.element.dispatchEvent(new Event("dragstart", { bubbles: true, cancelable: true }))
+  await vi.advanceTimersByTimeAsync(600)
+  await flushPromises()
+  expect(readConversationPreview).not.toHaveBeenCalled()
+  expect(page().find("[data-session-peek-dialog]").exists()).toBe(false)
+})
+
 test("quick click navigates directly and desktop right-click still opens the context menu", async () => {
   const { router, readConversationPreview, link } = await renderRow()
   link.element.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2, clientX: 30, clientY: 40 }))
@@ -134,8 +156,11 @@ test("releasing the opening long-press keeps peek open on light-dismiss cancel a
   await flushPromises()
 
   const dialog = page().get("[data-session-peek-dialog]")
-  // Lifting the opening finger on the backdrop triggers closedby="any" cancel and a synthetic click.
+  // Opening uses closedby="closerequest" so the finger release cannot light-dismiss the card.
+  expect(dialog.attributes("closedby")).toBe("closerequest")
   dialog.element.dispatchEvent(pointer("pointerup", 10, 720))
+  await flushPromises()
+  expect(dialog.attributes("closedby")).toBe("any")
   dialog.element.dispatchEvent(new Event("cancel", { cancelable: true }))
   dialog.get('[data-peek-action="open"]').element.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }))
   await vi.advanceTimersByTimeAsync(600)

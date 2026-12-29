@@ -68,6 +68,14 @@ function isViewActive(viewId: string): boolean {
   return activeId.value === viewId && !overviewOpen.value && !zooming.value && !layout.sidebarOpen
 }
 
+function blurFocusedInput(): void {
+  const active = document.activeElement
+  if (!(active instanceof HTMLElement)) return
+  if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement || active instanceof HTMLSelectElement || active.isContentEditable) {
+    active.blur()
+  }
+}
+
 function reveal(index: number): void {
   const item = props.windows[index]
   // A peek or overview must not start a lazy live connection (terminal, remote desktop, web preview).
@@ -118,6 +126,8 @@ watch(() => props.windows, next => {
 })
 
 watch(() => layout.sidebarOpen, open => { if (open && overviewOpen.value) void transitionOverview(false) })
+watch(activeId, (next, previous) => { if (previous && next !== previous) blurFocusedInput() })
+watch(overviewOpen, open => { if (open) blurFocusedInput() })
 
 async function runAction(action: WindowAction): Promise<void> {
   if (busy.value || action.disabled) return
