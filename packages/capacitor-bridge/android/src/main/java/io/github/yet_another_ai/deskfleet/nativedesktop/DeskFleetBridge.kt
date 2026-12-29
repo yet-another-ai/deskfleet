@@ -879,6 +879,16 @@ class DeskFleetBridge : Plugin() {
             }
         }
         portsExecutor.shutdown()
+        // Drain staged share exports before shutting the writer thread down.
+        runCatching {
+            shareExecutor.submit {
+                for ((_, session) in shareExports) {
+                    runCatching { session.output.close() }
+                    session.directory.deleteRecursively()
+                }
+                shareExports.clear()
+            }.get()
+        }
         shareExecutor.shutdown()
         super.handleOnDestroy()
     }

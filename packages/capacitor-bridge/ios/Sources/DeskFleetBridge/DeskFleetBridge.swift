@@ -992,6 +992,15 @@ public class DeskFleetBridge: CAPPlugin, CAPBridgedPlugin, ASWebAuthenticationPr
 
     deinit {
         localFiles.dispose()
+        let exports = shareExportQueue.sync { () -> [ShareExportSession] in
+            let pending = Array(shareExports.values)
+            shareExports.removeAll()
+            return pending
+        }
+        for session in exports {
+            try? session.handle.close()
+            try? FileManager.default.removeItem(at: session.directory)
+        }
         let secondaryClick = secondaryClickBridge
         if Thread.isMainThread {
             secondaryClick.remove()

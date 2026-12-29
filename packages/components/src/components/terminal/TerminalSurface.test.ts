@@ -693,6 +693,16 @@ test("lets native paste handle Ctrl+V on Windows and Ctrl+Shift+V on Windows/Lin
     expect(mac.handle(new KeyboardEvent("keydown", { key: "V", ctrlKey: true, shiftKey: true }))).toBe(true)
     expect(mac.handle(new KeyboardEvent("keydown", { key: "v", metaKey: true }))).toBe(true)
     mac.wrapper.unmount()
+
+    // HarmonyOS PC ArkWeb still advertises OpenHarmony/ArkWeb, but keeps Windows paste.
+    const harmonyPc = mountFor(
+      "Win32",
+      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/114.0.0.0 Safari/537.36 ArkWeb/4.1.6.1 OpenHarmony",
+    )
+    const harmonyPaste = new KeyboardEvent("keydown", { key: "v", ctrlKey: true, cancelable: true })
+    expect(harmonyPc.handle(harmonyPaste)).toBe(false)
+    expect(harmonyPaste.defaultPrevented).toBe(false)
+    harmonyPc.wrapper.unmount()
   } finally {
     platformSpy.mockRestore()
     userAgentSpy.mockRestore()
