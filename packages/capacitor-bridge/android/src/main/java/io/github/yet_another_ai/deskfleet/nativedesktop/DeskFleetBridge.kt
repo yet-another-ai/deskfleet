@@ -69,6 +69,7 @@ class DeskFleetBridge : Plugin() {
     private val portsExecutor = Executors.newCachedThreadPool()
     private val shareExecutor = Executors.newSingleThreadExecutor()
     private val shareExports = ConcurrentHashMap<String, ShareExportSession>()
+    private val shareExportsLock = Any()
     @Volatile private var shareExportsDisposed = false
 
     private data class ShareExportSession(
@@ -259,12 +260,21 @@ class DeskFleetBridge : Plugin() {
                     ?: ext.takeIf { it.isNotEmpty() }?.let { MimeTypeMap.getSingleton().getMimeTypeFromExtension(it) }
                     ?: "*/*"
                 val exportId = UUID.randomUUID().toString()
-                if (shareExportsDisposed) {
+                val session = ShareExportSession(dir, stagedFile, mimeType, output)
+                // Atomically refuse inserts once destroy has started, so a late
+                // begin cannot orphan a FileOutputStream after the drain.
+                val stored = synchronized(shareExportsLock) {
+                    if (shareExportsDisposed) false
+                    else {
+                        shareExports[exportId] = session
+                        true
+                    }
+                }
+                if (!stored) {
                     runCatching { output.close() }
                     dir.deleteRecursively()
                     return@execute call.reject("Share export is unavailable")
                 }
-                shareExports[exportId] = ShareExportSession(dir, stagedFile, mimeType, output)
                 call.resolve(JSObject().put("exportId", exportId))
             } catch (error: Exception) {
                 call.reject(error.message ?: "Could not prepare file for sharing")
@@ -888,12 +898,15 @@ class DeskFleetBridge : Plugin() {
         }
         portsExecutor.shutdown()
         // Refuse new exports and drain without blocking the activity thread.
-        shareExportsDisposed = true
-        for (id in shareExports.keys.toList()) {
-            shareExports.remove(id)?.let { session ->
-                runCatching { session.output.close() }
-                session.directory.deleteRecursively()
-            }
+        // Synchronize with shareFileBegin's insert so a racing begin cannot
+        // store a session after this drain and leave it unowned.
+        val pending = synchronized(shareExportsLock) {
+            shareExportsDisposed = true
+            shareExports.values.toList().also { shareExports.clear() }
+        }
+        for (session in pending) {
+            runCatching { session.output.close() }
+            session.directory.deleteRecursively()
         }
         shareExecutor.shutdownNow()
         super.handleOnDestroy()
