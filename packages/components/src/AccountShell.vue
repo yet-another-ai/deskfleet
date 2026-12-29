@@ -82,6 +82,9 @@ async function refreshNotificationPermission(): Promise<void> {
   }
 }
 watch(notificationsEnabled, () => { void refreshNotificationPermission() }, { immediate: true })
+const browserNotificationPrompt = computed(() =>
+  !browserNotificationOnboardingComplete.value && browserNotificationPermission.value === "default",
+)
 const { t } = useI18n()
 const workspaceMode = useWorkspaceAgentMode()
 const session = createAccountSession(props.host.central!, props.host.initialError, props.host.remoteWorkspaceAgent, () => workspaceMode.value)
@@ -230,6 +233,9 @@ function closeIncomingShare(): void {
   activeIncomingShare.value = undefined
   void pullIncomingShare()
 }
+const showShellStatusStrip = computed(() =>
+  ready.value && onboarding.value?.step === "complete" && !!account.value.user && !browserNotificationPrompt.value,
+)
 </script>
 
 <template>
@@ -240,9 +246,9 @@ function closeIncomingShare(): void {
         <p role="status" class="m-0 whitespace-pre-wrap break-words px-5 py-2 text-sm">{{ site.announcement }}</p>
       </UiScrollArea>
     </div>
-    <ShellStatusStrip v-if="ready && onboarding?.step === 'complete' && account.user" />
+    <ShellStatusStrip v-if="showShellStatusStrip" />
     <template v-if="ready && onboarding">
-      <BrowserNotificationOnboarding v-if="!browserNotificationOnboardingComplete && browserNotificationPermission === 'default'" :site-name="site?.siteName ?? 'DeskFleet'" :show-demo="!account.user" @complete="browserNotificationOnboardingComplete = true" />
+      <BrowserNotificationOnboarding v-if="browserNotificationPrompt" :site-name="site?.siteName ?? 'DeskFleet'" :show-demo="!account.user" @complete="browserNotificationOnboardingComplete = true" />
       <WelcomePage v-else-if="onboarding.step !== 'complete' || !account.user" :host="host" :state="onboarding" @change="onboarding = $event" />
       <!-- Only the selected route mounts here; opened machines retain their stores and peers. -->
       <MachineSurface v-else-if="machine" :key="machineScopeKey" :session="session" :machine="machine" @ready="finishBillingReturn" />
