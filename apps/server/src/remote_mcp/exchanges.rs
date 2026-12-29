@@ -592,16 +592,34 @@ pub(super) async fn report_page(
     .await
 }
 
-/// Collapse historical rows that share a worker registration (or cloud login).
+/// Collapse duplicate historical rows for the same worker conversation.
+/// Availability is session-scoped, so the key includes the resolved session id.
+/// Unreturned rows never RPC and stay unique so they cannot poison siblings.
 pub(super) fn worker_probe_key(row: &SessionExchange) -> String {
+    if !row.returned {
+        return format!("pending:{}", row.id);
+    }
+    let mut session = row.binding["recipient"]["sessionId"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    if session.is_empty()
+        && let Some(answer) = row.answer.as_deref()
+        && let Ok(result) = serde_json::from_str::<Value>(answer)
+        && let Some(id) = result["worker"]["sessionId"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+    {
+        session = id.to_owned();
+    }
     if let Some(registration) = row.binding["recipient"]["registrationId"]
         .as_str()
         .filter(|id| !id.is_empty())
     {
-        return registration.to_owned();
+        return format!("reg:{registration}:sess:{session}");
     }
     if let Some(login) = row.binding["loginId"].as_str().filter(|id| !id.is_empty()) {
-        return format!("cloud:{login}");
+        return format!("cloud:{login}:sess:{session}");
     }
     row.id.clone()
 }

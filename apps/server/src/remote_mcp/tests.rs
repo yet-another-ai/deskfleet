@@ -414,47 +414,70 @@ mod unit_tests {
     }
 
     #[test]
-    fn worker_probe_key_dedupes_by_registration_or_cloud_login() {
+    fn worker_probe_key_dedupes_same_registration_and_session() {
         use crate::remote_mcp::exchanges::worker_probe_key;
-        let base = |binding: serde_json::Value| SessionExchange {
-            id: "ex-unique".into(),
-            team_id: 1,
-            user_id: "u-1".into(),
-            owner_key: "owner".into(),
-            recipient_key: "recipient".into(),
-            binding,
-            superseded_by: None,
-            delivered: true,
-            returned: true,
-            retained: false,
-            waiting_turn_id: None,
-            waiting_input_id: None,
-            answer: None,
-            failure: None,
-            updated_at: 0,
+        let base = |id: &str, returned: bool, binding: serde_json::Value, answer: Option<&str>| {
+            SessionExchange {
+                id: id.into(),
+                team_id: 1,
+                user_id: "u-1".into(),
+                owner_key: "owner".into(),
+                recipient_key: "recipient".into(),
+                binding,
+                superseded_by: None,
+                delivered: true,
+                returned,
+                retained: false,
+                waiting_turn_id: None,
+                waiting_input_id: None,
+                answer: answer.map(str::to_owned),
+                failure: None,
+                updated_at: 0,
+            }
         };
-        let a = base(json!({
-            "kind": "assignment",
-            "recipient": {"registrationId": "reg-1", "sessionId": "s-a"},
-        }));
-        let b = base(json!({
-            "kind": "assignment",
-            "recipient": {"registrationId": "reg-1", "sessionId": "s-b"},
-        }));
-        let c = base(json!({
-            "kind": "assignment",
-            "recipient": {"registrationId": "reg-2", "sessionId": "s-c"},
-        }));
-        let cloud = base(json!({
-            "kind": "assignment",
-            "loginId": "login-9",
-            "recipient": {"sessionId": "cloud-s"},
-        }));
-        assert_eq!(worker_probe_key(&a), "reg-1");
-        assert_eq!(worker_probe_key(&b), "reg-1");
-        assert_eq!(worker_probe_key(&c), "reg-2");
-        assert_eq!(worker_probe_key(&cloud), "cloud:login-9");
-        assert_ne!(worker_probe_key(&a), worker_probe_key(&c));
+        let same_a = base(
+            "ex-1",
+            true,
+            json!({"kind":"assignment","recipient":{"registrationId":"reg-1","sessionId":"s-a"}}),
+            None,
+        );
+        let same_b = base(
+            "ex-2",
+            true,
+            json!({"kind":"assignment","recipient":{"registrationId":"reg-1","sessionId":"s-a"}}),
+            None,
+        );
+        let other_session = base(
+            "ex-3",
+            true,
+            json!({"kind":"assignment","recipient":{"registrationId":"reg-1","sessionId":"s-b"}}),
+            None,
+        );
+        let pending = base(
+            "ex-4",
+            false,
+            json!({"kind":"assignment","recipient":{"registrationId":"reg-1","sessionId":"s-a"}}),
+            None,
+        );
+        let from_answer = base(
+            "ex-5",
+            true,
+            json!({"kind":"assignment","recipient":{"registrationId":"reg-1","sessionId":""}}),
+            Some(r#"{"worker":{"sessionId":"s-a"},"result":"ok"}"#),
+        );
+        let cloud = base(
+            "ex-6",
+            true,
+            json!({"kind":"assignment","loginId":"login-9","recipient":{"sessionId":"cloud-s"}}),
+            None,
+        );
+        assert_eq!(worker_probe_key(&same_a), worker_probe_key(&same_b));
+        assert_eq!(worker_probe_key(&same_a), "reg:reg-1:sess:s-a");
+        assert_ne!(worker_probe_key(&same_a), worker_probe_key(&other_session));
+        assert_eq!(worker_probe_key(&pending), "pending:ex-4");
+        assert_ne!(worker_probe_key(&pending), worker_probe_key(&same_a));
+        assert_eq!(worker_probe_key(&from_answer), worker_probe_key(&same_a));
+        assert_eq!(worker_probe_key(&cloud), "cloud:login-9:sess:cloud-s");
     }
 
     #[test]

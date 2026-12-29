@@ -177,14 +177,11 @@ async fn reconcile(
     obj: &mut Objective,
     lookup: Option<&Value>,
 ) -> Result<Vec<Value>> {
-    struct Ready {
-        branch: usize,
-        request_id: String,
-        row: deskfleet_control_store::session_exchanges::SessionExchange,
-    }
-    let mut ready = Vec::new();
-    for (i, b) in obj.branches.iter_mut().enumerate() {
-        for a in &mut b.attempts {
+    // Fetch exchanges first so availability probes can run concurrently without
+    // changing the sequential blocker / outcome ordering below.
+    let mut rows_by_request = std::collections::HashMap::new();
+    for b in &obj.branches {
+        for a in &b.attempts {
             if lookup
                 .and_then(|q| q["reportId"].as_str())
                 .is_some_and(|id| id != a.request_id)
@@ -204,6 +201,29 @@ async fn reconcile(
             if row.owner_key != owner {
                 return Err(ApiError::forbidden());
             }
+            rows_by_request.insert(a.request_id.clone(), row);
+        }
+    }
+    let probe_rows: Vec<_> = rows_by_request
+        .values()
+        .filter(|row| row.returned && !row.retained)
+        .cloned()
+        .collect();
+    let mut probes =
+        exchanges::probe_available_answers(state, src.team_id, actor, &probe_rows).await?;
+    let mut reports = vec![];
+    let mut observed = vec![];
+    for (i, b) in obj.branches.iter_mut().enumerate() {
+        for a in &mut b.attempts {
+            if lookup
+                .and_then(|q| q["reportId"].as_str())
+                .is_some_and(|id| id != a.request_id)
+            {
+                continue;
+            }
+            let Some(row) = rows_by_request.remove(&a.request_id) else {
+                continue;
+            };
             if row.binding["kind"] != "assignment"
                 || row.binding["recipient"]["machineId"] != a.session_spec.machine_id
             {
@@ -244,110 +264,85 @@ async fn reconcile(
             if !row.returned || row.retained {
                 continue;
             }
-            ready.push(Ready {
-                branch: i,
-                request_id: a.request_id.clone(),
-                row,
+            let conversation_search = lookup.is_some_and(|args| {
+                args["objectiveId"].as_str().is_none() && args["reportId"].as_str().is_none()
             });
-        }
-    }
-    let probe_rows: Vec<_> = ready.iter().map(|item| item.row.clone()).collect();
-    let mut probes =
-        exchanges::probe_available_answers(state, src.team_id, actor, &probe_rows).await?;
-    let conversation_search = lookup.is_some_and(|args| {
-        args["objectiveId"].as_str().is_none() && args["reportId"].as_str().is_none()
-    });
-    let mut reports = vec![];
-    let mut observed = vec![];
-    for item in ready {
-        match probes.remove(&item.row.id).unwrap_or(Ok(false)) {
-            Ok(true) => {}
-            Ok(false) if lookup.is_some() => continue,
-            Ok(false) => return Err(ApiError::forbidden()),
-            Err(error) if conversation_search && exchanges::is_transient_worker_error(&error) => {
-                continue;
+            match probes.remove(&row.id).unwrap_or(Ok(false)) {
+                Ok(true) => {}
+                Ok(false) if lookup.is_some() => continue,
+                Ok(false) => return Err(ApiError::forbidden()),
+                Err(error)
+                    if conversation_search && exchanges::is_transient_worker_error(&error) =>
+                {
+                    continue;
+                }
+                Err(error) => return Err(error),
             }
-            Err(error) => return Err(error),
-        }
-        let plan_key = obj.branches[item.branch].plan.key.clone();
-        let attempt = obj.branches[item.branch]
-            .attempts
-            .iter()
-            .find(|attempt| attempt.request_id == item.request_id);
-        let Some(attempt) = attempt else {
-            continue;
-        };
-        let command = attempt.command.clone();
-        let revision = attempt.revision;
-        let attempt_active = attempt.active;
-        let observe = attempt.active && attempt.evidence.is_none();
-        let envelope: Value =
-            serde_json::from_str(item.row.answer.as_deref().ok_or_else(ApiError::internal)?)
-                .map_err(|_| ApiError::internal())?;
-        if envelope["worker"]["inputId"]
-            .as_str()
-            .is_none_or(str::is_empty)
-            || envelope["worker"]["turnId"]
+            let envelope: Value =
+                serde_json::from_str(row.answer.as_deref().ok_or_else(ApiError::internal)?)
+                    .map_err(|_| ApiError::internal())?;
+            if envelope["worker"]["inputId"]
                 .as_str()
                 .is_none_or(str::is_empty)
-            || (command.as_ref().is_some_and(|c| {
-                c["arguments"]["sessionId"].is_string()
-                    && c["arguments"]["sessionId"] != envelope["worker"]["sessionId"]
-            }))
-        {
-            if attempt_active {
-                obj.blocker =
-                    Some("Returned result did not match the assigned worker input".into());
-                obj.blocker_branch = Some(plan_key);
-            }
-            continue;
-        }
-        if let Some(a) = obj.branches[item.branch]
-            .attempts
-            .iter_mut()
-            .find(|attempt| attempt.request_id == item.request_id)
-        {
-            a.outcome = Some(
-                json!({"state":envelope["state"],"worker":envelope["worker"],"superseded":item.row.superseded_by.is_some()}),
-            );
-        }
-        let mut report = json!({
-            "reportId": item.request_id, "assignment": plan_key, "revision": revision,
-            "worker": envelope["worker"], "text": envelope["result"],
-        });
-        if let Some(args) = lookup
-            && envelope["worker"]["history"].is_object()
-        {
-            let query = args["query"].as_str().unwrap_or("").trim().to_lowercase();
-            let terms = if args["reportId"].is_string() || plan_key.eq_ignore_ascii_case(&query) {
-                vec![]
-            } else {
-                report_terms(&query)
-            };
-            let page = match exchanges::report_page(
-                state,
-                &item.row,
-                src.team_id,
-                actor,
-                &envelope["worker"],
-                json!({"terms":terms,"offset":args["offset"]}),
-            )
-            .await
+                || envelope["worker"]["turnId"]
+                    .as_str()
+                    .is_none_or(str::is_empty)
+                || (a.command.as_ref().is_some_and(|c| {
+                    c["arguments"]["sessionId"].is_string()
+                        && c["arguments"]["sessionId"] != envelope["worker"]["sessionId"]
+                }))
             {
-                Ok(page) => page,
-                // One unavailable journal cannot hide independent, readable
-                // reports. Explicit reads preserve the target-specific error.
-                Err(_) if conversation_search => continue,
-                Err(error) => return Err(error),
-            };
-            if page["found"] != true {
+                if a.active {
+                    obj.blocker =
+                        Some("Returned result did not match the assigned worker input".into());
+                    obj.blocker_branch = Some(b.plan.key.clone());
+                }
                 continue;
             }
-            report["journalPage"] = page;
-        }
-        reports.push(report);
-        if item.row.superseded_by.is_none() && observe {
-            observed.push((item.branch, envelope));
+            a.outcome = Some(
+                json!({"state":envelope["state"],"worker":envelope["worker"],"superseded":row.superseded_by.is_some()}),
+            );
+            let mut report = json!({
+                "reportId": a.request_id, "assignment": b.plan.key, "revision": a.revision,
+                "worker": envelope["worker"], "text": envelope["result"],
+            });
+            if let Some(args) = lookup
+                && envelope["worker"]["history"].is_object()
+            {
+                let query = args["query"].as_str().unwrap_or("").trim().to_lowercase();
+                let terms =
+                    if args["reportId"].is_string() || b.plan.key.eq_ignore_ascii_case(&query) {
+                        vec![]
+                    } else {
+                        report_terms(&query)
+                    };
+                let conversation_search =
+                    args["objectiveId"].as_str().is_none() && args["reportId"].as_str().is_none();
+                let page = match exchanges::report_page(
+                    state,
+                    &row,
+                    src.team_id,
+                    actor,
+                    &envelope["worker"],
+                    json!({"terms":terms,"offset":args["offset"]}),
+                )
+                .await
+                {
+                    Ok(page) => page,
+                    // One unavailable journal cannot hide independent, readable
+                    // reports. Explicit reads preserve the target-specific error.
+                    Err(_) if conversation_search => continue,
+                    Err(error) => return Err(error),
+                };
+                if page["found"] != true {
+                    continue;
+                }
+                report["journalPage"] = page;
+            }
+            reports.push(report);
+            if row.superseded_by.is_none() && a.active && a.evidence.is_none() {
+                observed.push((i, envelope));
+            }
         }
     }
     for (i, envelope) in observed {
