@@ -33,6 +33,8 @@ runs archive their Session by default once the run finishes (and any hosted
 report settles) when the worktree is clean, so capped Team active-session
 quotas are not exhausted by repeated schedules. Set `archiveCompleted: false`
 to keep those Sessions active. Existing-Session targets are never auto-archived.
+Schedules with private Super Agent follow-up subscribers also keep Sessions
+active so evidence remains readable.
 
 YOLO is off by default and omitted from saved tasks that never enabled it, so
 older `scheduled-tasks.json` files and clients that omit the field keep the

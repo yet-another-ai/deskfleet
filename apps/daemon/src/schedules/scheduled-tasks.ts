@@ -851,7 +851,10 @@ export class ScheduledTasks {
       if (run.sessionId !== event.sessionId || !run.inputId) continue
       if (["running", "failed", "interrupted"].includes(run.state)) {
         void this.#track(this.#reconcile(task.id, run.id)).catch(error => console.error("Schedule result update failed", message(error)))
-      } else if (run.state === "completed" && shouldArchiveCompleted(task) && !run.reportOnly && !run.autoArchived) {
+      } else if (
+        run.state === "completed" && shouldArchiveCompleted(task) && !run.reportOnly && !run.autoArchived
+        && !this.#subscribed(task.id, run.ownerUserId ?? task.actor.userId)
+      ) {
         // Retry after a delayed follow-up or dirty worktree clears.
         void this.#track(this.#maybeArchiveCompletedRun(task.id, run.id)).catch(error =>
           console.error("Scheduled Session auto-archive failed", message(error)))
@@ -930,6 +933,8 @@ export class ScheduledTasks {
     const task = this.#tasks.find(item => item.id === taskId)
     const run = task?.runs.find(item => item.id === runId)
     if (!task || !run || run.autoArchived || !shouldArchiveCompleted(task) || run.state !== "completed" || !run.sessionId || !run.finishedAt) return
+    // Private Super Agent follow-up reads Session evidence after completion; keep it active while subscribed.
+    if (this.#subscribed(task.id, run.ownerUserId ?? task.actor.userId)) return
     if (task.subscription) {
       if (!run.reportDelivery || run.reportDelivery === "pending") return
     }
