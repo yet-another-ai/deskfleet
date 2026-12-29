@@ -45,8 +45,9 @@ let remoteFocused = false
 let remoteSecure = false
 let dismissed = false
 let autoOpened = false
-/** True after a pointerdown inside the stage while the input bar is open. */
+/** True after a stage pointerdown while the input bar is open; cleared after the turn if unused. */
 let stagePointerDown = false
+let stagePointerClear = 0
 const sentinel = "\u200b"
 const modifierKeys = [["Ctrl", "ControlLeft"], ["Alt", "AltLeft"], ["Shift", "ShiftLeft"], ["Meta", "MetaLeft"]] as const
 const rows = [
@@ -108,9 +109,16 @@ function toggleKeyboard(): void {
   autoOpened = false
   openInputBar(remoteFocused && remoteSecure)
 }
+function clearStagePointerDown(): void {
+  stagePointerDown = false
+  if (stagePointerClear) {
+    window.clearTimeout(stagePointerClear)
+    stagePointerClear = 0
+  }
+}
 function onEditorFocus(): void {
   keyboard.value = true
-  stagePointerDown = false
+  clearStagePointerDown()
   if (props.enabled) {
     inputBarOpen.value = true
     updateViewportInset()
@@ -140,7 +148,15 @@ function onStagePointerDown(event: PointerEvent): void {
   const target = event.target
   if (!(target instanceof Element)) return
   if (target.closest("[data-desktop-input-close]")) return
+  if (target === editor.value) return
   stagePointerDown = true
+  // Drop the flag after this turn when the gesture did not blur the editor
+  // (toolbar preventDefault). Blur microtasks run before setTimeout(0).
+  window.clearTimeout(stagePointerClear)
+  stagePointerClear = window.setTimeout(() => {
+    stagePointerDown = false
+    stagePointerClear = 0
+  }, 0)
 }
 function onEditorBlur(event: FocusEvent): void {
   keyboard.value = false
@@ -149,7 +165,7 @@ function onEditorBlur(event: FocusEvent): void {
   if (!inputBarOpen.value) return
   // Toolbar, settings, and video taps can blur the editor without the user hiding the keyboard.
   if (chromeContains(event.relatedTarget) || chromeContains(document.activeElement)) {
-    stagePointerDown = false
+    clearStagePointerDown()
     restoreEditorFocus()
     return
   }
@@ -158,18 +174,18 @@ function onEditorBlur(event: FocusEvent): void {
     if (!inputBarOpen.value) return
     if (document.activeElement === editor.value) {
       keyboard.value = true
-      stagePointerDown = false
+      clearStagePointerDown()
       return
     }
     if (chromeContains(document.activeElement)) {
-      stagePointerDown = false
+      clearStagePointerDown()
       restoreEditorFocus()
       return
     }
     // Stage/toolbar/video pointerdowns that leave focus on body are chrome, not OS
     // keyboard dismissal (which also lands on body without a preceding stage pointer).
     const preserve = stagePointerDown && isTransientBodyFocus(document.activeElement)
-    stagePointerDown = false
+    clearStagePointerDown()
     if (preserve) {
       restoreEditorFocus()
       return

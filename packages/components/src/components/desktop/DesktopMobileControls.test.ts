@@ -245,6 +245,22 @@ test("body focus without a stage pointer dismisses the input bar", async () => {
   document.body.removeAttribute("tabindex")
 })
 
+test("stale stage pointer does not keep the input bar after the gesture turn", async () => {
+  const f = fixture()
+  await f.wrapper.get("[data-desktop-system-keyboard]").trigger("click")
+  expect(document.activeElement).toBe(f.editor())
+
+  // Toolbar preventDefault taps set the flag without blurring; it must expire.
+  f.stage.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true }))
+  await new Promise<void>(resolve => setTimeout(resolve, 0))
+  document.body.tabIndex = -1
+  document.body.focus()
+  await Promise.resolve()
+  await Promise.resolve()
+  expect(f.stage.querySelector("[data-desktop-input-bar]")).toBeNull()
+  document.body.removeAttribute("tabindex")
+})
+
 test("Hacker Keyboard sits above the soft keyboard using the visual viewport inset", async () => {
   const viewport = Object.assign(new EventTarget(), { height: 400, scale: 1, offsetTop: 0 })
   const original = Object.getOwnPropertyDescriptor(window, "visualViewport")
