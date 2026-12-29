@@ -1,9 +1,15 @@
 import type { PluginListenerHandle } from "@capacitor/core"
 import type { CentralApi } from "@deskfleet/client/central"
 import type { IceCandidate } from "@deskfleet/client/desktop-media"
-import type { PortsApi } from "@deskfleet/client/ports"
+import {
+  PORTS_SERVICE_TIMEOUT_EVENT,
+  type PortsApi,
+  type PortsServiceTimeoutDetail,
+} from "@deskfleet/client/ports"
 import { PortForwards } from "@deskfleet/client/ports-controller"
 import { connectPortPeer, type PortPeerFactory } from "@deskfleet/client/ports-signaling"
+
+export { PORTS_SERVICE_TIMEOUT_EVENT, type PortsServiceTimeoutDetail }
 
 export interface PortsBridgePlugin {
   portsCall(options: { request: string }): Promise<{ response: string }>
@@ -22,6 +28,13 @@ type NativePortsEvent =
   | { peerId: string; kind: "iceCandidate"; candidate: IceCandidate }
   | { peerId: string; kind: "open" }
   | { peerId: string; kind: "error"; error?: string }
+  | { peerId?: string; kind: "serviceTimeout"; error?: string }
+
+interface PeerEventSink {
+  candidate(candidate: IceCandidate): void
+  open(): void
+  fail(error: Error): void
+}
 
 function parseResponse<T>(raw: string): T {
   const parsed = JSON.parse(raw) as NativePortsResponse<T>
@@ -30,13 +43,64 @@ function parseResponse<T>(raw: string): T {
   return parsed.result
 }
 
+function dispatchPortsServiceTimeout(detail: PortsServiceTimeoutDetail): void {
+  if (typeof window === "undefined" || typeof window.dispatchEvent !== "function") return
+  window.dispatchEvent(new CustomEvent<PortsServiceTimeoutDetail>(PORTS_SERVICE_TIMEOUT_EVENT, { detail }))
+}
+
 /** Exposes native WebRTC loopback port forwarding through Capacitor's bridge. */
 export function createCapacitorPortsApi(central: CentralApi, plugin: PortsBridgePlugin): PortsApi {
+  const activePeers = new Map<string, PeerEventSink>()
+  let sharedListener: Promise<PluginListenerHandle> | undefined
+
+  const attachPeer = async (peerId: string, events: PeerEventSink): Promise<void> => {
+    activePeers.set(peerId, events)
+    if (!sharedListener) {
+      const pending = plugin.addListener("portsEvent", ({ payload }) => {
+        let event: NativePortsEvent
+        try {
+          event = JSON.parse(payload) as NativePortsEvent
+        } catch {
+          return
+        }
+        if (event.kind === "serviceTimeout") {
+          const errorMessage = event.error || "Port forwarding stopped because the background service timed out."
+          dispatchPortsServiceTimeout({ error: errorMessage })
+          if (event.peerId) {
+            activePeers.get(event.peerId)?.fail(new Error(errorMessage))
+          } else {
+            for (const sink of [...activePeers.values()]) sink.fail(new Error(errorMessage))
+          }
+          return
+        }
+        const sink = activePeers.get(event.peerId)
+        if (!sink) return
+        if (event.kind === "iceCandidate") sink.candidate(event.candidate)
+        else if (event.kind === "open") sink.open()
+        else if (event.kind === "error") sink.fail(new Error(event.error || "Port forwarding peer closed"))
+      })
+      sharedListener = pending
+      void pending.catch(() => {
+        if (sharedListener === pending) sharedListener = undefined
+      })
+    }
+    await sharedListener
+  }
+
+  const detachPeer = async (peerId: string): Promise<void> => {
+    activePeers.delete(peerId)
+    if (activePeers.size === 0 && sharedListener) {
+      const pending = sharedListener
+      sharedListener = undefined
+      const handle = await pending.catch(() => undefined)
+      await handle?.remove().catch(() => {})
+    }
+  }
+
   return new PortForwards(central, (request, failed, signal) => {
     const peerId = globalThis.crypto.randomUUID()
     const factory: PortPeerFactory = async (iceServers, events) => {
       let closed = false
-      let listenerPending: Promise<PluginListenerHandle | undefined> | undefined
       let createPending: Promise<boolean> | undefined
       let closing: Promise<void> | undefined
 
@@ -50,8 +114,7 @@ export function createCapacitorPortsApi(central: CentralApi, plugin: PortsBridge
         closed = true
         signal.removeEventListener("abort", onAbort)
         closing = Promise.resolve().then(async () => {
-          const handle = listenerPending ? await listenerPending.catch(() => undefined) : undefined
-          await handle?.remove().catch(() => {})
+          await detachPeer(peerId)
           const created = createPending ? await createPending.catch(() => false) : false
           if (created) await call<{ ok: boolean }>({ op: "close", peerId }).catch(() => {})
         })
@@ -66,20 +129,7 @@ export function createCapacitorPortsApi(central: CentralApi, plugin: PortsBridge
       }
 
       try {
-        listenerPending = plugin.addListener("portsEvent", ({ payload }) => {
-          if (closed) return
-          let event: NativePortsEvent
-          try {
-            event = JSON.parse(payload) as NativePortsEvent
-          } catch {
-            return
-          }
-          if (event.peerId !== peerId) return
-          if (event.kind === "iceCandidate") events.candidate(event.candidate)
-          else if (event.kind === "open") events.open()
-          else if (event.kind === "error") events.fail(new Error(event.error || "Port forwarding peer closed"))
-        })
-        await listenerPending
+        await attachPeer(peerId, events)
         if (closed) throw new Error("Port forwarding was cancelled")
         const createCall = call<{ localPort: number }>({
           op: "create",

@@ -1,9 +1,11 @@
-import { AbilityConstant, StartOptions, Want } from '@kit.AbilityKit';
-import { util } from '@kit.ArkTS';
+import { AbilityConstant, common, StartOptions, Want, wantAgent } from '@kit.AbilityKit';
+import { url, util } from '@kit.ArkTS';
 import { display, window } from '@kit.ArkUI';
+import { backgroundTaskManager } from '@kit.BackgroundTasksKit';
 import { deviceInfo, pasteboard } from '@kit.BasicServicesKit';
 import { image } from '@kit.ImageKit';
 import { connection } from '@kit.NetworkKit';
+import { hilog } from '@kit.PerformanceAnalysisKit';
 import { vibrator } from '@kit.SensorServiceKit';
 import {
   CapBridge,
@@ -58,9 +60,171 @@ interface OhosViewerSession {
   presentation: ViewerPresentation;
 }
 
+const PORTS_LOG_DOMAIN: number = 0x0000;
+const PORTS_LOG_TAG: string = 'DeskFleetPorts';
 let nextPluginInstanceId: number = 1;
 const livePlugins: Set<DeskFleetBridgePlugin> = new Set<DeskFleetBridgePlugin>();
 let portsInitialized: boolean = false;
+let portsHostContext: common.UIAbilityContext | null = null;
+const activePortPeers: Set<string> = new Set<string>();
+const inFlightPortCreates: Map<string, number> = new Map<string, number>();
+let portsGeneration: number = 0;
+let continuousDesired: boolean = false;
+let continuousContext: common.UIAbilityContext | null = null;
+let continuousOp: Promise<void> = Promise.resolve();
+let suspendDelayId: number | null = null;
+
+interface PortCreateResult {
+  localPort?: number;
+}
+
+interface PortCreateResponse {
+  error?: Object | null;
+  result?: PortCreateResult | null;
+}
+
+interface PortErrorEvent {
+  kind?: string;
+  peerId?: string;
+}
+
+function isPortCreateResponseSuccess(rawJson: string): boolean {
+  try {
+    const parsed = JSON.parse(rawJson) as PortCreateResponse;
+    if (parsed.error !== undefined && parsed.error !== null) {
+      return false;
+    }
+    const result = parsed.result;
+    if (!result || typeof result !== 'object') {
+      return false;
+    }
+    const localPort = result.localPort;
+    return typeof localPort === 'number' && Number.isInteger(localPort) && localPort >= 1 && localPort <= 65535;
+  } catch {
+    return false;
+  }
+}
+
+function parsePortErrorPeerId(rawJson: string): string | null {
+  try {
+    const parsed = JSON.parse(rawJson) as PortErrorEvent;
+    if (parsed.kind !== 'error') {
+      return null;
+    }
+    const peerId = typeof parsed.peerId === 'string' ? parsed.peerId : '';
+    return peerId.length > 0 ? peerId : null;
+  } catch {
+    return null;
+  }
+}
+
+function isLoopbackHttpUrl(rawUrl: string): boolean {
+  try {
+    const parsed = url.URL.parseURL(rawUrl.trim());
+    if (parsed.protocol !== 'http:') {
+      return false;
+    }
+    const host = parsed.hostname.toLowerCase();
+    if (host !== '127.0.0.1' && host !== 'localhost' && host !== '[::1]' && host !== '::1') {
+      return false;
+    }
+    const port = Number(parsed.port);
+    return Number.isInteger(port) && port >= 1 && port <= 65535;
+  } catch {
+    return false;
+  }
+}
+
+function cancelPortsSuspendDelay(): void {
+  if (suspendDelayId === null) {
+    return;
+  }
+  const id = suspendDelayId;
+  suspendDelayId = null;
+  try {
+    backgroundTaskManager.cancelSuspendDelay(id);
+  } catch {
+    // Ignore already-cancelled delay errors.
+  }
+}
+
+function requestPortsSuspendDelay(): void {
+  if (continuousContext !== null || suspendDelayId !== null || activePortPeers.size === 0) {
+    return;
+  }
+  try {
+    const info = backgroundTaskManager.requestSuspendDelay('DeskFleet port forwarding', (): void => {
+      cancelPortsSuspendDelay();
+    });
+    suspendDelayId = info.requestId;
+  } catch (err) {
+    hilog.warn(PORTS_LOG_DOMAIN, PORTS_LOG_TAG, 'Failed to request suspend delay: %{public}s', String(err));
+  }
+}
+
+function syncPortsContinuousKeepalive(): void {
+  const shouldRun = activePortPeers.size > 0;
+  continuousDesired = shouldRun;
+  if (!shouldRun) {
+    cancelPortsSuspendDelay();
+  }
+  continuousOp = continuousOp.then(async (): Promise<void> => {
+    if (continuousDesired && continuousContext === null) {
+      const ctx = portsHostContext;
+      if (!ctx) {
+        return;
+      }
+      try {
+        const info: wantAgent.WantAgentInfo = {
+          wants: [
+            {
+              bundleName: ctx.abilityInfo.bundleName,
+              abilityName: ctx.abilityInfo.name,
+            },
+          ],
+          actionType: wantAgent.OperationType.START_ABILITY,
+          requestCode: 0,
+          actionFlags: [wantAgent.WantAgentFlags.UPDATE_PRESENT_FLAG],
+        };
+        const agent = await wantAgent.getWantAgent(info);
+        await backgroundTaskManager.startBackgroundRunning(
+          ctx,
+          backgroundTaskManager.BackgroundMode.DATA_TRANSFER,
+          agent,
+        );
+        continuousContext = ctx;
+        cancelPortsSuspendDelay();
+        if (!continuousDesired) {
+          continuousContext = null;
+          await backgroundTaskManager.stopBackgroundRunning(ctx);
+        }
+      } catch (err) {
+        hilog.warn(PORTS_LOG_DOMAIN, PORTS_LOG_TAG, 'Failed to start continuous task: %{public}s', String(err));
+      }
+    } else if (!continuousDesired && continuousContext !== null) {
+      const ctx = continuousContext;
+      continuousContext = null;
+      try {
+        await backgroundTaskManager.stopBackgroundRunning(ctx);
+      } catch (err) {
+        hilog.warn(PORTS_LOG_DOMAIN, PORTS_LOG_TAG, 'Failed to stop continuous task: %{public}s', String(err));
+      }
+    }
+  });
+}
+
+function refreshPortsHostContext(destroyedContext: common.UIAbilityContext | null): void {
+  if (destroyedContext !== null && portsHostContext !== destroyedContext) {
+    return;
+  }
+  let next: common.UIAbilityContext | null = null;
+  livePlugins.forEach((plugin: DeskFleetBridgePlugin): void => {
+    if (next === null) {
+      next = plugin.getHostContext();
+    }
+  });
+  portsHostContext = next;
+}
 const viewerSessions: Map<string, OhosViewerSession> = new Map<string, OhosViewerSession>();
 
 export class DeskFleetBridgePlugin extends CapacitorPlugin implements ShareReceivedSink {
@@ -70,10 +234,15 @@ export class DeskFleetBridgePlugin extends CapacitorPlugin implements ShareRecei
   private readonly filesBridge: OhosFilesBridge = new OhosFilesBridge();
   private cachedBridgeId: string = '';
 
+  getHostContext(): common.UIAbilityContext | null {
+    return this.host ? this.host.getContext() : null;
+  }
+
   override load(): void {
     livePlugins.add(this);
     if (this.host) {
-      this.filesBridge.sweepStaleOnce(this.host.getContext());
+      portsHostContext = this.host.getContext();
+      this.filesBridge.sweepStaleOnce(portsHostContext);
     }
     const bridgeId = this.resolveBridgeId();
     setBridgeHostActions(bridgeId, {
@@ -115,6 +284,7 @@ export class DeskFleetBridgePlugin extends CapacitorPlugin implements ShareRecei
     this.filesBridge.dispose();
     this.retireOwnedSessions();
     clearBridgeViewerHost(this.resolveBridgeId());
+    const destroyedContext = this.host ? this.host.getContext() : null;
     if (livePlugins.size === 0) {
       if (portsInitialized) {
         portsInitialized = false;
@@ -124,6 +294,11 @@ export class DeskFleetBridgePlugin extends CapacitorPlugin implements ShareRecei
           // Ignore native teardown error.
         }
       }
+      portsGeneration += 1;
+      activePortPeers.clear();
+      inFlightPortCreates.clear();
+      syncPortsContinuousKeepalive();
+      portsHostContext = null;
     } else {
       this.ownedPortPeers.forEach((peerId: string): void => {
         try {
@@ -131,7 +306,11 @@ export class DeskFleetBridgePlugin extends CapacitorPlugin implements ShareRecei
         } catch {
           // Ignore already-closed peer.
         }
+        inFlightPortCreates.delete(peerId);
+        activePortPeers.delete(peerId);
       });
+      refreshPortsHostContext(destroyedContext);
+      syncPortsContinuousKeepalive();
     }
     this.ownedPortPeers.clear();
     super.handleOnDestroy();
@@ -509,27 +688,53 @@ export class DeskFleetBridgePlugin extends CapacitorPlugin implements ShareRecei
       call.reject('Missing port forwarding request');
       return;
     }
-    const meta = parsePortCommandMeta(request);
-    if (meta.peerId.length > 0) {
-      if (meta.op === 'create') {
-        this.ownedPortPeers.add(meta.peerId);
-      } else if (meta.op === 'close') {
-        this.ownedPortPeers.delete(meta.peerId);
-      }
+    if (this.host) {
+      portsHostContext = this.host.getContext();
     }
-    if (!portsInitialized) {
-      portsInitialized = true;
-      nativePortsInit((payload: string): void => {
-        const obj = new JSObject().put('payload', payload);
-        livePlugins.forEach((plugin: DeskFleetBridgePlugin): void => {
-          plugin.notifyListeners('portsEvent', obj);
-        });
-      });
+    const meta = parsePortCommandMeta(request);
+    const createGen = meta.op === 'create' && meta.peerId.length > 0 ? portsGeneration : -1;
+    if (createGen >= 0) {
+      inFlightPortCreates.set(meta.peerId, createGen);
     }
     try {
+      if (!portsInitialized) {
+        nativePortsInit((payload: string): void => {
+          const errorPeerId = parsePortErrorPeerId(payload);
+          if (errorPeerId !== null) {
+            inFlightPortCreates.delete(errorPeerId);
+            activePortPeers.delete(errorPeerId);
+            livePlugins.forEach((plugin: DeskFleetBridgePlugin): void => {
+              plugin.ownedPortPeers.delete(errorPeerId);
+            });
+            syncPortsContinuousKeepalive();
+          }
+          const obj = new JSObject().put('payload', payload);
+          livePlugins.forEach((plugin: DeskFleetBridgePlugin): void => {
+            plugin.notifyListeners('portsEvent', obj);
+          });
+        });
+        portsInitialized = true;
+      }
       const response: string = nativePortsCall(request);
+      if (createGen >= 0) {
+        const recordedGen = inFlightPortCreates.get(meta.peerId);
+        inFlightPortCreates.delete(meta.peerId);
+        if (recordedGen === portsGeneration && isPortCreateResponseSuccess(response)) {
+          this.ownedPortPeers.add(meta.peerId);
+          activePortPeers.add(meta.peerId);
+          syncPortsContinuousKeepalive();
+        }
+      } else if (meta.op === 'close' && meta.peerId.length > 0) {
+        inFlightPortCreates.delete(meta.peerId);
+        this.ownedPortPeers.delete(meta.peerId);
+        activePortPeers.delete(meta.peerId);
+        syncPortsContinuousKeepalive();
+      }
       call.resolve(new JSObject().put('response', response));
     } catch (e) {
+      if (createGen >= 0) {
+        inFlightPortCreates.delete(meta.peerId);
+      }
       const err = e as Error;
       call.reject(err.message ?? 'Failed to invoke port forwarding');
     }
@@ -654,16 +859,21 @@ export class DeskFleetBridgePlugin extends CapacitorPlugin implements ShareRecei
       call.unavailable('Bridge context unavailable');
       return;
     }
-    const url = call.getString('url');
-    if (!url || (!url.toLowerCase().startsWith('https://') && !url.toLowerCase().startsWith('http://'))) {
+    const targetUrl = call.getString('url');
+    if (!targetUrl || (!targetUrl.toLowerCase().startsWith('https://') && !targetUrl.toLowerCase().startsWith('http://'))) {
       call.reject('Invalid external URL');
       return;
+    }
+    portsHostContext = host.getContext();
+    if (isLoopbackHttpUrl(targetUrl) && activePortPeers.size > 0) {
+      syncPortsContinuousKeepalive();
+      requestPortsSuspendDelay();
     }
     const ctx = host.getContext();
     const browsableWant: Want = {
       action: 'ohos.want.action.viewData',
       entities: ['entity.system.browsable'],
-      uri: url,
+      uri: targetUrl,
     };
     ctx.startAbility(browsableWant)
       .then((): void => {
@@ -672,7 +882,7 @@ export class DeskFleetBridgePlugin extends CapacitorPlugin implements ShareRecei
       .catch((): void => {
         const fallbackWant: Want = {
           action: 'ohos.want.action.viewData',
-          uri: url,
+          uri: targetUrl,
         };
         ctx.startAbility(fallbackWant)
           .then((): void => {

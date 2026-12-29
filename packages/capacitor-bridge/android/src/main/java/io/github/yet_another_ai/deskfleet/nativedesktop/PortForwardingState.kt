@@ -27,14 +27,41 @@ internal data class PortNotificationContent(
     val actions: List<PortNotificationAction>,
 )
 
+internal const val DEFAULT_PORT_SERVICE_TIMEOUT_MESSAGE =
+    "Port forwarding stopped because Android reached its background service time limit."
+
 internal class PortForwardingTracker {
     private val entries = LinkedHashMap<String, ActivePortForward>()
+    private val inFlightCreates = HashMap<String, Long>()
+    private var generation = 0L
 
     @Synchronized
-    fun recordCreate(requestJson: String, responseJson: String): Boolean {
+    fun beginCreate(peerId: String): Long {
+        if (peerId.isNotEmpty()) {
+            inFlightCreates[peerId] = generation
+        }
+        return generation
+    }
+
+    @Synchronized
+    fun cancelCreate(peerId: String) {
+        inFlightCreates.remove(peerId)
+    }
+
+    @Synchronized
+    fun recordCreate(
+        requestJson: String,
+        responseJson: String,
+        createGeneration: Long? = null,
+    ): Boolean {
         val request = runCatching { JSONObject(requestJson) }.getOrNull() ?: return false
         if (request.optString("op") != "create") return false
         val peerId = request.optString("peerId").takeIf { it.isNotEmpty() } ?: return false
+        val inFlightGen = inFlightCreates.remove(peerId)
+        if (createGeneration != null && (createGeneration != generation || inFlightGen != createGeneration)) {
+            return false
+        }
+
         val targetHost = request.optString("targetHost").takeIf { it.isNotEmpty() } ?: "127.0.0.1"
         val targetPort = request.optInt("targetPort", -1)
         if (targetPort !in 1..65535) return false
@@ -59,15 +86,27 @@ internal class PortForwardingTracker {
         val request = runCatching { JSONObject(requestJson) }.getOrNull() ?: return false
         if (request.optString("op") != "close") return false
         val peerId = request.optString("peerId").takeIf { it.isNotEmpty() } ?: return false
+        inFlightCreates.remove(peerId)
+        return entries.remove(peerId) != null
+    }
+
+    @Synchronized
+    fun recordEvent(kind: String, peerId: String?): Boolean {
+        if (kind == "serviceTimeout") {
+            return clear()
+        }
+        if (kind != "error" || peerId.isNullOrEmpty()) return false
+        inFlightCreates.remove(peerId)
         return entries.remove(peerId) != null
     }
 
     @Synchronized
     fun recordEvent(payloadJson: String): Boolean {
         val payload = runCatching { JSONObject(payloadJson) }.getOrNull() ?: return false
-        if (payload.optString("kind") != "error") return false
-        val peerId = payload.optString("peerId").takeIf { it.isNotEmpty() } ?: return false
-        return entries.remove(peerId) != null
+        return recordEvent(
+            kind = payload.optString("kind"),
+            peerId = payload.optString("peerId").takeIf { it.isNotEmpty() },
+        )
     }
 
     @Synchronized
@@ -90,13 +129,25 @@ internal class PortForwardingTracker {
     fun removePeers(peerIds: Collection<String>): Boolean {
         var changed = false
         for (peerId in peerIds) {
+            inFlightCreates.remove(peerId)
             if (entries.remove(peerId) != null) changed = true
         }
         return changed
     }
 
     @Synchronized
+    fun drain(): List<ActivePortForward> {
+        val drained = entries.values.toList()
+        generation += 1
+        entries.clear()
+        inFlightCreates.clear()
+        return drained
+    }
+
+    @Synchronized
     fun clear(): Boolean {
+        generation += 1
+        inFlightCreates.clear()
         if (entries.isEmpty()) return false
         entries.clear()
         return true
@@ -105,6 +156,14 @@ internal class PortForwardingTracker {
     @Synchronized
     fun snapshot(): List<ActivePortForward> = entries.values.toList()
 }
+
+internal fun buildServiceTimeoutEventJson(
+    error: String = DEFAULT_PORT_SERVICE_TIMEOUT_MESSAGE,
+): String =
+    JSONObject()
+        .put("kind", "serviceTimeout")
+        .put("error", error)
+        .toString()
 
 internal fun buildLocalhostUrl(port: Int, rawPath: String?, rawQuery: String?, rawFragment: String?): String =
     buildString {

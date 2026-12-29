@@ -1788,7 +1788,9 @@
     "start": "开始映射",
     "invalidPort": "远程端口和本地端口须为 1–65535 之间的整数，本地端口也可留空。",
     "copyFailed": "无法复制地址。",
-    "unavailable": "此电脑暂无法使用端口映射。"
+    "unavailable": "此电脑暂无法使用端口映射。",
+    "ohosBackgroundSuspension": "切换到外部浏览器后，HarmonyOS 可能会在后台挂起 DeskFleet，导致活跃的端口映射暂停或断开。如需长时间使用，请使用分屏保持 DeskFleet 在前台，或使用内置网页预览。",
+    "backgroundServiceTimeout": "由于系统达到后台服务时长限制，端口映射已停止。请重新开始映射以恢复连接。"
   },
   "systemStatus": {
     "title": "系统状态",

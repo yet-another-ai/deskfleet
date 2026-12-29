@@ -21,3 +21,10 @@ export interface PortsApi {
   list(): Promise<PortForward[]>
   stop(id: string): Promise<void>
 }
+
+/** Native apps dispatch this when the OS stops a port-forwarding background service. */
+export const PORTS_SERVICE_TIMEOUT_EVENT = "deskfleet:ports-service-timeout"
+
+export interface PortsServiceTimeoutDetail {
+  error?: string
+}

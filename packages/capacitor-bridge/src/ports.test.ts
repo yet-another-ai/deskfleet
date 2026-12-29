@@ -1,7 +1,11 @@
 import type { PluginListenerHandle } from "@capacitor/core"
 import type { CentralApi, CentralEvent } from "@deskfleet/client/central"
 import { expect, test, vi } from "vitest"
-import { createCapacitorPortsApi, type PortsBridgePlugin } from "./ports.ts"
+import {
+  createCapacitorPortsApi,
+  PORTS_SERVICE_TIMEOUT_EVENT,
+  type PortsBridgePlugin,
+} from "./ports.ts"
 
 const target = { teamId: "team-1", machineId: "machine-1" }
 
@@ -129,4 +133,61 @@ test("closes native peer and listener when setup is aborted or native returns an
 
   vi.mocked(plugin.portsCall).mockResolvedValueOnce({ response: JSON.stringify({ error: "bind failed" }) })
   await expect(ports.start({ target, targetPort: 3000 })).rejects.toThrow("bind failed")
+})
+
+test("serviceTimeout retires all active forwards and dispatches one UI event via the shared listener", async () => {
+  const { central } = createCentralFixture()
+  const { plugin, calls, remove, emit: emitPorts } = createPluginFixture()
+  const ports = createCapacitorPortsApi(central, plugin)
+
+  const pending = ports.start({ target, targetHost: "localhost", targetPort: 5173 })
+  await vi.waitFor(() => expect(calls.some(call => call.op === "answer")).toBe(true))
+  const peerId = String(calls.find(call => call.op === "create")!.peerId)
+  emitPorts({ peerId, kind: "open" })
+  await pending
+
+  const pending2 = ports.start({ target, targetHost: "127.0.0.1", targetPort: 8080 })
+  await vi.waitFor(() => expect(calls.filter(call => call.op === "answer")).toHaveLength(2))
+  const peerId2 = String(calls.filter(call => call.op === "create")[1]!.peerId)
+  emitPorts({ peerId: peerId2, kind: "open" })
+  await pending2
+  expect(await ports.list()).toHaveLength(2)
+  expect(plugin.addListener).toHaveBeenCalledOnce()
+
+  const eventTarget = new EventTarget()
+  vi.stubGlobal("window", eventTarget)
+  const timeoutEvents: CustomEvent[] = []
+  const onTimeout = (event: Event) => { timeoutEvents.push(event as CustomEvent) }
+  eventTarget.addEventListener(PORTS_SERVICE_TIMEOUT_EVENT, onTimeout)
+  try {
+    emitPorts({
+      kind: "serviceTimeout",
+      error: "Port forwarding stopped because Android reached its background service time limit.",
+    })
+    await vi.waitFor(async () => expect(await ports.list()).toHaveLength(0), { timeout: 500 })
+    expect(timeoutEvents).toHaveLength(1)
+    expect(timeoutEvents[0]!.detail).toEqual({
+      error: "Port forwarding stopped because Android reached its background service time limit.",
+    })
+    expect(remove).toHaveBeenCalledOnce()
+  } finally {
+    eventTarget.removeEventListener(PORTS_SERVICE_TIMEOUT_EVENT, onTimeout)
+    vi.unstubAllGlobals()
+  }
+})
+
+test("retires an active forward when native emits a peer error", async () => {
+  const { central } = createCentralFixture()
+  const { plugin, calls, emit: emitPorts } = createPluginFixture()
+  const ports = createCapacitorPortsApi(central, plugin)
+
+  const pending = ports.start({ target, targetHost: "localhost", targetPort: 3000 })
+  await vi.waitFor(() => expect(calls.some(call => call.op === "answer")).toBe(true))
+  const peerId = String(calls.find(call => call.op === "create")!.peerId)
+  emitPorts({ peerId, kind: "open" })
+  await pending
+  expect(await ports.list()).toHaveLength(1)
+
+  emitPorts({ peerId, kind: "error", error: "Port forwarding peer closed" })
+  await vi.waitFor(async () => expect(await ports.list()).toHaveLength(0))
 })

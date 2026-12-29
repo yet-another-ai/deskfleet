@@ -10,6 +10,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.net.Uri
 import android.os.IBinder
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
@@ -27,13 +28,14 @@ class PortForwardingService : Service() {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
         )
         if (content == null) {
-            stopServiceInternal(callStopSelf = true)
+            stopServiceInternal(callStopSelf = true, startId = startId)
         }
         return START_NOT_STICKY
     }
 
     override fun onTimeout(startId: Int, fgsType: Int) {
-        stopServiceInternal(callStopSelf = true)
+        stopServiceInternal(callStopSelf = true, startId = startId)
+        DeskFleetBridge.onPortForwardingTimeout()
     }
 
     override fun onDestroy() {
@@ -41,10 +43,12 @@ class PortForwardingService : Service() {
         super.onDestroy()
     }
 
-    private fun stopServiceInternal(callStopSelf: Boolean) {
+    private fun stopServiceInternal(callStopSelf: Boolean, startId: Int? = null) {
         isRunning = false
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
-        if (callStopSelf) stopSelf()
+        if (callStopSelf) {
+            if (startId != null) stopSelf(startId) else stopSelf()
+        }
     }
 
     private fun buildNotification(content: PortNotificationContent?): Notification {
@@ -102,6 +106,7 @@ class PortForwardingService : Service() {
     }
 
     companion object {
+        private const val TAG = "PortForwardingService"
         private const val CHANNEL_ID = "deskfleet_port_forwarding"
         private const val NOTIFICATION_ID = 47702
 
@@ -115,8 +120,10 @@ class PortForwardingService : Service() {
             val intent = Intent(appContext, PortForwardingService::class.java)
             if (tracker.snapshot().isNotEmpty()) {
                 runCatching { ContextCompat.startForegroundService(appContext, intent) }
+                    .onFailure { Log.w(TAG, "Failed to start port forwarding service", it) }
             } else if (isRunning) {
                 runCatching { appContext.stopService(intent) }
+                    .onFailure { Log.w(TAG, "Failed to stop port forwarding service", it) }
             }
         }
     }

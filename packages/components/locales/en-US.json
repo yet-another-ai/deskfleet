@@ -1788,7 +1788,9 @@
     "start": "Start forwarding",
     "invalidPort": "Enter a remote port from 1 to 65535 and a local port from 1 to 65535, or leave the local port blank.",
     "copyFailed": "Could not copy the address.",
-    "unavailable": "Port forwarding is unavailable for this machine."
+    "unavailable": "Port forwarding is unavailable for this machine.",
+    "ohosBackgroundSuspension": "HarmonyOS may suspend DeskFleet in the background when you switch to an external browser, which can pause or close active port forwards. Keep DeskFleet in split-screen or use Web Preview for longer sessions.",
+    "backgroundServiceTimeout": "Port forwarding stopped because the system reached its background service time limit. Start forwarding again to reconnect."
   },
   "systemStatus": {
     "title": "System status",
