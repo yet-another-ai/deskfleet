@@ -1,7 +1,12 @@
+<script lang="ts">
+/** Shared across nested UiDialog instances so a child exit cannot unlock a parent. */
+let modalLockCount = 0
+</script>
+
 <script setup lang="ts">
 import SpringSurface from "./SpringSurface.ts"
 import { DialogContent, DialogOverlay, DialogPortal, DialogRoot, DialogTitle } from "reka-ui"
-import { nextTick, ref, watch } from "vue"
+import { nextTick, onBeforeUnmount, ref, watch } from "vue"
 import { useSpring } from "../../composables/useSpring.ts"
 import { isImeKeyEvent } from "../../services/ime.ts"
 
@@ -14,24 +19,46 @@ const motion = useSpring(0, { positionThreshold: 0.001, velocityThreshold: 0.005
 const progress = motion.position
 const present = ref(false)
 let opener: HTMLElement | null = null
+let unlockGeneration = 0
+let holdsModalLock = false
 
 function unlockBodyChrome(): void {
-  // Reka keeps modal locks while `present` is true; clear them as soon as close starts
-  // so the exit fade does not swallow clicks and scrolls for ~600ms.
   if (document.body.style.pointerEvents === "none") document.body.style.pointerEvents = ""
 }
 
-watch(open, value => {
+function releaseModalLock(): void {
+  if (!holdsModalLock) return
+  modalLockCount = Math.max(0, modalLockCount - 1)
+  holdsModalLock = false
+}
+
+function scheduleUnlock(): void {
+  const generation = ++unlockGeneration
+  const remaining = modalLockCount
+  void nextTick(() => {
+    if (generation !== unlockGeneration || open.value || remaining > 0) return
+    unlockBodyChrome()
+    // Reka may re-apply the lock in the same frame as the open transition.
+    requestAnimationFrame(() => {
+      if (generation !== unlockGeneration || open.value || modalLockCount > 0) return
+      unlockBodyChrome()
+    })
+  })
+}
+
+watch(open, (value, wasOpen) => {
   if (value) {
+    unlockGeneration++
+    if (!wasOpen && !holdsModalLock) {
+      modalLockCount++
+      holdsModalLock = true
+    }
     // Reversing an exit keeps the original outside focus destination.
     if (!present.value) opener = document.activeElement instanceof HTMLElement ? document.activeElement : null
     present.value = true
   } else if (present.value) {
-    void nextTick(() => {
-      unlockBodyChrome()
-      // Reka may re-apply the lock in the same frame as the open transition.
-      requestAnimationFrame(unlockBodyChrome)
-    })
+    releaseModalLock()
+    scheduleUnlock()
   }
   motion.setTarget(value ? 1 : 0)
 }, { immediate: true, flush: "sync" })
@@ -39,6 +66,12 @@ watch([open, motion.isActive], ([value, active]) => {
   if (value || active || !present.value) return
   present.value = false
   emit("close")
+})
+
+onBeforeUnmount(() => {
+  if (!holdsModalLock) return
+  releaseModalLock()
+  scheduleUnlock()
 })
 
 // Completion handlers may close while their own pending flag is still true.

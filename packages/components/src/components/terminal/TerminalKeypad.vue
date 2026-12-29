@@ -194,7 +194,6 @@ function onPasteKeydown(event: KeyboardEvent): void {
     event.preventDefault()
     submitPasteDraft()
   }
-  else props.terminal.focus?.()
 }
 
 function reset(): void {
