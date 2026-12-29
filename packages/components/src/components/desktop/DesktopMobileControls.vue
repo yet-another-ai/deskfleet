@@ -45,6 +45,8 @@ let remoteFocused = false
 let remoteSecure = false
 let dismissed = false
 let autoOpened = false
+/** True after a pointerdown inside the stage while the input bar is open. */
+let stagePointerDown = false
 const sentinel = "\u200b"
 const modifierKeys = [["Ctrl", "ControlLeft"], ["Alt", "AltLeft"], ["Shift", "ShiftLeft"], ["Meta", "MetaLeft"]] as const
 const rows = [
@@ -108,6 +110,7 @@ function toggleKeyboard(): void {
 }
 function onEditorFocus(): void {
   keyboard.value = true
+  stagePointerDown = false
   if (props.enabled) {
     inputBarOpen.value = true
     updateViewportInset()
@@ -132,6 +135,13 @@ function dismissBlurredInputBar(): void {
 function isTransientBodyFocus(node: EventTarget | null): boolean {
   return node === null || node === document.body || node === document.documentElement
 }
+function onStagePointerDown(event: PointerEvent): void {
+  if (!inputBarOpen.value) return
+  const target = event.target
+  if (!(target instanceof Element)) return
+  if (target.closest("[data-desktop-input-close]")) return
+  stagePointerDown = true
+}
 function onEditorBlur(event: FocusEvent): void {
   keyboard.value = false
   hasComposingText.value = false
@@ -139,6 +149,7 @@ function onEditorBlur(event: FocusEvent): void {
   if (!inputBarOpen.value) return
   // Toolbar, settings, and video taps can blur the editor without the user hiding the keyboard.
   if (chromeContains(event.relatedTarget) || chromeContains(document.activeElement)) {
+    stagePointerDown = false
     restoreEditorFocus()
     return
   }
@@ -147,15 +158,19 @@ function onEditorBlur(event: FocusEvent): void {
     if (!inputBarOpen.value) return
     if (document.activeElement === editor.value) {
       keyboard.value = true
+      stagePointerDown = false
       return
     }
     if (chromeContains(document.activeElement)) {
+      stagePointerDown = false
       restoreEditorFocus()
       return
     }
-    // Toolbar buttons with preventDefault (or non-focusable chrome) leave focus on
-    // body/html. That is still chrome interaction, not an intentional dismiss.
-    if (isTransientBodyFocus(document.activeElement)) {
+    // Stage/toolbar/video pointerdowns that leave focus on body are chrome, not OS
+    // keyboard dismissal (which also lands on body without a preceding stage pointer).
+    const preserve = stagePointerDown && isTransientBodyFocus(document.activeElement)
+    stagePointerDown = false
+    if (preserve) {
       restoreEditorFocus()
       return
     }
@@ -234,6 +249,7 @@ useEventListener(() => props.stage, "keydown", (event: KeyboardEvent) => {
   if (!props.enabled || event.target === editor.value || event.isComposing || event.keyCode === 229 || !event.code) return
   hardwareKeyboard.value = true
 })
+useEventListener(() => props.stage, "pointerdown", onStagePointerDown, { capture: true })
 useEventListener(() => typeof window !== "undefined" ? window.visualViewport : null, "resize", updateViewportInset)
 useEventListener(() => typeof window !== "undefined" ? window.visualViewport : null, "scroll", updateViewportInset)
 useEventListener(window, "blur", suspendLocalUi)

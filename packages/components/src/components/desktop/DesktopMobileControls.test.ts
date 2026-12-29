@@ -202,29 +202,47 @@ test("local chrome blur keeps the input bar open instead of treating it as a key
   expect(document.activeElement).toBe(f.editor())
 })
 
-test("toolbar blur that lands on body keeps the input bar open", async () => {
+test("stage pointer then body focus keeps the input bar open", async () => {
   const f = fixture()
   await f.wrapper.get("[data-desktop-system-keyboard]").trigger("click")
   expect(document.activeElement).toBe(f.editor())
 
-  // Simulate touch browsers: preventDefault on chrome leaves activeElement on body.
-  // Native blur does not bubble; keep the synthetic event non-bubbling so window
-  // blur (suspendLocalUi) is not confused with editor blur.
-  const descriptor = Object.getOwnPropertyDescriptor(Document.prototype, "activeElement")
-  Object.defineProperty(Document.prototype, "activeElement", {
-    configurable: true,
-    enumerable: true,
-    get: () => document.body,
-  })
-  try {
-    f.editor().dispatchEvent(new FocusEvent("blur", { relatedTarget: null, bubbles: false }))
-    await Promise.resolve()
-    await Promise.resolve()
-    expect(f.stage.querySelector("[data-desktop-input-bar]")).not.toBeNull()
-  } finally {
-    if (descriptor) Object.defineProperty(Document.prototype, "activeElement", descriptor)
-    else Reflect.deleteProperty(Document.prototype, "activeElement")
-  }
+  // Toolbar/video taps hit the stage first; OS IME dismiss does not.
+  document.body.tabIndex = -1
+  f.stage.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true }))
+  document.body.focus()
+  await Promise.resolve()
+  await Promise.resolve()
+  expect(f.stage.querySelector("[data-desktop-input-bar]")).not.toBeNull()
+  document.body.removeAttribute("tabindex")
+})
+
+test("focus outside the stage dismisses the input bar", async () => {
+  const f = fixture()
+  await f.wrapper.get("[data-desktop-system-keyboard]").trigger("click")
+  expect(document.activeElement).toBe(f.editor())
+
+  const outside = document.createElement("button")
+  document.body.append(outside)
+  cleanups.push(() => outside.remove())
+  outside.focus()
+  await Promise.resolve()
+  await Promise.resolve()
+  expect(f.stage.querySelector("[data-desktop-input-bar]")).toBeNull()
+})
+
+test("body focus without a stage pointer dismisses the input bar", async () => {
+  const f = fixture()
+  await f.wrapper.get("[data-desktop-system-keyboard]").trigger("click")
+  expect(document.activeElement).toBe(f.editor())
+
+  // OS soft-keyboard dismissal lands on body without a preceding stage tap.
+  document.body.tabIndex = -1
+  document.body.focus()
+  await Promise.resolve()
+  await Promise.resolve()
+  expect(f.stage.querySelector("[data-desktop-input-bar]")).toBeNull()
+  document.body.removeAttribute("tabindex")
 })
 
 test("Hacker Keyboard sits above the soft keyboard using the visual viewport inset", async () => {
