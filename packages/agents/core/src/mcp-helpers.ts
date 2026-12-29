@@ -2,8 +2,8 @@ import { constants } from "node:fs"
 import { access, readFile, stat } from "node:fs/promises"
 import { posix, win32 } from "node:path"
 import { launchProviderCommand } from "./process.ts"
-import type { McpServerInput, ProviderWorkspaceCandidate, ProviderWorkspaceDiscovery } from "@deskfleet/protocol/agents/core"
-import type { ProviderWorkspaceDiscoveryContext } from "./types.ts"
+import type { McpServerInput, ProviderMcpServerCandidate, ProviderMcpServerDiscovery, ProviderWorkspaceDiscovery } from "@deskfleet/protocol/agents/core"
+import type { ProviderMcpDiscoveryContext, ProviderWorkspaceDiscoveryContext } from "./types.ts"
 
 export interface McpImportContext {
   platform: NodeJS.Platform
@@ -125,7 +125,7 @@ export async function readStructuredConfig(
   warnings.push(`Could not parse MCP configuration: ${source}`)
 }
 
-export function mergeConfigTables(base: unknown, override: unknown): unknown {
+function mergeConfigTables(base: unknown, override: unknown): unknown {
   if (!isRecord(base) || !isRecord(override)) return override
   return Object.fromEntries([...new Set([...Object.keys(base), ...Object.keys(override)])]
     .map(key => [key, Object.hasOwn(override, key) ? mergeConfigTables(base[key], override[key]) : base[key]]))
@@ -156,26 +156,77 @@ export async function discoverProjectTableWorkspaces(
     result.warnings.push(`Invalid project configuration in ${filename}.`)
     return result
   }
+  for await (const { projectPath } of projectDirectories(ctx, config.projects, result.warnings)) {
+    result.candidates.push({ name: (ctx.path.basename(projectPath) || projectPath).slice(0, 256), path: projectPath, source })
+  }
+  return result
+}
+
+/** Apply trust rules before path lookup and deduplication so an untrusted alias cannot mask a trusted one. */
+async function* projectDirectories(
+  ctx: ProviderWorkspaceDiscoveryContext,
+  projects: unknown,
+  warnings?: string[],
+  accepts?: (settings: unknown) => boolean,
+) {
+  if (!isRecord(projects)) return
   const seen = new Set<string>()
   let inaccessible = false
-  for (const project of Object.keys(config.projects ?? {})) {
+  for (const [project, settings] of Object.entries(projects)) {
     if (!project || project.includes("\0") || project.length > 4096 || !ctx.path.isAbsolute(project)) continue
-    const normalized = ctx.path.resolve(project)
-    const identity = ctx.platform === "win32" ? normalized.toLowerCase() : normalized
+    if (accepts && !accepts(settings)) continue
+    const projectPath = ctx.path.resolve(project)
+    const identity = ctx.platform === "win32" ? projectPath.toLowerCase() : projectPath
     if (seen.has(identity)) continue
     seen.add(identity)
-    try { if (!(await stat(normalized)).isDirectory()) continue }
+    try { if (!(await stat(projectPath)).isDirectory()) continue }
     catch (error) {
       if (!["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) inaccessible = true
       continue
     }
-    const candidate: ProviderWorkspaceCandidate = {
-      name: (ctx.path.basename(normalized) || normalized).slice(0, 256),
-      path: normalized,
-      source,
-    }
-    result.candidates.push(candidate)
+    yield { projectPath, settings }
   }
-  if (inaccessible) result.warnings.push("Some project directories could not be accessed.")
-  return result
+  if (inaccessible) warnings?.push("Some project directories could not be accessed.")
+}
+
+export function createMcpDiscovery(
+  ctx: ProviderMcpDiscoveryContext,
+  importServer: (name: string, value: Record<string, unknown>, context: McpImportContext) => Promise<McpServerInput>,
+) {
+  const result: ProviderMcpServerDiscovery = { supported: true, candidates: [], warnings: [] }
+  const { platform, env, executable } = ctx
+
+  async function collect(entries: unknown, source: string, projectPath?: string, options: { inherited?: unknown; disabled?: string[] } = {}) {
+    if (entries === undefined) return
+    if (!isRecord(entries)) {
+      result.warnings.push(`Invalid MCP server list in ${source}`)
+      return
+    }
+    const scope = projectPath ? "project" : "user"
+    for (const [name, value] of Object.entries(entries)) {
+      const candidate: ProviderMcpServerCandidate = {
+        id: JSON.stringify([source, scope, projectPath ?? null, name]),
+        name, source, scope, ...(projectPath ? { projectPath } : {}),
+      }
+      try {
+        const merged = isRecord(options.inherited) ? mergeConfigTables(options.inherited[name], value) : value
+        if (!isRecord(merged)) throw invalidMcpConfigError()
+        const server = ctx.validateServer(await importServer(name, merged, { platform, env, executable, projectPath }))
+        if (options.disabled?.includes(name)) server.enabled = false
+        candidate.server = server
+      } catch (error) {
+        candidate.unsupportedReason = error instanceof McpImportError
+          ? error.message
+          : "This MCP configuration could not be imported. Review its source and executable."
+      }
+      result.candidates.push(candidate)
+    }
+  }
+
+  function projects(table: unknown, source: string, accepts?: (settings: unknown) => boolean) {
+    if (table !== undefined && !isRecord(table)) result.warnings.push(`Invalid project list in ${source}`)
+    return projectDirectories(ctx, table, undefined, accepts)
+  }
+
+  return { result, collect, projects }
 }

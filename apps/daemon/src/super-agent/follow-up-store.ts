@@ -5,7 +5,7 @@ import type {
   FollowUpSourceKind, FollowUpSourceRecord, FollowUpSourceState,
 } from "@deskfleet/protocol/super-agent-follow-up"
 
-export function defaultAuthState(now = new Date().toISOString()): FollowUpAuthState {
+function defaultAuthState(now = new Date().toISOString()): FollowUpAuthState {
   return {
     authVersion: 0,
     globalDisabled: false,
@@ -32,99 +32,6 @@ export function isTerminalRunStatus(status: FollowUpRunRecord["status"]): boolea
   return RUN_STATE_RANK[status] >= 2
 }
 
-/**
- * Enforce monotonic run progression so late/replayed `claimed`/`running` events
- * can NEVER regress a terminal or already-delivered run record.
- */
-export function mergeRunRecordMonotonic(
-  existing: FollowUpRunRecord | undefined,
-  incoming: Omit<FollowUpRunRecord, "id"> & { id?: string },
-): FollowUpRunRecord {
-  if (!existing) {
-    return { ...incoming, id: incoming.id ?? randomUUID() }
-  }
-  const existingRank = RUN_STATE_RANK[existing.status]
-  const incomingRank = RUN_STATE_RANK[incoming.status]
-  if (incomingRank < existingRank || (incomingRank === existingRank && existing.delivered && !incoming.delivered)) {
-    // Preserve terminal / delivered state, summary, detail, messageId, and evidence; only backfill missing IDs.
-    return {
-      ...existing,
-      sessionId: existing.sessionId ?? incoming.sessionId,
-      inputId: existing.inputId ?? incoming.inputId,
-      turnId: existing.turnId ?? incoming.turnId,
-      provider: existing.provider ?? incoming.provider,
-      detail: existing.detail ?? incoming.detail,
-      updatedAt: existing.updatedAt >= incoming.updatedAt ? existing.updatedAt : incoming.updatedAt,
-    }
-  }
-  return {
-    ...incoming,
-    id: existing.id,
-    createdAt: existing.createdAt,
-    updatedAt: existing.updatedAt >= incoming.updatedAt ? existing.updatedAt : incoming.updatedAt,
-    sessionId: incoming.sessionId ?? existing.sessionId,
-    inputId: incoming.inputId ?? existing.inputId,
-    turnId: incoming.turnId ?? existing.turnId,
-    provider: incoming.provider ?? existing.provider,
-    detail: incoming.detail ?? existing.detail,
-    delivered: existing.delivered || incoming.delivered,
-    deliveredMessageId: incoming.deliveredMessageId ?? existing.deliveredMessageId,
-    ticketId: incoming.ticketId ?? existing.ticketId,
-    evidenceRefs: incoming.evidenceRefs ?? existing.evidenceRefs,
-    archiveState: existing.archiveState,
-    archivedAt: existing.archivedAt,
-  }
-}
-
-export interface FollowUpStore {
-  init(): Promise<void>
-  users(): string[]
-  getAuth(userId: string): FollowUpAuthState | undefined
-  updateAuth<R>(userId: string, edit: (state: FollowUpAuthState) => R): Promise<R>
-  listSources(userId?: string, workspaceId?: string): FollowUpSourceRecord[]
-  getSource(userId: string, workspaceId: string, sourceKind: FollowUpSourceKind, sourceId: string): FollowUpSourceRecord | undefined
-  updateSource<R>(
-    userId: string,
-    workspaceId: string,
-    sourceKind: FollowUpSourceKind,
-    sourceId: string,
-    initial: () => FollowUpSourceState,
-    edit: (state: FollowUpSourceState) => R,
-  ): Promise<{ record: FollowUpSourceRecord; result: R }>
-  getRun(
-    userId: string,
-    workspaceId: string,
-    sourceKind: FollowUpSourceKind,
-    sourceId: string,
-    runKey: string,
-  ): Promise<FollowUpRunRecord | undefined>
-  listRuns(query: {
-    userId: string
-    workspaceId?: string
-    sourceKind?: FollowUpSourceKind
-    sourceId?: string
-    cursor?: { createdAt: string; id: string }
-    limit?: number
-  }): Promise<FollowUpRunsPage>
-  upsertRun(run: Omit<FollowUpRunRecord, "id"> & { id?: string }): Promise<FollowUpRunRecord>
-  setRunArchive(params: {
-    userId: string
-    workspaceId: string
-    runRecordId: string
-    archived: boolean
-    archivedAt?: string
-    updatedAt: string
-  }): Promise<FollowUpRunRecord | undefined>
-  listActions(
-    userId: string,
-    status?: FollowUpActionRecord["status"],
-    limit?: number,
-    cursor?: { createdAt: string; id: string },
-  ): Promise<FollowUpActionRecord[]>
-  upsertAction(action: Omit<FollowUpActionRecord, "id"> & { id?: string }): Promise<FollowUpActionRecord>
-  close(): Promise<void>
-}
-
 type NativeFollowUpCatalog = Pick<
   NativeCatalog,
   | "superAgentFollowUpAuths"
@@ -143,7 +50,7 @@ const sourceKey = (userId: string, workspaceId: string, sourceKind: FollowUpSour
   JSON.stringify([userId, workspaceId, sourceKind, sourceId])
 
 /** Registration-scoped SQLite store using incremental tables and CAS revisions. */
-export class LocalFollowUpStore implements FollowUpStore {
+export class LocalFollowUpStore {
   readonly #catalog: NativeFollowUpCatalog
   readonly #auth = new Map<string, { revision: number; value: FollowUpAuthState }>()
   readonly #sources = new Map<string, FollowUpSourceRecord>()
@@ -364,135 +271,4 @@ export class LocalFollowUpStore implements FollowUpStore {
   }
 
   close(): Promise<void> { return this.#pending }
-}
-
-/** In-memory follow-up store matching SQLite uniqueness, CAS, and pagination semantics for unit tests. */
-export class MemoryFollowUpStore implements FollowUpStore {
-  readonly #auth = new Map<string, FollowUpAuthState>()
-  readonly #sources = new Map<string, FollowUpSourceRecord>()
-  readonly #runs = new Map<string, FollowUpRunRecord>()
-  readonly #actions = new Map<string, FollowUpActionRecord>()
-
-  async init(): Promise<void> {}
-  users(): string[] {
-    const all = new Set<string>(this.#auth.keys())
-    for (const s of this.#sources.values()) all.add(s.userId)
-    return [...all]
-  }
-  getAuth(userId: string): FollowUpAuthState | undefined {
-    const value = this.#auth.get(userId)
-    return value ? structuredClone(value) : undefined
-  }
-  async updateAuth<R>(userId: string, edit: (state: FollowUpAuthState) => R): Promise<R> {
-    const state = this.#auth.get(userId) ? structuredClone(this.#auth.get(userId)!) : defaultAuthState()
-    const result = edit(state)
-    this.#auth.set(userId, state)
-    return structuredClone(result)
-  }
-  listSources(userId?: string, workspaceId?: string): FollowUpSourceRecord[] {
-    return [...this.#sources.values()]
-      .filter(r => (userId === undefined || r.userId === userId) && (workspaceId === undefined || r.workspaceId === workspaceId))
-      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id))
-      .map(r => structuredClone(r))
-  }
-  getSource(userId: string, workspaceId: string, sourceKind: FollowUpSourceKind, sourceId: string): FollowUpSourceRecord | undefined {
-    const found = this.#sources.get(sourceKey(userId, workspaceId, sourceKind, sourceId))
-    return found ? structuredClone(found) : undefined
-  }
-  async updateSource<R>(
-    userId: string, workspaceId: string, sourceKind: FollowUpSourceKind, sourceId: string,
-    initial: () => FollowUpSourceState, edit: (state: FollowUpSourceState) => R,
-  ): Promise<{ record: FollowUpSourceRecord; result: R }> {
-    const key = sourceKey(userId, workspaceId, sourceKind, sourceId)
-    const existing = this.#sources.get(key)
-    const state = existing ? structuredClone(existing.state) : initial()
-    const result = edit(state)
-    const record: FollowUpSourceRecord = {
-      id: existing?.id ?? randomUUID(), userId, workspaceId, sourceKind, sourceId,
-      revision: (existing?.revision ?? 0) + 1, state, updatedAt: new Date().toISOString(),
-    }
-    this.#sources.set(key, record)
-    return { record: structuredClone(record), result: structuredClone(result) }
-  }
-  async getRun(
-    userId: string,
-    workspaceId: string,
-    sourceKind: FollowUpSourceKind,
-    sourceId: string,
-    runKey: string,
-  ): Promise<FollowUpRunRecord | undefined> {
-    const found = this.#runs.get(JSON.stringify([userId, workspaceId, sourceKind, sourceId, runKey]))
-    return found ? structuredClone(found) : undefined
-  }
-  async listRuns(query: {
-    userId: string; workspaceId?: string; sourceKind?: FollowUpSourceKind; sourceId?: string
-    cursor?: { createdAt: string; id: string }; limit?: number
-  }): Promise<FollowUpRunsPage> {
-    const limit = Math.max(1, Math.min(200, query.limit ?? 20))
-    const sorted = [...this.#runs.values()]
-      .filter(r => r.userId === query.userId
-        && (query.workspaceId === undefined || r.workspaceId === query.workspaceId)
-        && (query.sourceKind === undefined || r.sourceKind === query.sourceKind)
-        && (query.sourceId === undefined || r.sourceId === query.sourceId)
-        && (!query.cursor || r.createdAt < query.cursor.createdAt || (r.createdAt === query.cursor.createdAt && r.id < query.cursor.id)))
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id))
-    const hasMore = sorted.length > limit
-    const runs = (hasMore ? sorted.slice(0, limit) : sorted).map(r => structuredClone(r))
-    const last = runs.at(-1)
-    return { runs, ...(hasMore && last ? { nextCursor: { createdAt: last.createdAt, id: last.id } } : {}) }
-  }
-  async upsertRun(input: Omit<FollowUpRunRecord, "id"> & { id?: string }): Promise<FollowUpRunRecord> {
-    const key = JSON.stringify([input.userId, input.workspaceId, input.sourceKind, input.sourceId, input.runKey])
-    const existing = this.#runs.get(key)
-    const record = structuredClone(mergeRunRecordMonotonic(existing, input))
-    this.#runs.set(key, record)
-    return structuredClone(record)
-  }
-  async setRunArchive(params: {
-    userId: string
-    workspaceId: string
-    runRecordId: string
-    archived: boolean
-    archivedAt?: string
-    updatedAt: string
-  }): Promise<FollowUpRunRecord | undefined> {
-    for (const [key, existing] of this.#runs) {
-      if (existing.id !== params.runRecordId || existing.userId !== params.userId || existing.workspaceId !== params.workspaceId) continue
-      const next = structuredClone(existing)
-      if (params.archived) {
-        const existingArchivedAt = next.archiveState === "archived" && next.archivedAt?.trim() ? next.archivedAt : undefined
-        next.archiveState = "archived"
-        next.archivedAt = existingArchivedAt ?? params.archivedAt ?? params.updatedAt
-      } else {
-        delete next.archiveState
-        delete next.archivedAt
-      }
-      next.updatedAt = params.updatedAt
-      this.#runs.set(key, next)
-      return structuredClone(next)
-    }
-    return undefined
-  }
-  async listActions(
-    userId: string,
-    status?: FollowUpActionRecord["status"],
-    limit = 100,
-    cursor?: { createdAt: string; id: string },
-  ): Promise<FollowUpActionRecord[]> {
-    return [...this.#actions.values()]
-      .filter(a => a.userId === userId
-        && (status === undefined || a.status === status)
-        && (!cursor || a.createdAt < cursor.createdAt || (a.createdAt === cursor.createdAt && a.id < cursor.id)))
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id))
-      .slice(0, limit)
-      .map(a => structuredClone(a))
-  }
-  async upsertAction(input: Omit<FollowUpActionRecord, "id"> & { id?: string }): Promise<FollowUpActionRecord> {
-    const key = JSON.stringify([input.userId, input.actionKey])
-    const existing = this.#actions.get(key)
-    const record: FollowUpActionRecord = { ...structuredClone(input), id: existing?.id ?? input.id ?? randomUUID() }
-    this.#actions.set(key, record)
-    return structuredClone(record)
-  }
-  async close(): Promise<void> {}
 }

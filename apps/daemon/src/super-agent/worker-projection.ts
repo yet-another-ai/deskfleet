@@ -1,3 +1,4 @@
+import type { SessionNotification } from "@agentclientprotocol/sdk/unstable"
 import { isSubagentNotification } from "@deskfleet/protocol/agent-session-scope"
 import type { AgentEvent, AgentEventDraft, AgentPreview, AgentSnapshot, AgentTurn } from "@deskfleet/protocol/agent"
 import {
@@ -105,6 +106,40 @@ export function safeToolLabel(update: { title?: string | null; kind?: string | n
   return ""
 }
 
+/** Live notifications and journal replay share labels, status updates and item IDs.
+ * The hub assigns a live sequence, while replay uses the recorded event sequence. */
+export function workerActivityItem(
+  update: Extract<SessionNotification["update"], { sessionUpdate: "tool_call" | "tool_call_update" | "plan" }>,
+  seq: string,
+  context: { sourceMessageId: string; revision: number; sessionId: string; turnId: string; ticketId: string; inputId?: string; createdAt: string },
+): Omit<SuperFeedbackItem, "seq"> | undefined {
+  const { sessionId, turnId } = context
+  const base = { ...context, kind: "activity", updatedAt: context.createdAt } as const
+  if (update.sessionUpdate === "plan") {
+    const summary = update.entries.map(entry => entry.content.trim()).filter(Boolean).slice(0, 5).join(" · ")
+    if (!summary) return
+    return {
+      ...base,
+      itemId: feedbackWorkerActivityId(sessionId, turnId, "plan"),
+      activityKind: "plan",
+      status: "completed",
+      text: boundFeedbackText(summary, SUPER_FEEDBACK_ACTIVITY_MAX_TEXT).text,
+    }
+  }
+  const label = safeToolLabel(update)
+  const status = update.status === "completed" || update.status === "failed" ? update.status : "in_progress"
+  return {
+    ...base,
+    itemId: feedbackToolActivityId(sessionId, turnId, update.toolCallId || `seq-${seq}`),
+    text: label || "Running tool",
+    // Status-only updates must retain the tool's previous title.
+    ...(!label && update.sessionUpdate === "tool_call_update" ? { updateOnly: true } : {}),
+    activityKind: "tool",
+    activityStatus: status,
+    status: status === "in_progress" ? "streaming" : "completed",
+  }
+}
+
 export function ensureTurnOutput(
   current: WorkerTurnOutputState | undefined,
   turnId: string,
@@ -187,73 +222,24 @@ export function stepWorkerTurnOutput(params: {
     return { persistedItems, liveItems }
   }
   const update = event.payload.update
-  if (update.sessionUpdate === "agent_thought_chunk") return { persistedItems, liveItems }
-
-  if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") {
+  if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update" || update.sessionUpdate === "plan") {
     confirmClosedSegment(closeActiveSegment(state, true), event.createdAt, event.seq)
     state.sawBoundary = true
-    const toolCallId = update.toolCallId || `seq-${event.seq}`
-    if (!state.seenTools.includes(toolCallId)) {
-      state.seenTools.push(toolCallId)
+    if (update.sessionUpdate === "plan") {
       state.activityCount++
-    }
-    if (sourceMessageId) {
-      const explicitLabel = safeToolLabel(update)
-      const label = explicitLabel || "Running tool"
-      const status = update.status === "completed" ? "completed"
-        : update.status === "failed" ? "failed"
-          : "in_progress"
-      liveItems.push({
-        itemId: feedbackToolActivityId(sessionId, state.turnId, toolCallId),
-        kind: "activity",
-        sourceMessageId,
-        revision,
-        ticketId,
-        sessionId,
-        ...(inputId ? { inputId } : {}),
-        turnId: state.turnId,
-        text: label,
-        // A title-less update only carries status; consumers keep the title of the tool already shown.
-        ...(!explicitLabel && update.sessionUpdate === "tool_call_update" ? { updateOnly: true } : {}),
-        activityKind: "tool",
-        activityStatus: status,
-        status: status === "in_progress" ? "streaming" : "completed",
-        seq: Number(event.seq) || 0,
-        createdAt: event.createdAt,
-        updatedAt: event.createdAt,
-      })
-    }
-    return { persistedItems, liveItems }
-  }
-
-  if (update.sessionUpdate === "plan") {
-    confirmClosedSegment(closeActiveSegment(state, true), event.createdAt, event.seq)
-    state.sawBoundary = true
-    state.activityCount++
-    if (sourceMessageId) {
-      const summary = update.entries
-        .map(entry => entry.content.trim())
-        .filter(Boolean)
-        .slice(0, 5)
-        .join(" · ")
-      if (summary) {
-        liveItems.push({
-          itemId: feedbackWorkerActivityId(sessionId, state.turnId, "plan"),
-          kind: "activity",
-          sourceMessageId,
-          revision,
-          ticketId,
-          sessionId,
-          ...(inputId ? { inputId } : {}),
-          turnId: state.turnId,
-          text: boundFeedbackText(summary, SUPER_FEEDBACK_ACTIVITY_MAX_TEXT).text,
-          activityKind: "plan",
-          status: "completed",
-          seq: Number(event.seq) || 0,
-          createdAt: event.createdAt,
-          updatedAt: event.createdAt,
-        })
+    } else {
+      const toolCallId = update.toolCallId || `seq-${event.seq}`
+      if (!state.seenTools.includes(toolCallId)) {
+        state.seenTools.push(toolCallId)
+        state.activityCount++
       }
+    }
+    if (sourceMessageId) {
+      const activity = workerActivityItem(update, event.seq, {
+        sourceMessageId, revision, ticketId, sessionId, turnId: state.turnId,
+        ...(inputId ? { inputId } : {}), createdAt: event.createdAt,
+      })
+      if (activity) liveItems.push({ ...activity, seq: Number(event.seq) || 0 })
     }
     return { persistedItems, liveItems }
   }
@@ -263,58 +249,37 @@ export function stepWorkerTurnOutput(params: {
   }
 
   const meta = extractAcpChunkMeta(update)
-  let segment: WorkerSegmentRecord | undefined
-  if (meta.messageId) {
-    segment = state.segments.find(item => item.messageId === meta.messageId)
-    if (!segment) {
-      confirmClosedSegment(closeActiveSegment(state), event.createdAt, event.seq)
-      segment = {
-        id: `msg:${meta.messageId}`,
-        messageId: meta.messageId,
-        phase: meta.phase,
-        purpose: meta.purpose,
-        submissionId: meta.submissionId,
-        text: "",
-        startSeq: event.seq,
-        lastSeq: event.seq,
-        createdAt: event.createdAt,
-        updatedAt: event.createdAt,
-      }
-      state.segments.push(segment)
-    } else {
-      if (state.activeSegmentId && state.activeSegmentId !== segment.id) {
-        confirmClosedSegment(closeActiveSegment(state), event.createdAt, event.seq)
-      }
-      if (meta.phase && !segment.phase) segment.phase = meta.phase
-      if (meta.purpose && !segment.purpose) segment.purpose = meta.purpose
-      if (meta.submissionId && !segment.submissionId) segment.submissionId = meta.submissionId
-      if (segment.closed) {
-        segment.closed = false
-        segment.finalized = false
-      }
+  // Explicit message IDs can resume earlier segments. Anonymous chunks may only
+  // extend the active anonymous segment with compatible phase and purpose.
+  let segment = meta.messageId
+    ? state.segments.find(item => item.messageId === meta.messageId)
+    : state.segments.find(item => item.id === state.activeSegmentId && !item.closed && !item.messageId
+      && (!meta.phase || !item.phase || item.phase === meta.phase)
+      && (!meta.purpose || !item.purpose || item.purpose === meta.purpose))
+  if (!segment || state.activeSegmentId !== segment.id) {
+    confirmClosedSegment(closeActiveSegment(state), event.createdAt, event.seq)
+  }
+  if (!segment) {
+    segment = {
+      id: meta.messageId ? `msg:${meta.messageId}` : `seg:${event.seq}`,
+      ...(meta.messageId ? { messageId: meta.messageId } : {}),
+      phase: meta.phase,
+      purpose: meta.purpose,
+      submissionId: meta.submissionId,
+      text: "",
+      startSeq: event.seq,
+      lastSeq: event.seq,
+      createdAt: event.createdAt,
+      updatedAt: event.createdAt,
     }
+    state.segments.push(segment)
   } else {
-    const active = state.activeSegmentId ? state.segments.find(item => item.id === state.activeSegmentId && !item.closed && !item.messageId) : undefined
-    const sameSemantics = active && (!meta.phase || !active.phase || active.phase === meta.phase)
-      && (!meta.purpose || !active.purpose || active.purpose === meta.purpose)
-    if (sameSemantics) {
-      segment = active
-      if (meta.phase && !segment.phase) segment.phase = meta.phase
-      if (meta.purpose && !segment.purpose) segment.purpose = meta.purpose
-    } else {
-      confirmClosedSegment(closeActiveSegment(state), event.createdAt, event.seq)
-      segment = {
-        id: `seg:${event.seq}`,
-        phase: meta.phase,
-        purpose: meta.purpose,
-        submissionId: meta.submissionId,
-        text: "",
-        startSeq: event.seq,
-        lastSeq: event.seq,
-        createdAt: event.createdAt,
-        updatedAt: event.createdAt,
-      }
-      state.segments.push(segment)
+    if (meta.phase && !segment.phase) segment.phase = meta.phase
+    if (meta.purpose && !segment.purpose) segment.purpose = meta.purpose
+    if (meta.messageId && meta.submissionId && !segment.submissionId) segment.submissionId = meta.submissionId
+    if (segment.closed) {
+      segment.closed = false
+      segment.finalized = false
     }
   }
   state.activeSegmentId = segment.id
@@ -328,44 +293,16 @@ export function stepWorkerTurnOutput(params: {
   const trimmed = segment.text.trim()
   if (!trimmed) return { persistedItems, liveItems }
 
-  if (segment.purpose === "milestone") {
+  if (segment.purpose === "milestone" || segment.purpose === "ack") {
     const item = buildPublicSegmentItem({
-      segment,
-      status: "streaming",
-      sourceMessageId,
-      revision,
-      ticketId,
-      sessionId,
-      turnId: state.turnId,
-      inputId,
-      hasRequestAck,
-      seq: segment.startSeq,
-      updatedAt: segment.updatedAt,
+      segment, status: "streaming", sourceMessageId, revision, ticketId, sessionId,
+      turnId: state.turnId, inputId, hasRequestAck, seq: segment.startSeq, updatedAt: segment.updatedAt,
     })
     if (item) {
       persistedItems.push(item)
       segment.published = true
-    }
-  } else if (segment.purpose === "ack") {
-    if (!hasRequestAck || segment.published) {
-      const item = buildPublicSegmentItem({
-        segment,
-        status: "streaming",
-        sourceMessageId,
-        revision,
-        ticketId,
-        sessionId,
-        turnId: state.turnId,
-        inputId,
-        hasRequestAck: false,
-        seq: segment.startSeq,
-        updatedAt: segment.updatedAt,
-      })
-      if (item) {
-        persistedItems.push(item)
-        segment.published = true
-      }
     } else {
+      // After an existing acknowledgement, the next one is only commentary.
       state.activityCount = Math.max(state.activityCount, countActivitySegments(state))
       liveItems.push(commentaryActivityItem(segment, sourceMessageId, revision, ticketId, sessionId, state.turnId, inputId))
     }
@@ -457,18 +394,30 @@ export function abortOpenTurnPublicSegments(params: {
 }): SuperFeedbackItem[] {
   const { state, ticketId, sessionId, sourceMessageId, revision, inputId, updatedAt } = params
   if (!state || !sourceMessageId) return []
-  const aborted: SuperFeedbackItem[] = []
-  for (const seg of state.segments) {
-    if (seg.finalized) continue
-    if (seg.purpose !== "milestone" && !(seg.purpose === "ack" && seg.published)) continue
-    const item = buildPublicSegmentItem({
-      segment: seg, status: "aborted", sourceMessageId, revision, ticketId, sessionId,
-      turnId: state.turnId, inputId, hasRequestAck: false, seq: seg.startSeq, updatedAt,
-    })
-    if (item) { seg.closed = true; seg.finalized = true; seg.published = true; aborted.push(item) }
-  }
   state.activeSegmentId = undefined
-  return aborted
+  return finishPublicSegments(state.segments, {
+    status: "aborted", sourceMessageId, revision, ticketId, sessionId, turnId: state.turnId, inputId, updatedAt,
+  })
+}
+
+function finishPublicSegments(segments: WorkerSegmentRecord[], context: {
+  status: "aborted" | "completed"; sourceMessageId: string; revision: number; ticketId: string
+  sessionId: string; turnId: string; inputId?: string; updatedAt?: string
+}): SuperFeedbackItem[] {
+  const items: SuperFeedbackItem[] = []
+  for (const segment of segments) {
+    if (segment.finalized || (segment.purpose !== "milestone" && !(segment.purpose === "ack" && segment.published))) continue
+    const item = buildPublicSegmentItem({
+      ...context, segment, hasRequestAck: false, seq: segment.startSeq, updatedAt: context.updatedAt ?? segment.updatedAt,
+    })
+    if (item) {
+      segment.closed = true
+      segment.finalized = true
+      segment.published = true
+      items.push(item)
+    }
+  }
+  return items
 }
 
 function countActivitySegments(state: WorkerTurnOutputState): number {
@@ -539,35 +488,10 @@ export function finalizeWorkerTurnOutput(params: {
   const { state, turn, ticketId, sessionId, sourceMessageId, revision, inputId } = params
   const logicalId = feedbackFinalLogicalId(sessionId, turn.id)
   const segments = state?.segments ?? []
-  const milestones: SuperFeedbackItem[] = []
-
-  // Confirm or abort any milestone/ack segment that remained open when the turn ended.
-  if (sourceMessageId) {
-    const terminalStatus = turn.state === "completed" ? "completed" : "aborted"
-    for (const seg of segments) {
-      if (seg.finalized) continue
-      if (seg.purpose !== "milestone" && !(seg.purpose === "ack" && seg.published)) continue
-      const item = buildPublicSegmentItem({
-        segment: seg,
-        status: terminalStatus,
-        sourceMessageId,
-        revision,
-        ticketId,
-        sessionId,
-        turnId: turn.id,
-        inputId,
-        hasRequestAck: false,
-        seq: seg.startSeq,
-        updatedAt: turn.endedAt ?? seg.updatedAt,
-      })
-      if (item) {
-        seg.closed = true
-        seg.finalized = true
-        seg.published = true
-        milestones.push(item)
-      }
-    }
-  }
+  const milestones = sourceMessageId ? finishPublicSegments(segments, {
+    status: turn.state === "completed" ? "completed" : "aborted",
+    sourceMessageId, revision, ticketId, sessionId, turnId: turn.id, inputId, updatedAt: turn.endedAt,
+  }) : []
 
   let finalSegments: WorkerSegmentRecord[] = []
   let unboundedOutcome = false

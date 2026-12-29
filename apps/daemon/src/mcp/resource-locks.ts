@@ -22,13 +22,13 @@ interface SessionLockEntry {
 // Registration-scoped in-memory lock table keyed by the registration's AgentSessions instance.
 // Per-lock pending reference counts protect overlapping in-flight submissions, while committed
 // locks auto-expire once the holding Session is idle.
-const claimsByAgents = new WeakMap<object, Map<string, SessionLockEntry>>()
+const claimsByAgents = new WeakMap<MachineOperations["agents"], Map<string, SessionLockEntry>>()
 
 function tableFor(agents: MachineOperations["agents"]): Map<string, SessionLockEntry> {
-  let table = claimsByAgents.get(agents as object)
+  let table = claimsByAgents.get(agents)
   if (!table) {
     table = new Map()
-    claimsByAgents.set(agents as object, table)
+    claimsByAgents.set(agents, table)
   }
   return table
 }
@@ -42,7 +42,7 @@ export function isMissingSessionError(error: unknown): boolean {
 }
 
 export async function activeResourceLocks(agents: MachineOperations["agents"]): Promise<ActiveResourceLock[]> {
-  const table = claimsByAgents.get(agents as object)
+  const table = claimsByAgents.get(agents)
   if (!table || table.size === 0) return []
   const active: ActiveResourceLock[] = []
   for (const [sessionId, entry] of [...table.entries()]) {
@@ -94,45 +94,19 @@ export function beginResourceLockClaim(
   for (const lock of uniqueLocks) {
     entry.pending.set(lock, (entry.pending.get(lock) ?? 0) + 1)
   }
-  const decrementPending = () => {
+  let settled = false
+  const settle = (commit: boolean) => {
+    if (settled || table.get(sessionId) !== entry) return
+    settled = true
     for (const lock of uniqueLocks) {
+      if (commit) entry.committed.add(lock)
       const next = (entry.pending.get(lock) ?? 0) - 1
       if (next > 0) entry.pending.set(lock, next)
       else entry.pending.delete(lock)
     }
+    if (!entry.committed.size && !entry.pending.size) table.delete(sessionId)
   }
-  let settled = false
-  return {
-    commit() {
-      if (settled) return
-      settled = true
-      if (table.get(sessionId) !== entry) return
-      for (const lock of uniqueLocks) entry.committed.add(lock)
-      decrementPending()
-    },
-    rollback() {
-      if (settled) return
-      settled = true
-      if (table.get(sessionId) !== entry) return
-      decrementPending()
-      if (entry.committed.size === 0 && entry.pending.size === 0) table.delete(sessionId)
-    },
-  }
-}
-
-export function recordResourceLocks(
-  agents: MachineOperations["agents"],
-  sessionId: string,
-  locks: readonly string[] | undefined,
-): void {
-  if (!locks?.length) return
-  const table = tableFor(agents)
-  let entry = table.get(sessionId)
-  if (!entry) {
-    entry = { committed: new Set(), pending: new Map() }
-    table.set(sessionId, entry)
-  }
-  for (const lock of locks) entry.committed.add(lock)
+  return { commit: () => settle(true), rollback: () => settle(false) }
 }
 
 export function releaseResourceLocks(
@@ -140,7 +114,7 @@ export function releaseResourceLocks(
   sessionId: string,
   locks?: readonly string[],
 ): void {
-  const table = claimsByAgents.get(agents as object)
+  const table = claimsByAgents.get(agents)
   if (!table) return
   if (!locks) {
     table.delete(sessionId)
@@ -156,7 +130,7 @@ export function releaseResourceLocks(
 }
 
 export function sessionResourceLocks(agents: MachineOperations["agents"], sessionId: string): string[] {
-  const entry = claimsByAgents.get(agents as object)?.get(sessionId)
+  const entry = claimsByAgents.get(agents)?.get(sessionId)
   if (!entry) return []
   return [...new Set([...entry.committed, ...entry.pending.keys()])].sort()
 }

@@ -1,5 +1,5 @@
 import {
-  clampQuota, connectAcpProcess, jsonVersionParser, launchProviderCommand, resolveBashScriptInstaller,
+  clampQuota, connectAcpProcess, jsonVersionParser, cliLogin, launchProviderCommand, resolveBashScriptInstaller,
   resolvePowerShellScriptInstaller, runUsageJsonCommand, supportsAutoInstallPlatform,
   UNSUPPORTED_INSTALL_PLATFORM_MESSAGE,
   type AgentProvider, type AgentProviderPlugin, type AgentQuotaItem,
@@ -98,11 +98,8 @@ export const ompPlugin: AgentProviderPlugin<"omp"> = {
       }
       return resolveBashScriptInstaller(ctx, "curl -fsSL 'https://omp.sh/install' | sh -s -- --binary")
     },
-    resolveLogin(binary, _input, _probeResult, ctx) {
-      if (!binary) throw new Error("Install or select the provider executable before signing in.")
-      // OMP uses /login in its TUI and needs --allow-home for this setup terminal.
-      return launchProviderCommand(binary, ["--allow-home"], ctx.env, ctx.platform)
-    },
+    // OMP uses /login in its TUI and needs --allow-home for this setup terminal.
+    resolveLogin: cliLogin(["--allow-home"]),
   },
   update: {
     versionSource: (platform, arch) => ({

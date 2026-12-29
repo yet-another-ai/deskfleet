@@ -1,12 +1,30 @@
 import { win32 } from "node:path"
 import { stripVTControlCharacters } from "node:util"
-import type { ProviderSetupContext } from "./types.ts"
+import { launchProviderCommand } from "./process.ts"
+import type { ProviderSetupContext, ProviderSetupSpec } from "./types.ts"
 
 const SEMVER_VERSION = /(?:^|[^0-9A-Za-z.])(?:rust-v|v)?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)(?:\+[0-9A-Za-z.-]+)?(?![0-9A-Za-z.])/u
 const VERSION_COLLATOR = new Intl.Collator("en", { numeric: true, sensitivity: "base" })
 
 export function stripAnsiText(output: string): string {
   return output.replace(/\x1b\[[0-?]*[ -/]*[@-~]/gu, "").trim()
+}
+
+/** External providers share one binary check and Windows launcher policy.
+ * An empty argument list opens the provider's interactive login UI. */
+export function cliLogin(args: string[] | ((ctx: ProviderSetupContext) => string[]), env?: Record<string, string>): ProviderSetupSpec["resolveLogin"] {
+  return (binary, _input, _probeResult, ctx) => {
+    if (!binary) throw new Error("Install or select the provider executable before signing in.")
+    const argv = typeof args === "function" ? args(ctx) : [...args]
+    return launchProviderCommand(binary, argv, env ? { ...ctx.env, ...env } : ctx.env, ctx.platform)
+  }
+}
+
+// The bundled Codex and Claude adapters launch a native binary directly.
+export function validateNativeBinary(binary: string, ctx: ProviderSetupContext): string | undefined {
+  if (ctx.platform === "win32" && /\.(?:cmd|bat|ps1)$/iu.test(binary)) {
+    return "Select the native .exe for this provider, or install its official native CLI."
+  }
 }
 
 export function npmLocations({ path, home, env, platform }: ProviderSetupContext): string[] {

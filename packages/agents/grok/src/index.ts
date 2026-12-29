@@ -1,6 +1,6 @@
 import * as acp from "@agentclientprotocol/sdk/unstable"
 import {
-  connectAcpProcess, extractSemverVersion, isRecord, launchProviderCommand, resolveBashScriptInstaller,
+  connectAcpProcess, extractSemverVersion, isRecord, cliLogin, launchProviderCommand, resolveBashScriptInstaller,
   resolveStandardUrlInstaller, supportsAutoInstallPlatform, UNSUPPORTED_INSTALL_PLATFORM_MESSAGE,
   type AcpExtension, type AcpSubagentAnnouncement, type AgentConfig, type AgentProcess, type AgentProvider, type AgentProviderPlugin,
   type ProviderProbeResult, type ProviderSetupContext,
@@ -137,12 +137,6 @@ function rejectOtherGrokLine(value: string, expected: "legacy" | "unified"): str
   return undefined
 }
 
-function grokLogin(binary: string | undefined, ctx: ProviderSetupContext): AgentProcess {
-  if (!binary) throw new Error("Install or select the provider executable before signing in.")
-  // The documented headless sign-in path is the same for both CLI lines.
-  return launchProviderCommand(binary, ["login", "--device-auth"], ctx.env, ctx.platform)
-}
-
 const GROK_WHOAMI_TIMEOUT_MS = 3_000
 
 /** Reads the unified CLI's local credential state without starting sign-in. */
@@ -188,14 +182,12 @@ export const grokPlugin: AgentProviderPlugin<"grok"> = {
       // Grok always runs under Bash, never PowerShell, so do not prepend PowerShell flags on win32.
       return { ...launch, env: ctx.env }
     },
-    resolveLogin(binary, _input, _probeResult, ctx) {
-      return grokLogin(binary, ctx)
-    },
+    resolveLogin: cliLogin(["login", "--device-auth"]),
   },
   update: {
     versionSource: () => ({
       url: "https://x.ai/cli/stable",
-      parse: body => extractSemverVersion(body),
+      parse: extractSemverVersion,
     }),
   },
 }
@@ -214,9 +206,7 @@ export const grokUnifiedPlugin: AgentProviderPlugin<"grok-unified"> = {
       unixUrl: GROK_UNIFIED_INSTALL_SCRIPT,
       windowsUrl: GROK_UNIFIED_WINDOWS_INSTALL_SCRIPT,
     }),
-    resolveLogin(binary, _input, _probeResult, ctx) {
-      return grokLogin(binary, ctx)
-    },
+    resolveLogin: cliLogin(["login", "--device-auth"]),
   },
   update: {
     versionSource: (platform) => ({

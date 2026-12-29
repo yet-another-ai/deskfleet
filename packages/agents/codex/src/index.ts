@@ -1,14 +1,13 @@
 /// <reference path="./codex-acp.d.ts" />
-import { stat } from "node:fs/promises"
 import { parse as parseToml } from "smol-toml"
 import {
-  assertSupportedMcpFields, buildStdioMcpServer, clampQuota, connectAcpProcess, discoverProjectTableWorkspaces,
-  hostedProcess, invalidMcpConfigError, isRecord, jsonVersionParser, launchProviderCommand, mcpEnvVariable,
-  McpImportError, mergeConfigTables, parseMcpString, parseMcpStringMap, parseMcpStrings, providerProcessEnv,
-  readStructuredConfig, requiredMcpEnvVariable, resolveStandardUrlInstaller, runJsonLineExchange,
+  assertSupportedMcpFields, buildStdioMcpServer, clampQuota, connectAcpProcess, createMcpDiscovery, discoverProjectTableWorkspaces,
+  hostedProcess, invalidMcpConfigError, isRecord, jsonVersionParser, cliLogin, mcpEnvVariable,
+  McpImportError, parseMcpString, parseMcpStringMap, parseMcpStrings, providerProcessEnv,
+  readStructuredConfig, requiredMcpEnvVariable, resolveStandardUrlInstaller, validateNativeBinary, runJsonLineExchange,
   setCaseInsensitiveHeader, stripAnsiText,
   type AgentProvider, type AgentProviderPlugin, type AgentQuotaItem, type McpImportContext, type McpServerInput,
-  type ProviderMcpDiscoveryContext, type ProviderMcpServerCandidate, type ProviderMcpServerDiscovery,
+  type ProviderMcpDiscoveryContext, type ProviderMcpServerDiscovery,
   type ProviderWorkspaceDiscovery, type ProviderWorkspaceDiscoveryContext,
 } from "@deskfleet/agent-core"
 import { parseCodexComposerSkill } from "@deskfleet/protocol/agents/codex"
@@ -159,65 +158,26 @@ export async function importCodexMcpServer(name: string, value: Record<string, u
   return { name, enabled, transport: "http", url: parseMcpString(value.url), headers }
 }
 
-export async function discoverCodexWorkspaces(ctx: ProviderWorkspaceDiscoveryContext): Promise<ProviderWorkspaceDiscovery> {
-  // Codex keeps its config inside CODEX_HOME.
+function codexConfigPath(ctx: ProviderWorkspaceDiscoveryContext) {
   const directory = ctx.env.CODEX_HOME || ctx.path.join(ctx.home, ".codex")
-  const source = ctx.path.resolve(ctx.cwd, directory, "config.toml")
-  return discoverProjectTableWorkspaces(ctx, source, "config.toml", parseToml)
+  return ctx.path.resolve(ctx.cwd, directory, "config.toml")
+}
+
+export async function discoverCodexWorkspaces(ctx: ProviderWorkspaceDiscoveryContext): Promise<ProviderWorkspaceDiscovery> {
+  return discoverProjectTableWorkspaces(ctx, codexConfigPath(ctx), "config.toml", parseToml)
 }
 
 export async function discoverCodexMcpServers(ctx: ProviderMcpDiscoveryContext): Promise<ProviderMcpServerDiscovery> {
-  const result: ProviderMcpServerDiscovery = { supported: true, candidates: [], warnings: [] }
-  const directory = ctx.env.CODEX_HOME || ctx.path.join(ctx.home, ".codex")
-  const source = ctx.path.resolve(ctx.cwd, directory, "config.toml")
+  const { result, collect, projects } = createMcpDiscovery(ctx, importCodexMcpServer)
+  const source = codexConfigPath(ctx)
   const config = await readStructuredConfig(source, parseToml, result.warnings)
   if (!config) return result
-  const importContext: McpImportContext = { platform: ctx.platform, env: ctx.env, executable: ctx.executable }
-
-  async function collect(entries: unknown, entrySource: string, projectPath?: string, inherited?: unknown): Promise<void> {
-    if (entries === undefined) return
-    if (!isRecord(entries)) {
-      result.warnings.push(`Invalid MCP server list in ${entrySource}`)
-      return
-    }
-    for (const [name, value] of Object.entries(entries)) {
-      const scope = projectPath ? "project" : "user"
-      const candidate: ProviderMcpServerCandidate = {
-        id: JSON.stringify([entrySource, scope, projectPath ?? null, name]),
-        name,
-        source: entrySource,
-        scope,
-        ...(projectPath ? { projectPath } : {}),
-      }
-      try {
-        const merged = isRecord(inherited) ? mergeConfigTables(inherited[name], value) : value
-        if (!isRecord(merged)) throw invalidMcpConfigError()
-        const server = await importCodexMcpServer(name, merged, { ...importContext, projectPath })
-        candidate.server = ctx.validateServer(server)
-      } catch (error) {
-        candidate.unsupportedReason = error instanceof McpImportError
-          ? error.message
-          : "This MCP configuration could not be imported. Review its source and executable."
-      }
-      result.candidates.push(candidate)
-    }
-  }
-
   await collect(config.mcp_servers, source)
-  if (config.projects !== undefined && !isRecord(config.projects)) result.warnings.push(`Invalid project list in ${source}`)
-  const seen = new Set<string>()
-  for (const [project, projectSettings] of Object.entries(isRecord(config.projects) ? config.projects : {})) {
-    if (!ctx.path.isAbsolute(project) || project.includes("\0") || project.length > 4096) continue
-    if (!isRecord(projectSettings) || projectSettings.trust_level !== "trusted") continue
-    const projectPath = ctx.path.resolve(project)
-    const identity = ctx.platform === "win32" ? projectPath.toLowerCase() : projectPath
-    if (seen.has(identity)) continue
-    seen.add(identity)
-    try { if (!(await stat(projectPath)).isDirectory()) continue }
-    catch { continue }
+  const trusted = (settings: unknown) => isRecord(settings) && settings.trust_level === "trusted"
+  for await (const { projectPath } of projects(config.projects, source, trusted)) {
     const projectSource = ctx.path.join(projectPath, ".codex", "config.toml")
     const projectConfig = await readStructuredConfig(projectSource, parseToml, result.warnings)
-    if (projectConfig) await collect(projectConfig.mcp_servers, projectSource, projectPath, config.mcp_servers)
+    if (projectConfig) await collect(projectConfig.mcp_servers, projectSource, projectPath, { inherited: config.mcp_servers })
   }
   return result
 }
@@ -238,13 +198,7 @@ export const codexPlugin: AgentProviderPlugin<"codex"> = {
       const local = ctx.env.LOCALAPPDATA ?? ctx.path.join(ctx.home, "AppData", "Local")
       return [ctx.path.join(local, "Programs", "OpenAI", "Codex", "bin")]
     },
-    validateBinary(binary, ctx) {
-      // Bundled adapter launches Codex directly; Windows shell shims cannot be CODEX_PATH.
-      if (ctx.platform === "win32" && /\.(?:cmd|bat|ps1)$/iu.test(binary)) {
-        return "Select the native .exe for this provider, or install its official native CLI."
-      }
-      return undefined
-    },
+    validateBinary: validateNativeBinary,
     identityPattern: /\bcodex\b/iu,
     async checkAuth(binary, ctx) {
       try {
@@ -269,10 +223,7 @@ export const codexPlugin: AgentProviderPlugin<"codex"> = {
         env: { ...ctx.env, CODEX_NON_INTERACTIVE: "1" },
       }
     },
-    resolveLogin(binary, _input, _probeResult, ctx) {
-      if (!binary) throw new Error("Install or select the provider executable before signing in.")
-      return launchProviderCommand(binary, ["login", "--device-auth"], ctx.env, ctx.platform)
-    },
+    resolveLogin: cliLogin(["login", "--device-auth"]),
   },
   update: {
     versionSource: () => ({

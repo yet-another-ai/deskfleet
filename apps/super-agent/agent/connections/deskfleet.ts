@@ -1,12 +1,9 @@
 import { defineDynamic, defineMcpClientConnection } from "eve/connections"
+import { gatewayUrl, hasCaller } from "../lib/gateway.ts"
 
 export default defineDynamic(ctx => {
-  const caller = ctx.session.auth.current
-  if (caller?.principalType !== "user" || caller.attributes.sessionId !== ctx.session.id
-    || !caller.attributes.teamId || !caller.attributes.loginId) return null
-
-  const base = process.env.DESKFLEET_SUPER_AGENT_API_URL || "http://127.0.0.1:8080"
-  const url = `${base.replace(/\/+$/, "")}/api/super-agent/mcp`
+  if (!hasCaller(ctx.session)) return null
+  const url = gatewayUrl("/api/super-agent/mcp")
   return defineMcpClientConnection({
     url,
     instanceKey: url,

@@ -4,20 +4,6 @@ import { mkdir } from "node:fs/promises"
 import { join, resolve, sep } from "node:path"
 import type { DaemonCatalog } from "../machine/catalog.ts"
 
-export function isDefaultWorkerDirectory(registrationDirectory: string, path: string): boolean {
-  const root = resolve(registrationDirectory, "super-agent-files")
-  const directory = resolve(path)
-  return directory === root || directory.startsWith(root + sep)
-}
-
-/** Machine-level MCP discovery and explicit IDs share the same project boundary. */
-export async function machineMcpCatalog(catalog: DaemonCatalog) {
-  const snapshot = await catalog.native.snapshot()
-  const workspaces = snapshot.workspaces.filter(workspace => !workspace.worktrees.some(tree =>
-    !tree.sessionId && tree.directories.some(entry => isDefaultWorkerDirectory(catalog.registrationDirectory, entry.path))))
-  return { ...snapshot, workspaces }
-}
-
 /** Only an actual default-room Worker needs a catalog workspace and filesystem root. */
 export function superWorkspaces(catalog: DaemonCatalog, registrationDirectory: string) {
   const privateRoot = resolve(registrationDirectory, "super-agent-files")
@@ -35,7 +21,10 @@ export function superWorkspaces(catalog: DaemonCatalog, registrationDirectory: s
     return workspaces.flatMap(({ id, name, worktrees }) => {
       const roots = worktrees.find(tree => !tree.sessionId)?.directories.map(entry => entry.path) ?? []
       if (!roots.length) return []
-      const internal = roots.some(root => isDefaultWorkerDirectory(registrationDirectory, root))
+      const internal = roots.some(root => {
+        const directory = resolve(root)
+        return directory === privateRoot || directory.startsWith(privateRoot + sep)
+      })
       if (internal && !(includeDefaultWorker && roots.length === 1 && resolve(roots[0]!) === directoryFor(userId))) return []
       return [{ id, name, roots }]
     })

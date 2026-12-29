@@ -4,13 +4,13 @@ import type { GithubPullRequest, GithubPullRequestQuery } from "@deskfleet/clien
 import type { SuperWorkerRequest, SuperWorkspace, SuperWorkspaceId } from "@deskfleet/protocol/super-agent"
 import type { FollowUpMetricsSnapshot, FollowUpSourceKind } from "@deskfleet/protocol/super-agent-follow-up"
 import type { ScheduledTasks } from "../schedules/scheduled-tasks.ts"
-import type { FollowUpStore } from "./follow-up-store.ts"
+import type { LocalFollowUpStore } from "./follow-up-store.ts"
 import type { SuperStateStore } from "./state.ts"
 import type { TriageModel } from "./triage.ts"
 import type { SuperWorkers } from "./worker.ts"
 
 export interface FollowUpServiceDeps {
-  followUpStore: FollowUpStore
+  followUpStore: LocalFollowUpStore
   superStore: SuperStateStore
   agents: SuperWorkers
   schedules?: Pick<ScheduledTasks, "snapshot" | "inspectTask" | "pendingPrivateEvents" | "ackPrivateEvents" | "onPrivateEvent" | "setSubscriberCheck" | "setAutoAdoptCheck"> & {

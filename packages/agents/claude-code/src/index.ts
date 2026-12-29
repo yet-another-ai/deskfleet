@@ -1,11 +1,10 @@
-import { stat } from "node:fs/promises"
 import {
-  assertSupportedMcpFields, buildStdioMcpServer, clampQuota, connectAcpProcess, discoverProjectTableWorkspaces,
-  extractSemverVersion, hostedProcess, invalidMcpConfigError, isRecord, launchProviderCommand, mcpEnvVariable,
+  assertSupportedMcpFields, buildStdioMcpServer, clampQuota, connectAcpProcess, createMcpDiscovery, discoverProjectTableWorkspaces,
+  extractSemverVersion, hostedProcess, isRecord, cliLogin, mcpEnvVariable,
   McpImportError, parseMcpString, parseMcpStringMap, parseMcpStrings, providerProcessEnv, readStructuredConfig,
-  resolveStandardUrlInstaller, runJsonLineExchange,
+  resolveStandardUrlInstaller, validateNativeBinary, runJsonLineExchange,
   type AgentProvider, type AgentProviderPlugin, type AgentQuotaItem, type McpImportContext, type McpServerInput,
-  type ProviderMcpDiscoveryContext, type ProviderMcpServerCandidate, type ProviderMcpServerDiscovery,
+  type ProviderMcpDiscoveryContext, type ProviderMcpServerDiscovery,
   type ProviderWorkspaceDiscovery, type ProviderWorkspaceDiscoveryContext,
 } from "@deskfleet/agent-core"
 import { parseClaudeCodeComposerSkill } from "@deskfleet/protocol/agents/claude-code"
@@ -176,68 +175,28 @@ export async function importClaudeCodeMcpServer(name: string, value: Record<stri
   }
 }
 
-export async function discoverClaudeCodeWorkspaces(ctx: ProviderWorkspaceDiscoveryContext): Promise<ProviderWorkspaceDiscovery> {
-  // Claude puts its global JSON inside CLAUDE_CONFIG_DIR when set, but directly in the home directory otherwise.
+function claudeCodeConfigPath(ctx: ProviderWorkspaceDiscoveryContext) {
   const directory = ctx.env.CLAUDE_CONFIG_DIR || ctx.home
-  const source = ctx.path.resolve(ctx.cwd, directory, ".claude.json")
-  return discoverProjectTableWorkspaces(ctx, source, ".claude.json", JSON.parse)
+  return ctx.path.resolve(ctx.cwd, directory, ".claude.json")
+}
+
+export async function discoverClaudeCodeWorkspaces(ctx: ProviderWorkspaceDiscoveryContext): Promise<ProviderWorkspaceDiscovery> {
+  return discoverProjectTableWorkspaces(ctx, claudeCodeConfigPath(ctx), ".claude.json", JSON.parse)
 }
 
 export async function discoverClaudeCodeMcpServers(ctx: ProviderMcpDiscoveryContext): Promise<ProviderMcpServerDiscovery> {
-  const result: ProviderMcpServerDiscovery = { supported: true, candidates: [], warnings: [] }
-  const directory = ctx.env.CLAUDE_CONFIG_DIR || ctx.home
-  const source = ctx.path.resolve(ctx.cwd, directory, ".claude.json")
+  const { result, collect, projects } = createMcpDiscovery(ctx, importClaudeCodeMcpServer)
+  const source = claudeCodeConfigPath(ctx)
   const config = await readStructuredConfig(source, JSON.parse, result.warnings)
   if (!config) return result
-  const importContext: McpImportContext = { platform: ctx.platform, env: ctx.env, executable: ctx.executable }
-
-  async function collect(entries: unknown, entrySource: string, projectPath?: string, disabled: string[] = []): Promise<void> {
-    if (entries === undefined) return
-    if (!isRecord(entries)) {
-      result.warnings.push(`Invalid MCP server list in ${entrySource}`)
-      return
-    }
-    for (const [name, value] of Object.entries(entries)) {
-      const scope = projectPath ? "project" : "user"
-      const candidate: ProviderMcpServerCandidate = {
-        id: JSON.stringify([entrySource, scope, projectPath ?? null, name]),
-        name,
-        source: entrySource,
-        scope,
-        ...(projectPath ? { projectPath } : {}),
-      }
-      try {
-        if (!isRecord(value)) throw invalidMcpConfigError()
-        const server = await importClaudeCodeMcpServer(name, value, { ...importContext, projectPath })
-        const validated = ctx.validateServer(server)
-        if (disabled.includes(name)) validated.enabled = false
-        candidate.server = validated
-      } catch (error) {
-        candidate.unsupportedReason = error instanceof McpImportError
-          ? error.message
-          : "This MCP configuration could not be imported. Review its source and executable."
-      }
-      result.candidates.push(candidate)
-    }
-  }
-
   await collect(config.mcpServers, source)
-  if (config.projects !== undefined && !isRecord(config.projects)) result.warnings.push(`Invalid project list in ${source}`)
-  const seen = new Set<string>()
-  for (const [project, projectSettings] of Object.entries(isRecord(config.projects) ? config.projects : {})) {
-    if (!ctx.path.isAbsolute(project) || project.includes("\0") || project.length > 4096) continue
-    const projectPath = ctx.path.resolve(project)
-    const identity = ctx.platform === "win32" ? projectPath.toLowerCase() : projectPath
-    if (seen.has(identity)) continue
-    seen.add(identity)
-    try { if (!(await stat(projectPath)).isDirectory()) continue }
-    catch { continue }
-    const disabled = isRecord(projectSettings) && Array.isArray(projectSettings.disabledMcpServers)
-      ? projectSettings.disabledMcpServers.filter((value): value is string => typeof value === "string") : []
-    if (isRecord(projectSettings)) await collect(projectSettings.mcpServers, source, projectPath, disabled)
+  for await (const { projectPath, settings } of projects(config.projects, source)) {
+    const disabled = isRecord(settings) && Array.isArray(settings.disabledMcpServers)
+      ? settings.disabledMcpServers.filter((value): value is string => typeof value === "string") : []
+    if (isRecord(settings)) await collect(settings.mcpServers, source, projectPath, { disabled })
     const projectSource = ctx.path.join(projectPath, ".mcp.json")
     const projectConfig = await readStructuredConfig(projectSource, JSON.parse, result.warnings)
-    if (projectConfig) await collect(projectConfig.mcpServers, projectSource, projectPath, disabled)
+    if (projectConfig) await collect(projectConfig.mcpServers, projectSource, projectPath, { disabled })
   }
   return result
 }
@@ -253,13 +212,7 @@ export const claudeCodePlugin: AgentProviderPlugin<"claude-code"> = {
   parseComposerSkill: parseClaudeCodeComposerSkill,
   setup: {
     searchDirectories: ctx => [ctx.path.join(ctx.home, ".claude", "local")],
-    validateBinary(binary, ctx) {
-      // Bundled adapter launches Claude directly; Windows shell shims cannot be CLAUDE_CODE_EXECUTABLE.
-      if (ctx.platform === "win32" && /\.(?:cmd|bat|ps1)$/iu.test(binary)) {
-        return "Select the native .exe for this provider, or install its official native CLI."
-      }
-      return undefined
-    },
+    validateBinary: validateNativeBinary,
     identityPattern: /\bclaude\b/iu,
     async checkAuth(binary, ctx) {
       try {
@@ -281,15 +234,12 @@ export const claudeCodePlugin: AgentProviderPlugin<"claude-code"> = {
       unixShell: "bash",
       windowsUrl: "https://claude.ai/install.ps1",
     }),
-    resolveLogin(binary, _input, _probeResult, ctx) {
-      if (!binary) throw new Error("Install or select the provider executable before signing in.")
-      return launchProviderCommand(binary, ["auth", "login"], ctx.env, ctx.platform)
-    },
+    resolveLogin: cliLogin(["auth", "login"]),
   },
   update: {
     versionSource: () => ({
       url: "https://downloads.claude.ai/claude-code-releases/latest",
-      parse: body => extractSemverVersion(body),
+      parse: extractSemverVersion,
     }),
   },
   discoverWorkspaces: discoverClaudeCodeWorkspaces,
