@@ -229,7 +229,11 @@ export function useDesktopInput(
     if (!enabled.value || event.pointerType === "touch") return
     const button = pointerButton(event.button)
     const point = position(event)
-    if (button === null || !point) return
+    if (button === null || !point) {
+      // Letterbox / ignored presses must not blur the mobile IME onto body.
+      if (ownsKeyboard?.()) event.preventDefault()
+      return
+    }
     event.preventDefault()
     if (!ownsKeyboard?.()) video.value?.focus({ preventScroll: true })
     if (!send({ type: "pointerButton", button, pressed: true, ...point })) return

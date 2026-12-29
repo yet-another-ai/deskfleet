@@ -34,7 +34,11 @@ export function useDesktopTouch(
   function down(event: PointerEvent): void {
     if (!enabled.value || event.pointerType !== "touch" || !video.value) return
     const point = desktopPoint(video.value, event.clientX, event.clientY)
-    if (mode.value === "absolute" && !point) return
+    if (mode.value === "absolute" && !point) {
+      // Letterbox taps must not blur the mobile IME onto body.
+      if (ownsKeyboard?.()) event.preventDefault()
+      return
+    }
     event.preventDefault()
     if (contacts.size === 0) {
       // Focus before registering this gesture, as moving focus releases prior input.

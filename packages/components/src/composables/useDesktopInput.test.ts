@@ -65,6 +65,20 @@ test("video pointerdown leaves the mobile input bar focused when it owns the key
   editor.remove()
 })
 
+test("letterbox taps preventDefault while the mobile input bar owns the keyboard", () => {
+  const editor = document.createElement("textarea")
+  document.body.append(editor)
+  editor.focus()
+  const f = fixture("Win32", () => true)
+  const mouse = f.pointer("pointerdown", { clientY: 40 })
+  expect(mouse.defaultPrevented).toBe(true)
+  expect(document.activeElement).toBe(editor)
+  const touch = f.pointer("pointerdown", { pointerType: "touch", clientY: 40 })
+  expect(touch.defaultPrevented).toBe(true)
+  expect(document.activeElement).toBe(editor)
+  editor.remove()
+})
+
 test("touch taps map to the image and absolute drags release on pause", () => {
   const f = fixture()
   f.pointer("pointerdown", { pointerType: "touch", clientY: 40 })
