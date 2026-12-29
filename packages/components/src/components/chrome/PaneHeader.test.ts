@@ -25,6 +25,6 @@ test("desktop pane header keeps the sidebar toggle while the sidebar is open", a
     slots: { default: "Search" },
     global: { plugins: [pinia, router, i18n] },
   })
-  expect(view.get('[aria-label="Hide sidebar"]').exists()).toBe(true)
-  expect(view.get('[aria-label="Back"]').exists()).toBe(true)
+  expect(view.find('[aria-label="Hide sidebar"]').exists()).toBe(true)
+  expect(view.find('[aria-label="Back"]').exists()).toBe(true)
 })

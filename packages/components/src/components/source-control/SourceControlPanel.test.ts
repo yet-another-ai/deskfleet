@@ -72,7 +72,7 @@ const fileDiffResult: GitCommitFileDiff = {
 
 const service = reactive({
   state: "connected",
-  sessions: { "30": agentSnapshot().session },
+  sessions: { "30": agentSnapshot().session } as Record<string, ReturnType<typeof agentSnapshot>["session"]>,
   isWorking: vi.fn(() => false),
   gitStatus: vi.fn(async () => statusSnapshot.value),
   gitDiff: vi.fn(async () => ({ sessionId: "30", repositoryId: "repo-1", path: "staged.ts", kind: "staged", patch: "", binary: false, truncated: false })),
