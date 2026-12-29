@@ -867,6 +867,14 @@ test("the floating toolbar moves by keyboard and drag, stays inside the stage, a
   await handle.trigger("pointermove", { pointerId: 1, clientX: 300, clientY: 300 })
   expect(toolbar.style.left).toBe("12px")
 
+  // The handle must take click focus so later arrow keys nudge instead of going remote.
+  // Padding/status still preventDefault via the toolbar handler.
+  ;(handle.element as HTMLButtonElement).focus()
+  expect(document.activeElement).toBe(handle.element)
+  const padding = new PointerEvent("pointerdown", { bubbles: true, cancelable: true, button: 0 })
+  toolbar.dispatchEvent(padding)
+  expect(padding.defaultPrevented).toBe(true)
+
   await openStreamSettings(wrapper)
   await flushPromises()
   expect(wrapper.get('[role="dialog"]').attributes("data-align")).toBe("start")

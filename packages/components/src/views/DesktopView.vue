@@ -75,6 +75,14 @@ let autoConnectPending = props.autoConnect
 // The toolbar can cover any part of the remote screen, so the viewer can move it.
 const { position: toolbarPosition, startDrag, moveDrag, endDrag, nudge: nudgeToolbar, panelSide: settingsSide } = useFloatingToolbar(stage, toolbar)
 
+/** Keep padding/status from blurring the mobile IME without blocking grip focus for arrow nudge. */
+function onToolbarPointerDown(event: PointerEvent): void {
+  const target = event.target
+  if (!(target instanceof Element)) return
+  if (target.closest("[data-move-controls]")) return
+  event.preventDefault()
+}
+
 const codecs = computed(() => commonDesktopCodecs(
   capabilities.value?.displays.find(display => display.id === displayId.value)?.codecs ?? [],
   typeof RTCRtpReceiver === "undefined" ? [] : RTCRtpReceiver.getCapabilities("video")?.codecs ?? [],
@@ -328,7 +336,7 @@ const errorDescription = computed(() => {
         class="absolute z-10 flex max-w-[calc(100%-1.5rem)] flex-wrap items-center gap-1 rounded-xl border border-ui-border bg-ui-surface p-1 shadow-ui-popover"
         :class="!toolbarPosition && 'top-3 right-3'"
         :style="toolbarPosition && { left: `${toolbarPosition.x}px`, top: `${toolbarPosition.y}px` }"
-        @pointerdown.prevent
+        @pointerdown="onToolbarPointerDown"
       >
         <button
           type="button"
@@ -338,7 +346,7 @@ const errorDescription = computed(() => {
           data-move-controls
           :aria-label="t('desktop.moveControls')"
           :title="t('desktop.moveControls')"
-          @pointerdown.prevent="startDrag"
+          @pointerdown="startDrag"
           @pointermove="moveDrag"
           @pointerup="endDrag"
           @pointercancel="endDrag"
