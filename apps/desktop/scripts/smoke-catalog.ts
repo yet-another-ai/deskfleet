@@ -1,40 +1,26 @@
 import { serveSmokeMachine } from "./fixtures/smoke-machine.ts"
 import assert from "node:assert/strict"
-import { spawn, type ChildProcess } from "node:child_process"
 import { mkdir, mkdtemp, realpath, rm, stat } from "node:fs/promises"
-import { createRequire } from "node:module"
 import { tmpdir } from "node:os"
-import { dirname, join, resolve } from "node:path"
-import { build } from "esbuild"
+import { dirname, join } from "node:path"
+import { buildSmokeFixture, createElectronSmoke, rendererDirectory } from "./fixtures/electron-smoke.ts"
 import { startDaemon } from "../../daemon/src/daemon.ts"
 import type { CatalogSmokeContext, CatalogSmokeResult } from "./fixtures/catalog-main.ts"
 
 const directory = await realpath(await mkdtemp(join(tmpdir(), "deskfleet-catalog-smoke-")))
-const executable = createRequire(import.meta.url)("electron") as string
-const profileDirectory = join(directory, "profile")
+const smoke = createElectronSmoke<CatalogSmokeResult>("catalog", directory, 45_000)
+const { profileDirectory } = smoke
 const controlDirectory = join(profileDirectory, "daemon")
-const rendererDirectory = resolve(import.meta.dirname, "../out/renderer")
 const preloadPath = join(directory, "local-preload.cjs")
 const checkoutPath = join(directory, "checkout")
 const initialPath = join(directory, "initial-checkout")
 const updatedPath = join(directory, "updated-checkout")
 let daemon: Awaited<ReturnType<typeof startDaemon>> | undefined
-let electron: ChildProcess | undefined
-let exited: Promise<void> | undefined
-let diagnostics = ""
 
 function ancestors(path: string): string[] {
   const paths = [path]
   while (dirname(paths[0]!) !== paths[0]) paths.unshift(dirname(paths[0]!))
   return paths
-}
-
-async function stopClient(): Promise<void> {
-  if (!electron || electron.exitCode !== null || electron.signalCode !== null) return
-  if (electron.connected) electron.send({ close: true })
-  const timer = setTimeout(() => electron!.kill("SIGKILL"), 3_000)
-  await exited
-  clearTimeout(timer)
 }
 
 async function launchClient(phase: CatalogSmokeContext["phase"], previous?: CatalogSmokeResult): Promise<CatalogSmokeResult> {
@@ -45,29 +31,7 @@ async function launchClient(phase: CatalogSmokeContext["phase"], previous?: Cata
     updatedAncestors: ancestors(updatedPath),
     ...previous,
   }
-  electron = spawn(executable, [join(directory, "main.mjs"), `--user-data-dir=${profileDirectory}`, `--catalog-smoke-context=${JSON.stringify(context)}`], {
-    cwd: resolve(import.meta.dirname, "../../.."),
-    env: process.env,
-    stdio: ["ignore", "ignore", "pipe", "ipc"],
-  })
-  const closeMachine = serveSmokeMachine(electron, daemon!)
-  exited = new Promise(resolveExit => { electron!.once("exit", () => resolveExit()); electron!.once("error", () => resolveExit()) })
-  electron.stderr?.setEncoding("utf8").on("data", (data: string) => { diagnostics += data })
-  try {
-    return await new Promise<CatalogSmokeResult>((resolveResult, rejectResult) => {
-      const timer = setTimeout(() => rejectResult(new Error("Electron catalog smoke timed out")), 45_000)
-      const fail = (error: unknown) => { clearTimeout(timer); rejectResult(error) }
-      electron!.once("error", fail)
-      electron!.once("exit", code => fail(new Error(`Electron exited early (${code})`)))
-      electron!.on("message", (message: { result?: CatalogSmokeResult; error?: string }) => {
-        if (message.error) fail(new Error(message.error))
-        if (message.result) { clearTimeout(timer); resolveResult(message.result) }
-      })
-    })
-  } finally {
-    await stopClient()
-    await closeMachine()
-  }
+  return smoke.run(context, { attach: child => serveSmokeMachine(child, daemon!) })
 }
 
 async function verifyShellDirectory(terminalId: string): Promise<void> {
@@ -89,10 +53,10 @@ async function verifyShellDirectory(terminalId: string): Promise<void> {
 }
 
 try {
-  await build({ entryPoints: [join(import.meta.dirname, "fixtures/local-preload.ts")], outfile: preloadPath, bundle: true, platform: "node", format: "cjs", external: ["electron"], target: "node24" })
+  await buildSmokeFixture("local-preload.ts", preloadPath)
   await Promise.all([stat(join(rendererDirectory, "index.html")), stat(preloadPath)])
   await Promise.all([mkdir(checkoutPath), mkdir(initialPath), mkdir(updatedPath)])
-  await build({ entryPoints: [join(import.meta.dirname, "fixtures/catalog-main.ts")], outfile: join(directory, "main.mjs"), bundle: true, platform: "node", format: "esm", external: ["electron"], target: "node24" })
+  await buildSmokeFixture("catalog-main.ts", smoke.mainPath)
   daemon = await startDaemon(0, { controlDirectory, requestScreenCaptureAccess: async () => null, requestAccessibilityAccess: async () => null, requestFullDiskAccess: async () => null })
   const created = await launchClient("create")
   assert.ok(created.terminalId)
@@ -102,10 +66,9 @@ try {
   assert.equal(restored.restored, true)
   console.log("Production Electron catalog: folder picker creation and editing, automatic main worktree, default directory order and shell cwd, persistence, and deletion passed", restored)
 } catch (error) {
-  if (diagnostics) console.error(diagnostics)
+  smoke.printDiagnostics()
   throw error
 } finally {
-  await stopClient()
   await daemon?.close()
   await rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
 }
