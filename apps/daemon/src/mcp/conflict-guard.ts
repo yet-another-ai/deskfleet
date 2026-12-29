@@ -116,19 +116,20 @@ export async function withDispatchReservation<T>(
   // Serialize only duplicate request IDs. Re-check after each waiter so two
   // duplicates cannot both observe a free slot.
   while (pending.has(submitId)) await pending.get(submitId)!.done
+  // A durable submit receipt replays without publishing a reservation, so a
+  // peer that took the directory or lock afterward cannot block the retry.
+  if (await agents.journal.command(submitId)) return deliver(true)
   let finish!: () => void
   const locks = options.resourceLocks ?? []
   const entry: Admission = {
     done: new Promise<void>(resolve => { finish = resolve }),
-    // Publish directory (create) and locks before any await so peers cannot
-    // slip through the journal lookup window.
+    // Publish directory (create) and locks before any further await so peers
+    // cannot slip through enrichment / busy scans.
     claim: provisionalClaim(target, locks),
   }
   pending.set(submitId, entry)
   try {
     checkPending(pending, submitId, entry.claim!, options)
-    // A create receipt alone cannot prove that its first input was accepted.
-    if (await agents.journal.command(submitId)) return await deliver(true)
     const claim = await enrichClaim(agents, target, entry.claim!)
     // No await between testing all dimensions and publishing the enriched claim.
     checkPending(pending, submitId, claim, options)

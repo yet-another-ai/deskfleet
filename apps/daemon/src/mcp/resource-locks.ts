@@ -52,7 +52,7 @@ export function isMissingSessionError(error: unknown): boolean {
   return /\b(?:agent\s+)?session(?:\s+\S+)?\s+(?:was\s+not\s+found|does\s+not\s+exist)\b|\bunknown\s+(?:agent\s+)?session\b/iu.test(message)
 }
 
-/** Mirror committed locks onto the Session record so restarts can restore them. */
+/** Mirror locks onto the Session record so restarts can restore them. */
 export async function persistSessionResourceLocks(
   journal: AgentJournal,
   sessionId: string,
@@ -73,6 +73,40 @@ export async function persistSessionResourceLocks(
     await journal.commit(current, {
       session,
       events: [journal.event(sessionId, "session", session)],
+    })
+  })
+}
+
+/** Committed locks only. Pending in-flight reservations stay process-local. */
+export function sessionCommittedResourceLocks(agents: MachineOperations["agents"], sessionId: string): string[] {
+  const entry = claimsByAgents.get(agents)?.get(sessionId)
+  if (!entry) return []
+  return sortedLocks(entry.committed)
+}
+
+/**
+ * Persist the live committed set inside the Session journal queue so a stale
+ * idle clear cannot overwrite a newer claim that committed in the gap.
+ */
+export async function persistLiveCommittedResourceLocks(
+  agents: MachineOperations["agents"],
+  sessionId: string,
+): Promise<void> {
+  await agents.journal.serial(sessionId, async () => {
+    const next = sessionCommittedResourceLocks(agents, sessionId)
+    const current = await agents.journal.session(sessionId)
+    const previous = sortedLocks(current.resourceLocks ?? [])
+    if (sameLocks(previous, next)) return
+    const { resourceLocks: _cleared, ...rest } = current
+    const session = {
+      ...rest,
+      ...(next.length ? { resourceLocks: next } : {}),
+      updatedAt: timestamp(),
+      lastEventSeq: String(BigInt(current.lastEventSeq) + 1n),
+    }
+    await agents.journal.commit(current, {
+      session,
+      events: [agents.journal.event(sessionId, "session", session)],
     })
   })
 }
@@ -143,9 +177,9 @@ export async function activeResourceLocks(agents: MachineOperations["agents"]): 
     for (const lock of held) active.push({ lock, sessionId })
   }
   for (const sessionId of cleared) {
-    const entry = table.get(sessionId)
-    const remaining = entry ? sortedLocks([...entry.committed, ...entry.pending.keys()]) : []
-    await persistSessionResourceLocks(agents.journal, sessionId, remaining).catch(() => {})
+    // Re-read committed locks inside the journal queue so a newer claim that
+    // landed after the idle observation cannot be wiped by this clear.
+    await persistLiveCommittedResourceLocks(agents, sessionId).catch(() => {})
   }
   active.sort((a, b) => a.lock.localeCompare(b.lock) || a.sessionId.localeCompare(b.sessionId))
   return active

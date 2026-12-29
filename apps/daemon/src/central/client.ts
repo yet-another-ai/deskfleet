@@ -93,7 +93,7 @@ export class CentralClient {
       peers, agents: operations.agents, terminals: operations.terminals, superAgent, superAgentFeedback,
       identity: operations.agents.journal.identity,
       authorizeMcpPorts: remoteMcp && (() => remoteMcp.authorizePortForwarding()),
-      authorizeMcpFiles: remoteMcp && (async access => { await remoteMcp.authorizeFiles(access) }),
+      authorizeMcpFiles: remoteMcp && ((access, source) => remoteMcp.authorizeFiles(access, source).then(() => {})),
       signal: (peerId, event) => this.#send({ type: "peerEvent", peerId, event }),
       onDesktopControllersChanged: lifecycle?.onDesktopControllersChanged,
       onDesktopViewersChanged: lifecycle?.onDesktopViewersChanged,

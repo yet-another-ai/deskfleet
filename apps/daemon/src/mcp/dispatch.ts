@@ -23,7 +23,8 @@ import {
 } from "./inspection.ts"
 import { collectMachineRuntimeStatus, enrichSessionRecords } from "./telemetry.ts"
 import {
-  beginResourceLockClaim, persistSessionResourceLocks, resourceLocksSchema, sessionResourceLocks,
+  beginResourceLockClaim, persistSessionResourceLocks, resourceLocksSchema,
+  sessionCommittedResourceLocks,
 } from "./resource-locks.ts"
 import { withDispatchReservation } from "./conflict-guard.ts"
 import type { ScheduledTask } from "@deskfleet/protocol/schedule"
@@ -295,13 +296,16 @@ async function submitDelegatedInput(
   turnId: string | undefined, sender: AgentActor, source: DelegationSource, requestId: string, operationId: string,
   locks: string[] | undefined,
 ): Promise<AgentReceipt> {
-  // Pending in-memory claim first so concurrent conflict scans see the locks,
-  // then durable Session metadata before submit so a crash after the receipt
-  // cannot leave a busy Session without restored ownership.
+  // Pending in-memory claim first so concurrent conflict scans see the locks.
+  // Persist only committed∪this-claim (never other in-flight pending) so a
+  // restart cannot promote uncommitted reservations into ownership.
   const claim = beginResourceLockClaim(agents, sessionId, locks)
   if (locks?.length) {
     try {
-      await persistSessionResourceLocks(agents.journal, sessionId, sessionResourceLocks(agents, sessionId))
+      await persistSessionResourceLocks(agents.journal, sessionId, [
+        ...sessionCommittedResourceLocks(agents, sessionId),
+        ...locks,
+      ])
     } catch (error) {
       claim.rollback()
       throw error
@@ -319,7 +323,7 @@ async function submitDelegatedInput(
   } catch (error) {
     claim.rollback()
     if (locks?.length) {
-      await persistSessionResourceLocks(agents.journal, sessionId, sessionResourceLocks(agents, sessionId)).catch(() => {})
+      await persistSessionResourceLocks(agents.journal, sessionId, sessionCommittedResourceLocks(agents, sessionId)).catch(() => {})
     }
     throw error
   }

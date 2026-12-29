@@ -195,6 +195,10 @@ async fn delegated_peer(
         return Err(ApiError::forbidden());
     }
     machine["sessionId"] = source["sessionId"].clone();
+    // Preserve Super Agent vs peer role so live consent rechecks match create.
+    if let Some(kind) = source.get("kind") {
+        machine["kind"] = kind.clone();
+    }
     let caller = Caller::Agent { actor, target };
     match action {
         Action::Create { access } => {
@@ -269,11 +273,16 @@ async fn delegated_peer(
 fn file_actions(consent: &Value, access: Option<&str>) -> Result<Vec<String>> {
     let read = consent["allowRead"] == true || consent["allowOperate"] == true;
     let write = consent["allowOperate"] == true;
-    if !read || (access == Some("write") && !write) {
+    if !read {
         return Err(ApiError::forbidden());
     }
     let mut actions = vec!["files:read".into()];
-    if write {
+    // Only grant write when the peer asked for it. A download must not carry
+    // files:write or operate withdrawal would close a read-only transfer.
+    if access == Some("write") {
+        if !write {
+            return Err(ApiError::forbidden());
+        }
         actions.push("files:write".into());
     }
     Ok(actions)

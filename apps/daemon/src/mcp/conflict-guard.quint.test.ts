@@ -114,7 +114,7 @@ test("an older idle poll or stop cannot erase an in-flight or newer resource cla
   assert.deepEqual(await activeResourceLocks(agents), [])
 })
 
-test("a create publishes directory and lock claims before the first journal await", async () => {
+test("a create publishes directory and lock claims before enrichment awaits", async () => {
   const lookup = deferred<void>()
   const resume = deferred<void>()
   const { agents, create, effects } = fixture()
@@ -123,9 +123,9 @@ test("a create publishes directory and lock claims before the first journal awai
   let gated = false
   agents.journal.command = async (op: string) => {
     commands++
-    // assignmentStopped probes the stop receipt first. Gate only the first
-    // submit-receipt lookup inside withDispatchReservation after the claim publishes.
-    if (commands < 2 || gated) return original(op)
+    // 1=assignmentStopped, 2=submit-receipt replay check, 3=createId enrich after
+    // the reservation is published. Gate only that enrich lookup.
+    if (commands < 3 || gated) return original(op)
     gated = true
     lookup.resolve()
     await resume.promise
@@ -205,6 +205,22 @@ test("retry after a partial create still checks conflicts and duplicate receipts
   await send("b", { resourceLocks: ["desktop"] })()
   await request()
   assert.deepEqual(sessionResourceLocks(agents, "a"), [])
+})
+
+test("a durable submit receipt replays without reacquiring locks held by a peer", async () => {
+  const { agents, create, send, pause, snapshots } = fixture()
+  const request = create("a", "worktree", { resourceLocks: ["desktop"] })
+  await request()
+  snapshots.get("a")!.turns = []
+  await activeResourceLocks(agents)
+  assert.deepEqual(sessionResourceLocks(agents, "a"), [])
+  const peer = await pause("b", create("b", "worktree", { resourceLocks: ["desktop"] }), "session/create")
+  // Replay must not publish a reservation or fail against `b`'s pending claim.
+  await request()
+  await peer(false)
+  assert.deepEqual(sessionResourceLocks(agents, "a"), [])
+  await send("a", { resourceLocks: ["desktop"] })()
+  assert.deepEqual(sessionResourceLocks(agents, "a"), ["desktop"])
 })
 
 interface Slot {

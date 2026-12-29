@@ -103,7 +103,7 @@ export function normalizeCandidate(candidate: IceCandidate, sdp: string): IceCan
 export class AuthorizedPeers {
   readonly #admission: PeerAdmission
   readonly #authorizeMcpPorts?: () => Promise<void>
-  readonly #authorizeMcpFiles?: (access: "read" | "write") => Promise<void>
+  readonly #authorizeMcpFiles?: (access: "read" | "write", source?: { kind?: string; machineId?: string }) => Promise<void>
   readonly #native: ControlPeers
   readonly #agents: AgentChannelSessions
   readonly #superAgent: AgentChannelSessions["superAgent"]
@@ -134,7 +134,7 @@ export class AuthorizedPeers {
     desktopErrorDrainMs?: number
     desktopPermissions?: PreviewPermissions
     authorizeMcpPorts?: () => Promise<void>
-    authorizeMcpFiles?: (access: "read" | "write") => Promise<void>
+    authorizeMcpFiles?: (access: "read" | "write", source?: { kind?: string; machineId?: string }) => Promise<void>
     onDesktopViewersChanged?: (active: number) => void
     onDesktopControllersChanged?: (controllers: ActiveDesktopController[]) => void
   }) {
@@ -245,7 +245,21 @@ export class AuthorizedPeers {
 
   async #checkFileConsent(id: string, owned: AuthorizedPeer): Promise<void> {
     if (!this.#authorizeMcpFiles) throw new Error("MCP file transfer is unavailable")
-    await this.#authorizeMcpFiles(owned.authorization.actions.includes("files:write") ? "write" : "read")
+    const sourceMachine = owned.authorization.actor.sourceMachine
+    const source = sourceMachine && typeof sourceMachine === "object"
+      ? {
+        ...(typeof (sourceMachine as { kind?: unknown }).kind === "string"
+          ? { kind: (sourceMachine as { kind: string }).kind }
+          : {}),
+        ...(typeof (sourceMachine as { id?: unknown }).id === "string"
+          ? { machineId: (sourceMachine as { id: string }).id }
+          : {}),
+      }
+      : undefined
+    await this.#authorizeMcpFiles(
+      owned.authorization.actions.includes("files:write") ? "write" : "read",
+      source,
+    )
     this.#live(id, "files:read")
     owned.fileConsentTimer = setTimeout(() => {
       void this.#checkFileConsent(id, owned).catch(() => {

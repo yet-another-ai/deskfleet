@@ -241,6 +241,13 @@ test("file peer consent follows read and operate access without moving list payl
   await assert.rejects(consent({ access: "write" }), /operate/)
   await writeRemoteAgentSettings(f.directory, { allowRead: false, allowOperate: true })
   assert.deepEqual(await consent({ access: "write" }), { allowed: true, allowRead: true, allowOperate: true })
+  // allowSuperAgent alone does not authorize an ordinary machine peer.
+  await writeRemoteAgentSettings(f.directory, { allowRead: false, allowOperate: false, allowSuperAgent: true })
+  await assert.rejects(consent({ access: "read" }), /does not allow/)
+  const byoa = { ...source, kind: "superAgent" as const }
+  assert.deepEqual(await f.service.handle("remoteMcp", {
+    source: byoa, operation: "filePeer", arguments: { access: "write" },
+  }, actor, target), { allowed: true, allowRead: true, allowOperate: true })
   await assert.rejects(f.service.handle("remoteMcp", {
     source: { teamId: "team", sessionId: "hosted", kind: "superAgent" }, operation: "filePeer", arguments: {},
   }, { kind: "user", userId: "user", deviceId: "login" }, target), /source machine/)
