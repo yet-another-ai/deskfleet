@@ -211,10 +211,10 @@ const CURSOR_SEQUENCES: Record<string, { alt: string; meta: string } | undefined
 // iPadOS also requests desktop pages using the MacIntel platform identifier.
 const appleMobile = /iPad|iPhone|iPod/.test(navigator.platform) || /iPad|iPhone|iPod/.test(navigator.userAgent)
   || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1)
-// HarmonyOS PC ArkWeb UAs also carry OpenHarmony/ArkWeb tokens plus a Windows
-// compatibility token; require Mobile/Phone so desktop paste stays intact.
+// HarmonyOS phone/tablet ArkWeb UAs carry OpenHarmony/ArkWeb. PC agents also
+// include a Windows compatibility token — exclude those so desktop paste stays.
 const harmonyMobile = /(?:OpenHarmony|ArkWeb)/i.test(navigator.userAgent)
-  && /(?:Mobile|Phone)/i.test(navigator.userAgent)
+  && !/Windows/i.test(navigator.userAgent)
 const mobileKeyboard = appleMobile || /Android/i.test(navigator.userAgent) || harmonyMobile
 const desktopMac = navigator.platform.startsWith("Mac") && !appleMobile
 const desktopWindows = !mobileKeyboard && (/^Win/i.test(navigator.platform) || /Windows/i.test(navigator.userAgent))

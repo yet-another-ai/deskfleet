@@ -69,6 +69,7 @@ class DeskFleetBridge : Plugin() {
     private val portsExecutor = Executors.newCachedThreadPool()
     private val shareExecutor = Executors.newSingleThreadExecutor()
     private val shareExports = ConcurrentHashMap<String, ShareExportSession>()
+    @Volatile private var shareExportsDisposed = false
 
     private data class ShareExportSession(
         val directory: File,
@@ -242,9 +243,11 @@ class DeskFleetBridge : Plugin() {
 
     @PluginMethod
     fun shareFileBegin(call: PluginCall) {
+        if (shareExportsDisposed) return call.reject("Share export is unavailable")
         val safeName = ShareInbox.sanitizeFileName(call.getString("name") ?: "File")
         val explicitMime = call.getString("mimeType")?.substringBefore(';')?.trim()?.lowercase()
         shareExecutor.execute {
+            if (shareExportsDisposed) return@execute call.reject("Share export is unavailable")
             try {
                 val root = File(context.cacheDir, SHARE_EXPORT_DIR)
                 ShareInbox.sweepStale(root, maxAgeMs = 3_600_000L)
@@ -256,6 +259,11 @@ class DeskFleetBridge : Plugin() {
                     ?: ext.takeIf { it.isNotEmpty() }?.let { MimeTypeMap.getSingleton().getMimeTypeFromExtension(it) }
                     ?: "*/*"
                 val exportId = UUID.randomUUID().toString()
+                if (shareExportsDisposed) {
+                    runCatching { output.close() }
+                    dir.deleteRecursively()
+                    return@execute call.reject("Share export is unavailable")
+                }
                 shareExports[exportId] = ShareExportSession(dir, stagedFile, mimeType, output)
                 call.resolve(JSObject().put("exportId", exportId))
             } catch (error: Exception) {
@@ -879,17 +887,15 @@ class DeskFleetBridge : Plugin() {
             }
         }
         portsExecutor.shutdown()
-        // Drain staged share exports before shutting the writer thread down.
-        runCatching {
-            shareExecutor.submit {
-                for ((_, session) in shareExports) {
-                    runCatching { session.output.close() }
-                    session.directory.deleteRecursively()
-                }
-                shareExports.clear()
-            }.get()
+        // Refuse new exports and drain without blocking the activity thread.
+        shareExportsDisposed = true
+        for (id in shareExports.keys.toList()) {
+            shareExports.remove(id)?.let { session ->
+                runCatching { session.output.close() }
+                session.directory.deleteRecursively()
+            }
         }
-        shareExecutor.shutdown()
+        shareExecutor.shutdownNow()
         super.handleOnDestroy()
     }
 

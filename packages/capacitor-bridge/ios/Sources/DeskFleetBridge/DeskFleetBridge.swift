@@ -139,13 +139,44 @@ public class DeskFleetBridge: CAPPlugin, CAPBridgedPlugin, ASWebAuthenticationPr
     private let secondaryClickBridge = WebViewSecondaryClickBridge()
     private var terminalKeyboard: TerminalKeyboard?
     private let shareExportQueue = DispatchQueue(label: "ai.yetanother.deskfleet.share-export")
+    private let shareExportLock = NSLock()
     private var shareExports: [String: ShareExportSession] = [:]
+    private var shareExportsDisposed = false
 
     private struct ShareExportSession {
         let directory: URL
         let fileURL: URL
         let handle: FileHandle
         let name: String
+    }
+
+    private func takeShareExports() -> [ShareExportSession] {
+        shareExportLock.lock()
+        shareExportsDisposed = true
+        let pending = Array(shareExports.values)
+        shareExports.removeAll()
+        shareExportLock.unlock()
+        return pending
+    }
+
+    private func storeShareExport(_ exportId: String, _ session: ShareExportSession) -> Bool {
+        shareExportLock.lock()
+        defer { shareExportLock.unlock() }
+        if shareExportsDisposed { return false }
+        shareExports[exportId] = session
+        return true
+    }
+
+    private func shareExport(_ exportId: String) -> ShareExportSession? {
+        shareExportLock.lock()
+        defer { shareExportLock.unlock() }
+        return shareExportsDisposed ? nil : shareExports[exportId]
+    }
+
+    private func removeShareExport(_ exportId: String) -> ShareExportSession? {
+        shareExportLock.lock()
+        defer { shareExportLock.unlock() }
+        return shareExports.removeValue(forKey: exportId)
     }
 
     public override func load() {
@@ -266,7 +297,12 @@ public class DeskFleetBridge: CAPPlugin, CAPBridgedPlugin, ASWebAuthenticationPr
                 fm.createFile(atPath: fileURL.path, contents: nil)
                 let handle = try FileHandle(forWritingTo: fileURL)
                 let exportId = UUID().uuidString.lowercased()
-                self.shareExports[exportId] = ShareExportSession(directory: exportDir, fileURL: fileURL, handle: handle, name: name)
+                let session = ShareExportSession(directory: exportDir, fileURL: fileURL, handle: handle, name: name)
+                guard self.storeShareExport(exportId, session) else {
+                    try? handle.close()
+                    try? fm.removeItem(at: exportDir)
+                    return call.reject("Share export is unavailable")
+                }
                 call.resolve(["exportId": exportId])
             } catch {
                 call.reject(error.localizedDescription)
@@ -281,7 +317,7 @@ public class DeskFleetBridge: CAPPlugin, CAPBridgedPlugin, ASWebAuthenticationPr
             return call.reject("Missing or invalid share export chunk")
         }
         shareExportQueue.async { [weak self] in
-            guard let self, let session = self.shareExports[exportId] else {
+            guard let self, let session = self.shareExport(exportId) else {
                 return call.reject("Share export is closed")
             }
             do {
@@ -298,7 +334,7 @@ public class DeskFleetBridge: CAPPlugin, CAPBridgedPlugin, ASWebAuthenticationPr
             return call.reject("Missing share export id")
         }
         shareExportQueue.async { [weak self] in
-            guard let self, let session = self.shareExports.removeValue(forKey: exportId) else {
+            guard let self, let session = self.removeShareExport(exportId) else {
                 return call.reject("Share export is closed")
             }
             do { try session.handle.close() } catch {
@@ -347,7 +383,7 @@ public class DeskFleetBridge: CAPPlugin, CAPBridgedPlugin, ASWebAuthenticationPr
         }
         shareExportQueue.async { [weak self] in
             guard let self else { return call.resolve() }
-            if let session = self.shareExports.removeValue(forKey: exportId) {
+            if let session = self.removeShareExport(exportId) {
                 try? session.handle.close()
                 try? FileManager.default.removeItem(at: session.directory)
             }
@@ -992,12 +1028,8 @@ public class DeskFleetBridge: CAPPlugin, CAPBridgedPlugin, ASWebAuthenticationPr
 
     deinit {
         localFiles.dispose()
-        let exports = shareExportQueue.sync { () -> [ShareExportSession] in
-            let pending = Array(shareExports.values)
-            shareExports.removeAll()
-            return pending
-        }
-        for session in exports {
+        // Take ownership under a lock — never sync onto shareExportQueue from deinit.
+        for session in takeShareExports() {
             try? session.handle.close()
             try? FileManager.default.removeItem(at: session.directory)
         }
