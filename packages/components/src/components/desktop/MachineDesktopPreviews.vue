@@ -43,7 +43,7 @@ async function discover(): Promise<void> {
   if (!props.active || !props.machine.online || props.machine.capabilities.desktop !== true) return
   loading.value = true
   try {
-    const available = await remote.api.desktop.capabilities()
+    const available = await remote.api.desktop.capabilities({ preview: true })
     if (run === generation) capabilities.value = available
   } catch (reason) {
     if (run === generation) error.value = reason
@@ -52,7 +52,10 @@ async function discover(): Promise<void> {
   }
 }
 
-watchImmediate(() => [props.machine.online, props.machine.capabilities.desktop, props.revision] as const, () => { void discover() })
+watchImmediate([
+  () => props.machine.online, () => props.machine.capabilities.desktop, () => props.revision,
+  () => props.machine.capabilities.desktopPreview, () => props.machine.capabilities.mux, () => props.machine.capabilities.muxServer,
+], () => { void discover() })
 watch(() => props.active, active => {
   if (!active) { ++generation; loading.value = false }
   else if (!capabilities.value && !error.value) void discover()

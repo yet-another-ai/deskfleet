@@ -36,6 +36,12 @@ function fixture() {
   return { local, daemon, call, central, emit, channels, receive: (event: DaemonEvent) => receive(event) }
 }
 
+test("the direct local IPC bridge never claims a preview grant", async () => {
+  const f = fixture()
+  await expect(f.channels.open({ ...request, purpose: "preview" })).rejects.toThrow("remote Mux")
+  expect(f.central.createLocalPeer).not.toHaveBeenCalled()
+})
+
 test("main verifies locality, keeps claim tokens private, and delivers both wire formats", async () => {
   const f = fixture()
   await f.channels.open(request)

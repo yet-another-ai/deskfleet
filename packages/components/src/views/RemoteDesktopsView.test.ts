@@ -8,7 +8,7 @@ import { accountSessionKey, createAccountSession } from "../composables/useAccou
 import { i18n } from "../i18n/index.ts"
 import { router } from "../router/index.ts"
 import { fakeCentral, machineFixture } from "../test/central.ts"
-import { deferred, mockDesktopApi, stubWebRtc, TestPeer } from "../test/desktop-media.ts"
+import { deferred, mockDesktopApi, stubPreviewVisibility } from "../test/desktop-media.ts"
 import RemoteDesktopsView from "./RemoteDesktopsView.vue"
 
 vi.mock("@deskfleet/client/remote", () => ({ remoteMachineClient: vi.fn() }))
@@ -19,13 +19,9 @@ let visibility: DocumentVisibilityState
 const desktopMachine = (id: string, online = true) => ({ ...machineFixture(id, "team-1", id, online), capabilities: { desktop: true } })
 
 beforeEach(() => {
-  stubWebRtc()
+  stubPreviewVisibility()
   visibility = "visible"
   vi.spyOn(document, "visibilityState", "get").mockImplementation(() => visibility)
-  vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue()
-  const sources = new WeakMap<HTMLMediaElement, MediaProvider | null>()
-  vi.spyOn(HTMLMediaElement.prototype, "srcObject", "set").mockImplementation(function (this: HTMLMediaElement, value) { sources.set(this, value) })
-  vi.spyOn(HTMLMediaElement.prototype, "srcObject", "get").mockImplementation(function (this: HTMLMediaElement) { return sources.get(this) ?? null })
 })
 afterEach(async () => {
   wrapper?.unmount()
@@ -88,35 +84,40 @@ test("a native overview preview opens its selected machine without changing the 
   expect(current.account.machineId.value).toBe("other")
 })
 
-test("pause, document visibility, and leaving the overview release its preview streams", async () => {
+test("pause, document visibility, and leaving the overview release preview subscriptions", async () => {
   const current = await setup()
-  const initial = [...TestPeer.instances]
-  expect(initial).toHaveLength(4)
+  const expectSubscriptions = (started: number, released: number) => {
+    for (const adapter of current.adapters) {
+      expect(adapter.api.preview).toHaveBeenCalledTimes(started)
+      expect(adapter.unsubscribe).toHaveBeenCalledTimes(released)
+    }
+  }
+  expectSubscriptions(2, 0)
   await wrapper!.get('button[aria-label="Pause previews"]').trigger("click")
   await flushPromises()
-  for (const peer of initial) expect(peer.close).toHaveBeenCalledOnce()
+  expectSubscriptions(2, 2)
   visibility = "hidden"
   document.dispatchEvent(new Event("visibilitychange"))
   await flushPromises()
   visibility = "visible"
   document.dispatchEvent(new Event("visibilitychange"))
   await flushPromises()
-  expect(TestPeer.instances).toHaveLength(4)
+  expectSubscriptions(2, 2)
   await wrapper!.get('button[aria-label="Resume previews"]').trigger("click")
   await flushPromises()
-  expect(TestPeer.instances).toHaveLength(8)
+  expectSubscriptions(4, 2)
   visibility = "hidden"
   document.dispatchEvent(new Event("visibilitychange"))
   await flushPromises()
-  for (const peer of TestPeer.instances) expect(peer.close).toHaveBeenCalledOnce()
+  expectSubscriptions(4, 4)
   visibility = "visible"
   document.dispatchEvent(new Event("visibilitychange"))
   await flushPromises()
-  expect(TestPeer.instances).toHaveLength(12)
+  expectSubscriptions(6, 4)
   wrapper!.unmount()
   wrapper = undefined
   await flushPromises()
-  for (const peer of TestPeer.instances) expect(peer.close).toHaveBeenCalledOnce()
+  expectSubscriptions(6, 6)
   for (const adapter of current.adapters) expect(adapter.dispose).toHaveBeenCalledOnce()
 })
 
@@ -169,5 +170,4 @@ test("shows the empty state when there are no remote machines", async () => {
   await setup([desktopMachine("local")])
   expect(wrapper!.text()).toContain("No remote machines yet")
   expect(wrapper!.findAll("[data-preview-machine]")).toHaveLength(0)
-  expect(TestPeer.instances).toHaveLength(0)
 })

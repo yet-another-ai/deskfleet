@@ -28,7 +28,8 @@ export interface ControlPeers {
   close(id: string): Promise<void>
 }
 
-type Capabilities = () => Promise<DesktopCapabilities>
+type Capabilities = (preview?: boolean) => Promise<DesktopCapabilities>
+const discoverDesktop: Capabilities = preview => desktopCapabilities(undefined, preview)
 
 function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
@@ -181,7 +182,7 @@ class ControlConnection {
       case "desktopDisconnect":
         return this.#machine.disconnectDesktop()
       case "capabilities":
-        return this.#capabilities()
+        return this.#capabilities(request.params.preview)
     }
   }
 
@@ -224,8 +225,8 @@ async function publishDiscovery(directory: string, discovery: DaemonDiscovery): 
   }
 }
 
-export async function startControlServer(peers: ControlPeers, directory: string, capabilities: Capabilities = desktopCapabilities, terminalFactory?: TerminalFactory, onShutdownRequested?: () => void, permissions = new DesktopPermissions(), agentProvider?: AgentProvider, options: { superRoute?: typeof routeSuperMessage; agentQuotas?: AgentQuotaAuthority; auvPath?: string; workspaceDirectory?: string; openCatalog?: Parameters<DaemonCatalog["init"]>[0]; centralTransport?: CentralTransport; parentContainer?: Container } = {}) {
-  const machine = new MachineRuntime(directory, { peers, capabilities, agentProvider, terminalFactory, ...options })
+export async function startControlServer(peers: ControlPeers, directory: string, capabilities: Capabilities = discoverDesktop, terminalFactory?: TerminalFactory, onShutdownRequested?: () => void, permissions = new DesktopPermissions(), agentProvider?: AgentProvider, options: { superRoute?: typeof routeSuperMessage; agentQuotas?: AgentQuotaAuthority; auvPath?: string; workspaceDirectory?: string; openCatalog?: Parameters<DaemonCatalog["init"]>[0]; centralTransport?: CentralTransport; parentContainer?: Container } = {}) {
+  const machine = new MachineRuntime(directory, { peers, capabilities, desktopPermissions: permissions, agentProvider, terminalFactory, ...options })
   await mkdir(directory, { recursive: true, mode: 0o700 })
   if (process.platform !== "win32") await chmod(directory, 0o700)
   const temporary = await mkdtemp(join(tmpdir(), "df-ipc-"))

@@ -25,7 +25,7 @@ async fn mux_requires_daemon_support_and_machine_lists_confirm_server_support() 
         .store
         .set_machine_capabilities(
             &fixture.registration,
-            json!({"agent":true,"mux":"fixed4-v1"}),
+            json!({"agent":true,"mux":"fixed4-v1","desktop":true,"desktopPreview":"jpeg-v1"}),
         )
         .await
         .unwrap();
@@ -59,13 +59,29 @@ async fn mux_requires_daemon_support_and_machine_lists_confirm_server_support() 
             "terminal:read",
             "terminal:write",
             "files:read",
-            "files:write"
+            "files:write",
+            "desktop:preview"
         ]),
     );
     let peer = response["peerId"].as_str().unwrap();
     let persisted = fixture.a.store.peer(peer, &fixture.login).await.unwrap();
     assert_eq!(persisted.purpose, "mux");
     assert!(fixture.a.store.peer(peer, "another-login").await.is_err());
+
+    // Subscribing to screens through the Mux must leave all eight desktop
+    // slots available to interactive viewers of this registration.
+    for _ in 0..8 {
+        peers::create(
+            request(&fixture.token),
+            fixture.a.clone(),
+            web::Json(peers::Create {
+                purpose: "desktop".into(),
+                ..create()
+            }),
+        )
+        .await
+        .unwrap();
+    }
 
     // A daemon cannot forge server support for an unsupported transport profile.
     fixture

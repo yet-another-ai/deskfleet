@@ -9,7 +9,7 @@ import { i18n } from "../../i18n/index.ts"
 import { router } from "../../router/index.ts"
 import { useFleetStore } from "../../stores/fleet.ts"
 import { fakeCentral, machineFixture } from "../../test/central.ts"
-import { deferred, mockDesktopApi, stubWebRtc, TestPeer } from "../../test/desktop-media.ts"
+import { deferred, mockDesktopApi, stubPreviewVisibility } from "../../test/desktop-media.ts"
 import SessionDesktopPanel from "./SessionDesktopPanel.vue"
 
 vi.mock("@deskfleet/client/remote", () => ({ remoteMachineClient: vi.fn() }))
@@ -20,13 +20,9 @@ let visibility: DocumentVisibilityState
 const desktopMachine = (id: string, online = true) => ({ ...machineFixture(id, "team-1", id, online), capabilities: { desktop: true } })
 
 beforeEach(() => {
-  stubWebRtc()
+  stubPreviewVisibility()
   visibility = "visible"
   vi.spyOn(document, "visibilityState", "get").mockImplementation(() => visibility)
-  vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue()
-  const sources = new WeakMap<HTMLMediaElement, MediaProvider | null>()
-  vi.spyOn(HTMLMediaElement.prototype, "srcObject", "set").mockImplementation(function (this: HTMLMediaElement, value) { sources.set(this, value) })
-  vi.spyOn(HTMLMediaElement.prototype, "srcObject", "get").mockImplementation(function (this: HTMLMediaElement) { return sources.get(this) ?? null })
 })
 afterEach(async () => {
   wrapper?.unmount()
@@ -63,24 +59,17 @@ async function setup(machines = [desktopMachine("local"), desktopMachine("remote
   return { ...fake, account, adapters, open, fleet }
 }
 
-test("defaults to every display on the Session's machine with bounded, silent, read-only streams", async () => {
+test("subscribes to each display on the Session's machine without negotiating desktop peers", async () => {
   const current = await setup()
   expect(wrapper!.find('[data-preview-machine="local"]').exists()).toBe(false)
   expect(wrapper!.findAll("[data-preview-display]")).toHaveLength(2)
   const remote = current.adapters.find(value => value.machineId === "remote")!
   expect(current.adapters.map(value => value.machineId)).toEqual(["remote"])
-  expect(remote.api.capabilities).toHaveBeenCalledOnce()
+  expect(remote.api.capabilities).toHaveBeenCalledExactlyOnceWith({ preview: true })
   expect(wrapper!.find('[data-preview-machine="offline"]').exists()).toBe(false)
-  expect(TestPeer.instances).toHaveLength(2)
-  expect(remote.api.offer.mock.calls.map(([options]) => options.codec)).toEqual(["h264", "h264"])
-  for (const peer of TestPeer.instances) {
-    expect(peer.createDataChannel).not.toHaveBeenCalled()
-    expect(peer.addTransceiver.mock.calls.map(([kind]) => kind)).toEqual(["video"])
-    peer.changeState("connected")
-  }
-  await flushPromises()
-  expect(wrapper!.text()).not.toContain("1 fps")
-  expect(remote.api.start.mock.calls.map(([options]) => options)).toEqual([1, 2].map(displayId => ({ sessionId: expect.any(String), displayId, fps: 1, bitrateBps: 150_000, maxWidth: 320, maxHeight: 180, preview: true })))
+  expect(remote.api.preview.mock.calls.map(([id]) => id)).toEqual([1, 2])
+  expect(remote.api.offer).not.toHaveBeenCalled()
+  expect(remote.api.start).not.toHaveBeenCalled()
   await wrapper!.get('[data-preview-display="2"] button').trigger("click")
   expect(current.open).toHaveBeenCalledWith({ name: "machine-desktop", params: { machineId: "remote" }, query: { display: "2", connect: "1", team: "team-1" } })
 })
@@ -117,7 +106,7 @@ test("a native Session preview opens its own machine without navigating away fro
 
 test("switching to all machines adds previews and switching back releases only the other machines", async () => {
   const current = await setup([desktopMachine("local"), desktopMachine("remote"), desktopMachine("other"), desktopMachine("offline", false)])
-  const originalPeers = [...TestPeer.instances]
+  const original = current.adapters[0]!
   const currentButton = () => wrapper!.findAll("button").find(button => button.text() === "Session machine")!
   const allButton = () => wrapper!.findAll("button").find(button => button.text() === "All machines")!
   expect(currentButton().attributes("aria-pressed")).toBe("true")
@@ -128,16 +117,16 @@ test("switching to all machines adds previews and switching back releases only t
   expect(wrapper!.find('[data-preview-machine="local"]').exists()).toBe(false)
   expect(wrapper!.get('[data-preview-machine="offline"]').text()).toContain("Offline")
   expect(current.adapters[2]!.api.capabilities).not.toHaveBeenCalled()
-  expect(TestPeer.instances).toHaveLength(4)
-  for (const peer of originalPeers) expect(peer.close).not.toHaveBeenCalled()
+  expect(current.adapters[1]!.api.preview).toHaveBeenCalledTimes(2)
+  expect(original.unsubscribe).not.toHaveBeenCalled()
   await currentButton().trigger("click")
   await flushPromises()
   expect(wrapper!.findAll("[data-preview-machine]")).toHaveLength(1)
   expect(current.adapters[0]!.dispose).not.toHaveBeenCalled()
   expect(current.adapters[1]!.dispose).toHaveBeenCalledOnce()
   expect(current.adapters[2]!.dispose).toHaveBeenCalledOnce()
-  for (const peer of TestPeer.instances.slice(2)) expect(peer.close).toHaveBeenCalledOnce()
-  for (const peer of originalPeers) expect(peer.close).not.toHaveBeenCalled()
+  expect(current.adapters[1]!.unsubscribe).toHaveBeenCalledTimes(2)
+  expect(original.unsubscribe).not.toHaveBeenCalled()
 })
 
 test("the Session owns the default scope independently of account navigation and new-session workspace selection", async () => {
@@ -178,42 +167,42 @@ test("an unresolved Session never falls back to the account's selected machine",
   expect(wrapper!.findAll("[data-preview-machine]")).toHaveLength(0)
 })
 
-test("inactive tabs do not start previews, and hiding a visited tab closes its peers", async () => {
+test("inactive tabs do not start previews, and hiding a visited tab releases its subscriptions", async () => {
   const current = await setup([desktopMachine("remote")], false)
   expect(current.adapters[0]!.api.capabilities).not.toHaveBeenCalled()
-  expect(TestPeer.instances).toHaveLength(0)
+  const { api, unsubscribe } = current.adapters[0]!
+  expect(api.preview).not.toHaveBeenCalled()
   await wrapper!.setProps({ active: true })
   await flushPromises()
-  expect(TestPeer.instances).toHaveLength(2)
+  expect(api.preview).toHaveBeenCalledTimes(2)
   await wrapper!.setProps({ active: false })
   await flushPromises()
-  for (const peer of TestPeer.instances) expect(peer.close).toHaveBeenCalledOnce()
+  expect(unsubscribe).toHaveBeenCalledTimes(2)
   await wrapper!.setProps({ active: true })
   await flushPromises()
-  expect(TestPeer.instances).toHaveLength(4)
+  expect(api.preview).toHaveBeenCalledTimes(4)
 })
 
-test("hidden pages release all preview peers and resume when visible", async () => {
+test("hidden pages release all previews and resume when visible", async () => {
   const current = await setup([desktopMachine("remote")])
-  const firstPeers = [...TestPeer.instances]
+  const { api, unsubscribe } = current.adapters[0]!
   visibility = "hidden"
   document.dispatchEvent(new Event("visibilitychange"))
   await flushPromises()
-  for (const peer of firstPeers) expect(peer.close).toHaveBeenCalledOnce()
-  expect(current.adapters[0]!.api.close).toHaveBeenCalledTimes(2)
+  expect(unsubscribe).toHaveBeenCalledTimes(2)
   visibility = "visible"
   document.dispatchEvent(new Event("visibilitychange"))
   await flushPromises()
-  expect(TestPeer.instances).toHaveLength(4)
+  expect(api.preview).toHaveBeenCalledTimes(4)
   wrapper!.unmount()
   wrapper = undefined
   await flushPromises()
   expect(current.adapters[0]!.dispose).toHaveBeenCalledOnce()
-  for (const peer of TestPeer.instances) expect(peer.close).toHaveBeenCalledOnce()
+  expect(unsubscribe).toHaveBeenCalledTimes(4)
 })
 
 test("manual pause stays paused across visibility changes", async () => {
-  await setup([desktopMachine("remote")])
+  const { adapters } = await setup([desktopMachine("remote")])
   await wrapper!.get('button[aria-label="Pause previews"]').trigger("click")
   await flushPromises()
   visibility = "hidden"
@@ -221,10 +210,10 @@ test("manual pause stays paused across visibility changes", async () => {
   visibility = "visible"
   document.dispatchEvent(new Event("visibilitychange"))
   await flushPromises()
-  expect(TestPeer.instances).toHaveLength(2)
+  expect(adapters[0]!.api.preview).toHaveBeenCalledTimes(2)
   await wrapper!.get('button[aria-label="Resume previews"]').trigger("click")
   await flushPromises()
-  expect(TestPeer.instances).toHaveLength(4)
+  expect(adapters[0]!.api.preview).toHaveBeenCalledTimes(4)
 })
 
 test("switching teams releases adapters and ignores late display discovery", async () => {
@@ -246,27 +235,25 @@ test("switching teams releases adapters and ignores late display discovery", asy
 
 test("a remote machine coming online discovers its displays", async () => {
   const current = await setup([desktopMachine("offline", false)])
-  expect(TestPeer.instances).toHaveLength(0)
+  expect(current.adapters[0]!.api.preview).not.toHaveBeenCalled()
   current.account.machines.value[0]!.online = true
   await flushPromises()
   expect(current.adapters[0]!.api.capabilities).toHaveBeenCalledOnce()
-  expect(TestPeer.instances).toHaveLength(2)
+  expect(current.adapters[0]!.api.preview).toHaveBeenCalledTimes(2)
 })
 
 test("one failed preview can retry without interrupting the other display", async () => {
   const current = await setup([desktopMachine("remote")])
   const remote = current.adapters[0]!
-  const firstSession = remote.api.offer.mock.calls[0]![0].sessionId
-  const second = TestPeer.instances[1]!
-  remote.emit({ sessionId: firstSession, kind: "error", error: "Display is unavailable" })
+  remote.api.preview.mock.calls[0]![2](new Error("Display is unavailable"))
   await flushPromises()
   const failed = wrapper!.get('[data-preview-display="1"]')
   expect(failed.text()).toContain("Display is unavailable")
-  expect(second.close).not.toHaveBeenCalled()
-  await failed.findAll("button").find(button => button.text() === "Refresh displays")!.trigger("click")
+  expect(remote.unsubscribe).not.toHaveBeenCalledWith(2)
+  await failed.findAll("button").find(button => button.text() === "Refresh preview")!.trigger("click")
   await flushPromises()
-  expect(TestPeer.instances).toHaveLength(3)
-  expect(second.close).not.toHaveBeenCalled()
+  expect(remote.api.preview.mock.calls.map(([id]) => id)).toEqual([1, 2, 1])
+  expect(remote.unsubscribe).toHaveBeenCalledExactlyOnceWith(1)
 })
 
 test("machineId mode shows only that remote machine's previews without a scope switcher and opens full-window machine-desktop", async () => {

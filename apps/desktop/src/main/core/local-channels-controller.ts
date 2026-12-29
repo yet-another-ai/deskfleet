@@ -39,6 +39,7 @@ export class WindowLocalChannels {
   }
 
   async open(request: LocalChannelOpen): Promise<void> {
+    if (request.purpose === "preview") throw new Error("Desktop previews require a remote Mux channel")
     if (this.#disposed) throw new Error("Local channel window has closed")
     if (this.#connections.has(request.connectionId)) throw new Error("Local channel already exists")
     const connection: Connection = { id: request.connectionId, ready: false, bytes: 0, messages: 0, sending: Promise.resolve() }

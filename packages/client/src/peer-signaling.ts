@@ -162,5 +162,5 @@ export async function connectSignaledPeer<P extends SignaledPeer>(
     throw error
   })
   if (closed) throw new Error(`${label} connection is closed`)
-  return { peer: connected, get closed() { return closed }, get disconnected() { return disconnected }, close }
+  return { peer: connected, actions: grant!.authorization.actions, get closed() { return closed }, get disconnected() { return disconnected }, close }
 }

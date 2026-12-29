@@ -107,6 +107,10 @@ export class MuxStream {
 
 /** Four physical lanes, bounded logical streams, and consumption-based receive credit. */
 export class MuxConnection {
+  /** Observe remote closes before stream callbacks can request a replacement. */
+  onRemoteClose?: (purpose: MuxPurpose, error?: string) => void
+  /** Last logical stream retired while the physical peer is still open. */
+  onIdle?: (lastPurpose: MuxPurpose) => void
   readonly #options: MuxConnectionOptions
   readonly #streams = new Map<number, StreamState>()
   readonly #pumping = new Set<MuxDataLane>()
@@ -184,7 +188,12 @@ export class MuxConnection {
       if (this.#retired(value.id)) return
       throw new Error("Unknown Mux stream")
     }
-    if (value.type === "close") { this.#finish(state, value.error ? new Error(value.error) : undefined); this.#kickAll(); return }
+    if (value.type === "close") {
+      this.onRemoteClose?.(state.stream.purpose, value.error)
+      this.#finish(state, value.error ? new Error(value.error) : undefined)
+      this.#kickAll()
+      return
+    }
     if (value.type === "opened") {
       if (!state.local || state.stream.state !== "connecting") throw new Error("Unexpected Mux opened response")
       const negotiated = Math.min(state.receiveWindow, value.window ?? MUX_WINDOW_BYTES)
@@ -398,6 +407,7 @@ export class MuxConnection {
     for (const job of state.outgoing) job.reject(error ?? new Error(CLOSED))
     state.outgoing = []; state.incoming.clear()
     state.stream.closed(error)
+    if (!this.#closed && !this.#streams.size) this.onIdle?.(state.stream.purpose)
   }
 
   close(error?: Error): void {

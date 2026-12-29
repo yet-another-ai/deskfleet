@@ -180,7 +180,7 @@ creates a new authorized peer rather than renegotiating the old transport.
 ### Shared Mux authorization and compatibility
 
 The `fixed4-v1` Mux profile shares one authorized WebRTC peer across Agent, Git,
-terminal, and file streams. Its four reliable ordered DataChannels carry control,
+terminal, file and supported desktop preview streams. Its four reliable ordered DataChannels carry control,
 terminal, Agent, and bulk frames. A logical stream is a viewer/service instance,
 not a new grant: its stream ID never changes the verified actor, Team, Machine,
 actions, or expiry. Separate views of the same terminal retain separate replay
@@ -197,8 +197,19 @@ Missing or unsupported capability selects the existing purpose-specific peer
 paths, and new daemons continue accepting their original channel labels. The
 shared control `PROTOCOL_VERSION` remains `1`.
 
-Creating a `mux` grant rechecks the registered daemon's profile and authorizes
-only Agent/Git, terminal, and files actions. Native desktop media and TCP ports
+Creating a `mux` grant rechecks the registered daemon's profile. Alongside
+Agent/Git, terminal and file actions, the server includes `desktop:preview`
+only for a registration advertising both desktop support and
+`desktopPreview: "jpeg-v1"`. The client checks the issued grant before sending a
+`preview` open message. Older daemons can reject an unknown stream type by
+closing the entire peer. The daemon checks the action on each preview open.
+The only subscription parameter is a display ID. The daemon fixes the frame
+rate, dimensions and JPEG settings. Emergency desktop disconnect closes
+active previews and blocks further preview opens on every Mux peer the daemon
+has admitted, including peers still negotiating. Other streams continue on
+those peers. Resuming previews requires a new Mux grant.
+
+Interactive desktop media and TCP ports
 retain their dedicated grants and transports; local Electron Agent/terminal
 traffic retains the authenticated IPC path. The daemon checks the requested
 logical stream against the immutable grant and preserves each service's

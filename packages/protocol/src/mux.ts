@@ -1,5 +1,7 @@
 /** Capability profile, independent of the provisional control protocol version. */
 export const MUX_PROFILE = "fixed4-v1"
+/** A preview close with this reason retires the grant for future previews. */
+export const MUX_PREVIEW_STOPPED = "Desktop preview disconnected by host"
 export const MUX_LABELS = {
   control: "deskfleet-mux-control",
   terminal: "deskfleet-mux-terminal",
@@ -8,7 +10,7 @@ export const MUX_LABELS = {
 } as const
 export type MuxLane = keyof typeof MUX_LABELS
 export type MuxDataLane = Exclude<MuxLane, "control">
-export type MuxPurpose = "agent" | "terminal" | "files"
+export type MuxPurpose = "agent" | "terminal" | "files" | "preview"
 export const MUX_FRAME_BYTES = 16 * 1024
 export const MUX_MESSAGE_BYTES = 64 * 1024
 export const MUX_HEADER_BYTES = 17
@@ -27,9 +29,9 @@ export type MuxControl =
 export interface MuxFrame { id: number; sequence: number; offset: number; total: number; text: boolean; data: Uint8Array }
 const encoder = new TextEncoder()
 const decoder = new TextDecoder("utf-8", { fatal: true })
-export const muxDefaultLane = (purpose: MuxPurpose): MuxDataLane => purpose === "files" ? "bulk" : purpose
+export const muxDefaultLane = (purpose: MuxPurpose): MuxDataLane => purpose === "files" || purpose === "preview" ? "bulk" : purpose
 export const muxStreamWindow = (purpose: MuxPurpose): number => purpose === "files" ? MUX_BULK_WINDOW_BYTES : MUX_WINDOW_BYTES
-export const muxPurpose = (value: unknown): value is MuxPurpose => value === "agent" || value === "terminal" || value === "files"
+export const muxPurpose = (value: unknown): value is MuxPurpose => value === "agent" || value === "terminal" || value === "files" || value === "preview"
 export const muxFrameCost = (bytes: number): number => Math.max(1024, bytes)
 export const muxLaneAllowed = (purpose: MuxPurpose, lane: MuxDataLane): boolean => lane === "bulk" || lane === purpose
 export const muxLane = (label: string): MuxLane | undefined => (Object.keys(MUX_LABELS) as MuxLane[]).find(lane => MUX_LABELS[lane] === label)

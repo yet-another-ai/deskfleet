@@ -1,73 +1,57 @@
-import type { CentralApi, CentralEvent, Machine } from "@deskfleet/client/central"
+import type { CentralApi, Machine } from "@deskfleet/client/central"
 import type { DesktopCapabilities } from "@deskfleet/client/desktop-media"
+import type { LocalChannelEvent, LocalChannelsApi } from "@deskfleet/client/local-channels"
+import { MUX_PROFILE } from "@deskfleet/protocol/mux"
+import { provide } from "vue"
+import { platformClientKey, usePlatformClient } from "../src/composables/usePlatformClient.ts"
 
 export const desktopPreviewMachines: Machine[] = [
-  { id: "machine-1", teamId: "team-1", name: "MacBook Pro (Studio)", originId: "origin-1", localMachineId: "local-1", online: true, capabilities: { desktop: true } },
-  { id: "fixture-studio", teamId: "team-1", name: "Studio Mac", originId: "fixture", localMachineId: "2", online: true, capabilities: { desktop: true } },
-  { id: "fixture-offline", teamId: "team-1", name: "Test laptop", originId: "fixture", localMachineId: "3", online: false, capabilities: { desktop: true } },
+  { id: "machine-1", teamId: "team-1", name: "MacBook Pro (Studio)", originId: "origin-1", localMachineId: "local-1", online: true, capabilities: { desktop: true, mux: MUX_PROFILE, muxServer: MUX_PROFILE, desktopPreview: "jpeg-v1" } },
+  { id: "fixture-studio", teamId: "team-1", name: "Studio Mac", originId: "fixture", localMachineId: "2", online: true, capabilities: { desktop: true, mux: MUX_PROFILE, muxServer: MUX_PROFILE, desktopPreview: "jpeg-v1" } },
+  { id: "fixture-offline", teamId: "team-1", name: "Test laptop", originId: "fixture", localMachineId: "3", online: false, capabilities: { desktop: true, mux: MUX_PROFILE, muxServer: MUX_PROFILE, desktopPreview: "jpeg-v1" } },
   { id: "fixture-headless", teamId: "team-1", name: "Linux runner", originId: "fixture", localMachineId: "4", online: true, capabilities: { desktop: false } },
 ]
 
-/** Browser-local loopback streams contain generated fixture screens, never a real desktop. */
+/** Generate the same sample screens locally for every preview request. */
+function drawScreen(machineId: string) {
+  const canvas = document.createElement("canvas")
+  canvas.width = 320; canvas.height = 180
+  const context = canvas.getContext("2d")!
+  context.fillStyle = machineId === "machine-1" ? "#111827" : "#233b4b"
+  context.fillRect(0, 0, 320, 180)
+  context.fillStyle = "#334155"; context.fillRect(0, 0, 320, 20)
+  context.fillStyle = "#cbd5e1"; context.font = "9px monospace"
+  context.fillText("STORY FIXTURE · GENERATED SCREEN", 10, 13)
+  context.fillStyle = "#94a3b8"; context.fillText("~/workspace/deskfleet", 14, 41)
+  context.fillStyle = "#e2e8f0"; context.fillText("$ mise run check", 14, 61)
+  context.fillStyle = "#4ade80"
+  ;["✓ TypeScript checks passed", "✓ Renderer tests passed", "✓ Native capture ready"].forEach((line, index) => context.fillText(line, 14, 83 + index * 18))
+  context.fillStyle = "#94a3b8"; context.fillText(new Date().toLocaleTimeString(), 14, 161)
+  return canvas
+}
+
 export function desktopPreviewCentral(base: CentralApi): { central: CentralApi; dispose(): void } {
-  const listeners = new Set<(event: CentralEvent) => void>()
-  const peers = new Map<string, { peer: RTCPeerConnection; stream: MediaStream; timer: ReturnType<typeof setInterval> }>()
-  function close(id: string): void {
-    const value = peers.get(id)
-    if (!value) return
-    clearInterval(value.timer)
-    value.peer.close()
-    value.stream.getTracks().forEach(track => track.stop())
-    peers.delete(id)
+  const listeners = new Set<(event: LocalChannelEvent) => void>()
+  const connections = new Map<string, string>()
+  const muxChannels: LocalChannelsApi = {
+    onEvent(listener) { listeners.add(listener); return () => { listeners.delete(listener) } },
+    async open({ connectionId, machineId }) { connections.set(connectionId, machineId) },
+    async close(connectionId) { connections.delete(connectionId) },
+    async send(connectionId, request) {
+      if (request === "next") await new Promise(resolve => setTimeout(resolve, 1000))
+      const machineId = connections.get(connectionId)
+      if (!machineId) return
+      const jpeg = await new Promise<Blob | null>(resolve => drawScreen(machineId).toBlob(resolve, "image/jpeg"))
+      if (!jpeg) throw new Error("JPEG encoding unavailable")
+      const data = new Uint8Array(await jpeg.arrayBuffer())
+      for (const listener of listeners) listener({ connectionId, kind: "message", data })
+    },
   }
+  provide(platformClientKey, { ...usePlatformClient(), muxChannels })
   const central: CentralApi = {
     ...base,
-    onEvent(listener) { listeners.add(listener); return () => { listeners.delete(listener) } },
     machines: async () => desktopPreviewMachines,
-    rpc: async <T>(_teamId: string, machineId: string) => ({ audio: false, displays: (machineId === "machine-1" ? [1, 2] : [1]).map(id => ({ id, width: 1920, height: 1080, refreshRateHz: 60, codecs: ["h264"] })) } satisfies DesktopCapabilities) as T,
-    async createPeer(teamId, machineId) {
-      const peerId = crypto.randomUUID()
-      const peer = new RTCPeerConnection({ iceServers: [] })
-      const canvas = document.createElement("canvas")
-      canvas.width = 320; canvas.height = 180
-      const context = canvas.getContext("2d")!
-      const draw = () => {
-        context.fillStyle = machineId === "machine-1" ? "#111827" : "#233b4b"
-        context.fillRect(0, 0, 320, 180)
-        context.fillStyle = "#334155"; context.fillRect(0, 0, 320, 20)
-        context.fillStyle = "#cbd5e1"; context.font = "9px monospace"
-        context.fillText("STORY FIXTURE · GENERATED SCREEN", 10, 13)
-        context.fillStyle = "#94a3b8"; context.fillText("~/workspace/deskfleet", 14, 41)
-        context.fillStyle = "#e2e8f0"; context.fillText("$ mise run check", 14, 61)
-        context.fillStyle = "#4ade80"
-        ;["✓ TypeScript checks passed", "✓ Renderer tests passed", "✓ Native capture ready"].forEach((line, index) => context.fillText(line, 14, 83 + index * 18))
-        context.fillStyle = "#94a3b8"; context.fillText(new Date().toLocaleTimeString(), 14, 161)
-      }
-      draw()
-      const stream = canvas.captureStream(1)
-      stream.getTracks().forEach(track => peer.addTrack(track, stream))
-      peers.set(peerId, { peer, stream, timer: setInterval(draw, 1000) })
-      peer.onicecandidate = event => {
-        if (!event.candidate) return
-        const candidate = event.candidate.toJSON()
-        const value = { kind: "iceCandidate" as const, candidate: { candidate: candidate.candidate!, sdpMid: candidate.sdpMid, sdpMlineIndex: candidate.sdpMLineIndex } }
-        for (const listener of listeners) listener({ type: "peerEvent", peerId, event: value })
-      }
-      return { peerId, iceServers: [], authorization: {
-        peerId, teamId, transport: "webrtc", serverId: "story", actor: { kind: "user", userId: "fixture", deviceId: "fixture" },
-        targetMachine: { id: machineId, originId: "fixture", localMachineId: "fixture" }, purpose: "desktop", actions: [],
-        issuedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
-      } }
-    },
-    async offerPeer(id, sdp) {
-      const peer = peers.get(id)!.peer
-      await peer.setRemoteDescription({ type: "offer", sdp })
-      await peer.setLocalDescription(await peer.createAnswer())
-      return { sdp: peer.localDescription!.sdp }
-    },
-    async candidatePeer(id, candidate) { await peers.get(id)?.peer.addIceCandidate({ candidate: candidate.candidate, sdpMid: candidate.sdpMid, sdpMLineIndex: candidate.sdpMlineIndex }) },
-    startPeer: async () => {},
-    async closePeer(id) { close(id) },
+    rpc: async <T>(_teamId: string, machineId: string) => ({ audio: false, displays: (machineId === "machine-1" ? [1, 2] : [1]).map(id => ({ id, width: 1920, height: 1080, refreshRateHz: 60, codecs: [] })) } satisfies DesktopCapabilities) as T,
   }
-  return { central, dispose: () => { for (const id of peers.keys()) close(id) } }
+  return { central, dispose: () => { connections.clear(); listeners.clear() } }
 }

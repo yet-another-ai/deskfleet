@@ -80,9 +80,25 @@ export function stubWebRtc(): void {
   vi.stubGlobal("RTCRtpReceiver", { getCapabilities: vi.fn(() => ({ codecs: browserCodecs })) })
 }
 
+export function stubPreviewVisibility(initial = true) {
+  const observers = new Map<Element, IntersectionObserverCallback>()
+  function setVisible(target: Element, isIntersecting: boolean) {
+    observers.get(target)!([{ target, isIntersecting, time: 0 } as IntersectionObserverEntry], {} as IntersectionObserver)
+  }
+  vi.stubGlobal("IntersectionObserver", class {
+    readonly callback: IntersectionObserverCallback
+    constructor(callback: IntersectionObserverCallback) { this.callback = callback }
+    observe(target: Element) { observers.set(target, this.callback); setVisible(target, initial) }
+    disconnect() { for (const [target, callback] of observers) if (callback === this.callback) observers.delete(target) }
+  })
+  return setVisible
+}
+
 export function mockDesktopApi() {
   const listeners = new Set<(event: DesktopEvent) => void>()
+  const unsubscribe = vi.fn()
   const api = {
+    preview: vi.fn<NonNullable<DesktopMediaApi["preview"]>>(id => () => unsubscribe(id)),
     target: vi.fn<DesktopMediaApi["target"]>(async () => ({ id: "local-daemon", name: "test-host", online: true, desktop: true })),
     capabilities: vi.fn<DesktopMediaApi["capabilities"]>(async () => ({
       displays: [
@@ -101,7 +117,7 @@ export function mockDesktopApi() {
       return () => { listeners.delete(listener) }
     }),
   }
-  return { api, listeners, emit: (event: DesktopEvent) => { for (const listener of listeners) listener(event) } }
+  return { api, listeners, unsubscribe, emit: (event: DesktopEvent) => { for (const listener of listeners) listener(event) } }
 }
 
 export function deferred<T>() {

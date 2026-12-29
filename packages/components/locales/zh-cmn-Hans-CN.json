@@ -1852,6 +1852,7 @@
     "displayCount": "{count} 个显示器",
     "display": "显示器 {id}",
     "openDisplay": "打开 {machine} 的{display}",
+    "previewUnavailable": "预览不可用",
     "connecting": "正在连接预览…"
   },
   "desktop": {

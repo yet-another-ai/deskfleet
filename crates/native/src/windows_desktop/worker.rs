@@ -7,11 +7,12 @@ use deskfleet_windows_desktop::Pipe;
 
 use super::protocol::{self, Reply, Request};
 use super::request_loop::{Failure, serve_requests};
-use crate::media::{MediaError, pipeline::CapturePipeline};
+use crate::media::{MediaError, pipeline::CapturePipeline, preview::PreviewCapture};
 
 enum Activity {
     Idle,
     Capture(Box<CapturePipeline>),
+    Preview(Box<PreviewCapture>),
     Input(Box<InputSession>),
 }
 
@@ -29,6 +30,7 @@ impl Activity {
         match std::mem::replace(self, Self::Idle) {
             Self::Idle => Ok(()),
             Self::Capture(capture) => (*capture).stop(),
+            Self::Preview(capture) => capture.stop(),
             Self::Input(mut input) => input.release_all().map_err(input_error),
         }
     }
@@ -124,6 +126,22 @@ fn execute(request: Request, activity: &mut Activity, pipe: &mut Pipe) -> Result
                 clipboard: None,
                 text_input_focus: None,
             }
+        }
+        Request::PreviewStart { display_id } => {
+            activity.require_idle()?;
+            *activity = Activity::Preview(Box::new(PreviewCapture::new(display_id)?));
+            Reply::Ready {
+                clipboard: None,
+                text_input_focus: None,
+            }
+        }
+        Request::PreviewPoll => {
+            let Activity::Preview(capture) = activity else {
+                return Err(MediaError::InvalidConfig("desktop preview has not started").into());
+            };
+            let jpeg = capture.poll()?;
+            pipe.check_session().map_err(Failure::Transport)?;
+            return protocol::write_preview(pipe, jpeg.as_deref()).map_err(Failure::Transport);
         }
         Request::Input { event } => {
             let Activity::Input(input) = activity else {

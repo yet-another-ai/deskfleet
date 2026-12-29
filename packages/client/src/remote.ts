@@ -14,6 +14,7 @@ import type { DataChannel } from "./data-channel.ts"
 import type { ChannelState } from "./message-channel-connection.ts"
 import { getMachineMux, supportsMachineMux } from "./mux-client.ts"
 import { MuxDataChannel } from "./mux-data-channel.ts"
+import { desktopPreview } from "./desktop-preview.ts"
 
 interface Peer { id: string; relayDeniedReason?: RelayDeniedReason | null; timer: ReturnType<typeof setTimeout>; telemetry: PeerConnectionTelemetry }
 
@@ -117,8 +118,8 @@ export function remoteMachineClient(host: HostApi, central: CentralApi, machine:
     channel.addEventListener("close", () => { localChannels.delete(sessionId) }, { once: true })
     return channel
   }
-  const messageChannel = (purpose: "agent" | "terminal") => {
-    if (local) return connectChannel(purpose)
+  const messageChannel = (purpose: "agent" | "terminal" | "preview") => {
+    if (local && purpose !== "preview") return connectChannel(purpose)
     if (!supportsMachineMux(machine) || (host.platform !== "web" && !host.muxChannels)) return undefined
     return (sessionId: string): DataChannel => {
       if (disposed) throw new Error("Machine connection was closed")
@@ -135,6 +136,11 @@ export function remoteMachineClient(host: HostApi, central: CentralApi, machine:
       channel.addEventListener("close", () => localChannels.delete(sessionId), { once: true })
       return channel
     }
+  }
+  const preview = () => {
+    if (machine.capabilities.desktopPreview !== "jpeg-v1") return undefined
+    const channel = messageChannel("preview")
+    return channel && desktopPreview(channel)
   }
   const signaling = (purpose: "agent" | "terminal" | "desktop") => ({
     ...(purpose !== "desktop" ? { connectChannel: messageChannel(purpose) } : {}),
@@ -270,7 +276,8 @@ export function remoteMachineClient(host: HostApi, central: CentralApi, machine:
           ...(typeof current.capabilities.platform === "string" ? { platform: current.capabilities.platform } : {}),
         }
       },
-      capabilities: () => rpc("capabilities", {}),
+      capabilities: options => rpc("capabilities", options ?? {}),
+      preview: preview(),
       androidEmulators: () => rpc("androidEmulatorList", {}),
       startAndroidEmulator: id => userRpc("androidEmulatorStart", { id }),
       stopAndroidEmulator: async id => { await userRpc("androidEmulatorStop", { id }) },
@@ -294,6 +301,7 @@ export function remoteMachineClient(host: HostApi, central: CentralApi, machine:
       const refresh = awaitingRoster && rosterRefreshed
       if (refresh) awaitingRoster = false
       machine = value
+      api.desktop.preview = preview()
       api.agent.connectChannel = messageChannel("agent")
       api.terminal.connectChannel = messageChannel("terminal")
       api.terminal.multiplexed = !local && !!api.terminal.connectChannel

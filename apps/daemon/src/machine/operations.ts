@@ -58,13 +58,13 @@ export class MachineOperations {
   readonly schedules?: ScheduledTasks
   readonly mcpServers?: McpServers
   readonly mcpStatus?: McpServerStatusSource
-  readonly #capabilities: () => Promise<DesktopCapabilities>
+  readonly #capabilities: (preview?: boolean) => Promise<DesktopCapabilities>
   readonly #systemStatus: () => Promise<SystemStatus>
   #workspaceMutations: Promise<unknown> = Promise.resolve()
 
   constructor(options: {
     agents: AgentSessions; catalog: DaemonCatalog; terminals: TerminalSessions
-    providers: AgentProviders; setup: ProviderSetup; capabilities: () => Promise<DesktopCapabilities>
+    providers: AgentProviders; setup: ProviderSetup; capabilities: (preview?: boolean) => Promise<DesktopCapabilities>
     providerUpdates?: Pick<ProviderUpdates, "snapshot" | "upgrade" | "onChanged">
     schedules?: ScheduledTasks
     mcpServers?: McpServers
@@ -150,7 +150,7 @@ export class MachineOperations {
       case "providerDiscoverMcpServers": return discoverProviderMcpServers(this.providers.get(request.params.providerId))
       case "providerInstall": return this.setup.install(request.params.provider)
       case "providerLogin": return this.setup.login(request.params.provider)
-      case "capabilities": return this.#capabilities()
+      case "capabilities": return this.#capabilities(request.params.preview)
       case "androidEmulatorList": return (await listAndroidEmulators()).map(toEmulatorSummary)
       case "androidEmulatorStart": return toEmulatorSummary(await startAndroidEmulator(request.params.id))
       case "androidEmulatorStop": await stopAndroidEmulator(request.params.id); return null

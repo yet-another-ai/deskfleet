@@ -9,7 +9,7 @@ mod pipe;
 mod sas;
 mod service;
 
-pub use broker::{connect, send_secure_attention};
+pub use broker::{connect, preview_supported, send_secure_attention};
 pub use install::{run_cli, status};
 pub use maintenance::run_maintenance_cli;
 pub use pipe::{Pipe, current_user_pipe};

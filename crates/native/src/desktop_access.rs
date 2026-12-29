@@ -42,6 +42,29 @@ pub async fn secure_attention_supported() -> Result<bool, String> {
     }
 }
 
+/// Check an already-supported desktop for access to raw pixels. The bridge and
+/// scrcpy supply only encoded video and must never fall back to a host screen.
+pub async fn preview_supported() -> Result<bool, String> {
+    #[cfg(target_os = "linux")]
+    if crate::android_scrcpy::is_configured() {
+        return Ok(false);
+    }
+    if crate::screen_bridge::supported().await?.is_some() {
+        return Ok(false);
+    }
+    #[cfg(windows)]
+    {
+        tokio::task::spawn_blocking(deskfleet_windows_desktop::preview_supported)
+            .await
+            .map_err(|error| error.to_string())?
+            .map_err(|error| error.to_string())
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(true)
+    }
+}
+
 /// Discover capture and encoding without requesting OS authorization.
 pub async fn supported() -> Result<bool, String> {
     #[cfg(target_os = "linux")]

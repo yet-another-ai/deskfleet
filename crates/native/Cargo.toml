@@ -16,6 +16,7 @@ host = [
     "dep:deskfleet-capture",
     "dep:deskfleet-encoder",
     "dep:deskfleet-input",
+    "dep:jpeg-encoder",
     "dep:portable-pty",
     "dep:sysinfo",
     "dep:filedescriptor",
@@ -56,6 +57,7 @@ required-features = ["host"]
 deskfleet-capture = { workspace = true, optional = true }
 deskfleet-encoder = { workspace = true, optional = true }
 deskfleet-input = { workspace = true, optional = true }
+jpeg-encoder = { version = "0.7", optional = true }
 pyrowave.workspace = true
 async-trait.workspace = true
 bytes.workspace = true

@@ -23,6 +23,8 @@ mod device;
 mod display_metadata;
 mod frames;
 mod refresh;
+mod thumbnail;
+pub use thumbnail::ThumbnailCapture;
 mod vblank;
 use device::{DuplicatedOutput, create_duplication, pre_allocate_pool, try_recreate_duplication};
 pub use device::{create_d3d11_device, displays};

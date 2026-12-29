@@ -5,7 +5,7 @@ import { MUX_LABELS, type MuxLane } from "@deskfleet/protocol/mux"
 import type { MuxPeerFactory } from "./mux-peer.ts"
 
 export interface MuxTarget { teamId: string; machineId: string }
-export interface ConnectedMux { connection: MuxConnection; readonly disconnected: boolean; close(error?: Error): Promise<void> }
+export interface ConnectedMux { connection: MuxConnection; readonly disconnected: boolean; readonly preview: boolean; close(error?: Error): Promise<void> }
 
 /** Only an explicit capability rejection permits switching to the legacy transport. */
 export function isMuxUnsupported(error: unknown): boolean {
@@ -42,7 +42,7 @@ export async function connectMachineMux(
         return peer
       },
     })
-    return { connection: connection!, get disconnected() { return session.disconnected }, close: session.close }
+    return { connection: connection!, preview: session.actions?.includes("desktop:preview") === true, get disconnected() { return session.disconnected }, close: session.close }
   } catch (error) {
     if (error instanceof UnsupportedPeerPurpose) return undefined
     throw error

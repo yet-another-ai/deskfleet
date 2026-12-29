@@ -83,9 +83,11 @@ function validateControlParams<M extends ControlMethod>(method: M, value: unknow
       sessionId(params.peerId)
       if (!Number.isSafeInteger(params.sequence) || (params.sequence as number) < 1) throw new Error("Invalid local channel acknowledgement")
       break
+    case "capabilities":
+      if (params.preview !== undefined && typeof params.preview !== "boolean") throw new Error("Invalid desktop preview flag")
+      break
     case "centralStatus":
     case "catalogList":
-    case "capabilities":
     case "shutdown":
     case "desktopDisconnect":
       break

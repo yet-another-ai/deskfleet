@@ -10,7 +10,7 @@ import {
   PEER_SETUP_TIMEOUT_MS,
 } from "@deskfleet/client/peer-lifecycle"
 import { browserCodecs, deferred, mockDesktopApi, stubWebRtc, TestPeer } from "../test/desktop-media.ts"
-import { browserCodecPreferences, commonDesktopCodecs, commonPreviewCodecs, useDesktopConnection } from "./useDesktopConnection.ts"
+import { browserCodecPreferences, commonDesktopCodecs, useDesktopConnection } from "./useDesktopConnection.ts"
 
 const scopes: ReturnType<typeof effectScope>[] = []
 function setup(daemonVersion?: () => Promise<string>) {
@@ -38,12 +38,6 @@ test("matches native profiles in AV1, HEVC, H264 preference order", () => {
     { mimeType: "video/H265", clockRate: 90000, sdpFmtpLine: "profile-id=2" },
     { mimeType: "video/AV1", clockRate: 90000, sdpFmtpLine: "profile=1" },
   ])).toEqual([])
-})
-
-test("previews negotiate only H.264 and ignore faster host codecs", () => {
-  expect(commonPreviewCodecs(["av1", "h265", "h264"], browserCodecs)).toEqual(["h264"])
-  expect(commonPreviewCodecs(["av1", "h265"], browserCodecs)).toEqual([])
-  expect(commonPreviewCodecs(["h264"], browserCodecs.filter(codec => codec.mimeType === "video/H264"))).toEqual(["h264"])
 })
 
 test("negotiates receive-only media and starts capture only after the answer and connection", async () => {
@@ -160,7 +154,7 @@ test("reconnecting during candidate upload discards the old queue and its late f
   expect(connection.failure.value).toBeNull()
 })
 
-test("preview capture limits survive encoder fallback without creating audio or input channels", async () => {
+test("capture limits survive encoder fallback without creating audio or input channels", async () => {
   const { connection, api, emit } = setup()
   const limits = { fps: 1, bitrateBps: 150_000, maxWidth: 320, maxHeight: 180 }
   await connection.connect({ ...options, ...limits, control: false })

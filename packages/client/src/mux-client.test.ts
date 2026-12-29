@@ -3,7 +3,7 @@ import { quintTraces } from "../../../scripts/quint-traces.ts"
 import type { CentralApi, CentralEvent, Machine } from "./central.ts"
 import { MachineMuxRegistry, supportsMachineMux, type MuxPeerFactory } from "./mux-client.ts"
 import { MuxConnection, type MuxStream } from "./mux/connection.ts"
-import { MUX_LABELS, MUX_PROFILE, type MuxLane } from "@deskfleet/protocol/mux"
+import { MUX_LABELS, MUX_PREVIEW_STOPPED, MUX_PROFILE, type MuxLane } from "@deskfleet/protocol/mux"
 import { HttpError } from "./http-central.ts"
 import { MuxDataChannel } from "./mux-data-channel.ts"
 import { LocalDataChannel, type LocalChannelEvent, type LocalChannelsApi } from "./local-channels.ts"
@@ -14,7 +14,7 @@ const target = { teamId: "team", machineId: "machine" }
 const cleanup: (() => Promise<void>)[] = []
 afterEach(async () => { await Promise.all(cleanup.splice(0).map(close => close())); vi.useRealTimers() })
 
-function fixture(capabilities: Record<string, unknown> = { mux: MUX_PROFILE, muxServer: MUX_PROFILE }) {
+function fixture(capabilities: Record<string, unknown> = { mux: MUX_PROFILE, muxServer: MUX_PROFILE }, accept?: (stream: MuxStream) => void) {
   const listeners = new Set<(event: CentralEvent) => void>()
   const peers: Array<{ server: MuxConnection; streams: MuxStream[]; close: ReturnType<typeof vi.fn> }> = []
   const machine = { ...target, id: target.machineId, capabilities, online: true } as unknown as Machine
@@ -22,13 +22,13 @@ function fixture(capabilities: Record<string, unknown> = { mux: MUX_PROFILE, mux
   const central = {
     onEvent: (listener: (event: CentralEvent) => void) => { listeners.add(listener); return () => { listeners.delete(listener) } },
     machines: vi.fn(async () => [machine]),
-    createPeer: vi.fn(async () => ({ peerId: `peer-${++nextId}`, authorization: { expiresAt: new Date(Date.now() + 3_600_000).toISOString() }, iceServers: [], relayDeniedReason: "free_plan" })),
+    createPeer: vi.fn(async () => ({ peerId: `peer-${++nextId}`, authorization: { actions: ["desktop:preview"], expiresAt: new Date(Date.now() + 3_600_000).toISOString() }, iceServers: [], relayDeniedReason: "free_plan" })),
     offerPeer: vi.fn(async () => ({ sdp })), candidatePeer: vi.fn(async () => {}), closePeer: vi.fn(async () => {}),
   } as unknown as CentralApi
   const factory: MuxPeerFactory = vi.fn(async (_ice, events) => {
     const streams: MuxStream[] = []
     const server = new MuxConnection({ role: "server", send: async (lane, bytes) => { queueMicrotask(() => events.data(lane, bytes)) },
-      accept: stream => { streams.push(stream); stream.onData = bytes => { void stream.send(bytes) } }, failed: events.fail })
+      accept: stream => { accept?.(stream); streams.push(stream); stream.onData = bytes => { void stream.send(bytes) } }, failed: events.fail })
     const close = vi.fn(async () => { server.close() })
     peers.push({ server, streams, close })
     return { offer: async () => sdp, answer: async () => {
@@ -39,6 +39,118 @@ function fixture(capabilities: Record<string, unknown> = { mux: MUX_PROFILE, mux
   cleanup.push(() => registry.close())
   return { central, factory, registry, peers, machine, emit: (event: CentralEvent) => { for (const listener of listeners) listener(event) } }
 }
+
+test("two screens share one Mux grant and release it only after the final preview goes idle", async () => {
+  vi.useFakeTimers()
+  const f = fixture()
+  const [left, right] = await Promise.all([f.registry.open(target, "preview"), f.registry.open(target, "preview")])
+  expect(f.central.createPeer).toHaveBeenCalledExactlyOnceWith("team", "machine", "mux")
+  const jpeg = new Uint8Array(24_000).fill(42)
+  const frame = vi.fn()
+  right!.onData = frame
+  left!.close()
+  await f.peers[0]!.streams[1]!.send(jpeg)
+  await vi.advanceTimersByTimeAsync(3_000)
+  expect(frame).toHaveBeenCalledWith(jpeg)
+  expect(f.central.closePeer).not.toHaveBeenCalled()
+  right!.close()
+  await vi.advanceTimersByTimeAsync(3_000)
+  expect(f.central.closePeer).toHaveBeenCalledExactlyOnceWith("peer-1")
+})
+
+test("opening a terminal during preview retirement keeps the shared connection", async () => {
+  vi.useFakeTimers()
+  const f = fixture()
+  const preview = await f.registry.open(target, "preview")
+  preview!.close()
+  const terminal = await f.registry.open(target, "terminal")
+  await vi.advanceTimersByTimeAsync(3_000)
+  expect(terminal!.state).toBe("open")
+  expect(f.central.createPeer).toHaveBeenCalledOnce()
+  expect(f.central.closePeer).not.toHaveBeenCalled()
+})
+
+test("a preview refresh after emergency stop gets a fresh grant while the old terminal drains", async () => {
+  const f = fixture()
+  const terminal = await f.registry.open(target, "terminal")
+  const preview = await f.registry.open(target, "preview")
+  const stopped = Promise.withResolvers<void>()
+  preview!.onClose = () => stopped.resolve()
+  f.peers[0]!.streams[1]!.close(new Error(MUX_PREVIEW_STOPPED))
+  await stopped.promise
+  expect(f.central.createPeer).toHaveBeenCalledOnce()
+  const [left, right] = await Promise.all([f.registry.open(target, "preview"), f.registry.open(target, "preview")])
+  expect(f.central.createPeer).toHaveBeenCalledTimes(2)
+  expect(f.central.closePeer).not.toHaveBeenCalled()
+  const echo = Promise.withResolvers<string | Uint8Array>()
+  terminal!.onData = echo.resolve
+  await terminal!.send("still connected")
+  expect(await echo.promise).toBe("still connected")
+  terminal!.close()
+  expect(f.central.closePeer).toHaveBeenCalledExactlyOnceWith("peer-1")
+  expect(left!.state).toBe("open")
+  expect(right!.state).toBe("open")
+})
+
+test("a preview rejected during emergency stop is never replayed and the next request replaces the idle peer", async () => {
+  const f = fixture(undefined, () => {
+    if (f.peers.length === 1) throw new Error(MUX_PREVIEW_STOPPED)
+  })
+  await expect(f.registry.open(target, "preview")).rejects.toThrow("disconnected by host")
+  expect(f.central.createPeer).toHaveBeenCalledOnce()
+  expect(f.central.closePeer).toHaveBeenCalledExactlyOnceWith("peer-1")
+  expect((await f.registry.open(target, "preview"))!.state).toBe("open")
+  expect(f.central.createPeer).toHaveBeenCalledTimes(2)
+})
+
+test("a stopped peer still counts toward the preview limit until its last sibling closes", async () => {
+  const f = fixture()
+  const terminal = await f.registry.open(target, "terminal")
+  const preview = await f.registry.open(target, "preview")
+  const machines = Array.from({ length: 11 }, (_, index) => ({ ...target, machineId: String(index) }))
+  for (const machine of machines) f.registry.observe({ ...f.machine, id: machine.machineId })
+  await Promise.all(machines.map(machine => f.registry.open(machine, "preview")))
+  f.peers[0]!.streams[1]!.close(new Error(MUX_PREVIEW_STOPPED))
+  await vi.waitFor(() => expect(preview!.state).toBe("closed"))
+  await expect(f.registry.open(target, "preview")).rejects.toThrow("Too many machines")
+  terminal!.close()
+  expect((await f.registry.open(target, "preview"))!.state).toBe("open")
+})
+
+test("preview admission reclaims offscreen peers and leaves room for interactive use", async () => {
+  const f = fixture()
+  const machines = Array.from({ length: 14 }, (_, index) => ({ ...target, machineId: String(index) }))
+  for (const machine of machines) f.registry.observe({ ...f.machine, id: machine.machineId })
+  const streams = await Promise.all(machines.slice(0, 12).map(machine => f.registry.open(machine, "preview")))
+  await expect(f.registry.open(machines[12]!, "preview")).rejects.toThrow("Too many machines")
+  expect((await f.registry.open(machines[1]!, "preview"))!.state).toBe("open")
+  // Reclaiming an offscreen preview must not race a terminal reusing it.
+  streams[2]!.close()
+  const terminal = f.registry.open(machines[2]!, "terminal")
+  await expect(f.registry.open(machines[12]!, "preview")).rejects.toThrow("Too many machines")
+  expect((await terminal)!.state).toBe("open")
+  const release = Promise.withResolvers<void>()
+  vi.mocked(f.central.closePeer).mockReturnValueOnce(release.promise)
+  streams[0]!.close()
+  const replacement = f.registry.open(machines[12]!, "preview")
+  await new Promise(resolve => setTimeout(resolve, 0))
+  expect(f.central.closePeer).toHaveBeenCalledExactlyOnceWith("peer-1")
+  expect(f.central.createPeer).toHaveBeenCalledTimes(12)
+  release.resolve()
+  expect((await replacement)!.state).toBe("open")
+  expect((await f.registry.open(machines[13]!, "agent"))!.state).toBe("open")
+})
+
+test("a grant without preview access cannot send a new stream type on an existing terminal peer", async () => {
+  const f = fixture()
+  vi.mocked(f.central.createPeer).mockResolvedValueOnce({
+    peerId: "legacy", authorization: { actions: ["terminal:read"], expiresAt: new Date(Date.now() + 60_000).toISOString() } as never, iceServers: [],
+  })
+  const terminal = await f.registry.open(target, "terminal")
+  expect(await f.registry.open(target, "preview")).toBeUndefined()
+  expect(f.peers[0]!.streams.map(stream => stream.purpose)).toEqual(["terminal"])
+  expect(terminal!.state).toBe("open")
+})
 
 test("concurrent Agent, terminal views and files share one authorized peer, retaining independent streams", async () => {
   const f = fixture()

@@ -1,4 +1,5 @@
 import type { AgentSessionRecord } from "@deskfleet/protocol/agent"
+import { desktopPreviewSupported } from "@deskfleet/native"
 import { MUX_PROFILE } from "@deskfleet/protocol/mux"
 import type { AgentSessions } from "../agent/sessions.ts"
 import type { DaemonCatalog } from "../machine/catalog.ts"
@@ -29,7 +30,7 @@ export class CentralSync {
   readonly #providers: AgentProviders
   readonly #providerUpdates: Pick<ProviderUpdates, "snapshot" | "onChanged"> | undefined
   readonly #schedules: ScheduleSource | undefined
-  readonly #desktopSupported: () => Promise<boolean>
+  readonly #desktopSupported: typeof supportsDesktop
   readonly #superAgent: boolean
   #history: HistorySync
   #historyRetry?: ReturnType<typeof setTimeout>
@@ -65,7 +66,7 @@ export class CentralSync {
   #ready = false
   #inventoryOrder: Promise<void> = Promise.resolve()
 
-  constructor(agents: AgentSessions, catalog: DaemonCatalog, providers: AgentProviders, post: Post, desktopSupported: () => Promise<boolean> = supportsDesktop, schedules?: ScheduleSource, providerUpdates?: Pick<ProviderUpdates, "snapshot" | "onChanged">, superAgent = false, index?: Index) {
+  constructor(agents: AgentSessions, catalog: DaemonCatalog, providers: AgentProviders, post: Post, desktopSupported = supportsDesktop, schedules?: ScheduleSource, providerUpdates?: Pick<ProviderUpdates, "snapshot" | "onChanged">, superAgent = false, index?: Index) {
     this.#agents = agents; this.#catalog = catalog; this.#post = post
     this.#providers = providers
     this.#providerUpdates = providerUpdates
@@ -198,11 +199,16 @@ export class CentralSync {
     if (signal.aborted) return
     const desktop = await this.#desktopSupported()
     if (signal.aborted) return
+    const preview = desktop && await this.#desktopSupported(desktopPreviewSupported)
+    if (signal.aborted) return
     const result = await this.#post("/api/daemon/catalog", {
       revision, snapshot,
       ...(bootstrap ? { progressOrigin: this.#agents.journal.identity.originId } : {}),
       providers: { ...this.#providers.metadata(), ...(this.#providerUpdates ? { updates: this.#providerUpdates.snapshot() } : {}) },
-      capabilities: { platform: process.platform, desktop, superAgent: this.#superAgent, agent: true, terminal: true, git: true, mux: MUX_PROFILE },
+      capabilities: {
+        platform: process.platform, desktop, ...(preview ? { desktopPreview: "jpeg-v1" } : {}),
+        superAgent: this.#superAgent, agent: true, terminal: true, git: true, mux: MUX_PROFILE,
+      },
     }, signal) as { progress?: HistoryProgress[]; superseded?: boolean } | undefined
     if (signal.aborted) return
     if (result?.superseded) throw new Error("Inventory revision superseded")

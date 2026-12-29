@@ -1,8 +1,37 @@
 use deskfleet_native::{android_emulator, media};
 use napi::Result;
+use napi::bindgen_prelude::Buffer;
 use napi_derive::napi;
 
 use crate::rtc::native_error;
+
+/// One silent JPEG source shared by the registration's subscribers to this display.
+#[napi]
+pub struct DesktopPreview(media::DesktopPreview);
+
+#[napi]
+impl DesktopPreview {
+    #[napi(constructor)]
+    pub fn new(display_id: u32) -> Self {
+        napi::bindgen_prelude::within_runtime_if_available(|| {
+            Self(media::DesktopPreview::new(display_id))
+        })
+    }
+
+    #[napi]
+    pub async fn next_frame(&self) -> Result<Option<Buffer>> {
+        self.0
+            .next_frame()
+            .await
+            .map(|jpeg| jpeg.map(Buffer::from))
+            .map_err(native_error)
+    }
+
+    #[napi]
+    pub async fn stop(&self) -> Result<()> {
+        self.0.stop().await.map_err(native_error)
+    }
+}
 
 /// Capture sharing owned by one authorized machine registration.
 #[napi]
