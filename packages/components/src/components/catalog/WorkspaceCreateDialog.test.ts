@@ -4,7 +4,7 @@ import { afterEach, expect, test, vi } from "vitest"
 import type { CatalogWorkspace } from "@deskfleet/client/catalog"
 import { i18n } from "../../i18n/index.ts"
 import { useFleetStore } from "../../stores/fleet.ts"
-import FolderPickerDialog from "../common/FolderPickerDialog.vue"
+import PathPickerDialog from "../common/PathPickerDialog.vue"
 import WorkspaceCreateDialog from "./WorkspaceCreateDialog.vue"
 
 let wrapper: VueWrapper | undefined
@@ -28,13 +28,13 @@ test("Escape dismisses a pending creation and reopening recovers the failed draf
   const create = vi.spyOn(fleet, "createWorkspace").mockReturnValue(request.promise)
   const view = mount(WorkspaceCreateDialog, {
     attachTo: document.body,
-    global: { plugins: [pinia, i18n], stubs: { FolderPickerDialog: true } },
+    global: { plugins: [pinia, i18n], stubs: { PathPickerDialog: true } },
   })
   wrapper = view
   await flushPromises()
   const page = new DOMWrapper(document.body)
   await page.get('button[name="directory-path-0"]').trigger("click")
-  view.getComponent(FolderPickerDialog).vm.$emit("select", "/code/project")
+  view.getComponent(PathPickerDialog).vm.$emit("selectFolder", "/code/project")
   await view.vm.$nextTick()
   await page.get('[role="dialog"] form').trigger("submit")
   expect(create).toHaveBeenCalledExactlyOnceWith("project", [{ path: "/code/project" }])
@@ -43,7 +43,7 @@ test("Escape dismisses a pending creation and reopening recovers the failed draf
   view.unmount()
   wrapper = mount(WorkspaceCreateDialog, {
     attachTo: document.body,
-    global: { plugins: [pinia, i18n], stubs: { FolderPickerDialog: true } },
+    global: { plugins: [pinia, i18n], stubs: { PathPickerDialog: true } },
   })
   await flushPromises()
   await page.get('[role="dialog"] form').trigger("submit")

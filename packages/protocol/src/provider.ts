@@ -1,15 +1,12 @@
+import type { AgentProviderTemplateMetadata, ProviderProbeResult, ProviderWorkspaceDiscovery } from "./agents/core.ts"
 import type { TerminalSummary } from "./terminal.ts"
 import type { ProviderMcpServerDiscovery } from "./mcp-servers.ts"
+export type { ProviderProbeResult, ProviderWorkspaceCandidate, ProviderWorkspaceDiscovery } from "./agents/core.ts"
 export type { ProviderMcpServerCandidate, ProviderMcpServerDiscovery } from "./mcp-servers.ts"
 
 export type AgentProviderTemplateId = "codex" | "claude-code" | "cursor" | "grok" | "grok-unified" | "pi" | "omp" | "deepseek-harness" | "antigravity" | "codebuddy" | "acp"
 
-export interface AgentProviderTemplate {
-  id: AgentProviderTemplateId
-  name: string
-  defaultBinaryPath: string
-  supportsUsage?: boolean
-}
+export type AgentProviderTemplate = AgentProviderTemplateMetadata<AgentProviderTemplateId>
 
 export interface AgentProviderSettings {
   name: string
@@ -51,31 +48,6 @@ export interface ProviderSnapshot {
 export interface ProviderTestResult {
   /** The ACP agent's reported title or name; bundled bridges report themselves. */
   agentName: string
-}
-
-export interface ProviderWorkspaceCandidate {
-  name: string
-  path: string
-  source: string
-}
-
-/** Existing project directories discovered on the configured provider's machine. */
-export interface ProviderWorkspaceDiscovery {
-  supported: boolean
-  candidates: ProviderWorkspaceCandidate[]
-  warnings: string[]
-}
-
-/** Executable discovery and read-only credential status, independent of ACP sessions. */
-export interface ProviderProbeResult {
-  status: "found" | "missing" | "invalid"
-  binaryPath?: string
-  version?: string
-  message?: string
-  auth: "authenticated" | "unauthenticated" | "unknown"
-  installable: boolean
-  loginAvailable: boolean
-  installMessage?: string
 }
 
 /** Bounds a provider test below the local control client's request timeout. */

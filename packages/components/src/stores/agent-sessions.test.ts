@@ -73,6 +73,26 @@ test("an attend interrupted by a dropped connection does not register on the rep
   expect(mock.call.mock.calls.filter(([method]) => method === "_deskfleet/session/attend")).toHaveLength(1)
 })
 
+test("a late handshake rejection cannot restart initialization on the replacement channel", async () => {
+  const store = useAgentSessionsStore()
+  const old = deferred<void>()
+  const current = deferred<void>()
+  mock.call.mockReturnValueOnce(old.promise).mockReturnValueOnce(current.promise)
+  mock.state("connected")
+  const dropped = store.attend("30")
+  await flushPromises()
+  mock.state("error")
+  mock.state("connected")
+  const replacement = store.attend("30")
+  await flushPromises()
+  old.reject(new Error("Channel closed"))
+  await dropped
+  const latest = store.attend("31")
+  current.resolve()
+  await expect(Promise.all([replacement, latest])).resolves.toEqual([false, true])
+  expect(mock.call.mock.calls.map(([method]) => method)).toEqual(["initialize", "initialize", "_deskfleet/session/attend"])
+})
+
 test("leave does not open a connection after the channel has already closed", async () => {
   const store = useAgentSessionsStore()
   mock.state("error", "Agent connection closed")
@@ -709,6 +729,29 @@ test.each([false, true])("a completed create event survives a lost response with
   expect(mock.call.mock.calls.filter(([method, params]) => method === "_deskfleet/session/subscribe" && params.sessionId === "31").length).toBeGreaterThan(0)
   expect(sessionActions().filter(event => event.outcome === "success")).toEqual([{ action: "create", outcome: "success", context: "directory", scope: "workspace", provider: "codex" }])
   expect(store.operations).toEqual({})
+})
+
+test("a create retry can finish after the original RPC has removed its operation", async () => {
+  const store = useAgentSessionsStore()
+  await store.open("30")
+  const created = agentSnapshot()
+  created.session.id = "31"
+  const response = deferred<typeof created>()
+  const lookup = deferred<AgentCommand | null>()
+  mock.call.mockReturnValueOnce(response.promise).mockReturnValueOnce(lookup.promise).mockResolvedValueOnce(created)
+  const first = store.create("20", "First", "directory", "codex")
+  const retry = store.create("20", "First", "directory", "codex")
+  await flushPromises()
+  const op = Object.values(store.operations)[0]!
+  receive(agentEvent(1, "command", {
+    id: "50", operationId: op.operationId, actor, sessionId: "31", method: op.method, params: op.params,
+    isCanonical: true, status: "completed", result: { kind: "session_snapshot", sessionId: "31" }, receivedAt: "now",
+  }))
+  response.resolve(created)
+  await first
+  lookup.resolve(null)
+  await expect(retry).resolves.toEqual(created)
+  expect(mock.call.mock.calls.filter(([method]) => method === "_deskfleet/session/create")).toHaveLength(1)
 })
 
 test("a completed create receipt resolves its session snapshot without creating another Session", async () => {

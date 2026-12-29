@@ -26,8 +26,10 @@ import * as springScroll from "./services/spring-scroll.ts"
 const transport = vi.hoisted(() => ({ call: vi.fn(), receive: (_value: { method: string; params: unknown }) => {}, state: (_state: string) => {} }))
 vi.mock("./services/agent-client.ts", () => ({ AgentClient: class {
   constructor(_api: unknown, state: typeof transport.state, receive: typeof transport.receive) { transport.state = state; transport.receive = receive }
-  connect = async () => { transport.state("connected") }
-  call = transport.call
+  call(method: string, params: unknown) {
+    if (method === "initialize") transport.state("connected")
+    return transport.call(method, params)
+  }
   close = () => {}
 } }))
 const page = () => new DOMWrapper(document.body)

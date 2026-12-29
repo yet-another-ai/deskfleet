@@ -441,7 +441,7 @@ test("composer folds long pasted text into an attachment chip, allows attachment
 
   const page = new DOMWrapper(document.body)
 
-  // Attach a machine file via the + menu and FilePickerDialog
+  // Attach a machine file via the + menu.
   await wrapper.get("[data-composer-attach]").trigger("click")
   await flushPromises()
   await page.get("[data-attach-machine]").trigger("click")

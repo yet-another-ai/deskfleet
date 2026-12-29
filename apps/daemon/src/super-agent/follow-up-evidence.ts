@@ -88,12 +88,112 @@ export interface TurnOutputReadResult {
   recentTools?: TurnToolActivity[]
 }
 
-function appendBoundedTail(current: string, chunk: string): { value: string; truncated: boolean } {
-  const combined = current + chunk
-  if (combined.length > MAX_CAPTURED_CHARS * 2) {
-    return { value: combined.slice(-MAX_CAPTURED_CHARS), truncated: true }
+class CapturedText {
+  text = ""
+  truncated = false
+  messageId?: string
+
+  append(chunk: string): void {
+    this.text += chunk
+    if (this.text.length > MAX_CAPTURED_CHARS * 2) {
+      this.text = this.text.slice(-MAX_CAPTURED_CHARS)
+      this.truncated = true
+    }
   }
-  return { value: combined, truncated: false }
+}
+
+function appendSegment(segments: CapturedText[], messageId: string | undefined, chunk: string): void {
+  let segment = segments.at(-1)
+  if (!segment || segment.messageId !== messageId) {
+    segment = new CapturedText()
+    segment.messageId = messageId
+    segments.push(segment)
+  }
+  segment.append(chunk)
+}
+
+function joinedText(segments: CapturedText[]): string {
+  return segments.map(segment => segment.text.trim()).filter(Boolean).join("\n\n")
+}
+
+/** Collect visible output from one turn independently of how the journal batches its events. */
+class TurnOutput {
+  readonly final: CapturedText[] = []
+  readonly milestones: CapturedText[] = []
+  readonly commentary = new CapturedText()
+  readonly ack = new CapturedText()
+  readonly untagged = new CapturedText()
+  readonly tools = new Map<string, TurnToolActivity>()
+  // Once a tool, request or progress message appears, only subsequent untagged text can conclude the turn.
+  tail?: CapturedText
+
+  accept(event: AgentEvent, providerSessionId?: string): void {
+    if (event.kind === "permission" || event.kind === "elicitation") {
+      this.tail = new CapturedText()
+      return
+    }
+    if (event.kind !== "acp" || !("update" in event.payload)) return
+    if (providerSessionId && event.payload.sessionId !== providerSessionId) return
+    if (isSubagentNotification(event.payload)) return
+
+    const update = event.payload.update
+    if (update.sessionUpdate === "agent_message_chunk" && update.content.type === "text") {
+      const chunk = update.content.text
+      const tag = extractAcpChunkMeta(update)
+      if (tag.phase === "final_answer" || tag.purpose === "final_answer") {
+        appendSegment(this.final, tag.messageId, chunk)
+        return
+      }
+      if (tag.purpose === "ack") this.ack.append(chunk)
+      else if (tag.phase === "commentary" || tag.purpose === "activity") this.commentary.append(chunk)
+      else if (tag.purpose === "milestone") appendSegment(this.milestones, tag.messageId, chunk)
+      else {
+        this.untagged.append(chunk)
+        this.tail?.append(chunk)
+        return
+      }
+    } else if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") {
+      const key = update.toolCallId?.trim() || `tool-${this.tools.size + 1}`
+      const existing = this.tools.get(key)
+      this.tools.set(key, {
+        title: update.title?.trim().slice(0, 160) || existing?.title || "Tool execution",
+        status: update.status?.trim() || existing?.status || "in_progress",
+      })
+    } else if (update.sessionUpdate !== "plan") {
+      return
+    }
+    this.tail = new CapturedText()
+  }
+
+  result(complete: boolean, startAfterSeq: string, lastReadSeq: string, pagesRead: number): TurnOutputReadResult {
+    const milestone = joinedText(this.milestones)
+    const untagged = this.untagged.text.trim()
+    const commentary = this.commentary.text.trim()
+    const progress = commentary || (this.tail ? untagged : "")
+    const ack = this.ack.text.trim()
+    const progressText = (milestone || progress || ack || untagged).slice(-2000)
+    const recentTools = [...this.tools.values()].slice(-8)
+    const select = (outputSource: TurnOutputSource, text: string, truncated: boolean): TurnOutputReadResult => ({
+      text: text.slice(-MAX_CAPTURED_CHARS),
+      complete, startAfterSeq, lastReadSeq, pagesRead, outputSource,
+      ...(truncated || text.length > MAX_CAPTURED_CHARS ? { outputTruncated: true } : {}),
+      ...(progressText ? { progressText } : {}),
+      ...(recentTools.length ? { recentTools } : {}),
+    })
+
+    const final = joinedText(this.final)
+    if (final) return select("final_answer", final, this.final.some(segment => segment.truncated))
+    if (this.tail) {
+      const tail = this.tail.text.trim()
+      if (tail) return select("untagged_tail", tail, this.tail.truncated)
+    } else if (untagged) {
+      return select("untagged", untagged, this.untagged.truncated)
+    }
+    if (milestone) return select("milestone", milestone, this.milestones.some(segment => segment.truncated))
+    if (progress) return select("commentary", progress, commentary ? this.commentary.truncated : this.untagged.truncated)
+    if (ack) return select("ack", ack, this.ack.truncated)
+    return select("none", "", false)
+  }
 }
 
 /**
@@ -129,134 +229,8 @@ export async function readTurnAssistantOutput(
   let reachedTerminal = false
   let reachedEnd = false
 
-  const finalSegments: Array<{ messageId?: string; text: string; truncated: boolean }> = []
-  const milestoneSegments: Array<{ messageId?: string; text: string; truncated: boolean }> = []
-  let commentaryOut = ""
-  let commentaryTruncated = false
-  let ackOut = ""
-  let ackTruncated = false
-  let untaggedAll = ""
-  let untaggedAllTruncated = false
-  let untaggedTail = ""
-  let untaggedTailTruncated = false
-  let hadProcessBoundary = false
-  const toolOrder: string[] = []
-  const toolsById = new Map<string, TurnToolActivity>()
-
-  const recordTool = (toolCallId: string | undefined, title: string | undefined, status: string | undefined) => {
-    const key = toolCallId && toolCallId.trim() ? toolCallId.trim() : `tool-${toolOrder.length + 1}`
-    const existing = toolsById.get(key)
-    const nextTitle = title && title.trim() ? title.trim().slice(0, 160) : (existing?.title ?? "Tool execution")
-    const nextStatus = status && status.trim() ? status.trim() : (existing?.status ?? "in_progress")
-    if (!existing) toolOrder.push(key)
-    toolsById.set(key, { title: nextTitle, status: nextStatus })
-  }
-
-  const progressMeta = () => {
-    const recentTools = toolOrder.slice(-8).map(id => toolsById.get(id)!).filter(Boolean)
-    const milestoneLatest = milestoneSegments.map(s => s.text.trim()).filter(Boolean).join("\n\n").trim()
-    const commentaryTrimmed = commentaryOut.trim()
-    const ackTrimmed = ackOut.trim()
-    const untaggedAllTrimmed = untaggedAll.trim()
-    const progressText = (milestoneLatest || commentaryTrimmed || (hadProcessBoundary ? untaggedAllTrimmed : "") || ackTrimmed || untaggedAllTrimmed).slice(-2000)
-    return {
-      ...(progressText ? { progressText } : {}),
-      ...(recentTools.length ? { recentTools } : {}),
-    }
-  }
-
-  const appendSegment = (
-    list: Array<{ messageId?: string; text: string; truncated: boolean }>,
-    messageId: string | undefined,
-    chunk: string,
-  ) => {
-    const last = list.at(-1)
-    if (last && ((messageId && last.messageId === messageId) || (!messageId && !last.messageId))) {
-      const next = appendBoundedTail(last.text, chunk)
-      last.text = next.value
-      last.truncated = last.truncated || next.truncated
-    } else {
-      const next = appendBoundedTail("", chunk)
-      list.push({ messageId, text: next.value, truncated: next.truncated })
-    }
-  }
-
-  const selectBest = (complete: boolean): TurnOutputReadResult => {
-    const meta = progressMeta()
-    const finalText = finalSegments.map(s => s.text.trim()).filter(Boolean).join("\n\n").trim()
-    if (finalText) {
-      const truncated = finalSegments.some(s => s.truncated) || finalText.length > MAX_CAPTURED_CHARS
-      return {
-        text: finalText.slice(-MAX_CAPTURED_CHARS),
-        complete, startAfterSeq, lastReadSeq: cursor, pagesRead,
-        outputSource: "final_answer",
-        ...(truncated ? { outputTruncated: true } : {}),
-        ...meta,
-      }
-    }
-    const untaggedTailTrimmed = untaggedTail.trim()
-    const untaggedAllTrimmed = untaggedAll.trim()
-    if (hadProcessBoundary) {
-      // After an explicit process boundary (tool call, plan, permission, commentary, ack, milestone),
-      // ONLY untagged text produced AFTER the last boundary can serve as the concluding answer;
-      // pre-boundary opening text MUST NEVER be concatenated onto it or promoted as a final report.
-      if (untaggedTailTrimmed) {
-        const truncated = untaggedTailTruncated || untaggedTailTrimmed.length > MAX_CAPTURED_CHARS
-        return {
-          text: untaggedTailTrimmed.slice(-MAX_CAPTURED_CHARS),
-          complete, startAfterSeq, lastReadSeq: cursor, pagesRead,
-          outputSource: "untagged_tail",
-          ...(truncated ? { outputTruncated: true } : {}),
-          ...meta,
-        }
-      }
-    } else if (untaggedAllTrimmed) {
-      // Pure-text direct answer compatibility path (no tool/process boundary occurred).
-      const truncated = untaggedAllTruncated || untaggedAllTrimmed.length > MAX_CAPTURED_CHARS
-      return {
-        text: untaggedAllTrimmed.slice(-MAX_CAPTURED_CHARS),
-        complete, startAfterSeq, lastReadSeq: cursor, pagesRead,
-        outputSource: "untagged",
-        ...(truncated ? { outputTruncated: true } : {}),
-        ...meta,
-      }
-    }
-    const milestoneText = milestoneSegments.map(s => s.text.trim()).filter(Boolean).join("\n\n").trim()
-    if (milestoneText) {
-      const truncated = milestoneSegments.some(s => s.truncated) || milestoneText.length > MAX_CAPTURED_CHARS
-      return {
-        text: milestoneText.slice(-MAX_CAPTURED_CHARS),
-        complete, startAfterSeq, lastReadSeq: cursor, pagesRead,
-        outputSource: "milestone",
-        ...(truncated ? { outputTruncated: true } : {}),
-        ...meta,
-      }
-    }
-    const commentaryTrimmed = commentaryOut.trim()
-    const preBoundaryProgress = commentaryTrimmed || (hadProcessBoundary ? untaggedAllTrimmed : "")
-    if (preBoundaryProgress) {
-      const truncated = (commentaryTrimmed ? commentaryTruncated : untaggedAllTruncated) || preBoundaryProgress.length > MAX_CAPTURED_CHARS
-      return {
-        text: preBoundaryProgress.slice(-MAX_CAPTURED_CHARS),
-        complete, startAfterSeq, lastReadSeq: cursor, pagesRead,
-        outputSource: "commentary",
-        ...(truncated ? { outputTruncated: true } : {}),
-        ...meta,
-      }
-    }
-    const ackTrimmed = ackOut.trim()
-    if (ackTrimmed) {
-      const truncated = ackTruncated || ackTrimmed.length > MAX_CAPTURED_CHARS
-      return {
-        text: ackTrimmed.slice(-MAX_CAPTURED_CHARS),
-        complete, startAfterSeq, lastReadSeq: cursor, pagesRead,
-        outputSource: "ack",
-        ...(truncated ? { outputTruncated: true } : {}),
-        ...meta,
-      }
-    }
-    return { text: "", complete, startAfterSeq, lastReadSeq: cursor, pagesRead, outputSource: "none", ...meta }
-  }
+  const output = new TurnOutput()
+  const selectBest = (complete: boolean) => output.result(complete, startAfterSeq, cursor, pagesRead)
 
   while (pagesRead < maxPages) {
     if (throughSeq !== undefined && BigInt(cursor) >= throughSeq) {
@@ -279,65 +253,8 @@ export async function readTurnAssistantOutput(
         reachedEnd = true
         break
       }
-      if (event.kind === "acp" && event.turnId === turnId && "update" in event.payload) {
-        if ((!providerSessionId || event.payload.sessionId === providerSessionId) && !isSubagentNotification(event.payload)) {
-          const update = event.payload.update
-          if (update.sessionUpdate === "agent_message_chunk" && update.content.type === "text") {
-            const chunk = update.content.text
-            const tag = extractAcpChunkMeta(update)
-            if (tag.phase === "final_answer" || tag.purpose === "final_answer") {
-              appendSegment(finalSegments, tag.messageId, chunk)
-            } else if (tag.purpose === "ack") {
-              const next = appendBoundedTail(ackOut, chunk)
-              ackOut = next.value
-              ackTruncated = ackTruncated || next.truncated
-              hadProcessBoundary = true
-              untaggedTail = ""
-              untaggedTailTruncated = false
-            } else if (tag.phase === "commentary" || tag.purpose === "activity") {
-              const next = appendBoundedTail(commentaryOut, chunk)
-              commentaryOut = next.value
-              commentaryTruncated = commentaryTruncated || next.truncated
-              hadProcessBoundary = true
-              untaggedTail = ""
-              untaggedTailTruncated = false
-            } else if (tag.purpose === "milestone") {
-              appendSegment(milestoneSegments, tag.messageId, chunk)
-              hadProcessBoundary = true
-              untaggedTail = ""
-              untaggedTailTruncated = false
-            } else {
-              const nextAll = appendBoundedTail(untaggedAll, chunk)
-              untaggedAll = nextAll.value
-              untaggedAllTruncated = untaggedAllTruncated || nextAll.truncated
-              const nextTail = appendBoundedTail(untaggedTail, chunk)
-              untaggedTail = nextTail.value
-              untaggedTailTruncated = untaggedTailTruncated || nextTail.truncated
-            }
-          } else if (
-            update.sessionUpdate === "tool_call"
-            || update.sessionUpdate === "tool_call_update"
-            || update.sessionUpdate === "plan"
-          ) {
-            if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") {
-              recordTool(
-                update.toolCallId || undefined,
-                update.title ?? undefined,
-                update.status ?? undefined,
-              )
-            }
-            hadProcessBoundary = true
-            untaggedTail = ""
-            untaggedTailTruncated = false
-          }
-        }
-      } else if (event.kind === "permission" || event.kind === "elicitation") {
-        if (event.turnId === turnId) {
-          hadProcessBoundary = true
-          untaggedTail = ""
-          untaggedTailTruncated = false
-        }
-      } else if (event.kind === "turn") {
+      if (event.turnId === turnId) output.accept(event, providerSessionId)
+      if (event.kind === "turn") {
         const payload = event.payload as AgentTurn
         if (payload.id === turnId && !activeTurn(payload)) {
           reachedTerminal = true
@@ -358,7 +275,7 @@ export async function readTurnAssistantOutput(
   return selectBest(reachedTerminal || (!options.requireTerminal && reachedEnd))
 }
 
-export interface ControlEventsReadResult {
+interface ControlEventsReadResult {
   events: AgentEvent[]
   lastSeq: string
   complete: boolean
@@ -407,9 +324,9 @@ export async function readSessionControlEvents(
   }
 }
 
-export type TurnOwnershipKind = "owned_by_user" | "other_user" | "mixed_shared" | "missing_author"
+type TurnOwnershipKind = "owned_by_user" | "other_user" | "mixed_shared" | "missing_author"
 
-export interface TurnOwnership {
+interface TurnOwnership {
   kind: TurnOwnershipKind
   readable: boolean
   inputIds: string[]
@@ -445,20 +362,6 @@ export function inspectTurnOwnership(snapshot: AgentSnapshot, turnId: string | u
   return { kind: "other_user", readable: false, inputIds }
 }
 
-/** Extract user-visible assistant text for a specific turn, ignoring subagent streams and private reasoning. */
-export function extractTurnAssistantText(events: readonly AgentEvent[], turnId: string, providerSessionId?: string): string {
-  let out = ""
-  for (const event of events) {
-    if (event.kind !== "acp" || event.turnId !== turnId || !("update" in event.payload)) continue
-    if (providerSessionId && event.payload.sessionId !== providerSessionId) continue
-    if (isSubagentNotification(event.payload)) continue
-    const update = event.payload.update
-    if (update.sessionUpdate === "agent_message_chunk" && update.content.type === "text") {
-      out += update.content.text
-    }
-  }
-  return out.trim().slice(-16_000)
-}
 
 const PR_URL_RE = /https?:\/\/github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/pull\/(\d+)/giu
 const PR_QUALIFIED_RE = /\b([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)#(\d+)\b/gu
@@ -524,7 +427,7 @@ const objectiveTokens = (text: string) =>
  * Determine whether two Workers touching the same verified PR share the same deliverable/objective.
  * Distinct tasks on the same PR (e.g. docs vs flaky test) keep separate references and are not merged.
  */
-export function objectivesCompatible(a: string, b: string): boolean {
+function objectivesCompatible(a: string, b: string): boolean {
   const left = a.trim().toLocaleLowerCase()
   const right = b.trim().toLocaleLowerCase()
   if (!left || !right) return true
@@ -578,7 +481,7 @@ export function matchCrossWorkerEvidence(params: {
 }
 
 /** Normalize transient IDs/timestamps/line numbers so repeated identical errors map to one issue key. */
-export function normalizeErrorFingerprint(error: string): string {
+function normalizeErrorFingerprint(error: string): string {
   const normalized = error
     .toLocaleLowerCase()
     .replace(/\b[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}\b/gu, "<uuid>")
@@ -589,7 +492,7 @@ export function normalizeErrorFingerprint(error: string): string {
   return createHash("sha256").update(normalized).digest("hex").slice(0, 16)
 }
 
-export interface ProgressEvaluation {
+interface ProgressEvaluation {
   state: "attention" | "progressing" | "idle" | "repeated_failure" | "stalled"
   issueKey?: string
   repeatCount?: number

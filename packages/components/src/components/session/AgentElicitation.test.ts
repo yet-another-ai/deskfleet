@@ -143,7 +143,7 @@ test.each(["decline", "cancel"] as const)("%s sends no draft content, and disabl
   await view.get("form").trigger("submit")
   expect(respond).toHaveBeenCalledTimes(1)
   await view.setProps({ disabled: false })
-  store.operations["lost"] = { operationId: "lost", sessionId: "30", method: "_deskfleet/elicitation/respond", params: { elicitationId: "80" }, error: "Lost response" }
+  store.operations["lost"] = { operationId: "lost", sessionId: "30", method: "_deskfleet/elicitation/respond", params: { operationId: "lost", sessionId: "30", elicitationId: "80", response: { action } }, error: "Lost response" }
   await flushPromises()
   expect(view.get('[data-testid="elicitation-submit"]').attributes("disabled")).toBeDefined()
   expect(view.text()).toContain("operation result needs to be checked")

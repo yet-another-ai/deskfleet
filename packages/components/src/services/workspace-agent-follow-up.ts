@@ -82,11 +82,11 @@ export function getClientInstallationId(): string {
 }
 
 export function getStoredFollowUpState(scope: FollowUpScope): StoredFollowUpMachineState | undefined {
-  return readRecord<StoredFollowUpMachineState>(FOLLOW_UP_STATE_KEY)[scopeKey(scope)]
+  return machineStates.get(scope)
 }
 
 export function getPendingFollowUpRevocation(scope: FollowUpScope): StoredPendingRevocation | undefined {
-  return readRecord<StoredPendingRevocation>(FOLLOW_UP_PENDING_REVOCATIONS_KEY)[scopeKey(scope)]
+  return revocations.get(scope)
 }
 
 export function hasPendingFollowUpRevocation(scope: FollowUpScope): boolean {
@@ -95,46 +95,33 @@ export function hasPendingFollowUpRevocation(scope: FollowUpScope): boolean {
 
 /** True iff this installation currently holds an enabled grant for `scope` with no pending revocation. */
 export function hasActiveGrantForInstallation(scope: FollowUpScope): boolean {
-  const key = scopeKey(scope)
-  if (readRecord<StoredPendingRevocation>(FOLLOW_UP_PENDING_REVOCATIONS_KEY)[key]) return false
-  return !!readRecord<StoredFollowUpGrant>(FOLLOW_UP_GRANTS_KEY)[key]
+  return !revocations.get(scope) && !!installationGrants.get(scope)
 }
 
-function saveMachineState(scope: FollowUpScope, value: StoredFollowUpMachineState): void {
-  const map = readRecord<StoredFollowUpMachineState>(FOLLOW_UP_STATE_KEY)
-  map[scopeKey(scope)] = value
-  writeRecord(FOLLOW_UP_STATE_KEY, map)
-}
-
-function saveGrant(scope: FollowUpScope, grant: StoredFollowUpGrant): void {
-  const map = readRecord<StoredFollowUpGrant>(FOLLOW_UP_GRANTS_KEY)
-  map[scopeKey(scope)] = grant
-  writeRecord(FOLLOW_UP_GRANTS_KEY, map)
-}
-
-function removeGrant(scope: FollowUpScope): void {
-  const map = readRecord<StoredFollowUpGrant>(FOLLOW_UP_GRANTS_KEY)
-  const key = scopeKey(scope)
-  if (key in map) {
-    delete map[key]
-    writeRecord(FOLLOW_UP_GRANTS_KEY, map)
+function scopedRecords<T>(storageKey: string) {
+  // Re-read on each access. Other windows can change grants and revocations.
+  const all = () => readRecord<T>(storageKey)
+  return {
+    all,
+    get: (scope: FollowUpScope) => all()[scopeKey(scope)],
+    set(scope: FollowUpScope, value: T) {
+      const records = all()
+      records[scopeKey(scope)] = value
+      writeRecord(storageKey, records)
+    },
+    remove(scope: FollowUpScope) {
+      const records = all()
+      const key = scopeKey(scope)
+      if (!(key in records)) return
+      delete records[key]
+      writeRecord(storageKey, records)
+    },
   }
 }
 
-function savePendingRevocation(scope: FollowUpScope, pending: StoredPendingRevocation): void {
-  const map = readRecord<StoredPendingRevocation>(FOLLOW_UP_PENDING_REVOCATIONS_KEY)
-  map[scopeKey(scope)] = pending
-  writeRecord(FOLLOW_UP_PENDING_REVOCATIONS_KEY, map)
-}
-
-function removePendingRevocation(scope: FollowUpScope): void {
-  const map = readRecord<StoredPendingRevocation>(FOLLOW_UP_PENDING_REVOCATIONS_KEY)
-  const key = scopeKey(scope)
-  if (key in map) {
-    delete map[key]
-    writeRecord(FOLLOW_UP_PENDING_REVOCATIONS_KEY, map)
-  }
-}
+const machineStates = scopedRecords<StoredFollowUpMachineState>(FOLLOW_UP_STATE_KEY)
+const installationGrants = scopedRecords<StoredFollowUpGrant>(FOLLOW_UP_GRANTS_KEY)
+const revocations = scopedRecords<StoredPendingRevocation>(FOLLOW_UP_PENDING_REVOCATIONS_KEY)
 
 /**
  * Clear ONLY non-authoritative account UI cache on sign-out.
@@ -143,7 +130,7 @@ function removePendingRevocation(scope: FollowUpScope): void {
  * completely isolated from other accounts.
  */
 export function clearFollowUpCacheForAccount(serverUrl: string | undefined, userId: string | undefined): void {
-  const map = readRecord<StoredFollowUpMachineState>(FOLLOW_UP_STATE_KEY)
+  const map = machineStates.all()
   let changed = false
   for (const key of Object.keys(map)) {
     const parsed = parseScopeKey(key)
@@ -153,6 +140,18 @@ export function clearFollowUpCacheForAccount(serverUrl: string | undefined, user
     }
   }
   if (changed) writeRecord(FOLLOW_UP_STATE_KEY, map)
+}
+
+function confirmRevocation(scope: FollowUpScope, installationId: string, receipt: FollowUpAuthReceipt): void {
+  revocations.remove(scope)
+  installationGrants.remove(scope)
+  machineStates.set(scope, {
+    installationId,
+    knownAuthVersion: receipt.authVersion,
+    authorized: receipt.authorized,
+    deviceAuthorized: false,
+    lastConfirmedAt: new Date().toISOString(),
+  })
 }
 
 function installationEnabledInReceipt(receipt: FollowUpAuthReceipt, installationId: string): boolean {
@@ -180,28 +179,20 @@ export async function syncAndFlushPendingRevocation(
       installationId: pending.installationId,
       expectedAuthVersion: latest.authVersion,
     })
-    removePendingRevocation(scope)
-    removeGrant(scope)
-    saveMachineState(scope, {
-      installationId,
-      knownAuthVersion: receipt.authVersion,
-      authorized: receipt.authorized,
-      deviceAuthorized: false,
-      lastConfirmedAt: new Date().toISOString(),
-    })
+    confirmRevocation(scope, installationId, receipt)
     return receipt
   }
   const deviceAuthorized = installationEnabledInReceipt(latest, installationId)
   if (deviceAuthorized) {
-    saveGrant(scope, {
+    installationGrants.set(scope, {
       installationId,
       knownAuthVersion: latest.authVersion,
-      grantedAt: readRecord<StoredFollowUpGrant>(FOLLOW_UP_GRANTS_KEY)[scopeKey(scope)]?.grantedAt ?? new Date().toISOString(),
+      grantedAt: installationGrants.get(scope)?.grantedAt ?? new Date().toISOString(),
     })
   } else {
-    removeGrant(scope)
+    installationGrants.remove(scope)
   }
-  saveMachineState(scope, {
+  machineStates.set(scope, {
     installationId,
     knownAuthVersion: latest.authVersion,
     authorized: latest.authorized,
@@ -211,52 +202,21 @@ export async function syncAndFlushPendingRevocation(
   return latest
 }
 
-/** Explicitly enable background follow-up for this installation on the target execution machine. */
-export async function enableFollowUpOnMachine(
-  api: SuperAgentApi | undefined,
-  scope: FollowUpScope,
-  info: { deviceLabel?: string; platform?: string; machineName?: string } = {},
-): Promise<FollowUpAuthReceipt> {
-  if (!api) throw new Error("Target machine does not support proactive background follow-up")
-  const installationId = getClientInstallationId()
-  // Always sync latest authVersion before enabling; flush any pending revocation first.
-  const synced = await syncAndFlushPendingRevocation(api, scope)
-  const receipt = await api.followUpAuth({
-    action: "enable",
-    installationId,
-    deviceLabel: info.deviceLabel,
-    platform: info.platform,
-    expectedAuthVersion: synced?.authVersion,
-  })
-  const now = new Date().toISOString()
-  if (receipt.status !== "stale_ignored" && receipt.authorized) {
-    removePendingRevocation(scope)
-    saveGrant(scope, {
-      installationId,
-      knownAuthVersion: receipt.authVersion,
-      grantedAt: now,
-      ...(info.machineName ? { machineName: info.machineName } : {}),
-    })
-  }
-  saveMachineState(scope, {
-    installationId,
-    knownAuthVersion: receipt.authVersion,
-    authorized: receipt.authorized,
-    deviceAuthorized: receipt.status !== "stale_ignored" && receipt.authorized,
-    lastConfirmedAt: now,
-  })
-  return receipt
+interface DeviceInfo { deviceLabel?: string; platform?: string; machineName?: string }
+
+export function enableFollowUpOnMachine(api: SuperAgentApi | undefined, scope: FollowUpScope, info: DeviceInfo = {}) {
+  return enableOnMachine(api, scope, info, "follow-up")
 }
 
-/**
- * Enable unified Super Agent session + schedule takeover ("让super agent 接管所有会话") on the
- * target execution machine, completing required background authorization in the same step.
- * Never records an active grant if authorization fails or is rejected as stale.
- */
-export async function enableTakeoverOnMachine(
+export function enableTakeoverOnMachine(api: SuperAgentApi | undefined, scope: FollowUpScope, info: DeviceInfo = {}) {
+  return enableOnMachine(api, scope, info, "takeover")
+}
+
+async function enableOnMachine(
   api: SuperAgentApi | undefined,
   scope: FollowUpScope,
-  info: { deviceLabel?: string; platform?: string; machineName?: string } = {},
+  info: DeviceInfo,
+  mode: "follow-up" | "takeover",
 ): Promise<FollowUpAuthReceipt> {
   if (!api) throw new Error("Target machine does not support proactive background follow-up")
   const installationId = getClientInstallationId()
@@ -267,24 +227,25 @@ export async function enableTakeoverOnMachine(
     deviceLabel: info.deviceLabel,
     platform: info.platform,
     expectedAuthVersion: synced?.authVersion,
-    takeoverAllSessions: true,
+    ...(mode === "takeover" && { takeoverAllSessions: true }),
   })
   const now = new Date().toISOString()
-  const active = receipt.status !== "stale_ignored" && receipt.authorized && receipt.summary?.takeoverAllSessions === true
-  if (active) {
-    removePendingRevocation(scope)
-    saveGrant(scope, {
+  const deviceAuthorized = receipt.status !== "stale_ignored" && receipt.authorized
+  // A takeover needs confirmation of both the device grant and the machine-wide setting.
+  if (deviceAuthorized && (mode === "follow-up" || receipt.summary?.takeoverAllSessions === true)) {
+    revocations.remove(scope)
+    installationGrants.set(scope, {
       installationId,
       knownAuthVersion: receipt.authVersion,
       grantedAt: now,
       ...(info.machineName ? { machineName: info.machineName } : {}),
     })
   }
-  saveMachineState(scope, {
+  machineStates.set(scope, {
     installationId,
     knownAuthVersion: receipt.authVersion,
     authorized: receipt.authorized,
-    deviceAuthorized: receipt.status !== "stale_ignored" && receipt.authorized,
+    deviceAuthorized,
     lastConfirmedAt: now,
   })
   return receipt
@@ -301,7 +262,7 @@ export async function disableTakeoverOnMachine(
     action: "configure",
     takeoverAllSessions: false,
   })
-  saveMachineState(scope, {
+  machineStates.set(scope, {
     installationId,
     knownAuthVersion: receipt.authVersion,
     authorized: receipt.authorized,
@@ -319,21 +280,21 @@ export async function disableTakeoverOnMachine(
 export async function disableFollowUpOnMachine(
   api: SuperAgentApi | undefined,
   scope: FollowUpScope,
-  info: { deviceLabel?: string; platform?: string; machineName?: string } = {},
+  info: DeviceInfo = {},
 ): Promise<{ confirmed: boolean; receipt?: FollowUpAuthReceipt }> {
   const installationId = getClientInstallationId()
   const prior = getStoredFollowUpState(scope)
-  const priorGrant = readRecord<StoredFollowUpGrant>(FOLLOW_UP_GRANTS_KEY)[scopeKey(scope)]
+  const priorGrant = installationGrants.get(scope)
   const knownAuthVersion = Math.max(prior?.knownAuthVersion ?? 0, priorGrant?.knownAuthVersion ?? 0)
   const now = new Date().toISOString()
-  removeGrant(scope)
-  savePendingRevocation(scope, {
+  installationGrants.remove(scope)
+  revocations.set(scope, {
     installationId,
     knownAuthVersion,
     requestedAt: now,
     ...(info.machineName ?? priorGrant?.machineName ? { machineName: info.machineName ?? priorGrant?.machineName } : {}),
   })
-  saveMachineState(scope, {
+  machineStates.set(scope, {
     installationId,
     knownAuthVersion,
     authorized: false,
@@ -347,15 +308,7 @@ export async function disableFollowUpOnMachine(
       deviceLabel: info.deviceLabel,
       platform: info.platform,
     })
-    removePendingRevocation(scope)
-    removeGrant(scope)
-    saveMachineState(scope, {
-      installationId,
-      knownAuthVersion: receipt.authVersion,
-      authorized: receipt.authorized,
-      deviceAuthorized: false,
-      lastConfirmedAt: new Date().toISOString(),
-    })
+    confirmRevocation(scope, installationId, receipt)
     return { confirmed: true, receipt }
   } catch {
     // Keep pending revocation durably persisted until the execution machine confirms on reconnect.
@@ -371,9 +324,9 @@ export async function revokeAllFollowUpOnMachine(
   if (!api) throw new Error("Target machine does not support proactive background follow-up")
   const installationId = getClientInstallationId()
   const receipt = await api.followUpAuth({ action: "revoke_all", installationId })
-  removePendingRevocation(scope)
-  removeGrant(scope)
-  saveMachineState(scope, {
+  revocations.remove(scope)
+  installationGrants.remove(scope)
+  machineStates.set(scope, {
     installationId,
     knownAuthVersion: receipt.authVersion,
     authorized: false,
@@ -388,7 +341,7 @@ export function listPendingRevocationsForAccount(
   serverUrl: string | undefined,
   userId: string | undefined,
 ): { scope: FollowUpScope; pending: StoredPendingRevocation }[] {
-  const map = readRecord<StoredPendingRevocation>(FOLLOW_UP_PENDING_REVOCATIONS_KEY)
+  const map = revocations.all()
   const out: { scope: FollowUpScope; pending: StoredPendingRevocation }[] = []
   for (const [key, pending] of Object.entries(map)) {
     const scope = parseScopeKey(key)
@@ -404,8 +357,8 @@ export function listAuthorizedFollowUpScopes(
   serverUrl: string | undefined,
   userId: string | undefined,
 ): { scope: FollowUpScope; grant?: StoredFollowUpGrant; pending?: StoredPendingRevocation }[] {
-  const grants = readRecord<StoredFollowUpGrant>(FOLLOW_UP_GRANTS_KEY)
-  const pendings = readRecord<StoredPendingRevocation>(FOLLOW_UP_PENDING_REVOCATIONS_KEY)
+  const grants = installationGrants.all()
+  const pendings = revocations.all()
   const keys = new Set([...Object.keys(grants), ...Object.keys(pendings)])
   const out: { scope: FollowUpScope; grant?: StoredFollowUpGrant; pending?: StoredPendingRevocation }[] = []
   for (const key of keys) {
@@ -448,12 +401,8 @@ export async function revokeAllScopesForInstallation(options: {
       teamId: extra.teamId,
       machineId: extra.machineId,
     }
-    if (!normalized.machineId && !normalized.teamId) {
-      // Standalone single-machine fallback without account/team context
-      scopesByKey.set(scopeKey(normalized), normalized)
-    } else if (normalized.machineId) {
-      scopesByKey.set(scopeKey(normalized), normalized)
-    }
+    // Standalone use has neither a Team nor a Machine.
+    if (normalized.machineId || !normalized.teamId) scopesByKey.set(scopeKey(normalized), normalized)
   }
 
   const results = await Promise.all([...scopesByKey.values()].map(async scope => {
@@ -496,7 +445,6 @@ export async function flushPendingRevocationsForAccount(options: {
   resolveApi: FollowUpApiResolver
 }): Promise<{ scope: FollowUpScope; confirmed: boolean; receipt?: FollowUpAuthReceipt }[]> {
   const pendings = listPendingRevocationsForAccount(options.serverUrl, options.userId)
-  if (!pendings.length) return []
   return Promise.all(pendings.map(async ({ scope }) => {
     let handle: FollowUpApiHandle | undefined
     try {
