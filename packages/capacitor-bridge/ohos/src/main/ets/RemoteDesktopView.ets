@@ -1,5 +1,5 @@
 import { common } from '@kit.AbilityKit';
-import { InputType, KeyboardAvoidMode, window } from '@kit.ArkUI';
+import { KeyboardAvoidMode, window } from '@kit.ArkUI';
 import { deviceInfo, pasteboard } from '@kit.BasicServicesKit';
 import {
   viewerAttachControls,

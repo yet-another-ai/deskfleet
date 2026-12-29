@@ -29,7 +29,7 @@ use crate::renderer::NativeWindow;
 use crate::renderer::{PhysicalSize, Renderer};
 use crate::rotation::{VideoRotation, forward_point, rotated_dimensions};
 use crate::session::Frames;
-use crate::touch_gesture::{GestureAction, TouchConfig, TouchContact, TouchGesture};
+use crate::touch_gesture::{GestureAction, TouchConfig, TouchContact, TouchFrame, TouchGesture};
 use crate::zoom::{self, Zoom};
 use crate::{Error, WindowEvent};
 use crate::{input_queue, mobile_render};
@@ -380,15 +380,15 @@ impl AndroidViewer {
                 flags,
             } => {
                 let slice = &contacts[..usize::from(count.min(3))];
-                let actions = self.gestures.update(
-                    slice,
+                let actions = self.gestures.update(TouchFrame {
+                    contacts: slice,
                     cancelled,
                     density,
-                    TouchConfig::from_flags(flags),
-                    self.control,
-                    self.zoom.scale() > 1.,
-                    Instant::now(),
-                );
+                    config: TouchConfig::from_flags(flags),
+                    control: self.control,
+                    zoomed: self.zoom.scale() > 1.,
+                    now: Instant::now(),
+                });
                 self.apply_gesture_actions(actions)?;
             }
             RenderCommand::TouchReset => {
