@@ -1,3 +1,4 @@
+import { Deferred } from "@deskfleet/client/core/deferred"
 /** All motion times are seconds; velocity is position units per second. */
 export interface SpringOptions {
   duration?: number
@@ -142,12 +143,11 @@ export function animateSpring(
   let frame: number | undefined
   let lastTime = 0
   let completed = false
-  let resolveFinished: () => void = () => {}
-  let finished = new Promise<void>(resolve => { resolveFinished = resolve })
+  let finished = new Deferred()
 
   function finish(): void {
     completed = true
-    resolveFinished()
+    finished.resolve()
   }
   function stopFrame(): void {
     if (frame !== undefined) cancelAnimationFrame(frame)
@@ -167,7 +167,7 @@ export function animateSpring(
     if (frame !== undefined) return
     if (completed) {
       completed = false
-      finished = new Promise<void>(resolve => { resolveFinished = resolve })
+      finished = new Deferred()
     }
     lastTime = performance.now()
     frame = requestAnimationFrame(step)
@@ -178,7 +178,7 @@ export function animateSpring(
   schedule()
   return {
     spring,
-    get finished() { return finished },
+    get finished() { return finished.promise },
     cancel(): void { stopFrame(); spring.pause(); finish() },
     pause(): void { stopFrame(); spring.pause() },
     resume(): void { spring.resume(); schedule() },

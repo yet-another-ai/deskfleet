@@ -1,3 +1,4 @@
+import { Deferred } from "./core/deferred.ts"
 import { DesktopInputUnavailableError, offerDesktopInput, selectDesktopInput } from "@deskfleet/protocol/desktop-input"
 import type { CentralApi } from "./central.ts"
 import { createDesktopLiveSettings, type DesktopLiveSettings } from "./desktop-live-settings.ts"
@@ -69,8 +70,7 @@ export function openNativeDesktopAttempt(
     },
     onError: fail,
   })
-  let resolveReady!: () => void, rejectReady!: (error: Error) => void
-  const ready = new Promise<void>((resolve, reject) => { resolveReady = resolve; rejectReady = reject })
+  const { promise: ready, resolve: resolveReady, reject: rejectReady } = new Deferred()
   void ready.catch(() => {})
   let startup = setTimeout(() => fail(new Error("Native desktop connection timed out")), PEER_SETUP_TIMEOUT_MS)
 

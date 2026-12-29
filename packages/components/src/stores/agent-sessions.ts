@@ -1,3 +1,4 @@
+import { Deferred } from "@deskfleet/client/core/deferred"
 import { useConversationCache } from "../services/conversation-cache.ts"
 import { previewSessionLimit, useMachinePreview, type SidebarSession } from "../services/machine-preview.ts"
 import type { CatalogSnapshot } from "@deskfleet/client/catalog"
@@ -429,7 +430,7 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
     // Subscription, replica and actionable control reads still own completion.
     const target = maxSequence(current.snapshotSeq, journalTail(id))!
     const live = (repair === "page" || (repair === "live" && current.historySeq === current.snapshotSeq)) && sequenceCompare(target, current.historySeq) > 0
-      ? Promise.withResolvers<void>() : undefined
+      ? new Deferred() : undefined
     const stop = live && watch(() => current.historySeq, seq => {
       if (!active() || seq !== current.snapshotSeq || seq !== journalTail(id) || sequenceCompare(seq, target) < 0) return
       caughtUp = true

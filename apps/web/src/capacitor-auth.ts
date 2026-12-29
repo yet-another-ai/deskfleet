@@ -1,3 +1,4 @@
+import { Deferred } from "@deskfleet/client/core/deferred"
 import { App as CapApp } from "@capacitor/app"
 import { Capacitor } from "@capacitor/core"
 import { DeskFleetBridge } from "@deskfleet/capacitor-bridge"
@@ -86,12 +87,7 @@ async function authorizeCapacitor(client: HttpCentralClient): Promise<void> {
     return
   }
 
-  let complete!: (code: string) => void
-  let fail!: (error: Error) => void
-  const codePromise = new Promise<string>((resolve, reject) => {
-    complete = resolve
-    fail = reject
-  })
+  const { promise: codePromise, resolve: complete, reject: fail } = new Deferred<string>()
   void codePromise.catch(() => {})
 
   const handle = await CapApp.addListener("appUrlOpen", ({ url }) => {

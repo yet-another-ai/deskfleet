@@ -1,3 +1,4 @@
+import { Deferred } from "@deskfleet/client/core/deferred"
 import { animateSpring, type SpringAnimation } from "./spring.ts"
 import { scrollSpring, type SpringScroll } from "./spring-scroll.ts"
 
@@ -40,8 +41,7 @@ export function consumeSentMessageTransition(entry: HTMLElement | null | undefin
   let cancelled = false
   let scroll: SpringScroll | undefined
   let morph: SentMessageTransition | undefined
-  let resolveFinished: () => void = () => {}
-  const finished = new Promise<void>(resolve => { resolveFinished = resolve })
+  const { promise: finished, resolve: resolveFinished } = new Deferred()
 
   function start(): void {
     entry!.style.opacity = previousOpacity

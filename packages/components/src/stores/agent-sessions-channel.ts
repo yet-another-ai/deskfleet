@@ -1,3 +1,4 @@
+import { Deferred } from "@deskfleet/client/core/deferred"
 import type { AgentSignalingApi } from "@deskfleet/client/agent"
 import type { AgentMethod, AgentMethods } from "@deskfleet/protocol/agent"
 import type { GitChangedNotification } from "@deskfleet/protocol/git"
@@ -69,7 +70,7 @@ export function useAgentSessionChannel({ api, isDisposed, stateChanged, notifica
   function initialize(): Promise<void> {
     if (initialized) return initialized
     // call() connects synchronously and can wake another reader before it returns.
-    const attempt = Promise.withResolvers<void>()
+    const attempt = new Deferred()
     initialized = attempt.promise
     void client.call<void>("initialize", {
       protocolVersion: 1, clientInfo: { name: "deskfleet", title: "DeskFleet", version: "0.39.3" }, clientCapabilities: {},

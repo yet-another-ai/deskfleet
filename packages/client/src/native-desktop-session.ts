@@ -1,3 +1,4 @@
+import { Deferred } from "./core/deferred.ts"
 import type { DesktopInputProtocol } from "@deskfleet/protocol/desktop-input"
 import type { CentralApi } from "./central.ts"
 import type { DesktopErrorReason, IceCandidate, VideoCodec } from "./desktop-media.ts"
@@ -101,10 +102,8 @@ export function openNativeDesktopSession(
     ...(request.locale ? { locale: request.locale } : {}),
     ...(request.theme ? { theme: request.theme } : {}),
   }
-  let resolveOpened!: () => void, rejectOpened!: (error: Error) => void
-  let resolveReady!: () => void, rejectReady!: (error: Error) => void
-  const opened = new Promise<void>((resolve, reject) => { resolveOpened = resolve; rejectOpened = reject })
-  const ready = new Promise<void>((resolve, reject) => { resolveReady = resolve; rejectReady = reject })
+  const { promise: opened, resolve: resolveOpened, reject: rejectOpened } = new Deferred()
+  const { promise: ready, resolve: resolveReady, reject: rejectReady } = new Deferred()
   void opened.catch(() => {})
   void ready.catch(() => {})
   const openingTimeout = setTimeout(() => fatal(new Error("Native desktop window startup timed out")), PEER_SETUP_TIMEOUT_MS)

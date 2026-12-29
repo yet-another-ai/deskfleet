@@ -1,3 +1,4 @@
+import { Deferred } from "./core/deferred.ts"
 import type { DesktopEvent, IceCandidate, TerminalOffer } from "@deskfleet/protocol/control"
 import { DataChannelErrorEvent, type DataChannel } from "./data-channel.ts"
 import { bufferIceCandidates, createPeerDisconnectGuard, PEER_SETUP_TIMEOUT_MS } from "./peer-lifecycle.ts"
@@ -30,10 +31,7 @@ interface ChannelProtocol<S extends ChannelSession> {
   reportRelayAfterOpen?: boolean
 }
 
-interface Attempt<S> {
-  ready: Promise<void>
-  resolve(): void
-  reject(error: Error): void
+interface Attempt<S> extends Deferred {
   setupTimeout?: ReturnType<typeof setTimeout>
   dispose?(): void
   session?: S
@@ -51,17 +49,15 @@ export class MessageChannelConnection<S extends ChannelSession> {
   }
 
   get current(): S | undefined { return this.#attempt?.session }
-  get ready(): Promise<void> | undefined { return this.#attempt?.ready }
+  get ready(): Promise<void> | undefined { return this.#attempt?.promise }
 
   connect(): Promise<void> {
-    if (this.#attempt) return this.#attempt.ready
-    let resolve!: () => void, reject!: (error: Error) => void
-    const ready = new Promise<void>((yes, no) => { resolve = yes; reject = no })
-    const attempt = { ready, resolve, reject }
+    if (this.#attempt) return this.#attempt.promise
+    const attempt: Attempt<S> = new Deferred()
     this.#attempt = attempt
     this.#protocol.state("connecting")
     void this.#open(attempt).catch(error => this.#end(attempt, error instanceof Error ? error : new Error(String(error)), true))
-    return ready
+    return attempt.promise
   }
 
   async #open(attempt: Attempt<S>): Promise<void> {

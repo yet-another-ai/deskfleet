@@ -1,3 +1,4 @@
+import { Deferred } from "./core/deferred.ts"
 import type { Machine } from "./central.ts"
 
 type Status = Pick<Machine, "id" | "online">
@@ -6,18 +7,9 @@ const PROBE_WAIT_MS = 5_000
 
 function recovering(): Error { return new Error("Connection is recovering. Try again once reconnected.") }
 
-class Pending {
-  resolve!: () => void
-  reject!: (error: unknown) => void
-  readonly promise = new Promise<void>((resolve, reject) => {
-    this.resolve = resolve
-    this.reject = reject
-  })
-}
-
 class Roster {
   readonly controller = new AbortController()
-  readonly ready = new Pending()
+  readonly ready = new Deferred()
   readonly #pending = new Map<string, boolean>()
   online?: Map<string, boolean>
   stale = false
@@ -40,7 +32,7 @@ class Roster {
  * proof of life, while previously authorized peers continue independently. */
 export class MachineAdmission {
   readonly #read: ReadRoster
-  #link: "down" | "ready" | Pending = "down"
+  #link: "down" | "ready" | Deferred = "down"
   // Initial API-only clients need no roster until the first recovery.
   #rosters?: Map<string, Roster>
 
@@ -58,12 +50,12 @@ export class MachineAdmission {
 
   resume(): void {
     // Overlapping wake events share waiters until the latest probe settles.
-    if (this.#link === "ready") this.#link = new Pending()
+    if (this.#link === "ready") this.#link = new Deferred()
     this.#invalidate()
   }
 
   disconnect(): void {
-    if (this.#link instanceof Pending) this.#link.resolve()
+    if (this.#link instanceof Deferred) this.#link.resolve()
     this.#link = "down"
     this.#invalidate()
   }
@@ -71,7 +63,7 @@ export class MachineAdmission {
   /** Only a transition from down needs a public connection event. */
   ready(): boolean {
     const reconnected = this.#link === "down"
-    if (this.#link instanceof Pending) this.#link.resolve()
+    if (this.#link instanceof Deferred) this.#link.resolve()
     this.#link = "ready"
     return reconnected
   }
@@ -91,7 +83,7 @@ export class MachineAdmission {
       timer = setTimeout(() => reject(recovering()), PROBE_WAIT_MS)
     })
     try {
-      while (this.#link instanceof Pending) await Promise.race([this.#link.promise, timeout])
+      while (this.#link instanceof Deferred) await Promise.race([this.#link.promise, timeout])
     } finally { clearTimeout(timer) }
   }
 
@@ -110,7 +102,7 @@ export class MachineAdmission {
 
   async admit(teamId: string, machineId: string): Promise<() => void> {
     if (!this.#rosters) return () => { if (this.#rosters) throw recovering() }
-    if (this.#link instanceof Pending) await this.#waitForProbe()
+    if (this.#link instanceof Deferred) await this.#waitForProbe()
     if (this.#link !== "ready") throw recovering()
 
     const roster = this.#roster(teamId, this.#rosters)

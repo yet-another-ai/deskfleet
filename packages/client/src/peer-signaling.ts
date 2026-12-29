@@ -1,3 +1,4 @@
+import { Deferred } from "./core/deferred.ts"
 import type { CentralApi, PeerGrant } from "./central.ts"
 import type { IceCandidate } from "./desktop-media.ts"
 import { bindIceCandidate, bufferIceCandidates, createPeerDisconnectGuard, PEER_SETUP_TIMEOUT_MS } from "./peer-lifecycle.ts"
@@ -50,8 +51,7 @@ export async function connectSignaledPeer<P extends SignaledPeer>(
   const remoteIce = bufferIceCandidates(candidate => peer!.candidate(bindIceCandidate(candidate, remoteSdp)), fail)
   const disconnects = createPeerDisconnectGuard(() => transportFailed(new Error(`${label} peer disconnected`)))
   const setup = setTimeout(() => transportFailed(new Error(`${label} connection timed out`)), PEER_SETUP_TIMEOUT_MS)
-  let resolve!: (peer: P) => void, reject!: (reason: unknown) => void
-  const ready = new Promise<P>((yes, no) => { resolve = yes; reject = no })
+  const { promise: ready, resolve, reject } = new Deferred<P>()
 
   function close(error = new Error(`${label} connection is closed`)): Promise<void> {
     if (closed) return closing ?? Promise.resolve()
