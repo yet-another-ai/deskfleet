@@ -686,7 +686,7 @@ test("directory schedules skip when a sibling schedule already claimed the Works
   const firstRun = f.scheduler.handle("scheduleRun", { scheduleId: first.id }, actor) as Promise<ScheduleRun>
   await until(async () => {
     const listed = await f.list()
-    return listed.find(task => task.id === first.id)?.runs.some(run => run.state === "claimed" || run.state === "running") === true
+    return listed.find(task => task.id === first.id)?.runs.some(run => run.state === "claimed") === true
   }, "first schedule claim")
   const skipped = await f.scheduler.handle("scheduleRun", { scheduleId: second.id }, actor) as ScheduleRun
   assert.equal(skipped.state, "skipped")
@@ -694,6 +694,21 @@ test("directory schedules skip when a sibling schedule already claimed the Works
   releaseCreate()
   const finished = await firstRun
   assert.equal(finished.state, "running", finished.error)
+})
+
+test("sibling idle running runs do not block later directory schedules", async t => {
+  const f = await fixture(t)
+  const first = await f.create({ title: "First", trigger: { kind: "manual" } })
+  const second = await f.create({ title: "Second", trigger: { kind: "manual" } })
+  const firstRun = await f.scheduler.handle("scheduleRun", { scheduleId: first.id }, actor) as ScheduleRun
+  assert.equal(firstRun.state, "running")
+  // Clear pending work so the Session is idle while the schedule run is still "running".
+  const state = f.snapshots.get(firstRun.sessionId!)!
+  state.inputs[0]!.state = "delivered"
+  assert.equal(state.turns.length, 0)
+  const secondRun = await f.scheduler.handle("scheduleRun", { scheduleId: second.id }, actor) as ScheduleRun
+  assert.equal(secondRun.state, "running", secondRun.error)
+  assert.equal(f.calls.filter(call => call.method === "_deskfleet/session/create").length, 2)
 })
 
 test("late directory conflict after claim skips instead of failing the run", async t => {

@@ -767,7 +767,11 @@ export class ScheduledTasks {
     }
   }
 
-  /** Sibling directory schedules that already claimed/running on this Workspace, before their Session is busy. */
+  /**
+   * Sibling directory schedules that already claimed this Workspace but have not
+   * published a busy Session yet. Running/idle Sessions are covered by
+   * `findBusyDirectoryConflicts`; previous-target claims must not block.
+   */
   #siblingDirectoryConflict(tasks: StoredTask[], task: StoredTask): Error | undefined {
     if (task.target.kind !== "new" || task.target.context !== "directory") return undefined
     const holders: string[] = []
@@ -775,7 +779,7 @@ export class ScheduledTasks {
       if (other.id === task.id || other.workspaceId !== task.workspaceId) continue
       if (other.target.kind !== "new" || other.target.context !== "directory") continue
       for (const run of other.runs) {
-        if (run.state !== "claimed" && run.state !== "running") continue
+        if (run.state !== "claimed" || !runMatchesTarget(other, run)) continue
         holders.push(run.sessionId ?? `schedule ${other.id}`)
       }
     }

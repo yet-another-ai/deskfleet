@@ -76,10 +76,10 @@ scheduled work; an interrupted turn whose input ended in `uncertain` does not
 block subsequent occurrences, and runs from a previous target never block a
 newly selected target. New directory-context Sessions consult the shared
 busy-directory conflict guard and MCP dispatch reservation before create,
-and also treat sibling schedules that already claimed or are running on the
-same Workspace as conflicts. A colliding directory Session or in-flight
-create records a skipped conflict entry (including late races after claim)
-instead of starting concurrent directory work or marking the run failed.
+and also treat sibling schedules that already claimed the same Workspace
+(before their Session is busy) as conflicts. A colliding directory Session or
+in-flight create records a skipped conflict entry (including late races after
+claim) instead of starting concurrent directory work or marking the run failed.
 Once a Session finishes archiving, its retained inputs no longer block later
 occurrences. Restoring it makes any still-pending input on the current target
 count toward overlap again. A Session still closing during archive continues to
