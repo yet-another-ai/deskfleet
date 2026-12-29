@@ -2,10 +2,6 @@ use super::*;
 use serde::Deserialize;
 
 #[derive(Deserialize)]
-struct Token {
-    access_token: String,
-}
-#[derive(Deserialize)]
 struct Profile {
     id: u64,
     login: String,
@@ -32,104 +28,47 @@ pub(super) async fn callback(
 ) -> Result<HttpResponse> {
     oauth::callback(oauth::Provider::Github, req, state, query).await
 }
-pub(super) async fn complete(
+pub(super) async fn resolve_user(
     state: &AppState,
-    attempt: &Value,
-    code: Option<&str>,
-) -> std::result::Result<Value, &'static str> {
+    login: &oauth::Login<'_>,
+) -> oauth::LoginResult<deskfleet_protocol::control::User> {
     let config = state.auth.config.github.as_ref().ok_or("failed")?;
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(15))
-        .build()
-        .map_err(|_| "failed")?;
-    let token: Token = client
-        .post(&config.token_url)
-        .header("Accept", "application/json")
-        .form(&[
-            ("client_id", config.client_id.as_str()),
-            ("client_secret", config.client_secret.as_str()),
-            ("code", code.ok_or("failed")?),
-            ("redirect_uri", config.callback_url.as_str()),
-            (
-                "code_verifier",
-                attempt["verifier"].as_str().ok_or("failed")?,
-            ),
-        ])
-        .send()
-        .await
-        .map_err(|_| "failed")?
-        .error_for_status()
-        .map_err(|_| "failed")?
-        .json()
-        .await
-        .map_err(|_| "failed")?;
-    let profile: Profile = client
-        .get(&config.user_url)
-        .header("User-Agent", "DeskFleet")
-        .bearer_auth(&token.access_token)
-        .send()
-        .await
-        .map_err(|_| "failed")?
-        .error_for_status()
-        .map_err(|_| "failed")?
-        .json()
-        .await
-        .map_err(|_| "failed")?;
-    let generation = attempt["generation"].as_i64().ok_or("failed")?;
-    match state.store.github_account(&profile.id.to_string()).await {
-        Ok(user) => {
-            return state
-                .store
-                .new_session_at_generation(&user.id, generation)
-                .await
-                .map_err(|_| "failed");
-        }
+    let token = login
+        .exchange(
+            &config.token_url,
+            &config.client_id,
+            &config.client_secret,
+            &config.callback_url,
+        )
+        .await?;
+    let get = |url: &str| {
+        login
+            .client
+            .get(url)
+            .header("User-Agent", "DeskFleet")
+            .bearer_auth(&token)
+    };
+    let profile: Profile = oauth::provider_json(get(&config.user_url)).await?;
+    let subject = profile.id.to_string();
+    match state.store.github_account(&subject).await {
+        Ok(user) => return Ok(user),
         Err(deskfleet_control_store::Error::NotFound) => {}
         Err(_) => return Err("failed"),
     }
-    let emails: Vec<Email> = client
-        .get(&config.emails_url)
-        .header("User-Agent", "DeskFleet")
-        .bearer_auth(&token.access_token)
-        .send()
-        .await
-        .map_err(|_| "failed")?
-        .error_for_status()
-        .map_err(|_| "failed")?
-        .json()
-        .await
-        .map_err(|_| "failed")?;
+    let emails: Vec<Email> = oauth::provider_json(get(&config.emails_url)).await?;
     let email = emails
         .iter()
         .find(|e| e.verified && e.primary)
         .or_else(|| emails.iter().find(|e| e.verified))
         .ok_or("failed")?;
-    let user = state
-        .store
-        .github_user(
-            &profile.id.to_string(),
-            &email.email,
-            profile
-                .name
-                .as_deref()
-                .filter(|n| !n.trim().is_empty())
-                .unwrap_or(&profile.login),
-            attempt["acceptedTerms"].as_bool().unwrap_or(false),
-        )
-        .await
-        .map_err(|e| match e {
-            deskfleet_control_store::Error::Invalid("registration disabled") => {
-                "registration_disabled"
-            }
-            deskfleet_control_store::Error::Invalid("terms acceptance required") => {
-                "terms_required"
-            }
-            deskfleet_control_store::Error::Conflict(_) => "email_conflict",
-            _ => "failed",
-        })?;
+    let name = profile
+        .name
+        .as_deref()
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or(&profile.login);
     state
         .store
-        .new_session_at_generation(&user.id, generation)
+        .github_user(&subject, &email.email, name, login.accepted_terms)
         .await
-        .map_err(|_| "failed")
+        .map_err(oauth::registration_error)
 }

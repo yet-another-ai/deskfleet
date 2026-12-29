@@ -135,10 +135,7 @@ pub(super) async fn register(
             "New account registration is disabled.",
         ));
     }
-    let settings = state.store.site_settings().await?;
-    if !body.accepted_terms
-        && (!settings.terms_of_service_url.is_empty() || !settings.privacy_terms_url.is_empty())
-    {
+    if needs_terms(body.accepted_terms, &state.store.site_settings().await?) {
         return Err(ApiError::new(
             StatusCode::BAD_REQUEST,
             "terms_acceptance_required",

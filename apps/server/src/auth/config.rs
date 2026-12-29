@@ -61,10 +61,7 @@ impl AuthConfig {
         Self {
             web_url: web_url.clone(),
             allowed_origins: vec![public_url.trim_end_matches('/').into(), web_url],
-            return_to: vec![
-                "http://127.0.0.1:*/auth/callback".into(),
-                "ai.yetanother.deskfleet://auth/callback".into(),
-            ],
+            return_to: desktop_callbacks(),
             rp_id,
             secure_cookies,
             trusted_proxy_ips: vec![],
@@ -135,13 +132,11 @@ impl AuthConfig {
         allowed_origins.push(public.origin().ascii_serialization());
         allowed_origins.sort();
         allowed_origins.dedup();
+        let public_url = public_url.trim_end_matches('/');
         Ok(Self {
             web_url: web_url.trim_end_matches('/').into(),
             allowed_origins,
-            return_to: vec![
-                "http://127.0.0.1:*/auth/callback".into(),
-                "ai.yetanother.deskfleet://auth/callback".into(),
-            ],
+            return_to: desktop_callbacks(),
             rp_id: env::var("DESKFLEET_WEBAUTHN_RP_ID").unwrap_or_else(|_| {
                 parsed
                     .host_str()
@@ -161,60 +156,56 @@ impl AuthConfig {
                 })
                 .collect::<io::Result<Vec<IpAddr>>>()?,
             mail,
-            github: match (
-                env::var("DESKFLEET_GITHUB_CLIENT_ID"),
-                env::var("DESKFLEET_GITHUB_CLIENT_SECRET"),
-            ) {
-                (Err(_), Err(_)) => None,
-                (Ok(client_id), Ok(client_secret))
-                    if !client_id.is_empty() && !client_secret.is_empty() =>
-                {
-                    Some(GithubConfig {
-                        client_id,
-                        client_secret,
-                        token_url: "https://github.com/login/oauth/access_token".into(),
-                        user_url: "https://api.github.com/user".into(),
-                        emails_url: "https://api.github.com/user/emails".into(),
-                        callback_url: format!(
-                            "{}/api/auth/github/callback",
-                            public_url.trim_end_matches('/')
-                        ),
-                    })
-                }
-                _ => {
-                    return Err(invalid(
-                        "both GitHub OAuth client ID and secret are required",
-                    ));
-                }
-            },
-            google: match (
-                env::var("DESKFLEET_GOOGLE_CLIENT_ID"),
-                env::var("DESKFLEET_GOOGLE_CLIENT_SECRET"),
-            ) {
-                (Err(_), Err(_)) => None,
-                (Ok(client_id), Ok(client_secret))
-                    if !client_id.is_empty() && !client_secret.is_empty() =>
-                {
-                    Some(GoogleConfig {
-                        client_id,
-                        client_secret,
-                        token_url: "https://oauth2.googleapis.com/token".into(),
-                        userinfo_url: "https://openidconnect.googleapis.com/v1/userinfo".into(),
-                        callback_url: format!(
-                            "{}/api/auth/google/callback",
-                            public_url.trim_end_matches('/')
-                        ),
-                    })
-                }
-                _ => {
-                    return Err(invalid(
-                        "both Google OAuth client ID and secret are required",
-                    ));
-                }
-            },
+            github: oauth_credentials(
+                "GitHub",
+                "DESKFLEET_GITHUB_CLIENT_ID",
+                "DESKFLEET_GITHUB_CLIENT_SECRET",
+            )?
+            .map(|(client_id, client_secret)| GithubConfig {
+                client_id,
+                client_secret,
+                token_url: "https://github.com/login/oauth/access_token".into(),
+                user_url: "https://api.github.com/user".into(),
+                emails_url: "https://api.github.com/user/emails".into(),
+                callback_url: format!("{public_url}/api/auth/github/callback"),
+            }),
+            google: oauth_credentials(
+                "Google",
+                "DESKFLEET_GOOGLE_CLIENT_ID",
+                "DESKFLEET_GOOGLE_CLIENT_SECRET",
+            )?
+            .map(|(client_id, client_secret)| GoogleConfig {
+                client_id,
+                client_secret,
+                token_url: "https://oauth2.googleapis.com/token".into(),
+                userinfo_url: "https://openidconnect.googleapis.com/v1/userinfo".into(),
+                callback_url: format!("{public_url}/api/auth/google/callback"),
+            }),
         })
     }
 }
+
+fn desktop_callbacks() -> Vec<String> {
+    vec![
+        "http://127.0.0.1:*/auth/callback".into(),
+        "ai.yetanother.deskfleet://auth/callback".into(),
+    ]
+}
+
+fn oauth_credentials(
+    provider: &str,
+    id_key: &str,
+    secret_key: &str,
+) -> io::Result<Option<(String, String)>> {
+    match (env::var(id_key), env::var(secret_key)) {
+        (Err(_), Err(_)) => Ok(None),
+        (Ok(id), Ok(secret)) if !id.is_empty() && !secret.is_empty() => Ok(Some((id, secret))),
+        _ => Err(invalid(&format!(
+            "both {provider} OAuth client ID and secret are required"
+        ))),
+    }
+}
+
 fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message)
 }

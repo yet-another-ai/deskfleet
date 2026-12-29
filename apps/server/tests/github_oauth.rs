@@ -1,5 +1,7 @@
 //! Browser binding and replay protection for GitHub OAuth.
-use actix_web::{App, HttpResponse, HttpServer, cookie::Cookie, http::StatusCode, test, web};
+use actix_web::{
+    App, HttpRequest, HttpResponse, HttpServer, cookie::Cookie, http::StatusCode, test, web,
+};
 use deskfleet_server::{
     AppState,
     auth::config::{AuthConfig, GithubConfig},
@@ -8,6 +10,21 @@ use deskfleet_server::{
 };
 use sea_orm::{ConnectionTrait, Database};
 use serde_json::{Value, json};
+use std::collections::HashMap;
+
+async fn token(req: HttpRequest, form: web::Form<HashMap<String, String>>) -> HttpResponse {
+    assert_eq!(req.headers().get("Accept").unwrap(), "application/json");
+    assert_eq!(form["client_id"], "fixture-client");
+    assert_eq!(form["client_secret"], "fixture-secret");
+    assert_eq!(
+        form["redirect_uri"],
+        "http://localhost/api/auth/github/callback"
+    );
+    assert_eq!(form["code"], "fixture");
+    assert!(form["code_verifier"].len() >= 43);
+    assert!(!form.contains_key("grant_type"));
+    HttpResponse::Ok().json(json!({"access_token": "fixture-token"}))
+}
 
 #[actix_web::test]
 #[ignore = "requires real PostgreSQL TEST_DATABASE_URL"]
@@ -29,15 +46,15 @@ async fn github_callback_is_bound_to_browser_and_single_use() {
     let mock = HttpServer::new(move || {
         let email = email.clone();
         App::new()
-            .route(
-                "/token",
-                web::post().to(|| async {
-                    HttpResponse::Ok().json(json!({"access_token": "fixture-token"}))
-                }),
-            )
+            .route("/token", web::post().to(token))
             .route(
                 "/user",
-                web::get().to(move || async move {
+                web::get().to(move |req: HttpRequest| async move {
+                    assert_eq!(req.headers().get("User-Agent").unwrap(), "DeskFleet");
+                    assert_eq!(
+                        req.headers().get("Authorization").unwrap(),
+                        "Bearer fixture-token"
+                    );
                     HttpResponse::Ok()
                         .json(json!({"id":subject,"login":"fixture","name":"GitHub User"}))
                 }),
