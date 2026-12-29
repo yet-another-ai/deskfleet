@@ -455,6 +455,8 @@ final class RemoteDesktopViewController: UIViewController, UISheetPresentationCo
     private func releaseInput(forTyping: Bool = false,
                               preserveSelectedModifiers: Bool = false) {
         dragLocked = false
+        // Cancelled outside ToggleDrag — drop any stale restore target.
+        relativeMouseBeforeDrag = nil
         if !preserveSelectedModifiers { modifiers.reset() }
         if !stopped, let metalView {
             let ptr = Unmanaged.passUnretained(metalView).toOpaque()
@@ -539,6 +541,7 @@ final class RemoteDesktopViewController: UIViewController, UISheetPresentationCo
         if controls.ownsKeyboardFocus { return }
         if dragLocked && (touches.count >= 2 || cancelled) {
             dragLocked = false
+            relativeMouseBeforeDrag = nil
             sendTouch(12, 0, 0, 0, 0)
             updateControls()
         }

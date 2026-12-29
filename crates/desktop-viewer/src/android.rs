@@ -167,6 +167,7 @@ impl Drop for AndroidViewer {
     fn drop(&mut self) {
         // Also wake an idle peer if the render thread unwinds before another frame.
         self.shutdown.send_replace(true);
+        zoom::release(&self.session_id);
     }
 }
 

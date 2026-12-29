@@ -202,6 +202,31 @@ test("local chrome blur keeps the input bar open instead of treating it as a key
   expect(document.activeElement).toBe(f.editor())
 })
 
+test("toolbar blur that lands on body keeps the input bar open", async () => {
+  const f = fixture()
+  await f.wrapper.get("[data-desktop-system-keyboard]").trigger("click")
+  expect(document.activeElement).toBe(f.editor())
+
+  // Simulate touch browsers: preventDefault on chrome leaves activeElement on body.
+  // Native blur does not bubble; keep the synthetic event non-bubbling so window
+  // blur (suspendLocalUi) is not confused with editor blur.
+  const descriptor = Object.getOwnPropertyDescriptor(Document.prototype, "activeElement")
+  Object.defineProperty(Document.prototype, "activeElement", {
+    configurable: true,
+    enumerable: true,
+    get: () => document.body,
+  })
+  try {
+    f.editor().dispatchEvent(new FocusEvent("blur", { relatedTarget: null, bubbles: false }))
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(f.stage.querySelector("[data-desktop-input-bar]")).not.toBeNull()
+  } finally {
+    if (descriptor) Object.defineProperty(Document.prototype, "activeElement", descriptor)
+    else Reflect.deleteProperty(Document.prototype, "activeElement")
+  }
+})
+
 test("Hacker Keyboard sits above the soft keyboard using the visual viewport inset", async () => {
   const viewport = Object.assign(new EventTarget(), { height: 400, scale: 1, offsetTop: 0 })
   const original = Object.getOwnPropertyDescriptor(window, "visualViewport")

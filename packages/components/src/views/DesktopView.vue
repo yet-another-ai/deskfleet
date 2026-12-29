@@ -346,16 +346,16 @@ const errorDescription = computed(() => {
         <span v-if="stream" role="status" class="flex items-center gap-1.5 px-2 text-[13px] text-ui-text-muted">
           <span class="ui-status-dot" :class="state === 'connected' ? 'ui-status-live text-ui-success' : 'text-ui-text-faint'" aria-hidden="true" />{{ status }}
         </span>
-        <UiButton variant="ghost" size="icon" :portal-to="stage ?? undefined" v-if="isFullscreen || (stream && state === 'connected')" :label="t(isFullscreen ? 'desktop.exitFullscreen' : 'desktop.fullscreen')" @click="fullscreen"><component :is="isFullscreen ? Minimize : Maximize" :size="16" :stroke-width="1.75" aria-hidden="true" /></UiButton>
-        <UiButton v-if="stream && control && state === 'connected'" type="button" class="py-1" :disabled="!connection.inputReady.value" :aria-pressed="!controlPaused" @click="toggleControl">
+        <UiButton variant="ghost" size="icon" :portal-to="stage ?? undefined" v-if="isFullscreen || (stream && state === 'connected')" :label="t(isFullscreen ? 'desktop.exitFullscreen' : 'desktop.fullscreen')" @pointerdown.prevent @click="fullscreen"><component :is="isFullscreen ? Minimize : Maximize" :size="16" :stroke-width="1.75" aria-hidden="true" /></UiButton>
+        <UiButton v-if="stream && control && state === 'connected'" type="button" class="py-1" :disabled="!connection.inputReady.value" :aria-pressed="!controlPaused" @pointerdown.prevent @click="toggleControl">
           {{ controlPaused ? t("desktop.resumeControl") : t("desktop.pauseControl") }}
         </UiButton>
         <DesktopMobileControls v-if="stream && touchControls" ref="mobileControls" v-model="pointerMode" :enabled="inputEnabled" :stage="stage" :platform="fleet.localDesktopTarget.platform ?? ''" :send="connection.sendInput" :text-input-focus="connection.remoteTextInputFocus.value" :auto-keyboard="autoKeyboard" />
-        <UiButton v-if="stream && control && state === 'connected' && secureAttentionAvailable" type="button" class="py-1" data-desktop-secure-attention :disabled="!inputEnabled" @click="sendSecureAttention">
+        <UiButton v-if="stream && control && state === 'connected' && secureAttentionAvailable" type="button" class="py-1" data-desktop-secure-attention :disabled="!inputEnabled" @pointerdown.prevent @click="sendSecureAttention">
           {{ t("desktop.sendSecureAttention") }}
         </UiButton>
         <PopoverTrigger :as="UiButton" variant="ghost" size="icon" :portal-to="stage ?? undefined" :label="t('desktop.settings')" :disabled="!capabilities" @pointerdown.prevent><SlidersHorizontal :size="16" :stroke-width="1.75" aria-hidden="true" /></PopoverTrigger>
-        <UiButton variant="danger" v-if="stream && active" type="button" class="py-1" @click="connection.disconnect()">
+        <UiButton variant="danger" v-if="stream && active" type="button" class="py-1" @pointerdown.prevent @click="connection.disconnect()">
           <Unplug :size="14" :stroke-width="1.75" aria-hidden="true" />{{ t("desktop.disconnect") }}
         </UiButton>
 

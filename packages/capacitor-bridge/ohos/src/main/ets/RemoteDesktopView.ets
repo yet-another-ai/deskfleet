@@ -105,6 +105,8 @@ export struct RemoteDesktopView {
   private reverseScroll: boolean = false;
   private clipboardSharing: boolean = true;
   private dragging: boolean = false;
+  /** True while a remote surface gesture is in progress; skips controls hit-tests mid-gesture. */
+  private remoteTouchActive: boolean = false;
   private pinchZoom: boolean = true;
   private fullscreen: boolean = deviceInfo.deviceType !== '2in1';
   private keyboardOpen: boolean = false;
@@ -408,6 +410,7 @@ export struct RemoteDesktopView {
     if (kind === 'chord') {
       this.resetLocalPointerAndKeyHolds(false);
       this.dragging = false;
+      this.relativeMouseBeforeDrag = null;
       if (this.input.enabled && effect.chordCodes.length > 0) {
         if (effect.chordCodes.includes('KeyV') || effect.chordCodes.includes('Insert')) {
           this.syncLocalClipboardToRemote(false);
@@ -552,8 +555,10 @@ export struct RemoteDesktopView {
     this.resetLocalPointerAndKeyHolds(preserveModifiers);
     if (this.dragging) {
       this.dragging = false;
+      this.relativeMouseBeforeDrag = null;
       viewerSendTouch(this.sessionId, 12, 0, 0, 0, 0);
     }
+    this.remoteTouchActive = false;
     viewerSendCommand(this.sessionId, '{"type":"input","event":{"type":"releaseAll"}}');
   }
 
@@ -678,7 +683,9 @@ export struct RemoteDesktopView {
     if (this.ui.status !== 'connected') {
       return;
     }
-    if (this.controlsHandle !== 0) {
+    // Only block a new gesture that starts on controls. Mid-gesture moves that
+    // cross the toolbar must keep feeding the remote touch state machine.
+    if (this.controlsHandle !== 0 && !this.remoteTouchActive) {
       const hitTouch = event.touches.length > 0 ? event.touches[0]
         : (event.changedTouches.length > 0 ? event.changedTouches[0] : undefined);
       if (hitTouch && viewerControlsHit(this.controlsHandle, hitTouch.x, hitTouch.y)) {
@@ -714,6 +721,7 @@ export struct RemoteDesktopView {
     }
     if (this.dragging && (count >= 2 || cancelled)) {
       this.dragging = false;
+      this.relativeMouseBeforeDrag = null;
       viewerSendTouch(this.sessionId, 12, 0, 0, 0, 0);
       this.publishControls();
     }
@@ -722,6 +730,7 @@ export struct RemoteDesktopView {
       | (this.pinchZoom ? 4 : 0)
       | (this.dragging ? 8 : 0);
     viewerSendTouchFrame(this.sessionId, cancelled, flags, uiCtx.vp2px(1), count, id0, x0, y0, id1, x1, y1, id2, x2, y2);
+    this.remoteTouchActive = count > 0 && !cancelled;
   }
 
   build() {

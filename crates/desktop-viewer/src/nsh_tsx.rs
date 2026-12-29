@@ -168,7 +168,11 @@ impl Drop for ControlsSlot {
         if let Ok(mut map) = slots().lock() {
             map.remove(&self.id);
         }
-        zoom::release(&self.slot.zoom_key);
+        // Session-scoped zoom is owned by the viewer for the session lifetime.
+        // Only release slot-local keys (zoom_key == slot id).
+        if self.slot.zoom_key == self.id {
+            zoom::release(&self.slot.zoom_key);
+        }
     }
 }
 

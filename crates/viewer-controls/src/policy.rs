@@ -186,6 +186,9 @@ impl ControlState {
                         E::RelativeMouseBeforeDrag(Some(false)),
                         E::RelativeMouse(true),
                     ]);
+                } else if self.relative_mouse_before_drag.is_some() {
+                    // Forget a stale restore target from a cancelled prior drag.
+                    effects.push(E::RelativeMouseBeforeDrag(None));
                 }
                 effects.push(E::DragButton(true));
                 effects

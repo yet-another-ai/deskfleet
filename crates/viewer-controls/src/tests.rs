@@ -116,6 +116,18 @@ fn drag_lock_and_display_changes_release_before_addressing_the_next_display() {
         effects(&state, ToolbarAction::ToggleDrag),
         json!([{"type":"dragButton","value":false}])
     );
+    // Stale restore from a cancelled prior drag must not flip relative off on exit.
+    state["dragging"] = json!(false);
+    state["relativeMouse"] = json!(true);
+    state["relativeMouseBeforeDrag"] = json!(false);
+    assert_eq!(
+        effects(&state, ToolbarAction::ToggleDrag),
+        json!([
+            {"type":"release","value":false},
+            {"type":"relativeMouseBeforeDrag","value":null},
+            {"type":"dragButton","value":true}
+        ])
+    );
     state["dragging"] = json!(false);
     state["relativeMouse"] = json!(false);
     assert_eq!(

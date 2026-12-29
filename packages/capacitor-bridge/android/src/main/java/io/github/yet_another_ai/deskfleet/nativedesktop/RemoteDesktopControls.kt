@@ -208,6 +208,7 @@ internal class RemoteDesktopControls(
                 // The ordered chord batch releases the remote; only reset local gestures here.
                 onRelease()
                 dragging = false
+                relativeMouseBeforeDrag = null
                 keyboard.cancelComposition()
                 input.chord(List(codes.length()) { codes.getString(it) })
             }
@@ -251,6 +252,8 @@ internal class RemoteDesktopControls(
     fun stopDrag() {
         if (!dragging) return
         dragging = false
+        // Cancelled outside ToggleDrag — do not restore mouse mode from a stale snapshot.
+        relativeMouseBeforeDrag = null
         DeskFleetBridge.nativeTouch(sessionId, 12, 0.0, 0.0, 0.0, 0.0)
         publish()
     }

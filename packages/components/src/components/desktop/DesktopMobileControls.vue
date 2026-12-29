@@ -129,6 +129,9 @@ function dismissBlurredInputBar(): void {
   if (remoteFocused) dismissed = true
   autoOpened = false
 }
+function isTransientBodyFocus(node: EventTarget | null): boolean {
+  return node === null || node === document.body || node === document.documentElement
+}
 function onEditorBlur(event: FocusEvent): void {
   keyboard.value = false
   hasComposingText.value = false
@@ -147,6 +150,12 @@ function onEditorBlur(event: FocusEvent): void {
       return
     }
     if (chromeContains(document.activeElement)) {
+      restoreEditorFocus()
+      return
+    }
+    // Toolbar buttons with preventDefault (or non-focusable chrome) leave focus on
+    // body/html. That is still chrome interaction, not an intentional dismiss.
+    if (isTransientBodyFocus(document.activeElement)) {
       restoreEditorFocus()
       return
     }
