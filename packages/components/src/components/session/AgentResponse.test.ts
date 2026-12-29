@@ -391,6 +391,8 @@ test("collapsing a stuck disclosure aligns scroll and skips the close animation"
 
     await trigger.trigger("click")
     await flushPromises()
+    // SessionStickyHeader waits two animation frames after collapse before aligning scroll.
+    await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
     expect(viewport.scrollTop).toBe(300)
     expect(view.find('[data-conversation-entry="thought-1"]').exists()).toBe(false)
   } finally {
