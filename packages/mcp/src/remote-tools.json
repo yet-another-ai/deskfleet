@@ -267,7 +267,37 @@
         },
         "configuration": {
           "type": "object",
-          "additionalProperties": true,
+          "properties": {
+            "model": {
+              "type": "string",
+              "minLength": 1
+            },
+            "reasoningEffort": {
+              "type": "string",
+              "minLength": 1
+            },
+            "mode": {
+              "type": "string",
+              "minLength": 1
+            },
+            "configValues": {
+              "type": "object",
+              "additionalProperties": {
+                "oneOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  {
+                    "type": "boolean"
+                  }
+                ]
+              },
+              "description": "Additional provider-specific configuration options keyed by configOption id."
+            }
+          },
+          "required": [],
+          "additionalProperties": false,
           "description": "Optional replacement provider configuration when retrying an assignment."
         },
         "yolo": {

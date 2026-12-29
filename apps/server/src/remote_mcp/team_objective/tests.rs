@@ -71,12 +71,14 @@ fn git_review_requires_the_hosts_clean_checkout_and_pins_each_new_revision() {
         replacement["arguments"]["supersedesRequestId"],
         correction["requestId"]
     );
-    // An in-flight correction, by contrast, is stopped separately on retry.
+    // An in-flight correction is stop-fenced separately, so supersedes is
+    // omitted, but the existing Session is reused instead of creating orphans.
     let mut interrupted = obj.clone();
     interrupted.retry(retry()).unwrap();
     advance(&mut interrupted);
     let fresh = interrupted.commands()[0].clone();
-    assert_eq!(fresh["tool"], "deskfleet_session_create");
+    assert_eq!(fresh["tool"], "deskfleet_session_send");
+    assert_eq!(fresh["arguments"]["sessionId"], correction["sessionId"]);
     assert!(fresh["arguments"].get("supersedesRequestId").is_none());
     obj.observe(0, &attested("a", &b, "delivered"));
     advance(&mut obj);
@@ -703,6 +705,93 @@ fn in_flight_retry_create_omits_supersedes_when_prior_is_stop_pending() {
     assert_eq!(cmd["arguments"]["machineId"], "m2");
     assert!(cmd["arguments"].get("supersedesRequestId").is_none());
     assert_eq!(obj.branches[0].attempts[0].request_id, prior_req);
+}
+
+#[test]
+fn invalidate_preserves_session_reuse_when_prior_is_stop_pending() {
+    let mut obj = Objective::start(
+        read(&json!({
+            "userRequest": "Polish existing Session",
+            "criteria": "Session continues",
+            "sharedConstraints": [],
+            "assignments": [
+                {"key": "impl", "role": "work", "scope": "Polish", "machineId": "m1", "workspaceId": "ws1", "provider": "codex", "dependsOn": [], "required": true, "context": "worktree"}
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    advance(&mut obj);
+    obj.observe(
+        0,
+        &json!({
+            "worker": {"machineId": "m1", "sessionId": "s1", "inputId": "in-1", "turnId": "t-1"},
+            "state": "completed",
+            "result": "```deskfleet-result\n{\"verdict\":\"delivered\",\"artifact\":\"rev1\",\"conclusion\":\"v1\",\"references\":[\"a.rs\"]}\n```"
+        }),
+    );
+    obj.retry(read(&json!({"assignmentKey": "impl", "feedback": "Keep polishing"})).unwrap())
+        .unwrap();
+    advance(&mut obj);
+    assert_eq!(obj.commands()[0]["tool"], "deskfleet_remote_session_send");
+    assert_eq!(obj.commands()[0]["arguments"]["sessionId"], "s1");
+
+    // Retry again while the correction is still in flight: stop-pending prior
+    // must still reuse s1 rather than create a sibling Session/worktree.
+    obj.retry(read(&json!({"assignmentKey": "impl", "feedback": "One more pass"})).unwrap())
+        .unwrap();
+    assert_eq!(
+        obj.branches[0].attempts[1].stop_status.as_deref(),
+        Some("pending")
+    );
+    advance(&mut obj);
+    let cmd = &obj.commands()[0];
+    assert_eq!(cmd["tool"], "deskfleet_remote_session_send");
+    assert_eq!(cmd["arguments"]["sessionId"], "s1");
+    assert!(cmd["arguments"].get("supersedesRequestId").is_none());
+}
+
+#[test]
+fn retry_configuration_rejects_unknown_fields() {
+    let mut obj = objective();
+    advance(&mut obj);
+    let err = obj
+        .retry(
+            read(&json!({
+                "assignmentKey": "code",
+                "configuration": {"model": "gpt-5", "temperature": 0.2}
+            }))
+            .unwrap(),
+        )
+        .unwrap_err();
+    assert!(
+        err.message.contains("unknown field"),
+        "expected unknown field rejection, got {}",
+        err.message
+    );
+
+    obj.retry(
+        read(&json!({
+            "assignmentKey": "code",
+            "configuration": {
+                "model": "gpt-5",
+                "reasoningEffort": "high",
+                "mode": "default",
+                "configValues": {"fast": true, "note": "ok"}
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    advance(&mut obj);
+    assert_eq!(
+        obj.commands()[0]["arguments"]["configuration"]["model"],
+        "gpt-5"
+    );
+    assert_eq!(
+        obj.commands()[0]["arguments"]["configuration"]["configValues"]["fast"],
+        true
+    );
 }
 
 #[test]
