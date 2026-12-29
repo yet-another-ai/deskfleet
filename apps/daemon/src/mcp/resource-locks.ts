@@ -17,6 +17,7 @@ export const resourceLocksSchema = z
 interface SessionLockEntry {
   committed: Set<string>
   pending: Map<string, number>
+  revision: number
 }
 
 // Registration-scoped in-memory lock table keyed by the registration's AgentSessions instance.
@@ -45,8 +46,9 @@ export async function activeResourceLocks(agents: MachineOperations["agents"]): 
   const table = claimsByAgents.get(agents)
   if (!table || table.size === 0) return []
   const active: ActiveResourceLock[] = []
-  for (const [sessionId, entry] of [...table.entries()]) {
-    if (entry.committed.size > 0) {
+  for (const [sessionId, observed] of [...table.entries()]) {
+    if (observed.committed.size > 0) {
+      const revision = observed.revision
       let busy = false
       try {
         busy = (await agents.journal.telemetry([sessionId]))[sessionId]?.busy ?? false
@@ -54,8 +56,12 @@ export async function activeResourceLocks(agents: MachineOperations["agents"]): 
         // Only prune on definitive missing/deleted session errors; preserve claims across transient read failures.
         busy = !isMissingSessionError(error)
       }
-      if (!busy) entry.committed.clear()
+      if (!busy && observed.revision === revision) observed.committed.clear()
     }
+    // Stop can remove an entire entry during the read. Report its replacement
+    // without applying the previous entry's idle observation to it.
+    const entry = table.get(sessionId)
+    if (!entry) continue
     const held = new Set<string>([...entry.committed, ...entry.pending.keys()])
     if (held.size === 0) {
       table.delete(sessionId)
@@ -87,7 +93,7 @@ export function beginResourceLockClaim(
   const table = tableFor(agents)
   let entry = table.get(sessionId)
   if (!entry) {
-    entry = { committed: new Set(), pending: new Map() }
+    entry = { committed: new Set(), pending: new Map(), revision: 0 }
     table.set(sessionId, entry)
   }
   const uniqueLocks = [...new Set(locks)]
@@ -98,6 +104,7 @@ export function beginResourceLockClaim(
   const settle = (commit: boolean) => {
     if (settled || table.get(sessionId) !== entry) return
     settled = true
+    if (commit) entry.revision++
     for (const lock of uniqueLocks) {
       if (commit) entry.committed.add(lock)
       const next = (entry.pending.get(lock) ?? 0) - 1
@@ -116,16 +123,12 @@ export function releaseResourceLocks(
 ): void {
   const table = claimsByAgents.get(agents)
   if (!table) return
-  if (!locks) {
-    table.delete(sessionId)
-    return
-  }
   const entry = table.get(sessionId)
   if (!entry) return
-  for (const lock of locks) {
-    entry.committed.delete(lock)
-    entry.pending.delete(lock)
-  }
+  // A stop may finish before a pending submission commits. Only its
+  // matching commit or rollback may release an in-flight reservation.
+  if (!locks) entry.committed.clear()
+  else for (const lock of locks) entry.committed.delete(lock)
   if (entry.committed.size === 0 && entry.pending.size === 0) table.delete(sessionId)
 }
 

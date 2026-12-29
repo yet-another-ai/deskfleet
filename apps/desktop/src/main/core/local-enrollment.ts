@@ -13,12 +13,14 @@ export async function enrollLocalMachine(central: Pick<CentralApi, "status" | "e
   const { serverUrl } = await central.status()
   const current = (await local.status()).registrations.find(value => value.serverUrl === serverUrl && value.teamId === teamId)
   if (current?.configured && !current.revoked) return current
-  const prepared = await local.prepare({ serverUrl, teamId })
+  const { identityToken, ...prepared } = await local.prepare({ serverUrl, teamId })
+  // Opening the saved catalog can recover an already enrolled registration.
+  if (prepared.configured && !prepared.revoked) return prepared
   const result = await central.enrollHeadless(teamId, {
     name: chosen || prepared.machineName,
     originId: prepared.identity.originId,
     localMachineId: prepared.identity.machineId,
-    identityToken: prepared.identityToken,
+    identityToken,
   })
   return local.enroll({ serverUrl, machineId: result.machine.id, teamId, token: result.token, originId: prepared.identity.originId })
 }

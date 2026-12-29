@@ -771,6 +771,16 @@ another backend belongs to a separate identity namespace. Resource APIs resolve
 Removing one Team's registration or switching the client's selected Team leaves
 other registrations running.
 
+At startup the host retains the full saved directory index separately from
+active registrations. A catalog that fails to open after successful cleanup
+remains indexed and appears in `failedRegistrations` by backend and Team.
+Healthy registrations stay available. Preparing the failed Team retries its
+original directory. Desktop reuses an already configured registration after
+recovery. The host can supply a terminal factory. Every runtime owns a fresh
+terminal registry backed by its registration's history directory, including
+after a retry or runtime restart. A shared identity conflict, failed startup
+cleanup or failure of every saved registration aborts startup.
+
 This boundary isolates DeskFleet APIs, resource records, and history. All
 registrations still execute as the same OS user and can use the same source
 paths, installed tools, CLI credentials, and desktop. It does not provide an OS
@@ -1853,6 +1863,15 @@ and rechecks visibility after layout. Large patches and files with extensive
 context require explicit expansion. Each review starts a Web Worker on demand
 to prepare diff rows and syntax highlighting, and terminates it on disposal.
 After an invalidation, identical diff responses keep their rendered cards.
+
+Inline comment drafts use the owning server, user, Team and Machine as their
+storage scope. Session numbers are local to that scope. Local-only desktop
+keeps the default catalog and explicitly selected local Machines under
+separate keys. A partial account stays in memory. Unscoped legacy data
+remains untouched because it has no verifiable owner. Peer events must match
+both the scope and the current stored value. Git anchors include repository
+ID, change kind and path. ACP resource URIs carry the repository ID, and
+locating a comment requires that repository to be present.
 
 The daemon separately projects active Sessions' GitHub repository and branch
 identities into its synchronized catalog for sidebar PR indicators. This compact

@@ -1,10 +1,10 @@
 import assert from "node:assert/strict"
 import { randomUUID } from "node:crypto"
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test, { type TestContext } from "node:test"
-import { openInMemoryCatalog } from "@deskfleet/native"
+import { openCatalog, openInMemoryCatalog } from "@deskfleet/native"
 import { BackendAgent } from "../../../../scripts/fixtures/backend-agent.ts"
 import { until } from "../../../../scripts/fixtures/backend-peer.ts"
 import type { AgentSnapshot } from "@deskfleet/protocol/agent"
@@ -188,6 +188,114 @@ test("pending registrations survive restart and a failed additional registration
   await runtime.init()
   assert.deepEqual(await runtime.prepareEnrollment(targetA), prepared)
   assert.equal(runtime.status().registrations.length, 2)
+})
+
+for (const [failed, healthy] of [[targetA, targetB], [targetB, targetA]] as const) {
+  test(`a failed recovery for ${failed.teamId} preserves the other Team and retries only the original catalog`, async context => {
+    const directory = await mkdtemp(join(tmpdir(), "df-team-recovery-"))
+    let runtime = new MachineRuntime(directory, options)
+    context.after(async () => { await runtime.close(); await rm(directory, { recursive: true, force: true }) })
+    await runtime.init()
+    await runtime.prepareEnrollment(targetA)
+    await runtime.prepareEnrollment(targetB)
+    const original = runtime.forTeam(failed)
+    const identity = original.agents.journal.identity
+    const indexPath = join(directory, "machine-registrations.json")
+    const saved = JSON.parse(await readFile(indexPath, "utf8"))
+    await runtime.close()
+    await writeFile(join(original.directory, "central.json"), JSON.stringify({ ...credentials, ...failed }))
+
+    let broken = true
+    const opened: string[] = []
+    runtime = new MachineRuntime(directory, {
+      ...options,
+      terminalFactory: async () => { throw new Error("Reached host terminal factory") },
+      openCatalog: async (path, name) => {
+        opened.push(path)
+        const catalog = await openCatalog(path, name)
+        if (broken && path === join(original.directory, "catalog.db")) {
+          catalog.agentRecoveryIds = async () => JSON.stringify(["1"])
+          catalog.agentSnapshots = catalog.agentSnapshot = async () => { throw new Error("Damaged Session snapshot") }
+        }
+        return catalog
+      },
+    })
+    await runtime.init()
+    const sibling = runtime.forTeam(healthy)
+    const checkTerminals = async (machine: typeof sibling) => {
+      assert.equal(machine.terminals.directory, join(machine.directory, "terminals"))
+      // Fail at the native boundary so a closed registry or a dropped factory is observable.
+      await assert.rejects(machine.terminals.run({
+        terminalId: randomUUID(), title: "Probe", command: process.execPath, args: ["--version"], cols: 80, rows: 24,
+      }), /Reached host terminal factory/)
+    }
+    await checkTerminals(sibling)
+    const originalTerminals = sibling.terminals
+    assert.deepEqual(runtime.status().registrations.map(entry => entry.teamId), [healthy.teamId])
+    assert.deepEqual(runtime.status().failedRegistrations, [failed])
+    assert.throws(() => runtime.forTeam(failed))
+    assert.throws(() => runtime.forLocalChannel(failed.teamId, credentials.machineId))
+    await assert.rejects(runtime.prepareEnrollment(failed))
+    assert.equal(opened.at(-1), join(original.directory, "catalog.db"))
+    assert.deepEqual(JSON.parse(await readFile(indexPath, "utf8")), saved)
+    const third = { serverUrl, teamId: "team-c" }
+    const prepared = await runtime.prepareEnrollment(third)
+    await checkTerminals(runtime.forTeam(third))
+    await assert.rejects(runtime.enroll({ ...third, machineId: "another-id", originId: prepared.identity.originId, token: "new" }), /retain this host/)
+    const appended = JSON.parse(await readFile(indexPath, "utf8"))
+    assert.deepEqual(appended.slice(0, 2), saved)
+    assert.equal(appended.length, 3)
+    broken = false
+    const offline = join(directory, "offline")
+    await rename(original.directory, offline)
+    await assert.rejects(runtime.prepareEnrollment(failed), { code: "ENOENT" })
+    await rename(offline, original.directory)
+    const retry = runtime.prepareEnrollment(failed)
+    assert.equal(retry, runtime.prepareEnrollment(failed))
+    const recovered = await retry
+    assert.deepEqual(recovered.identity, identity)
+    assert.equal(recovered.machineId, credentials.machineId)
+    assert.equal(runtime.forTeam(failed).directory, original.directory)
+    assert.equal(runtime.forTeam(healthy), sibling)
+    assert.equal(sibling.terminals, originalTerminals)
+    await checkTerminals(runtime.forTeam(failed))
+    await runtime.restartRuntimes()
+    await assert.rejects(originalTerminals.init(), /closed/)
+    await checkTerminals(sibling)
+    await checkTerminals(runtime.forTeam(failed))
+    await sibling.catalog.native.snapshot()
+    assert.equal(runtime.status().failedRegistrations, undefined)
+    assert.deepEqual(JSON.parse(await readFile(indexPath, "utf8")), appended)
+    await runtime.close()
+    runtime = new MachineRuntime(directory, options)
+    await runtime.init()
+    assert.deepEqual(runtime.forTeam(failed).agents.journal.identity, identity)
+    assert.equal(runtime.status().registrations.length, 3)
+  })
+}
+
+test("no fresh catalog is opened when all saved registrations fail or their identities conflict", async context => {
+  const directory = await mkdtemp(join(tmpdir(), "df-team-blocked-"))
+  await seed(directory)
+  let runtime = new MachineRuntime(directory, options)
+  context.after(async () => { await runtime.close(); await rm(directory, { recursive: true, force: true }) })
+  await runtime.init()
+  await runtime.prepareEnrollment(targetB)
+  const paths = [runtime.forTeam(targetA).directory, runtime.forTeam(targetB).directory]
+  await runtime.close()
+  const opened: string[] = []
+  runtime = new MachineRuntime(directory, { ...options, openCatalog: async path => { opened.push(path); throw new Error("Catalog unavailable") } })
+  await assert.rejects(runtime.init(), /Failed to start every machine registration/)
+  assert.deepEqual(opened, paths.map(path => join(path, "catalog.db")))
+  await assert.rejects(runtime.prepareEnrollment(targetA), /stopping/)
+  await runtime.close()
+  await writeFile(join(paths[1]!, "central.json"), JSON.stringify({ ...credentials, ...targetB, machineId: "another-id" }))
+  runtime = new MachineRuntime(directory, options)
+  await assert.rejects(runtime.init(), /retain this host/)
+  await runtime.close()
+  await writeFile(join(paths[1]!, "central.json"), JSON.stringify(credentials))
+  runtime = new MachineRuntime(directory, options)
+  await assert.rejects(runtime.init(), /does not match its catalog credential/)
 })
 
 test("host IPC keeps both Team registrations available and exposes secrets only through prepare", async context => {

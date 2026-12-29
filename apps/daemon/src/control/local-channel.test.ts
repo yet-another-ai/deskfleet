@@ -10,7 +10,6 @@ import { DaemonClient } from "./client.ts"
 import { LOCAL_CHANNEL_BUFFER_BYTES, MAX_LOCAL_MESSAGE_BYTES, type DaemonEvent } from "@deskfleet/protocol/control"
 import { startControlServer } from "./server.ts"
 import type { PeerAuthorization } from "@deskfleet/protocol/central"
-import { TerminalSessions } from "../terminals/terminals.ts"
 import { TestAgentQuotas } from "../fixtures/agent-quotas.ts"
 import type { AgentClient, AgentProvider } from "../acp/connection.ts"
 import type { AgentEvent, AgentEventDraft, AgentPreview, AgentSnapshot } from "@deskfleet/protocol/agent"
@@ -70,12 +69,11 @@ async function fixture(context: TestContext, agentProvider?: AgentProvider) {
     return Response.json({ lastEventSeq: "0" })
   })
   const native = new EchoTerminal()
-  const terminals = new TerminalSessions({ directory: join(directory, "terminals"), factory: async () => native as NativeTerminal })
   let nativePeers = 0
   const daemon = await startControlServer({
     create: async () => { nativePeers++; throw new Error("WebRTC is disabled in this test") },
     close: async () => { throw new Error("Local channels must not close native peers") },
-  }, directory, async () => ({ displays: [], audio: false }), terminals, undefined, undefined, agentProvider, {
+  }, directory, async () => ({ displays: [], audio: false }), async () => native as NativeTerminal, undefined, undefined, agentProvider, {
     agentQuotas: new TestAgentQuotas(), openCatalog: (_path, name) => openInMemoryCatalog(name),
   })
   const clients: DaemonClient[] = []

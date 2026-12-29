@@ -1,188 +1,147 @@
-// Two Sessions on one Workspace sharing a daemon's directory conflict guard and
-// exclusive resource lock registry ("desktop"). Models create (with or without
-// prompt), send, idempotent retry after a lost ack, completion, stop/archive,
-// and explicit override flags.
+// Two Sessions, one registration, one Workspace and one machine resource.
+// A request can pause during provisioning (no Session ID yet) or submission.
+// The guard publishes both reservations together before any such pause.
 module daemon_mcp_conflict_guard {
-  type State = {
-    s1_exists: bool,
-    s1_ctx: str,
-    s1_busy: bool,
-    s1_lock: bool,
-    s1_create_committed: bool,
-    s1_send_committed: bool,
-    s2_exists: bool,
-    s2_ctx: str,
-    s2_busy: bool,
-    s2_lock: bool,
-    s2_create_committed: bool,
-    s2_send_committed: bool,
-    dir_override_used: bool,
-    lock_override_used: bool,
-    idempotent_retry_blocked: bool,
+  type Slot = { ctx: str, phase: str, lock: bool, allowDir: bool, forceLock: bool, receipt: bool }
+  type State = { op: str, who: str, request: Slot, a: Slot, b: Slot }
+
+  pure val empty = { ctx: "directory", phase: "absent", lock: false, allowDir: false, forceLock: false, receipt: false }
+  pure def pending(s: Slot): bool = s.phase == "creating" or s.phase == "sending"
+  pure def active(s: Slot): bool = pending(s) or s.phase == "busy"
+  pure def owner(st: State, id: str): Slot = if (id == "a") st.a else st.b
+  pure def other(st: State, id: str): Slot = if (id == "a") st.b else st.a
+  pure def update(st: State, id: str, op: str, slot: Slot): State = {
+    val labeled = st.with("op", op).with("who", id)
+    if (id == "a") labeled.with("a", slot) else labeled.with("b", slot)
+  }
+  pure def idle(s: Slot): Slot =
+    s.with("phase", "idle").with("lock", false).with("allowDir", false).with("forceLock", false)
+  pure def decision(request: Slot, peer: Slot, replay: bool): str = {
+    val dirConflict = request.ctx == "directory" and peer.ctx == "directory" and not(request.allowDir)
+    val lockConflict = request.lock and peer.lock and not(request.forceLock)
+    if (replay) "retry"
+    else if (active(peer) and (dirConflict or lockConflict)) "blocked"
+    else "begin"
   }
 
-  var s: State
+  var r: State
+  action init = r' = { op: "init", who: "", request: empty, a: empty, b: empty }
 
-  action init = s' = {
-    s1_exists: false, s1_ctx: "none", s1_busy: false, s1_lock: false,
-    s1_create_committed: false, s1_send_committed: false,
-    s2_exists: false, s2_ctx: "none", s2_busy: false, s2_lock: false,
-    s2_create_committed: false, s2_send_committed: false,
-    dir_override_used: false, lock_override_used: false,
-    idempotent_retry_blocked: false,
+  // Promptless creates publish no reservation. A later send must acquire one.
+  action promptless(id: str): bool = all {
+    owner(r, id).phase == "absent",
+    r' = update(r, id, "promptless", idle(empty)),
   }
 
-  // Create Session 1 (either directory or worktree, optionally with prompt and desktop lock).
-  action create_s1(ctx: str, with_prompt: bool, want_lock: bool, allow_dir: bool, force_lock: bool): bool = all {
-    not(s.s1_exists),
-    // Directory guard blocks active dispatch (with_prompt) if s2 is already a busy directory session (unless allow_dir).
-    not(with_prompt and ctx == "directory" and s.s2_exists and s.s2_ctx == "directory" and s.s2_busy and not(allow_dir)),
-    // Resource lock guard blocks active dispatch if s2 actively holds the desktop lock (unless force_lock).
-    not(with_prompt and want_lock and s.s2_lock and s.s2_busy and not(force_lock)),
-    val claim_lock = want_lock and with_prompt
-    s' = s
-      .with("s1_exists", true)
-      .with("s1_ctx", ctx)
-      .with("s1_busy", with_prompt)
-      .with("s1_lock", claim_lock)
-      .with("s1_create_committed", true)
-      .with("s1_send_committed", with_prompt)
-      .with("dir_override_used", s.dir_override_used or (with_prompt and ctx == "directory" and s.s2_exists and s.s2_ctx == "directory" and s.s2_busy and allow_dir))
-      .with("lock_override_used", s.lock_override_used or (with_prompt and want_lock and s.s2_lock and s.s2_busy and force_lock)),
+  action begin(id: str, ctx: str, lock: bool, allowDir: bool, forceLock: bool): bool = {
+    val s = owner(r, id)
+    val peer = other(r, id)
+    val phase = if (s.phase == "absent") "creating" else "sending"
+    val candidate = { ctx: ctx, phase: phase, lock: lock, allowDir: allowDir, forceLock: forceLock, receipt: s.receipt }
+    val op = decision(candidate, peer, false)
+    all {
+      s.phase == "absent" or (s.phase == "idle" and s.ctx == ctx),
+      r' = update(r.with("request", candidate), id, op, if (op == "blocked") s else candidate),
+    }
   }
 
-  // Create Session 2.
-  action create_s2(ctx: str, with_prompt: bool, want_lock: bool, allow_dir: bool, force_lock: bool): bool = all {
-    not(s.s2_exists),
-    not(with_prompt and ctx == "directory" and s.s1_exists and s.s1_ctx == "directory" and s.s1_busy and not(allow_dir)),
-    not(with_prompt and want_lock and s.s1_lock and s.s1_busy and not(force_lock)),
-    val claim_lock = want_lock and with_prompt
-    s' = s
-      .with("s2_exists", true)
-      .with("s2_ctx", ctx)
-      .with("s2_busy", with_prompt)
-      .with("s2_lock", claim_lock)
-      .with("s2_create_committed", true)
-      .with("s2_send_committed", with_prompt)
-      .with("dir_override_used", s.dir_override_used or (with_prompt and ctx == "directory" and s.s1_exists and s.s1_ctx == "directory" and s.s1_busy and allow_dir))
-      .with("lock_override_used", s.lock_override_used or (with_prompt and want_lock and s.s1_lock and s.s1_busy and force_lock)),
+  action settle(id: str, ok: bool): bool = {
+    val s = owner(r, id)
+    val rollback = if (s.phase == "creating") empty else idle(s)
+    all {
+      pending(s),
+      r' = if (ok) update(r, id, "commit", s.with("phase", "busy").with("receipt", true))
+           else update(r, id, "rollback", rollback),
+    }
   }
 
-  // Send prompt to existing idle/busy Session 1 (checks BOTH directory and lock guards!).
-  action send_s1(want_lock: bool, allow_dir: bool, force_lock: bool): bool = all {
-    s.s1_exists,
-    not(s.s1_ctx == "directory" and s.s2_exists and s.s2_ctx == "directory" and s.s2_busy and not(allow_dir)),
-    not(want_lock and s.s2_lock and s.s2_busy and not(force_lock)),
-    s' = s
-      .with("s1_busy", true)
-      .with("s1_lock", s.s1_lock or want_lock)
-      .with("s1_send_committed", true)
-      .with("dir_override_used", s.dir_override_used or (s.s1_ctx == "directory" and s.s2_exists and s.s2_ctx == "directory" and s.s2_busy and allow_dir))
-      .with("lock_override_used", s.lock_override_used or (want_lock and s.s2_lock and s.s2_busy and force_lock)),
+  action finish(id: str, op: str): bool = all {
+    owner(r, id).phase == "busy",
+    r' = update(r, id, op, idle(owner(r, id))),
   }
 
-  // Send prompt to existing Session 2.
-  action send_s2(want_lock: bool, allow_dir: bool, force_lock: bool): bool = all {
-    s.s2_exists,
-    not(s.s2_ctx == "directory" and s.s1_exists and s.s1_ctx == "directory" and s.s1_busy and not(allow_dir)),
-    not(want_lock and s.s1_lock and s.s1_busy and not(force_lock)),
-    s' = s
-      .with("s2_busy", true)
-      .with("s2_lock", s.s2_lock or want_lock)
-      .with("s2_send_committed", true)
-      .with("dir_override_used", s.dir_override_used or (s.s2_ctx == "directory" and s.s1_exists and s.s1_ctx == "directory" and s.s1_busy and allow_dir))
-      .with("lock_override_used", s.lock_override_used or (want_lock and s.s1_lock and s.s1_busy and force_lock)),
+  // Replaying a durable submit receipt is legal even after a peer took over.
+  action retry(id: str): bool = all {
+    owner(r, id).receipt,
+    r' = update(r, id, decision(owner(r, id), other(r, id), true), owner(r, id)),
   }
 
-  // Idempotent retry of an already-committed create/send replays receipt without self-blocking.
-  action retry_committed_s1 = all {
-    s.s1_exists,
-    s.s1_create_committed,
-    s' = s,
+  action step = {
+    nondet id = Set("a", "b").oneOf()
+    any {
+      promptless(id),
+      begin(id, "directory", false, false, false),
+      begin(id, "worktree", true, false, false),
+      begin(id, "directory", true, false, false),
+      begin(id, "directory", true, true, false),
+      begin(id, "worktree", true, false, true),
+      settle(id, true),
+      settle(id, false),
+      finish(id, "complete"),
+      finish(id, "stop"),
+      retry(id),
+    }
   }
 
-  // Turn completes on s1 -> auto-releases locks.
-  action complete_s1 = all {
-    s.s1_exists,
-    s.s1_busy,
-    s' = s.with("s1_busy", false).with("s1_lock", false),
-  }
-
-  action complete_s2 = all {
-    s.s2_exists,
-    s.s2_busy,
-    s' = s.with("s2_busy", false).with("s2_lock", false),
-  }
-
-  // Stop or archive explicitly releases locks and clears busy state.
-  action stop_or_archive_s1 = all {
-    s.s1_exists,
-    s' = s.with("s1_busy", false).with("s1_lock", false),
-  }
-
-  action stop_or_archive_s2 = all {
-    s.s2_exists,
-    s' = s.with("s2_busy", false).with("s2_lock", false),
-  }
-
-  action step = any {
-    create_s1("directory", true, false, false, false),
-    create_s1("directory", false, false, false, false),
-    create_s1("worktree", true, true, false, false),
-    create_s2("directory", true, false, false, false),
-    create_s2("directory", false, false, false, false),
-    create_s2("worktree", true, true, false, false),
-    send_s1(false, false, false),
-    send_s1(true, false, false),
-    send_s2(false, false, false),
-    send_s2(true, false, false),
-    retry_committed_s1,
-    complete_s1,
-    complete_s2,
-    stop_or_archive_s1,
-    stop_or_archive_s2,
-    s' = s,
-  }
-
+  // Only a current holder's explicit override permits overlap.
   val inv_directory_mutual_exclusion =
-    s.dir_override_used or not(s.s1_exists and s.s2_exists and s.s1_ctx == "directory" and s.s2_ctx == "directory" and s.s1_busy and s.s2_busy)
-
+    not(active(r.a) and active(r.b) and r.a.ctx == "directory" and r.b.ctx == "directory")
+      or r.a.allowDir or r.b.allowDir
   val inv_resource_lock_mutual_exclusion =
-    s.lock_override_used or not(s.s1_lock and s.s2_lock)
-
+    not(r.a.lock and r.b.lock) or r.a.forceLock or r.b.forceLock
   val inv_idle_holds_no_lock =
-    (s.s1_busy or not(s.s1_lock)) and (s.s2_busy or not(s.s2_lock))
+    (active(r.a) or not(r.a.lock)) and (active(r.b) or not(r.b.lock))
+  val inv_idempotent_retry_never_blocks =
+    (r.a.receipt implies decision(r.a, r.b, true) == "retry") and
+    (r.b.receipt implies decision(r.b, r.a, true) == "retry")
 
-  val inv_idempotent_retry_never_blocks = not(s.idempotent_retry_blocked)
-
-  // Regression witnesses for the bug we caught: two promptless directory sessions
-  // created first, then s1 starts a turn, then s2's send must be blocked until s1 completes.
   run promptless_dir_sessions_cannot_collide_on_send = init
-    .then(create_s1("directory", false, false, false, false))
-    .then(create_s2("directory", false, false, false, false))
-    .then(send_s1(false, false, false))
-    .then(send_s2(false, false, false).fail())
+    .then(promptless("a")).then(promptless("b"))
+    .then(begin("a", "directory", false, false, false))
+    .then(begin("b", "directory", false, false, false))
+    .then(settle("a", true))
+    .then(begin("b", "directory", false, false, false))
+    .expect(r.op == "blocked" and r.b.phase == "idle")
 
   run promptless_dir_session_proceeds_after_s1_completes = init
-    .then(create_s1("directory", false, false, false, false))
-    .then(create_s2("directory", false, false, false, false))
-    .then(send_s1(false, false, false))
-    .then(complete_s1)
-    .then(send_s2(false, false, false))
-    .expect(s.s2_busy and not(s.s1_busy))
+    .then(promptless("a")).then(promptless("b"))
+    .then(begin("a", "directory", false, false, false)).then(settle("a", true))
+    .then(finish("a", "complete"))
+    .then(begin("b", "directory", false, false, false)).then(settle("b", true))
+    .expect(r.b.phase == "busy" and not(active(r.a)))
 
   run worktree_sessions_block_conflicting_desktop_lock = init
-    .then(create_s1("worktree", true, true, false, false))
-    .then(create_s2("worktree", true, true, false, false).fail())
+    .then(begin("a", "worktree", true, false, false))
+    .then(begin("b", "worktree", true, false, false))
+    .then(settle("a", true))
+    .then(begin("b", "worktree", true, false, false))
+    .expect(r.op == "blocked" and r.b.phase == "absent")
 
   run worktree_sessions_release_desktop_lock_on_stop = init
-    .then(create_s1("worktree", true, true, false, false))
-    .then(stop_or_archive_s1)
-    .then(create_s2("worktree", true, true, false, false))
-    .expect(s.s2_lock and not(s.s1_lock))
+    .then(begin("a", "worktree", true, false, false)).then(settle("a", true))
+    .then(finish("a", "stop"))
+    .then(begin("b", "worktree", true, false, false)).then(settle("b", true))
+    .expect(r.b.lock and not(r.a.lock))
 
   run idempotent_retry_succeeds_while_holding_lock = init
-    .then(create_s1("worktree", true, true, false, false))
-    .then(retry_committed_s1)
-    .expect(s.s1_busy and s.s1_lock)
+    .then(begin("a", "worktree", true, false, false)).then(settle("a", true))
+    .then(retry("a"))
+    .then(finish("a", "complete"))
+    .then(begin("b", "worktree", true, false, false))
+    .then(retry("a"))
+    .expect(not(r.a.lock) and r.b.lock)
+
+  run rollback_releases_both_reservations = init
+    .then(begin("a", "directory", true, false, false))
+    .then(begin("b", "directory", true, true, false))
+    .then(begin("b", "directory", true, false, true))
+    .then(settle("a", false))
+    .then(begin("b", "directory", true, false, false)).then(settle("b", true))
+    .expect(r.b.lock and not(active(r.a)))
+
+  run unrelated_reservations_can_overlap = init
+    .then(begin("a", "directory", false, false, false))
+    .then(begin("b", "worktree", true, false, false)).then(settle("b", true))
+    .then(settle("a", true))
+    .expect(active(r.a) and active(r.b))
 }

@@ -13,7 +13,7 @@ import { MAX_CONTROL_MESSAGE_BYTES, desktopErrorReason, type ActiveDesktopContro
 import { parseControlRequest, readControlEnvelope } from "./request.ts"
 import { endControlSocket } from "./socket.ts"
 import { LocalChannelWriter } from "./local-channel-writer.ts"
-import type { TerminalSessions } from "../terminals/terminals.ts"
+import type { TerminalFactory } from "../terminals/terminals.ts"
 import type { DaemonCatalog } from "../machine/catalog.ts"
 import { DesktopPermissions } from "../desktop/permissions.ts"
 import type { AgentProvider } from "../acp/connection.ts"
@@ -225,8 +225,8 @@ async function publishDiscovery(directory: string, discovery: DaemonDiscovery): 
   }
 }
 
-export async function startControlServer(peers: ControlPeers, directory: string, capabilities: Capabilities = discoverDesktop, terminals?: TerminalSessions, onShutdownRequested?: () => void, permissions = new DesktopPermissions(), agentProvider?: AgentProvider, options: { superRoute?: typeof routeSuperMessage; agentQuotas?: AgentQuotaAuthority; auvPath?: string; workspaceDirectory?: string; openCatalog?: Parameters<DaemonCatalog["init"]>[0]; centralTransport?: CentralTransport; parentContainer?: Container } = {}) {
-  const machine = new MachineRuntime(directory, { peers, capabilities, desktopPermissions: permissions, agentProvider, terminals, ...options })
+export async function startControlServer(peers: ControlPeers, directory: string, capabilities: Capabilities = discoverDesktop, terminalFactory?: TerminalFactory, onShutdownRequested?: () => void, permissions = new DesktopPermissions(), agentProvider?: AgentProvider, options: { superRoute?: typeof routeSuperMessage; agentQuotas?: AgentQuotaAuthority; auvPath?: string; workspaceDirectory?: string; openCatalog?: Parameters<DaemonCatalog["init"]>[0]; centralTransport?: CentralTransport; parentContainer?: Container } = {}) {
+  const machine = new MachineRuntime(directory, { peers, capabilities, desktopPermissions: permissions, agentProvider, terminalFactory, ...options })
   await mkdir(directory, { recursive: true, mode: 0o700 })
   if (process.platform !== "win32") await chmod(directory, 0o700)
   const temporary = await mkdtemp(join(tmpdir(), "df-ipc-"))

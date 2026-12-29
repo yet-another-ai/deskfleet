@@ -5,7 +5,8 @@ import type { CentralClient } from "../central/client.ts"
 import type { CatalogSnapshot } from "@deskfleet/protocol/catalog"
 import type { ActiveDesktopController } from "@deskfleet/protocol/control"
 import { centralUrl, type CentralStatus, type EnrollmentTarget, type HostCentralStatus, type MachineEnrollment, type PreparedEnrollment } from "@deskfleet/protocol/central"
-import { loadMachineRegistrations, newMachineDirectory, registrationKey, saveMachineRegistrations, type MachineRegistration } from "./directory.ts"
+import { loadMachineRegistrations, newMachineDirectory, registrationKey, RegistrationIdentityError, registrationMachineId, saveMachineRegistrations, type MachineRegistration } from "./directory.ts"
+import { MachineRegistrations, RegistrationCleanupError } from "./registration-startup.ts"
 import { createMachineContainer, type MachineContainer, type MachineOptions } from "../core/machine-container.ts"
 
 export type { MachineOptions }
@@ -23,7 +24,9 @@ export interface HostedRunningSession extends RunningAgentSession {
 export class MachineRuntime {
   readonly #directory: string
   readonly #options: MachineOptions
-  readonly #machines = new Map<string, { registration: MachineRegistration; machine: Machine }>()
+  readonly #registrations = new MachineRegistrations(registration => this.#openRegistration(registration))
+  readonly #machines = this.#registrations.active
+  readonly #machineIds = new Map<string, string>()
   readonly #preparing = new Map<string, Promise<PreparedEnrollment>>()
   #initial: { directory: string; machine: Machine } | undefined
   #identityToken: string | undefined
@@ -98,6 +101,34 @@ export class MachineRuntime {
     return machine
   }
 
+  #checkIdentity(serverUrl: string, machineId: string): void {
+    const known = this.#machineIds.get(serverUrl)
+    if (known && known !== machineId) throw new RegistrationIdentityError("Team registration must retain this host's machine identity")
+  }
+
+  async #loadIdentity(registration: MachineRegistration): Promise<string | undefined> {
+    const machineId = await registrationMachineId(this.#directory, registration)
+    if (machineId) {
+      this.#checkIdentity(registration.serverUrl, machineId)
+      this.#machineIds.set(registration.serverUrl, machineId)
+    }
+    return machineId
+  }
+
+  async #openRegistration(registration: MachineRegistration): Promise<Machine> {
+    const { serverUrl, teamId, directory } = registration
+    const machineId = await this.#loadIdentity(registration)
+    const machine = await this.#open(join(this.#directory, directory), { ...this.#options, serverUrl, teamId })
+    const status = machine.central.status()
+    if (status.machineId !== machineId || status.configured && (status.serverUrl !== serverUrl || status.teamId !== teamId)) {
+      const error = new RegistrationIdentityError("Machine registration does not match its catalog credential")
+      try { await machine.close() }
+      catch (cleanup) { throw new RegistrationCleanupError([error, cleanup], "Machine startup and cleanup failed", { cause: error }) }
+      throw error
+    }
+    return machine
+  }
+
   /** Direct resource access for in-process fixtures; authenticated routing always names a Team. */
   get current(): Machine {
     const machine = this.#initial?.machine ?? this.#machines.values().next().value?.machine
@@ -116,21 +147,8 @@ export class MachineRuntime {
     const saved = await loadMachineRegistrations(this.#directory)
     this.#identityToken = saved.identityToken
     try {
-      for (const registration of saved.registrations) {
-        const machine = await this.#open(join(this.#directory, registration.directory), {
-          ...this.#options,
-          serverUrl: registration.serverUrl,
-          teamId: registration.teamId,
-          terminals: this.#machines.size ? undefined : this.#options.terminals,
-        })
-        const status = machine.central.status()
-        if (status.configured && (status.serverUrl !== registration.serverUrl || status.teamId !== registration.teamId)) {
-          await machine.close()
-          throw new Error("Machine registration does not match its catalog credential")
-        }
-        this.#machines.set(registrationKey(registration), { registration, machine })
-      }
-      if (!this.#machines.size) this.#initial = {
+      await this.#registrations.restore(saved.registrations)
+      if (!saved.registrations.length) this.#initial = {
         directory: saved.initialDirectory,
         machine: await this.#open(join(this.#directory, saved.initialDirectory), this.#options),
       }
@@ -138,7 +156,12 @@ export class MachineRuntime {
   }
 
   status(): HostCentralStatus {
-    return { machineName: hostname(), registrations: [...this.#machines.values()].map(({ registration, machine }) => this.#status(registration, machine)) }
+    const failedRegistrations = this.#registrations.failed.map(({ serverUrl, teamId }) => ({ serverUrl, teamId }))
+    return {
+      machineName: hostname(),
+      registrations: [...this.#machines.values()].map(({ registration, machine }) => this.#status(registration, machine)),
+      ...(failedRegistrations.length ? { failedRegistrations } : {}),
+    }
   }
 
   #status(registration: MachineRegistration, machine: Machine): CentralStatus {
@@ -165,22 +188,22 @@ export class MachineRuntime {
     const key = registrationKey(target), pending = this.#preparing.get(key)
     if (pending) return pending
     const preparing = this.#changes.then(async () => {
-      const existing = this.#machines.get(key)
-      if (existing) return { ...this.#status(existing.registration, existing.machine), identityToken: this.#identityToken! }
-      const directory = this.#initial?.directory ?? await newMachineDirectory(this.#directory)
-      const machine = this.#initial?.machine ?? await this.#open(join(this.#directory, directory), {
-        ...this.#options, serverUrl: target.serverUrl, teamId: target.teamId, terminals: undefined,
+      const entry = await this.#registrations.prepare(target, async saved => {
+        const directory = this.#initial?.directory ?? await newMachineDirectory(this.#directory)
+        const machine = this.#initial?.machine ?? await this.#open(join(this.#directory, directory), {
+          ...this.#options, serverUrl: target.serverUrl, teamId: target.teamId,
+        })
+        const registration = { ...target, directory }
+        try {
+          await saveMachineRegistrations(this.#directory, [...saved, registration])
+        } catch (error) {
+          if (machine !== this.#initial?.machine) await machine.close()
+          throw error
+        }
+        this.#initial = undefined
+        return { registration, machine }
       })
-      const registration = { ...target, directory }
-      try {
-        await saveMachineRegistrations(this.#directory, [...this.#machines.values()].map(entry => entry.registration).concat(registration))
-      } catch (error) {
-        if (machine !== this.#initial?.machine) await machine.close()
-        throw error
-      }
-      this.#machines.set(key, { registration, machine })
-      this.#initial = undefined
-      return { ...this.#status(registration, machine), identityToken: this.#identityToken! }
+      return { ...this.#status(entry.registration, entry.machine), identityToken: this.#identityToken! }
     }).finally(() => { this.#preparing.delete(key) })
     this.#changes = preparing.catch(() => {})
     this.#preparing.set(key, preparing)
@@ -193,13 +216,12 @@ export class MachineRuntime {
       const machine = this.forTeam(value)
       if (machine.central.status().identity.originId !== value.originId) throw new Error("Enrollment targets another catalog origin")
       const serverUrl = centralUrl(value.serverUrl)
-      for (const { registration, machine: other } of this.#machines.values()) {
-        const status = other.central.status()
-        if (registration.serverUrl === serverUrl && status.machineId && status.machineId !== value.machineId) {
-          throw new Error("Team registration must retain this host's machine identity")
-        }
-      }
-      return machine.central.enroll({ ...value, serverUrl })
+      // The only credential on this backend may have been unreadable at boot.
+      for (const registration of this.#registrations.failed) if (registration.serverUrl === serverUrl) await this.#loadIdentity(registration)
+      this.#checkIdentity(serverUrl, value.machineId)
+      const status = await machine.central.enroll({ ...value, serverUrl })
+      this.#machineIds.set(serverUrl, value.machineId)
+      return status
     })
     this.#changes = enrolling.catch(() => {})
     return enrolling
