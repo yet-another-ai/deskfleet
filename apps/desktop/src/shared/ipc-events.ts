@@ -26,7 +26,7 @@ export {
   MAIN_IPC_CHANNEL, MAIN_IPC_ERROR_CHANNEL,
   REMOTE_CONTROL_MINI_IPC_CHANNEL, REMOTE_CONTROL_MINI_IPC_ERROR_CHANNEL,
   TRANSFER_MINI_IPC_CHANNEL, TRANSFER_MINI_IPC_ERROR_CHANNEL,
-  type DesktopIpcBridge, type RemoteControlMiniIpcBridge, type TransferMiniIpcBridge,
+  type DesktopIpcBridge, type RendererIpcBridge,
 } from "./renderer-security.ts"
 
 export type MethodEvents<T, K extends keyof T> = {

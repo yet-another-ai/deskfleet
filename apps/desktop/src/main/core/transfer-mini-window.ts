@@ -1,16 +1,14 @@
-import { app, BrowserWindow, screen, type Rectangle, type WebContents } from "electron"
-import { join } from "node:path"
+import { app, screen, type BrowserWindow, type WebContents } from "electron"
 import type { FileConflict, FileTransfer } from "@deskfleet/client/files"
-import { isTransferMiniRendererUrl, resolveRendererEntrypoint, resolveTransferMiniUrl } from "../../shared/renderer-security.ts"
+import { resolveRendererEntrypoint, resolveTransferMiniUrl } from "../../shared/renderer-security.ts"
 import { transferMiniChangedEvent, transferMiniEvents } from "../../shared/ipc-events.ts"
 import { attachTransferMiniRenderer, getTransferMiniIpc, handleApi, senderOf, targetWebContents, type MainIpcContext } from "./ipc.ts"
 import { DesktopPreferencesStore } from "./preferences-store.ts"
-import { secureWebPreferences } from "./windows.ts"
+import { clampMiniPosition, createMiniWindow } from "./mini-window.ts"
 
 export const TRANSFER_MINI_WIDTH = 360
 export const TRANSFER_MINI_EXPANDED_HEIGHT = 272
 export const TRANSFER_MINI_COLLAPSED_HEIGHT = 52
-const EDGE_MARGIN = 24
 
 export interface TransferMiniQueue {
   transfers(): Promise<FileTransfer[]>
@@ -30,22 +28,6 @@ interface MiniEntry {
   contents: WebContents
   host: WebContents
   collapsed: boolean
-  expanded: Rectangle
-  saveTimer?: NodeJS.Timeout
-}
-
-/** Keeps a frameless window fully inside one display's work area. */
-export function clampTransferMiniPosition(
-  x: number,
-  y: number,
-  width: number,
-  height: number,
-  workArea: Rectangle,
-): { x: number; y: number } {
-  return {
-    x: Math.max(workArea.x, Math.min(x, Math.max(workArea.x, workArea.x + workArea.width - width))),
-    y: Math.max(workArea.y, Math.min(y, Math.max(workArea.y, workArea.y + workArea.height - height))),
-  }
 }
 
 function validIdentifier(value: unknown): string {
@@ -59,29 +41,6 @@ function validConflict(value: unknown): FileConflict | undefined {
   if (value === undefined) return undefined
   if (value === "ask" || value === "replace" || value === "rename" || value === "skip") return value
   throw new Error("Invalid conflict action")
-}
-
-function initialBounds(preferences: DesktopPreferencesStore, host: WebContents): Rectangle {
-  let saved: { x: number; y: number } | undefined
-  try { saved = preferences.get("miniWindows.transfer") } catch { /* Fall back to default corner. */ }
-  if (saved) {
-    const display = screen.getDisplayNearestPoint(saved)
-    const position = clampTransferMiniPosition(saved.x, saved.y, TRANSFER_MINI_WIDTH, TRANSFER_MINI_EXPANDED_HEIGHT, display.workArea)
-    return { ...position, width: TRANSFER_MINI_WIDTH, height: TRANSFER_MINI_EXPANDED_HEIGHT }
-  }
-  const hostWindow = BrowserWindow.fromWebContents(host)
-  const reference = hostWindow && !hostWindow.isDestroyed()
-    ? hostWindow.getBounds()
-    : screen.getPrimaryDisplay().workArea
-  const display = screen.getDisplayMatching(reference)
-  const position = clampTransferMiniPosition(
-    reference.x + reference.width - TRANSFER_MINI_WIDTH - EDGE_MARGIN,
-    reference.y + reference.height - TRANSFER_MINI_EXPANDED_HEIGHT - EDGE_MARGIN,
-    TRANSFER_MINI_WIDTH,
-    TRANSFER_MINI_EXPANDED_HEIGHT,
-    display.workArea,
-  )
-  return { ...position, width: TRANSFER_MINI_WIDTH, height: TRANSFER_MINI_EXPANDED_HEIGHT }
 }
 
 /**
@@ -128,26 +87,11 @@ export function createTransferMiniController(options: {
     })
   }
 
-  function scheduleSave(entry: MiniEntry): void {
-    if (entry.saveTimer) clearTimeout(entry.saveTimer)
-    entry.saveTimer = setTimeout(() => {
-      entry.saveTimer = undefined
-      if (entry.window.isDestroyed()) return
-      const bounds = entry.window.getBounds()
-      entry.expanded = { ...entry.expanded, x: bounds.x, y: bounds.y }
-      try {
-        getPreferences().set("miniWindows.transfer", { x: entry.expanded.x, y: entry.expanded.y })
-      } catch (error) {
-        console.error("Could not save transfer mini window position", error)
-      }
-    }, 150)
-  }
-
   function resize(entry: MiniEntry, height: number): void {
     if (entry.window.isDestroyed()) return
     const current = entry.window.getBounds()
     const display = screen.getDisplayMatching(current)
-    const next = clampTransferMiniPosition(
+    const next = clampMiniPosition(
       current.x,
       current.y + current.height - height,
       TRANSFER_MINI_WIDTH,
@@ -155,7 +99,6 @@ export function createTransferMiniController(options: {
       display.workArea,
     )
     entry.window.setBounds({ x: next.x, y: next.y, width: TRANSFER_MINI_WIDTH, height }, process.platform === "darwin")
-    if (!entry.collapsed) entry.expanded = { x: next.x, y: next.y, width: TRANSFER_MINI_WIDTH, height }
   }
 
   function setCollapsed(entry: MiniEntry, collapsed: boolean): void {
@@ -174,40 +117,16 @@ export function createTransferMiniController(options: {
       return
     }
     ensureIpc()
-    const bounds = initialBounds(getPreferences(), host)
-    const window = new BrowserWindow({
-      ...bounds,
-      title: "DeskFleet Transfers",
-      show: false,
-      frame: false,
-      resizable: false,
-      maximizable: false,
-      minimizable: false,
-      fullscreenable: false,
-      skipTaskbar: true,
-      alwaysOnTop: true,
-      hasShadow: true,
-      transparent: true,
-      backgroundColor: "#00000000",
-      webPreferences: secureWebPreferences(join(import.meta.dirname, "../preload-mini/index.cjs")),
+    const window = createMiniWindow({
+      preferences: getPreferences, host, width: TRANSFER_MINI_WIDTH, height: TRANSFER_MINI_EXPANDED_HEIGHT,
+      rememberPosition: () => !entry.collapsed,
     })
     const contents = window.webContents
-    const entry: MiniEntry = { window, contents, host, collapsed: false, expanded: bounds }
+    const entry: MiniEntry = { window, contents, host, collapsed: false }
     byHost.set(host, entry)
     byMini.set(contents, entry)
     attachRenderer(window)
-    contents.setWindowOpenHandler(() => ({ action: "deny" }))
-    contents.on("will-navigate", (event, target) => {
-      if (!isTransferMiniRendererUrl(target)) event.preventDefault()
-    })
-    window.on("moved", () => {
-      if (entry.collapsed || window.isDestroyed()) return
-      const moved = window.getBounds()
-      entry.expanded = { ...entry.expanded, x: moved.x, y: moved.y }
-      scheduleSave(entry)
-    })
     window.on("closed", () => {
-      if (entry.saveTimer) clearTimeout(entry.saveTimer)
       if (byHost.get(host) === entry) byHost.delete(host)
       byMini.delete(contents)
     })
@@ -242,7 +161,6 @@ export function createTransferMiniController(options: {
     closeForHost,
     closeAll() {
       for (const entry of [...byHost.values()]) {
-        if (entry.saveTimer) clearTimeout(entry.saveTimer)
         if (!entry.window.isDestroyed()) entry.window.destroy()
       }
       byHost.clear()

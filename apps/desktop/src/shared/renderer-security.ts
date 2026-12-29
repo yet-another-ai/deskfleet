@@ -17,32 +17,19 @@ export const TRANSFER_MINI_IPC_ERROR_CHANNEL = "deskfleet:eventa:transfer-mini:e
 export const REMOTE_CONTROL_MINI_IPC_CHANNEL = "deskfleet:eventa:remote-control-mini"
 export const REMOTE_CONTROL_MINI_IPC_ERROR_CHANNEL = "deskfleet:eventa:remote-control-mini:error"
 
-/** The only surface exposed over Electron's contextBridge; Eventa runs in renderer and main. */
-export interface DesktopIpcBridge {
+/** Mini windows only receive this transport, bound to their own channel pair. */
+export interface RendererIpcBridge {
   readonly platform: "darwin" | "linux" | "win32"
   readonly locale: AppLocale
+  send(channel: string, payload: unknown): void
+  on(channel: string, listener: (event: unknown, payload: unknown) => void): () => void
+}
+
+export interface DesktopIpcBridge extends RendererIpcBridge {
   readonly includeCentral: boolean
   /** A local-only shell can supply its own registration without a Central account. */
   readonly localMachine?: Omit<DeskfleetDesktopApi, keyof HostApi>
-  send(channel: string, payload: unknown): void
-  on(channel: string, listener: (event: unknown, payload: unknown) => void): () => void
   pathForFile?(file: File): string
-}
-
-/** Narrow bridge for the separate transfer mini window; it exposes no filesystem or account authority. */
-export interface TransferMiniIpcBridge {
-  readonly platform: "darwin" | "linux" | "win32"
-  readonly locale: AppLocale
-  send(channel: string, payload: unknown): void
-  on(channel: string, listener: (event: unknown, payload: unknown) => void): () => void
-}
-
-/** Narrow bridge for the remote-control indicator; it exposes no filesystem, account, or input authority. */
-export interface RemoteControlMiniIpcBridge {
-  readonly platform: "darwin" | "linux" | "win32"
-  readonly locale: AppLocale
-  send(channel: string, payload: unknown): void
-  on(channel: string, listener: (event: unknown, payload: unknown) => void): () => void
 }
 
 export interface RendererEntrypoint {
