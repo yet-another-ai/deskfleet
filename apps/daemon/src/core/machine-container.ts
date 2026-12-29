@@ -240,6 +240,7 @@ export function createMachineContainer(
           peekRunning(runtimeContainer, frontDeskKey)?.isSaWorkerSession(sessionId, creationOperationId) === true,
         authorize: async actor => { await authorize(actor) },
         ports: (actor, scope) => requireRunning(runtimeContainer, centralKey, "Machine delegation is not ready").sessionPorts(actor, scope.sessionId),
+        files: (actor, scope) => requireRunning(runtimeContainer, centralKey, "Machine delegation is not ready").sessionFiles(actor, scope.sessionId),
         dispatch: (method, params, actor, scope, context) => dispatchMcp(
           requireRunning(runtimeContainer, operationsKey, "Machine operations are not ready"),
           method, params, actor, scope,
