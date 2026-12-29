@@ -21,10 +21,8 @@ import SeasonalAppIconPrompt from "./components/common/SeasonalAppIconPrompt.vue
 import TeamAccessDialog from "./components/account/TeamAccessDialog.vue"
 import TeamOnboarding from "./components/account/TeamOnboarding.vue"
 import ShareTargetDialog from "./components/share/ShareTargetDialog.vue"
+import ShellStatusStrip from "./components/chrome/ShellStatusStrip.vue"
 import AccountFooter from "./components/sidebar/AccountFooter.vue"
-import AccountNotices from "./components/sidebar/AccountNotices.vue"
-import AppUpdateNotice from "./components/sidebar/AppUpdateNotice.vue"
-import WindowsDesktopServiceNotice from "./components/sidebar/WindowsDesktopServiceNotice.vue"
 import SidebarLink from "./components/sidebar/SidebarLink.vue"
 import { router } from "./router/index.ts"
 import { accountSessionKey, createAccountSession } from "./composables/useAccountSession.ts"
@@ -242,6 +240,7 @@ function closeIncomingShare(): void {
         <p role="status" class="m-0 whitespace-pre-wrap break-words px-5 py-2 text-sm">{{ site.announcement }}</p>
       </UiScrollArea>
     </div>
+    <ShellStatusStrip v-if="ready && onboarding?.step === 'complete' && account.user" />
     <template v-if="ready && onboarding">
       <BrowserNotificationOnboarding v-if="!browserNotificationOnboardingComplete && browserNotificationPermission === 'default'" :site-name="site?.siteName ?? 'DeskFleet'" :show-demo="!account.user" @complete="browserNotificationOnboardingComplete = true" />
       <WelcomePage v-else-if="onboarding.step !== 'complete' || !account.user" :host="host" :state="onboarding" @change="onboarding = $event" />
@@ -257,9 +256,6 @@ function closeIncomingShare(): void {
           </nav>
           <div class="hidden md:block md:flex-1" />
           <div :class="route.name === 'super-agent' ? 'hidden md:contents' : 'contents'">
-            <AccountNotices />
-            <WindowsDesktopServiceNotice />
-            <AppUpdateNotice />
             <AccountFooter />
           </div>
         </aside>

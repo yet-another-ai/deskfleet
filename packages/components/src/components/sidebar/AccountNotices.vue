@@ -9,7 +9,7 @@ const session = useAccountSession()
 </script>
 
 <template>
-  <!-- Account-wide conditions that outlast any single action stay visible above the footer. -->
+  <!-- Account-wide conditions that outlast any single action; mounted from ShellStatusStrip. -->
   <div v-if="session && (!session.connected.value || session.enrollment.value?.revoked || session.notice.value)" class="flex shrink-0 flex-col gap-1.5 px-2 pb-2">
     <p v-if="!session.connected.value" role="status" class="m-0 rounded-lg border border-ui-warning/30 bg-ui-warning/8 px-2.5 py-2 text-xs text-ui-warning">{{ t("account.signalingOffline") }}</p>
     <div v-if="session.enrollment.value?.revoked" role="status" class="rounded-lg border border-ui-border bg-ui-surface px-2.5 py-2 text-xs text-ui-text-muted">

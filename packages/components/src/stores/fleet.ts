@@ -16,6 +16,7 @@ import { useAgentSessionsStore } from "./agent-sessions.ts"
 import { usePinnedSessionsStore } from "./pinned-sessions.ts"
 import { useProvidersStore } from "./providers.ts"
 import { pathKey } from "../services/workspace-path.ts"
+import { i18n } from "../i18n/index.ts"
 
 export interface WorkspaceLocation {
   machine: MachineSummary
@@ -447,12 +448,12 @@ export const useFleetStore = defineStore("fleet", () => {
   onScopeDispose(() => { writeAvailable.value = false; stopAvailability?.() })
   const canManageCatalog = computed(() => writeAvailable.value && localDesktopTarget.value.online && !localDesktopTarget.value.error && catalogReady.value)
   function requireLocalCatalog(): void {
-    if (!canManageCatalog.value) throw new Error(catalogError.value ?? "The local daemon is unavailable")
+    if (!canManageCatalog.value) throw new Error(catalogError.value ?? i18n.global.t("errors.localDaemonUnavailable"))
   }
   function requireWorkspace(id: string): WorkspaceLocation {
     requireLocalCatalog()
     const location = findWorkspace(id)
-    if (!location || location.machine.id !== targetId) throw new Error("Workspace is not on the local daemon")
+    if (!location || location.machine.id !== targetId) throw new Error(i18n.global.t("errors.workspaceNotLocal"))
     return location
   }
   function dismissWorkspaceCreation(): void { targetGeneration++ }
@@ -464,7 +465,7 @@ export const useFleetStore = defineStore("fleet", () => {
     const key = directoryKey(directories)
     const active = creating.get(key)
     if (active) {
-      if (active.name !== name || active.trusted !== !!trusted) throw new Error("A workspace for these directories is being created")
+      if (active.name !== name || active.trusted !== !!trusted) throw new Error(i18n.global.t("errors.workspaceCreating"))
       return active.request
     }
     const request = create(key, name, directories, trusted).finally(() => creating.delete(key))
@@ -488,7 +489,7 @@ export const useFleetStore = defineStore("fleet", () => {
         const match = matches[0]!
         if (matches.length !== 1 || match.name !== name || Boolean(match.trusted) !== Boolean(trusted) || generation !== writeGeneration) {
           void refreshLocalCatalog({ background: true })
-          throw new Error("Workspace changed. Review its name and directories before retrying.")
+          throw new Error(i18n.global.t("errors.workspaceChangedRetry"))
         }
         value = { ...match, inventoryRevision: current.inventoryRevision }
       }

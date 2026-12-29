@@ -58,7 +58,7 @@ async function copy(): Promise<void> {
   if (!value) return
   cancelStatusReset()
   try {
-    if (typeof navigator.clipboard?.writeText !== "function") throw new Error("Clipboard unavailable")
+    if (typeof navigator.clipboard?.writeText !== "function") throw new Error(t("errors.clipboardUnavailable"))
     await navigator.clipboard.writeText(value)
     copyState.value = "copied"
   } catch {

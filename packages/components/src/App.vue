@@ -13,6 +13,7 @@ import { RouterView, useRoute, useRouter } from "vue-router"
 import AppContextMenu from "./components/common/AppContextMenu.vue"
 import BottomSheet from "./components/common/BottomSheet.vue"
 import SeasonalAppIconPrompt from "./components/common/SeasonalAppIconPrompt.vue"
+import ShellStatusStrip from "./components/chrome/ShellStatusStrip.vue"
 import AppSidebar from "./components/sidebar/AppSidebar.vue"
 import SessionWorkspaceView from "./views/SessionWorkspaceView.vue"
 import { useLayoutStore } from "./stores/layout.ts"
@@ -105,24 +106,28 @@ onBeforeUnmount(() => {
 
 <template>
   <AppContextMenu>
-    <div class="flex h-full overflow-clip">
-      <AppSidebar
-        v-if="!compact && !route.meta.fullWindow && !shellScope.chromeless"
-        v-show="sidebarOpen"
-        :aria-hidden="!sidebarOpen || undefined"
-        :inert="!sidebarOpen"
-      />
-      <SessionWorkspaceView
-        v-if="sessionSurface"
-        :session-id="activeSessionId"
-        :workspace-agent="workspaceAgentSurface"
-        :workspace-id="activeWorkspaceId"
-      />
-      <main v-else class="relative flex h-full min-h-0 min-w-0 flex-1 flex-col bg-ui-canvas"><RouterView v-if="ownsCurrentRoute" /></main>
-      <BottomSheet v-if="compact && !route.meta.fullWindow && !shellScope.chromeless" :open="sidebarOpen" :title="t(workspaceMode && platformClient.remoteWorkspaceAgent ? 'superAgent.machineNav.machines' : 'catalog.workspaces')" background="sidebar" keep-alive @close="layout.closeCompactPanel()">
-        <AppSidebar />
-      </BottomSheet>
-      <SeasonalAppIconPrompt v-if="!platformClient.central" />
+    <div class="flex h-full flex-col overflow-clip">
+      <!-- Local-only hosts have no AccountShell; signed-in machines already render the strip there. -->
+      <ShellStatusStrip v-if="!platformClient.central" />
+      <div class="flex min-h-0 flex-1 overflow-clip">
+        <AppSidebar
+          v-if="!compact && !route.meta.fullWindow && !shellScope.chromeless"
+          v-show="sidebarOpen"
+          :aria-hidden="!sidebarOpen || undefined"
+          :inert="!sidebarOpen"
+        />
+        <SessionWorkspaceView
+          v-if="sessionSurface"
+          :session-id="activeSessionId"
+          :workspace-agent="workspaceAgentSurface"
+          :workspace-id="activeWorkspaceId"
+        />
+        <main v-else class="relative flex h-full min-h-0 min-w-0 flex-1 flex-col bg-ui-canvas"><RouterView v-if="ownsCurrentRoute" /></main>
+        <BottomSheet v-if="compact && !route.meta.fullWindow && !shellScope.chromeless" :open="sidebarOpen" :title="t(workspaceMode && platformClient.remoteWorkspaceAgent ? 'superAgent.machineNav.machines' : 'catalog.workspaces')" background="sidebar" keep-alive @close="layout.closeCompactPanel()">
+          <AppSidebar />
+        </BottomSheet>
+        <SeasonalAppIconPrompt v-if="!platformClient.central" />
+      </div>
     </div>
   </AppContextMenu>
 </template>

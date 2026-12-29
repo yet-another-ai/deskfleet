@@ -30,6 +30,7 @@ import { useAgentSessionActions } from "./agent-sessions-actions.ts"
 import { transientRefreshFailure } from "./agent-sessions-retries.ts"
 import { type SessionRefreshOptions, useAgentSessionRefresh } from "./agent-sessions-refresh.ts"
 import { useAgentUsageCache } from "./agent-sessions-usage.ts"
+import { i18n } from "../i18n/index.ts"
 
 export type { AgentSelection, AgentSessionView, PendingAgentOperation, SessionConversationPreview, SubmittedAgentDraft } from "./agent-sessions-shared.ts"
 
@@ -110,10 +111,10 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
   const channel = useAgentSessionChannel({
     api, isDisposed, stateChanged, notification,
     request: request => {
-      if (request.method !== "session/request_permission") return Promise.reject(new Error("Unsupported client request"))
+      if (request.method !== "session/request_permission") return Promise.reject(new Error(i18n.global.t("errors.unsupportedClientRequest")))
       const params = request.params as { sessionId: string; _meta?: { deskfleet?: { permissionId?: string } } }
       const permissionId = params._meta?.deskfleet?.permissionId
-      if (!permissionId) return Promise.reject(new Error("Permission request is missing its durable identity"))
+      if (!permissionId) return Promise.reject(new Error(i18n.global.t("errors.permissionIdentityMissing")))
       return new Promise(resolve => {
         permissionRequests.set(String(request.id), { sessionId: params.sessionId, permissionId, resolve })
         resolvePermissions()
@@ -400,7 +401,7 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
         const offline = !!channel.offlineHistory()
         const direct = () => active() ? call("_deskfleet/session/history", channel.historyRestore || offline ? params
           : { sessionId: params.sessionId, afterSeq: params.afterSeq, limit: params.limit })
-          : Promise.reject(new Error("Agent connection closed"))
+          : Promise.reject(new Error(i18n.global.t("errors.agentConnectionClosed")))
         return background && channel.historyRestore && !offline ? channel.historyStream.page(params, direct) : direct()
       },
     }
@@ -454,7 +455,7 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
           target: () => availableThrough !== undefined ? through
             : sequenceCompare(current.snapshotSeq, journalTail(id)) >= 0 ? current.snapshotSeq : journalTail(id),
         })
-        if (!active()) throw new Error("Agent connection closed")
+        if (!active()) throw new Error(i18n.global.t("errors.agentConnectionClosed"))
       } else {
         let afterSeq = current.historySeq
         let stagedTail = afterSeq
@@ -463,7 +464,7 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
           if (!active()) return
           const pageTail = contiguousThrough(afterSeq, journal(id), new Map(page.map(event => [event.seq, event])))
           if (page.some(event => event.sessionId !== id || sequenceCompare(event.seq, pageTail) > 0)) {
-            throw new Error("Conversation history is incomplete; reconnect to load missing events")
+            throw new Error(i18n.global.t("errors.historyIncomplete"))
           }
           stageHistory(staged, page, "tail")
           const first = ordered()[0]
@@ -476,7 +477,7 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
           // Live commits can fill a gap while a history page is in flight.
           const through = contiguousThrough(afterSeq, journal(id), staged)
           if ([stagedTail, current.snapshotSeq, journalTail(id)].every(target => sequenceCompare(through, target) >= 0)) break
-          if (page.length === 0 || through === afterSeq) throw new Error("Conversation history is incomplete; reconnect to load missing events")
+          if (page.length === 0 || through === afterSeq) throw new Error(i18n.global.t("errors.historyIncomplete"))
           afterSeq = through
         }
       }
@@ -497,7 +498,7 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
         const snapshot = await call("_deskfleet/session/subscribe", { sessionId: id })
         if (!active()) return
         if (snapshot.session.id !== id || sequenceCompare(snapshot.session.lastEventSeq, blocked.seq) < 0) {
-          throw new Error("Conversation checkpoint does not cover the missing control")
+          throw new Error(i18n.global.t("errors.historyCheckpointIncomplete"))
         }
         snapshotReceived(snapshot)
         if (!inactive(id) && (current.historySeq !== current.snapshotSeq || current.historySeq !== journalTail(id))) {
@@ -544,7 +545,7 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
         }
       }
     }
-    throw new Error("History content page unavailable")
+    throw new Error(i18n.global.t("errors.historyContentUnavailable"))
   }
   function previewReader(id: string, snapshot: AgentSnapshot) {
     const history = api.history
@@ -670,7 +671,7 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
         if (!disposed) reconcileColdSubscription(id)
         return
       }
-      if (generation !== channel.generation) throw new Error("Agent connection closed")
+      if (generation !== channel.generation) throw new Error(i18n.global.t("errors.agentConnectionClosed"))
       snapshotReceived(snapshot)
       // Central can have the checkpoint before the first event arrives.
       // An empty replica must not erase a readable disk preview.
@@ -774,7 +775,7 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
       if (members.has(id)) unresolved = true
       else if (!awaitingReplication.has(id) && sessions.value[id]?.lastEventSeq === sequence) forgetSession(id)
     }
-    if (unresolved) throw new Error("Session summary is still missing from the registered inventory")
+    if (unresolved) throw new Error(i18n.global.t("errors.sessionSummaryMissing"))
   }
   const composerReferences = (params: ComposerReferenceSearch) => call("_deskfleet/composer/references", params)
   const resolveComposerReferences = (sessionId: string, references: ComposerReference[]) => call("_deskfleet/composer/resolve", { sessionId, references })
