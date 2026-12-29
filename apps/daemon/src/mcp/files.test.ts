@@ -8,6 +8,7 @@ import type { RemoteMcpRequest } from "@deskfleet/protocol/generated/central-con
 import { writeRemoteAgentSettings } from "../machine/host-settings.ts"
 import { makeTestOperations, makeTestSessionRecord, makeTestSnapshot } from "./test-fixtures.ts"
 import { dispatchMcp } from "./dispatch.ts"
+import { dispatchRemoteFileTransfer, RemoteMcpFileEndpoint } from "./files.ts"
 import { RemoteMcp } from "./remote.ts"
 
 const scope = { sessionId: "coordinator", workspaceId: "workspace" }
@@ -46,8 +47,13 @@ async function fixture(t: TestContext) {
       source: { teamId: "team", machineId: "caller", sessionId: request.sessionId }, operation, arguments: args,
     }, { ...actor, sourceMachine: { id: "caller", originId: "origin" } }, { teamId: "team", machineId })
   }
+  const files = (remote: typeof relay) => ({
+    transfer: (operation: "fileUpload" | "fileDownload" | "fileCopy", args: Record<string, unknown>, signal?: AbortSignal) =>
+      dispatchRemoteFileTransfer(operation, args, machineId => new RemoteMcpFileEndpoint((call, payload) =>
+        remote({ userId: actor.userId, deviceId: actor.deviceId, sessionId: scope.sessionId, operation: call, machineId, arguments: payload })), signal),
+  })
   const copy = (changes = {}, remote = relay, signal?: AbortSignal) =>
-    dispatchMcp(operations, "remoteMcp/fileCopy", { ...params, ...changes }, actor, scope, remote, undefined, undefined, signal && { signal })
+    dispatchMcp(operations, "remoteMcp/fileCopy", { ...params, ...changes }, actor, scope, remote, undefined, undefined, { signal: signal ?? new AbortController().signal, files: files(remote) })
   return { params, producer, consumer, bytes, methods, relay, copy }
 }
 
@@ -165,3 +171,12 @@ for (const conflict of ["ask", "skip"]) {
     assert.deepEqual(await readdir(join(params.destinationDirectory, "results")), [])
   })
 }
+
+test("remote file transfers require a files peer and do not send chunks on the control route", async t => {
+  const { params, relay, methods } = await fixture(t)
+  await assert.rejects(
+    dispatchMcp(operations, "remoteMcp/fileCopy", params, actor, scope, relay),
+    /file transfer is unavailable/,
+  )
+  assert.deepEqual(methods, [])
+})

@@ -1,5 +1,7 @@
 //! Session-scoped access to the same admitted, login-bound peers as the desktop.
-use super::{Create, authorize_webrtc, close_peer, create_webrtc, signaling};
+use super::{
+    Create, authorize_webrtc, close_peer, create_webrtc, create_webrtc_with_actions, signaling,
+};
 use crate::{
     AppState, auth,
     error::{ApiError, Result},
@@ -11,9 +13,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 /// Agent RPCs can carry source attribution even on a login-owned peer.
-/// Only ports grants delegate the initiator role to a source Machine.
-pub(crate) fn mcp_port_source(grant: &PeerAuthorization) -> Option<&str> {
-    if grant.purpose != "ports" {
+/// Ports and files grants delegate the initiator role to a source Machine.
+pub(crate) fn mcp_delegated_source(grant: &PeerAuthorization) -> Option<&str> {
+    if grant.purpose != "ports" && grant.purpose != "files" {
         return None;
     }
     grant.actor.source_machine.as_ref()?.get("id")?.as_str()
@@ -48,11 +50,11 @@ impl Caller<'_> {
     /// may signal a delegated listener. The source includes its Session ID.
     pub(super) fn check(&self, grant: &PeerAuthorization) -> Result<()> {
         let allowed = match self {
-            Self::User(_) => mcp_port_source(grant).is_none(),
+            Self::User(_) => mcp_delegated_source(grant).is_none(),
             Self::Agent { actor, target } => {
                 grant.transport == PeerTransport::Webrtc
-                    && mcp_port_source(grant).is_some()
-                    && grant.actions == ["ports:forward"]
+                    && mcp_delegated_source(grant).is_some()
+                    && delegated_actions(grant)
                     && grant.team_id == target.team_id
                     && grant.target_machine.id == target.machine_id
                     && grant.target_machine.origin_id == target.origin_id
@@ -66,6 +68,20 @@ impl Caller<'_> {
             return Err(ApiError::forbidden());
         }
         Ok(())
+    }
+}
+
+fn delegated_actions(grant: &PeerAuthorization) -> bool {
+    match grant.purpose.as_str() {
+        "ports" => grant.actions == ["ports:forward"],
+        "files" => {
+            grant.actions.iter().any(|action| action == "files:read")
+                && grant
+                    .actions
+                    .iter()
+                    .all(|action| action == "files:read" || action == "files:write")
+        }
+        _ => false,
     }
 }
 
@@ -117,11 +133,24 @@ pub(super) async fn signal(
     deny_unknown_fields
 )]
 enum Action {
-    Create {},
-    Check { peer_id: String },
-    Offer { peer_id: String, sdp: String },
-    Candidate { peer_id: String, candidate: Value },
-    Close { peer_id: String },
+    Create {
+        #[serde(default)]
+        access: Option<String>,
+    },
+    Check {
+        peer_id: String,
+    },
+    Offer {
+        peer_id: String,
+        sdp: String,
+    },
+    Candidate {
+        peer_id: String,
+        candidate: Value,
+    },
+    Close {
+        peer_id: String,
+    },
 }
 
 pub(crate) async fn port_forward(
@@ -131,8 +160,33 @@ pub(crate) async fn port_forward(
     target: &MachineRegistration,
     arguments: &Value,
 ) -> Result<web::Json<Value>> {
-    let action = Action::deserialize(arguments)
-        .map_err(|_| ApiError::bad("invalid port signaling request"))?;
+    delegated_peer(state, &mut actor, source, target, arguments, "ports").await
+}
+
+pub(crate) async fn file_peer(
+    state: &AppState,
+    mut actor: PeerActor,
+    source: &Value,
+    target: &MachineRegistration,
+    arguments: &Value,
+) -> Result<web::Json<Value>> {
+    delegated_peer(state, &mut actor, source, target, arguments, "files").await
+}
+
+async fn delegated_peer(
+    state: &AppState,
+    actor: &mut PeerActor,
+    source: &Value,
+    target: &MachineRegistration,
+    arguments: &Value,
+    purpose: &str,
+) -> Result<web::Json<Value>> {
+    let (consent_operation, invalid) = match purpose {
+        "ports" => ("portForward", "invalid port signaling request"),
+        "files" => ("filePeer", "invalid file signaling request"),
+        _ => return Err(ApiError::bad("unsupported delegated peer purpose")),
+    };
+    let action = Action::deserialize(arguments).map_err(|_| ApiError::bad(invalid))?;
     let machine = actor
         .source_machine
         .as_mut()
@@ -141,37 +195,51 @@ pub(crate) async fn port_forward(
         return Err(ApiError::forbidden());
     }
     machine["sessionId"] = source["sessionId"].clone();
-    let caller = Caller::Agent {
-        actor: &actor,
-        target,
-    };
+    let caller = Caller::Agent { actor, target };
     match action {
-        Action::Create {} => {
+        Action::Create { access } => {
+            if purpose == "ports" && access.is_some() {
+                return Err(ApiError::bad(invalid));
+            }
+            if purpose == "files"
+                && access
+                    .as_deref()
+                    .is_some_and(|value| value != "read" && value != "write")
+            {
+                return Err(ApiError::bad(invalid));
+            }
             // Check the login before contacting the target. Consent precedes
             // relay provisioning, and the target rechecks it on peer.offer.
             caller.login(state).await?;
+            let mut consent_arguments = json!({});
+            if purpose == "files"
+                && let Some(access) = access.as_deref()
+            {
+                consent_arguments = json!({ "access": access });
+            }
             let consent = state
                 .hub
                 .request(
                     &target.id,
                     "remoteMcp",
-                    json!({"source": source, "operation": "portForward", "arguments": {}}),
+                    json!({"source": source, "operation": consent_operation, "arguments": consent_arguments}),
                     Some(actor.clone()),
                 )
                 .await?;
             if consent["allowed"] != true {
                 return Err(ApiError::forbidden());
             }
-            create_webrtc(
-                &caller,
-                state,
-                &Create {
-                    team_id: target.team_id.clone(),
-                    machine_id: target.machine_id.clone(),
-                    purpose: "ports".into(),
-                },
-            )
-            .await
+            let create = Create {
+                team_id: target.team_id.clone(),
+                machine_id: target.machine_id.clone(),
+                purpose: purpose.into(),
+            };
+            if purpose == "files" {
+                let actions = file_actions(&consent, access.as_deref())?;
+                create_webrtc_with_actions(&caller, state, &create, Some(actions)).await
+            } else {
+                create_webrtc(&caller, state, &create).await
+            }
         }
         Action::Check { peer_id } => {
             // The HTTP grant can reach the source before an older WebSocket
@@ -196,4 +264,17 @@ pub(crate) async fn port_forward(
         }
         Action::Close { peer_id } => close_peer(&caller, state, &peer_id).await,
     }
+}
+
+fn file_actions(consent: &Value, access: Option<&str>) -> Result<Vec<String>> {
+    let read = consent["allowRead"] == true || consent["allowOperate"] == true;
+    let write = consent["allowOperate"] == true;
+    if !read || (access == Some("write") && !write) {
+        return Err(ApiError::forbidden());
+    }
+    let mut actions = vec!["files:read".into()];
+    if write {
+        actions.push("files:write".into());
+    }
+    Ok(actions)
 }

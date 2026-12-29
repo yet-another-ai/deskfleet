@@ -12,7 +12,7 @@ import { validateCatalogParams } from "@deskfleet/protocol/catalog"
 import { validateProviderId } from "@deskfleet/protocol/provider"
 import type { MachineOperations } from "../machine/operations.ts"
 import type { McpCallContext } from "../agent/mcp.ts"
-import { dispatchRemoteFiles, dispatchRemoteFileTransfer } from "./files.ts"
+import { dispatchRemoteFiles } from "./files.ts"
 import {
   cancelMcpSessionTurn, forkMcpSession, runMcpSessionLifecycle,
   validateSessionCancel, validateSessionFork, validateSessionLifecycleTarget,
@@ -366,8 +366,8 @@ export async function dispatchMcp(
     if (!remote || actor.kind !== "user" || !actor.userId || !actor.deviceId) throw new Error("Remote Agent delegation is unavailable")
     const { userId, deviceId } = actor
     if (operation === "fileCopy" || operation === "fileUpload" || operation === "fileDownload") {
-      return dispatchRemoteFileTransfer(operation, params, machineId => (operation, args) =>
-        remote({ userId, deviceId, sessionId: scope.sessionId, operation, machineId, arguments: args }), context?.signal)
+      if (!context?.files) throw new Error("Session file transfer is unavailable")
+      return context.files.transfer(operation, params, context.signal)
     }
     if (operation === "portForward" || operation === "portForwards" || operation === "portForwardStop") {
       if (!context?.ports) throw new Error("Session port forwarding is unavailable")

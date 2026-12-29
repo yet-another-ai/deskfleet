@@ -15,17 +15,20 @@ use sea_orm::{ConnectionTrait, TransactionTrait};
 // final authorization/activation, without retaining abandoned grants all day.
 const PROVISIONING_LEASE_MS: i64 = 120_000;
 
-/// Reconciliation and revocation cover the same two ends of a delegated port.
-/// Source attribution on other grants does not transfer ownership to a Machine.
+/// Reconciliation and revocation cover the same two ends of a delegated port
+/// or file peer. Source attribution on other grants does not transfer ownership
+/// to a Machine.
 fn registration_peers(registration: Expr, team: Expr, machine: Expr, origin: Expr) -> Expr {
     let grant = Expr::col((peers::Entity, peers::Column::GrantJson));
     let source = grant
         .clone()
         .get_json_field("actor")
         .get_json_field("sourceMachine");
-    let outgoing = grant
-        .cast_json_field("purpose")
+    let purpose = grant.clone().cast_json_field("purpose");
+    let outgoing = purpose
+        .clone()
         .eq("ports")
+        .or(purpose.eq("files"))
         .and(source.clone().cast_json_field("id").eq(machine))
         .and(source.cast_json_field("originId").eq(origin));
     Expr::col((peers::Entity, peers::Column::TeamId))

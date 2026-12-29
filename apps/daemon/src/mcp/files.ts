@@ -6,6 +6,9 @@ import type { FileCallOptions, FileEndpoint, FileMethod, FileMethods, FileReply 
 import { fileError } from "../files/paths.ts"
 import { FilesService } from "../files/service.ts"
 
+export type RemoteFileAccess = "read" | "write"
+export type RemoteFileEndpoints = (machineId: string, access: RemoteFileAccess) => FileEndpoint | Promise<FileEndpoint>
+
 const READ_METHODS = new Set<FileMethod>(["list", "stat", "openRead", "read", "closeRead"])
 const WRITE_METHODS = new Set<FileMethod>(["begin", "mkdir", "write", "finish", "commit", "abort"])
 const nonEmpty = z.string().refine(v => v.trim().length > 0)
@@ -71,7 +74,7 @@ const machine = (machineId: string): FileTarget => ({ kind: "machine", teamId: "
 
 export async function dispatchRemoteFileTransfer(
   operation: "fileUpload" | "fileDownload" | "fileCopy", params: Record<string, unknown>,
-  forMachine: (machineId: string) => RemoteMcpCaller, signal?: AbortSignal,
+  forMachine: RemoteFileEndpoints, signal?: AbortSignal,
 ) {
   signal?.throwIfAborted()
   const input = operation === "fileCopy" ? twoRemotes.parse(params) : singleRemote.parse(params)
@@ -86,7 +89,11 @@ export async function dispatchRemoteFileTransfer(
     destination = machine(input.destinationMachineId)
   }
   const manager = new FileTransferManager({
-    endpoint: async target => target.kind === "local" ? new FilesService() : new RemoteMcpFileEndpoint(forMachine(target.machineId)),
+    endpoint: async target => {
+      if (target.kind === "local") return new FilesService()
+      const access: RemoteFileAccess = destination.kind === "machine" && destination.machineId === target.machineId ? "write" : "read"
+      return forMachine(target.machineId, access)
+    },
     chooseLocalDirectory: async () => null,
   })
   try {
