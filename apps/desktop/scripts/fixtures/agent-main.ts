@@ -254,16 +254,18 @@ async function exerciseAgent(context: AgentSmokeContext): Promise<AgentSmokeResu
     await until(() => !!button("Session actions") && !button("Session actions")!.disabled, "Session actions trigger")
     const trigger = button("Session actions")!
     require(trigger.getAttribute("aria-haspopup") === "menu" && trigger.getAttribute("aria-expanded") === "false", "Session action IconButton must retain its menu trigger attributes")
-    // UiTooltip uses ignore-non-keyboard-focus; Reka only opens when :focus-visible matches.
-    trigger.focus({ focusVisible: true })
-    // A hidden BrowserWindow updates activeElement without emitting native focus.
-    trigger.dispatchEvent(new FocusEvent("focus"))
+    // UiTooltip ignores non-keyboard focus so programmatic focus no longer opens it; hover still
+    // exercises the Vapor as-child path that forwards aria-describedby onto the trigger.
+    trigger.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, cancelable: true, pointerType: "mouse", clientX: 1, clientY: 1 }))
     await until(() => {
       const tooltip = document.getElementById(trigger.getAttribute("aria-describedby") ?? "")
       return tooltip?.getAttribute("role") === "tooltip" && tooltip.textContent?.trim() === "Session actions"
     }, "IconButton tooltip and accessible description")
-    trigger.dispatchEvent(new FocusEvent("blur"))
+    trigger.dispatchEvent(new PointerEvent("pointerleave", { bubbles: true, cancelable: true, pointerType: "mouse" }))
     await until(() => !trigger.hasAttribute("aria-describedby"), "Closed IconButton tooltip")
+    trigger.focus()
+    // A hidden BrowserWindow updates activeElement without emitting native focus.
+    trigger.dispatchEvent(new FocusEvent("focus"))
     trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }))
     const menu = () => document.querySelector<HTMLElement>('[role="menu"][aria-label="Session actions"]')
     await until(() => !!menu() && trigger.getAttribute("aria-expanded") === "true" && !!menu()!.querySelector('[role="menuitem"]'), "Session action menu opened by keyboard")
