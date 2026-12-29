@@ -23,12 +23,30 @@ export interface CredentialJournal {
  * Whether any client is attached to a Session and could answer a question.
  *
  * This is the broker's liveness signal, and it is required rather than
- * optional: a prompt nobody can answer must fail the program fast instead of
- * blocking its PTY, and that decision needs a real answer, never a default.
+ * optional: while a client is attached prompts stay open indefinitely, and when
+ * no client is attached a bounded disconnect grace period lets users switch to
+ * a password manager or reconnect before the helper fails fast.
  */
 export interface CredentialClients {
   attached(sessionId: string): boolean
   onChange(listener: (sessionId: string) => void): () => void
+}
+
+/** Default grace period (ms) to keep prompts open while no viewer is attached. */
+export const DEFAULT_CREDENTIAL_DISCONNECT_GRACE_MS = 90_000
+
+function normalizedDisconnectGraceMs(explicit?: number): number {
+  if (explicit === undefined) return DEFAULT_CREDENTIAL_DISCONNECT_GRACE_MS
+  return Number.isFinite(explicit) && explicit > 0 ? explicit : 0
+}
+
+export interface CredentialBrokerOptions {
+  /**
+   * How long (in ms) a credential prompt waits without an attached viewer
+   * before cancelling. Set to `0` to fail immediately when unattended or
+   * disconnected. Defaults to {@link DEFAULT_CREDENTIAL_DISCONNECT_GRACE_MS}.
+   */
+  disconnectGraceMs?: number
 }
 
 export interface CredentialTerminalContext {
@@ -59,6 +77,7 @@ interface Pending {
   sessionId: string
   sockets: Set<Socket>
   settled: boolean
+  graceTimer?: ReturnType<typeof setTimeout>
 }
 
 interface Attachment {
@@ -70,6 +89,7 @@ interface Attachment {
 export class CredentialBroker {
   readonly #journal: CredentialJournal
   readonly #clients: CredentialClients
+  readonly #disconnectGraceMs: number
   readonly #terminals = new Map<string, CredentialTerminalContext>()
   readonly #attachments = new Map<string, Attachment>()
   readonly #pending = new Map<string, Pending>()
@@ -83,11 +103,10 @@ export class CredentialBroker {
   #starting: Promise<string> | undefined
   #closed = false
 
-  constructor(journal: CredentialJournal, clients: CredentialClients) {
+  constructor(journal: CredentialJournal, clients: CredentialClients, options: CredentialBrokerOptions = {}) {
     this.#journal = journal
     this.#clients = clients
-    // A client that goes away while a prompt is open is the deterministic
-    // "nobody is there" case: fail those prompts at once rather than on a timer.
+    this.#disconnectGraceMs = normalizedDisconnectGraceMs(options.disconnectGraceMs)
     this.#unsubscribe = clients.onChange(sessionId => this.#clientsChanged(sessionId))
   }
 
@@ -103,10 +122,32 @@ export class CredentialBroker {
     }
   }
 
+  #clearGraceTimer(pending: Pending): void {
+    if (!pending.graceTimer) return
+    clearTimeout(pending.graceTimer)
+    pending.graceTimer = undefined
+  }
+
+  #armGraceTimer(pending: Pending, refusal: "disconnected" | "unattended"): void {
+    if (pending.settled || pending.graceTimer) return
+    if (this.#disconnectGraceMs <= 0) {
+      void this.#settle(pending, { refusal })
+      return
+    }
+    pending.graceTimer = setTimeout(() => {
+      pending.graceTimer = undefined
+      if (pending.settled || this.#clients.attached(pending.sessionId)) return
+      void this.#settle(pending, { refusal })
+    }, this.#disconnectGraceMs)
+    pending.graceTimer.unref()
+  }
+
   #clientsChanged(sessionId: string): void {
-    if (this.#clients.attached(sessionId)) return
+    const attached = this.#clients.attached(sessionId)
     for (const pending of [...this.#pending.values()]) {
-      if (pending.sessionId === sessionId) this.#settle(pending, { refusal: "disconnected" })
+      if (pending.sessionId !== sessionId) continue
+      if (attached) this.#clearGraceTimer(pending)
+      else this.#armGraceTimer(pending, "disconnected")
     }
   }
 
@@ -225,7 +266,8 @@ export class CredentialBroker {
     const identity = `${terminalId}\u0000${JSON.stringify([program, prompt.trim(), turnId])}`
     const existing = this.#pending.get(identity)
     if (existing) return this.#join(existing, socket)
-    if (!this.#clients.attached(context.sessionId)) return this.#refuse(socket, "unattended")
+    const initiallyAttached = this.#clients.attached(context.sessionId)
+    if (!initiallyAttached && this.#disconnectGraceMs <= 0) return this.#refuse(socket, "unattended")
     const providerSessionId = context.providerSessionId()
     if (!providerSessionId) return this.#refuse(socket, "no-turn")
     const requestId = randomUUID()
@@ -245,6 +287,7 @@ export class CredentialBroker {
     const pending: Pending = { elicitationId: "", identity, sessionId: context.sessionId, sockets: new Set(), settled: false }
     this.#pending.set(identity, pending)
     this.#join(pending, socket)
+    if (!initiallyAttached) this.#armGraceTimer(pending, "unattended")
     try {
       await this.#journal.serial(context.sessionId, async () => {
         const snapshot = await this.#journal.runtime(context.sessionId, { turnId })
@@ -273,7 +316,9 @@ export class CredentialBroker {
       this.#settle(pending, { refusal: "refused" })
     }
     // A client may have gone away while the question was being journaled.
-    if (!this.#clients.attached(context.sessionId)) this.#settle(pending, { refusal: "disconnected" })
+    if (!pending.settled && !this.#clients.attached(context.sessionId)) {
+      this.#armGraceTimer(pending, initiallyAttached ? "disconnected" : "unattended")
+    }
   }
 
   #join(pending: Pending, socket: Socket): void {
@@ -293,6 +338,7 @@ export class CredentialBroker {
   async #settle(pending: Pending, result: CredentialResult, acknowledge = false): Promise<boolean> {
     if (pending.settled) return false
     pending.settled = true
+    this.#clearGraceTimer(pending)
     this.#pending.delete(pending.identity)
     this.#byElicitation.delete(pending.elicitationId)
     if (!acknowledge && pending.elicitationId) {

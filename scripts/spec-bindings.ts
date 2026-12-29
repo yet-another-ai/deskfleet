@@ -25,7 +25,6 @@ export const standaloneModels = [
   "daemon_permission",
   "daemon_schedule_claim",
   "daemon_session_archive",
-  "daemon_terminal_attachment",
   "daemon_turn_dispatch",
   "daemon_worker_reply_style",
   "dsh_login_attempt",

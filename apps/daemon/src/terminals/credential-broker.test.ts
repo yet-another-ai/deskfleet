@@ -122,13 +122,13 @@ function session(program = "ssh") {
   }
 }
 
-async function broker(options: { clients?: FakeClients } = {}): Promise<{
+async function broker(options: { clients?: FakeClients; disconnectGraceMs?: number } = {}): Promise<{
   journal: FakeJournal; broker: CredentialBroker; clients: FakeClients
   env: Record<string, string>; close: () => Promise<void>
 }> {
   const journal = new FakeJournal()
   const clients = options.clients ?? new FakeClients()
-  const instance = new CredentialBroker(journal, clients)
+  const instance = new CredentialBroker(journal, clients, options.disconnectGraceMs === undefined ? {} : { disconnectGraceMs: options.disconnectGraceMs })
   instance.register("term-1", session())
   const env = await instance.environment("term-1")
   return { journal, broker: instance, clients, env, close: () => instance.close() }
@@ -346,9 +346,9 @@ test("concurrent duplicate prompts share one question, and a retry after a wrong
   } finally { await close() }
 })
 
-test("a prompt nobody can answer fails at once, while an attached client may take its time", async () => {
+test("an attached client may take its time, and zero grace still fails unattended prompts immediately", async () => {
   const clients = new FakeClients()
-  const { journal, broker: instance, env, close } = await broker({ clients })
+  const { journal, broker: instance, env, close } = await broker({ clients, disconnectGraceMs: 0 })
   try {
     const { streams: io, errors } = streams()
 
@@ -363,28 +363,61 @@ test("a prompt nobody can answer fails at once, while an attached client may tak
     instance.answer(row.id, SECRET)
     assert.equal(await waiting, 0)
 
-    // Nobody attached at prompt time: fail immediately, and journal nothing.
+    // Nobody attached with zero grace: fail immediately, and journal nothing.
     clients.set(false)
     const before = journal.rows.length
     const unattended = await exitWithin(runAskpass(["Enter passphrase:"], io, env), 3_000)
-    assert.equal(unattended, ASKPASS_EXIT.unattended, "an unattended prompt must fail fast")
-    assert.equal(journal.rows.length, before, "an unanswerable prompt must not raise a question")
+    assert.equal(unattended, ASKPASS_EXIT.unattended, "an unattended prompt with zero grace must fail fast")
+    assert.equal(journal.rows.length, before, "a zero-grace unanswerable prompt must not raise a question")
     assert.match(errors.join(""), /nobody is attached/u)
   } finally { await close() }
 })
 
-test("a client that disconnects while a prompt is open fails the helper immediately", async () => {
+test("a client that disconnects cancels the prompt only after the grace period expires", async t => {
   const clients = new FakeClients()
-  const { journal, broker: instance, env, close } = await broker({ clients })
+  const { journal, broker: instance, env, close } = await broker({ clients, disconnectGraceMs: 200 })
   try {
     const { streams: io } = streams()
     const running = runAskpass(["Enter passphrase:"], io, env)
-    assert.ok(await pendingRow(journal), "the prompt is open while a client is attached")
+    const row = await pendingRow(journal)
+    assert.ok(row, "the prompt is open while a client is attached")
 
-    clients.set(false)
+    let settled = false
+    void running.then(() => { settled = true })
+    t.mock.timers.enable({ apis: ["setTimeout"] })
+    try {
+      clients.set(false)
+      t.mock.timers.tick(199)
+      await Promise.resolve()
+      assert.equal(settled, false, "prompt must remain open before the grace period expires")
+      assert.equal(journal.snapshot.elicitations.find(entry => entry.id === row.id)?.state, "pending")
+
+      t.mock.timers.tick(1)
+    } finally {
+      t.mock.timers.reset()
+    }
+
     assert.equal(await exitWithin(running, 3_000), ASKPASS_EXIT.disconnected,
-      "losing the last client must fail the helper promptly, with its own exit code")
-    assert.ok(await instance.answer("1", SECRET) === false, "the abandoned question has no waiter left")
+      "losing the last client past the grace period must fail the helper with its own exit code")
+    assert.equal(await instance.answer(row.id, SECRET), false, "the abandoned question has no waiter left")
+    await t.waitFor(() => assert.equal(journal.snapshot.elicitations.find(entry => entry.id === row.id)?.state, "cancelled"))
+  } finally { await close() }
+})
+
+test("an unattended prompt cancels with unattended exit code once its grace period expires", async t => {
+  const clients = new FakeClients()
+  clients.set(false)
+  const { journal, broker: instance, env, close } = await broker({ clients, disconnectGraceMs: 80 })
+  try {
+    const { streams: io, errors } = streams()
+    const running = runAskpass(["Enter passphrase:"], io, env)
+    const row = await pendingRow(journal)
+    assert.ok(row, "an unattended prompt journals a pending question while waiting in grace period")
+
+    assert.equal(await exitWithin(running, 3_000), ASKPASS_EXIT.unattended)
+    assert.match(errors.join(""), /nobody is attached/u)
+    assert.equal(await instance.answer(row.id, SECRET), false)
+    await t.waitFor(() => assert.equal(journal.snapshot.elicitations.find(entry => entry.id === row.id)?.state, "cancelled"))
   } finally { await close() }
 })
 
@@ -732,4 +765,55 @@ test("an original helper that cannot launch falls back to one DeskFleet question
     await close()
     await rm(directory, { recursive: true, force: true })
   }
+})
+
+test("prompt survives brief disconnect within grace period and stays open after re-attach", async t => {
+  const clients = new FakeClients()
+  const { journal, broker: instance, env, close } = await broker({ clients, disconnectGraceMs: 250 })
+  try {
+    const { streams: io, output } = streams()
+    const running = runAskpass(["Enter passphrase:"], io, env)
+    const row = await pendingRow(journal)
+    assert.ok(row, "the prompt is open while a client is attached")
+
+    t.mock.timers.enable({ apis: ["setTimeout"] })
+    try {
+      clients.set(false)
+      t.mock.timers.tick(100)
+      clients.set(true)
+      // Advance well past the original grace window to confirm re-attaching cleared the timer.
+      t.mock.timers.tick(500)
+    } finally {
+      t.mock.timers.reset()
+    }
+
+    assert.equal(await instance.answer(row.id, SECRET), true, "prompt must still be answerable after brief reconnect")
+    assert.equal(await exitWithin(running, 3_000), 0)
+    assert.equal(output.join(""), `${SECRET}\n`)
+  } finally { await close() }
+})
+
+test("unattended prompt waits within grace period for a client to attach and respond", async t => {
+  const clients = new FakeClients()
+  clients.set(false)
+  const { journal, broker: instance, env, close } = await broker({ clients })
+  try {
+    const { streams: io, output } = streams()
+    const running = runAskpass(["Enter passphrase:"], io, env)
+
+    const row = await pendingRow(journal)
+    assert.ok(row, "an unattended prompt should journal a pending question within the grace period")
+
+    // Re-attaching clears the unattended grace timer; disconnecting and re-attaching afterwards stays open.
+    t.mock.timers.enable({ apis: ["setTimeout"] })
+    try {
+      clients.set(true)
+      t.mock.timers.tick(120_000)
+    } finally {
+      t.mock.timers.reset()
+    }
+    assert.equal(await instance.answer(row.id, SECRET), true, "a newly attached client should be able to answer")
+    assert.equal(await exitWithin(running, 3_000), 0)
+    assert.equal(output.join(""), `${SECRET}\n`)
+  } finally { await close() }
 })

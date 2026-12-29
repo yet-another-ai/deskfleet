@@ -134,7 +134,7 @@ async function until<T>(read: () => Promise<T>, predicate: (value: T) => boolean
   throw new Error("Timed out waiting for Agent state")
 }
 
-async function setup(t: { after(callback: () => Promise<void>): void }, selection: AgentConfigurationSelection = {}, failConfiguration = false, terminals?: TerminalSessions) {
+async function setup(t: { after(callback: () => Promise<void>): void }, selection: AgentConfigurationSelection = {}, failConfiguration = false, terminals?: TerminalSessions, credentialDisconnectGraceMs?: number) {
   const directory = await mkdtemp(join(tmpdir(), "df-agent-session-"))
   const repository = join(directory, "repository")
   await mkdir(repository)
@@ -154,7 +154,7 @@ async function setup(t: { after(callback: () => Promise<void>): void }, selectio
   const providers = new AgentProviders(daemon, provider)
   await providers.init()
   const configured = await providers.create({ template: "codex", name: "Codex", inheritShellEnvironment: false, env: {} })
-  const service = new AgentSessions(catalog, catalog.native, provider, providers, undefined, terminals, new TestAgentQuotas())
+  const service = new AgentSessions(catalog, catalog.native, provider, providers, undefined, terminals, new TestAgentQuotas(), undefined, credentialDisconnectGraceMs)
   await service.init()
   const actor: AgentActor = { ...service.actor(), kind: "user", userId: "alice" }
   const bob: AgentActor = { ...actor, userId: "bob", sourceMachine: { originId: "other-origin", id: "2" } }
@@ -1361,12 +1361,12 @@ test("questions persist before response and concurrent viewers share the first v
   assert.equal((events[1]!.payload as AgentElicitation).state, "resolved")
 })
 
-test("a signed-in desktop on the roster without a session subscription gets exit 2 and creates no question", async t => {
+test("a signed-in desktop on the roster without a session subscription persists a pending question and gets exit 2 when the grace period expires", async t => {
   const directory = await mkdtemp(join(tmpdir(), "df-credential-roster-"))
   const sessions = new TerminalSessions({ directory })
   await sessions.init()
   t.after(async () => { await sessions.close(); await rm(directory, { recursive: true, force: true }) })
-  const f = await setup(t, {}, false, sessions)
+  const f = await setup(t, {}, false, sessions, 80)
   let wire = ""
   const channel = new AgentChannel(f.service, f.actor, async chunk => { wire += Buffer.from(chunk).toString("utf8") }, error => { throw error })
   t.after(() => channel.close())
@@ -1394,8 +1394,11 @@ test("a signed-in desktop on the roster without a session subscription gets exit
   for (const [source, bytes] of [["ACP output", acp], ["persisted transcript", transcript]] as const) {
     assert.deepEqual(stripVTControlCharacters(bytes).split(/\r?\n/u).filter(Boolean), [diagnostic, diagnostic], source)
   }
-  assert.deepEqual((await f.read()).elicitations, [])
-  assert.ok(!(await f.service.journal.history(f.sessionId, "0", 200)).some(event => event.kind === "elicitation"))
+  const history = await f.service.journal.history(f.sessionId, "0", 200)
+  const elicitationStates = history.filter(event => event.kind === "elicitation").map(event => (event.payload as AgentElicitation).state)
+  assert.ok(elicitationStates.includes("pending"), "Unattended askpass persists a pending question during the grace window")
+  assert.ok(elicitationStates.includes("cancelled"), "Unattended askpass cancels the question once the grace window expires")
+  assert.ok((await f.read()).elicitations.every(item => item.state === "cancelled"))
   await controller.close()
 })
 

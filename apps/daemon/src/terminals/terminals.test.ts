@@ -19,6 +19,7 @@ class FakeTerminal {
   readonly events: NativeEvent[] = []
   waiting: ((event: NativeEvent) => void) | undefined
   writeWait: Promise<void> | undefined
+  resizeWait: Promise<void> | undefined
   closed = false
 
   emit(event: NativeEvent): void {
@@ -35,7 +36,7 @@ class FakeTerminal {
   }
 
   async write(data: Buffer): Promise<void> { this.writes.push(data); await this.writeWait }
-  async resize(cols: number, rows: number): Promise<void> { this.sizes.push([cols, rows]) }
+  async resize(cols: number, rows: number): Promise<void> { this.sizes.push([cols, rows]); await this.resizeWait }
   async close(): Promise<void> {
     if (this.closed) return
     this.closed = true
@@ -364,7 +365,7 @@ test("slow clients replay history larger than the former tail without loss and o
   assert.equal(client.messages.filter(message => "event" in message && message.event.kind === "ready").length, 1)
 })
 
-test("data channels require a signaled dial, reject lifecycle operations and admit one controller", async context => {
+test("data channels require a signaled dial, reject lifecycle operations and transfer control on attach", async context => {
   const f = await fixture(context)
   const first = f.client()
   const second = f.client()
@@ -378,12 +379,21 @@ test("data channels require a signaled dial, reject lifecycle operations and adm
   second.dialed.add(terminal.id)
   await first.request("attach", { sessionId: terminal.id })
   await first.request("attach", { sessionId: terminal.id })
-  await assert.rejects(second.request("attach", { sessionId: terminal.id }), /another client/)
   await assert.rejects(first.request("input", { sessionId: terminal.id, data: "not base64!" }), /Invalid terminal input/)
   await assert.rejects(first.channel.receive(Buffer.from("{}"), false), /Invalid terminal message/)
   assert.equal(f.spawned[0]!.writes.length, 0)
-  await first.request("detach", { sessionId: terminal.id })
-  await second.request("attach", { sessionId: terminal.id })
+
+  // A new attach takes over cleanly and evicts the previous viewer.
+  await second.request("attach", { sessionId: terminal.id, cols: 110, rows: 35 })
+  assert.ok(first.messages.some(message => "event" in message && message.event.kind === "evicted" && message.event.sessionId === terminal.id))
+  await assert.rejects(first.request("input", { sessionId: terminal.id, data: Buffer.from("stale").toString("base64") }), /Attach to the terminal/u)
+  await assert.rejects(first.request("resize", { sessionId: terminal.id, cols: 90, rows: 30 }), /Attach to the terminal/u)
+
+  // Closing the evicted channel must not release the new controller's claim.
+  first.channel.close()
+  await second.request("input", { sessionId: terminal.id, data: Buffer.from("ls\r").toString("base64") })
+  assert.deepEqual(f.spawned[0]!.writes, [Buffer.from("ls\r")])
+  assert.deepEqual(f.spawned[0]!.sizes, [[110, 35]])
   assert.equal(f.spawned.length, 1)
 })
 
@@ -472,4 +482,41 @@ test("attach applies initial dimensions to running user shells while ignoring AC
   assert.equal(ended.status, "exited")
   assert.equal(ended.cols, 112)
   assert.equal(ended.rows, 34)
+})
+
+test("eviction during an in-flight attach resize notifies the displaced client and keeps one controller", async context => {
+  const f = await fixture(context)
+  const first = f.client()
+  const second = f.client()
+  const terminal = await f.dial()
+  first.dialed.add(terminal.id)
+  second.dialed.add(terminal.id)
+
+  let finishResize!: () => void
+  f.spawned[0]!.resizeWait = new Promise(resolve => { finishResize = resolve })
+  const attachingFirst = first.request("attach", { sessionId: terminal.id, cols: 100, rows: 30 })
+  await until(() => f.spawned[0]!.sizes.length === 1)
+
+  // Second viewer attaches without resize and takes over while first's initial resize is still pending.
+  await second.request("attach", { sessionId: terminal.id })
+  finishResize()
+  await attachingFirst
+
+  const ackIndex = first.messages.findIndex(message => "id" in message)
+  const evictedIndex = first.messages.findIndex(message => "event" in message && message.event.kind === "evicted" && message.event.sessionId === terminal.id)
+  assert.ok(ackIndex >= 0 && evictedIndex > ackIndex, "evicted event must follow the attach response")
+  await assert.rejects(first.request("input", { sessionId: terminal.id, data: Buffer.from("stale").toString("base64") }), /Attach to the terminal/u)
+  await second.request("input", { sessionId: terminal.id, data: Buffer.from("ok\r").toString("base64") })
+  assert.deepEqual(f.spawned[0]!.writes, [Buffer.from("ok\r")])
+})
+
+test("throwing onEvict callback does not prevent the new controller from claiming the terminal", async context => {
+  const f = await fixture(context)
+  const terminal = await f.dial()
+  context.mock.method(console, "error", () => {})
+  let evictedSecond = false
+  f.sessions.claim(terminal.id, {}, () => { throw new Error("evict boom") })
+  assert.doesNotThrow(() => f.sessions.claim(terminal.id, {}, () => { evictedSecond = true }))
+  f.sessions.claim(terminal.id, {})
+  assert.equal(evictedSecond, true)
 })
