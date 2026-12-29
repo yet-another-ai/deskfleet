@@ -867,10 +867,12 @@ test("the floating toolbar moves by keyboard and drag, stays inside the stage, a
   await handle.trigger("pointermove", { pointerId: 1, clientX: 300, clientY: 300 })
   expect(toolbar.style.left).toBe("12px")
 
-  // The handle must take click focus so later arrow keys nudge instead of going remote.
-  // Padding/status still preventDefault via the toolbar handler.
-  ;(handle.element as HTMLButtonElement).focus()
+  // Grip preventDefault + explicit focus: keep IME/video from losing to body, still enable nudge.
+  const gripDown = new PointerEvent("pointerdown", { bubbles: true, cancelable: true, button: 0, pointerId: 3, clientX: 20, clientY: 20 })
+  handle.element.dispatchEvent(gripDown)
+  expect(gripDown.defaultPrevented).toBe(true)
   expect(document.activeElement).toBe(handle.element)
+  await handle.trigger("pointerup", { pointerId: 3 })
   const padding = new PointerEvent("pointerdown", { bubbles: true, cancelable: true, button: 0 })
   toolbar.dispatchEvent(padding)
   expect(padding.defaultPrevented).toBe(true)

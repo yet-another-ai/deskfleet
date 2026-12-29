@@ -83,6 +83,14 @@ function onToolbarPointerDown(event: PointerEvent): void {
   event.preventDefault()
 }
 
+/** Prevent Safari body blur, then focus the handle so arrow keys can nudge. */
+function onGripPointerDown(event: PointerEvent): void {
+  event.preventDefault()
+  const handle = event.currentTarget
+  if (handle instanceof HTMLElement) handle.focus({ preventScroll: true })
+  startDrag(event)
+}
+
 const codecs = computed(() => commonDesktopCodecs(
   capabilities.value?.displays.find(display => display.id === displayId.value)?.codecs ?? [],
   typeof RTCRtpReceiver === "undefined" ? [] : RTCRtpReceiver.getCapabilities("video")?.codecs ?? [],
@@ -346,7 +354,7 @@ const errorDescription = computed(() => {
           data-move-controls
           :aria-label="t('desktop.moveControls')"
           :title="t('desktop.moveControls')"
-          @pointerdown="startDrag"
+          @pointerdown="onGripPointerDown"
           @pointermove="moveDrag"
           @pointerup="endDrag"
           @pointercancel="endDrag"
