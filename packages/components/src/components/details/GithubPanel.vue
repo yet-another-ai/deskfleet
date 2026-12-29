@@ -65,6 +65,10 @@ function failureText(reason: unknown): string { return reason instanceof Error ?
 function nextPage(): void {
   if (result.value?.nextCursor) pageCursors.value.push(result.value.nextCursor)
 }
+function refresh(): void {
+  if (permitted.value) void reload()
+  else void access.executeImmediate()
+}
 
 function drag(event: DragEvent, item: GithubRepositoryItem): void {
   if (!scope.value || !event.dataTransfer) return
@@ -87,7 +91,7 @@ function openItemInBrowser(item: GithubRepositoryItem): void {
     <header v-if="repository" class="flex min-w-0 flex-wrap items-center gap-2 border-b border-ui-border px-3 py-2">
       <UiSelect v-if="repositories.length > 1" :model-value="repository" :options="repositories.map(value => ({ value, label: value }))" :aria-label="t('githubPanel.repository')" class="min-w-0 flex-1" @update:model-value="selectedRepository = $event" />
       <span v-else class="min-w-0 flex-1 truncate text-[13px] font-medium" :title="repository">{{ repository }}</span>
-      <UiButton v-if="account" size="icon" variant="ghost" :label="t('githubPanel.refresh')" :disabled="access.isLoading.value || isLoading" @click="access.executeImmediate()"><RefreshCw :size="14" aria-hidden="true" /></UiButton>
+      <UiButton v-if="account" size="icon" variant="ghost" :label="t('githubPanel.refresh')" :disabled="access.isLoading.value || isLoading" @click="refresh"><RefreshCw :size="14" aria-hidden="true" /></UiButton>
     </header>
     <p v-if="!repository" class="m-3 text-sm text-ui-text-muted">{{ t("githubPanel.noRepository") }}</p>
     <div v-else-if="access.error.value" class="m-3 flex flex-col items-start gap-2 text-sm">

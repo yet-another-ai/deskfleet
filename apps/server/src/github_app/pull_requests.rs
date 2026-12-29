@@ -86,8 +86,28 @@ struct PullRequestStatus {
     state: PullRequestState,
 }
 
+fn web_base_url(api_url: &str) -> String {
+    let Ok(parsed) = url::Url::parse(api_url) else {
+        return "https://github.com".to_owned();
+    };
+    if parsed.scheme() != "https" {
+        return "https://github.com".to_owned();
+    }
+    let Some(host) = parsed.host_str() else {
+        return "https://github.com".to_owned();
+    };
+    let host = host
+        .strip_prefix("api.")
+        .filter(|rest| rest.contains('.'))
+        .unwrap_or(host);
+    match parsed.port() {
+        Some(port) => format!("https://{host}:{port}"),
+        None => format!("https://{host}"),
+    }
+}
+
 impl PullRequest {
-    fn status(self, query: &Lookup) -> Result<PullRequestStatus> {
+    fn status(self, query: &Lookup, web_base: &str) -> Result<PullRequestStatus> {
         if self.number == 0 {
             return Err(upstream_error());
         }
@@ -101,7 +121,7 @@ impl PullRequest {
             number: self.number,
             title: self.title,
             url: format!(
-                "https://github.com/{}/{}/pull/{}",
+                "{web_base}/{}/{}/pull/{}",
                 query.owner, query.repo, self.number
             ),
             state,
@@ -143,6 +163,12 @@ pub(super) async fn daemon_lookup(
 async fn lookup_for_user(state: &AppState, user_id: &str, query: &Lookup) -> Result<HttpResponse> {
     query.validate()?;
     let client = RepositoryClient::for_user(state, user_id).await?;
+    let web_base = state
+        .config
+        .github_app
+        .as_ref()
+        .map(|config| web_base_url(&config.api_url))
+        .unwrap_or_else(|| "https://github.com".to_owned());
     let response = client.get(query.url(&client)?).await?;
     if !response.status().is_success() {
         return Err(classify_response_error("pull_request_lookup", &response));
@@ -154,8 +180,57 @@ async fn lookup_for_user(state: &AppState, user_id: &str, query: &Lookup) -> Res
         .position(|pull| matches!(pull.state, State::Open))
         .or((!pulls.is_empty()).then_some(0))
         .map(|index| pulls.swap_remove(index));
-    let pull_request = selected.map(|pull| pull.status(query)).transpose()?;
+    let pull_request = selected
+        .map(|pull| pull.status(query, &web_base))
+        .transpose()?;
     Ok(HttpResponse::Ok()
         .insert_header(("Cache-Control", "no-store"))
         .json(json!({"pullRequest": pull_request})))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn derives_web_base_url_for_github_and_enterprise_hosts() {
+        assert_eq!(web_base_url("https://api.github.com"), "https://github.com");
+        assert_eq!(
+            web_base_url("https://ghe.company.test/api/v3"),
+            "https://ghe.company.test"
+        );
+        assert_eq!(
+            web_base_url("https://ghe.company.test:8443/api/v3"),
+            "https://ghe.company.test:8443"
+        );
+        assert_eq!(
+            web_base_url("https://api.acme.ghe.com"),
+            "https://acme.ghe.com"
+        );
+        assert_eq!(
+            web_base_url("https://api.internal/api/v3"),
+            "https://api.internal"
+        );
+        assert_eq!(web_base_url("http://127.0.0.1:43210"), "https://github.com");
+    }
+
+    #[test]
+    fn formats_pull_request_url_with_configured_web_base() {
+        let query = Lookup {
+            owner: "org".into(),
+            repo: "repo".into(),
+            branch: "feat/ghe".into(),
+            head_owner: None,
+        };
+        let status = PullRequest {
+            number: 42,
+            title: "Enterprise PR".into(),
+            state: State::Open,
+            draft: false,
+            merged_at: None,
+        }
+        .status(&query, &web_base_url("https://ghe.company.test/api/v3"))
+        .unwrap();
+        assert_eq!(status.url, "https://ghe.company.test/org/repo/pull/42");
+    }
 }
