@@ -116,12 +116,20 @@ export function mergePersistedDrafts(
   return next
 }
 
+/** In-memory composer state for an inline comment thread. Not persisted. */
+export interface InlineCommentComposerDraft {
+  text: string
+  editingMessageId: string | null
+  replying: boolean
+}
+
 /** Session-scoped store for inline comment threads across Changes and Previews. */
 export const useInlineCommentsStore = defineStore("inline-comments", () => {
   // In-memory catalog holds the full live set. Persistence only snapshots draft
   // threads with bodies, and storage events merge without wiping live state.
   const storageKey = draftStorageKey()
   const threadsBySession = ref<Record<string, CommentThread[]>>(readPersistedThreads(storageKey))
+  const composerDrafts = ref<Record<string, InlineCommentComposerDraft>>({})
   const activeThreadId = ref<string | null>(null)
   const hoveredThreadId = ref<string | null>(null)
   const pulsedThreadId = ref<string | null>(null)
@@ -179,6 +187,22 @@ export const useInlineCommentsStore = defineStore("inline-comments", () => {
   const findThread = (sessionId: string, threadId: string) =>
     threadsForSession(sessionId).find(thread => thread.id === threadId)
   const isThreadActive = (threadId: string) => hoveredThreadId.value === threadId || pulsedThreadId.value === threadId
+  const composerDraft = (threadId: string) => composerDrafts.value[threadId]
+  const hasComposerBody = (threadId: string) => Boolean(composerDrafts.value[threadId]?.text.trim())
+
+  function setComposerDraft(threadId: string, draft: InlineCommentComposerDraft): void {
+    composerDrafts.value = { ...composerDrafts.value, [threadId]: draft }
+  }
+
+  function clearComposerDraft(threadId: string): void {
+    if (!(threadId in composerDrafts.value)) return
+    const { [threadId]: _removed, ...rest } = composerDrafts.value
+    composerDrafts.value = rest
+  }
+
+  function clearComposerDraftsForSession(sessionId: string): void {
+    for (const thread of threadsForSession(sessionId)) clearComposerDraft(thread.id)
+  }
 
   function writeSession(sessionId: string, next: CommentThread[]): void {
     if (next.length) threadsBySession.value = { ...threadsBySession.value, [sessionId]: next }
@@ -244,7 +268,7 @@ export const useInlineCommentsStore = defineStore("inline-comments", () => {
 
   const saveDraftBody = (sessionId: string, threadId: string, body: string) => {
     const trimmed = body.trim()
-    return patchThread(sessionId, threadId, (thread, now) => ({
+    const saved = patchThread(sessionId, threadId, (thread, now) => ({
       ...thread,
       status: "draft",
       updatedAt: now,
@@ -252,6 +276,8 @@ export const useInlineCommentsStore = defineStore("inline-comments", () => {
         ? thread.messages.map((m, i) => i === 0 ? { ...m, body: trimmed, updatedAt: now } : m)
         : trimmed ? [{ id: crypto.randomUUID(), author: "user", body: trimmed, createdAt: now }] : [],
     }))
+    if (saved) clearComposerDraft(threadId)
+    return saved
   }
 
   function addReply(sessionId: string, threadId: string, body: string, author: CommentAuthor = "user"): CommentMessage | undefined {
@@ -262,16 +288,19 @@ export const useInlineCommentsStore = defineStore("inline-comments", () => {
       created = { id: crypto.randomUUID(), author, body: trimmed, createdAt: now }
       return { ...thread, status: author === "user" ? "draft" : thread.status, messages: [...thread.messages, created], updatedAt: now }
     })
+    if (created) clearComposerDraft(threadId)
     return created
   }
 
   const updateMessage = (sessionId: string, threadId: string, messageId: string, body: string) => {
     const trimmed = body.trim()
     if (!trimmed) return false
-    return Boolean(patchThread(sessionId, threadId, (thread, now) => {
+    const updated = Boolean(patchThread(sessionId, threadId, (thread, now) => {
       if (!thread.messages.some(m => m.id === messageId)) return null
       return { ...thread, updatedAt: now, messages: thread.messages.map(m => m.id === messageId ? { ...m, body: trimmed, updatedAt: now } : m) }
     }))
+    if (updated) clearComposerDraft(threadId)
+    return updated
   }
 
   function removeThread(sessionId: string, threadId: string): boolean {
@@ -279,6 +308,7 @@ export const useInlineCommentsStore = defineStore("inline-comments", () => {
     const next = current.filter(thread => thread.id !== threadId)
     if (next.length === current.length) return false
     writeSession(sessionId, next)
+    clearComposerDraft(threadId)
     if (activeThreadId.value === threadId) activeThreadId.value = null
     if (hoveredThreadId.value === threadId) hoveredThreadId.value = null
     if (pulsedThreadId.value === threadId) pulsedThreadId.value = null
@@ -295,7 +325,7 @@ export const useInlineCommentsStore = defineStore("inline-comments", () => {
 
   const discardIfEmpty = (sessionId: string, threadId: string) => {
     const thread = findThread(sessionId, threadId)
-    return Boolean(thread && !hasCommentBody(thread) && removeThread(sessionId, threadId))
+    return Boolean(thread && !hasCommentBody(thread) && !hasComposerBody(threadId) && removeThread(sessionId, threadId))
   }
 
   const resolveThread = (sessionId: string, threadId: string) =>
@@ -337,10 +367,14 @@ export const useInlineCommentsStore = defineStore("inline-comments", () => {
   }
 
   return {
-    threadsBySession, activeThreadId, hoveredThreadId, pulsedThreadId, pendingLocate,
+    threadsBySession, composerDrafts, activeThreadId, hoveredThreadId, pulsedThreadId, pendingLocate,
     threadsForSession, pendingThreads, threadsForTarget, findThread, isThreadActive, pulseThread,
+    composerDraft, setComposerDraft, clearComposerDraft,
     createThread, saveDraftBody, addReply, updateMessage, deleteMessage, removeThread,
     discardIfEmpty, resolveThread, reopenThread, markSubmitted, moveSession, locateThread, clearLocate,
-    clearSession: (sessionId: string) => writeSession(sessionId, []),
+    clearSession: (sessionId: string) => {
+      clearComposerDraftsForSession(sessionId)
+      writeSession(sessionId, [])
+    },
   }
 })

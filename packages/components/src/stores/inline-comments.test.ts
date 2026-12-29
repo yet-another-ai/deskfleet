@@ -89,6 +89,30 @@ test("thread lifecycle supports draft save, submission, Agent replies, user foll
   expect(store.findThread("s1", thread.id)?.messages).toHaveLength(2)
 })
 
+test("composer drafts stay in memory, keep empty threads alive, and clear on save or remove", () => {
+  const store = useInlineCommentsStore()
+  const empty = store.createThread({
+    sessionId: "s1",
+    label: "plan.md · L1",
+    uri: "deskfleet://comment/blocks/l1",
+    quote: "@@ plan.md (L1) @@\n# Title",
+    anchor: { kind: "blocks", targetKey: "t1", startIndex: 0, endIndex: 0, startLine: 1, endLine: 1 },
+  })
+  store.setComposerDraft(empty.id, { text: "Unsaved note", editingMessageId: null, replying: false })
+  expect(store.discardIfEmpty("s1", empty.id)).toBe(false)
+  expect(store.findThread("s1", empty.id)).toBeDefined()
+  expect(store.pendingThreads("s1")).toHaveLength(0)
+  expect(localStorage.getItem(LOCAL_INLINE_COMMENTS_STORAGE_KEY)).toBeNull()
+
+  store.saveDraftBody("s1", empty.id, "Unsaved note")
+  expect(store.composerDraft(empty.id)).toBeUndefined()
+  expect(store.pendingThreads("s1").map(thread => thread.id)).toEqual([empty.id])
+
+  store.setComposerDraft(empty.id, { text: "Follow-up", editingMessageId: "m1", replying: false })
+  store.removeThread("s1", empty.id)
+  expect(store.composerDraft(empty.id)).toBeUndefined()
+})
+
 test("commentThreadToBlocks emits resource and optional image blocks for ACP submission", () => {
   const store = useInlineCommentsStore()
   const thread = store.createThread({

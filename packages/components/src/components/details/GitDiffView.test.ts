@@ -162,6 +162,26 @@ test("clicking a line opens and focuses an inline foundation thread without touc
   expect(wrapper.get("[data-inline-comment-body]").text()).toContain("Keep the original name")
 })
 
+test("unsaved composer drafts survive Unified to Split remounts and line clicks", async () => {
+  const { wrapper, comments } = await mountDiff()
+  const buttons = wrapper.findAll("td.diff-line-num, td.diff-line-old-num, td.diff-line-new-num")
+  await buttons[2]!.trigger("click")
+  await flushPromises()
+  await wrapper.get<HTMLTextAreaElement>("[data-inline-comment-input]").setValue("Keep the unsaved note")
+  expect(comments.threadsForSession("sess-1")[0]?.messages).toEqual([])
+
+  await wrapper.setProps({ viewMode: "split" })
+  await flushPromises()
+  expect(wrapper.get<HTMLTextAreaElement>("[data-inline-comment-input]").element.value).toBe("Keep the unsaved note")
+  expect(comments.threadsForSession("sess-1")).toHaveLength(1)
+
+  const splitButtons = wrapper.findAll("td.diff-line-num, td.diff-line-old-num, td.diff-line-new-num")
+  await splitButtons[6]!.trigger("click")
+  await flushPromises()
+  expect(comments.threadsForSession("sess-1")).toHaveLength(2)
+  expect(wrapper.findAll("[data-inline-comment-input]").some(input => (input.element as HTMLTextAreaElement).value === "Keep the unsaved note")).toBe(true)
+})
+
 test("anchors threads under deleted lines on the old side and discards empty drafts on cancel", async () => {
   const { wrapper, comments } = await mountDiff()
   const buttons = wrapper.findAll("td.diff-line-num, td.diff-line-old-num, td.diff-line-new-num")
