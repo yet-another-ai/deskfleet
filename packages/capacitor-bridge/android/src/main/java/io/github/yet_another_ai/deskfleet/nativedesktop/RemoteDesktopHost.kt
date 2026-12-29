@@ -237,8 +237,12 @@ internal class RemoteDesktopHost(
 
     fun applyRemoteTextInputFocus(payload: String) {
         if (destroyed || !isAttached) return
+        val focused = runCatching { JSONObject(payload).opt("focused") as? Boolean }.getOrNull()
+        if (inDrawer && focused == true && !controls.isKeyboardFocused()) return
         controls.applyRemoteTextInputFocus(payload)
     }
+
+    fun holdsKeyboardFocus(): Boolean = controls.isKeyboardFocused()
 
     fun onHostPause() {
         if (!isAttached || destroyed) return

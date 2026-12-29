@@ -164,6 +164,62 @@ test("skips auto-open when autoKeyboard is disabled or hardware keyboard input w
   expect(hardware.stage.querySelector("[data-desktop-input-bar]")).not.toBeNull()
 })
 
+test("window blur closes the IME but keeps remote secure focus for the next keyboard open", async () => {
+  const f = fixture()
+  await f.wrapper.setProps({ textInputFocus: { id: 1, focused: true, secure: true } })
+  expect(f.stage.querySelector("[data-desktop-input-secure]")).not.toBeNull()
+
+  window.dispatchEvent(new Event("blur"))
+  await f.wrapper.vm.$nextTick()
+  expect(f.stage.querySelector("[data-desktop-input-bar]")).toBeNull()
+
+  await f.wrapper.get("[data-desktop-system-keyboard]").trigger("click")
+  expect(f.stage.querySelector("[data-desktop-input-bar]")).not.toBeNull()
+  expect(f.stage.querySelector("[data-desktop-input-secure]")).not.toBeNull()
+  f.editor().value = "\u200bsecret"
+  f.editor().dispatchEvent(new InputEvent("input", { data: "secret" }))
+  expect(f.send.mock.calls).toEqual([
+    [{ type: "releaseAll" }],
+    [{ type: "text", text: "secret" }],
+  ])
+})
+
+test("local chrome blur keeps the input bar open instead of treating it as a keyboard dismiss", async () => {
+  const f = fixture()
+  await f.wrapper.get("[data-desktop-system-keyboard]").trigger("click")
+  expect(document.activeElement).toBe(f.editor())
+
+  const pointerMode = f.wrapper.get("[data-desktop-pointer-mode]")
+  const event = new PointerEvent("pointerdown", { bubbles: true, cancelable: true })
+  pointerMode.element.dispatchEvent(event)
+  expect(event.defaultPrevented).toBe(true)
+
+  ;(pointerMode.element as HTMLButtonElement).focus()
+  await f.wrapper.vm.$nextTick()
+  await Promise.resolve()
+  await Promise.resolve()
+  expect(f.stage.querySelector("[data-desktop-input-bar]")).not.toBeNull()
+  expect(document.activeElement).toBe(f.editor())
+})
+
+test("Hacker Keyboard sits above the soft keyboard using the visual viewport inset", async () => {
+  const viewport = Object.assign(new EventTarget(), { height: 400, scale: 1, offsetTop: 0 })
+  const original = Object.getOwnPropertyDescriptor(window, "visualViewport")
+  Object.defineProperty(window, "visualViewport", { configurable: true, value: viewport })
+  try {
+    const f = fixture()
+    vi.spyOn(f.stage, "getBoundingClientRect").mockReturnValue({ left: 0, top: 0, width: 390, height: 700, right: 390, bottom: 700, x: 0, y: 0, toJSON: () => ({}) })
+    await f.wrapper.get("[data-desktop-hacker-keyboard]").trigger("click")
+    viewport.dispatchEvent(new Event("resize"))
+    await f.wrapper.vm.$nextTick()
+    const panel = f.stage.querySelector<HTMLElement>("[data-desktop-key-panel]")
+    expect(panel?.style.bottom).toBe("calc(300px + max(0.75rem, env(safe-area-inset-bottom, 0px)))")
+  } finally {
+    if (original) Object.defineProperty(window, "visualViewport", original)
+    else Reflect.deleteProperty(window, "visualViewport")
+  }
+})
+
 test("visible mobile input bar enables text selection callout for paste and restores caret after sentinel", async () => {
   const f = fixture()
   await f.wrapper.setProps({ textInputFocus: { id: 1, focused: true, secure: false } })

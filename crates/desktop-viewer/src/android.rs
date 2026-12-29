@@ -140,6 +140,7 @@ pub(crate) fn set_rotation(session_id: &str, rotation: VideoRotation) {
 pub(crate) type RenderCommand = mobile_render::Command<NativeWindow>;
 
 struct AndroidViewer {
+    session_id: String,
     frames: Frames,
     input: input_queue::Sender,
     shutdown: watch::Sender<bool>,
@@ -171,13 +172,16 @@ impl Drop for AndroidViewer {
 
 impl AndroidViewer {
     fn new(
+        session_id: String,
         frames: Frames,
         input: input_queue::Sender,
         shutdown: watch::Sender<bool>,
         events: RenderEvents,
         #[cfg(target_os = "ios")] clipboard: crate::ios_clipboard_delivery::Target,
     ) -> Self {
+        zoom::bind(&session_id);
         Self {
+            session_id,
             frames,
             input,
             shutdown,
@@ -303,7 +307,7 @@ impl AndroidViewer {
                 }
                 self.active_surface_id = surface_id;
                 self.frames.set_surface_attached(true);
-                zoom::publish(self.zoom.scale());
+                zoom::publish(&self.session_id, self.zoom.scale());
                 self.redraw = true;
             }
             RenderCommand::SurfaceResized { width, height } => {
@@ -311,6 +315,9 @@ impl AndroidViewer {
                     renderer.resize(PhysicalSize::new(width, height));
                     self.redraw = true;
                 }
+                // Keyboard or inset changes shrink the surface; keep the remote
+                // cursor (and focused field under it) inside the remaining view.
+                self.reveal_cursor();
             }
             RenderCommand::Pointer { phase, position } => {
                 if self.control {
@@ -378,6 +385,7 @@ impl AndroidViewer {
                     density,
                     TouchConfig::from_flags(flags),
                     self.control,
+                    self.zoom.scale() > 1.,
                     Instant::now(),
                 );
                 self.apply_gesture_actions(actions)?;
@@ -424,7 +432,7 @@ impl AndroidViewer {
             self.zoom = zoom;
             self.redraw = true;
         }
-        zoom::publish(self.zoom.scale());
+        zoom::publish(&self.session_id, self.zoom.scale());
     }
 
     /// Kind 15 is one pinch step: focal point in surface pixels and the
@@ -485,7 +493,14 @@ impl AndroidViewer {
             self.input.send(event)?;
         }
         // A trackpad cursor moved past the zoomed edge pans the view after it.
-        if let (8, Some((surface, fit, _))) = (kind, layout) {
+        if kind == 8 {
+            self.reveal_cursor();
+        }
+        Ok(())
+    }
+
+    fn reveal_cursor(&mut self) {
+        if let Some((surface, fit, _)) = self.layout() {
             let mut zoom = self.zoom;
             zoom.reveal(
                 forward_point(self.touch.cursor(), self.rotation),
@@ -494,7 +509,6 @@ impl AndroidViewer {
             );
             self.set_zoom(zoom);
         }
-        Ok(())
     }
 
     async fn render(&mut self) -> Result<(), Error> {
@@ -523,7 +537,7 @@ impl AndroidViewer {
         if display_size != self.zoom_video {
             self.zoom_video = display_size;
             self.zoom = Zoom::default();
-            zoom::publish(1.);
+            zoom::publish(&self.session_id, 1.);
         }
         renderer.draw(output, &self.zoom, self.rotation)?;
         if let Some((ready_at, gpu)) = prepared {

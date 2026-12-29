@@ -169,6 +169,14 @@ impl TsxHarness {
             .find_map(|(&id, label)| (label == wanted).then_some(id))
     }
 
+    fn find_input(&self, wanted: &str) -> Option<NodeId> {
+        let tree = self.tree.lock().expect("test tree lock");
+        tree.inputs
+            .keys()
+            .copied()
+            .find(|id| tree.labels.get(id).map(String::as_str) == Some(wanted))
+    }
+
     fn press(&self, wanted: &str) {
         let id = self
             .find(wanted)
@@ -434,7 +442,9 @@ fn shortcut_chips_follow_the_remote_platform_and_display_labels_hide_handles() {
     let (harness, actions) = mount(state);
     harness.press("Control");
     harness.press("Ctrl Shift Esc");
+    harness.press("Control");
     harness.press("Send Ctrl+Alt+Del");
+    harness.press("Control");
     harness.press("Reverse mouse scrolling");
     assert_eq!(
         *actions.lock().unwrap(),
@@ -468,7 +478,9 @@ fn rotation_controls_dispatch_and_serialize_cleanly() {
     harness.press("Config");
     harness.press("90°");
     harness.press("270°");
+    harness.press("Config");
     harness.press("180°");
+    harness.press("Config");
     harness.press("0°");
     assert_eq!(
         *actions.lock().unwrap(),
@@ -486,7 +498,7 @@ fn mobile_input_bar_mounts_native_nsh_input_with_paste_typing_and_secure_mode() 
     state.keyboard_open = true;
     let (harness, actions) = mount_at(state, 390., 400.);
     let input_id = harness
-        .find("System keyboard")
+        .find_input("System keyboard")
         .expect("mobile input bar mounts native NSH Input");
     let config = harness
         .tree

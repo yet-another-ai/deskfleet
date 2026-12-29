@@ -29,6 +29,7 @@ struct RegisteredSlot {
     capturing: AtomicBool,
     rects: Mutex<Vec<[f32; 4]>>,
     on_region: Option<Arc<dyn Fn(bool) + Send + Sync>>,
+    zoom_key: String,
     #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
     rotation: Mutex<VideoRotation>,
     #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
@@ -97,12 +98,18 @@ impl ControlsSlot {
         #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
         let rotation = initial.rotation;
         let (toolbar_tx, _) = watch::channel(initial);
+        #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
+        let zoom_key = session_id.clone().unwrap_or_else(|| id.clone());
+        #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
+        let zoom_key = id.clone();
+        zoom::bind(&zoom_key);
         let slot = Arc::new(RegisteredSlot {
             toolbar_tx,
             on_toolbar: Arc::new(on_action),
             capturing: AtomicBool::new(capturing),
             rects: Mutex::new(Vec::new()),
             on_region,
+            zoom_key,
             #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
             rotation: Mutex::new(rotation),
             #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
@@ -161,6 +168,7 @@ impl Drop for ControlsSlot {
         if let Ok(mut map) = slots().lock() {
             map.remove(&self.id);
         }
+        zoom::release(&self.slot.zoom_key);
     }
 }
 
@@ -276,7 +284,7 @@ impl ViewerBridge {
                 let rx = AsyncMutex::new(Receivers {
                     toolbar: slot.toolbar_tx.subscribe(),
                     stats: stream_stats::subscribe(),
-                    zoom: zoom::subscribe(),
+                    zoom: zoom::subscribe(&slot.zoom_key),
                 });
                 Arc::new(BridgeState { slot, rx })
             });

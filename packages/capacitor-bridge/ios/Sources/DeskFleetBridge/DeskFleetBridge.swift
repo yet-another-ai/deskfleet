@@ -57,7 +57,11 @@ private let viewerEventCallback: @convention(c) (UnsafePointer<CChar>?, UnsafePo
         if payload.contains("\"type\":\"textInputFocus\""),
            let entry = DeskFleetBridge.sessions[sessionId],
            entry.presentation != "hidden" {
-            entry.controller.applyRemoteTextInputFocus(payload)
+            let focused = (payload.data(using: .utf8))
+                .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }?["focused"] as? Bool ?? false
+            if !focused || entry.presentation != "drawer" || entry.controller.holdsKeyboardFocus {
+                entry.controller.applyRemoteTextInputFocus(payload)
+            }
         }
         DeskFleetBridge.notifyViewerEvent(sessionId: sessionId, payload: payload)
     }
@@ -584,6 +588,10 @@ public class DeskFleetBridge: CAPPlugin, CAPBridgedPlugin, ASWebAuthenticationPr
             }
             controller.onSheetDismissedToBackground = { [weak entry] in
                 if let entry { Self.notifyPresentationChanged(entry, "hidden") }
+            }
+            controller.onDrawerPresentationChanged = { [weak entry] inDrawer in
+                guard let entry else { return }
+                Self.notifyPresentationChanged(entry, inDrawer ? "drawer" : "fullscreen")
             }
             Self.sessions[sessionId] = entry
             sessionId.withCString { deskfleetIosStart($0, viewerEventCallback) }

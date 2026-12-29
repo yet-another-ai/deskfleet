@@ -56,11 +56,13 @@ function readInsets() {
   const sa = safeArea();
   const kb = keyboardFrame();
   const hi = state.host?.insets;
+  const mobile = Boolean(state.host?.mobile);
   return {
     left: Math.max(sa?.left || 0, hi?.[0] || 0),
     top: Math.max(sa?.top || 0, hi?.[1] || 0),
     right: Math.max(sa?.right || 0, hi?.[2] || 0),
-    bottom: Math.max(sa?.bottom || 0, kb?.height || 0, hi?.[3] || 0),
+    // Mobile native hosts already resize/offset for the IME; don't subtract keyboardFrame again.
+    bottom: Math.max(sa?.bottom || 0, mobile ? 0 : (kb?.height || 0), hi?.[3] || 0),
   };
 }
 
@@ -141,13 +143,29 @@ export const store = {
   toggleHacker() {
     if (!this.controlsEnabled && !state.hackerOpen) return;
     const next = !state.hackerOpen;
+    if (next && state.host?.keyboardOpen) {
+      bridge?.dispatch({ type: "toggleKeyboard" });
+    }
     state.$patch(next ? { hackerOpen: true, openPanel: null, selectOpen: false } : { hackerOpen: false });
     bridge?.dispatch({ type: "releaseInput" });
   },
   emit(action: ToolbarAction) {
-    if (action.type === "reconnect" || action.type === "disconnect" || action.type === "selectDisplay" || action.type === "selectCodec" || action.type === "toggleDrawer") {
+    const closeFor =
+      action.type === "reconnect" || action.type === "disconnect" ||
+      action.type === "selectDisplay" || action.type === "selectCodec" ||
+      action.type === "toggleDrawer" || action.type === "toggleKeyboard" ||
+      action.type === "toggleDrag" || action.type === "shortcut" ||
+      action.type === "secureAttention" || action.type === "syncClipboard" ||
+      action.type === "toggleMouseMode" || action.type === "setRotation";
+    if (closeFor) {
       this.closePanel();
-      if (action.type === "reconnect" || action.type === "disconnect" || action.type === "toggleDrawer") state.hackerOpen = false;
+      if (action.type === "reconnect" || action.type === "disconnect" || action.type === "toggleDrawer") {
+        state.hackerOpen = false;
+      }
+    }
+    // Opening system keyboard dismisses hacker keyboard (mutual exclusivity).
+    if (action.type === "toggleKeyboard" && !state.host?.keyboardOpen) {
+      state.hackerOpen = false;
     }
     bridge?.dispatch(action);
   },
@@ -227,10 +245,24 @@ export function initStore(slotId: string): void {
 
   const backSub = typeof BackHandler?.on === "function"
     ? BackHandler.on("press", () => {
-        if (!state.hackerOpen) return false;
-        state.hackerOpen = false;
-        b.dispatch({ type: "releaseInput" });
-        return true;
+        if (state.selectOpen) {
+          state.selectOpen = false;
+          return true;
+        }
+        if (state.openPanel !== null) {
+          store.closePanel();
+          return true;
+        }
+        if (state.hackerOpen) {
+          state.hackerOpen = false;
+          b.dispatch({ type: "releaseInput" });
+          return true;
+        }
+        if (state.host?.keyboardOpen) {
+          b.dispatch({ type: "toggleKeyboard" });
+          return true;
+        }
+        return false;
       })
     : null;
 

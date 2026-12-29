@@ -3,7 +3,8 @@
 //! Translates raw active touch snapshots (in surface pixels) into remote pointer/wheel
 //! events (`TouchInput` kinds) and local viewport zoom/pan actions:
 //! - 1 finger: tap -> click, long press (500ms) -> right-click, drag -> direct drag
-//!   or trackpad move, double-tap-and-hold (trackpad) -> drag.
+//!   or trackpad move, double-tap-and-hold (trackpad) -> drag. View-only zoomed
+//!   drags pan the local viewport.
 //! - 2 fingers: automatically classifies parallel slide (remote mouse wheel) vs pinch
 //!   (local zoom), locking the decision for the remainder of the gesture.
 //! - 3+ fingers: pans the zoomed local viewport without sending remote input.
@@ -88,6 +89,10 @@ enum Phase {
     /// Single finger down while input control is disabled; still allows a 2nd/3rd
     /// finger to join for local pinch zoom or 3-finger viewport pan.
     ViewOnlySingle,
+    /// View-only one-finger drag pans a zoomed viewport without remote input.
+    ViewOnlyPan {
+        last: (f64, f64),
+    },
     SinglePending {
         id: i64,
         start: (f64, f64),
@@ -189,6 +194,7 @@ impl TouchGesture {
         density: f64,
         config: TouchConfig,
         control: bool,
+        zoomed: bool,
         now: Instant,
     ) -> Vec<GestureAction> {
         let density = if density.is_finite() && density > 0.0 {
@@ -247,6 +253,7 @@ impl TouchGesture {
                 }
                 Phase::Idle
                 | Phase::ViewOnlySingle
+                | Phase::ViewOnlyPan { .. }
                 | Phase::SingleRelativeMove {
                     dragging: false, ..
                 }
@@ -446,7 +453,11 @@ impl TouchGesture {
         match self.phase {
             Phase::Idle => {
                 if !control {
-                    self.phase = Phase::ViewOnlySingle;
+                    self.phase = if zoomed {
+                        Phase::ViewOnlyPan { last: pos }
+                    } else {
+                        Phase::ViewOnlySingle
+                    };
                     return actions;
                 }
                 if config.drag_locked {
@@ -562,6 +573,17 @@ impl TouchGesture {
                 }
             }
             Phase::ViewOnlySingle => {}
+            Phase::ViewOnlyPan { last } => {
+                if zoomed {
+                    let delta = (pos.0 - last.0, pos.1 - last.1);
+                    if delta.0 != 0.0 || delta.1 != 0.0 {
+                        actions.push(GestureAction::Pan { delta });
+                    }
+                    self.phase = Phase::ViewOnlyPan { last: pos };
+                } else {
+                    self.phase = Phase::ViewOnlySingle;
+                }
+            }
             Phase::TwoPinch { .. } => {
                 actions.push(GestureAction::PinchEnd);
                 self.phase = Phase::Consumed;
@@ -598,7 +620,7 @@ impl TouchGesture {
                     delta: (0.0, 0.0),
                 });
             }
-            Phase::ViewOnlySingle => {}
+            Phase::ViewOnlySingle | Phase::ViewOnlyPan { .. } => {}
             Phase::TwoPinch { .. } => {
                 actions.push(GestureAction::PinchEnd);
             }
@@ -708,6 +730,7 @@ mod tests {
                 3.0,
                 cfg,
                 true,
+                false,
                 t0
             )
             .is_empty()
@@ -718,6 +741,7 @@ mod tests {
             3.0,
             cfg,
             true,
+            false,
             t0 + Duration::from_millis(16),
         );
         assert_eq!(
@@ -737,6 +761,7 @@ mod tests {
             3.0,
             cfg,
             true,
+            false,
             t0 + Duration::from_millis(32),
         );
         assert!(
@@ -752,13 +777,22 @@ mod tests {
                 3.0,
                 cfg,
                 true,
+                false,
                 t0 + Duration::from_millis(48)
             )
             .is_empty()
         );
         assert!(
-            g.update(&[], false, 3.0, cfg, true, t0 + Duration::from_millis(64))
-                .is_empty()
+            g.update(
+                &[],
+                false,
+                3.0,
+                cfg,
+                true,
+                false,
+                t0 + Duration::from_millis(64)
+            )
+            .is_empty()
         );
     }
 
@@ -775,6 +809,7 @@ mod tests {
                 2.0,
                 cfg,
                 true,
+                false,
                 t0
             )
             .is_empty()
@@ -785,6 +820,7 @@ mod tests {
             2.0,
             cfg,
             true,
+            false,
             t0 + Duration::from_millis(16),
         );
         assert_eq!(
@@ -808,13 +844,22 @@ mod tests {
                 2.0,
                 cfg,
                 true,
+                false,
                 t0 + Duration::from_millis(32)
             ),
             vec![GestureAction::PinchEnd]
         );
         assert!(
-            g.update(&[], false, 2.0, cfg, true, t0 + Duration::from_millis(48))
-                .is_empty()
+            g.update(
+                &[],
+                false,
+                2.0,
+                cfg,
+                true,
+                false,
+                t0 + Duration::from_millis(48)
+            )
+            .is_empty()
         );
     }
 
@@ -830,6 +875,7 @@ mod tests {
                 2.0,
                 cfg,
                 false,
+                false,
                 t0,
             )
             .is_empty()
@@ -839,6 +885,7 @@ mod tests {
             false,
             2.0,
             cfg,
+            false,
             false,
             t0 + Duration::from_millis(16),
         );
@@ -852,13 +899,22 @@ mod tests {
                 2.0,
                 cfg,
                 true,
+                false,
                 t0 + Duration::from_millis(32),
             )
             .is_empty()
         );
         assert!(
-            g.update(&[], false, 2.0, cfg, true, t0 + Duration::from_millis(48))
-                .is_empty()
+            g.update(
+                &[],
+                false,
+                2.0,
+                cfg,
+                true,
+                false,
+                t0 + Duration::from_millis(48)
+            )
+            .is_empty()
         );
     }
 
@@ -869,7 +925,7 @@ mod tests {
         let direct = default_cfg();
 
         // Single tap -> left click (kind 3).
-        g.update(&[pt(1, 100., 100.)], false, 2.0, direct, true, t0);
+        g.update(&[pt(1, 100., 100.)], false, 2.0, direct, true, false, t0);
         assert_eq!(
             g.update(
                 &[],
@@ -877,6 +933,7 @@ mod tests {
                 2.0,
                 direct,
                 true,
+                false,
                 t0 + Duration::from_millis(80)
             ),
             vec![GestureAction::Input {
@@ -888,7 +945,7 @@ mod tests {
 
         // Long press (500ms) -> right click (kind 4), lift does not left click.
         let t1 = t0 + Duration::from_millis(500);
-        g.update(&[pt(2, 120., 120.)], false, 2.0, direct, true, t1);
+        g.update(&[pt(2, 120., 120.)], false, 2.0, direct, true, false, t1);
         assert!(g.tick(t1 + Duration::from_millis(400), true).is_empty());
         assert_eq!(
             g.tick(t1 + LONG_PRESS_DURATION, true),
@@ -904,6 +961,7 @@ mod tests {
                 2.0,
                 direct,
                 true,
+                false,
                 t1 + Duration::from_millis(600)
             )
             .is_empty()
@@ -915,7 +973,7 @@ mod tests {
             ..direct
         };
         let t2 = t1 + Duration::from_secs(1);
-        g.update(&[pt(3, 200., 200.)], false, 2.0, trackpad, true, t2);
+        g.update(&[pt(3, 200., 200.)], false, 2.0, trackpad, true, false, t2);
         assert_eq!(
             g.update(
                 &[],
@@ -923,6 +981,7 @@ mod tests {
                 2.0,
                 trackpad,
                 true,
+                false,
                 t2 + Duration::from_millis(50)
             ),
             vec![GestureAction::Input {
@@ -938,6 +997,7 @@ mod tests {
                 2.0,
                 trackpad,
                 true,
+                false,
                 t2 + Duration::from_millis(180),
             ),
             vec![GestureAction::Input {
@@ -953,6 +1013,7 @@ mod tests {
                 2.0,
                 trackpad,
                 true,
+                false,
                 t2 + Duration::from_millis(210),
             ),
             vec![GestureAction::Input {
@@ -968,6 +1029,7 @@ mod tests {
                 2.0,
                 trackpad,
                 true,
+                false,
                 t2 + Duration::from_millis(260)
             ),
             vec![GestureAction::Input {
@@ -986,13 +1048,14 @@ mod tests {
             pinch_zoom: false,
             ..default_cfg()
         };
-        g.update(&[pt(1, 100., 100.)], false, 1.0, cfg, true, t0);
+        g.update(&[pt(1, 100., 100.)], false, 1.0, cfg, true, false, t0);
         let drag = g.update(
             &[pt(1, 120., 100.)],
             false,
             1.0,
             cfg,
             true,
+            false,
             t0 + Duration::from_millis(16),
         );
         assert_eq!(drag.len(), 2); // kind 1 + kind 0
@@ -1002,6 +1065,7 @@ mod tests {
             1.0,
             cfg,
             true,
+            false,
             t0 + Duration::from_millis(32),
         );
         assert_eq!(
@@ -1021,7 +1085,7 @@ mod tests {
         let cfg = default_cfg();
         // Finger 1 lands slightly before Finger 2 while control is false.
         assert!(
-            g.update(&[pt(1, 200., 300.)], false, 2.0, cfg, false, t0)
+            g.update(&[pt(1, 200., 300.)], false, 2.0, cfg, false, false, t0)
                 .is_empty()
         );
         assert!(
@@ -1030,6 +1094,7 @@ mod tests {
                 false,
                 2.0,
                 cfg,
+                false,
                 false,
                 t0 + Duration::from_millis(10),
             )
@@ -1040,6 +1105,7 @@ mod tests {
             false,
             2.0,
             cfg,
+            false,
             false,
             t0 + Duration::from_millis(26),
         );
@@ -1055,6 +1121,41 @@ mod tests {
                     ratio: 1.8,
                 },
             ]
+        );
+    }
+
+    #[test]
+    fn view_only_one_finger_pans_when_zoomed() {
+        let mut g = TouchGesture::default();
+        let t0 = Instant::now();
+        let cfg = default_cfg();
+        assert!(
+            g.update(&[pt(1, 200., 300.)], false, 2.0, cfg, false, true, t0)
+                .is_empty()
+        );
+        assert_eq!(
+            g.update(
+                &[pt(1, 240., 330.)],
+                false,
+                2.0,
+                cfg,
+                false,
+                true,
+                t0 + Duration::from_millis(16),
+            ),
+            vec![GestureAction::Pan { delta: (40., 30.) }]
+        );
+        assert!(
+            g.update(
+                &[],
+                false,
+                2.0,
+                cfg,
+                false,
+                true,
+                t0 + Duration::from_millis(32)
+            )
+            .is_empty()
         );
     }
 }

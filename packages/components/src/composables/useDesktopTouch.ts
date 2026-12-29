@@ -13,6 +13,7 @@ export function useDesktopTouch(
   mode: Readonly<Ref<DesktopPointerMode>>, send: (message: DesktopInputMessage) => boolean,
   getPoint: () => Point, setPoint: (point: Point) => void,
   reverseScroll?: Readonly<Ref<boolean>>,
+  ownsKeyboard?: () => boolean,
 ) {
   const contacts = new Map<number, Contact>()
   let dragged = false, moved = false, multi = false, longPressed = false
@@ -37,7 +38,7 @@ export function useDesktopTouch(
     event.preventDefault()
     if (contacts.size === 0) {
       // Focus before registering this gesture, as moving focus releases prior input.
-      video.value.focus({ preventScroll: true })
+      if (!ownsKeyboard?.()) video.value.focus({ preventScroll: true })
       moved = multi = longPressed = false
       if (mode.value === "absolute" && point) setPoint(point)
       if (mode.value === "relative" && lastTap && event.timeStamp - lastTap.time < 350

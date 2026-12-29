@@ -80,6 +80,8 @@ final class RemoteDesktopViewController: UIViewController, UISheetPresentationCo
     let sessionId: String
     var onToggleDrawer: ((Bool) -> Void)?
     var onSheetDismissedToBackground: (() -> Void)?
+    var onDrawerPresentationChanged: ((Bool) -> Void)?
+    var holdsKeyboardFocus: Bool { keyboardOpen || keyboard.isFirstResponder || controls.ownsKeyboardFocus }
 
     private var metalView: UIView!
     private let controls: RemoteDesktopControls
@@ -100,6 +102,7 @@ final class RemoteDesktopViewController: UIViewController, UISheetPresentationCo
     private var reconfiguringPresentation = false
     private var state: [String: Any] = [:]
     private var relative = false
+    private var relativeMouseBeforeDrag: Bool? = nil
     private var paused = false
     private var terminalPaste = false
     private var dragLocked = false
@@ -161,6 +164,10 @@ final class RemoteDesktopViewController: UIViewController, UISheetPresentationCo
         keyboard.visibilityChanged = { [weak self] visible in
             guard let self else { return }
             if !visible && !self.suppressingKeyboardDismiss {
+                // Silent close already cleared keyboardOpen; ignore the trailing end-editing.
+                if !self.keyboardOpen { return }
+                // Panel capture can churn first responder without a user dismiss.
+                if self.controls.ownsKeyboardFocus { return }
                 self.handleAction(["type": "keyboardHidden"])
                 return
             }
@@ -242,6 +249,24 @@ final class RemoteDesktopViewController: UIViewController, UISheetPresentationCo
         onSheetDismissedToBackground?()
     }
 
+    func sheetPresentationControllerDidChangeSelectedDetentIdentifier(
+        _ sheetPresentationController: UISheetPresentationController
+    ) {
+        guard !stopped, !reconfiguringPresentation else { return }
+        switch sheetPresentationController.selectedDetentIdentifier {
+        case .large:
+            guard inDrawer else { return }
+            setDrawerMode(false)
+            onDrawerPresentationChanged?(false)
+        case .medium:
+            guard !inDrawer else { return }
+            setDrawerMode(true)
+            onDrawerPresentationChanged?(true)
+        default:
+            break
+        }
+    }
+
     private func detachWindow() {
         guard !stopped else { return }
         stopped = true
@@ -307,6 +332,7 @@ final class RemoteDesktopViewController: UIViewController, UISheetPresentationCo
 
     private var controlState: RemoteDesktopControlState {
         RemoteDesktopControlState(ui: state, relativeMouse: relative, paused: paused, dragging: dragLocked,
+                                  relativeMouseBeforeDrag: relativeMouseBeforeDrag,
                                   keyboardOpen: keyboardOpen, autoKeyboard: autoKeyboard,
                                   inputSecure: inputSecure, composingText: composingText, textFocus: textFocus,
                                   pasteShift: terminalPaste, modifiers: modifiers,
@@ -321,7 +347,10 @@ final class RemoteDesktopViewController: UIViewController, UISheetPresentationCo
         keyboardOpen = false
         keyboard.resignFirstResponder()
         viewIfLoaded?.endEditing(true)
-        suppressingKeyboardDismiss = false
+        // textViewDidEndEditing can arrive after this method returns.
+        DispatchQueue.main.async { [weak self] in
+            self?.suppressingKeyboardDismiss = false
+        }
     }
 
     private func sendText(_ text: String) {
@@ -343,6 +372,7 @@ final class RemoteDesktopViewController: UIViewController, UISheetPresentationCo
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               object["type"] as? String == "textInputFocus",
               let focused = object["focused"] as? Bool else { return }
+        if focused && inDrawer && !holdsKeyboardFocus { return }
         let secure = object["secure"] as? Bool ?? false
         let activated = object["activated"] as? Bool ?? false
         handleAction(["type": "remoteTextInputFocus", "value": [
@@ -370,6 +400,8 @@ final class RemoteDesktopViewController: UIViewController, UISheetPresentationCo
                 paused = effect["value"] as? Bool == true
                 send(["type": "pauseInput", "paused": paused])
             case "relativeMouse": relative = effect["value"] as? Bool == true
+            case "relativeMouseBeforeDrag":
+                relativeMouseBeforeDrag = effect["value"] as? Bool
             case "dragButton":
                 dragLocked = effect["value"] as? Bool == true
                 sendTouch(dragLocked ? 11 : 12, 0, 0, 0, 0)
@@ -504,6 +536,7 @@ final class RemoteDesktopViewController: UIViewController, UISheetPresentationCo
 
     private func handleTouchFrame(touches: [UITouch], cancelled: Bool) {
         guard !stopped, let metalView, connected else { return }
+        if controls.ownsKeyboardFocus { return }
         if dragLocked && (touches.count >= 2 || cancelled) {
             dragLocked = false
             sendTouch(12, 0, 0, 0, 0)

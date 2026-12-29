@@ -84,16 +84,40 @@ fn drag_lock_and_display_changes_release_before_addressing_the_next_display() {
     assert_eq!(
         effects(&state, ToolbarAction::ToggleDrag),
         json!([
-            {"type":"release","value":false}, {"type":"relativeMouse","value":true},
-            {"type":"resetPointer"}, {"type":"dragButton","value":true}
+            {"type":"release","value":false},
+            {"type":"relativeMouseBeforeDrag","value":false},
+            {"type":"relativeMouse","value":true},
+            {"type":"dragButton","value":true}
         ])
     );
     state["dragging"] = json!(true);
     state["relativeMouse"] = json!(true);
+    state["relativeMouseBeforeDrag"] = json!(false);
+    assert_eq!(
+        effects(&state, ToolbarAction::ToggleDrag),
+        json!([
+            {"type":"dragButton","value":false},
+            {"type":"relativeMouse","value":false},
+            {"type":"relativeMouseBeforeDrag","value":null}
+        ])
+    );
+    state["dragging"] = json!(false);
+    state["relativeMouse"] = json!(true);
+    state["relativeMouseBeforeDrag"] = json!(null);
+    assert_eq!(
+        effects(&state, ToolbarAction::ToggleDrag),
+        json!([
+            {"type":"release","value":false},
+            {"type":"dragButton","value":true}
+        ])
+    );
+    state["dragging"] = json!(true);
     assert_eq!(
         effects(&state, ToolbarAction::ToggleDrag),
         json!([{"type":"dragButton","value":false}])
     );
+    state["dragging"] = json!(false);
+    state["relativeMouse"] = json!(false);
     assert_eq!(
         effects(&state, ToolbarAction::SelectDisplay(3)),
         json!([

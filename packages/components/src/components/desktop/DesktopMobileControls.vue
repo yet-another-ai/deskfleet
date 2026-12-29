@@ -5,6 +5,7 @@ import { computed, ref, useTemplateRef, watch } from "vue"
 import { useI18n } from "vue-i18n"
 import type { DesktopInputMessage } from "@deskfleet/client/desktop-input"
 import type { DesktopPointerMode } from "../../composables/useDesktopTouch.ts"
+import { stageViewportInset } from "../../composables/useFloatingToolbar.ts"
 import UiButton from "../common/UiButton.vue"
 import UiCheckbox from "../common/UiCheckbox.vue"
 import { sendDesktopKey, sendDesktopText, textKey } from "./mobile-keyboard.ts"
@@ -53,20 +54,17 @@ const rows = [
   ["A", "C", "V", "X", "Z", "R", "L", "D"].map(letter => [letter, `Key${letter}`]),
 ]
 const barVisible = computed(() => inputBarOpen.value && props.enabled)
-const barStyle = computed(() => barVisible.value
-  ? { bottom: `calc(${viewportInset.value}px + max(0.75rem, env(safe-area-inset-bottom, 0px)))` }
-  : undefined)
+const keyboardOpen = computed(() => inputBarOpen.value || keyboard.value)
+const viewportBottom = computed(() => `calc(${viewportInset.value}px + max(0.75rem, env(safe-area-inset-bottom, 0px)))`)
+const barStyle = computed(() => barVisible.value ? { bottom: viewportBottom.value } : undefined)
+const hackerStyle = computed(() => ({ bottom: viewportBottom.value }))
 const editorStyle = computed(() => ({
   fontSize: "16px",
   ...(secureInput.value ? { WebkitTextSecurity: "disc" } : {}),
 }))
 
 function updateViewportInset(): void {
-  const vv = typeof window !== "undefined" ? window.visualViewport : null
-  if (!vv || !props.stage) { viewportInset.value = 0; return }
-  const rect = props.stage.getBoundingClientRect()
-  const visibleBottom = vv.offsetTop + vv.height
-  viewportInset.value = Math.max(0, Math.round(rect.bottom - visibleBottom))
+  viewportInset.value = stageViewportInset(props.stage)
 }
 
 function key(code: string): void {
@@ -115,15 +113,45 @@ function onEditorFocus(): void {
     updateViewportInset()
   }
 }
-function onEditorBlur(): void {
+function chromeContains(node: EventTarget | null): boolean {
+  if (!(node instanceof HTMLElement) || node === editor.value) return false
+  if (node === document.body || node === document.documentElement) return false
+  return Boolean(props.stage?.contains(node) || node.closest("[data-desktop-mobile-controls]"))
+}
+function restoreEditorFocus(): void {
+  queueMicrotask(() => {
+    if (!inputBarOpen.value || !props.enabled || !editor.value) return
+    editor.value.focus({ preventScroll: true })
+  })
+}
+function dismissBlurredInputBar(): void {
+  inputBarOpen.value = false
+  if (remoteFocused) dismissed = true
+  autoOpened = false
+}
+function onEditorBlur(event: FocusEvent): void {
   keyboard.value = false
   hasComposingText.value = false
   composing = false
-  if (inputBarOpen.value) {
-    inputBarOpen.value = false
-    if (remoteFocused) dismissed = true
-    autoOpened = false
+  if (!inputBarOpen.value) return
+  // Toolbar, settings, and video taps can blur the editor without the user hiding the keyboard.
+  if (chromeContains(event.relatedTarget) || chromeContains(document.activeElement)) {
+    restoreEditorFocus()
+    return
   }
+  // relatedTarget is often null on mobile; wait a microtask for the new focus target.
+  queueMicrotask(() => {
+    if (!inputBarOpen.value) return
+    if (document.activeElement === editor.value) {
+      keyboard.value = true
+      return
+    }
+    if (chromeContains(document.activeElement)) {
+      restoreEditorFocus()
+      return
+    }
+    dismissBlurredInputBar()
+  })
 }
 function input(): void {
   if (!editor.value) return
@@ -152,12 +180,17 @@ function keyDown(event: KeyboardEvent): void {
     event.preventDefault(); key(event.code)
   }
 }
-function reset(): void {
-  modifiers.value = []; composing = false; hacker.value = false
+function suspendLocalUi(): void {
+  modifiers.value = []
+  composing = false
+  hacker.value = false
   hardwareKeyboard.value = false
   secureInput.value = false
-  remoteFocused = false; remoteSecure = false; dismissed = false; autoOpened = false
   closeInputBar()
+}
+function reset(): void {
+  suspendLocalUi()
+  remoteFocused = false; remoteSecure = false; dismissed = false; autoOpened = false
 }
 watch(() => props.enabled, enabled => { if (!enabled) reset() }, { flush: "sync" })
 watch(() => props.textInputFocus, event => {
@@ -194,13 +227,15 @@ useEventListener(() => props.stage, "keydown", (event: KeyboardEvent) => {
 })
 useEventListener(() => typeof window !== "undefined" ? window.visualViewport : null, "resize", updateViewportInset)
 useEventListener(() => typeof window !== "undefined" ? window.visualViewport : null, "scroll", updateViewportInset)
-useEventListener(window, "blur", reset)
-useEventListener(document, "visibilitychange", () => { if (document.hidden) reset() })
+useEventListener(window, "blur", suspendLocalUi)
+useEventListener(document, "visibilitychange", () => { if (document.hidden) suspendLocalUi() })
+watch(hacker, open => { if (open) updateViewportInset() })
+defineExpose({ keyboardOpen })
 </script>
 
 <template>
   <div class="flex flex-wrap items-center gap-1" data-desktop-mobile-controls>
-    <UiButton variant="ghost" class="min-h-11" :disabled="!enabled" :aria-label="t(mode === 'absolute' ? 'desktop.absoluteMouse' : 'desktop.relativeMouse')" :aria-pressed="mode === 'relative'" data-desktop-pointer-mode @click="mode = mode === 'absolute' ? 'relative' : 'absolute'">
+    <UiButton variant="ghost" class="min-h-11" :disabled="!enabled" :aria-label="t(mode === 'absolute' ? 'desktop.absoluteMouse' : 'desktop.relativeMouse')" :aria-pressed="mode === 'relative'" data-desktop-pointer-mode @pointerdown.prevent @click="mode = mode === 'absolute' ? 'relative' : 'absolute'">
       <component :is="mode === 'absolute' ? MousePointer2 : Touchpad" :size="18" aria-hidden="true" />
       {{ t(mode === 'absolute' ? 'desktop.absoluteMouse' : 'desktop.relativeMouse') }}
     </UiButton>
@@ -256,7 +291,7 @@ useEventListener(document, "visibilitychange", () => { if (document.hidden) rese
           <X :size="18" aria-hidden="true" />
         </UiButton>
       </div>
-      <div v-if="hacker && enabled" role="group" :aria-label="t('desktop.hackerKeyboard')" class="absolute bottom-3 left-3 right-3 z-20 max-h-[50%] overflow-auto rounded-xl border border-ui-border bg-ui-surface p-2 shadow-ui-popover" data-desktop-key-panel @mousedown.prevent>
+      <div v-if="hacker && enabled" role="group" :aria-label="t('desktop.hackerKeyboard')" class="absolute left-3 right-3 z-20 max-h-[50%] overflow-auto rounded-xl border border-ui-border bg-ui-surface p-2 shadow-ui-popover" :style="hackerStyle" data-desktop-key-panel @mousedown.prevent>
         <div class="mb-2 flex items-center justify-between gap-2 text-xs text-ui-text-muted">
           <span>{{ t('desktop.hackerKeyboard') }}</span>
           <UiButton size="sm" @click="hacker = false">{{ t('desktop.hideKeyboard') }}</UiButton>

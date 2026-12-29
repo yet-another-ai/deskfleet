@@ -53,7 +53,15 @@ const touchControls = useMediaQuery("(any-pointer: coarse)")
 const inputEnabled = computed(() => control.value && !controlPaused.value && connection.inputReady.value)
 const windowsTarget = computed(() => fleet.localDesktopTarget.platform === "win32")
 const secureAttentionAvailable = computed(() => windowsTarget.value && capabilities.value?.secureAttention === true)
-useDesktopInput(video, inputEnabled, connection.sendInput, reverseScroll, clipboard, connection.remoteClipboard, pointerMode)
+const mobileControls = useTemplateRef<{ keyboardOpen: boolean }>("mobileControls")
+function mobileKeyboardOpen(): boolean {
+  return mobileControls.value?.keyboardOpen === true
+}
+function focusVideo(): void {
+  if (mobileKeyboardOpen()) return
+  video.value?.focus({ preventScroll: true })
+}
+useDesktopInput(video, inputEnabled, connection.sendInput, reverseScroll, clipboard, connection.remoteClipboard, pointerMode, mobileKeyboardOpen)
 const playbackBlocked = ref(false)
 const fullscreenError = ref(false)
 const isFullscreen = ref(false)
@@ -201,17 +209,17 @@ async function openNative(): Promise<void> {
 
 function toggleControl(): void {
   controlPaused.value = !controlPaused.value
-  if (!controlPaused.value) video.value?.focus({ preventScroll: true })
+  if (!controlPaused.value) focusVideo()
 }
 
 function dismissInputFailure(): void {
   inputFailure.value = null
-  if (inputEnabled.value) video.value?.focus({ preventScroll: true })
+  if (inputEnabled.value) focusVideo()
 }
 
 function sendSecureAttention(): void {
   if (!secureAttentionAvailable.value || state.value !== "connected" || !inputEnabled.value) return
-  if (connection.sendInput({ type: "secureAttention" })) video.value?.focus({ preventScroll: true })
+  if (connection.sendInput({ type: "secureAttention" })) focusVideo()
 }
 
 async function fullscreen(): Promise<void> {
@@ -342,11 +350,11 @@ const errorDescription = computed(() => {
         <UiButton v-if="stream && control && state === 'connected'" type="button" class="py-1" :disabled="!connection.inputReady.value" :aria-pressed="!controlPaused" @click="toggleControl">
           {{ controlPaused ? t("desktop.resumeControl") : t("desktop.pauseControl") }}
         </UiButton>
-        <DesktopMobileControls v-if="stream && touchControls" v-model="pointerMode" :enabled="inputEnabled" :stage="stage" :platform="fleet.localDesktopTarget.platform ?? ''" :send="connection.sendInput" :text-input-focus="connection.remoteTextInputFocus.value" :auto-keyboard="autoKeyboard" />
+        <DesktopMobileControls v-if="stream && touchControls" ref="mobileControls" v-model="pointerMode" :enabled="inputEnabled" :stage="stage" :platform="fleet.localDesktopTarget.platform ?? ''" :send="connection.sendInput" :text-input-focus="connection.remoteTextInputFocus.value" :auto-keyboard="autoKeyboard" />
         <UiButton v-if="stream && control && state === 'connected' && secureAttentionAvailable" type="button" class="py-1" data-desktop-secure-attention :disabled="!inputEnabled" @click="sendSecureAttention">
           {{ t("desktop.sendSecureAttention") }}
         </UiButton>
-        <PopoverTrigger :as="UiButton" variant="ghost" size="icon" :portal-to="stage ?? undefined" :label="t('desktop.settings')" :disabled="!capabilities"><SlidersHorizontal :size="16" :stroke-width="1.75" aria-hidden="true" /></PopoverTrigger>
+        <PopoverTrigger :as="UiButton" variant="ghost" size="icon" :portal-to="stage ?? undefined" :label="t('desktop.settings')" :disabled="!capabilities" @pointerdown.prevent><SlidersHorizontal :size="16" :stroke-width="1.75" aria-hidden="true" /></PopoverTrigger>
         <UiButton variant="danger" v-if="stream && active" type="button" class="py-1" @click="connection.disconnect()">
           <Unplug :size="14" :stroke-width="1.75" aria-hidden="true" />{{ t("desktop.disconnect") }}
         </UiButton>
