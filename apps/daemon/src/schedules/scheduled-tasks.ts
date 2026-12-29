@@ -958,6 +958,8 @@ export class ScheduledTasks {
     }
     const actor = await this.#dependencies.authorize(task.actor)
     if (this.#closed) return
+    // Recheck after awaits: a Super Agent subscriber may have attached meanwhile.
+    if (this.#subscribed(task.id, run.ownerUserId ?? task.actor.userId)) return
     await this.#dependencies.agents.handle("_deskfleet/session/archive", {
       sessionId: run.sessionId, operationId: randomUUID(),
     }, actor)
