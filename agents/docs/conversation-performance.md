@@ -92,6 +92,12 @@ The `turns` field counts turns outside the initial window.
    The live answer then completes and its work folds. `subagentDriftPx`
    tracks the largest displacement of the same DOM paragraph for twelve
    frames after each change and must stay within two pixels.
+   Finally, five subagents interleave tool calls. A wheel leaves the live
+   end during an update, then the reader scrolls up and down inside the
+   middle child while its siblings grow, close and reopen. The second
+   round trip disables native scroll anchoring. `interleavedDriftPx`
+   checks that the same tool moves with the wheel in both directions,
+   with a two-pixel tolerance.
 2. One short last turn gains six earlier turns. The adjoining reply has
    200 Markdown paragraphs so its height can change after the first
    measurement. The test watches the original input for ten frames after
@@ -666,10 +672,15 @@ and replies mounted while streaming keep the full renderer through completion.
 Completed code fences retain their highlighted
 spans and release Shiki's token arrays. Streaming code still updates in chunks.
 
-While detached from the live end, the reader tracks a visible row and,
-when possible, a block inside it. Native scroll anchoring handles ordinary
-reflow. After a prepend or resize, the pane corrects measured movement if
-the scroll offset stayed unchanged. If a split response changes the joining
+An upward gesture that can scroll the pane stops live following before the
+first scroll event. A nested tool output that can still scroll up keeps the
+gesture. While detached, the reader tracks a visible row and, when possible,
+a paragraph, tool or activity group inside it. Native scroll anchoring handles
+ordinary reflow. When the tracked row changes, the pane accounts for any
+scroll already applied before Vue updates the row, then checks the anchor
+before a scroll event can record the new layout. After an update, prepend
+or resize, it corrects measured movement if the scroll offset stayed
+unchanged. If a split response changes the joining
 row's key, a prepend preserves the distance from the end and a forward read
 uses a surviving message or activity group. When the next page completes
 a historical reply, its visible work stays open unless the reader chose

@@ -133,6 +133,124 @@ test("a short page accepts an outward wheel while an automatic fill is still pen
   } finally { wrapper.unmount() }
 })
 
+test.each(["earlier", "later"] as const)("one %s gesture crosses folded subagent pages until there is room to scroll", async direction => {
+  const { wrapper, view, history, page, root, follow } = await setup()
+  try {
+    const earlier = direction === "earlier"
+    let height = 1800
+    Object.defineProperties(root, { clientHeight: { value: 600 }, scrollHeight: { get: () => height } })
+    root.scrollTop = earlier ? 0 : 1200
+    view.hasLater = !earlier
+    let reads = 0
+    page.mockImplementation(async () => {
+      // Interleaved output joins an idle child whose disclosure is closed.
+      reads++
+      const seq = 40 + reads * (earlier ? -1 : 1)
+      const event = agentEvent(seq, "acp", { sessionId: "child", update: {
+        sessionUpdate: "agent_message_chunk", content: { type: "text", text: "hidden" },
+      } })
+      if (earlier) view.events.unshift(event)
+      else view.events.push(event)
+      if (reads === 3) {
+        height += 800
+        if (earlier) root.scrollTop += 800
+      }
+      return true
+    })
+    history.edge(direction, new WheelEvent("wheel", { deltaY: earlier ? -120 : 120 }))
+    await vi.waitFor(() => expect(reads).toBe(3))
+    expect(page.mock.calls.map(call => call[1])).toEqual([direction, direction, direction])
+    expect(follow.value).toBe(false)
+  } finally { wrapper.unmount() }
+})
+
+test.each(["publication", "yield"] as const)("a folded prepend continues when the viewport grows during %s", async phase => {
+  const { wrapper, view, history, page, root } = await setup()
+  try {
+    let viewport = 600
+    let content = 580
+    Object.defineProperties(root, {
+      clientHeight: { get: () => viewport },
+      scrollHeight: { get: () => Math.max(viewport, content) },
+    })
+    vi.stubGlobal("scheduler", { postTask: async () => { viewport = 700 } })
+    page.mockImplementationOnce(async () => {
+      if (phase === "publication") viewport = 700
+      content += 20
+      view.events.unshift(agentEvent(39, "input", agentInput()))
+      return true
+    }).mockImplementationOnce(async () => {
+      content += 800
+      view.events.unshift(agentEvent(38, "input", agentInput()))
+      return true
+    })
+    await history.page("earlier")
+    await flushPromises()
+    expect(page.mock.calls.map(call => call[1])).toEqual(["earlier", "earlier"])
+    expect(root.scrollHeight).toBeGreaterThan(root.clientHeight)
+  } finally { wrapper.unmount() }
+})
+
+test("a short page keeps the requested direction and stops when the cursor stalls", async () => {
+  const { wrapper, view, history, page, root } = await setup()
+  try {
+    Object.defineProperties(root, { clientHeight: { value: 600 }, scrollHeight: { value: 600 } })
+    view.events.push(agentEvent(41, "input", agentInput()))
+    page.mockImplementationOnce(async () => {
+      view.events.unshift(agentEvent(39, "input", agentInput()))
+      // A new checkpoint gap also makes this short page eligible for a forward fill.
+      view.hasLater = true
+      return true
+    })
+    history.edge("earlier", new WheelEvent("wheel", { deltaY: -70 }))
+    await vi.waitFor(() => expect(page).toHaveBeenCalledTimes(2))
+    expect(page.mock.calls.map(call => call[1])).toEqual(["earlier", "earlier"])
+  } finally { wrapper.unmount() }
+})
+
+test("a live append during a hidden prepend leaves the top pageable", async () => {
+  const { wrapper, view, history, page, root } = await setup()
+  try {
+    let height = 1800
+    Object.defineProperties(root, { clientHeight: { value: 600 }, scrollHeight: { get: () => height } })
+    page.mockImplementationOnce(async () => {
+      view.events.unshift(agentEvent(39, "input", agentInput()))
+      return true
+    })
+    vi.stubGlobal("scheduler", { postTask: async () => {
+      view.events.push(agentEvent(41, "acp", { sessionId: "child", update: {
+        sessionUpdate: "agent_message_chunk", content: { type: "text", text: "live" },
+      } }))
+      height += 100
+    } })
+    await history.page("earlier")
+    expect(page.mock.calls.map(call => call[1])).toEqual(["earlier", "earlier"])
+  } finally { wrapper.unmount() }
+})
+
+test.each(["cancel", "reverse", "switch", "move", "resize", "fail", "prefetch"] as const)("a hidden page cannot continue after %s", async action => {
+  const { wrapper, source, view, history, page, root } = await setup()
+  try {
+    let height = 1800
+    Object.defineProperties(root, { clientHeight: { value: 600 }, scrollHeight: { get: () => height } })
+    if (action === "prefetch") root.scrollTop = 100
+    vi.stubGlobal("scheduler", { postTask: async () => {
+      if (action === "cancel") history.cancelEdge()
+      if (action === "reverse") history.edge("later", new WheelEvent("wheel", { deltaY: 120 }))
+      if (action === "switch") source.value = { ...source.value!, view: reactive({ ...view }) }
+      if (action === "move") root.scrollTop = 100
+      if (action === "resize") height += 800
+    } })
+    page.mockImplementationOnce(async () => {
+      view.events.unshift(agentEvent(39, "input", agentInput()))
+      return action !== "fail"
+    })
+    await history.page("earlier")
+    await flushPromises()
+    expect(page).toHaveBeenCalledTimes(1)
+  } finally { wrapper.unmount() }
+})
+
 test.each(["earlier", "later"] as const)("a failed locate still allows paging %s", async direction => {
   const { wrapper, view, history, page, root } = await setup()
   try {

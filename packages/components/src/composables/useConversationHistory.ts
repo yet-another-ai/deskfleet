@@ -2,9 +2,10 @@ import { useEventListener, watchImmediate } from "@vueuse/core"
 import { computed, nextTick, onScopeDispose, provide, ref, shallowRef, watch, type Ref } from "vue"
 import { groupTranscript, projectConversation } from "../services/agent-conversation.ts"
 import { transcriptRowSequences, type SessionSearchHistory, type SessionSearchMatch } from "../services/session-search.ts"
+import { yieldToMain } from "../services/yield-to-main.ts"
 import type { useAgentSessionsStore } from "../stores/agent-sessions.ts"
 import type { HistoryDestination, PreparePage } from "../stores/agent-history-window.ts"
-import type { AgentSessionView } from "../stores/agent-sessions-shared.ts"
+import { sequenceCompare, type AgentSessionView } from "../stores/agent-sessions-shared.ts"
 import type { ConversationReading } from "../stores/conversation-reading.ts"
 import { capturePageOffset, followingConversationKey, hasLaterHistoryKey, pagedConversationKey, printingConversationKey, transcriptNavigationKey, type TranscriptNavigation } from "./useConversationViewport.ts"
 import { findTranscriptTarget } from "./useTranscriptLocate.ts"
@@ -121,6 +122,7 @@ export function useConversationHistory(
     const current = generation
     const previousError = source.view.pageError
     const towardLive = target === "later" || (target === "fill" && source.view.hasLater)
+    const valid = () => current === generation && source.view === history()?.view && active()
     let joinRow: string | undefined
     const root = scroller.value
     let offset: (() => number) | undefined
@@ -130,13 +132,18 @@ export function useConversationHistory(
       if (!root || (adjacent && source.view.paging && !pendingEdge?.cancelled)) return false
       const direction = target === "latest" ? "later" : typeof target === "object" ? "locate" : target
       const request: EdgeRequest = { direction, height: root.scrollHeight, viewport: root.clientHeight, cancelled: false }
+      const ownsRequest = () => pendingEdge === request && !request.cancelled && root === scroller.value && valid()
+      const cursor = () => source.view.events.at(target === "earlier" ? 0 : -1)?.seq
+      const start = cursor()
+      let beforeHeight = request.height
       pendingEdge = request
       try {
         success = await source.store.pageHistory(id, target, source.prepare, () => {
-          if (pendingEdge !== request || request.cancelled || current !== generation || root !== scroller.value || !active()) return false
+          if (!ownsRequest()) return false
           // An adjacent read keeps every displayed event. Only a response
           // split at the join can acquire a different row key.
           if (target === "earlier" || target === "later") {
+            beforeHeight = root.scrollHeight
             const rows = navigation.value?.rows.value
             joinRow = target === "earlier" ? capture()?.row ?? rows?.[0]?.id : rows?.at(-1)?.id
             offset = joinRow ? capturePageOffset(root, target, joinRow) : undefined
@@ -146,22 +153,41 @@ export function useConversationHistory(
         // Once published, the viewport still needs its joining edge even
         // if a layout adjustment cancelled the request in the meantime.
         if (!success && request.cancelled) return false
+        await nextTick()
+        if (success && valid() && (target === "earlier" || target === "later")) {
+          const retained = navigation.value?.rows.value.some(entry => entry.id === joinRow)
+          navigation.value?.settlePage?.(retained ? undefined : offset)
+          // A whole page can join folded subagents without adding any
+          // scrollable space. There will be no scroll event to retry it.
+          const end = cursor()
+          const more = target === "earlier" ? source.view.hasEarlier : source.view.hasLater
+          const advanced = start && end && sequenceCompare(end, start) === (target === "earlier" ? -1 : 1)
+          const waiting = () => ownsRequest() && root.clientHeight && atEdge(root, target)
+          // A taller viewport can increase scrollHeight without exposing
+          // any scroll range. Recheck both measurements after yielding.
+          const needsPage = () => root.scrollHeight <= Math.max(beforeHeight, root.clientHeight) + 1
+          if (more && advanced && waiting() && needsPage()) {
+            const tail = source.view.events.at(-1)?.seq
+            await yieldToMain()
+            // More live output can grow the bottom without exposing any
+            // earlier history at the top.
+            const appended = target === "earlier" && source.view.events.at(-1)?.seq !== tail
+            if (waiting() && (appended || needsPage())) {
+              pendingEdge = undefined
+              edge(target)
+            }
+          }
+        }
       } finally {
         if (pendingEdge === request) pendingEdge = undefined
       }
     } else {
       success = source.prepare ? await source.store.pageHistory(id, target, source.prepare) : await source.store.pageHistory(id, target)
+      await nextTick()
     }
-    await nextTick()
-    if (current !== generation || source.view !== history()?.view || !active()) return false
+    if (!valid()) return false
     if (!success && source.view.pageError && source.view.pageError !== previousError) retry = () => page(target)
-    if (success && (target === "earlier" || target === "later")) {
-      const retained = navigation.value?.rows.value.some(entry => entry.id === joinRow)
-      navigation.value?.settlePage?.(retained ? undefined : offset)
-    }
-    if (success && towardLive && root && !pendingEdge && current === generation && source.view === history()?.view) {
-      followIfAtBottom(root)
-    }
+    if (success && towardLive && root && !pendingEdge) followIfAtBottom(root)
     return success
   }
 
@@ -189,15 +215,18 @@ export function useConversationHistory(
     // A resize-induced scroll can run before the ResizeObserver callback.
     measureEdge()
     if (view.loading || printing || (locating.value && !gesture)) return
-    if (view.pageError?.direction === direction) return
     const reached = atEdge(root, direction)
-    if (gesture && !pendingEdge && !reached && !locating.value) return
+    const leavingTail = followBottom.value && direction === "earlier" && root.scrollTop > 0
+    if (gesture && !leavingTail && !pendingEdge && !reached && !locating.value) return
     if (gesture) {
       for (const node of gesture.composedPath()) {
         if (node === root) break
         if (node instanceof HTMLElement && node.scrollHeight > node.clientHeight
           && !atEdge(node, direction) && /^(auto|scroll)$/.test(getComputedStyle(node).overflowY)) return
       }
+      // A live revision can run before the first scroll event. Stop writing
+      // the bottom as soon as the gesture belongs to this viewport.
+      if (leavingTail) followBottom.value = false
       // An explicit reader gesture supersedes a slow lookup. Retire the old
       // request now so the opposite edge need not wait for its disk read.
       if (locating.value) {
@@ -206,6 +235,7 @@ export function useConversationHistory(
         cancelEdge()
       }
     }
+    if (view.pageError?.direction === direction) return
     if (pendingEdge && !pendingEdge.cancelled) {
       // Only an explicit gesture at the edge can supersede a fill.
       if (pendingEdge.direction === "fill" && (!gesture || !reached)) return
@@ -230,13 +260,17 @@ export function useConversationHistory(
     void page(direction)
     return true
   }
-  // A short page can produce no scroll event. Only retry when the edge we
-  // want to extend moves, not on each new chunk at the live end.
+  // A short page can produce no scroll event. At the live end, watch the
+  // first event only while following. Resuming follow after a forward read
+  // or jump to latest then rechecks the page without waiting for a scroll.
   function fillEdge() {
     const view = history()?.view
-    return view?.hasLater ? view.events.at(-1)?.seq : view?.events[0]?.seq
+    if (view?.hasLater) return view.events.at(-1)?.seq
+    return followBottom.value ? view?.events[0]?.seq : undefined
   }
   watch([() => history()?.view, fillEdge, () => history()?.view.syncing, scroller, locating], () => {
+    // The edge read owns continuation, even on a short page with two possible directions.
+    if (pendingEdge?.direction === "earlier" || pendingEdge?.direction === "later") return
     const root = scroller.value
     const view = history()?.view
     if (!root?.clientHeight || root.scrollHeight > root.clientHeight + 1

@@ -104,6 +104,16 @@ async function main(): Promise<void> {
           if (gate) {
             if (rendererErrors.length) throw new Error("Renderer reported an error during paging")
             Object.assign(result, await contents.executeJavaScript("window.finished()"))
+          } else if (turns === 0) {
+            const steps: number[] = await contents.executeJavaScript("window.startInterleaved()")
+            for (const [i, deltaY] of steps.entries()) {
+              await contents.debugger.sendCommand("Input.dispatchMouseEvent", {
+                type: "mouseWheel", x: 640, y: 400, deltaX: 0, deltaY, pointerType: "mouse",
+              })
+              const sample = await contents.executeJavaScript(`window.checkInterleaved(${deltaY})`)
+              if (sample.gestures !== i + 1) throw new Error("Missing native subagent wheel event")
+              result.interleavedDriftPx = sample.drift
+            }
           } else if (turns === 36) {
             // Exercise native tab order only after the wheel round trip.
             await contents.debugger.sendCommand("Emulation.setFocusEmulationEnabled", { enabled: true })

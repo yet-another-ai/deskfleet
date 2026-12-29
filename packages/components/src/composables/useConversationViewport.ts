@@ -108,7 +108,7 @@ export function useConversationViewport(
     onSettled?.(!!el)
   }
   if (paged?.value) {
-    const { track, rowAt, inputAt } = usePagedTranscript(list, viewport, keys, reading,
+    const { track, rowAt, inputAt } = usePagedTranscript(list, viewport, keys, rows, reading,
       () => !following?.value && !printing.value, top => { virtualTop = top })
     register({
       rows, takeVirtualTop, rowAt, inputAt,

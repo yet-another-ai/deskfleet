@@ -217,6 +217,36 @@ test.each([false, true])("a pending bottom write survives a layout clamp unless 
   expect(useConversationReadingStore().session("30").scroll?.bottom).toBe(!gesture)
 })
 
+test.each(["wheel", "PageUp", "nested output", "zoom"])("streaming between %s and the scroll event respects the reader's destination", async gesture => {
+  const { root, pane, view } = await shortHistory()
+  view.hasEarlier = view.hasLater = false
+  let height = 2700
+  const viewport = root.element
+  Object.defineProperties(viewport, { clientHeight: { value: 600 }, scrollHeight: { get: () => height } })
+  vi.spyOn(viewport, "scrollTo").mockImplementation(() => { viewport.scrollTop = height - 600 })
+  await pane.setProps({ revision: 1 })
+  await root.trigger("scroll")
+  expect(viewport.scrollTop).toBe(2100)
+  if (gesture === "nested output") {
+    const output = document.createElement("div")
+    output.style.overflowY = "auto"
+    Object.defineProperties(output, { clientHeight: { value: 100 }, scrollHeight: { value: 500 } })
+    viewport.append(output)
+    output.scrollTop = 180
+    output.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: -70 }))
+  } else if (gesture === "PageUp") await root.trigger("keydown", { key: "PageUp" })
+  else await root.trigger("wheel", { deltaY: -70, ctrlKey: gesture === "zoom" })
+
+  const moved = gesture === "wheel" || gesture === "PageUp"
+  if (moved) viewport.scrollTop -= 70
+  // A child update reaches Vue before Chromium delivers the scroll event.
+  height += 90
+  await pane.setProps({ revision: 2 })
+  expect(viewport.scrollTop).toBe(moved ? 2030 : 2190)
+  await root.trigger("scroll")
+  expect(useConversationReadingStore().session("30").scroll?.bottom).toBe(!moved)
+})
+
 test("a wheel prepend preserves the actual row through subsequent reflow and reader input", async () => {
   const measure = observeTranscriptRows()
   vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400)
@@ -349,7 +379,7 @@ test.each([
   expect(pane.find("[data-scroll-to-bottom]").exists()).toBe(true)
 })
 
-async function wheelToLastPage(height: number) {
+async function reachLastPage(height: number, target: "later" | "latest") {
   const reading = useConversationReadingStore().session("30")
   reading.scroll = { top: 0, bottom: false, anchor: { row: "input-40", seq: "2", offset: 0 } }
   const { view, pane, root, pageHistory } = await shortHistory()
@@ -365,14 +395,15 @@ async function wheelToLastPage(height: number) {
     view.hasLater = false
     return true
   })
-  await root.trigger("wheel", { deltaY: 70 })
+  if (target === "later") await root.trigger("wheel", { deltaY: 70 })
+  else await pane.get("[data-scroll-to-bottom]").trigger("click")
   await flushPromises()
-  expect(pageHistory).toHaveBeenCalledWith("30", "later", undefined, expect.any(Function))
-  return { pane, root, reading }
+  return { pane, root, reading, pageHistory }
 }
 
-test("reaching a short last page resumes following and clears the reading anchor without a scroll event", async () => {
-  const { pane, reading } = await wheelToLastPage(600)
+test.each(["later", "latest"] as const)("a short %s page resumes following and fills earlier history without a scroll event", async target => {
+  const { pane, reading, pageHistory } = await reachLastPage(600, target)
+  expect(pageHistory.mock.calls.map(call => call[1])).toEqual([target, "fill"])
   expect(pane.find("[data-scroll-to-bottom]").exists()).toBe(false)
   expect(reading.scroll).toMatchObject({ top: 0, bottom: true })
   expect(reading.scroll?.anchor).toBeUndefined()
@@ -404,7 +435,8 @@ test("a checkpoint gap at the live bottom exposes the latest action without movi
 })
 
 test("a taller last page keeps the reader at the join until they scroll to the bottom", async () => {
-  const { pane, root, reading } = await wheelToLastPage(1800)
+  const { pane, root, reading, pageHistory } = await reachLastPage(1800, "later")
+  expect(pageHistory).toHaveBeenCalledExactlyOnceWith("30", "later", undefined, expect.any(Function))
   expect(pane.find("[data-scroll-to-bottom]").exists()).toBe(true)
   expect(root.element.scrollTop).toBe(0)
   expect(reading.scroll?.bottom).toBe(false)

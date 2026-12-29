@@ -1655,7 +1655,10 @@ Short transcripts fill automatically, and wheel, keyboard and touch gestures
 work even without a scrollbar. Each read covers up to six turns or 3,000
 events, with up to two parallel requests targeting 256 KiB each. A long turn
 can take several reads. Each adds the next adjacent events and keeps the
-opposite end in place. Scrolling back through loaded rows reuses their DOM
+opposite end in place. At an edge, a whole page can join folded subagent
+output without adding scrollable space. The pane yields to user input and
+continues in the requested direction while the cursor advances and the
+reader remains at that edge. Scrolling back through loaded rows reuses their DOM
 and Markdown blocks. See
 [Session layout and scrolling](conversation-performance.md#session-layout-and-scrolling).
 

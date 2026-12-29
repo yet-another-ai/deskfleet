@@ -89,22 +89,26 @@ const store = useAgentHistoryWindow({
 })
 const history: ConversationHistory = { view, store }
 
-// Append turns after the resident round trip. The child and the
-// surviving parent answer share one row, so its top cannot detect this jump.
-async function checkSubagentCollapse(root: HTMLElement, state: "completed" | "running") {
+function appendTurn(state: "completed" | "running") {
   const turnId = String(view.snapshot.turns.length + 1)
-  const sessionId = `child-${turnId}`
   const input = agentInput({ id: turnId, turnId, acceptedSeq: String(view.events.length + 1), state: "delivered", actualDelivery: "turn_start" })
   view.snapshot.inputs.push(input)
   view.snapshot.turns.push({ id: turnId, initialInputId: input.id, sessionId: "30", dispatchCommandId: turnId,
     runGeneration: 1, state, startedAt: "2026-01-01T00:00:00Z" })
   view.events.push({ ...agentEvent(view.events.length + 1, "input", input), turnId })
-  function append(sessionId: string, update: SessionUpdate) {
+  return function append(sessionId: string, update: SessionUpdate) {
     const event = agentEvent(view.events.length + 1, "acp", { sessionId, update })
     view.events.push({ ...event, turnId })
     view.snapshot.session.lastEventSeq = view.snapshotSeq = view.historySeq = event.seq
     return event.seq
   }
+}
+
+// The child and the surviving parent answer share one row, so its top
+// cannot detect this jump.
+async function checkSubagentCollapse(root: HTMLElement, state: "completed" | "running") {
+  const append = appendTurn(state)
+  const sessionId = `child-${view.snapshot.turns.length}`
   const message = (prefix: string, count: number): SessionUpdate => ({
     sessionUpdate: "agent_message_chunk",
     content: { type: "text", text: Array.from({ length: count }, (_, i) => `${prefix} paragraph **${i + 1}**.`).join("\n\n") },
@@ -141,6 +145,68 @@ async function checkSubagentCollapse(root: HTMLElement, state: "completed" | "ru
     if (!anchor.closest("[data-conversation-row]")?.querySelector('[data-turn-work][aria-expanded="false"]')) throw new Error("Parent work did not fold")
   }
   return drift
+}
+
+// Read a tool list between siblings that are still reporting work.
+async function startInterleaved(root: HTMLElement) {
+  const append = appendTurn("running")
+  const counts = { alpha: 10, bravo: 10, reader: 60, charlie: 10, delta: 30 }
+  let serial = 0
+  const tool = (id: string) => append(id, {
+    sessionUpdate: "tool_call", toolCallId: String(++serial), title: `Inspect file ${serial}`, kind: "read", status: "completed",
+  })
+  for (const sessionId of Object.keys(counts)) append("provider", { sessionUpdate: "subagent_update", sessionId, title: sessionId, state: { state: "running" } })
+  for (let n = 0; n < counts.reader; n++) {
+    for (const [id, count] of Object.entries(counts)) if (n < count) tool(id)
+  }
+  for (let i = 0; i < 6; i++) await frame()
+  root.scrollTop = root.scrollHeight
+  for (let i = 0; i < 6; i++) await frame()
+  if (document.querySelector("[data-scroll-to-bottom]")) throw new Error("Expected to follow the last subagent")
+  let anchor = root.querySelectorAll('[data-provider-session="delta"] [data-conversation-entry]')[20]!
+  const offset = () => anchor.getBoundingClientRect().top - root.getBoundingClientRect().top
+  let before = offset()
+  let gestures = 0
+  let drift = 0
+  const trip = [-70, -70, -70, 70, 70, 70]
+  root.addEventListener("wheel", event => {
+    if (!event.isTrusted) return
+    gestures++
+    tool("alpha")
+    tool("charlie")
+  }, { passive: true })
+  async function checkInterleaved(delta: number) {
+    // The first wheel leaves the live end. Each subsequent trip crosses
+    // a sibling collapse on the first downward gesture.
+    const step = (gestures - 2) % trip.length
+    for (let i = 0; i < 6; i++) {
+      await frame()
+      if (!anchor.isConnected) throw new Error("Replaced the visible subagent tool")
+      const moved = before - offset()
+      const error = i === 5 ? Math.abs(moved - delta) : Math.max(0, -moved * Math.sign(delta), Math.abs(moved) - Math.abs(delta))
+      drift = Math.max(drift, error)
+      if (drift > 2) throw new Error(`Subagent tool moved ${moved}px after wheel ${gestures} of ${delta}px on frame ${i + 1}`)
+      if (i === 1) {
+        tool("delta")
+        if (step === trip.indexOf(70)) append("provider", { sessionUpdate: "subagent_update", sessionId: "bravo", state: { state: "idle", stopReason: "end_turn" } })
+        else if (step === trip.length - 1) append("provider", { sessionUpdate: "subagent_update", sessionId: "bravo", state: { state: "running" } })
+        else tool("alpha")
+      }
+    }
+    if (!document.querySelector("[data-scroll-to-bottom]")) throw new Error("Streaming resumed following during a gesture")
+    if (gestures === 1) {
+      anchor = root.querySelectorAll('[data-provider-session="reader"] [data-conversation-entry]')[30]!
+      root.scrollTop += offset() - 230
+      for (let i = 0; i < 6; i++) await frame()
+      if (Math.abs(offset() - 230) > 2) throw new Error("Could not detach within the subagent tools")
+    }
+    // Repeat the round trip without the browser's native compensation.
+    if (gestures === 1 + trip.length) root.style.overflowAnchor = "none"
+    before = offset()
+    return { gestures, drift }
+  }
+  Object.assign(window, { checkInterleaved })
+  return [-70, ...trip, ...trip]
 }
 
 async function run() {
@@ -275,7 +341,7 @@ async function run() {
     }
     return active.closest<HTMLElement>("[data-conversation-row]")!.dataset.conversationRow
   }
-  Object.assign(window, { checkWheel, startTab, checkTab })
+  Object.assign(window, { checkWheel, startTab, checkTab, startInterleaved: () => startInterleaved(root) })
   return { range, wheelDelta: resident ? 500 : continuous ? 140 : 180, rows: total * 2 }
 }
 defineExpose({ run })
