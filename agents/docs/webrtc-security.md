@@ -205,7 +205,9 @@ only for a registration advertising both desktop support and
 closing the entire peer. The daemon checks the action on each preview open.
 The only subscription parameter is a display ID. The daemon fixes the frame
 rate, dimensions and JPEG settings. Emergency desktop disconnect closes
-preview streams and leaves unrelated Mux traffic running.
+active previews and blocks further preview opens on every Mux peer the daemon
+has admitted, including peers still negotiating. Other streams continue on
+those peers. Resuming previews requires a new Mux grant.
 
 Interactive desktop media and TCP ports
 retain their dedicated grants and transports; local Electron Agent/terminal

@@ -20,7 +20,7 @@ async function until(predicate: () => boolean): Promise<void> {
   assert.equal(predicate(), true)
 }
 
-async function fixture(t: TestContext, permissions = actions, agentResult?: unknown) {
+function startMux(t: TestContext, permissions = actions, agentResult?: unknown) {
   let now = Date.now(), closed = false, created = 0
   const grant: PeerAuthorization = {
     peerId: "mux", serverId: "server", teamId: "team", purpose: "mux", transport: "webrtc",
@@ -74,7 +74,7 @@ async function fixture(t: TestContext, permissions = actions, agentResult?: unkn
   })
   server.bind({ serverUrl: "https://backend.test", serverId: "server", teamId: "team", machineId: "machine", token: "token" })
   t.after(async () => { client.close(); await server.closeAll() })
-  await server.offer({ peerId: "mux", sdp, authorization: grant, iceServers: [] })
+  const ready = server.offer({ peerId: "mux", sdp, authorization: grant, iceServers: [] })
   for (const label of Object.values(MUX_LABELS)) push({ kind: "dataChannelOpen", label })
   function open(purpose: MuxPurpose) {
     const stream = client.open(purpose)
@@ -98,11 +98,37 @@ async function fixture(t: TestContext, permissions = actions, agentResult?: unkn
     await stream.send(stream.purpose === "agent" ? Buffer.from(text + "\n") : text)
   }
   return {
-    server, client, open, rpc, grant, calls, lanes, signals, errors, agentListeners, terminalListeners,
+    ready, server, client, open, rpc, grant, calls, lanes, signals, errors, agentListeners, terminalListeners,
     created: () => created, closed: () => closed, expire: () => { now += 60_001 },
     append: (text: string) => { transcript = Buffer.concat([transcript, Buffer.from(text)]); for (const listener of terminalListeners) listener("output") },
   }
 }
+
+async function fixture(t: TestContext, permissions = actions, agentResult?: unknown) {
+  const mux = startMux(t, permissions, agentResult)
+  await mux.ready
+  return mux
+}
+
+test("emergency stop blocks previews on a Mux still negotiating without revoking Agent access", async t => {
+  const f = startMux(t, ["agent:read", "desktop:preview"])
+  assert.equal(await f.server.closeDesktopPeers(), 0)
+  await f.ready
+  await f.server.reconcile([f.grant])
+  await assert.rejects(f.client.open("preview").ready, /disconnected by host/u)
+  await f.client.open("agent").ready
+})
+
+test("emergency stop closes accepted previews and rejects an in-flight open on the same Mux", async t => {
+  const f = await fixture(t, ["terminal:read", "desktop:preview"])
+  const terminal = f.client.open("terminal"), preview = f.client.open("preview")
+  await Promise.all([terminal.ready, preview.ready])
+  const pending = f.client.open("preview")
+  assert.equal(await f.server.closeDesktopPeers(), 1)
+  await assert.rejects(pending.ready, /disconnected by host/u)
+  assert.equal(preview.state, "closed")
+  assert.equal(terminal.state, "open")
+})
 
 test("read-only Agent streams can verify history and send one Mux frame per full ACP chunk", async t => {
   const page = [{ seq: "1", text: "x".repeat(MUX_WINDOW_BYTES * 2) }]

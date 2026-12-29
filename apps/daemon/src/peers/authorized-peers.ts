@@ -284,7 +284,8 @@ export class AuthorizedPeers {
           }
           if (!required[stream.purpose].some(action => permissions.includes(action))) throw new Error("Peer grant does not allow this stream")
           if (stream.purpose === "preview") {
-            const previews = owned.desktopStreams!.previews ??= new DesktopPreviews(this.#desktopPermissions)
+            if (!owned.desktopStreams) throw new Error("Desktop preview disconnected by host")
+            const previews = owned.desktopStreams.previews ??= new DesktopPreviews(this.#desktopPermissions)
             return previews.open(stream)
           }
           const failed = (error: unknown) => stream.close(error instanceof Error ? error : new Error(String(error)))
@@ -641,7 +642,12 @@ export class AuthorizedPeers {
   /** Emergency stop includes pending previews, preserving unrelated Mux streams. */
   async closeDesktopPeers(): Promise<number> {
     const results = await Promise.allSettled([...this.#peers.values()].map(async peer => {
-      if (peer.mux) return peer.mux.closePreviews()
+      if (peer.authorization.purpose === "mux") {
+        // Drop this peer's capture access even if its Mux is still negotiating.
+        // Keep the original grant intact for reconciliation of sibling streams.
+        peer.desktopStreams = undefined
+        return peer.mux?.closePreviews() ?? 0
+      }
       if (peer.authorization.purpose !== "desktop") return 0
       await this.close(peer.authorization.peerId)
       return 1
