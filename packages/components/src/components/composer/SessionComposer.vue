@@ -517,10 +517,17 @@ function updatePastedText(item: ComposerAttachment, text: string): void {
     ? { ...entry, text, lines: countLines(text) }
     : entry)
 }
+function prefersClipboardTextOverFiles(text: string): boolean {
+  // Spreadsheet apps put cell text and a bitmap snapshot on the clipboard together.
+  // Prefer that text. Short single-line captions (image URLs/paths) stay with files.
+  return text.includes("\n") || text.includes("\t") || shouldFoldPastedText(text)
+}
 function onPaste(event: ClipboardEvent): void {
   if (props.disabled || props.submitting) return
   const text = typeof event.clipboardData?.getData === "function" ? event.clipboardData.getData("text/plain") : ""
-  if (text) {
+  const files = event.clipboardData?.files
+  const fileList = files && files.length > 0 ? Array.from(files) : []
+  if (text && (!fileList.length || prefersClipboardTextOverFiles(text))) {
     if (!shouldFoldPastedText(text)) return
     event.preventDefault()
     const input = textarea.value
@@ -530,10 +537,9 @@ function onPaste(event: ClipboardEvent): void {
     attachments.value = [...attachments.value, createPastedTextAttachment(text)]
     return
   }
-  const files = event.clipboardData?.files
-  if (files && files.length > 0) {
+  if (fileList.length) {
     event.preventDefault()
-    void addFiles(Array.from(files))
+    void addFiles(fileList)
   }
 }
 function usesSoftKeyboard(): boolean {
@@ -542,12 +548,21 @@ function usesSoftKeyboard(): boolean {
   const viewport = window.visualViewport
   return !!viewport && window.innerHeight - viewport.height > 120
 }
+const submitInFlight = ref(false)
 async function submit(): Promise<void> {
-  if (props.disabled || props.submitting || preparing.value || configurationLoading.value || preparingAttachments.value || props.submitBlocked || !canCompose.value) return
-  if (dictation.active) await dictation.stop()
-  if (empty.value) return
-  recordSentMessageOrigin(dropZoneRef.value)
-  emit("submit", steerOnSend.value ? "steer" : "backlog")
+  if (submitInFlight.value || props.disabled || props.submitting || preparing.value || configurationLoading.value || preparingAttachments.value || props.submitBlocked || !canCompose.value) return
+  submitInFlight.value = true
+  try {
+    if (dictation.active) {
+      const outcome = await dictation.stop()
+      if (outcome === "cancelled") return
+    }
+    if (empty.value) return
+    recordSentMessageOrigin(dropZoneRef.value)
+    emit("submit", steerOnSend.value ? "steer" : "backlog")
+  } finally {
+    submitInFlight.value = false
+  }
 }
 function keydown(event: KeyboardEvent): void {
   if (event.key === "Escape" && dictation.active) { event.preventDefault(); dictation.cancel(); return }
@@ -862,7 +877,7 @@ onBeforeUnmount(() => {
             <Mic v-else :size="16" :stroke-width="1.75" aria-hidden="true" />
           </UiButton>
           <UiButton v-if="canCancel && (empty || (hosted && disabled))" variant="primary" size="icon" class="ml-1 rounded-full" :title="cancelLabel ?? t('agent.cancelTurn')" :aria-label="cancelLabel ?? t('agent.cancelTurn')" @click="emit('cancel')"><Square :size="11" :stroke-width="0" fill="currentColor" aria-hidden="true" /></UiButton>
-          <UiButton v-else variant="primary" size="icon" class="composer-send ml-1 rounded-full" :title="sendLabel" :aria-label="sendLabel" :disabled="disabled || submitting || preparing || configurationLoading || preparingAttachments || submitBlocked || !canCompose || empty" @click="submit()"><CornerDownRight v-if="steerOnSend" :size="16" :stroke-width="1.75" aria-hidden="true" /><ArrowUp v-else v-spring-hover="-1" :size="16" :stroke-width="1.75" class="composer-send-arrow" aria-hidden="true" /></UiButton>
+          <UiButton v-else variant="primary" size="icon" class="composer-send ml-1 rounded-full" :title="sendLabel" :aria-label="sendLabel" :disabled="disabled || submitting || submitInFlight || preparing || configurationLoading || preparingAttachments || submitBlocked || !canCompose || (empty && !dictation.active)" @click="submit()"><CornerDownRight v-if="steerOnSend" :size="16" :stroke-width="1.75" aria-hidden="true" /><ArrowUp v-else v-spring-hover="-1" :size="16" :stroke-width="1.75" class="composer-send-arrow" aria-hidden="true" /></UiButton>
         </div>
       </div>
     </div>

@@ -175,6 +175,27 @@ test("edits strictly before the dictated span only shift recognition", async () 
   expect(f.api.cancel).not.toHaveBeenCalled()
 })
 
+test("typing a matching character before the span shifts recognition instead of cancelling", async () => {
+  const f = await fixture()
+  await f.dictation.toggle()
+  f.emit({ type: "result", text: "hello", final: false } as SpeechEvent)
+  expect(f.draft.value).toBe("hello")
+  f.draft.value = "hhello"
+  f.emit({ type: "result", text: "hello again", final: true } as SpeechEvent)
+  expect(f.draft.value).toBe("h hello again")
+  expect(f.api.cancel).not.toHaveBeenCalled()
+})
+
+test("appending a repeated suffix after the span does not steal recognition", async () => {
+  const f = await fixture()
+  await f.dictation.toggle()
+  f.emit({ type: "result", text: "aaa", final: false } as SpeechEvent)
+  f.draft.value = "aaaa"
+  f.emit({ type: "result", text: "aaa again", final: true } as SpeechEvent)
+  expect(f.draft.value).toBe("aaa again a")
+  expect(f.api.cancel).not.toHaveBeenCalled()
+})
+
 test("stop waits for recognition to end after the final transcript", async () => {
   const f = await fixture("draft")
   await f.dictation.toggle()
@@ -183,8 +204,18 @@ test("stop waits for recognition to end after the final transcript", async () =>
   expect(f.api.stop).toHaveBeenCalledWith(f.id())
   f.emit({ type: "result", text: "spoken words", final: true } as SpeechEvent)
   f.emit({ type: "ended" })
-  await stopping
+  await expect(stopping).resolves.toBe("completed")
   expect(f.draft.value).toBe("draft spoken words")
+  expect(f.dictation.active.value).toBe(false)
+})
+
+test("cancel during stop reports cancelled instead of completed", async () => {
+  const f = await fixture("draft")
+  await f.dictation.toggle()
+  f.emit({ type: "result", text: "spoken", final: false } as SpeechEvent)
+  const stopping = f.dictation.stop()
+  f.dictation.cancel()
+  await expect(stopping).resolves.toBe("cancelled")
   expect(f.dictation.active.value).toBe(false)
 })
 

@@ -510,6 +510,48 @@ test("composer folds long pasted text into an attachment chip, allows attachment
   expect(card.get("pre").text()).toContain("line 30: diagnostic output")
 })
 
+test("image paste with a short URL caption still attaches the file", async () => {
+  const uploadAttachment = vi.spyOn(platformClient.files!, "uploadAttachment").mockImplementation(async request => ({
+    path: `/tmp/.drafts/${request.draftId}/${request.name}`,
+    uri: `file:///tmp/.drafts/${request.draftId}/${request.name}`,
+    name: request.name,
+    size: request.data?.byteLength ?? 0,
+  }))
+  pinia = createPinia()
+  const location: WorkspaceLocation = {
+    machine: { id: "local-daemon", name: "Host", local: true, online: true, desktop: true, workspaces: [], sessions: [], terminals: [] },
+    workspace: { id: workspaceId, name: "DeskFleet", directories: [{ path: "/repo", git: undefined }], sessions: [], terminals: [] },
+  }
+  const attachments = ref<ComposerAttachment[]>([])
+  const wrapper = mount(SessionComposer, {
+    attachTo: document.body,
+    props: {
+      location,
+      attachments: attachments.value,
+      "onUpdate:attachments": (value: ComposerAttachment[]) => { attachments.value = value; void wrapper.setProps({ attachments: value }) },
+    },
+    global: { plugins: [pinia, router, i18n], stubs: { AgentConfigurationSelector: true } },
+  })
+  try {
+    await flushPromises()
+    const pasteEvent = new Event("paste", { bubbles: true, cancelable: true })
+    Object.defineProperty(pasteEvent, "clipboardData", {
+      value: {
+        files: [new File([new Uint8Array([137, 80, 78, 71])], "image.png", { type: "image/png" })],
+        getData: (type: string) => (type === "text/plain" ? "https://example.invalid/image.png" : ""),
+      },
+    })
+    wrapper.get("textarea").element.dispatchEvent(pasteEvent)
+    await flushPromises()
+    expect(uploadAttachment).toHaveBeenCalledOnce()
+    expect(attachments.value).toHaveLength(1)
+    expect(attachments.value[0]?.kind).toBe("local_file")
+  } finally {
+    wrapper.unmount()
+    uploadAttachment.mockRestore()
+  }
+})
+
 test("Excel-style paste prefers text/plain over a clipboard bitmap and unfolds a pasted_text chip", async () => {
   pinia = createPinia()
   const modelValue = ref("")

@@ -72,7 +72,9 @@ function isSplitterTarget(target: EventTarget | null): boolean {
 
 function dismissOpenMenus(): void {
   if (!document.querySelector('[role="menu"]')) return
-  window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
+  // Close menus with an outside pointerdown. Do not synthesize Escape — FocusOverlay
+  // and other window key handlers would treat that as a real dismiss.
+  document.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true }))
 }
 
 const account = useAccountSession()

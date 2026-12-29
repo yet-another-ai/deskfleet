@@ -449,7 +449,9 @@ watch(() => props.interactive, (interactive) => {
   if (interactive && !coarsePointer.value) focus()
 })
 watch(() => props.active, async (active) => {
-  if (!active) return
+  // Match the interactive focus path: skip coarse pointers so tab switches do not
+  // force the soft keyboard open on touch clients.
+  if (!active || coarsePointer.value) return
   await nextTick()
   focus()
 })

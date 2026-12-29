@@ -46,6 +46,7 @@ export function useComposerDictation(options: DictationOptions) {
   let statusGeneration = 0
   let selectionGeneration = 0
   let stopWaiters: Array<() => void> = []
+  let stopOutcome: "completed" | "cancelled" | undefined
 
   function notifyStopped(): void {
     const waiters = stopWaiters
@@ -59,7 +60,10 @@ export function useComposerDictation(options: DictationOptions) {
     state.value = "idle"
     selectionGeneration++
     levels.value = levels.value.map(() => 0)
-    if (previous) void options.api?.cancel(previous.id).catch(() => {})
+    if (previous) {
+      stopOutcome = "cancelled"
+      void options.api?.cancel(previous.id).catch(() => {})
+    }
     notifyStopped()
   }
 
@@ -124,7 +128,12 @@ export function useComposerDictation(options: DictationOptions) {
       case "result": updateDraft(current, event.text); break
       case "level": levels.value = [...levels.value.slice(1), Math.max(0, Math.min(1, event.level))]; break
       case "error": fail(event.code); break
-      case "ended": recording = undefined; state.value = "idle"; notifyStopped(); break
+      case "ended":
+        recording = undefined
+        state.value = "idle"
+        stopOutcome = "completed"
+        notifyStopped()
+        break
     }
   })
 
@@ -150,23 +159,25 @@ export function useComposerDictation(options: DictationOptions) {
     if (!current || current.draft === after) return
     const before = current.draft
     current.draft = after
-    const delta = after.length - before.length
-    // Prefix/suffix diffs can walk a matching character typed before the span
-    // into the dictated range. An intact suffix from the span start means the
-    // edit stayed strictly before recognition and should only shift it.
-    if (current.start + delta >= 0 && before.slice(current.start) === after.slice(current.start + delta)) {
+    const [start, oldEnd, newEnd] = changedRange(before, after)
+    const delta = newEnd - oldEnd
+    if (oldEnd <= current.start) {
       current.start += delta
       current.end += delta
       return
     }
-    const [start, oldEnd, newEnd] = changedRange(before, after)
-    if (oldEnd <= current.start) {
-      current.start += newEnd - oldEnd
-      current.end += newEnd - oldEnd
-    } else if (start < current.end) {
-      if (current.hasResult) cancel()
-      else current.start = current.end = newEnd
+    if (start >= current.end) return
+    // Prefix/suffix diffs can walk a matching character typed before the span
+    // into the dictated range. When the span content remains an intact suffix
+    // after the length change, treat the edit as strictly before recognition.
+    const shift = after.length - before.length
+    if (shift !== 0 && before.slice(current.start) === after.slice(current.start + shift)) {
+      current.start += shift
+      current.end += shift
+      return
     }
+    if (current.hasResult) cancel()
+    else current.start = current.end = newEnd
   }, { flush: "sync" })
 
   async function beginStop(): Promise<Recording | undefined> {
@@ -180,9 +191,28 @@ export function useComposerDictation(options: DictationOptions) {
     return current
   }
 
-  async function stop(): Promise<void> {
-    const current = await beginStop()
-    if (current && recording === current) await new Promise<void>(resolve => { stopWaiters.push(resolve) })
+  async function stop(): Promise<"completed" | "cancelled" | "idle"> {
+    const current = recording
+    if (!current) {
+      if (stopOutcome === "cancelled") return "cancelled"
+      if (stopOutcome === "completed") return "completed"
+      return "idle"
+    }
+    // Register the waiter before awaiting the speech API so a synchronous
+    // `ended`/`cancel` during `stop()` cannot resolve an empty waiter list.
+    stopOutcome = undefined
+    const finished = new Promise<void>(resolve => { stopWaiters.push(resolve) })
+    if (state.value !== "stopping") {
+      state.value = "stopping"
+      try { await options.api?.stop(current.id) }
+      catch {
+        if (recording === current) fail("failed")
+        await finished
+        return stopOutcome === "cancelled" ? "cancelled" : "idle"
+      }
+    }
+    await finished
+    return stopOutcome === "cancelled" ? "cancelled" : "completed"
   }
 
   async function toggle(): Promise<void> {
