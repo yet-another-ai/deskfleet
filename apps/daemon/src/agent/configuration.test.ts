@@ -255,7 +255,7 @@ test("a stalled ACP session request times out and closes its process", { timeout
   let closed = false
   const provider: AgentProvider = {
     id: "codex",
-    async connect(config, client) {
+    async connect(_config, client) {
       const connection = await connectAcpProcess({
         command: process.execPath,
         args: [fileURLToPath(new URL("../fixtures/acp-agent.ts", import.meta.url))],
@@ -381,7 +381,7 @@ test("draft configuration resolves the selected provider's current launch settin
   const fake = fakeProvider()
   const catalog = new DaemonCatalog(directory)
   await catalog.init((_path, name) => openInMemoryCatalog(name))
-  const providers = new AgentProviders(directory, fake.provider)
+  const providers = new AgentProviders(directory, fake.provider, undefined, async () => "/detected/codex")
   await providers.init()
   const configured = await providers.create({ template: "codex", name: "Work agent", binaryPath: "/tools/codex", inheritShellEnvironment: false, env: { CODEX_HOME: "/work/agent" } })
   const service = new AgentSessions(catalog, catalog.native, fake.provider, providers, undefined, undefined, new TestAgentQuotas())
@@ -397,7 +397,7 @@ test("draft configuration resolves the selected provider's current launch settin
   await providers.update(configured.id, { name: "Renamed agent", binaryPath: "", inheritShellEnvironment: false, env: { CODEX_HOME: "/work/updated" } })
   const updated = await service.handle("_deskfleet/agent/configuration", params, service.actor()) as AgentConfiguration
   assert.deepEqual(updated.provider, { id: configured.id, name: "Renamed agent" })
-  assert.deepEqual(fake.configs[1], { name: "Renamed agent", binaryPath: "codex", env: { CODEX_HOME: "/work/updated" }, cwd: directory })
+  assert.deepEqual(fake.configs[1], { name: "Renamed agent", binaryPath: "/detected/codex", env: { CODEX_HOME: "/work/updated" }, cwd: directory })
   await providers.remove(configured.id)
   await assert.rejects(service.handle("_deskfleet/agent/configuration", params, service.actor()), /provider.*unavailable/iu)
   assert.deepEqual(await service.journal.list(), [])

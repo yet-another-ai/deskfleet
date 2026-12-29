@@ -138,18 +138,6 @@ export function buildCredentialRequest(options: {
   } as acp.CreateElicitationRequest
 }
 
-/**
- * True when this request's answer carries secret material.
- *
- * Callers that fingerprint or otherwise derive a stored value from a response
- * must consult this first: an unsalted digest of a user-chosen passphrase is
- * offline-crackable, so secret answers get no derived value at all.
- */
-export function hasSecretAnswer(request: unknown): boolean {
-  const meta = credentialRequestMeta(request)
-  return meta !== undefined && meta.kind === "secret"
-}
-
 /** Reads the plaintext answer for in-process delivery; never persist this value. */
 export function credentialAnswer(response: unknown): string | undefined {
   if (!response || typeof response !== "object" || !("action" in response)) return undefined

@@ -1,4 +1,6 @@
 import assert from "node:assert/strict"
+import type { TestContext } from "node:test"
+import { openInMemoryCatalog } from "@deskfleet/native"
 import { randomUUID } from "node:crypto"
 import { join } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
@@ -22,6 +24,17 @@ import { LocalSuperStore } from "../super-agent/store.ts"
 import type { TriageModel } from "../super-agent/triage.ts"
 import { superWorkspaces } from "../super-agent/workspaces.ts"
 import { TerminalSessions } from "../terminals/terminals.ts"
+
+export async function openTestFollowUpStore(t: TestContext) {
+  const catalog = await openInMemoryCatalog("follow-up")
+  const store = new LocalFollowUpStore(catalog)
+  t.after(async () => {
+    await store.close()
+    await catalog.close()
+  })
+  await store.init()
+  return store
+}
 
 export async function eventually<T>(
   read: () => Promise<T>,

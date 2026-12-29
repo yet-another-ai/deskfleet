@@ -5,10 +5,10 @@ import { hasCaller } from "./gateway.ts"
 type Fields = Record<string, unknown>
 type Action = "continue" | "recover" | "stop"
 
-export function requireHuman(session: ToolContext["session"]) {
+export function requireHuman(session: ToolContext["session"], message = "Ask the user for a separate message before changing work.") {
   const proof = session.auth.current?.attributes.userRequestHash
   if (!hasCaller(session) || typeof proof !== "string" || !proof.trim() || session.auth.steeredBy?.length) {
-    throw new Error("Ask the user for a separate message before changing work.")
+    throw new Error(message)
   }
 }
 

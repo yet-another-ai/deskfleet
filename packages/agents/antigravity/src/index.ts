@@ -2,7 +2,7 @@ import { mkdir, writeFile } from "node:fs/promises"
 import { basename, join } from "node:path"
 import type { ForkSessionRequest, InitializeResponse, NewSessionRequest, PromptResponse, ResumeSessionRequest, Usage } from "@agentclientprotocol/sdk/unstable"
 import {
-  clampQuota, connectAcpProcess, jsonVersionParser, launchProviderCommand, resolveBashScriptInstaller,
+  clampQuota, connectAcpProcess, jsonVersionParser, cliLogin, launchProviderCommand, resolveBashScriptInstaller,
   resolvePowerShellScriptInstaller, runUsageJsonCommand, supportsAutoInstallPlatform,
   UNSUPPORTED_INSTALL_PLATFORM_MESSAGE,
   type AgentConnection, type AgentProvider, type AgentProviderPlugin, type AgentQuotaItem,
@@ -243,11 +243,7 @@ export const antigravityPlugin: AgentProviderPlugin<"antigravity"> = {
         "if [ -x \"$HOME/.local/bin/agy\" ]; then \"$HOME/.local/bin/agy\" update; else curl -fsSL 'https://antigravity.google/cli/install.sh' | bash; fi",
       )
     },
-    resolveLogin(binary, _input, _probeResult, ctx) {
-      if (!binary) throw new Error("Install or select the provider executable before signing in.")
-      const args = ["acp", ...(ctx.env.GEMINI_HOME ? ["--gemini-dir", ctx.env.GEMINI_HOME] : []), "--login"]
-      return launchProviderCommand(binary, args, ctx.env, ctx.platform)
-    },
+    resolveLogin: cliLogin(ctx => ["acp", ...(ctx.env.GEMINI_HOME ? ["--gemini-dir", ctx.env.GEMINI_HOME] : []), "--login"]),
   },
   update: {
     versionSource: (platform, arch) => ({

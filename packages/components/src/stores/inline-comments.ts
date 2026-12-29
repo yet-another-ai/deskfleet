@@ -1,8 +1,7 @@
 import { useEventListener } from "@vueuse/core"
 import { defineStore } from "pinia"
 import { ref, shallowRef, watch } from "vue"
-import { getActiveCommentsSdk, getActivePreviewSdk } from "../core/container.ts"
-import { pendingCommentLocate, pulseComment, type CommentLocateRequest } from "../composables/useInlineComments.ts"
+import { pendingCommentLocate, pulseComment, requestCommentLocate, type CommentLocateRequest } from "../composables/useInlineComments.ts"
 import {
   hasCommentBody,
   isPendingCommentThread,
@@ -12,8 +11,6 @@ import {
   type CreateCommentThreadInput,
 } from "../services/inline-comments.ts"
 import type { useLayoutStore } from "./layout.ts"
-
-let locateSeq = 0
 
 export const INLINE_COMMENTS_STORAGE_KEY = "deskfleet.inline-comments"
 
@@ -298,20 +295,7 @@ export const useInlineCommentsStore = defineStore("inline-comments", () => {
   function locateThread(sessionId: string, threadId: string, layout?: ReturnType<typeof useLayoutStore>): boolean {
     const thread = findThread(sessionId, threadId)
     if (!thread) return false
-    const origin = thread.anchor.origin
-    if (origin?.kind === "preview") {
-      const { window } = origin
-      const sdk = getActivePreviewSdk()
-      const target = sessionId ? { sessionId } : undefined
-      if (window.kind === "preview") sdk?.openPreview(window.item, { reuseExisting: true, target })
-      else sdk?.openResource(window.item, { reuseExisting: true, target })
-    }
-    else if (origin?.kind === "git-diff") layout?.requestDetailsOpen()
-    else if (origin?.kind === "plugin") {
-      getActiveCommentsSdk()?.resolveOrigin(origin.originId)?.locate?.({ sessionId, attachmentId: thread.id, comment: thread.anchor, params: origin.params ?? {} })
-    }
-    const request: CommentLocateRequest = { seq: ++locateSeq, id: thread.id, sessionId, comment: thread.anchor }
-    pendingLocate.value = pendingCommentLocate.value = request
+    pendingLocate.value = requestCommentLocate(sessionId, thread.id, thread.anchor, layout)
     activeThreadId.value = thread.id
     pulseThread(thread.id)
     return true

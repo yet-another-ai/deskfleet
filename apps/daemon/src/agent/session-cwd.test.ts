@@ -6,7 +6,7 @@ import { join } from "node:path"
 import test, { type TestContext } from "node:test"
 import type * as acp from "@agentclientprotocol/sdk/unstable"
 import { openInMemoryCatalog } from "@deskfleet/native"
-import type { AgentConfig, AgentConnection, AgentProvider } from "../acp/connection.ts"
+import type { AgentConnection, AgentProvider } from "../acp/connection.ts"
 import type { AgentSnapshot } from "@deskfleet/protocol/agent"
 import { AgentSessions } from "./sessions.ts"
 import { DaemonCatalog } from "../machine/catalog.ts"
@@ -15,7 +15,7 @@ import { TestAgentQuotas } from "../fixtures/agent-quotas.ts"
 class CwdProvider implements AgentProvider {
   id = "codex"
   opened: acp.NewSessionRequest[] = []
-  async connect(config: AgentConfig): Promise<AgentConnection> {
+  async connect(): Promise<AgentConnection> {
     return {
       initialization: { protocolVersion: 1, agentCapabilities: { sessionCapabilities: { resume: {}, additionalDirectories: {} } } },
       newSession: async params => { this.opened.push(params); return { sessionId: "conversation" } },

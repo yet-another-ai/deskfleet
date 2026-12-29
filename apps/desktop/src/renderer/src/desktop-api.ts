@@ -1,5 +1,5 @@
-import { defineInvoke, defineInvokes, defineStreamInvoke, type Eventa, type EventContext, type InvokeEventa } from "@moeru/eventa"
-import { createContext, type ElectronIpcRendererLike } from "@moeru/eventa/adapters/electron/renderer"
+import { defineInvoke, defineStreamInvoke, type EventContext, type InvokeEventa } from "@moeru/eventa"
+import { createRendererIpc, invokeApi, onEvent } from "./ipc.ts"
 import type { CentralApi, CentralEvent } from "@deskfleet/client/central"
 import type { HostApi } from "@deskfleet/client/desktop-api"
 import type { DesktopErrorReportingContext } from "@deskfleet/client/error-reporting-context"
@@ -23,33 +23,6 @@ import {
   windowsDesktopServiceEvents,
   type DesktopIpcBridge, type FileStreamChunk, type LocalChannelDeliveryEvent, type MessageChannelEvents,
 } from "../../shared/ipc-events.ts"
-
-function ipcRendererFromBridge(bridge: DesktopIpcBridge): ElectronIpcRendererLike {
-  const disposers = new Map<unknown, () => void>()
-  return {
-    on(channel, listener) { const off = bridge.on(channel, (e, p) => listener(e as never, p)); disposers.set(listener, off); return off },
-    removeListener(_channel, listener) { disposers.get(listener)?.(); disposers.delete(listener) },
-    send(channel, ...args) { bridge.send(channel, args[0]) },
-  }
-}
-
-function onEvent<T>(ctx: EventContext<any, any>, event: Eventa<T>, listener: (payload: T) => void): () => void {
-  const handler = (ev: Eventa<T>) => { listener(ev.body as T) }
-  ctx.on(event, handler)
-  return () => { ctx.off(event, handler) }
-}
-
-function invokeApi<T extends Record<string, InvokeEventa<any, any>>>(
-  ctx: EventContext<any, any>,
-  events: T,
-  mapError?: (error: unknown) => never,
-): { [K in keyof T]: T[K] extends InvokeEventa<infer R, infer A> ? A extends unknown[] ? (...args: A) => Promise<R> : never : never } {
-  const invokes = defineInvokes(ctx, events)
-  return Object.fromEntries(Object.keys(events).map(k => [k, async (...args: unknown[]) => {
-    try { return await (invokes[k] as any)(args) }
-    catch (error) { if (mapError) mapError(error); throw error }
-  }])) as any
-}
 
 function rethrowCentralError(raw: unknown): never {
   const req = raw && typeof raw === "object" && "centralRequestError" in raw
@@ -129,8 +102,7 @@ export function createDesktopRendererClient(
   reportCentralError: (error: CentralRequestError) => void,
   contexts?: { main?: EventContext<any, any> },
 ): DesktopRendererClient {
-  const ipc = contexts?.main ? undefined : ipcRendererFromBridge(bridge)
-  const mainAdapter = contexts?.main ? undefined : createContext(ipc!, { messageEventName: MAIN_IPC_CHANNEL, errorEventName: MAIN_IPC_ERROR_CHANNEL })
+  const mainAdapter = contexts?.main ? undefined : createRendererIpc(bridge, MAIN_IPC_CHANNEL, MAIN_IPC_ERROR_CHANNEL)
   const mainCtx = contexts?.main ?? mainAdapter!.context
 
   const filesBase = invokeApi(mainCtx, filesEvents)
@@ -203,7 +175,7 @@ export function createDesktopRendererClient(
   const getContext = defineInvoke(mainCtx, centralContextEvent)
   return {
     api,
-    ...(incomingShare ? { incomingShare } : {}),
+    incomingShare,
     mainEventaContext: mainCtx,
     sendGoogleTag: message => sendTag([message]),
     errorReportingContext: () => bridge.includeCentral ? getContext([]).catch(() => undefined) : Promise.resolve(undefined),

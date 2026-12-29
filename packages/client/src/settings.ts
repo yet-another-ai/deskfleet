@@ -33,9 +33,6 @@ export type {
   WorktreePreferences,
 }
 
-export const SETTINGS_CHANNEL = "deskfleet:settings"
-export const SETTINGS_CHANGED_EVENT = "deskfleet:settings-changed"
-
 export interface LaunchAtStartupState {
   available: boolean
   enabled: boolean
@@ -79,8 +76,6 @@ export function validateNotificationSettings(value: unknown): NotificationSettin
   if (!result.success) throw new Error("Notification settings must contain boolean preferences")
   return result.data
 }
-
-export type SettingsResult<T> = { ok: true; value: T } | { ok: false; error: string }
 
 export interface SettingsApi extends LocalAgentSettingsApi {
   getHostSettings(): Promise<HostSettingsSnapshot>

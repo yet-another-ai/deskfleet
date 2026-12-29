@@ -8,8 +8,7 @@ import UiButton from "../common/UiButton.vue"
 import UiDropdownMenu from "../common/UiDropdownMenu.vue"
 import { UiMenuItem, UiMenuRadioGroup, UiMenuRadioItem } from "../common/ui-menu.ts"
 import ConfirmDialog from "../common/ConfirmDialog.vue"
-import FilePickerDialog from "../common/FilePickerDialog.vue"
-import FolderPickerDialog from "../common/FolderPickerDialog.vue"
+import PathPickerDialog from "../common/PathPickerDialog.vue"
 import UiCheckbox from "../common/UiCheckbox.vue"
 import { ArrowUp, ChevronDown, ChevronUp, CircleAlert, CircleDot, CornerDownRight, File, FileText, Folder, FolderOpen, GitBranch, GitPullRequest, HardDrive, Laptop, LoaderCircle, MessageCircle, MessageSquare, Mic, Monitor, Plus, RotateCw, Sparkles, Square, Unplug, Upload, X, Zap } from "@lucide/vue"
 import { useConfirmDialog, useTextareaAutosize } from "@vueuse/core"
@@ -827,21 +826,20 @@ onBeforeUnmount(() => {
       :confirm="async () => { yoloConfirmation.confirm() }"
       @close="yoloConfirmation.cancel()"
     />
-    <FilePickerDialog
+    <PathPickerDialog
       v-if="filePickerOpen && location && fileTarget && filesApi"
-      :api="filesApi"
-      :target="fileTarget"
+      :source="{ kind: 'file', api: filesApi, target: fileTarget }"
       :initial-path="initialPickerPath"
       :machine-name="location.machine.name"
-      @select="onMachineFilesSelected"
+      @select-files="onMachineFilesSelected"
       @cancel="filePickerOpen = false"
     />
-    <FolderPickerDialog
+    <PathPickerDialog
       v-if="folderPickerOpen && location && browseDirectories"
-      :browse="browseDirectories"
+      :source="{ kind: 'folder', browse: browseDirectories }"
       :initial-path="cwd ?? defaultWorkingDirectory"
       :machine-name="location.machine.name"
-      @select="onWorkingDirectorySelected"
+      @select-folder="onWorkingDirectorySelected"
       @cancel="folderPickerOpen = false"
     />
   </div>

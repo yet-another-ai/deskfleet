@@ -1,9 +1,7 @@
-import { app, BrowserWindow, screen, type Rectangle, type WebContents } from "electron"
-import { join } from "node:path"
+import { app, screen, type BrowserWindow, type WebContents } from "electron"
 import type { ActiveDesktopController } from "@deskfleet/protocol/control"
 import type { RemoteControlMiniState } from "@deskfleet/client/remote-control"
 import {
-  isRemoteControlMiniRendererUrl,
   resolveRendererEntrypoint,
   resolveRemoteControlMiniUrl,
 } from "../../shared/renderer-security.ts"
@@ -17,13 +15,12 @@ import {
   type MainIpcContext,
 } from "./ipc.ts"
 import { DesktopPreferencesStore } from "./preferences-store.ts"
-import { secureWebPreferences } from "./windows.ts"
+import { clampMiniPosition, createMiniWindow } from "./mini-window.ts"
 
 export const REMOTE_CONTROL_MINI_WIDTH = 352
 export const REMOTE_CONTROL_MINI_HEADER_HEIGHT = 28
 export const REMOTE_CONTROL_MINI_ROW_HEIGHT = 44
 const MAX_VISIBLE_CONTROLLERS = 4
-const EDGE_MARGIN = 24
 
 export interface ResolvedRemoteControlPerson {
   name?: string
@@ -37,39 +34,6 @@ export interface RemoteControlMiniController {
 
 export function remoteControlMiniHeight(count: number): number {
   return REMOTE_CONTROL_MINI_HEADER_HEIGHT + Math.max(1, Math.min(MAX_VISIBLE_CONTROLLERS, count)) * REMOTE_CONTROL_MINI_ROW_HEIGHT
-}
-
-/** Keeps a frameless window fully inside one display's work area. */
-export function clampRemoteControlMiniPosition(
-  x: number,
-  y: number,
-  width: number,
-  height: number,
-  workArea: Rectangle,
-): { x: number; y: number } {
-  return {
-    x: Math.max(workArea.x, Math.min(x, Math.max(workArea.x, workArea.x + workArea.width - width))),
-    y: Math.max(workArea.y, Math.min(y, Math.max(workArea.y, workArea.y + workArea.height - height))),
-  }
-}
-
-function initialBounds(preferences: DesktopPreferencesStore, height: number): Rectangle {
-  let saved: { x: number; y: number } | undefined
-  try { saved = preferences.get("miniWindows.remoteControl") } catch { /* Fall back to default corner. */ }
-  if (saved) {
-    const display = screen.getDisplayNearestPoint(saved)
-    const position = clampRemoteControlMiniPosition(saved.x, saved.y, REMOTE_CONTROL_MINI_WIDTH, height, display.workArea)
-    return { ...position, width: REMOTE_CONTROL_MINI_WIDTH, height }
-  }
-  const workArea = screen.getPrimaryDisplay().workArea
-  const position = clampRemoteControlMiniPosition(
-    workArea.x + workArea.width - REMOTE_CONTROL_MINI_WIDTH - EDGE_MARGIN,
-    workArea.y + EDGE_MARGIN,
-    REMOTE_CONTROL_MINI_WIDTH,
-    height,
-    workArea,
-  )
-  return { ...position, width: REMOTE_CONTROL_MINI_WIDTH, height }
 }
 
 function personKey(controller: Pick<ActiveDesktopController, "teamId" | "userId">): string {
@@ -94,7 +58,7 @@ export function createRemoteControlMiniController(options: {
   const people = new Map<string, ResolvedRemoteControlPerson>()
   const resolving = new Set<string>()
   let active: ActiveDesktopController[] = []
-  let entry: { window: BrowserWindow; contents: WebContents; saveTimer?: NodeJS.Timeout } | undefined
+  let entry: { window: BrowserWindow; contents: WebContents } | undefined
   let disposeIpc: (() => void) | undefined
 
   function currentState(): RemoteControlMiniState {
@@ -126,27 +90,13 @@ export function createRemoteControlMiniController(options: {
     })
   }
 
-  function scheduleSave(current: NonNullable<typeof entry>): void {
-    if (current.saveTimer) clearTimeout(current.saveTimer)
-    current.saveTimer = setTimeout(() => {
-      current.saveTimer = undefined
-      if (current.window.isDestroyed()) return
-      const bounds = current.window.getBounds()
-      try {
-        getPreferences().set("miniWindows.remoteControl", { x: bounds.x, y: bounds.y })
-      } catch (error) {
-        console.error("Could not save remote control mini window position", error)
-      }
-    }, 150)
-  }
-
   function resize(count: number): void {
     if (!entry || entry.window.isDestroyed()) return
     const current = entry.window.getBounds()
     const height = remoteControlMiniHeight(count)
     if (current.height === height) return
     const display = screen.getDisplayMatching(current)
-    const next = clampRemoteControlMiniPosition(current.x, current.y, REMOTE_CONTROL_MINI_WIDTH, height, display.workArea)
+    const next = clampMiniPosition(current.x, current.y, REMOTE_CONTROL_MINI_WIDTH, height, display.workArea)
     entry.window.setBounds({ x: next.x, y: next.y, width: REMOTE_CONTROL_MINI_WIDTH, height }, process.platform === "darwin")
   }
 
@@ -154,7 +104,6 @@ export function createRemoteControlMiniController(options: {
     const current = entry
     if (!current) return
     entry = undefined
-    if (current.saveTimer) clearTimeout(current.saveTimer)
     disposeIpc?.()
     disposeIpc = undefined
     if (!current.window.isDestroyed()) current.window.destroy()
@@ -163,41 +112,17 @@ export function createRemoteControlMiniController(options: {
   function ensureWindow(): void {
     if (entry && !entry.window.isDestroyed()) return
     ensureIpc()
-    const bounds = initialBounds(getPreferences(), remoteControlMiniHeight(active.length))
-    const window = new BrowserWindow({
-      ...bounds,
-      title: "DeskFleet Remote Control",
-      show: false,
-      frame: false,
-      resizable: false,
-      movable: true,
-      minimizable: false,
-      maximizable: false,
-      fullscreenable: false,
-      skipTaskbar: true,
-      alwaysOnTop: true,
-      // A passive status surface must never steal keyboard focus from the remote controller.
-      focusable: false,
-      hasShadow: true,
-      transparent: true,
-      backgroundColor: "#00000000",
-      webPreferences: secureWebPreferences(join(import.meta.dirname, "../preload-remote-control-mini/index.cjs")),
+    const window = createMiniWindow({
+      preferences: getPreferences, width: REMOTE_CONTROL_MINI_WIDTH, height: remoteControlMiniHeight(active.length),
+      rememberPosition: () => entry?.window === window,
     })
     const contents = window.webContents
     const current: NonNullable<typeof entry> = { window, contents }
     entry = current
     attachRenderer(window)
-    contents.setWindowOpenHandler(() => ({ action: "deny" }))
-    contents.on("will-navigate", (event, target) => {
-      if (!isRemoteControlMiniRendererUrl(target)) event.preventDefault()
-    })
     contents.on("did-finish-load", () => {
       if (entry !== current) return
       publish()
-    })
-    window.on("moved", () => {
-      if (entry !== current || window.isDestroyed()) return
-      scheduleSave(current)
     })
     window.on("closed", () => {
       if (entry === current) {
@@ -205,7 +130,6 @@ export function createRemoteControlMiniController(options: {
         disposeIpc?.()
         disposeIpc = undefined
       }
-      if (current.saveTimer) clearTimeout(current.saveTimer)
     })
     window.once("ready-to-show", () => {
       if (entry !== current || window.isDestroyed() || !active.length) return

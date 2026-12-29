@@ -9,7 +9,7 @@ import {
 } from "@deskfleet/protocol/super-agent"
 import { routeSuperMessage, type SuperRouteAction, type SuperRouteContext, type SuperRouteResult } from "./router.ts"
 import { SuperAgentService } from "./service.ts"
-import { emptyState, type SuperStateStore, type SuperUserState } from "./state.ts"
+import type { SuperStateStore, SuperUserState } from "./state.ts"
 import type { SuperWorkers } from "./worker.ts"
 
 const actor: AgentActor = { kind: "user", userId: "user-1", deviceId: "dev-1" }

@@ -22,8 +22,10 @@ export interface StashedWorkspaceDraft {
   replyTo?: string
   selectedCommand?: { kind: "command" | "skill"; name: string; replyTo?: string; target: SuperWorkerCommandTarget }
   mentions?: ComposerMention[]
+  /** Retain the original id until the daemon acknowledges the submitted content. */
   pending?: Omit<SuperSend, "attachments"> & { attachmentIds?: string[] }
   attachmentLabels?: { id: string; name?: string }[]
+  /** Small metadata references for attachments restored from an earlier SA message. */
   storedAttachments?: StoredWorkspaceAttachmentDraft[]
 }
 
@@ -33,16 +35,7 @@ export interface ReEditDraftState {
   hasStashedDraft?: boolean
 }
 
-export interface WorkspaceAgentDraft {
-  text: string
-  replyTo?: string
-  selectedCommand?: { kind: "command" | "skill"; name: string; replyTo?: string; target: SuperWorkerCommandTarget }
-  mentions?: ComposerMention[]
-  /** Retain the original id until the daemon acknowledges the submitted content. */
-  pending?: Omit<SuperSend, "attachments"> & { attachmentIds?: string[] }
-  attachmentLabels?: { id: string; name?: string }[]
-  /** Small metadata references for attachments restored from an earlier SA message. */
-  storedAttachments?: StoredWorkspaceAttachmentDraft[]
+export interface WorkspaceAgentDraft extends StashedWorkspaceDraft {
   /** Explicit re-edit state when revising a confirmed-stopped SA turn. */
   reEdit?: ReEditDraftState
   /** Previous non-empty draft stashed while re-editing so abandoning or sending never drops it. */

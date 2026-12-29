@@ -5,7 +5,7 @@ import { join, sep } from "node:path"
 import test, { type TestContext } from "node:test"
 import { AgentProviders } from "./providers.ts"
 import type { AgentProviderInput } from "@deskfleet/protocol/provider"
-import { discoverProviderWorkspaces } from "./workspaces.ts"
+import { discoverProviderWorkspaces } from "./discovery.ts"
 
 const input = (template: AgentProviderInput["template"], overrides: Partial<AgentProviderInput> = {}): AgentProviderInput => ({
   template, name: template, inheritShellEnvironment: false, env: {}, ...overrides,

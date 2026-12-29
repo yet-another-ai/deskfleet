@@ -162,7 +162,10 @@ test("a connected BYOA Session accepts backlog input while history loads without
   await flushPromises()
   expect(wrapper.get<HTMLButtonElement>(".composer-send").element.disabled).toBe(true)
   await wrapper.get("textarea").trigger("keydown", { key: "Enter" })
-  agents.operations.pending = { operationId: "pending", sessionId, method: "_deskfleet/input/submit", params: {}, text: pending, error: "Lost reply" }
+  agents.operations.pending = {
+    operationId: "pending", sessionId, method: "_deskfleet/input/submit", text: pending, error: "Lost reply",
+    params: { operationId: "pending", sessionId, delivery: "backlog", content: [{ type: "text", text: pending }] },
+  }
   agents.state = "connected"
   await flushPromises()
   expect(wrapper.get<HTMLButtonElement>(".composer-send").element.disabled).toBe(true)

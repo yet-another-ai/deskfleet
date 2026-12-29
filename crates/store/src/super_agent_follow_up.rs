@@ -9,18 +9,12 @@ use sea_orm::{
     ActiveModelTrait, ColumnTrait, Condition, EntityTrait, QueryFilter, QueryOrder, QuerySelect,
     Set, TransactionTrait, sea_query::Expr,
 };
+use serde_json::{Map, Value};
 
-#[derive(Clone, Debug)]
-pub struct FollowUpSourceWrite {
-    pub id: String,
-    pub user_id: String,
-    pub workspace_id: String,
-    pub source_kind: String,
-    pub source_id: String,
-    pub revision: i32,
-    pub state_json: String,
-    pub updated_at: String,
-}
+// These writes carry the complete row. Keep the entity as the single definition.
+pub use action::Model as FollowUpActionWrite;
+pub use run::Model as FollowUpRunWrite;
+pub use source::Model as FollowUpSourceWrite;
 
 #[derive(Clone, Debug)]
 pub struct FollowUpRunQuery {
@@ -34,19 +28,6 @@ pub struct FollowUpRunQuery {
 }
 
 #[derive(Clone, Debug)]
-pub struct FollowUpRunWrite {
-    pub id: String,
-    pub user_id: String,
-    pub workspace_id: String,
-    pub source_kind: String,
-    pub source_id: String,
-    pub run_key: String,
-    pub created_at: String,
-    pub updated_at: String,
-    pub record_json: String,
-}
-
-#[derive(Clone, Debug)]
 pub struct FollowUpRunArchiveWrite {
     pub id: String,
     pub user_id: String,
@@ -54,21 +35,6 @@ pub struct FollowUpRunArchiveWrite {
     pub archived: bool,
     pub archived_at: Option<String>,
     pub updated_at: String,
-}
-
-#[derive(Clone, Debug)]
-pub struct FollowUpActionWrite {
-    pub id: String,
-    pub user_id: String,
-    pub workspace_id: String,
-    pub source_kind: String,
-    pub source_id: String,
-    pub action_key: String,
-    pub status: String,
-    pub auth_version: i32,
-    pub created_at: String,
-    pub updated_at: String,
-    pub record_json: String,
 }
 
 impl LocalCatalog {
@@ -145,19 +111,11 @@ impl LocalCatalog {
                 "follow-up source revision overflow",
             ))?;
         if record.revision == 0 {
-            let model = source::ActiveModel {
-                id: Set(record.id),
-                user_id: Set(record.user_id),
-                workspace_id: Set(record.workspace_id),
-                source_kind: Set(record.source_kind),
-                source_id: Set(record.source_id),
-                revision: Set(next),
-                state_json: Set(record.state_json),
-                updated_at: Set(record.updated_at),
-            }
-            .insert(db)
-            .await?;
-            return Ok(model);
+            let row = source::Model {
+                revision: next,
+                ..record
+            };
+            return Ok(source::ActiveModel::from(row).insert(db).await?);
         }
         let changed = source::Entity::update_many()
             .col_expr(source::Column::Revision, Expr::value(next))
@@ -182,14 +140,8 @@ impl LocalCatalog {
             ));
         }
         Ok(source::Model {
-            id: record.id,
-            user_id: record.user_id,
-            workspace_id: record.workspace_id,
-            source_kind: record.source_kind,
-            source_id: record.source_id,
             revision: next,
-            state_json: record.state_json,
-            updated_at: record.updated_at,
+            ..record
         })
     }
 
@@ -238,146 +190,102 @@ fn run_status_rank(status: &str) -> Option<u8> {
 }
 
 fn copy_missing_json_fields(
-    target: &mut serde_json::Map<String, serde_json::Value>,
-    source: &serde_json::Map<String, serde_json::Value>,
+    target: &mut Map<String, Value>,
+    source: &Map<String, Value>,
     keys: &[&str],
 ) {
     for &key in keys {
-        if (!target.contains_key(key) || target.get(key).is_some_and(serde_json::Value::is_null))
-            && let Some(val) = source.get(key).filter(|v| !v.is_null()).cloned()
+        if target.get(key).is_none_or(Value::is_null)
+            && let Some(value) = source.get(key).filter(|v| !v.is_null())
         {
-            target.insert(key.to_string(), val);
+            target.insert(key.to_owned(), value.clone());
         }
     }
 }
 
-/// Storage-level monotonic protection: never let a late/out-of-order `claimed`/`running` write
-/// downgrade a terminal or already-delivered follow-up run record in SQLite.
+fn stored_run(json: &str) -> Result<Map<String, Value>, StoreError> {
+    match serde_json::from_str(json) {
+        Ok(Value::Object(row)) => Ok(row),
+        _ => Err(StoreError::InvalidAgent(
+            "stored follow-up run record is not a JSON object",
+        )),
+    }
+}
+
+/// A late progress write cannot downgrade a terminal or delivered run.
+/// Only the archive command can change archive state.
 fn merge_run_record_json_monotonic(
     existing_json: &str,
     incoming_json: &str,
     existing_id: &str,
 ) -> Result<(String, Option<String>), StoreError> {
-    let Ok(serde_json::Value::Object(mut incoming)) = serde_json::from_str(incoming_json) else {
+    let Ok(Value::Object(mut incoming)) = serde_json::from_str(incoming_json) else {
         return Err(StoreError::InvalidAgent(
             "follow-up run must be a JSON object",
         ));
     };
-    let Ok(serde_json::Value::Object(mut existing)) = serde_json::from_str(existing_json) else {
-        return Err(StoreError::InvalidAgent(
-            "stored follow-up run record is not a JSON object",
-        ));
+    let mut existing = stored_run(existing_json)?;
+    let updated = [existing.get("updatedAt"), incoming.get("updatedAt")]
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .max()
+        .map(str::to_owned);
+    let rank = |row: &Map<String, Value>| {
+        row.get("status")
+            .and_then(Value::as_str)
+            .and_then(run_status_rank)
     };
-    // Only the archive command owns these fields. A queued progress update
-    // may contain a snapshot taken before either archive or restore.
+    let delivered = |row: &Map<String, Value>| row.get("delivered") == Some(&Value::Bool(true));
+    let incoming_rank = rank(&incoming).unwrap_or(0);
+
     for key in ["archiveState", "archivedAt"] {
         incoming.remove(key);
     }
     copy_missing_json_fields(&mut incoming, &existing, &["archiveState", "archivedAt"]);
-    if let Some(saved_at) = existing.get("updatedAt").and_then(|value| value.as_str())
-        && incoming
-            .get("updatedAt")
-            .and_then(|value| value.as_str())
-            .is_none_or(|next| next < saved_at)
-    {
-        incoming.insert("updatedAt".into(), saved_at.into());
-    }
-    let Some(existing_rank) = existing
-        .get("status")
-        .and_then(|v| v.as_str())
-        .and_then(run_status_rank)
-    else {
-        incoming.insert(
-            "id".to_string(),
-            serde_json::Value::String(existing_id.to_string()),
-        );
-        let updated = incoming
-            .get("updatedAt")
-            .and_then(|v| v.as_str())
-            .map(str::to_string);
-        let merged = serde_json::to_string(&serde_json::Value::Object(incoming))?;
-        return Ok((merged, updated));
-    };
-    let incoming_rank = incoming
-        .get("status")
-        .and_then(|v| v.as_str())
-        .and_then(run_status_rank)
-        .unwrap_or(0);
-    let existing_delivered = existing
-        .get("delivered")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-    let incoming_delivered = incoming
-        .get("delivered")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
 
-    if incoming_rank < existing_rank
-        || (incoming_rank == existing_rank && existing_delivered && !incoming_delivered)
-    {
-        copy_missing_json_fields(
-            &mut existing,
-            &incoming,
-            &["sessionId", "inputId", "turnId", "provider", "detail"],
-        );
-        let existing_updated = existing
-            .get("updatedAt")
-            .and_then(|v| v.as_str())
-            .map(str::to_string);
-        let incoming_updated = incoming
-            .get("updatedAt")
-            .and_then(|v| v.as_str())
-            .map(str::to_string);
-        let chosen_updated = match (&existing_updated, &incoming_updated) {
-            (Some(a), Some(b)) => Some(if a >= b { a.clone() } else { b.clone() }),
-            (Some(a), None) => Some(a.clone()),
-            (None, Some(b)) => Some(b.clone()),
-            (None, None) => None,
-        };
-        if let Some(ref ts) = chosen_updated {
-            existing.insert(
-                "updatedAt".to_string(),
-                serde_json::Value::String(ts.clone()),
+    let mut merged = match rank(&existing) {
+        None => incoming,
+        Some(previous)
+            if previous > incoming_rank
+                || (previous == incoming_rank && delivered(&existing) && !delivered(&incoming)) =>
+        {
+            copy_missing_json_fields(
+                &mut existing,
+                &incoming,
+                &["sessionId", "inputId", "turnId", "provider", "detail"],
             );
+            existing
         }
-        existing.insert(
-            "id".to_string(),
-            serde_json::Value::String(existing_id.to_string()),
-        );
-        let merged = serde_json::to_string(&serde_json::Value::Object(existing))?;
-        return Ok((merged, chosen_updated));
+        Some(_) => {
+            if let Some(created) = existing.remove("createdAt") {
+                incoming.insert("createdAt".into(), created);
+            }
+            copy_missing_json_fields(
+                &mut incoming,
+                &existing,
+                &[
+                    "sessionId",
+                    "inputId",
+                    "turnId",
+                    "provider",
+                    "detail",
+                    "deliveredMessageId",
+                    "ticketId",
+                    "evidenceRefs",
+                ],
+            );
+            if delivered(&existing) {
+                incoming.insert("delivered".into(), true.into());
+            }
+            incoming
+        }
+    };
+    merged.insert("id".into(), existing_id.into());
+    if let Some(ts) = &updated {
+        merged.insert("updatedAt".into(), ts.as_str().into());
     }
-
-    incoming.insert(
-        "id".to_string(),
-        serde_json::Value::String(existing_id.to_string()),
-    );
-    if let Some(created) = existing.get("createdAt").cloned() {
-        incoming.insert("createdAt".to_string(), created);
-    }
-    copy_missing_json_fields(
-        &mut incoming,
-        &existing,
-        &[
-            "sessionId",
-            "inputId",
-            "turnId",
-            "provider",
-            "detail",
-            "deliveredMessageId",
-            "ticketId",
-            "evidenceRefs",
-        ],
-    );
-    if existing_delivered {
-        incoming.insert("delivered".to_string(), serde_json::Value::Bool(true));
-    }
-    let updated = incoming
-        .get("updatedAt")
-        .and_then(|v| v.as_str())
-        .map(str::to_string);
-    let merged = serde_json::to_string(&serde_json::Value::Object(incoming))?;
-    Ok((merged, updated))
+    Ok((serde_json::to_string(&merged)?, updated))
 }
 
 impl LocalCatalog {
@@ -418,31 +326,14 @@ impl LocalCatalog {
                 &record.record_json,
                 &saved.id,
             )?;
-            let next_updated = merged_updated.unwrap_or_else(|| {
-                if saved.updated_at >= record.updated_at {
-                    saved.updated_at.clone()
-                } else {
-                    record.updated_at.clone()
-                }
-            });
+            let next_updated = merged_updated
+                .unwrap_or_else(|| std::cmp::max(&saved.updated_at, &record.updated_at).clone());
             let mut active: run::ActiveModel = saved.into();
             active.updated_at = Set(next_updated);
             active.record_json = Set(merged_json);
             active.update(&tx).await?
         } else {
-            run::ActiveModel {
-                id: Set(record.id),
-                user_id: Set(record.user_id),
-                workspace_id: Set(record.workspace_id),
-                source_kind: Set(record.source_kind),
-                source_id: Set(record.source_id),
-                run_key: Set(record.run_key),
-                created_at: Set(record.created_at),
-                updated_at: Set(record.updated_at),
-                record_json: Set(record.record_json),
-            }
-            .insert(&tx)
-            .await?
+            run::ActiveModel::from(record).insert(&tx).await?
         };
         tx.commit().await?;
         Ok(saved)
@@ -462,18 +353,8 @@ impl LocalCatalog {
         let Some(saved) = existing else {
             return Ok(None);
         };
-        let mut obj = match serde_json::from_str::<serde_json::Value>(&saved.record_json) {
-            Ok(serde_json::Value::Object(map)) => map,
-            _ => {
-                return Err(StoreError::InvalidAgent(
-                    "stored follow-up run record is not a JSON object",
-                ));
-            }
-        };
-        obj.insert(
-            "id".to_string(),
-            serde_json::Value::String(saved.id.clone()),
-        );
+        let mut obj = stored_run(&saved.record_json)?;
+        obj.insert("id".into(), saved.id.clone().into());
         if write.archived {
             let already_archived =
                 obj.get("archiveState").and_then(|v| v.as_str()) == Some("archived");
@@ -488,23 +369,14 @@ impl LocalCatalog {
             let chosen_archived_at = existing_archived_at
                 .or(write.archived_at)
                 .unwrap_or_else(|| write.updated_at.clone());
-            obj.insert(
-                "archiveState".to_string(),
-                serde_json::Value::String("archived".to_string()),
-            );
-            obj.insert(
-                "archivedAt".to_string(),
-                serde_json::Value::String(chosen_archived_at),
-            );
+            obj.insert("archiveState".into(), "archived".into());
+            obj.insert("archivedAt".into(), chosen_archived_at.into());
         } else {
             obj.remove("archiveState");
             obj.remove("archivedAt");
         }
-        obj.insert(
-            "updatedAt".to_string(),
-            serde_json::Value::String(write.updated_at.clone()),
-        );
-        let next_json = serde_json::to_string(&serde_json::Value::Object(obj))?;
+        obj.insert("updatedAt".into(), write.updated_at.clone().into());
+        let next_json = serde_json::to_string(&obj)?;
         let mut active: run::ActiveModel = saved.into();
         active.updated_at = Set(write.updated_at);
         active.record_json = Set(next_json);
@@ -563,27 +435,30 @@ impl LocalCatalog {
             active.record_json = Set(record.record_json);
             return Ok(active.update(db).await?);
         }
-        Ok(action::ActiveModel {
-            id: Set(record.id),
-            user_id: Set(record.user_id),
-            workspace_id: Set(record.workspace_id),
-            source_kind: Set(record.source_kind),
-            source_id: Set(record.source_id),
-            action_key: Set(record.action_key),
-            status: Set(record.status),
-            auth_version: Set(record.auth_version),
-            created_at: Set(record.created_at),
-            updated_at: Set(record.updated_at),
-            record_json: Set(record.record_json),
-        }
-        .insert(db)
-        .await?)
+        Ok(action::ActiveModel::from(record).insert(db).await?)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn delivered_run_keeps_its_result_when_late_progress_supplies_missing_details() {
+        let (record, updated) = merge_run_record_json_monotonic(
+            r#"{"status":"completed","delivered":true,"updatedAt":"01","summary":"sent"}"#,
+            r#"{"status":"failed","updatedAt":"02","summary":"stale","turnId":"t"}"#,
+            "saved",
+        )
+        .unwrap();
+        assert_eq!(updated.as_deref(), Some("02"));
+        assert_eq!(
+            serde_json::from_str::<Value>(&record).unwrap(),
+            serde_json::json!({
+                "id":"saved", "status":"completed", "delivered":true, "updatedAt":"02", "summary":"sent", "turnId":"t",
+            })
+        );
+    }
 
     #[tokio::test]
     async fn follow_up_tables_enforce_cas_isolation_and_paginated_runs() {

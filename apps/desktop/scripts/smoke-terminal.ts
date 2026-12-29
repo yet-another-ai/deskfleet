@@ -1,59 +1,25 @@
 import { serveSmokeMachine } from "./fixtures/smoke-machine.ts"
 import assert from "node:assert/strict"
-import { spawn, type ChildProcess } from "node:child_process"
 import { randomFillSync } from "node:crypto"
 import { mkdtemp, rm, stat, writeFile } from "node:fs/promises"
-import { createRequire } from "node:module"
 import { tmpdir } from "node:os"
-import { join, resolve } from "node:path"
+import { join } from "node:path"
 import { build } from "esbuild"
+import { buildSmokeFixture, createElectronSmoke } from "./fixtures/electron-smoke.ts"
 import sharp from "sharp"
 import { startDaemon } from "../../daemon/src/daemon.ts"
 import { rendererContentSecurityPolicy } from "../src/shared/renderer-csp.ts"
 
 const directory = await mkdtemp(join(tmpdir(), "deskfleet-terminal-smoke-"))
 const fixtures = join(import.meta.dirname, "fixtures")
-const executable = createRequire(import.meta.url)("electron") as string
-const profileDirectory = join(directory, "profile")
+const smoke = createElectronSmoke<Record<string, unknown>>("terminal", directory, 40_000)
+const { profileDirectory } = smoke
 const controlDirectory = join(profileDirectory, "daemon")
 const imagePath = join(directory, "terminal image.png")
 let daemon: Awaited<ReturnType<typeof startDaemon>> | undefined
-let electron: ChildProcess | undefined
-let exited: Promise<void> | undefined
-let diagnostics = ""
-
-async function stopClient(): Promise<void> {
-  if (!electron || electron.exitCode !== null || electron.signalCode !== null) return
-  if (electron.connected) electron.send({ close: true })
-  const timer = setTimeout(() => electron!.kill("SIGKILL"), 3_000)
-  await exited
-  clearTimeout(timer)
-}
 
 async function launchClient(context: Record<string, unknown>): Promise<Record<string, unknown>> {
-  electron = spawn(executable, [join(directory, "main.mjs"), `--user-data-dir=${profileDirectory}`, `--terminal-smoke-context=${JSON.stringify(context)}`], {
-    cwd: resolve(import.meta.dirname, "../../.."),
-    env: process.env,
-    stdio: ["ignore", "ignore", "pipe", "ipc"],
-  })
-  const closeMachine = serveSmokeMachine(electron, daemon!)
-  exited = new Promise(resolveExit => { electron!.once("exit", () => resolveExit()); electron!.once("error", () => resolveExit()) })
-  electron.stderr?.setEncoding("utf8").on("data", (data: string) => { diagnostics += data })
-  try {
-    return await new Promise<Record<string, unknown>>((resolveResult, rejectResult) => {
-      const timer = setTimeout(() => rejectResult(new Error("Electron terminal smoke timed out")), 40_000)
-      const fail = (error: unknown) => { clearTimeout(timer); rejectResult(error) }
-      electron!.once("error", fail)
-      electron!.once("exit", code => fail(new Error(`Electron exited early (${code})`)))
-      electron!.on("message", (message: { result?: Record<string, unknown>; error?: string }) => {
-        if (message.error) fail(new Error(message.error))
-        if (message.result) { clearTimeout(timer); resolveResult(message.result) }
-      })
-    })
-  } finally {
-    await stopClient()
-    await closeMachine()
-  }
+  return smoke.run(context, { attach: child => serveSmokeMachine(child, daemon!) })
 }
 
 try {
@@ -65,8 +31,8 @@ try {
   await sharp(pixels, { raw: { width: 768, height: 512, channels: 3 } }).png().toFile(imagePath)
   assert.ok((await stat(imagePath)).size > 1_048_576)
   await Promise.all([
-    build({ entryPoints: [join(fixtures, "terminal-main.ts")], outfile: join(directory, "main.mjs"), bundle: true, platform: "node", format: "esm", external: ["electron"], target: "node24" }),
-    build({ entryPoints: [join(fixtures, "terminal-preload.ts")], outfile: join(directory, "preload.cjs"), bundle: true, platform: "node", format: "cjs", external: ["electron"], target: "node24" }),
+    buildSmokeFixture("terminal-main.ts", smoke.mainPath),
+    buildSmokeFixture("terminal-preload.ts", join(directory, "preload.cjs")),
     build({ entryPoints: [join(fixtures, "terminal-renderer.ts")], outfile: join(directory, "renderer.js"), bundle: true, platform: "browser", format: "esm", target: "chrome140" }),
   ])
   await writeFile(join(directory, "index.html"), `<!doctype html>
@@ -85,10 +51,9 @@ try {
   }
   console.log("Electron/native PTY: dial, independent shells, icat image pixels, durable full replay on a fresh client, and signaling hangup passed", result)
 } catch (error) {
-  if (diagnostics) console.error(diagnostics)
+  smoke.printDiagnostics()
   throw error
 } finally {
-  await stopClient()
   await daemon?.close()
   await rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
 }

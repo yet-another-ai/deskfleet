@@ -2,9 +2,6 @@ import { appearanceSettingsSchema } from "@deskfleet/protocol/settings-catalog"
 import { isAppLocale, type AppLocale } from "./i18n.ts"
 import { isTerminalThemeId, resolveTerminalTheme, validateTerminalColors, type TerminalColors, type TerminalThemeId } from "./terminal-theme.ts"
 
-export const APPEARANCE_CHANNEL = "deskfleet:appearance"
-export const APPEARANCE_CHANGED_EVENT = "deskfleet:appearance-changed"
-
 /** Matches Nólëbase SpotlightStyle: Under = wash, Aside = left accent bar. */
 export type ReadingSpotlightStyle = "under" | "aside"
 

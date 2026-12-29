@@ -1,6 +1,3 @@
-export const UPDATES_CHANNEL = "deskfleet:updates"
-export const UPDATES_CHANGED_EVENT = "deskfleet:updates-changed"
-
 export interface UpdateState {
   status: "disabled" | "idle" | "checking" | "available" | "downloading" | "downloaded" | "installing" | "error"
   currentVersion?: string

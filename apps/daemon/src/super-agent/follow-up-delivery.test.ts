@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import type { AgentSnapshot } from "@deskfleet/protocol/agent"
-import { MemoryFollowUpStore } from "./follow-up-store.ts"
+import { openTestFollowUpStore } from "../fixtures/follow-up-harness.ts"
 import { emptyState, note, roomFor } from "./state.ts"
 import { commitFollowUp, planFollowUp } from "./follow-up-delivery.ts"
 import { resolveSessionWorkspace } from "./follow-up-workspace.ts"
@@ -57,8 +57,8 @@ test("a persisted notice refreshes the room once even when the receipt write fai
   assert.deepEqual(effects, ["message", "run", "action", "refresh"])
 })
 
-test("switching to shadow while triage runs suppresses a previously active session decision", async () => {
-  const store = new MemoryFollowUpStore()
+test("switching to shadow while triage runs suppresses a previously active session decision", async t => {
+  const store = await openTestFollowUpStore(t)
   await store.updateAuth(run.userId, state => { state.ordinarySessionRuleMode = "shadow" })
   const metrics = { deliveredRuns: 0, quietRuns: 0, shadowDecisions: 0 }
   await commitFollowUp({
@@ -74,12 +74,12 @@ test("switching to shadow while triage runs suppresses a previously active sessi
   assert.equal(metrics.shadowDecisions, 1)
 })
 
-test("distinct turns keep separate results when an input is reused, and replay only updates its own result", async () => {
+test("distinct turns keep separate results when an input is reused, and replay only updates its own result", async t => {
   const state = emptyState()
   const room = roomFor(state, run.workspaceId)
   const ids = { sessionId: "worker", inputId: "same-input" }
   const previous = note(room, "Previous result", { ...ids, turnId: "first", workerEvent: "result" })
-  const store = new MemoryFollowUpStore()
+  const store = await openTestFollowUpStore(t)
   const deliver = () => commitFollowUp({
     nowIso: () => run.updatedAt,
     metrics: { deliveredRuns: 0, quietRuns: 0, shadowDecisions: 0 },

@@ -1,8 +1,3 @@
-export const APPLICATION_RESTART_CHANNEL = "deskfleet:application-restart"
-export const APPLICATION_DEVTOOLS_CHANNEL = "deskfleet:application-devtools"
-export const APPLICATION_DEVTOOLS_CHANGED_EVENT = "deskfleet:application-devtools-changed"
-export const APPLICATION_EDIT_CHANNEL = "deskfleet:application-edit"
-
 export type ApplicationEditAction = "undo" | "redo" | "cut" | "copy" | "paste" | "selectAll"
 export type ApplicationExitIntent = "quit" | "quitAndUpdate" | "restart"
 

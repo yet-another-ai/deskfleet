@@ -8,7 +8,7 @@ import { createPinia, disposePinia, setActivePinia, type Pinia } from "pinia"
 import { afterEach, expect, test, vi } from "vitest"
 import { createMemoryHistory, createRouter } from "vue-router"
 import type { CatalogWorkspace } from "@deskfleet/client/catalog"
-import FolderPickerDialog from "../components/common/FolderPickerDialog.vue"
+import PathPickerDialog from "../components/common/PathPickerDialog.vue"
 import { i18n } from "../i18n/index.ts"
 import { useFleetStore } from "../stores/fleet.ts"
 import NewProjectView from "./NewProjectView.vue"
@@ -26,12 +26,12 @@ async function open(query: { fromProject?: string; machine?: string } = {}, clie
     { path: "/workspaces/:workspaceId?/agent", name: "workspace-agent", component: {} },
   ] })
   await router.push({ name: "new-project", query })
-  wrapper = mount(NewProjectView, { global: { plugins: [pinia, router, i18n], provide: client ? { [platformClientKey as symbol]: client } : {}, stubs: { FolderPickerDialog: true, PaneHeader: true } } })
+  wrapper = mount(NewProjectView, { global: { plugins: [pinia, router, i18n], provide: client ? { [platformClientKey as symbol]: client } : {}, stubs: { PathPickerDialog: true, PaneHeader: true } } })
   const fleet = useFleetStore()
   fleet.localDesktopTarget.online = true
   fleet.catalogReady = true
   fleet.catalog = { teamId: "t", machineId: "m", machineName: "Mac", workspaces: [project("first")], sessions: [], sessionIds: [] }
-  return { fleet, router, picker: wrapper.getComponent(FolderPickerDialog) }
+  return { fleet, router, picker: wrapper.getComponent(PathPickerDialog) }
 }
 
 afterEach(() => { wrapper?.unmount(); if (pinia) disposePinia(pinia) })
@@ -40,8 +40,8 @@ test("choosing an already bound folder creates a new independent project with th
   const { fleet, router, picker } = await open()
   const reply = Promise.withResolvers<CatalogWorkspace>()
   const create = vi.spyOn(fleet, "createWorkspace").mockReturnValue(reply.promise)
-  picker.vm.$emit("select", path)
-  picker.vm.$emit("select", path)
+  picker.vm.$emit("selectFolder", path)
+  picker.vm.$emit("selectFolder", path)
   expect(create).toHaveBeenCalledExactlyOnceWith("同一个项目", [{ path }])
   reply.resolve(project("second"))
   await flushPromises()
@@ -61,7 +61,7 @@ test("a creation that finishes after leaving does not reopen a project", async (
   const { fleet, router, picker } = await open()
   const reply = Promise.withResolvers<CatalogWorkspace>()
   vi.spyOn(fleet, "createWorkspace").mockReturnValue(reply.promise)
-  picker.vm.$emit("select", path)
+  picker.vm.$emit("selectFolder", path)
   await router.push("/")
   reply.resolve(project("second"))
   await flushPromises()
@@ -81,8 +81,9 @@ test.each(["darwin", "web"] as const)("the project-aware %s host browses and cre
   const remote = remoteMachineClient({ ...getClient(), platform, mobile: platform === "web", remoteWorkspaceAgent: platform === "web" }, { ...fakeCentral().central, rpc }, machineFixture("pc", "team-1", "PC"))
   try {
     const { picker, router } = await open({ machine: "pc" }, remote.api)
-    expect((await picker.props("browse")()).path).toBe(selected)
-    picker.vm.$emit("select", selected)
+    const source = picker.props("source")
+    expect(source.kind === "folder" && (await source.browse()).path).toBe(selected)
+    picker.vm.$emit("selectFolder", selected)
     await flushPromises()
     expect(calls).toEqual([
       ["team-1", "pc", "directoryList", {}],

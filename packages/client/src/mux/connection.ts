@@ -1,3 +1,4 @@
+import { Deferred } from "../core/deferred.ts"
 import {
   MUX_CONNECTION_QUEUE_BYTES, MUX_FRAME_BYTES, MUX_HEADER_BYTES, MUX_MAX_STREAMS,
   MUX_MESSAGE_BYTES, MUX_STREAM_QUEUE_BYTES, MUX_WINDOW_BYTES,
@@ -63,7 +64,8 @@ const CLOSED = "Mux stream is closed"
 export class MuxStream {
   readonly id: number
   readonly purpose: MuxPurpose
-  readonly ready: Promise<void>
+  readonly #opening = new Deferred()
+  readonly ready = this.#opening.promise
   onClose: ((error?: Error) => void) | undefined
   /** Called on decreases; adapters can apply their own low-water threshold. */
   onBufferedAmountLow: (() => void) | undefined
@@ -72,12 +74,9 @@ export class MuxStream {
   #state: "connecting" | "open" | "closed" = "connecting"
   #error: Error | undefined
   #buffered = 0
-  #resolve!: () => void
-  #reject!: (error: Error) => void
 
   constructor(connection: MuxConnection, id: number, purpose: MuxPurpose) {
     this.#connection = connection; this.id = id; this.purpose = purpose
-    this.ready = new Promise((resolve, reject) => { this.#resolve = resolve; this.#reject = reject })
     // A view can close before its asynchronous transport adapter observes ready.
     void this.ready.catch(() => {})
   }
@@ -91,7 +90,7 @@ export class MuxStream {
 
   /** @internal */ opened(): void {
     if (this.#state !== "connecting") return
-    this.#state = "open"; this.#resolve(); this.#connection.deliver(this.id)
+    this.#state = "open"; this.#opening.resolve(); this.#connection.deliver(this.id)
   }
   /** @internal */ buffered(delta: number): void {
     this.#buffered += delta
@@ -99,7 +98,7 @@ export class MuxStream {
   }
   /** @internal */ closed(error?: Error): void {
     if (this.#state === "closed") return
-    this.#state = "closed"; this.#error = error; this.#buffered = 0; this.#reject(error ?? new Error(CLOSED))
+    this.#state = "closed"; this.#error = error; this.#buffered = 0; this.#opening.reject(error ?? new Error(CLOSED))
     this.#receiver = undefined
     try { this.onClose?.(error) } catch { /* A consumer's cleanup cannot retain sibling streams. */ }
     finally { this.onClose = undefined; this.onBufferedAmountLow = undefined }

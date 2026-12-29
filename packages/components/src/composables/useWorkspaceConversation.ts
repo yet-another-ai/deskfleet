@@ -23,7 +23,7 @@ import {
   setLoadedProcess,
   type WorkspaceRequestFeedback,
 } from "../services/workspace-feedback.ts"
-import { useWorkspaceAgentDrafts, type StoredWorkspaceAttachmentDraft } from "../stores/workspace-agent-drafts.ts"
+import { useWorkspaceAgentDrafts, type StashedWorkspaceDraft, type StoredWorkspaceAttachmentDraft } from "../stores/workspace-agent-drafts.ts"
 
 /** The view is keyed by workspace. Late reads must never replace acknowledged mutations. */
 export function useWorkspaceConversation(
@@ -138,59 +138,40 @@ export function useWorkspaceConversation(
     return draftSignature(draft.text, draft.replyTo, mentions.value, attachments.value, missingAttachments.value) !== draft.reEdit.initialSignature
   })
   function stashCurrentDraft(): void {
-    const currentFiles = [...(drafts.files[key] ?? [])]
-    const currentLabels = draft.attachmentLabels?.map(item => ({ ...item }))
-    const currentStored = extractStoredDrafts(currentFiles)
-    draft.stashedDraft = {
-      text: draft.text,
-      ...(draft.replyTo ? { replyTo: draft.replyTo } : {}),
-      ...(draft.selectedCommand ? { selectedCommand: { ...draft.selectedCommand, target: { ...draft.selectedCommand.target } } } : {}),
-      ...(draft.mentions?.length ? { mentions: draft.mentions.map(item => ({ ...item, reference: { ...item.reference } })) } : {}),
-      ...(draft.pending ? { pending: structuredClone(draft.pending) } : {}),
-      ...(currentLabels?.length ? { attachmentLabels: currentLabels } : {}),
-      ...(currentStored?.length ? { storedAttachments: currentStored } : {}),
-    }
-    if (currentFiles.length) drafts.stashedFiles[key] = currentFiles
+    // Move the current draft aside before replacing it. Pinia proxies cannot be structured-cloned.
+    const { text, replyTo, selectedCommand, mentions, pending, attachmentLabels } = draft
+    const files = attachments.value
+    draft.stashedDraft = { text, replyTo, selectedCommand, mentions, pending, attachmentLabels, storedAttachments: extractStoredDrafts(files) }
+    if (files.length) drafts.stashedFiles[key] = files
     else delete drafts.stashedFiles[key]
   }
-  function clearDraftContent(): void {
-    draft.text = ""
-    delete draft.replyTo
-    delete draft.mentions
-    delete draft.selectedCommand
-    delete draft.pending
-    delete draft.attachmentLabels
-    delete draft.storedAttachments
-    delete drafts.files[key]
+  function replaceDraft(content: StashedWorkspaceDraft, files: ComposerAttachment[]): void {
+    draft.text = content.text
+    if (content.replyTo) draft.replyTo = content.replyTo
+    else delete draft.replyTo
+    if (content.mentions?.length) draft.mentions = content.mentions
+    else delete draft.mentions
+    if (content.selectedCommand) draft.selectedCommand = content.selectedCommand
+    else delete draft.selectedCommand
+    if (content.pending) draft.pending = content.pending
+    else delete draft.pending
+    if (files.length) drafts.files[key] = files
+    else delete drafts.files[key]
+    if (content.attachmentLabels?.length) draft.attachmentLabels = content.attachmentLabels
+    else if (files.length) draft.attachmentLabels = files.map(item => ({ id: item.id, name: attachmentDisplayLabel(item) }))
+    else delete draft.attachmentLabels
+    const stored = extractStoredDrafts(files)
+    if (stored) draft.storedAttachments = stored
+    else delete draft.storedAttachments
   }
-  function restoreStashedDraft(): boolean {
+  function restoreStashedDraft(): void {
     const stashed = draft.stashedDraft
-    const stashedAttachmentFiles = drafts.stashedFiles[key]
+    const files = drafts.stashedFiles[key] ?? (stashed?.storedAttachments ?? []).map(item =>
+      createStoredWorkspaceAttachment(item.sourceMessageId, item.index, { type: item.attachmentType, name: item.name }, item.id))
+    delete draft.reEdit
     delete draft.stashedDraft
     delete drafts.stashedFiles[key]
-    if (!stashed && !stashedAttachmentFiles?.length) return false
-    draft.text = stashed?.text ?? ""
-    if (stashed?.replyTo) draft.replyTo = stashed.replyTo
-    else delete draft.replyTo
-    if (stashed?.mentions?.length) draft.mentions = stashed.mentions.map(item => ({ ...item, reference: { ...item.reference } }))
-    else delete draft.mentions
-    if (stashed?.selectedCommand) draft.selectedCommand = { ...stashed.selectedCommand, target: { ...stashed.selectedCommand.target } }
-    else delete draft.selectedCommand
-    if (stashed?.pending) draft.pending = structuredClone(stashed.pending)
-    else delete draft.pending
-    const restoredFiles = stashedAttachmentFiles?.length
-      ? [...stashedAttachmentFiles]
-      : (stashed?.storedAttachments ?? []).map(item =>
-          createStoredWorkspaceAttachment(item.sourceMessageId, item.index, { type: item.attachmentType, name: item.name }, item.id))
-    if (restoredFiles.length) drafts.files[key] = restoredFiles
-    else delete drafts.files[key]
-    if (stashed?.attachmentLabels?.length) draft.attachmentLabels = stashed.attachmentLabels.map(item => ({ ...item }))
-    else if (restoredFiles.length) draft.attachmentLabels = restoredFiles.map(item => ({ id: item.id, name: attachmentDisplayLabel(item) }))
-    else delete draft.attachmentLabels
-    const stored = extractStoredDrafts(restoredFiles)
-    if (stored?.length) draft.storedAttachments = stored
-    else delete draft.storedAttachments
-    return true
+    replaceDraft(stashed ?? { text: "" }, files)
   }
   function beginReEdit(source: SuperMessage, options?: { stashCurrent?: boolean }): void {
     if (source.role !== "user") return
@@ -202,22 +183,7 @@ export function useWorkspaceConversation(
     const restoredAttachments = (source.attachments ?? []).map((item, index) =>
       createStoredWorkspaceAttachment(source.id, index, item))
     const restoredMentions = source.mentions?.map(item => ({ ...item, reference: { ...item.reference } })) ?? []
-    draft.text = source.text
-    if (source.replyTo) draft.replyTo = source.replyTo
-    else delete draft.replyTo
-    if (restoredMentions.length) draft.mentions = restoredMentions
-    else delete draft.mentions
-    delete draft.selectedCommand
-    delete draft.pending
-    if (restoredAttachments.length) {
-      drafts.files[key] = restoredAttachments
-      draft.attachmentLabels = restoredAttachments.map(item => ({ id: item.id, name: attachmentDisplayLabel(item) }))
-      draft.storedAttachments = extractStoredDrafts(restoredAttachments)
-    } else {
-      delete drafts.files[key]
-      delete draft.attachmentLabels
-      delete draft.storedAttachments
-    }
+    replaceDraft({ text: source.text, replyTo: source.replyTo, mentions: restoredMentions }, restoredAttachments)
     actionError.value = ""
     draft.reEdit = {
       sourceMessageId: source.id,
@@ -246,16 +212,7 @@ export function useWorkspaceConversation(
       delete drafts.stashedFiles[key]
       return
     }
-    if (mode === "restore-stashed") {
-      delete draft.reEdit
-      if (!restoreStashedDraft()) clearDraftContent()
-      return
-    }
-    if (!isReEditModified.value) {
-      delete draft.reEdit
-      if (!restoreStashedDraft()) clearDraftContent()
-      return
-    }
+    if (mode === "restore-stashed" || !isReEditModified.value) return restoreStashedDraft()
     if (draft.pending?.reEditOf) delete draft.pending
     delete draft.reEdit
   }
@@ -501,29 +458,19 @@ export function useWorkspaceConversation(
       const submitted = pending.attachmentIds ?? []
       const current = draft.attachmentLabels ?? []
       const sameAttachments = current.length === submitted.length && current.every((item, index) => item.id === submitted[index])
-      const sameReEdit = draft.reEdit?.sourceMessageId === pending.reEditOf
-      if (draft.text.trim() === pending.text && draft.replyTo === pending.replyTo && sameReEdit && sameAttachments && JSON.stringify(sentMentions.value) === JSON.stringify(pending.mentions ?? [])) {
-        if (pending.reEditOf) {
-          delete draft.reEdit
-          if (!restoreStashedDraft()) clearDraftContent()
-          actionError.value = ""
-        } else {
+      const unchanged = draft.text.trim() === pending.text && draft.replyTo === pending.replyTo
+        && draft.reEdit?.sourceMessageId === pending.reEditOf && sameAttachments
+        && JSON.stringify(sentMentions.value) === JSON.stringify(pending.mentions ?? [])
+      if (unchanged && pending.reEditOf) {
+        restoreStashedDraft()
+      } else {
+        // Acknowledging a send must leave text and new attachments typed in the meantime intact.
+        if (unchanged) {
           draft.text = ""
           delete draft.mentions
           delete draft.selectedCommand
           delete draft.replyTo
-          if (submitted.length) {
-            const remaining = attachments.value.filter(item => !submitted.includes(item.id))
-            drafts.files[key] = remaining
-            draft.attachmentLabels = draft.attachmentLabels?.filter(label => !submitted.includes(label.id))
-            const stored = extractStoredDrafts(remaining)
-            if (stored) draft.storedAttachments = stored
-            else delete draft.storedAttachments
-          }
-          actionError.value = ""
-          delete draft.pending
         }
-      } else {
         if (submitted.length) {
           const remaining = attachments.value.filter(item => !submitted.includes(item.id))
           drafts.files[key] = remaining
@@ -532,9 +479,9 @@ export function useWorkspaceConversation(
           if (stored) draft.storedAttachments = stored
           else delete draft.storedAttachments
         }
-        actionError.value = ""
         delete draft.pending
       }
+      actionError.value = ""
     }
     const transfer = lastSentId && value.messages.find(message => message.id === lastSentId)
     if (transfer && transfer.state === "transferred" && transfer.targetWorkspaceId && visible.value !== "hidden") {

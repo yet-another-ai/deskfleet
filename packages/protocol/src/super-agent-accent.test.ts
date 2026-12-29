@@ -171,15 +171,8 @@ test("when no recent tickets exist, second tuple element defaults to T and selec
   assert.equal(picked, expectedSlot)
 })
 
-test("when no candidate reaches T, selector picks the slot maximizing min distance to recent 7", () => {
-  // Construct counts where all slots are occupied equally except a close group, and pick a dense recent set
-  // where only one slot has the largest distance below T (using a custom check against the real table).
-  // Find a slot s whose nearest 7 neighbors are close, or verify exact tuple optimality directly across all 48 slots.
-  const counts = Array.from({ length: 48 }, () => 1)
-  // Pick 7 recent slots spaced around the wheel so some slots are < T.
+test("distance from recent colors takes priority over a lower occupancy count", () => {
   const recent = [0, 6, 12, 18, 24, 30, 36]
-  // Put count=1 on slots with minDist < T, count=99 on slots with minDist >= T -> wait: dist comes BEFORE -count!
-  // So any slot with minDist >= T MUST still beat a count=1 slot with minDist < T!
   const withHighOccOnSafe = Array.from({ length: 48 }, (_, s) => {
     const md = Math.min(...recent.map(r => SA_ACCENT_OKLAB_DISTANCE_TABLE[s]![r]!))
     return md >= SA_ACCENT_DISTANCE_THRESHOLD ? 10 : 1

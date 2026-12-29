@@ -15,4 +15,3 @@ DROP TABLE cp_login_codes;
 DROP TABLE cp_login_attempts;
 DROP TABLE cp_login_sessions;
 DROP TABLE cp_users;
-DELETE FROM cp_migrations WHERE version=1;

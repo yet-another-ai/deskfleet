@@ -1,5 +1,6 @@
 import type { AgentInput } from "@deskfleet/protocol/agent"
 import { getActiveCommentsSdk } from "../core/container.ts"
+import type { CommentNormalizationContext } from "../sdk/comments.ts"
 import type { CommentAnchor, CommentPreviewImage, LineCommentSelection } from "./composer-attachments.ts"
 import { resolvePreviewContribution, type PreviewCommentTarget } from "./preview.ts"
 
@@ -34,14 +35,8 @@ export interface CommentThread {
   updatedAt: string
 }
 
-export interface CreateCommentThreadInput {
+export interface CreateCommentThreadInput extends Pick<CommentThread, "sessionId" | "anchor" | "label" | "uri" | "quote" | "previewImage"> {
   id?: string
-  sessionId: string
-  anchor: CommentAnchor
-  label: string
-  uri: string
-  quote: string
-  previewImage?: CommentPreviewImage
   body?: string
   author?: CommentAuthor
   status?: CommentThreadStatus
@@ -69,24 +64,28 @@ export function formatCommentThreadText(thread: Pick<CommentThread, "quote" | "m
   return `${thread.quote}\n\nComments:\n${lines}`
 }
 
-/** Convert a comment thread into ACP content blocks, delegating to plugin or preview normalizers when registered. */
-export function commentThreadToBlocks(thread: CommentThread): AgentInput["content"] {
-  const text = formatCommentThreadText(thread)
-  const ctx = { uri: thread.uri, text, label: thread.label, comment: thread.anchor, previewImage: thread.previewImage }
-  if (thread.anchor.origin?.kind === "plugin") {
-    const origin = getActiveCommentsSdk()?.resolveOrigin(thread.anchor.origin.originId)
-    if (origin?.normalizeToLlmContent) return origin.normalizeToLlmContent(ctx)
-  }
-  if (thread.anchor.origin?.kind !== "git-diff") {
-    const colon = thread.anchor.targetKey.lastIndexOf(":")
-    const previewId = thread.anchor.previewId ?? (colon >= 0 ? thread.anchor.targetKey.slice(colon + 1) : undefined)
+/** Pasted text and comment threads share the same plugin, preview and plain-text encodings. */
+export function textContentToBlocks(input: Omit<CommentNormalizationContext, "comment">, comment?: CommentAnchor): AgentInput["content"] {
+  if (comment) {
+    const context = { ...input, comment }
+    if (comment.origin?.kind === "plugin") {
+      const origin = getActiveCommentsSdk()?.resolveOrigin(comment.origin.originId)
+      if (origin?.normalizeToLlmContent) return origin.normalizeToLlmContent(context)
+    }
+    const colon = comment.targetKey.lastIndexOf(":")
+    const previewId = comment.previewId ?? (colon >= 0 ? comment.targetKey.slice(colon + 1) : undefined)
     const contribution = resolvePreviewContribution(previewId)
-    if (contribution?.comments) return contribution.comments.normalizeToLlmContent(ctx)
+    if (contribution?.comments) return contribution.comments.normalizeToLlmContent(context)
   }
-  const resource: AgentInput["content"][number] = { type: "resource", resource: { uri: thread.uri, mimeType: "text/plain", text } }
-  return thread.previewImage
-    ? [resource, { type: "image", mimeType: thread.previewImage.mimeType, data: thread.previewImage.data }]
-    : [resource]
+  const { uri, text, previewImage } = input
+  const resource: AgentInput["content"][number] = { type: "resource", resource: { uri, mimeType: "text/plain", text } }
+  return previewImage ? [resource, { type: "image", mimeType: previewImage.mimeType, data: previewImage.data }] : [resource]
+}
+
+export function commentThreadToBlocks(thread: CommentThread): AgentInput["content"] {
+  const { uri, label, anchor, previewImage } = thread
+  // A Git diff path can end with the name of an unrelated preview contribution.
+  return textContentToBlocks({ uri, label, text: formatCommentThreadText(thread), previewImage }, anchor.origin?.kind === "git-diff" ? undefined : anchor)
 }
 
 export const commentThreadsToBlocks = (threads: readonly CommentThread[]): AgentInput["content"] =>

@@ -240,6 +240,31 @@ test("an earlier roster response cannot admit work after another resume", async 
   expect(f.requests.filter(request => request.method === "POST")).toHaveLength(0)
 })
 
+test.each(["resume", "disconnect"])("%s fences work started by a roster abort listener", async action => {
+  vi.useFakeTimers()
+  const f = setup()
+  f.resume(); f.socket.message("pong")
+  const first = f.client.createPeer("team", "machine", "mux")
+  await f.readyRoster(); await first
+  f.socket.onmessage?.({ data: JSON.stringify({ type: "machinesChanged", teamId: "team" }) })
+  const replaced = f.client.createPeer("team", "machine", "mux").catch(error => error)
+  await vi.waitFor(() => expect(f.pending).toHaveLength(2))
+  let reentrant: Promise<unknown> | undefined
+  f.pending[1]!.request.signal.addEventListener("abort", () => {
+    reentrant = f.client.createPeer("team", "machine", "mux").catch(error => error)
+  })
+  if (action === "resume") f.resume()
+  else f.socket.onclose!({ code: 1006 })
+  await vi.advanceTimersByTimeAsync(0)
+  expect(await replaced).toMatchObject({ message: expect.stringMatching(/recovering/) })
+  expect(f.pending).toHaveLength(2)
+  if (action === "resume") {
+    f.socket.message("pong")
+    await f.readyRoster(true, 2)
+    expect(await reentrant).toEqual({})
+  } else expect(await reentrant).toMatchObject({ message: expect.stringMatching(/recovering/) })
+})
+
 test.each(["dispose", "logout", "exchange"] as const)("%s cancels an admission read before a late roster can dispatch", async action => {
   const f = setup()
   f.resume(); f.socket.message("pong")
@@ -378,6 +403,20 @@ test("presence during an in-flight roster read still fences the admitted machine
   expect(f.requests.filter(request => request.method === "POST")).toHaveLength(0)
 })
 
+test("presence cannot admit a Machine absent from the Team roster", async () => {
+  const f = setup()
+  f.resume(); f.socket.message("pong")
+  const first = f.client.createPeer("team", "machine", "mux")
+  await vi.waitFor(() => expect(f.pending).toHaveLength(1))
+  f.socket.onmessage?.({ data: JSON.stringify({ type: "presence", teamId: "team", machineId: "machine", online: true }) })
+  f.pending[0]!.resolve(Response.json([]))
+  await expect(first).rejects.toThrow(/offline/)
+  const next = f.client.createPeer("team", "machine", "mux")
+  await f.readyRoster(true, 1)
+  await expect(next).resolves.toEqual({})
+  expect(f.requests.filter(request => request.method === "POST")).toHaveLength(1)
+})
+
 test("replacing a stale roster fences a late beforeFetch from the previous snapshot", async () => {
   const f = setup(true)
   f.resume(); f.socket.message("pong")
@@ -394,7 +433,7 @@ test("replacing a stale roster fences a late beforeFetch from the previous snaps
   const late = f.client.rpc("team", "machine", "systemStatus", {}).catch(error => error)
   await vi.waitFor(() => expect(f.requests.some(request => request.url.endsWith("/api/auth/config"))).toBe(true))
   f.socket.onmessage?.({ data: JSON.stringify({ type: "machinesChanged", teamId: "team" }) })
-  // A concurrent admit replaces the stale snapshot and clears its machines.
+  // A concurrent admit replaces the stale snapshot.
   const next = f.client.createLocalPeer("team", "machine", "terminal").catch(error => error)
   await vi.waitFor(() => expect(f.pending.length).toBeGreaterThan(1))
   csrf.resolve(Response.json({ csrfToken: "fixture-csrf" }))

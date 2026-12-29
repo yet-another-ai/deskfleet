@@ -163,6 +163,11 @@ pub fn configure(config: &mut web::ServiceConfig) {
             web::put().to(update_telemetry_consent),
         );
 }
+fn needs_terms(accepted: bool, settings: &deskfleet_protocol::control::SiteSettings) -> bool {
+    !accepted
+        && (!settings.terms_of_service_url.is_empty() || !settings.privacy_terms_url.is_empty())
+}
+
 async fn authentication_methods(
     req: HttpRequest,
     state: web::Data<AppState>,

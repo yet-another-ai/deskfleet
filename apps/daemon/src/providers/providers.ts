@@ -31,6 +31,7 @@ export class AgentProviders {
   readonly #directory: string
   readonly #path: string
   readonly #commandDirectory?: string
+  readonly #resolveBinary: typeof resolveProviderLaunchBinary
   readonly #providerByTemplate: Record<AgentProviderTemplateId, AgentProvider>
   readonly #shellProviderByTemplate: Record<AgentProviderTemplateId, AgentProvider>
   readonly #listeners = new Set<() => void>()
@@ -39,7 +40,11 @@ export class AgentProviders {
   #revision = randomUUID()
   #queue: Promise<unknown> = Promise.resolve()
 
-  constructor(directory: string, codexOverride: AgentProvider = defaultAgentProvider, commandDirectory?: string) {
+  constructor(
+    directory: string, codexOverride: AgentProvider = defaultAgentProvider,
+    commandDirectory?: string, resolveBinary = resolveProviderLaunchBinary,
+  ) {
+    this.#resolveBinary = resolveBinary
     this.#directory = directory
     this.#path = join(directory, "agent-providers.json")
     this.#commandDirectory = commandDirectory
@@ -174,7 +179,7 @@ export class AgentProviders {
     let binaryPath = record.binaryPath
     if (!binaryPath && !plugin?.usesBundledDefaultBinary) {
       // Match probe discovery: PATH, provider searchDirectories, and Windows extensions.
-      binaryPath = await resolveProviderLaunchBinary(record, { directory: this.#directory, signal })
+      binaryPath = await this.#resolveBinary(record, { directory: this.#directory, signal })
         ?? template.defaultBinaryPath
     }
     return {

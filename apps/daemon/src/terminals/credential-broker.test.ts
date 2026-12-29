@@ -515,7 +515,7 @@ test("a token from one terminal cannot raise prompts for another", async () => {
 })
 
 test("an unregistered terminal is refused rather than answered", async () => {
-  const { broker: instance, env, close } = await broker()
+  const { env, close } = await broker()
   try {
     const { streams: io } = streams()
     const code = await runAskpass(["Enter passphrase:"], io, { ...env, DESKFLEET_ASKPASS_TERMINAL: "unknown-terminal" })

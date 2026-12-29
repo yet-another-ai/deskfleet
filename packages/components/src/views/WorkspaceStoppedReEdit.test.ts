@@ -301,6 +301,8 @@ test("protects existing text, attachment-only, and quote-only drafts from silent
     const key = JSON.stringify("ws-reedit")
     drafts.files[key] = [{ id: "img-draft", kind: "image", name: "draft.png", mimeType: "image/png", data: "iVBORw==", size: 8 }]
     drafts.get("ws-reedit").attachmentLabels = [{ id: "img-draft", name: "draft.png" }]
+    const pending = { workspaceId: "ws-reedit", messageId: "retry-id", text: "", attachmentIds: ["img-draft"] }
+    drafts.get("ws-reedit").pending = pending
     await flushPromises()
 
     await wrapper.get('[data-reedit-stopped-turn="u-stopped"]').trigger("click")
@@ -318,6 +320,7 @@ test("protects existing text, attachment-only, and quote-only drafts from silent
     await flushPromises()
     expect(wrapper.get<HTMLTextAreaElement>("[data-composer-input]").element.value).toBe("")
     expect(wrapper.find('[data-composer-attachments] [data-attachment-kind="image"]').text()).toContain("draft.png")
+    expect(drafts.get("ws-reedit").pending).toEqual(pending)
     expect(wrapper.find("[data-folded-stopped-turn]").exists()).toBe(false)
   }
 

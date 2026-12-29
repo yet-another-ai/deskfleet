@@ -1,3 +1,4 @@
+import { Deferred } from "@deskfleet/client/core/deferred"
 import type { CatalogSnapshot } from "@deskfleet/client/catalog"
 import type { ProviderWorkspaceDiscovery } from "@deskfleet/protocol/provider"
 import { defineStore } from "pinia"
@@ -67,7 +68,7 @@ export const useWorkspaceImportsStore = defineStore("workspace-imports", () => {
     // Two providers can discover the same path. Reserve before the live read, including on retry.
     const keys = pending.map(row => pathKey(row.path))
     const previous = keys.map(key => pendingPaths.get(key))
-    const { promise, resolve } = Promise.withResolvers<void>()
+    const { promise, resolve } = new Deferred()
     for (const key of keys) pendingPaths.set(key, promise)
     try {
       await Promise.all(previous)

@@ -4,8 +4,8 @@ export { configureAdapterFallbackEntry, configureAdapterHost, hostedProcess } fr
 export { agentAuthStatus, AUTH_STATUS_UPDATE_METHOD } from "./auth-status.ts"
 export { createAcpFilesystem } from "./filesystem.ts"
 export {
-  assertSupportedMcpFields, buildStdioMcpServer, discoverProjectTableWorkspaces, invalidMcpConfigError, isRecord,
-  mcpEnvVariable, McpImportError, mergeConfigTables, parseMcpString, parseMcpStringMap, parseMcpStrings,
+  assertSupportedMcpFields, buildStdioMcpServer, createMcpDiscovery, discoverProjectTableWorkspaces, invalidMcpConfigError, isRecord,
+  mcpEnvVariable, McpImportError, parseMcpString, parseMcpStringMap, parseMcpStrings,
   readStructuredConfig, requiredMcpEnvVariable, setCaseInsensitiveHeader, type McpImportContext,
 } from "./mcp-helpers.ts"
 export {
@@ -26,9 +26,9 @@ export { AcpModelReasoning, projectModelReasoning, type ReasoningSource } from "
 export { AcpSessionModes, withRestoredSessionMode } from "./session-modes.ts"
 export { AcpSessionScope } from "./session-scope.ts"
 export {
-  commandCandidates, compareSemverVersions, extractSemverVersion, findBash, findCommand, findPowerShell,
+  cliLogin, commandCandidates, compareSemverVersions, extractSemverVersion, findBash, findCommand, findPowerShell,
   jsonVersionParser, npmLocations, resolveBashScriptInstaller, resolvePowerShellScriptInstaller,
-  resolveStandardUrlInstaller, stripAnsiText, supportsAutoInstallPlatform, UNSUPPORTED_INSTALL_PLATFORM_MESSAGE,
+  resolveStandardUrlInstaller, stripAnsiText, supportsAutoInstallPlatform, UNSUPPORTED_INSTALL_PLATFORM_MESSAGE, validateNativeBinary,
 } from "./setup-helpers.ts"
 export type {
   AcpConnectOptions, AcpExtension, AcpExtensionContext, AcpSubagentAnnouncement, AcpTerminalController, AgentClient, AgentConfig,

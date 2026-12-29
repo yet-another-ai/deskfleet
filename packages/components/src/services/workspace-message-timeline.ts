@@ -434,13 +434,6 @@ function indexGroupLocateTargets(
   }
 }
 
-/** Map rendered message, folded dispatch marker, and feedback IDs to exact DOM locate targets. */
-export function indexWorkspaceLocateTargets(groups: readonly TranscriptGroup[]): Map<string, WorkspaceLocateTarget> {
-  const targets = new Map<string, WorkspaceLocateTarget>()
-  indexGroupLocateTargets(groups, targets)
-  return targets
-}
-
 function indexInnerTranscriptLocateTargets(
   entries: readonly InnerTranscriptEntry[],
   targets: Map<string, WorkspaceLocateTarget>,

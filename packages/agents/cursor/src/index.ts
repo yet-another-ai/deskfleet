@@ -1,6 +1,6 @@
 import * as acp from "@agentclientprotocol/sdk/unstable"
 import {
-  connectAcpProcess, extractSemverVersion, launchProviderCommand, resolveStandardUrlInstaller,
+  connectAcpProcess, extractSemverVersion, cliLogin, launchProviderCommand, resolveStandardUrlInstaller,
   type AcpExtension, type AgentConfig, type AgentProcess, type AgentProvider, type AgentProviderPlugin,
 } from "@deskfleet/agent-core"
 import { CURSOR_NOTIFICATION_METHODS, CursorNotifications } from "./notifications.ts"
@@ -113,10 +113,7 @@ export const cursorPlugin: AgentProviderPlugin<"cursor"> = {
       unixShell: "bash",
       windowsUrl: "https://cursor.com/install?win32=true",
     }),
-    resolveLogin(binary, _input, _probeResult, ctx) {
-      if (!binary) throw new Error("Install or select the provider executable before signing in.")
-      return launchProviderCommand(binary, ["login"], { ...ctx.env, NO_OPEN_BROWSER: "1" }, ctx.platform)
-    },
+    resolveLogin: cliLogin(["login"], { NO_OPEN_BROWSER: "1" }),
   },
   update: {
     versionSource: platform => ({

@@ -12,13 +12,15 @@ import {
 } from "./follow-up-evidence.ts"
 import {
   inferDefaultDeliveryPolicy,
+  type FollowUpAuthState,
+  type FollowUpSourceRecord,
   type FollowUpDeferredRunReceipt,
   type FollowUpEvidenceAvailability,
   type FollowUpInactiveWindow,
   type FollowUpPrRef,
   type FollowUpRunRecord,
 } from "@deskfleet/protocol/super-agent-follow-up"
-import { isTerminalRunStatus, RUN_STATE_RANK, type FollowUpStore } from "./follow-up-store.ts"
+import { isTerminalRunStatus, RUN_STATE_RANK } from "./follow-up-store.ts"
 import { bumpVisibleSeq, note, roomFor } from "./state.ts"
 import { computeEvidenceVersion, triageFollowUpEvent } from "./triage.ts"
 
@@ -31,7 +33,7 @@ export function appendInactiveWindow(previous: FollowUpInactiveWindow[] | undefi
 async function preservePrePauseDeferredRun(
   ctx: FollowUpProcessorContext,
   uid: string,
-  sub: ReturnType<FollowUpStore["listSources"]>[number],
+  sub: FollowUpSourceRecord,
   event: SchedulePrivateEvent,
   pauseCutoffIso: string | undefined,
 ): Promise<boolean> {
@@ -81,7 +83,7 @@ async function preservePrePauseDeferredRun(
 async function preserveIfStoppedMidFlight(
   ctx: FollowUpProcessorContext,
   uid: string,
-  fallbackSub: ReturnType<FollowUpStore["listSources"]>[number],
+  fallbackSub: FollowUpSourceRecord,
   event: SchedulePrivateEvent,
   preservedForUsers: Set<string>,
 ): Promise<boolean> {
@@ -110,8 +112,8 @@ function terminalRunState(state: SchedulePrivateEvent["runState"]): FollowUpDefe
  * that must not replay (schedule deleted, ownership changed) or when nothing is off.
  */
 function deliveryStopCutoff(
-  sub: ReturnType<FollowUpStore["listSources"]>[number],
-  authState: ReturnType<FollowUpStore["getAuth"]>,
+  sub: FollowUpSourceRecord,
+  authState: FollowUpAuthState | undefined,
   authorized: boolean,
   takeoverEnabled: boolean,
 ): string | undefined {

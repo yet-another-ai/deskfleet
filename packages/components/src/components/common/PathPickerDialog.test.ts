@@ -3,7 +3,7 @@ import { afterEach, expect, test, vi } from "vitest"
 import { HttpError } from "@deskfleet/client/http-central"
 import type { DirectoryListing } from "@deskfleet/client/filesystem"
 import { i18n } from "../../i18n/index.ts"
-import FolderPickerDialog from "./FolderPickerDialog.vue"
+import PathPickerDialog from "./PathPickerDialog.vue"
 
 let wrapper: VueWrapper | undefined
 const home: DirectoryListing = {
@@ -15,8 +15,8 @@ const home: DirectoryListing = {
 }
 const code: DirectoryListing = { ...home, path: "/home/agent/code", parentPath: "/home/agent", directories: [] }
 async function render(browse: (path?: string) => Promise<DirectoryListing>, initialPath?: string) {
-  wrapper = mount(FolderPickerDialog, { attachTo: document.body,
-    props: { browse, initialPath, machineName: "remote-builder" },
+  wrapper = mount(PathPickerDialog, { attachTo: document.body,
+    props: { source: { kind: "folder", browse }, initialPath, machineName: "remote-builder" },
     global: { stubs: { teleport: { inheritAttrs: false, template: "<slot />" } }, plugins: [i18n] },
   })
   await wrapper.vm.$nextTick()
@@ -26,6 +26,30 @@ function button(view: VueWrapper, text: string) {
   return view.findAll("button").find(value => value.text() === text)!
 }
 afterEach(() => { wrapper?.unmount(); wrapper = undefined })
+
+test("file navigation uses the granted root and clears selections from the previous directory", async () => {
+  const file = { kind: "file", name: "a", path: "/a", size: 1, modifiedAt: 0 }
+  const folder = { ...file, kind: "directory", name: "src", path: "/src" }
+  const nested = { ...file, path: "/src/a" }
+  const root = { path: "/", parentPath: null, homePath: "/", roots: [], grantId: "grant" }
+  const list = vi.fn()
+    .mockResolvedValueOnce({ ...root, entries: [file, folder] })
+    .mockResolvedValueOnce({ ...root, path: "/src", parentPath: "/", entries: [nested] })
+  wrapper = mount(PathPickerDialog, {
+    attachTo: document.body,
+    props: { source: { kind: "file", api: { list }, target: { kind: "local" } }, machineName: "host" },
+    global: { stubs: { teleport: { inheritAttrs: false, template: "<slot />" } }, plugins: [i18n] },
+  })
+  await flushPromises()
+  await wrapper.get('[data-path="/a"]').trigger("click")
+  await wrapper.get('[data-path="/src"]').trigger("click")
+  await flushPromises()
+  expect(list).toHaveBeenLastCalledWith({ kind: "local", grantId: "grant" }, "/src")
+  expect(wrapper.get("[data-confirm-files]").attributes("disabled")).toBeDefined()
+  await wrapper.get('[data-path="/src/a"]').trigger("click")
+  await wrapper.get("[data-confirm-files]").trigger("click")
+  await vi.waitFor(() => expect(wrapper?.emitted("selectFiles")).toEqual([[[nested]]]))
+})
 
 test("browses folders on the supplied machine and only selects the loaded directory", async () => {
   let loaded!: (value: DirectoryListing) => void
@@ -44,12 +68,12 @@ test("browses folders on the supplied machine and only selects the loaded direct
   await flushPromises()
   expect(browse).toHaveBeenLastCalledWith("/home/agent/code")
   expect(view.get('[role="status"]').text()).toBe("No folders in this location.")
-  expect(view.emitted("select")).toBeUndefined()
+  expect(view.emitted("selectFolder")).toBeUndefined()
   await view.get('nav[aria-label="Current location"] button').trigger("click")
   await flushPromises()
   expect(browse).toHaveBeenLastCalledWith("/home/agent")
   await button(view, "Select folder").trigger("click")
-  await vi.waitFor(() => expect(view.emitted("select")).toEqual([["/home/agent"]]))
+  await vi.waitFor(() => expect(view.emitted("selectFolder")).toEqual([["/home/agent"]]))
   expect(view.emitted("cancel")).toBeUndefined()
 })
 
@@ -124,13 +148,13 @@ test("selecting an edited path validates it and never selects the previous folde
   expect(browse).toHaveBeenLastCalledWith("/missing")
   expect(view.get('[role="alert"] pre').text()).toBe("Directory not found")
   expect(view.get('[role="alert"] details').attributes("open")).toBeUndefined()
-  expect(view.emitted("select")).toBeUndefined()
+  expect(view.emitted("selectFolder")).toBeUndefined()
   await view.get("[data-edit-path]").trigger("click")
   await view.get('[name="folder-picker-path"]').setValue("  /home/agent/code  ")
   await button(view, "Select folder").trigger("click")
   await flushPromises()
   expect(browse).toHaveBeenLastCalledWith(code.path)
-  await vi.waitFor(() => expect(view.emitted("select")).toEqual([[code.path]]))
+  await vi.waitFor(() => expect(view.emitted("selectFolder")).toEqual([[code.path]]))
 })
 
 test("failed navigation cannot select the previous folder and retries the failed path", async () => {
@@ -147,7 +171,7 @@ test("failed navigation cannot select the previous folder and retries the failed
   expect(browse).toHaveBeenLastCalledWith(code.path)
   expect(view.find('[role="alert"]').exists()).toBe(false)
   await button(view, "Select folder").trigger("click")
-  await vi.waitFor(() => expect(view.emitted("select")).toEqual([[code.path]]))
+  await vi.waitFor(() => expect(view.emitted("selectFolder")).toEqual([[code.path]]))
 })
 
 test("ignores outdated directory responses when a newer navigation finishes first", async () => {
@@ -164,7 +188,7 @@ test("ignores outdated directory responses when a newer navigation finishes firs
   await flushPromises()
   expect(view.get("[data-current-path]").attributes("data-current-path")).toBe(home.path)
   await button(view, "Select folder").trigger("click")
-  await vi.waitFor(() => expect(view.emitted("select")).toEqual([[home.path]]))
+  await vi.waitFor(() => expect(view.emitted("selectFolder")).toEqual([[home.path]]))
 })
 
 test("Escape cancels only the picker without choosing a folder", async () => {
@@ -172,5 +196,5 @@ test("Escape cancels only the picker without choosing a folder", async () => {
   await flushPromises()
   await view.get("[role=dialog]").trigger("keydown", { key: "Escape" })
   await vi.waitFor(() => expect(view.emitted("cancel")).toEqual([[]]))
-  expect(view.emitted("select")).toBeUndefined()
+  expect(view.emitted("selectFolder")).toBeUndefined()
 })

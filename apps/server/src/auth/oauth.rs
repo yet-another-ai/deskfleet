@@ -28,15 +28,10 @@ impl Provider {
             Self::Google => "googleError",
         }
     }
-    fn authorization_url(self, state: &AppState) -> Result<url::Url> {
+    fn authorization_url(self, auth: &config::AuthConfig) -> Result<url::Url> {
         let (endpoint, client_id, callback_url, scope) = match self {
             Self::Github => {
-                let config = state
-                    .auth
-                    .config
-                    .github
-                    .as_ref()
-                    .ok_or_else(ApiError::forbidden)?;
+                let config = auth.github.as_ref().ok_or_else(ApiError::forbidden)?;
                 (
                     "https://github.com/login/oauth/authorize",
                     &config.client_id,
@@ -45,12 +40,7 @@ impl Provider {
                 )
             }
             Self::Google => {
-                let config = state
-                    .auth
-                    .config
-                    .google
-                    .as_ref()
-                    .ok_or_else(ApiError::forbidden)?;
+                let config = auth.google.as_ref().ok_or_else(ApiError::forbidden)?;
                 (
                     "https://accounts.google.com/o/oauth2/v2/auth",
                     &config.client_id,
@@ -99,13 +89,10 @@ pub(super) async fn start(
 ) -> Result<HttpResponse> {
     browser_mutation(&req, &state)?;
     limit(&req, &state, &format!("{}_start", provider.kind()), None).await?;
-    let mut url = provider.authorization_url(&state)?;
+    let mut url = provider.authorization_url(&state.auth.config)?;
     return_url(&state.auth.config.web_url, &body.return_to)
         .ok_or_else(|| ApiError::bad("invalid return path"))?;
-    let settings = state.store.site_settings().await?;
-    if !body.accepted_terms
-        && (!settings.terms_of_service_url.is_empty() || !settings.privacy_terms_url.is_empty())
-    {
+    if needs_terms(body.accepted_terms, &state.store.site_settings().await?) {
         return Err(ApiError::new(
             StatusCode::BAD_REQUEST,
             "terms_acceptance_required",
@@ -161,17 +148,17 @@ pub(super) async fn callback(
     let result = complete(provider, &state, &attempt, query.code.as_deref()).await;
     let mut binding = cookie(provider.state_cookie(), String::new(), &state, true);
     binding.make_removal();
+    let mut response = HttpResponse::Found();
+    response
+        .insert_header(("Cache-Control", "no-store"))
+        .insert_header(("Referrer-Policy", "no-referrer"))
+        .cookie(binding);
     match result {
         Ok(session) => {
             let token = session["token"].as_str().ok_or_else(ApiError::internal)?;
-            Ok(HttpResponse::Found()
-                .insert_header(("Location", target.as_str()))
-                .insert_header(("Cache-Control", "no-store"))
-                .insert_header(("Referrer-Policy", "no-referrer"))
-                .cookie(binding)
+            response
                 .cookie(cookie(SESSION_COOKIE, token.to_owned(), &state, true))
-                .cookie(cookie(CSRF_COOKIE, secret(), &state, false))
-                .finish())
+                .cookie(cookie(CSRF_COOKIE, secret(), &state, false));
         }
         Err(code) => {
             if target.path() == "/" {
@@ -181,32 +168,109 @@ pub(super) async fn callback(
             target
                 .query_pairs_mut()
                 .append_pair(provider.error_parameter(), code);
-            Ok(HttpResponse::Found()
-                .insert_header(("Location", target.as_str()))
-                .insert_header(("Cache-Control", "no-store"))
-                .insert_header(("Referrer-Policy", "no-referrer"))
-                .cookie(binding)
-                .finish())
         }
     }
+    Ok(response
+        .insert_header(("Location", target.as_str()))
+        .finish())
 }
+
+pub(super) type LoginResult<T> = std::result::Result<T, &'static str>;
+
+pub(super) struct Login<'a> {
+    pub client: reqwest::Client,
+    pub accepted_terms: bool,
+    provider: Provider,
+    code: &'a str,
+    verifier: &'a str,
+}
+
+impl Login<'_> {
+    pub(super) async fn exchange(
+        &self,
+        url: &str,
+        client_id: &str,
+        secret: &str,
+        callback: &str,
+    ) -> LoginResult<String> {
+        #[derive(Deserialize)]
+        struct Token {
+            access_token: String,
+        }
+
+        let mut request = self.client.post(url);
+        let mut form = vec![
+            ("client_id", client_id),
+            ("client_secret", secret),
+            ("code", self.code),
+            ("redirect_uri", callback),
+            ("code_verifier", self.verifier),
+        ];
+        match self.provider {
+            Provider::Github => request = request.header("Accept", "application/json"),
+            Provider::Google => form.insert(0, ("grant_type", "authorization_code")),
+        }
+        let token: Token = provider_json(request.form(&form)).await?;
+        Ok(token.access_token)
+    }
+}
+
+pub(super) async fn provider_json<T: serde::de::DeserializeOwned>(
+    request: reqwest::RequestBuilder,
+) -> LoginResult<T> {
+    request
+        .send()
+        .await
+        .and_then(reqwest::Response::error_for_status)
+        .map_err(|_| "failed")?
+        .json()
+        .await
+        .map_err(|_| "failed")
+}
+
+pub(super) fn registration_error(error: deskfleet_control_store::Error) -> &'static str {
+    use deskfleet_control_store::Error;
+    match error {
+        Error::Invalid("registration disabled") => "registration_disabled",
+        Error::Invalid("terms acceptance required") => "terms_required",
+        Error::Conflict(_) => "email_conflict",
+        _ => "failed",
+    }
+}
+
 async fn complete(
     provider: Provider,
     state: &AppState,
     attempt: &Value,
     code: Option<&str>,
-) -> std::result::Result<Value, &'static str> {
+) -> LoginResult<Value> {
     let settings = state.store.site_settings().await.map_err(|_| "failed")?;
-    if !attempt["acceptedTerms"].as_bool().unwrap_or(false)
-        && (!settings.terms_of_service_url.is_empty() || !settings.privacy_terms_url.is_empty())
-    {
+    let accepted_terms = attempt["acceptedTerms"].as_bool().unwrap_or(false);
+    if needs_terms(accepted_terms, &settings) {
         return Err("terms_required");
     }
-    match provider {
-        Provider::Github => github::complete(state, attempt, code).await,
-        Provider::Google => google::complete(state, attempt, code).await,
-    }
+    let generation = attempt["generation"].as_i64().ok_or("failed")?;
+    let login = Login {
+        client: reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(15))
+            .build()
+            .map_err(|_| "failed")?,
+        accepted_terms,
+        provider,
+        code: code.ok_or("failed")?,
+        verifier: attempt["verifier"].as_str().ok_or("failed")?,
+    };
+    let user = match provider {
+        Provider::Github => github::resolve_user(state, &login).await?,
+        Provider::Google => google::resolve_user(state, &login).await?,
+    };
+    state
+        .store
+        .new_session_at_generation(&user.id, generation)
+        .await
+        .map_err(|_| "failed")
 }
+
 async fn reject_signed_in(req: &HttpRequest, state: &AppState) -> Result<()> {
     if let Some(token) = cookie_token(req) {
         match state.store.authenticate(&token).await {

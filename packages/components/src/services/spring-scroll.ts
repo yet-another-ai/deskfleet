@@ -1,3 +1,4 @@
+import { Deferred } from "@deskfleet/client/core/deferred"
 import { animateSpring, type SpringAnimation } from "./spring.ts"
 
 export interface SpringScroll {
@@ -39,8 +40,7 @@ export function scrollSpring(element: HTMLElement, top: ScrollDestination, reduc
     return { finished: Promise.resolve(true), cancel() {} }
   }
   const token = {}
-  let resolveFinished: (completed: boolean) => void = () => {}
-  const finished = new Promise<boolean>(resolve => { resolveFinished = resolve })
+  const { promise: finished, resolve: resolveFinished } = new Deferred<boolean>()
   if (previous) {
     previous.resolve(false)
     previous.resolve = resolveFinished

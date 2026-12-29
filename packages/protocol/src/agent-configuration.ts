@@ -1,7 +1,7 @@
 import type * as acp from "@agentclientprotocol/sdk/unstable"
 import { parseClaudeCodeComposerSkill } from "./agents/claude-code.ts"
 import { parseCodexComposerSkill } from "./agents/codex.ts"
-import type { AgentComposerSkillParser } from "./agents/core.ts"
+import { findReasoningEffortOption, type AgentComposerCatalog, type AgentComposerCommand, type AgentComposerSkill, type AgentComposerSkillParser } from "./agents/core.ts"
 import { parseOmpComposerSkill } from "./agents/omp.ts"
 import { parsePiComposerSkill } from "./agents/pi.ts"
 import { validateProviderId } from "./provider.ts"
@@ -23,33 +23,8 @@ export interface AgentPromptCapabilities {
   embeddedContext?: boolean
 }
 
-export interface AgentComposerCommand {
-  name: string
-  description: string
-  inputHint?: string
-}
-
-export interface AgentComposerSkill {
-  id: string
-  name: string
-  description: string
-  /** The spelling understood by the selected provider, including its prefix. */
-  invocation: string
-}
-
-export interface AgentComposerCatalog {
-  commands: AgentComposerCommand[]
-  skills: AgentComposerSkill[]
-}
-
-/** One remaining quota bucket reported by a provider CLI or API. */
-export interface AgentQuotaItem {
-  id: string
-  label: string
-  group?: string
-  remaining: number
-  resetsAt?: string
-}
+export type { AgentComposerCatalog, AgentComposerCommand, AgentComposerSkill, AgentQuotaItem } from "./agents/core.ts"
+export { REASONING_CONFIG_IDS } from "./agents/core.ts"
 
 /** Configuration reported by the installed agent for a draft or live Session. */
 export interface AgentConfiguration {
@@ -186,9 +161,6 @@ export function normalizeAgentConfigurationSelection(selection: AgentConfigurati
   return normalized
 }
 
-/** Select ids agents use for reasoning effort when they omit `thought_level`. */
-export const REASONING_CONFIG_IDS = ["reasoning_effort", "effort", "thinking_intensity", "thinking_level"] as const
-
 function selectChoices(option: acp.SessionConfigOption & { type: "select" }): Array<{ value: string; name: string; description?: string | null }> {
   // DSH uses [provider, model] selection IDs. Preserve the route when flattening its provider groups.
   const groupedModels = (option.category === "model" || option.id === "model") && option.options.filter(item => "group" in item && item.options.length).length > 1
@@ -219,10 +191,7 @@ export function selectAgentOption(options: acp.SessionConfigOption[], category: 
 
 /** A reasoning control with at least one choice. Empty placeholders do not hide model metadata. */
 export function selectReasoningEffort(options: acp.SessionConfigOption[]): AgentConfigOption | null {
-  const usable = options.filter((option): option is acp.SessionConfigOption & { type: "select" } =>
-    option.type === "select" && selectChoices(option).length > 0)
-  const option = usable.find(option => option.category === "thought_level")
-    ?? REASONING_CONFIG_IDS.map(id => usable.find(option => option.id === id)).find(option => option !== undefined)
+  const option = findReasoningEffortOption(options)
   return option ? toAgentOption(option) : null
 }
 

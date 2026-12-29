@@ -7,7 +7,7 @@ import type { SuperCoordinatorOptions } from "@deskfleet/protocol/super-agent"
 import type { SuperDecisionModel } from "./router.ts"
 import type { SuperStateStore } from "./state.ts"
 
-export type TriageDecisionKind = "record_quietly" | "deliver_result" | "supplement_worker" | "create_ticket" | "ask_human"
+type TriageDecisionKind = "record_quietly" | "deliver_result" | "supplement_worker" | "create_ticket" | "ask_human"
 
 export interface TriageDecision {
   kind: TriageDecisionKind
@@ -28,7 +28,7 @@ export interface TriageDecision {
   issueKey?: string
 }
 
-export interface TriageInput {
+interface TriageInput {
   userId: string
   workspaceId: string
   sourceKind: "schedule" | "session"
@@ -309,7 +309,7 @@ function needsDistillation(text: string, input: Pick<TriageInput, "outputTruncat
 }
 
 /** Build bounded raw execution detail for the expandable execution card (never pasted into collapsed SA summary). */
-export function buildRunExecutionDetail(input: Pick<TriageInput, "outputText" | "error" | "prStatusNote" | "evidenceDeleted">): string | undefined {
+function buildRunExecutionDetail(input: Pick<TriageInput, "outputText" | "error" | "prStatusNote" | "evidenceDeleted">): string | undefined {
   if (input.evidenceDeleted) return undefined
   const parts: string[] = []
   const output = input.outputText.trim()
@@ -330,7 +330,7 @@ export function buildRunExecutionDetail(input: Pick<TriageInput, "outputText" | 
  * conclusion, unfinished/blocked items (when present), and whether user action is needed.
  * Short single-line factual conclusions stay crisp and unmodified when no model is configured.
  */
-export function summarizeCompletedRunOutput(input: TriageInput): string {
+function summarizeCompletedRunOutput(input: TriageInput): string {
   const trimmed = input.outputText.trim()
   const prSuffix = input.prStatusNote ? `\n\nPR status: ${input.prStatusNote}` : ""
   if (!trimmed) {
@@ -422,7 +422,7 @@ function buildFailureSummary(input: TriageInput): string {
 }
 
 /** Reject bare status labels, verbatim raw report pastes, raw truncation notices, or misleading success claims on failures. */
-export function isLowQualityModelSummary(summary: string, input: TriageInput): boolean {
+function isLowQualityModelSummary(summary: string, input: TriageInput): boolean {
   const trimmed = summary.trim()
   if (!trimmed) return true
   if (BARE_STATUS_LABEL_RE.test(trimmed)) return true
@@ -478,6 +478,68 @@ function parseModelDecision(raw: unknown, fallbackSummary: string, input?: Triag
   }
 }
 
+function missingReport(input: TriageInput, detail?: string): TriageDecision | undefined {
+  const { outputSource, sourceTitle, evidenceIncomplete } = input
+  const scheduled = input.sourceKind === "schedule"
+  const text = input.outputText.trim()
+  const prSuffix = input.prStatusNote ? `\n\nPR status: ${input.prStatusNote}` : ""
+  const issueKey = (kind: string) => input.issueKey ?? `${kind}:${input.workspaceId}:${input.sourceId}:${input.runKey}`
+
+  if (input.evidenceDeleted) {
+    return {
+      kind: scheduled && input.deliveryPolicy === "every_run" ? "deliver_result" : "record_quietly",
+      summary: `"${sourceTitle}" finished, but its execution session was deleted so the original output is no longer available.${prSuffix}`.slice(0, 1000),
+      reason: scheduled
+        ? "Execution session was confirmed deleted; surfaced clearly instead of reporting empty output"
+        : "Execution session was confirmed deleted",
+      ...(scheduled ? { issueKey: issueKey("deleted") } : {}),
+    }
+  }
+
+  // A notice about progress or a partial transcript does not count as a delivered report.
+  function notice(issue: string, summary: string, reason: string): TriageDecision {
+    return {
+      kind: scheduled ? "deliver_result" : "record_quietly",
+      reportDelivered: false,
+      summary: summary.slice(0, 1000),
+      ...(detail ? { detail } : {}),
+      reason,
+      ...(scheduled ? { issueKey: issueKey(issue) } : {}),
+    }
+  }
+
+  const highlight = () => clipClause(extractUniqueSentences(text).slice(-2).join(" ") || text, 220)
+  if (evidenceIncomplete) {
+    const partial = text && highlight()
+    const summary = partial
+      ? `Partial output captured for "${sourceTitle}" (full transcript exceeded read limit; final conclusion is unconfirmed — open the original execution session to verify): ${partial}${prSuffix}`
+      : `"${sourceTitle}" finished, but its full turn transcript could not be read completely. Open the original execution session to inspect the complete output.${prSuffix}`
+    return notice("partial", summary, scheduled
+      ? "Scheduled turn transcript was incomplete; surfaced with link to original session instead of treating as empty/clean"
+      : "Ordinary session transcript was only partially read; preserved link to original session")
+  }
+
+  if (outputSource === "ack" || outputSource === "commentary" || outputSource === "milestone") {
+    const milestone = outputSource === "milestone"
+    const stage = milestone ? "an intermediate milestone" : outputSource === "ack" ? "an opening acknowledgement" : "progress commentary"
+    const summary = milestone
+      ? `"${sourceTitle}" finished with only an intermediate milestone and no formal final conclusion (open the original execution session to verify): ${highlight()}${prSuffix}`
+      : `"${sourceTitle}" finished, but only ${stage} was recorded and no formal final conclusion was produced. Open the original execution session to inspect the full log.${prSuffix}`
+    const reason = `${scheduled ? "Scheduled run" : "Ordinary session turn"} ended with only ${stage} and no formal final conclusion`
+    return notice(milestone ? "milestone-only" : "no-final", summary, reason)
+  }
+
+  if (!text && scheduled) {
+    return {
+      kind: "deliver_result",
+      reportDelivered: false,
+      summary: `Run completed with no text output.${prSuffix}`,
+      reason: "Scheduled run completed without any text output; no report was produced",
+      issueKey: issueKey("no-output"),
+    }
+  }
+}
+
 /**
  * Deterministic-first triage with optional bounded coordinator model escalation.
  * Hard invariants enforced in code:
@@ -492,36 +554,66 @@ export async function triageFollowUpEvent(
   options: { model?: TriageModel; signal?: AbortSignal } = {},
 ): Promise<TriageDecision> {
   const detail = buildRunExecutionDetail(input)
+  const details = detail ? { detail } : {}
+  const failed = input.status === "failed" || input.status === "interrupted"
+  const everyRun = input.sourceKind === "schedule" && input.deliveryPolicy === "every_run"
 
-  // 1. User previously stopped/dismissed this exact issue -> keep quiet unless it's an explicit every_run schedule report.
-  if (input.issueKey && input.stoppedIssueKeys?.includes(input.issueKey) && !(input.sourceKind === "schedule" && input.deliveryPolicy === "every_run")) {
+  async function modelDecision(fallbackSummary: string): Promise<TriageDecision | undefined> {
+    if (!options.model) return
+    try {
+      const evidence = input.status === "attention"
+        ? {
+            question: input.pendingQuestionText,
+            verifiedCrossWorkerEvidence: input.crossWorkerMatches,
+            relatedSeparateRefs: input.relatedSeparateRefs,
+          }
+        : {
+            status: input.status,
+            deliveryPolicy: input.deliveryPolicy,
+            outputText: boundSummaryText(input.outputText.trim(), 6000),
+            ...(failed ? { error: input.error, lastSuccessAt: input.lastSuccessAt, repeatedErrorCount: input.repeatedErrorCount } : {}),
+          }
+      const raw = await options.model({
+        kind: "follow_up_triage",
+        sourceKind: input.sourceKind,
+        sourceTitle: input.sourceTitle,
+        ...evidence,
+        prStatusNote: input.prStatusNote,
+      }, options.signal)
+      const parsed = parseModelDecision(raw, fallbackSummary, input)
+      if (parsed) return { ...parsed, ...details }
+    } catch {
+      // A cancelled decision must not trigger deterministic delivery.
+      options.signal?.throwIfAborted()
+    }
+  }
+
+  if (input.issueKey && input.stoppedIssueKeys?.includes(input.issueKey) && !everyRun) {
     return {
       kind: "record_quietly",
       summary: input.error || summarizeCompletedRunOutput(input) || "Repeated signal suppressed after user stop.",
-      ...(detail ? { detail } : {}),
+      ...details,
       reason: "User explicitly stopped this issue",
       issueKey: input.issueKey,
     }
   }
 
-  // 2. Native tool approval requests ALWAYS belong to the user (never auto-approved by triage).
   if (input.hasPendingApproval) {
     return {
       kind: "ask_human",
       summary: input.pendingQuestionText || `Execution session "${input.sourceTitle}" is waiting for permission approval.`,
-      ...(detail ? { detail } : {}),
+      ...details,
       reason: "Explicit permission request requires human approval",
       issueKey: input.issueKey,
     }
   }
 
-  // 3. Consecutive overlap skips: single skip is quiet history; repeated skips causing missed delivery merge into one issue.
   if (input.status === "skipped") {
     if ((input.consecutiveSkips ?? 1) >= 2) {
       return {
         kind: "deliver_result",
         summary: `Scheduled task "${input.sourceTitle}" was skipped ${input.consecutiveSkips} consecutive times because a previous run is still active.${input.lastSuccessAt ? ` Last successful run: ${input.lastSuccessAt}.` : ""}`,
-        ...(detail ? { detail } : {}),
+        ...details,
         reason: "Consecutive overlap skips caused missed scheduled delivery",
         issueKey: input.issueKey ?? `skip:${input.workspaceId}:${input.sourceId}`,
       }
@@ -529,84 +621,44 @@ export async function triageFollowUpEvent(
     return {
       kind: "record_quietly",
       summary: input.error || "Skipped overlapping scheduled run.",
-      ...(detail ? { detail } : {}),
+      ...details,
       reason: "Single overlap skip recorded in history",
       issueKey: input.issueKey,
     }
   }
 
-  // 4. Execution failures / interruptions: NEVER report as "no risk" or silence to record_quietly.
-  if (input.status === "failed" || input.status === "interrupted") {
-    const fallbackFailure = buildFailureSummary(input)
-    if (options.model) {
-      try {
-        const raw = await options.model({
-          kind: "follow_up_triage",
-          sourceKind: input.sourceKind,
-          sourceTitle: input.sourceTitle,
-          status: input.status,
-          deliveryPolicy: input.deliveryPolicy,
-          error: input.error,
-          outputText: boundSummaryText(input.outputText.trim(), 6000),
-          lastSuccessAt: input.lastSuccessAt,
-          repeatedErrorCount: input.repeatedErrorCount,
-          prStatusNote: input.prStatusNote,
-        }, options.signal)
-        const parsed = parseModelDecision(raw, fallbackFailure, input)
-        if (parsed) {
-          const safeKind = parsed.kind === "ask_human" || parsed.kind === "create_ticket" ? parsed.kind : "deliver_result"
-          return {
-            ...parsed,
-            kind: safeKind,
-            ...(detail ? { detail } : {}),
-            issueKey: parsed.issueKey ?? input.issueKey,
-          }
-        }
-      } catch {
-        options.signal?.throwIfAborted()
-        // Model unavailable: fall back to deterministic failure summary below.
+  if (failed) {
+    const summary = buildFailureSummary(input)
+    const decision = await modelDecision(summary)
+    if (decision) {
+      return {
+        ...decision,
+        kind: decision.kind === "ask_human" || decision.kind === "create_ticket" ? decision.kind : "deliver_result",
+        issueKey: decision.issueKey ?? input.issueKey,
       }
     }
     return {
       kind: "deliver_result",
-      summary: fallbackFailure,
-      ...(detail ? { detail } : {}),
+      summary,
+      ...details,
       reason: "Incomplete or failed execution must surface clearly",
       issueKey: input.issueKey,
     }
   }
 
-  // 5. Blocked Worker with a pending question: check verified cross-Worker evidence first!
   if (input.status === "attention" && input.pendingQuestionText) {
     if (input.crossWorkerMatches?.length) {
       const cited = input.crossWorkerMatches.map(match =>
         `From session "${match.title}" (${match.sessionId}, ${match.prRef.owner}/${match.prRef.repo}#${match.prRef.number}): ${match.summary.slice(0, 600)}`,
       ).join("\n")
-      if (options.model) {
-        try {
-          const raw = await options.model({
-            kind: "follow_up_triage",
-            sourceKind: input.sourceKind,
-            sourceTitle: input.sourceTitle,
-            question: input.pendingQuestionText,
-            verifiedCrossWorkerEvidence: input.crossWorkerMatches,
-            relatedSeparateRefs: input.relatedSeparateRefs,
-            prStatusNote: input.prStatusNote,
-          }, options.signal)
-          const parsed = parseModelDecision(raw, input.pendingQuestionText, input)
-          if (parsed) return { ...parsed, ...(detail ? { detail } : {}) }
-        } catch {
-          options.signal?.throwIfAborted()
-          // Graceful degradation: fall back to deterministic cross-worker handling below.
-        }
-      }
-      // Deterministic safe supplementation when exact repo/PR + objective match exists and no product choice is asked.
+      const decision = await modelDecision(input.pendingQuestionText)
+      if (decision) return decision
       const needsProductDecision = /(?:product|design|prefer|choose|which\s+option|trade-?off|取舍|产品|希望按|选哪|还是按)/iu.test(input.pendingQuestionText)
       if (!needsProductDecision) {
         return {
           kind: "supplement_worker",
           summary: `Supplemented "${input.sourceTitle}" with verified context from ${input.crossWorkerMatches.map(m => `${m.prRef.owner}/${m.prRef.repo}#${m.prRef.number}`).join(", ")}.`,
-          ...(detail ? { detail } : {}),
+          ...details,
           supplementText: `Verified context from another Worker on the same PR and objective:\n${cited}`,
           reason: "Verified cross-Worker evidence answers the factual blocker",
           issueKey: input.issueKey,
@@ -615,7 +667,7 @@ export async function triageFollowUpEvent(
       return {
         kind: "ask_human",
         summary: `${input.pendingQuestionText}\n\nVerified context:\n${cited}`,
-        ...(detail ? { detail } : {}),
+        ...details,
         reason: "Product or policy decision requires human choice",
         issueKey: input.issueKey,
       }
@@ -623,214 +675,65 @@ export async function triageFollowUpEvent(
     return {
       kind: "ask_human",
       summary: input.pendingQuestionText,
-      ...(detail ? { detail } : {}),
+      ...details,
       reason: "Worker asked a question requiring human input",
       issueKey: input.issueKey,
     }
   }
 
-  // 5b. Sustained silent stall on a running ordinary Worker without a pending question or approval.
   if (input.status === "attention") {
     const stallDetail = input.error?.trim() || "No new progress events were recorded across consecutive periodic checks."
     return {
       kind: "ask_human",
       summary: `"${input.sourceTitle}" appears stalled: ${stallDetail}`,
-      ...(detail ? { detail } : {}),
+      ...details,
       reason: "Worker showed no progress across consecutive periodic checks",
       issueKey: input.issueKey ?? `stall:${input.workspaceId}:${input.sourceId}`,
       options: ["Open execution session to inspect", "Continue waiting", "Stop following this stall alert"],
     }
   }
 
-  // 6. Completed runs / turns
+  const notice = missingReport(input, detail)
+  if (notice) return notice
+
   const trimmedOutput = input.outputText.trim()
-  const prSuffix = input.prStatusNote ? `\n\nPR status: ${input.prStatusNote}` : ""
-
-  if (input.evidenceDeleted) {
-    const deletedSummary = `"${input.sourceTitle}" finished, but its execution session was deleted so the original output is no longer available.${prSuffix}`
-    if (input.sourceKind === "session") {
-      return {
-        kind: "record_quietly",
-        summary: deletedSummary.slice(0, 1000),
-        reason: "Execution session was confirmed deleted",
-      }
-    }
-    return {
-      kind: input.deliveryPolicy === "every_run" ? "deliver_result" : "record_quietly",
-      summary: deletedSummary.slice(0, 1000),
-      reason: "Execution session was confirmed deleted; surfaced clearly instead of reporting empty output",
-      issueKey: input.issueKey ?? `deleted:${input.workspaceId}:${input.sourceId}:${input.runKey}`,
-    }
-  }
-
-  if (input.evidenceIncomplete) {
-    const partialHighlight = trimmedOutput ? clipClause(extractUniqueSentences(trimmedOutput).slice(-2).join(" ") || trimmedOutput, 220) : ""
-    const incompleteSummary = partialHighlight
-      ? `Partial output captured for "${input.sourceTitle}" (full transcript exceeded read limit; final conclusion is unconfirmed — open the original execution session to verify): ${partialHighlight}${prSuffix}`
-      : `"${input.sourceTitle}" finished, but its full turn transcript could not be read completely. Open the original execution session to inspect the complete output.${prSuffix}`
-    if (input.sourceKind === "session") {
-      return {
-        kind: "record_quietly",
-        reportDelivered: false,
-        summary: incompleteSummary.slice(0, 1000),
-        ...(detail ? { detail } : {}),
-        reason: "Ordinary session transcript was only partially read; preserved link to original session",
-      }
-    }
-    return {
-      kind: "deliver_result",
-      reportDelivered: false,
-      summary: incompleteSummary.slice(0, 1000),
-      ...(detail ? { detail } : {}),
-      reason: "Scheduled turn transcript was incomplete; surfaced with link to original session instead of treating as empty/clean",
-      issueKey: input.issueKey ?? `partial:${input.workspaceId}:${input.sourceId}:${input.runKey}`,
-    }
-  }
-
-  // Guard against treating opening acknowledgements, progress commentary, or partial milestones
-  // as a delivered formal report when no final conclusion was produced.
-  if (input.outputSource === "ack" || input.outputSource === "commentary") {
-    const stageLabel = input.outputSource === "ack" ? "an opening acknowledgement" : "progress commentary"
-    const missingConclusionSummary = `"${input.sourceTitle}" finished, but only ${stageLabel} was recorded and no formal final conclusion was produced. Open the original execution session to inspect the full log.${prSuffix}`
-    if (input.sourceKind === "session") {
-      return {
-        kind: "record_quietly",
-        reportDelivered: false,
-        summary: missingConclusionSummary.slice(0, 1000),
-        ...(detail ? { detail } : {}),
-        reason: `Ordinary session turn ended with only ${stageLabel} and no formal final conclusion`,
-      }
-    }
-    return {
-      kind: "deliver_result",
-      reportDelivered: false,
-      summary: missingConclusionSummary.slice(0, 1000),
-      ...(detail ? { detail } : {}),
-      reason: `Scheduled run ended with only ${stageLabel} and no formal final conclusion`,
-      issueKey: input.issueKey ?? `no-final:${input.workspaceId}:${input.sourceId}:${input.runKey}`,
-    }
-  }
-
-  if (input.outputSource === "milestone") {
-    const milestoneHighlight = clipClause(extractUniqueSentences(trimmedOutput).slice(-2).join(" ") || trimmedOutput, 220)
-    const milestoneSummary = `"${input.sourceTitle}" finished with only an intermediate milestone and no formal final conclusion (open the original execution session to verify): ${milestoneHighlight}${prSuffix}`
-    if (input.sourceKind === "session") {
-      return {
-        kind: "record_quietly",
-        reportDelivered: false,
-        summary: milestoneSummary.slice(0, 1000),
-        ...(detail ? { detail } : {}),
-        reason: "Ordinary session turn ended with only an intermediate milestone and no formal final conclusion",
-      }
-    }
-    return {
-      kind: "deliver_result",
-      reportDelivered: false,
-      summary: milestoneSummary.slice(0, 1000),
-      ...(detail ? { detail } : {}),
-      reason: "Scheduled run ended with only an intermediate milestone and no formal final conclusion",
-      issueKey: input.issueKey ?? `milestone-only:${input.workspaceId}:${input.sourceId}:${input.runKey}`,
-    }
-  }
-
-  // A completed scheduled run that produced no assistant text at all: keep the explicit notice and the link to
-  // the original session, but never count it as a delivered report.
-  if (!trimmedOutput && input.sourceKind === "schedule") {
-    return {
-      kind: "deliver_result",
-      reportDelivered: false,
-      summary: `Run completed with no text output.${prSuffix}`,
-      reason: "Scheduled run completed without any text output; no report was produced",
-      issueKey: input.issueKey ?? `no-output:${input.workspaceId}:${input.sourceId}:${input.runKey}`,
-    }
-  }
 
   const distilledSummary = summarizeCompletedRunOutput(input)
 
-  // Ordinary session normal completion: record quietly by default unless model/evidence indicates a concrete actionable issue.
   if (input.sourceKind === "session") {
     return {
       kind: "record_quietly",
       summary: distilledSummary,
-      ...(detail ? { detail } : {}),
+      ...details,
       reason: "Ordinary session turn completed normally; recorded for on-demand query",
     }
   }
 
-  // Schedule completed run: apply user's delivery policy.
-  if (input.deliveryPolicy === "every_run") {
-    if (options.model) {
-      try {
-        const raw = await options.model({
-          kind: "follow_up_triage",
-          sourceKind: "schedule",
-          sourceTitle: input.sourceTitle,
-          status: input.status,
-          deliveryPolicy: input.deliveryPolicy,
-          outputText: boundSummaryText(trimmedOutput, 6000),
-          prStatusNote: input.prStatusNote,
-        }, options.signal)
-        const parsed = parseModelDecision(raw, distilledSummary, input)
-        if (parsed) {
-          return {
-            ...parsed,
-            kind: parsed.kind === "record_quietly" ? "deliver_result" : parsed.kind,
-            ...(detail ? { detail } : {}),
-          }
-        }
-      } catch {
-        options.signal?.throwIfAborted()
-        // Model unavailable: deliver deterministic SA summary so every_run never silently drops.
-      }
-    }
-    return {
-      kind: "deliver_result",
-      summary: distilledSummary,
-      ...(detail ? { detail } : {}),
-      reason: "Scheduled delivery policy is every_run",
-      issueKey: input.issueKey,
-    }
-  }
-
-  // exceptions_only schedule: clean/no-change runs stay quiet without model calls; potential anomalies invoke triage model if available.
-  if (!input.outputTruncated && looksCleanNoRisk(trimmedOutput)) {
+  if (!everyRun && !input.outputTruncated && looksCleanNoRisk(trimmedOutput)) {
     return {
       kind: "record_quietly",
       summary: distilledSummary,
-      ...(detail ? { detail } : {}),
+      ...details,
       reason: "No anomalies detected under exceptions_only policy",
     }
   }
 
-  if (options.model) {
-    try {
-      const raw = await options.model({
-        kind: "follow_up_triage",
-        sourceKind: "schedule",
-        sourceTitle: input.sourceTitle,
-        status: input.status,
-        deliveryPolicy: input.deliveryPolicy,
-        outputText: boundSummaryText(trimmedOutput, 6000),
-        prStatusNote: input.prStatusNote,
-      }, options.signal)
-      const parsed = parseModelDecision(raw, distilledSummary, input)
-      if (parsed) return { ...parsed, ...(detail ? { detail } : {}) }
-    } catch {
-      options.signal?.throwIfAborted()
-      // Model unavailable: surface the anomaly deterministically so real issues are never missed.
-    }
+  const decision = await modelDecision(distilledSummary)
+  if (decision) {
+    return everyRun && decision.kind === "record_quietly" ? { ...decision, kind: "deliver_result" } : decision
   }
-
   return {
     kind: "deliver_result",
     summary: distilledSummary,
-    ...(detail ? { detail } : {}),
-    reason: "Potential finding detected under exceptions_only policy",
-    issueKey: input.issueKey ?? `finding:${input.workspaceId}:${input.sourceId}:${computeEvidenceVersion([trimmedOutput.slice(0, 300)])}`,
+    ...details,
+    reason: everyRun ? "Scheduled delivery policy is every_run" : "Potential finding detected under exceptions_only policy",
+    issueKey: everyRun
+      ? input.issueKey
+      : input.issueKey ?? `finding:${input.workspaceId}:${input.sourceId}:${computeEvidenceVersion([trimmedOutput.slice(0, 300)])}`,
   }
 }
 
-export interface CoordinatorTriageModelDeps {
+interface CoordinatorTriageModelDeps {
   superStore: Pick<SuperStateStore, "get">
   sessionDefaults?: Pick<SessionDefaultsStore, "getForUser">
   providers: () => { id: string; name: string; template?: string }[]

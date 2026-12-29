@@ -5,18 +5,29 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use windows::Win32::System::Services::*;
 use windows::core::{PCWSTR, PWSTR};
 
-use super::{SERVICE_NAME, broker, error, wide};
+use super::{MAINTENANCE_SERVICE_NAME, SERVICE_NAME, broker, error, maintenance, wide};
+
+// Each executable dispatches exactly one SERVICE_WIN32_OWN_PROCESS service.
+// SCM control callbacks and the blocking dispatcher share that process's state.
 
 static STOP: AtomicBool = AtomicBool::new(false);
 static FAILURE: Mutex<Option<String>> = Mutex::new(None);
 
 pub(super) fn run() -> io::Result<()> {
+    dispatch(SERVICE_NAME, desktop_main)
+}
+
+pub(super) fn run_maintenance() -> io::Result<()> {
+    dispatch(MAINTENANCE_SERVICE_NAME, maintenance_main)
+}
+
+fn dispatch(name: &str, entry: unsafe extern "system" fn(u32, *mut PWSTR)) -> io::Result<()> {
     STOP.store(false, Ordering::Release);
-    let mut name = wide(SERVICE_NAME);
+    let mut name = wide(name);
     let table = [
         SERVICE_TABLE_ENTRYW {
             lpServiceName: PWSTR(name.as_mut_ptr()),
-            lpServiceProc: Some(service_main),
+            lpServiceProc: Some(entry),
         },
         SERVICE_TABLE_ENTRYW::default(),
     ];
@@ -29,15 +40,33 @@ pub(super) fn run() -> io::Result<()> {
     Ok(())
 }
 
-unsafe extern "system" fn service_main(_: u32, _: *mut PWSTR) {
+unsafe extern "system" fn desktop_main(_: u32, _: *mut PWSTR) {
+    service_main(SERVICE_NAME, "desktop service panicked", |ready| {
+        broker::serve(&STOP, ready)
+    });
+}
+
+unsafe extern "system" fn maintenance_main(_: u32, _: *mut PWSTR) {
+    service_main(
+        MAINTENANCE_SERVICE_NAME,
+        "maintenance service panicked",
+        |ready| maintenance::serve(&STOP, ready),
+    );
+}
+
+fn service_main(
+    name: &str,
+    panic_message: &str,
+    serve: impl FnOnce(&dyn Fn() -> io::Result<()>) -> io::Result<()> + std::panic::UnwindSafe,
+) {
     let result = std::panic::catch_unwind(|| {
-        let name = wide(SERVICE_NAME);
+        let name = wide(name);
         // SAFETY: The service name is null terminated and the callback is static.
         let handle =
             unsafe { RegisterServiceCtrlHandlerExW(PCWSTR(name.as_ptr()), Some(control), None) }
                 .map_err(error)?;
         report(handle, SERVICE_START_PENDING, 0)?;
-        let result = broker::serve(&STOP, || report(handle, SERVICE_RUNNING, 0));
+        let result = serve(&|| report(handle, SERVICE_RUNNING, 0));
         let code = if result.is_ok() { 0 } else { 1066 };
         report(handle, SERVICE_STOPPED, code)?;
         result
@@ -45,7 +74,7 @@ unsafe extern "system" fn service_main(_: u32, _: *mut PWSTR) {
     let failure = match result {
         Ok(Ok(())) => None,
         Ok(Err(error)) => Some(error.to_string()),
-        Err(_) => Some("desktop service panicked".into()),
+        Err(_) => Some(panic_message.into()),
     };
     *FAILURE.lock() = failure;
 }

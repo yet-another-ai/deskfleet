@@ -7,11 +7,10 @@ import { setTimeout as delay } from "node:timers/promises"
 import test from "node:test"
 import { HttpError } from "@deskfleet/client/request-diagnostics"
 import type { AgentActor } from "@deskfleet/protocol/agent"
-import { eventually, makeAcpToolBackend, openHarness } from "../fixtures/follow-up-harness.ts"
+import { eventually, makeAcpToolBackend, openHarness, openTestFollowUpStore } from "../fixtures/follow-up-harness.ts"
 import type { SchedulePrivateEvent, ScheduleRun, ScheduledTask } from "@deskfleet/protocol/schedule"
 import { classifyJournalReadError } from "./follow-up-evidence.ts"
 import type { FollowUpRunsPage } from "@deskfleet/protocol/super-agent-follow-up"
-import { MemoryFollowUpStore } from "./follow-up-store.ts"
 import type { SuperSnapshot } from "@deskfleet/protocol/super-agent"
 import { looksCleanNoRisk } from "./triage.ts"
 
@@ -238,8 +237,7 @@ test("R2 11-P1: late run_started retrying after run_finished never downgrades de
   const project = join(dir, "repo")
   await mkdir(project, { recursive: true })
 
-  // Also directly verify monotonic run-state guard on MemoryFollowUpStore!
-  const mem = new MemoryFollowUpStore()
+  const mem = await openTestFollowUpStore(t)
   await mem.upsertRun({
     userId: "u1", workspaceId: "ws1", sourceKind: "schedule", sourceId: "s1", runKey: "run:r1",
     scheduleId: "s1", scheduleTitle: "Digest", runId: "r1", sessionId: "sess-1", turnId: "turn-1",

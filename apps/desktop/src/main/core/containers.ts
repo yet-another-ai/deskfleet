@@ -59,11 +59,6 @@ import { provideSpeech } from "./speech.ts"
 import { provideUpdates } from "./updates.ts"
 import { provideWindowsDesktopService } from "./windows-desktop-service.ts"
 
-export const DESKTOP_MAIN_PLUGIN_BOUNDARY: PluginBoundary = {
-  corePrivateKeys: DESKTOP_MAIN_CORE_PRIVATE_KEYS,
-  systemSdkKeys: DESKTOP_MAIN_SYSTEM_SDK_KEYS,
-}
-
 function pickKeys<U extends Record<string, ProvidedKey<string, any, any>>>(units: U, names: readonly (keyof U)[]): Partial<U> {
   const picked: Partial<U> = {}
   for (const name of names) picked[name] = units[name]
@@ -321,5 +316,3 @@ export function createDesktopAccountContainer(options: DesktopAccountContainerOp
     dispose: () => dispose(container),
   }
 }
-
-export type DesktopAccountContainerHandle = ReturnType<typeof createDesktopAccountContainer>

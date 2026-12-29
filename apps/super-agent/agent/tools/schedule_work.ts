@@ -1,5 +1,6 @@
 import { defineTool } from "eve/tools"
 import { id, object, operationId, tools } from "../lib/coordinator.ts"
+import { requireHuman } from "../lib/work-control.ts"
 
 export default defineTool({
   description: "Create one recurring job at local HH:mm in an IANA time zone. Omit weekdays for daily. Use Sunday=0 through Saturday=6. Requires a current human request. Runs start in new worktrees.",
@@ -16,9 +17,7 @@ export default defineTool({
     },
   },
   async execute({ machineId, workspaceId, provider, baseBranch, prompt, title, time, timeZone, weekdays, notifyOn }, ctx) {
-    if (!ctx.session.auth.current?.attributes.userRequestHash || ctx.session.auth.steeredBy?.length) {
-      throw new Error("Ask the user to confirm the recurring job in a separate message")
-    }
+    requireHuman(ctx.session, "Ask the user to confirm the recurring job in a separate message")
     const trigger = weekdays ? { kind: "weekly", time, timeZone, weekdays } : { kind: "daily", time, timeZone }
     const target = { kind: "new", provider, context: "worktree", ...(baseBranch !== undefined && { baseBranch }) }
     const schedule = { title, prompt, enabled: true, target, trigger, notifyOn }

@@ -87,13 +87,17 @@ test("follows queue events and reports when every transfer finishes", async () =
 })
 
 test("collapses through the window API and closes the native window", async () => {
-  const { view, api } = setup()
+  const { view, api, update } = setup()
   await flushPromises()
   await view.get('[data-testid="file-transfer-mini-toggle"]').trigger("click")
   await flushPromises()
   expect(api.setCollapsed).toHaveBeenCalledWith(true)
   expect(view.get('[data-testid="file-transfer-mini"]').attributes("data-collapsed")).toBe("true")
   expect(view.find('[data-transfer-id="transfer-1"]').exists()).toBe(false)
+  expect(view.get("progress").attributes("value")).toBe("50")
+  update([{ ...transferring, state: "failed" }])
+  await flushPromises()
+  expect(view.find("progress").exists()).toBe(false)
   await view.get('[data-testid="file-transfer-mini-toggle"]').trigger("click")
   await flushPromises()
   expect(api.setCollapsed).toHaveBeenLastCalledWith(false)

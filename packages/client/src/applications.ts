@@ -19,8 +19,6 @@ export interface OpenWorkspaceRequest {
   directoryIndex?: number
 }
 
-export const APPLICATIONS_CHANNEL = "deskfleet:applications"
-
 /** Client-owned integration; absent in the Web host and never forwarded to a peer. */
 export interface LocalApplicationsApi {
   scan(): Promise<LocalApplication[]>

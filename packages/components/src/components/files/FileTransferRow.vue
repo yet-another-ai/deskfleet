@@ -2,6 +2,7 @@
 import { ArrowLeft, ArrowRight, File, Folder, RotateCcw, X } from "@lucide/vue"
 import { computed } from "vue"
 import { useI18n } from "vue-i18n"
+import FileTransferProgress from "./FileTransferProgress.vue"
 import type { FileConflict, FileTransfer } from "@deskfleet/client/files"
 import ErrorNotice from "../common/ErrorNotice.vue"
 import { fileTransferBarValue, fileTransferByteSummary, fileTransferPercent, fileTransferSpeed } from "../../services/file-transfer.ts"
@@ -26,7 +27,6 @@ const direction = computed(() => props.task.source.target.kind === "local" ? Arr
 const directionLabel = computed(() => t(props.task.source.target.kind === "local" ? "files.send" : "files.receive"))
 const retryable = computed(() => ["failed", "cancelled"].includes(props.task.state))
 const cancellable = computed(() => !["completed", "conflict"].includes(props.task.state) && !retryable.value)
-const dangerProgress = computed(() => ["failed", "cancelled"].includes(props.task.state))
 </script>
 
 <template>
@@ -45,19 +45,7 @@ const dangerProgress = computed(() => ["failed", "cancelled"].includes(props.tas
       </button>
     </div>
     <div class="mt-1.5 flex items-center gap-2 pl-[1.375rem]">
-      <progress
-        v-if="barValue !== undefined"
-        class="transfer-progress h-1 flex-1"
-        :class="dangerProgress && 'transfer-progress-danger'"
-        max="100"
-        :value="barValue"
-        :aria-label="task.name"
-        role="progressbar"
-        :aria-valuenow="barValue"
-        aria-valuemin="0"
-        aria-valuemax="100"
-      />
-      <div v-else class="transfer-progress-track h-1 flex-1" aria-hidden="true"><div class="transfer-progress-waiting" /></div>
+      <FileTransferProgress :value="barValue" :label="task.name" :danger="retryable" />
       <span class="shrink-0 text-[10.5px] tabular-nums text-ui-text-muted">{{ byteSummary }}</span>
       <span class="w-14 shrink-0 text-right text-[10.5px] tabular-nums text-ui-text-muted">{{ speed }}</span>
     </div>
@@ -70,68 +58,3 @@ const dangerProgress = computed(() => ["failed", "cancelled"].includes(props.tas
     <ErrorNotice v-else-if="retryable && task.error" :error="task.error" class="mt-2" />
   </li>
 </template>
-
-<style scoped>
-.transfer-progress {
-  appearance: none;
-  border: 0 solid;
-  overflow: clip;
-  border-radius: 999px;
-  inline-size: 100%;
-  background: var(--ui-color-hover, color-mix(in srgb, currentColor 12%, transparent));
-}
-
-.transfer-progress::-webkit-progress-bar {
-  background: transparent;
-}
-
-.transfer-progress::-webkit-progress-value {
-  background: var(--ui-color-accent);
-  border-radius: 999px;
-  transition: inline-size 0.3s ease;
-}
-
-.transfer-progress::-moz-progress-bar {
-  background: var(--ui-color-accent);
-  border-radius: 999px;
-}
-
-.transfer-progress-danger::-webkit-progress-value,
-.transfer-progress-danger::-moz-progress-bar {
-  background: var(--ui-color-danger);
-}
-
-.transfer-progress-track {
-  overflow: hidden;
-  border-radius: 999px;
-  background: var(--ui-color-hover, color-mix(in srgb, currentColor 12%, transparent));
-  container-type: inline-size;
-}
-
-.transfer-progress-waiting {
-  inline-size: 35%;
-  block-size: 100%;
-  border-radius: inherit;
-  background: var(--ui-color-accent);
-  animation: transfer-progress-indeterminate 1.4s infinite linear;
-}
-
-@keyframes transfer-progress-indeterminate {
-  from {
-    translate: -100%;
-  }
-  to {
-    translate: 100cqi;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .transfer-progress::-webkit-progress-value {
-    transition: none;
-  }
-
-  .transfer-progress-waiting {
-    animation-duration: 10s;
-  }
-}
-</style>

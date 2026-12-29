@@ -8,7 +8,6 @@ import {
   feedbackDedupeHash,
   feedbackFinalLogicalId,
   feedbackMilestoneId,
-  feedbackToolActivityId,
   feedbackWorkerActivityId,
   parseSuperWorkerReport,
   SUPER_FEEDBACK_ACK_MAX_TEXT,
@@ -31,7 +30,7 @@ import {
   deterministicReportKey,
   ensureTurnOutput,
   extractAcpChunkMeta,
-  safeToolLabel,
+  workerActivityItem,
 } from "./worker-projection.ts"
 import { activeTurn, type SuperEventProjectionFeedback, type SuperWorkers } from "./worker.ts"
 
@@ -119,57 +118,19 @@ function applyBoundWorkerAcpEvent(params: {
     && item.sessionId === event.sessionId
     && item.turnId === turnId)
 
-  if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") {
-    attribution.closeAnonActivitySegment(event.sessionId, turnId, eventSeq)
-    const toolCallId = update.toolCallId || `seq-${event.seq}`
-    const status = update.status === "completed" ? "completed"
-      : update.status === "failed" ? "failed"
-        : "in_progress"
-    const label = safeToolLabel(update)
-    hub.upsertItem(uid, bound.room.workspaceId, {
-      itemId: feedbackToolActivityId(event.sessionId, turnId, toolCallId),
-      kind: "activity",
-      sourceMessageId: bound.sourceMessageId,
-      revision: bound.revision,
-      ticketId: bound.ticket.id,
-      sessionId: event.sessionId,
-      ...(bound.intent.inputId ? { inputId: bound.intent.inputId } : {}),
-      turnId,
-      text: label || "Running tool",
-      ...(!label && update.sessionUpdate === "tool_call_update" ? { updateOnly: true } : {}),
-      activityKind: "tool",
-      activityStatus: status,
-      status: status === "in_progress" ? "streaming" : "completed",
-      createdAt: event.createdAt,
-      updatedAt: event.createdAt,
-    })
-    return !!openStreamingPublic
+  const context = {
+    sourceMessageId: bound.sourceMessageId,
+    revision: bound.revision,
+    ticketId: bound.ticket.id,
+    sessionId: event.sessionId,
+    ...(bound.intent.inputId ? { inputId: bound.intent.inputId } : {}),
+    turnId,
+    createdAt: event.createdAt,
   }
-
-  if (update.sessionUpdate === "plan") {
+  if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update" || update.sessionUpdate === "plan") {
     attribution.closeAnonActivitySegment(event.sessionId, turnId, eventSeq)
-    const summary = update.entries
-      .map(entry => entry.content.trim())
-      .filter(Boolean)
-      .slice(0, 5)
-      .join(" · ")
-    if (summary) {
-      hub.upsertItem(uid, bound.room.workspaceId, {
-        itemId: feedbackWorkerActivityId(event.sessionId, turnId, "plan"),
-        kind: "activity",
-        sourceMessageId: bound.sourceMessageId,
-        revision: bound.revision,
-        ticketId: bound.ticket.id,
-        sessionId: event.sessionId,
-        ...(bound.intent.inputId ? { inputId: bound.intent.inputId } : {}),
-        turnId,
-        text: boundFeedbackText(summary, SUPER_FEEDBACK_ACTIVITY_MAX_TEXT).text,
-        activityKind: "plan",
-        status: "completed",
-        createdAt: event.createdAt,
-        updatedAt: event.createdAt,
-      })
-    }
+    const item = workerActivityItem(update, event.seq, context)
+    if (item) hub.upsertItem(uid, bound.room.workspaceId, item)
     return !!openStreamingPublic
   }
 
@@ -179,59 +140,31 @@ function applyBoundWorkerAcpEvent(params: {
       attribution.closeAnonActivitySegment(event.sessionId, turnId, eventSeq)
       return true
     }
-    if (meta.purpose === "final_answer" || meta.phase === "final_answer") {
-      attribution.closeAnonActivitySegment(event.sessionId, turnId, eventSeq)
-      const logicalId = feedbackFinalLogicalId(event.sessionId, turnId)
-      if (!attribution.consumeCommittedChunk(event.sessionId, event.seq, logicalId)) {
-        hub.appendDelta(uid, bound.room.workspaceId, {
-          itemId: logicalId,
-          kind: "final_preview",
-          sourceMessageId: bound.sourceMessageId,
-          revision: bound.revision,
-          delta: update.content.text,
-          status: "streaming",
-          ticketId: bound.ticket.id,
-          sessionId: event.sessionId,
-          ...(bound.intent.inputId ? { inputId: bound.intent.inputId } : {}),
-          turnId,
-          ...(meta.messageId ? { messageId: meta.messageId } : {}),
-          logicalId,
-          createdAt: event.createdAt,
-        })
-      }
-      return !!openStreamingPublic
-    }
-    if (meta.phase === "commentary" || meta.purpose === "activity") {
+    const final = meta.purpose === "final_answer" || meta.phase === "final_answer"
+    const commentary = meta.phase === "commentary" || meta.purpose === "activity"
+    if (final || meta.messageId) attribution.closeAnonActivitySegment(event.sessionId, turnId, eventSeq)
+    if (final || commentary) {
       let itemId: string
-      if (meta.messageId) {
-        attribution.closeAnonActivitySegment(event.sessionId, turnId, eventSeq)
+      if (final) {
+        itemId = feedbackFinalLogicalId(event.sessionId, turnId)
+      } else if (meta.messageId) {
         itemId = feedbackWorkerActivityId(event.sessionId, turnId, `msg:${meta.messageId}`)
       } else {
         const previewed = attribution.previewedItemForSeq(event.sessionId, event.seq)
-        const segKey = eventSeq !== undefined
-          ? attribution.resolveAnonActivitySegment(event.sessionId, turnId, eventSeq)
-          : `seq:${event.seq}`
+        const segKey = attribution.resolveAnonActivitySegment(event.sessionId, turnId, eventSeq)
         itemId = previewed ?? feedbackWorkerActivityId(event.sessionId, turnId, segKey)
       }
       if (!attribution.consumeCommittedChunk(event.sessionId, event.seq, itemId)) {
         hub.appendDelta(uid, bound.room.workspaceId, {
+          ...context,
           itemId,
-          kind: "activity",
-          sourceMessageId: bound.sourceMessageId,
-          revision: bound.revision,
           delta: update.content.text,
           status: "streaming",
-          ticketId: bound.ticket.id,
-          sessionId: event.sessionId,
-          ...(bound.intent.inputId ? { inputId: bound.intent.inputId } : {}),
-          turnId,
           ...(meta.messageId ? { messageId: meta.messageId } : {}),
-          activityKind: "commentary",
-          createdAt: event.createdAt,
+          ...(final ? { kind: "final_preview", logicalId: itemId } : { kind: "activity", activityKind: "commentary" }),
         })
       }
-    } else if (meta.messageId) {
-      attribution.closeAnonActivitySegment(event.sessionId, turnId, eventSeq)
+      if (final) return !!openStreamingPublic
     }
     return Boolean(openStreamingPublic && (!openStreamingPublic.messageId || meta.messageId !== openStreamingPublic.messageId))
   }
@@ -340,7 +273,7 @@ export function createCoordinatorPublicPublisher(params: {
   track: (job: Promise<void>) => void
 }): (message: SuperCoordinatorPublicMessage) => void {
   const { uid, workspaceId, sourceMessageId, revision, signal, hub, persistItem, track } = params
-  const ackBuffers = new Map<string, string>()
+  const buffers = new Map<string, string>()
   let ackPersisted = false
   return message => {
     if (signal.aborted) return
@@ -376,80 +309,34 @@ export function createCoordinatorPublicPublisher(params: {
       return
     }
 
-    if (message.purpose === "ack") {
-      const itemId = feedbackAckId(sourceMessageId, revision)
-      if (message.delta) {
-        const next = (ackBuffers.get(itemId) ?? "") + message.text
-        ackBuffers.set(itemId, next)
-        hub.appendDelta(uid, workspaceId, {
-          itemId,
-          kind: "ack",
-          sourceMessageId,
-          revision,
-          delta: message.text,
-          status: message.done ? "completed" : "streaming",
-          createdAt: now,
-        })
-        if (!message.done) return
-      }
-      const rawText = (message.delta ? ackBuffers.get(itemId) ?? "" : message.text).trim()
-      if (!rawText || ackPersisted) return
-      ackPersisted = true
-      const bounded = boundFeedbackText(rawText, SUPER_FEEDBACK_ACK_MAX_TEXT)
-      const item: SuperFeedbackItem = {
-        itemId,
-        kind: "ack",
-        sourceMessageId,
-        revision,
-        dedupeKey: `ack:${sourceMessageId}:${revision}`,
-        text: bounded.text,
-        ...(bounded.truncated ? { truncated: true } : {}),
-        status: "completed",
-        seq: 0,
-        createdAt: now,
-        updatedAt: now,
-      }
-      const published = hub.upsertItem(uid, workspaceId, item)
-      track(persistItem(published))
-      return
+    const ack = message.purpose === "ack"
+    const dedupeKey = ack ? `ack:${sourceMessageId}:${revision}`
+      : message.dedupeKey ?? `coord:${sourceMessageId}:${revision}:${message.itemId ?? feedbackDedupeHash([message.text])}`
+    const itemId = ack ? feedbackAckId(sourceMessageId, revision) : feedbackMilestoneId(sourceMessageId, dedupeKey)
+    const identity = { itemId, kind: message.purpose, sourceMessageId, revision, createdAt: now }
+    let text = message.text
+    if (message.delta) {
+      text = (buffers.get(itemId) ?? "") + text
+      buffers.set(itemId, text)
+      hub.appendDelta(uid, workspaceId, {
+        ...identity, delta: message.text, status: message.done ? "completed" : "streaming",
+      })
+      if (!message.done) return
     }
-
-    if (message.purpose === "milestone") {
-      const dedupeKey = message.dedupeKey ?? `coord:${sourceMessageId}:${revision}:${message.itemId ?? feedbackDedupeHash([message.text])}`
-      const itemId = feedbackMilestoneId(sourceMessageId, dedupeKey)
-      if (message.delta) {
-        const next = (ackBuffers.get(itemId) ?? "") + message.text
-        ackBuffers.set(itemId, next)
-        hub.appendDelta(uid, workspaceId, {
-          itemId,
-          kind: "milestone",
-          sourceMessageId,
-          revision,
-          delta: message.text,
-          status: message.done ? "completed" : "streaming",
-          createdAt: now,
-        })
-        if (!message.done) return
-      }
-      const rawText = (message.delta ? ackBuffers.get(itemId) ?? "" : message.text).trim()
-      if (!rawText) return
-      const bounded = boundFeedbackText(rawText, SUPER_FEEDBACK_MAX_TEXT)
-      const item: SuperFeedbackItem = {
-        itemId,
-        kind: "milestone",
-        sourceMessageId,
-        revision,
-        dedupeKey,
-        text: bounded.text,
-        ...(bounded.truncated ? { truncated: true } : {}),
-        status: "completed",
-        seq: 0,
-        createdAt: now,
-        updatedAt: now,
-      }
-      const published = hub.upsertItem(uid, workspaceId, item)
-      track(persistItem(published))
-    }
+    text = text.trim()
+    if (!text || (ack && ackPersisted)) return
+    if (ack) ackPersisted = true
+    const bounded = boundFeedbackText(text, ack ? SUPER_FEEDBACK_ACK_MAX_TEXT : SUPER_FEEDBACK_MAX_TEXT)
+    const published = hub.upsertItem(uid, workspaceId, {
+      ...identity,
+      dedupeKey,
+      text: bounded.text,
+      ...(bounded.truncated ? { truncated: true } : {}),
+      status: "completed",
+      seq: 0,
+      updatedAt: now,
+    })
+    track(persistItem(published))
   }
 }
 

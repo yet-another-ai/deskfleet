@@ -2,8 +2,6 @@ import type { CatalogDirectory, CatalogSnapshot, CatalogWorkspace, CatalogWriteR
 
 export type { CatalogDirectory, CatalogSnapshot, CatalogWorkspace, CatalogWorktree } from "@deskfleet/protocol/catalog"
 
-export const CATALOG_CHANGED_EVENT = "deskfleet:catalog-changed"
-
 /** Manage the persistent workspace catalog on the local daemon. */
 export interface CatalogApi {
   /** Live reads require the owning daemon; ordinary reads can use its synchronized replica. */

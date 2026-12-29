@@ -6,7 +6,7 @@ import { ref } from "vue"
 import { useI18n } from "vue-i18n"
 import type { CatalogDirectory } from "@deskfleet/client/catalog"
 import type { DirectoryListing } from "@deskfleet/client/filesystem"
-import FolderPickerDialog from "../common/FolderPickerDialog.vue"
+import PathPickerDialog from "../common/PathPickerDialog.vue"
 
 const bindings = defineModel<CatalogDirectory[]>({ required: true })
 const props = defineProps<{
@@ -70,5 +70,5 @@ function remove(index: number): void {
     <UiButton type="button" @click="add"><Plus :size="14" aria-hidden="true" />{{ t("catalog.addDirectory") }}</UiButton>
     <p v-if="error" role="alert" class="mb-0 mt-2 text-sm text-ui-danger">{{ error }}</p>
   </fieldset>
-  <FolderPickerDialog v-if="picking && !disabled" :browse="browse" :machine-name="machineName" :initial-path="picking.initialPath" @select="selected" @cancel="picking = null" />
+  <PathPickerDialog v-if="picking && !disabled" :source="{ kind: 'folder', browse }" :machine-name="machineName" :initial-path="picking.initialPath" @select-folder="selected" @cancel="picking = null" />
 </template>

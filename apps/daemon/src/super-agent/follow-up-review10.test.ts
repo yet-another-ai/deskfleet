@@ -316,7 +316,7 @@ test("P1-2: working directory and new worktree scheduled tasks surface live pend
     )
     await h.followUp.drainScheduleEvents()
 
-    const snapDone = await eventually(
+    await eventually(
       () => h.frontDesk.handle("_deskfleet/super-agent/snapshot", { workspaceId: wsA }, userA) as Promise<SuperSnapshot>,
       snap => snap.messages.some(m => m.role === "assistant" && m.provenance?.runId === run.id && m.text.includes(mode.expectedReport))
         && !(snap.pendingRequests ?? []).some(r => r.sourceId === task.id),

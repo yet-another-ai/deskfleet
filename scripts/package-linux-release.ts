@@ -288,7 +288,6 @@ function stagePayload(
   directory: string,
   temporary: string,
   archive: string,
-  version: string,
   architecture: LinuxSourceArchitecture,
 ): string {
   const filename = basename(archive)
@@ -368,7 +367,7 @@ export async function packageLinuxRelease(
     for (const architecture of Object.keys(sourceArchitectures) as LinuxSourceArchitecture[]) {
       const archive = sources.get(architecture)
       if (!archive) continue
-      const payload = stagePayload(directory, temporary, archive, version, architecture)
+      const payload = stagePayload(directory, temporary, archive, architecture)
       for (const format of formats.filter(value => requested.includes(value))) {
         const result: LinuxPackageResult = {
           file: linuxPackageFilename(version, format, architecture),

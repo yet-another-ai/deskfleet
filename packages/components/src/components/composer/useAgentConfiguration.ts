@@ -1,3 +1,4 @@
+import { Deferred } from "@deskfleet/client/core/deferred"
 import { computed, onScopeDispose, ref, toRef, watch, type Ref } from "vue"
 import { agentConfigurationSelection, type AgentConfiguration } from "@deskfleet/client/agent-configuration"
 import { isMachineUnreachableError } from "@deskfleet/client/request-diagnostics"
@@ -10,7 +11,7 @@ interface DraftRequest { id: number; choices: Choices; restore?: Choices; refres
 interface ConfigurationProbe {
   params: { provider: string; workspaceId?: string; probeId: string }
   pending?: Promise<AgentConfiguration>
-  idle?: PromiseWithResolvers<void>
+  idle?: Deferred<void>
   next?: DraftRequest
   retired: boolean
 }
@@ -256,7 +257,7 @@ export function useAgentConfiguration(target: () => { workspaceId?: string; sess
     const generation = contextGeneration
     // A queued edit can reuse the probe or replace it during silent revalidation.
     while (probe?.pending) {
-      await (probe.idle ??= Promise.withResolvers<void>()).promise
+      await (probe.idle ??= new Deferred()).promise
       if (generation !== contextGeneration) return
       if (error.value) throw new Error(error.value)
     }

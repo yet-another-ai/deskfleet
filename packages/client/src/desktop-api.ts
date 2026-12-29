@@ -14,7 +14,6 @@ import type { AppearanceApi } from "./appearance.ts"
 import type { LocalApplicationsApi } from "./applications.ts"
 import type { UpdateApi } from "./updates.ts"
 import type { LocalChannelsApi } from "./local-channels.ts"
-import type { MuxChannelsApi } from "./mux-channels.ts"
 import type { WindowsDesktopServiceApi } from "./windows-desktop-service.ts"
 import type { NativeDesktopApi } from "./native-desktop.ts"
 import type { NetworkDiagnosticsApi } from "./network-diagnostics.ts"
@@ -86,7 +85,8 @@ export interface DeskfleetDesktopApi {
   initialError?: string
   target?: { id: string; teamId?: string; local: boolean; lastSeen?: string }
   localChannels?: LocalChannelsApi
-  muxChannels?: MuxChannelsApi
+  /** Main owns the shared remote peer. Each renderer owns its logical streams. */
+  muxChannels?: LocalChannelsApi
   locale: AppLocale
   settings: SettingsApi
   catalog: CatalogApi

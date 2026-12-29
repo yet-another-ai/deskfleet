@@ -35,7 +35,7 @@ const canComment = computed(() => Boolean(props.commentTarget && inlineComments)
 const threads = computed<CommentThread[]>(() => {
   const target = props.commentTarget
   if (!target || !inlineComments) return []
-  return [...inlineComments.threadsForTarget(target.sessionId, target.targetKey)].sort((a, b) => {
+  return inlineComments.threadsForTarget(target.sessionId, target.targetKey).sort((a, b) => {
     const aStart = a.anchor.kind === "blocks" ? a.anchor.startIndex : 0
     const bStart = b.anchor.kind === "blocks" ? b.anchor.startIndex : 0
     return aStart !== bStart ? aStart - bStart : a.createdAt.localeCompare(b.createdAt)

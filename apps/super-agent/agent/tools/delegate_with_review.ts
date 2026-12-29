@@ -1,5 +1,6 @@
 import { defineTool } from "eve/tools"
 import { delegateWithReview, id, operationId, tools } from "../lib/coordinator.ts"
+import { requireHuman } from "../lib/work-control.ts"
 
 export default defineTool({
   description: "Start one implementation with required independent review on the same Git Workspace. Uses separate worktrees. Creates the goal and submits ready work. Continue it with advance_objective.",
@@ -14,9 +15,7 @@ export default defineTool({
     },
   },
   execute(input, ctx) {
-    if (!ctx.session.auth.current?.attributes.userRequestHash || ctx.session.auth.steeredBy?.length) {
-      throw new Error("Use a separate human request to create the review objective")
-    }
+    requireHuman(ctx.session, "Use a separate human request to create the review objective")
     return delegateWithReview(tools(ctx), operationId(ctx.session, ctx.session.turn.id, "review"), input)
   },
 })

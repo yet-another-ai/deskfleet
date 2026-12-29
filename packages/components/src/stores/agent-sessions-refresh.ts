@@ -1,3 +1,4 @@
+import { Deferred } from "@deskfleet/client/core/deferred"
 import type { Ref } from "vue"
 import type { AgentSignalingApi } from "@deskfleet/client/agent"
 import type { CatalogSnapshot } from "@deskfleet/client/catalog"
@@ -11,7 +12,7 @@ export interface SessionRefreshOptions {
   /** The same hint already requested membership verification from Fleet. */
   inventory?: Promise<CatalogSnapshot | null>
 }
-type SyncRead = PromiseWithResolvers<boolean> & { valid(): boolean }
+type SyncRead = Deferred<boolean> & { valid(): boolean }
 
 interface Dependencies {
   api: AgentSignalingApi
@@ -53,7 +54,7 @@ export function useAgentSessionRefresh({
   // read result, but never waits for a slow transcript or a render.
   function syncMetadata(sessionId: string | undefined, valid: () => boolean, inventory?: SessionRefreshOptions["inventory"]) {
     if (!valid() || isDisposed() || (sessionId && deletedSessions.has(sessionId))) return Promise.resolve(true)
-    const sync = { ...Promise.withResolvers<boolean>(), valid }
+    const sync = { ...new Deferred<boolean>(), valid }
     void requestRefresh(sessionId, { background: true, inventory }, 0, sync)
     return sync.promise
   }

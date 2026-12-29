@@ -1,6 +1,6 @@
 /// <reference path="./pi-acp.d.ts" />
 import {
-  connectAcpProcess, hostedProcess, jsonVersionParser, launchProviderCommand, npmLocations,
+  connectAcpProcess, hostedProcess, jsonVersionParser, cliLogin, npmLocations,
   resolveStandardUrlInstaller, type AgentProvider, type AgentProviderPlugin,
 } from "@deskfleet/agent-core"
 import { parsePiComposerSkill } from "@deskfleet/protocol/agents/pi"
@@ -63,11 +63,7 @@ export const piPlugin: AgentProviderPlugin<"pi"> = {
       unixShell: "sh",
       windowsUrl: "https://pi.dev/install.ps1",
     }),
-    resolveLogin(binary, _input, _probeResult, ctx) {
-      if (!binary) throw new Error("Install or select the provider executable before signing in.")
-      // Pi uses /login in its TUI.
-      return launchProviderCommand(binary, [], ctx.env, ctx.platform)
-    },
+    resolveLogin: cliLogin([]),
   },
   update: {
     versionSource: () => ({

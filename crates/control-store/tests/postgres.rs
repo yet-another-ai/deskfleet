@@ -641,12 +641,18 @@ async fn postgres_migration_can_revert_and_reapply_in_isolated_schema() {
     let row = db
         .query_one_raw(Statement::from_string(
             DbBackend::Postgres,
-            "SELECT to_regclass('cp_users') IS NULL AND to_regclass('cp_google_identities') IS NULL AND to_regclass('cp_turn_usage') IS NULL AND to_regclass('cp_site_admins') IS NULL AND to_regclass('cp_site_settings') IS NULL AND to_regclass('cp_site_audit') IS NULL AND NOT EXISTS(SELECT 1 FROM cp_migrations WHERE version IN (7,8,17)) AS removed",
+            "SELECT to_regclass('cp_users') IS NULL AND to_regclass('cp_google_identities') IS NULL AND to_regclass('cp_turn_usage') IS NULL AND to_regclass('cp_site_admins') IS NULL AND to_regclass('cp_site_settings') IS NULL AND to_regclass('cp_site_audit') IS NULL AS removed",
         ))
         .await
         .unwrap()
         .unwrap();
     assert!(row.try_get::<bool>("", "removed").unwrap());
+    assert_eq!(
+        deskfleet_control_store::schema::applied_versions(&db)
+            .await
+            .unwrap(),
+        Some(Vec::new())
+    );
     deskfleet_control_store::schema::migrate(&db).await.unwrap();
     db.execute_unprepared(&format!("DROP SCHEMA {schema} CASCADE"))
         .await

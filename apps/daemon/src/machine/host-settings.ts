@@ -116,7 +116,6 @@ export async function readHostSettings(hostDirectory: string): Promise<HostSetti
 
 export const readRemoteAgentSettings = async (directory: string) => (await readHostSettings(directory)).remoteAgents
 export const readWorktreeRoot = async (directory: string) => (await readHostSettings(directory)).worktrees.root
-export const readTerminalSettings = async (directory: string) => (await readHostSettings(directory)).terminal
 export const readDefaultShell = async (directory: string) => (await readHostSettings(directory)).terminal.defaultShell
 export async function readWorktreePreferences(directory: string): Promise<WorktreePreferences> {
   const { root: _root, ...preferences } = (await readHostSettings(directory)).worktrees

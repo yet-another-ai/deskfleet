@@ -57,7 +57,6 @@ export interface ScheduleMethods {
   scheduleDelete: { params: { scheduleId: string; operationId?: string }; result: null }
   scheduleRun: { params: { scheduleId: string; operationId?: string }; result: ScheduleRun }
 }
-export type ScheduleMethod = keyof ScheduleMethods
 export const SCHEDULE_METHODS = new Set<string>(["scheduleList", "scheduleCreate", "scheduleUpdate", "scheduleDelete", "scheduleRun"])
 
 /** Daemon-internal durable event emitted atomically alongside schedule mutations for private SA subscribers. */

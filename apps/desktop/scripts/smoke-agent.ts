@@ -1,14 +1,13 @@
 import { serveSmokeMachine } from "./fixtures/smoke-machine.ts"
 import assert from "node:assert/strict"
-import { execFile, spawn, type ChildProcess } from "node:child_process"
+import { execFile } from "node:child_process"
 import { randomUUID } from "node:crypto"
 import { mkdtemp, mkdir, realpath, rm, stat, writeFile } from "node:fs/promises"
-import { createRequire } from "node:module"
 import { tmpdir } from "node:os"
-import { join, resolve } from "node:path"
+import { join } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import { promisify } from "node:util"
-import { build } from "esbuild"
+import { buildSmokeFixture, createElectronSmoke, rendererDirectory } from "./fixtures/electron-smoke.ts"
 import { startDaemon } from "../../daemon/src/daemon.ts"
 import { TestAgentQuotas } from "../../daemon/src/fixtures/agent-quotas.ts"
 import type { AgentClient, AgentConfig, AgentConnection, AgentProvider } from "../../daemon/src/acp/connection.ts"
@@ -19,19 +18,15 @@ type ConfigOptions = NonNullable<Awaited<ReturnType<AgentConnection["newSession"
 
 const execute = promisify(execFile)
 const directory = await realpath(await mkdtemp(join(tmpdir(), "deskfleet-agent-smoke-")))
-const executable = createRequire(import.meta.url)("electron") as string
-const profileDirectory = join(directory, "profile")
+const smoke = createElectronSmoke<AgentSmokeResult>("agent", directory, 90_000)
+const { profileDirectory } = smoke
 const controlDirectory = join(profileDirectory, "daemon")
 const repository = join(directory, "repository")
-const rendererDirectory = resolve(import.meta.dirname, "../out/renderer")
 const preloadPath = join(directory, "local-preload.cjs")
 const screenshotPath = join(tmpdir(), `deskfleet-agent-smoke-${process.pid}.png`)
 const questionScreenshotPath = join(tmpdir(), `deskfleet-agent-question-${process.pid}.png`)
 const completionScreenshotPath = join(tmpdir(), `deskfleet-agent-completion-${process.pid}.png`)
 let daemon: Awaited<ReturnType<typeof startDaemon>> | undefined
-let electron: ChildProcess | undefined
-let exited: Promise<void> | undefined
-let diagnostics = ""
 
 /** Deterministic provider behavior, with no external agent process or credentials. */
 class ScriptedProvider implements AgentProvider {
@@ -175,48 +170,20 @@ const provider = new ScriptedProvider()
 // The isolated smoke has no Team server; keep its admission authority across daemon restarts.
 const agentQuotas = new TestAgentQuotas()
 
-async function stopClient(): Promise<void> {
-  if (!electron || electron.exitCode !== null || electron.signalCode !== null) return
-  if (electron.connected) electron.send({ close: true })
-  const timer = setTimeout(() => electron!.kill("SIGKILL"), 3_000)
-  await exited
-  clearTimeout(timer)
-}
-
 async function launchClient(phase: AgentSmokeContext["phase"], previous?: AgentSmokeResult): Promise<AgentSmokeResult> {
   const context: AgentSmokeContext = { phase, rendererDirectory, preloadPath, repository, screenshotPath, questionScreenshotPath, completionScreenshotPath, ...previous }
-  electron = spawn(executable, [join(directory, "main.mjs"), `--user-data-dir=${profileDirectory}`, `--agent-smoke-context=${JSON.stringify(context)}`], {
-    cwd: resolve(import.meta.dirname, "../../.."), env: process.env, stdio: ["ignore", "ignore", "pipe", "ipc"],
-  })
-  const closeMachine = serveSmokeMachine(electron, daemon!)
-  exited = new Promise(resolveExit => { electron!.once("exit", () => resolveExit()); electron!.once("error", () => resolveExit()) })
-  electron.stderr?.setEncoding("utf8").on("data", (data: string) => { diagnostics += data })
-  try {
-    return await new Promise<AgentSmokeResult>((resolveResult, rejectResult) => {
-      const timer = setTimeout(() => rejectResult(new Error("Electron Agent smoke timed out")), 90_000)
-      const fail = (error: unknown) => { clearTimeout(timer); rejectResult(error) }
-      electron!.once("error", fail)
-      electron!.once("exit", code => fail(new Error(`Electron exited early (${code})`)))
-      electron!.on("message", (message: { result?: AgentSmokeResult; error?: string }) => {
-        if (message.error) fail(new Error(message.error))
-        if (message.result) { clearTimeout(timer); resolveResult(message.result) }
-      })
-    })
-  } finally {
-    await stopClient()
-    await closeMachine()
-  }
+  return smoke.run(context, { label: "Agent", attach: child => serveSmokeMachine(child, daemon!) })
 }
 
 try {
-  await build({ entryPoints: [join(import.meta.dirname, "fixtures/local-preload.ts")], outfile: preloadPath, bundle: true, platform: "node", format: "cjs", external: ["electron"], target: "node24" })
+  await buildSmokeFixture("local-preload.ts", preloadPath)
   await Promise.all([stat(join(rendererDirectory, "index.html")), stat(preloadPath)])
   await mkdir(repository)
   await execute("git", ["init", repository])
   await writeFile(join(repository, "README.md"), "isolated Agent smoke repository\n")
   await execute("git", ["-C", repository, "add", "."])
   await execute("git", ["-C", repository, "-c", "user.name=Smoke", "-c", "user.email=smoke@example.invalid", "commit", "--no-gpg-sign", "-m", "fixture"])
-  await build({ entryPoints: [join(import.meta.dirname, "fixtures/agent-main.ts")], outfile: join(directory, "main.mjs"), bundle: true, platform: "node", format: "esm", external: ["electron"], target: "node24" })
+  await buildSmokeFixture("agent-main.ts", smoke.mainPath)
   daemon = await startDaemon(0, { controlDirectory, requestScreenCaptureAccess: async () => null, requestAccessibilityAccess: async () => null, requestFullDiskAccess: async () => null, agentProvider: provider, agentQuotas })
   const first = await launchClient("create")
   assert.deepEqual(provider.failures, [])
@@ -242,14 +209,13 @@ try {
   assert.deepEqual(provider.prompts, ["Smoke first prompt", "Smoke queued candidate", "Smoke changed model prompt"])
   console.log("Production Electron Agent: configured providers, dynamic configuration, file/command/skill completions, streaming, backlog, steering, permissions, user question forms, read-only ACP client and provider terminal output, simultaneous terminal viewers, route reattachment, live Git status/diffs, and SQLite replay after daemon/client restart passed", { ...restored, screenshotPath, questionScreenshotPath, completionScreenshotPath })
 } catch (error) {
-  if (diagnostics) console.error(diagnostics)
+  smoke.printDiagnostics()
   if (provider.failures.length) console.error(provider.failures)
   console.error(`Agent smoke screenshot: ${screenshotPath}`)
   console.error(`Agent question screenshot: ${questionScreenshotPath}`)
   console.error(`Agent completion screenshot: ${completionScreenshotPath}`)
   throw error
 } finally {
-  await stopClient()
   await daemon?.close()
   await rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
 }

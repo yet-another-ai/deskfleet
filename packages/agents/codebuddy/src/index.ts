@@ -1,5 +1,5 @@
 import {
-  connectAcpProcess, extractSemverVersion, launchProviderCommand, npmLocations, resolveStandardUrlInstaller,
+  connectAcpProcess, extractSemverVersion, cliLogin, launchProviderCommand, npmLocations, resolveStandardUrlInstaller,
   type AgentConfig, type AgentProcess, type AgentProvider, type AgentProviderPlugin,
 } from "@deskfleet/agent-core"
 
@@ -47,16 +47,12 @@ export const codebuddyPlugin: AgentProviderPlugin<"codebuddy"> = {
       unixShell: "bash",
       windowsUrl: "https://copilot.tencent.com/cli/install.ps1",
     }),
-    resolveLogin(binary, _input, _probeResult, ctx) {
-      if (!binary) throw new Error("Install or select the provider executable before signing in.")
-      // CodeBuddy uses /login in its TUI.
-      return launchProviderCommand(binary, [], ctx.env, ctx.platform)
-    },
+    resolveLogin: cliLogin([]),
   },
   update: {
     versionSource: () => ({
       url: "https://acc-1258344699.cos.accelerate.myqcloud.com/@tencent-ai/codebuddy-code/releases/latest",
-      parse: body => extractSemverVersion(body),
+      parse: extractSemverVersion,
     }),
   },
 }

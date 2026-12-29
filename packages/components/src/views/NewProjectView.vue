@@ -4,7 +4,7 @@ import { useI18n } from "vue-i18n"
 import { useRoute, useRouter } from "vue-router"
 import PaneHeader from "../components/chrome/PaneHeader.vue"
 import ErrorNotice from "../components/common/ErrorNotice.vue"
-import FolderPickerDialog from "../components/common/FolderPickerDialog.vue"
+import PathPickerDialog from "../components/common/PathPickerDialog.vue"
 import UiButton from "../components/common/UiButton.vue"
 import { useMachineClient } from "../composables/usePlatformClient.ts"
 import { projectDirectoryName, workspaceAgentRoute } from "../services/workspace-agent-navigation.ts"
@@ -52,7 +52,7 @@ async function create(path: string) {
 
 <template>
   <PaneHeader>{{ t("superAgent.newProject") }}</PaneHeader>
-  <FolderPickerDialog v-if="picking" :browse="client.filesystem.listDirectories" :machine-name="account?.machine.value?.name ?? fleet.localDesktopTarget.name" @select="create" @cancel="cancel" />
+  <PathPickerDialog v-if="picking" :source="{ kind: 'folder', browse: client.filesystem.listDirectories }" :machine-name="account?.machine.value?.name ?? fleet.localDesktopTarget.name" @select-folder="create" @cancel="cancel" />
   <div v-else class="flex min-h-0 flex-1 items-center justify-center px-6">
     <p v-if="saving" role="status" class="text-sm text-ui-text-muted">{{ t("catalog.saving") }}</p>
     <ErrorNotice v-else-if="error" :error="error" class="w-full max-w-lg">

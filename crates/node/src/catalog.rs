@@ -4,6 +4,7 @@ use deskfleet_model::{DirectoryBinding, DirectoryBindings, WorkspaceSession, Wor
 use deskfleet_store::{
     CatalogWorkspace as StoredWorkspace, FollowUpActionWrite, FollowUpRunArchiveWrite,
     FollowUpRunQuery, FollowUpRunWrite, FollowUpSourceWrite, LocalCatalog, LocalSnapshot,
+    StoreError,
 };
 use napi::Result;
 use napi_derive::napi;
@@ -151,6 +152,65 @@ pub struct SuperAgentFollowUpActionRecord {
     pub record_json: String,
 }
 
+// N-API owns the JavaScript object declarations. Convert complete follow-up rows in
+// either direction using the same fields, without serializing their JSON payloads.
+macro_rules! follow_up_conversions {
+    ($record:ident, $row:ident, $($field:ident),+ $(,)?) => {
+        impl From<$row> for $record {
+            fn from(row: $row) -> Self {
+                Self { $($field: row.$field),+ }
+            }
+        }
+
+        impl From<$record> for $row {
+            fn from(record: $record) -> Self {
+                Self { $($field: record.$field),+ }
+            }
+        }
+    };
+}
+
+follow_up_conversions!(
+    SuperAgentFollowUpSourceRecord,
+    FollowUpSourceWrite,
+    id,
+    user_id,
+    workspace_id,
+    source_kind,
+    source_id,
+    revision,
+    state_json,
+    updated_at,
+);
+follow_up_conversions!(
+    SuperAgentFollowUpRunRecord,
+    FollowUpRunWrite,
+    id,
+    user_id,
+    workspace_id,
+    source_kind,
+    source_id,
+    run_key,
+    created_at,
+    updated_at,
+    record_json,
+);
+follow_up_conversions!(
+    SuperAgentFollowUpActionRecord,
+    FollowUpActionWrite,
+    id,
+    user_id,
+    workspace_id,
+    source_kind,
+    source_id,
+    action_key,
+    status,
+    auth_version,
+    created_at,
+    updated_at,
+    record_json,
+);
+
 #[napi]
 pub struct NativeCatalog {
     catalog: LocalCatalog,
@@ -246,16 +306,7 @@ impl NativeCatalog {
             .await
             .map_err(native_error)?
             .into_iter()
-            .map(|row| SuperAgentFollowUpSourceRecord {
-                id: row.id,
-                user_id: row.user_id,
-                workspace_id: row.workspace_id,
-                source_kind: row.source_kind,
-                source_id: row.source_id,
-                revision: row.revision,
-                state_json: row.state_json,
-                updated_at: row.updated_at,
-            })
+            .map(Into::into)
             .collect())
     }
 
@@ -264,30 +315,11 @@ impl NativeCatalog {
         &self,
         record: SuperAgentFollowUpSourceRecord,
     ) -> Result<SuperAgentFollowUpSourceRecord> {
-        let saved = self
-            .catalog
-            .save_super_agent_follow_up_source(FollowUpSourceWrite {
-                id: record.id,
-                user_id: record.user_id,
-                workspace_id: record.workspace_id,
-                source_kind: record.source_kind,
-                source_id: record.source_id,
-                revision: record.revision,
-                state_json: record.state_json,
-                updated_at: record.updated_at,
-            })
+        self.catalog
+            .save_super_agent_follow_up_source(record.into())
             .await
-            .map_err(native_error)?;
-        Ok(SuperAgentFollowUpSourceRecord {
-            id: saved.id,
-            user_id: saved.user_id,
-            workspace_id: saved.workspace_id,
-            source_kind: saved.source_kind,
-            source_id: saved.source_id,
-            revision: saved.revision,
-            state_json: saved.state_json,
-            updated_at: saved.updated_at,
-        })
+            .map(Into::into)
+            .map_err(native_error)
     }
 
     #[napi]
@@ -316,17 +348,7 @@ impl NativeCatalog {
             .await
             .map_err(native_error)?
             .into_iter()
-            .map(|row| SuperAgentFollowUpRunRecord {
-                id: row.id,
-                user_id: row.user_id,
-                workspace_id: row.workspace_id,
-                source_kind: row.source_kind,
-                source_id: row.source_id,
-                run_key: row.run_key,
-                created_at: row.created_at,
-                updated_at: row.updated_at,
-                record_json: row.record_json,
-            })
+            .map(Into::into)
             .collect())
     }
 
@@ -344,17 +366,7 @@ impl NativeCatalog {
             .super_agent_follow_up_run(user_id, workspace_id, source_kind, source_id, run_key)
             .await
             .map_err(native_error)?
-            .map(|row| SuperAgentFollowUpRunRecord {
-                id: row.id,
-                user_id: row.user_id,
-                workspace_id: row.workspace_id,
-                source_kind: row.source_kind,
-                source_id: row.source_id,
-                run_key: row.run_key,
-                created_at: row.created_at,
-                updated_at: row.updated_at,
-                record_json: row.record_json,
-            }))
+            .map(Into::into))
     }
 
     #[napi]
@@ -362,32 +374,11 @@ impl NativeCatalog {
         &self,
         record: SuperAgentFollowUpRunRecord,
     ) -> Result<SuperAgentFollowUpRunRecord> {
-        let saved = self
-            .catalog
-            .upsert_super_agent_follow_up_run(FollowUpRunWrite {
-                id: record.id,
-                user_id: record.user_id,
-                workspace_id: record.workspace_id,
-                source_kind: record.source_kind,
-                source_id: record.source_id,
-                run_key: record.run_key,
-                created_at: record.created_at,
-                updated_at: record.updated_at,
-                record_json: record.record_json,
-            })
+        self.catalog
+            .upsert_super_agent_follow_up_run(record.into())
             .await
-            .map_err(native_error)?;
-        Ok(SuperAgentFollowUpRunRecord {
-            id: saved.id,
-            user_id: saved.user_id,
-            workspace_id: saved.workspace_id,
-            source_kind: saved.source_kind,
-            source_id: saved.source_id,
-            run_key: saved.run_key,
-            created_at: saved.created_at,
-            updated_at: saved.updated_at,
-            record_json: saved.record_json,
-        })
+            .map(Into::into)
+            .map_err(native_error)
     }
 
     #[napi]
@@ -413,17 +404,7 @@ impl NativeCatalog {
             })
             .await
             .map_err(native_error)?
-            .map(|saved| SuperAgentFollowUpRunRecord {
-                id: saved.id,
-                user_id: saved.user_id,
-                workspace_id: saved.workspace_id,
-                source_kind: saved.source_kind,
-                source_id: saved.source_id,
-                run_key: saved.run_key,
-                created_at: saved.created_at,
-                updated_at: saved.updated_at,
-                record_json: saved.record_json,
-            }))
+            .map(Into::into))
     }
 
     #[napi]
@@ -441,19 +422,7 @@ impl NativeCatalog {
             .await
             .map_err(native_error)?
             .into_iter()
-            .map(|row| SuperAgentFollowUpActionRecord {
-                id: row.id,
-                user_id: row.user_id,
-                workspace_id: row.workspace_id,
-                source_kind: row.source_kind,
-                source_id: row.source_id,
-                action_key: row.action_key,
-                status: row.status,
-                auth_version: row.auth_version,
-                created_at: row.created_at,
-                updated_at: row.updated_at,
-                record_json: row.record_json,
-            })
+            .map(Into::into)
             .collect())
     }
 
@@ -462,36 +431,11 @@ impl NativeCatalog {
         &self,
         record: SuperAgentFollowUpActionRecord,
     ) -> Result<SuperAgentFollowUpActionRecord> {
-        let saved = self
-            .catalog
-            .upsert_super_agent_follow_up_action(FollowUpActionWrite {
-                id: record.id,
-                user_id: record.user_id,
-                workspace_id: record.workspace_id,
-                source_kind: record.source_kind,
-                source_id: record.source_id,
-                action_key: record.action_key,
-                status: record.status,
-                auth_version: record.auth_version,
-                created_at: record.created_at,
-                updated_at: record.updated_at,
-                record_json: record.record_json,
-            })
+        self.catalog
+            .upsert_super_agent_follow_up_action(record.into())
             .await
-            .map_err(native_error)?;
-        Ok(SuperAgentFollowUpActionRecord {
-            id: saved.id,
-            user_id: saved.user_id,
-            workspace_id: saved.workspace_id,
-            source_kind: saved.source_kind,
-            source_id: saved.source_id,
-            action_key: saved.action_key,
-            status: saved.status,
-            auth_version: saved.auth_version,
-            created_at: saved.created_at,
-            updated_at: saved.updated_at,
-            record_json: saved.record_json,
-        })
+            .map(Into::into)
+            .map_err(native_error)
     }
 
     #[napi]
@@ -584,7 +528,7 @@ impl NativeCatalog {
 
     #[napi]
     pub async fn agent_identity(&self) -> Result<String> {
-        json(self.catalog.agent_identity().await.map_err(native_error)?)
+        catalog_json(self.catalog.agent_identity().await)
     }
 
     #[napi]
@@ -598,25 +542,21 @@ impl NativeCatalog {
 
     #[napi]
     pub async fn agent_list(&self) -> Result<String> {
-        json(self.catalog.agent_list().await.map_err(native_error)?)
+        catalog_json(self.catalog.agent_list().await)
     }
 
     #[napi]
     pub async fn agent_sync_outbox(&self, after: String, limit: u32) -> Result<String> {
-        json(
+        catalog_json(
             self.catalog
                 .agent_sync_outbox(parse_id(after)?, limit)
-                .await
-                .map_err(native_error)?,
+                .await,
         )
     }
 
     #[napi]
     pub async fn agent_sync_ack(&self, versions: Vec<String>) -> Result<()> {
-        let versions = versions
-            .into_iter()
-            .map(parse_id)
-            .collect::<Result<Vec<_>>>()?;
+        let versions = parse_ids(versions)?;
         self.catalog
             .agent_sync_ack(versions)
             .await
@@ -625,110 +565,74 @@ impl NativeCatalog {
 
     #[napi]
     pub async fn agent_sync_index(&self, session_ids: Vec<String>) -> Result<String> {
-        let ids = session_ids
-            .into_iter()
-            .map(parse_id)
-            .collect::<Result<Vec<_>>>()?;
-        json(
-            self.catalog
-                .agent_sync_index(&ids)
-                .await
-                .map_err(native_error)?,
-        )
+        let ids = parse_ids(session_ids)?;
+        catalog_json(self.catalog.agent_sync_index(&ids).await)
     }
 
     #[napi]
     pub async fn agent_session(&self, session_id: String) -> Result<String> {
-        json(
-            self.catalog
-                .agent_session(parse_id(session_id)?)
-                .await
-                .map_err(native_error)?,
-        )
+        catalog_json(self.catalog.agent_session(parse_id(session_id)?).await)
     }
 
     #[napi]
     pub async fn agent_runtime(&self, session_id: String, options: String) -> Result<String> {
         let query = serde_json::from_str(&options).map_err(native_error)?;
-        json(
+        catalog_json(
             self.catalog
                 .agent_runtime(parse_id(session_id)?, query)
-                .await
-                .map_err(native_error)?,
+                .await,
         )
     }
 
     #[napi]
     pub async fn agent_viewer_snapshot(&self, session_id: String) -> Result<String> {
-        json(
+        catalog_json(
             self.catalog
                 .agent_viewer_snapshot(parse_id(session_id)?)
-                .await
-                .map_err(native_error)?,
+                .await,
         )
     }
 
     #[napi]
     pub async fn agent_telemetry(&self, session_ids: Vec<String>) -> Result<String> {
-        let ids = session_ids
-            .into_iter()
-            .map(parse_id)
-            .collect::<Result<Vec<_>>>()?;
-        json(
-            self.catalog
-                .agent_telemetry(&ids)
-                .await
-                .map_err(native_error)?,
-        )
+        let ids = parse_ids(session_ids)?;
+        catalog_json(self.catalog.agent_telemetry(&ids).await)
     }
 
     #[napi]
     pub async fn agent_system_backlogs(&self) -> Result<String> {
-        json(
-            self.catalog
-                .agent_system_backlogs()
-                .await
-                .map_err(native_error)?,
-        )
+        catalog_json(self.catalog.agent_system_backlogs().await)
     }
 
     #[napi]
     pub async fn agent_result_candidates(&self) -> Result<String> {
-        json(
-            self.catalog
-                .agent_result_candidates()
-                .await
-                .map_err(native_error)?,
-        )
+        catalog_json(self.catalog.agent_result_candidates().await)
     }
 
     #[napi]
     pub async fn agent_result_evidence(&self, session_id: String) -> Result<String> {
-        json(
+        catalog_json(
             self.catalog
                 .agent_result_evidence(parse_id(session_id)?)
-                .await
-                .map_err(native_error)?,
+                .await,
         )
     }
 
     #[napi]
     pub async fn agent_pending_requests(&self, session_id: String) -> Result<String> {
-        json(
+        catalog_json(
             self.catalog
                 .agent_pending_requests(parse_id(session_id)?)
-                .await
-                .map_err(native_error)?,
+                .await,
         )
     }
 
     #[napi]
     pub async fn agent_prompt_context(&self, session_id: String) -> Result<String> {
-        json(
+        catalog_json(
             self.catalog
                 .agent_prompt_context(parse_id(session_id)?)
-                .await
-                .map_err(native_error)?,
+                .await,
         )
     }
 
@@ -738,74 +642,39 @@ impl NativeCatalog {
         session_id: String,
         through: String,
     ) -> Result<String> {
-        json(
+        catalog_json(
             self.catalog
                 .agent_configuration_events(parse_id(session_id)?, parse_id(through)?)
-                .await
-                .map_err(native_error)?,
+                .await,
         )
     }
 
     #[napi]
     pub async fn agent_snapshot(&self, session_id: String) -> Result<String> {
-        json(
-            self.catalog
-                .agent_snapshot(parse_id(session_id)?)
-                .await
-                .map_err(native_error)?,
-        )
+        catalog_json(self.catalog.agent_snapshot(parse_id(session_id)?).await)
     }
 
     #[napi]
     pub async fn agent_snapshots(&self, session_ids: Vec<String>) -> Result<String> {
-        let ids = session_ids
-            .into_iter()
-            .map(parse_id)
-            .collect::<Result<Vec<_>>>()?;
-        json(
-            self.catalog
-                .agent_snapshots(&ids)
-                .await
-                .map_err(native_error)?,
-        )
+        let ids = parse_ids(session_ids)?;
+        catalog_json(self.catalog.agent_snapshots(&ids).await)
     }
 
     #[napi]
     pub async fn agent_cleanup_states(&self, session_ids: Vec<String>) -> Result<String> {
-        let ids = session_ids
-            .into_iter()
-            .map(parse_id)
-            .collect::<Result<Vec<_>>>()?;
-        json(
-            self.catalog
-                .agent_cleanup_states(&ids)
-                .await
-                .map_err(native_error)?,
-        )
+        let ids = parse_ids(session_ids)?;
+        catalog_json(self.catalog.agent_cleanup_states(&ids).await)
     }
 
     #[napi]
     pub async fn agent_recovery_ids(&self) -> Result<String> {
-        json(
-            self.catalog
-                .agent_recovery_ids()
-                .await
-                .map_err(native_error)?,
-        )
+        catalog_json(self.catalog.agent_recovery_ids().await)
     }
 
     #[napi]
     pub async fn agent_creation_actors(&self, session_ids: Vec<String>) -> Result<String> {
-        let ids = session_ids
-            .into_iter()
-            .map(parse_id)
-            .collect::<Result<Vec<_>>>()?;
-        json(
-            self.catalog
-                .agent_creation_actors(&ids)
-                .await
-                .map_err(native_error)?,
-        )
+        let ids = parse_ids(session_ids)?;
+        catalog_json(self.catalog.agent_creation_actors(&ids).await)
     }
 
     #[napi]
@@ -817,7 +686,7 @@ impl NativeCatalog {
         page_bytes: Option<u32>,
         tail: Option<bool>,
     ) -> Result<String> {
-        json(
+        catalog_json(
             self.catalog
                 .agent_history_page(
                     parse_id(session_id)?,
@@ -826,19 +695,13 @@ impl NativeCatalog {
                     page_bytes,
                     tail.unwrap_or(false),
                 )
-                .await
-                .map_err(native_error)?,
+                .await,
         )
     }
 
     #[napi]
     pub async fn agent_command(&self, operation_id: String) -> Result<String> {
-        json(
-            self.catalog
-                .agent_command(&operation_id)
-                .await
-                .map_err(native_error)?,
-        )
+        catalog_json(self.catalog.agent_command(&operation_id).await)
     }
 
     #[napi]
@@ -851,23 +714,13 @@ impl NativeCatalog {
 
     #[napi]
     pub async fn agent_commands(&self, session_id: String) -> Result<String> {
-        json(
-            self.catalog
-                .agent_commands(parse_id(session_id)?)
-                .await
-                .map_err(native_error)?,
-        )
+        catalog_json(self.catalog.agent_commands(parse_id(session_id)?).await)
     }
 
     #[napi]
     pub async fn agent_history_pages(&self, cursors: String) -> Result<String> {
         let cursors = serde_json::from_str(&cursors).map_err(native_error)?;
-        json(
-            self.catalog
-                .agent_history_pages(cursors)
-                .await
-                .map_err(native_error)?,
-        )
+        catalog_json(self.catalog.agent_history_pages(cursors).await)
     }
 
     #[napi]
@@ -877,23 +730,17 @@ impl NativeCatalog {
         cursor: String,
     ) -> Result<String> {
         let cursor = serde_json::from_str(&cursor).map_err(native_error)?;
-        json(
+        catalog_json(
             self.catalog
                 .agent_history_receipts(parse_id(session_id)?, cursor)
-                .await
-                .map_err(native_error)?,
+                .await,
         )
     }
 
     #[napi]
     pub async fn agent_history_captures(&self, cursors: String) -> Result<String> {
         let cursors = serde_json::from_str(&cursors).map_err(native_error)?;
-        json(
-            self.catalog
-                .agent_history_captures(cursors)
-                .await
-                .map_err(native_error)?,
-        )
+        catalog_json(self.catalog.agent_history_captures(cursors).await)
     }
 
     #[napi]
@@ -927,18 +774,17 @@ impl NativeCatalog {
     #[napi]
     pub async fn agent_create_session(&self, request: String) -> Result<String> {
         let request = serde_json::from_str(&request).map_err(native_error)?;
-        json(
-            self.catalog
-                .agent_create_session(request)
-                .await
-                .map_err(native_error)?,
-        )
+        catalog_json(self.catalog.agent_create_session(request).await)
     }
 
     #[napi]
     pub async fn close(&self) -> Result<()> {
         self.catalog.close().await.map_err(native_error)
     }
+}
+
+fn parse_ids<T: From<i64>>(ids: Vec<String>) -> Result<Vec<T>> {
+    ids.into_iter().map(parse_id).collect()
 }
 
 fn parse_id<T: From<i64>>(id: String) -> Result<T> {
@@ -957,6 +803,10 @@ fn directory_bindings(directories: Vec<CatalogDirectory>) -> Result<DirectoryBin
             .collect(),
     )
     .map_err(native_error)
+}
+
+fn catalog_json(result: std::result::Result<impl serde::Serialize, StoreError>) -> Result<String> {
+    json(result.map_err(native_error)?)
 }
 
 fn json(value: impl serde::Serialize) -> Result<String> {

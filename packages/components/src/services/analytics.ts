@@ -93,7 +93,6 @@ let siteTelemetryResolved = false
 const siteTelemetryEnabledRef = ref(false)
 const userTelemetryConsentRef = ref(false)
 
-export const siteTelemetryEnabled = readonly(siteTelemetryEnabledRef)
 export const userTelemetryConsent = readonly(userTelemetryConsentRef)
 
 function canRunTelemetry(): boolean {

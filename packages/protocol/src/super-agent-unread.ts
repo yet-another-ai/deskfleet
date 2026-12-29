@@ -58,6 +58,22 @@ function maxSeqString(left: string | undefined, right: string | undefined): stri
   return BigInt(right) > BigInt(left) ? right : left
 }
 
+function visibleKind(message: SuperMessage): SaVisibleMarker["kind"] | undefined {
+  if (message.role === "user") {
+    return message.state === "failed" || message.state === "uncertain" ? "error" : undefined
+  }
+  if (message.kind === "delivery") return
+  if (message.role === "assistant") {
+    if (message.kind === "dispatch") return
+  } else {
+    if (message.stopState === "stopped") return
+    if (message.workerEvent === "question") return "attention"
+    if (message.workerEvent === "error") return "error"
+    if (message.workerEvent !== "result") return
+  }
+  return message.provenance?.origin === "sa_follow_up" ? "follow_up" : "reply"
+}
+
 /**
  * Extract ordered unread-eligible SA visible markers from a workspace room's durable messages.
  * Formal replies, clarifications, user-actionable errors, and background follow-up reports produce markers.
@@ -83,80 +99,21 @@ export function extractSaVisibleMarkers(
     if (dispatch || delivery) operations.add(message.id)
   }
 
-  const markers: Array<{ marker: SaVisibleMarker; index: number }> = []
-  for (let index = 0; index < messages.length; index++) {
-    const message = messages[index]!
+  const markers: SaVisibleMarker[] = []
+  for (const [index, message] of messages.entries()) {
     if (operations.has(message.id)) continue
-    const order = message.visibleSeq && message.visibleSeq > 0 ? message.visibleSeq : index + 1
-    if (message.role === "user") {
-      if (message.state === "failed" || message.state === "uncertain") {
-        markers.push({
-          index,
-          marker: {
-            key: `${message.id}:error:${message.revision ?? 0}`,
-            messageId: message.id,
-            order,
-            createdAt: message.createdAt,
-            kind: "error",
-          },
-        })
-      }
-      continue
-    }
-    if (message.role === "assistant") {
-      if (message.kind === "dispatch" || message.kind === "delivery") continue
-      markers.push({
-        index,
-        marker: {
-          key: message.id,
-          messageId: message.id,
-          order,
-          createdAt: message.createdAt,
-          kind: message.provenance?.origin === "sa_follow_up" ? "follow_up" : "reply",
-        },
-      })
-      continue
-    }
-    if (message.role === "worker") {
-      if (message.kind === "delivery" || message.stopState === "stopped") continue
-      if (message.workerEvent === "result") {
-        markers.push({
-          index,
-          marker: {
-            key: message.id,
-            messageId: message.id,
-            order,
-            createdAt: message.createdAt,
-            kind: message.provenance?.origin === "sa_follow_up" ? "follow_up" : "reply",
-          },
-        })
-      } else if (message.workerEvent === "error") {
-        markers.push({
-          index,
-          marker: {
-            key: message.id,
-            messageId: message.id,
-            order,
-            createdAt: message.createdAt,
-            kind: "error",
-          },
-        })
-      } else if (message.workerEvent === "question") {
-        markers.push({
-          index,
-          marker: {
-            key: message.id,
-            messageId: message.id,
-            order,
-            createdAt: message.createdAt,
-            kind: "attention",
-          },
-        })
-      }
-    }
+    const kind = visibleKind(message)
+    if (!kind) continue
+    markers.push({
+      key: message.role === "user" ? `${message.id}:error:${message.revision ?? 0}` : message.id,
+      messageId: message.id,
+      order: message.visibleSeq && message.visibleSeq > 0 ? message.visibleSeq : index + 1,
+      createdAt: message.createdAt,
+      kind,
+    })
   }
-  markers.sort((left, right) => left.marker.order - right.marker.order || left.index - right.index)
-  return markers.map(entry => entry.marker)
+  // Stable sort preserves message order for equal visible sequences.
+  return markers.sort((a, b) => a.order - b.order)
 }
 
 export function pickLatestSaMarker(markers: readonly SaVisibleMarker[]): SaVisibleMarkerRef | undefined {
@@ -176,9 +133,7 @@ export function mergeSaMarkerRef(
 ): SaVisibleMarkerRef | undefined {
   if (!a) return b
   if (!b) return a
-  if (b.order > a.order) return b
-  if (a.order > b.order) return a
-  return b
+  return a.order > b.order ? a : b
 }
 
 export function isSaSummaryUnread(
@@ -187,9 +142,7 @@ export function isSaSummaryUnread(
 ): boolean {
   if (!latestVisible) return false
   if (!lastRead) return true
-  if (lastRead.key === latestVisible.key) return false
-  if (latestVisible.order !== lastRead.order) return latestVisible.order > lastRead.order
-  return true
+  return lastRead.key !== latestVisible.key && latestVisible.order >= lastRead.order
 }
 
 export function mergeSaActivity(
@@ -321,20 +274,21 @@ export function computeSaSummaryFromSnapshot(snapshot: SuperSnapshot): SuperWork
   })
 }
 
+function validMarkerKey(value: unknown): value is string {
+  return typeof value === "string" && value.trim().length > 0 && value.length <= 512 && !/[\x00-\x1f]/u.test(value)
+}
+
 export function parseSuperMarkRead(value: unknown): SuperMarkReadParams {
   const obj = superRequestObject(value)
   const workspaceId = obj.workspaceId === null ? null : superResourceId(obj.workspaceId, "workspace ID")
-  const key = typeof obj.key === "string" && obj.key.trim() && obj.key.length <= 512 && !/[\x00-\x1f]/u.test(obj.key)
-    ? obj.key
-    : (() => { throw new Error("Invalid read marker key") })()
+  const { key, order } = obj
+  if (!validMarkerKey(key)) throw new Error("Invalid read marker key")
   const messageId = superResourceId(obj.messageId, "message ID")
-  const order = typeof obj.order === "number" && Number.isSafeInteger(obj.order) && obj.order >= 0
-    ? obj.order
-    : (() => { throw new Error("Invalid read marker order") })()
+  if (typeof order !== "number" || !Number.isSafeInteger(order) || order < 0) throw new Error("Invalid read marker order")
   let errorKeys: string[] | undefined
   if (obj.errorKeys !== undefined) {
     if (!Array.isArray(obj.errorKeys) || obj.errorKeys.length > 200) throw new Error("Invalid error keys")
-    errorKeys = obj.errorKeys.filter((item): item is string => typeof item === "string" && item.trim().length > 0 && item.length <= 512 && !/[\x00-\x1f]/u.test(item))
+    errorKeys = obj.errorKeys.filter(validMarkerKey)
   }
   return { workspaceId, key, order, messageId, ...(errorKeys?.length ? { errorKeys } : {}) }
 }
