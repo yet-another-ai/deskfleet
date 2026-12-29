@@ -23,6 +23,7 @@ const verificationBounds: Record<string, number> = {
   "client_message_channel.qnt": 8,
   "client_session_history.qnt": 7,
   "client_viewer_replacement.qnt": 11,
+  "daemon_credential_grace.qnt": 8,
   "daemon_mcp_conflict_guard.qnt": 8,
   "daemon_mcp_session_lifecycle.qnt": 8,
   "daemon_terminal_attachment.qnt": 9,

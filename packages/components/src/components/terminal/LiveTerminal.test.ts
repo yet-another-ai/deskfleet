@@ -459,3 +459,46 @@ test("resize events collapse into the latest size and leave with the view", asyn
     vi.useRealTimers()
   }
 })
+
+test("eviction by another viewer detaches cleanly, stops auto-retries, and lets the user take control back", async () => {
+  vi.useFakeTimers()
+  try {
+    const fixture = setup()
+    fixture.resolve()
+    await flushPromises()
+    fixture.emit({ kind: "ready", sessionId: "terminal-1" }, () => {})
+    await flushPromises()
+
+    fixture.emit({ kind: "evicted", sessionId: "terminal-1" }, () => {})
+    await flushPromises()
+    expect(fixture.detach).toHaveBeenCalledTimes(1)
+    expect(fixture.connection()).toEqual(["disconnected", i18n.global.t("terminal.takenOver")])
+    expect(fixture.wrapper.get('[role="alert"]').text()).toContain(i18n.global.t("terminal.takenOver"))
+    expect(fixture.wrapper.get('[role="alert"]').text()).toContain(i18n.global.t("terminal.takenOverDescription"))
+    expect(fixture.wrapper.get("[data-surface]").attributes("data-interactive")).toBe("false")
+
+    // Backoff timers, connection resume events, and stray typing must not auto-retry or queue input.
+    await vi.advanceTimersByTimeAsync(60_000)
+    window.dispatchEvent(new Event("online"))
+    fixture.wrapper.getComponent({ name: "TerminalSurface" }).vm.$emit("input", "blocked")
+    await flushPromises()
+    expect(fixture.terminals.attach).toHaveBeenCalledTimes(1)
+
+    const takeover = fixture.wrapper.get("[data-terminal-takeover]")
+    expect(takeover.text()).toContain(i18n.global.t("terminal.takeOver"))
+    await takeover.trigger("click")
+    await flushPromises()
+    expect(fixture.terminals.attach).toHaveBeenCalledTimes(2)
+    expect(fixture.terminals.attach).toHaveBeenLastCalledWith("terminal-1", expect.any(Function), { cols: 100, rows: 30 })
+
+    fixture.resolve()
+    fixture.emit({ kind: "ready", sessionId: "terminal-1" }, () => {})
+    await flushPromises()
+    expect(fixture.wrapper.find("[data-terminal-takeover]").exists()).toBe(false)
+    expect(fixture.wrapper.get("[data-surface]").attributes("data-interactive")).toBe("true")
+    expect(fixture.input).not.toHaveBeenCalled()
+    fixture.wrapper.unmount()
+  } finally {
+    vi.useRealTimers()
+  }
+})

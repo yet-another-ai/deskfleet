@@ -125,8 +125,10 @@ export class TerminalChannel {
   async #request(request: TerminalRequest): Promise<void> {
     if (this.#closed) return
     try {
-      const result = await this.#handle(request)
+      let postEmit: (() => Promise<void>) | undefined
+      const result = await this.#handle(request, action => { postEmit = action })
       await this.#emit({ id: request.id, result })
+      if (postEmit) await postEmit()
       if (request.method === "attach") {
         const attachment = this.#attached.get(request.params.sessionId)
         if (attachment) this.#pump(request.params.sessionId, attachment)
@@ -179,14 +181,21 @@ export class TerminalChannel {
     }
   }
 
-  async #handle(request: TerminalRequest): Promise<unknown> {
+  async #handle(request: TerminalRequest, afterEmit: (action: () => Promise<void>) => void): Promise<unknown> {
     switch (request.method) {
       case "attach": {
         const { sessionId, cols, rows } = request.params
         if (!this.#authorized(sessionId)) throw new Error("Dial the terminal through signaling before attaching")
         let snapshot = this.#sessions.snapshot(sessionId)
+        let evicted = false
+        let notifiedEviction = false
         // ACP viewers only replay output, so they never acquire the interactive controller.
-        if (snapshot.summary.kind !== "acp") this.#sessions.claim(sessionId, this)
+        if (snapshot.summary.kind !== "acp") {
+          this.#sessions.claim(sessionId, this, () => {
+            evicted = true
+            if (this.#evict(sessionId)) notifiedEviction = true
+          })
+        }
         if (cols !== undefined && rows !== undefined && snapshot.summary.kind !== "acp" && snapshot.summary.status === "running") {
           try {
             await this.#sessions.resize(sessionId, cols, rows)
@@ -195,6 +204,18 @@ export class TerminalChannel {
             if (!this.#attached.has(sessionId)) this.#sessions.release(sessionId, this)
             throw error
           }
+        }
+        if (this.#closed) {
+          this.#sessions.release(sessionId, this)
+          return snapshot.summary
+        }
+        if (evicted) {
+          // Another viewer took control while the initial resize was in flight;
+          // emit eviction after the attach ack so wire order stays consistent.
+          if (!notifiedEviction) {
+            afterEmit(() => this.#emit({ event: { kind: "evicted", sessionId } }))
+          }
+          return snapshot.summary
         }
         if (this.#attached.has(sessionId)) return snapshot.summary
         const attachment: Attachment = {
@@ -227,6 +248,17 @@ export class TerminalChannel {
     this.#attached.get(id)?.unsubscribe()
     this.#attached.delete(id)
     this.#sessions.release(id, this)
+  }
+
+  #evict(id: string): boolean {
+    const attachment = this.#attached.get(id)
+    if (!attachment) return false
+    attachment.unsubscribe()
+    this.#attached.delete(id)
+    if (!this.#closed) {
+      void this.#emit({ event: { kind: "evicted", sessionId: id } }).catch(this.#fail)
+    }
+    return true
   }
 
   #requireAttached(id: string): void {

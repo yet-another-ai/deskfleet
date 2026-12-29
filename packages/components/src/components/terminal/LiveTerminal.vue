@@ -9,6 +9,7 @@ import { decodeTerminalBytes } from "../../services/terminal-client.ts"
 import { useTerminalsStore, type TerminalAttachment } from "../../stores/terminals.ts"
 import TerminalSurface from "./TerminalSurface.vue"
 import ErrorNotice from "../common/ErrorNotice.vue"
+import UiButton from "../common/UiButton.vue"
 import { extractTerminalBufferText } from "./terminal-buffer.ts"
 
 export type TerminalConnection = "connecting" | "replaying" | "connected" | "disconnected" | "ended" | "error"
@@ -39,6 +40,7 @@ const surface = useTemplateRef<InstanceType<typeof TerminalSurface>>("surface")
 const attached = ref(false)
 const connecting = ref(false)
 const replayed = ref(false)
+const evicted = ref(false)
 const failure = shallowRef<unknown>(null)
 const failureRelayDeniedReason = ref<RelayDeniedReason>()
 const sessionStatus = ref<TerminalSummary["status"]>("running")
@@ -48,7 +50,7 @@ const agentOwned = ref(false)
 const error = computed(() => failure.value === null ? null : failure.value instanceof Error ? failure.value.message : String(failure.value))
 const readonly = computed(() => Boolean(props.readOnly || agentOwned.value))
 const writable = computed(() => !readonly.value && sessionStatus.value === "running")
-const live = computed(() => writable.value && attached.value && replayed.value && !error.value)
+const live = computed(() => writable.value && attached.value && replayed.value && !error.value && !evicted.value)
 
 let size = { cols: 80, rows: 24 }
 let syncedSize: { cols: number; rows: number } | null = null
@@ -86,6 +88,7 @@ watchImmediate(() => terminals.sessions.find(terminal => terminal.id === props.t
 
 const connection = computed((): [TerminalConnection, string] => {
   if (error.value !== null) return ["error", error.value]
+  if (evicted.value) return ["disconnected", t("terminal.takenOver")]
   if (connecting.value) return ["connecting", t("terminal.connecting")]
   if (attached.value && !replayed.value) return ["replaying", t("terminal.replaying")]
   if (sessionStatus.value === "interrupted") return ["ended", t(agentOwned.value ? "terminal.agentInterrupted" : "terminal.interrupted")]
@@ -95,7 +98,7 @@ const connection = computed((): [TerminalConnection, string] => {
 watchImmediate(connection, ([state, label]) => emit("connection", state, label))
 
 const relayDenied = (active = attachment) => failureRelayDeniedReason.value ?? active?.relayDeniedReason()
-const canRetry = () => !disposed && error.value !== null && !connecting.value && !relayDenied()
+const canRetry = () => !disposed && error.value !== null && !connecting.value && !relayDenied() && !evicted.value
 
 function send(active: TerminalAttachment, operation: Promise<unknown>): void {
   void operation.catch(reason => { if (attachment === active) failed(reason, relayDenied(active)) })
@@ -162,6 +165,7 @@ async function connect(): Promise<void> {
   connecting.value = true
   attached.value = false
   replayed.value = false
+  evicted.value = false
   settled = false
   pendingWrites.value = 0
   outputEnded.value = false
@@ -192,6 +196,17 @@ async function connect(): Promise<void> {
       settle()
     } else if (event.kind === "hungup") {
       attached.value = false
+    } else if (event.kind === "evicted") {
+      attached.value = false
+      connecting.value = false
+      failure.value = null
+      failureRelayDeniedReason.value = undefined
+      evicted.value = true
+      pendingInput = ""
+      stopRetry()
+      cancelResize()
+      attachment = null
+      active.detach()
     } else {
       attached.value = false
       failed(event.error, relayDenied(active))
@@ -202,7 +217,7 @@ async function connect(): Promise<void> {
   attachment = active
   try {
     const summary = await active.ready
-    if (disposed || attachment !== active) return
+    if (disposed || attachment !== active || evicted.value) return
     agentOwned.value = summary.kind === "acp"
     if (sessionStatus.value === "running") {
       sessionStatus.value = summary.status
@@ -210,7 +225,10 @@ async function connect(): Promise<void> {
     }
     attached.value = true
   } catch (reason) {
-    if (attachment === active) failed(reason, relayDenied(active))
+    if (!disposed && attachment === active) {
+      connecting.value = false
+      failed(reason, relayDenied(active))
+    }
   } finally {
     if (!disposed && attachment === active) connecting.value = false
   }
@@ -230,6 +248,7 @@ function resize(next: { cols: number; rows: number }): void {
 function input(data: string): void {
   if (!writable.value || !data) return
   if (live.value && attachment) { send(attachment, attachment.input(data)); return }
+  if (evicted.value) return
   if (error.value !== null && !connecting.value && !relayDenied()) reconnectNow()
   if (!relayDenied() && pendingInput.length + data.length <= MAX_PENDING_INPUT) pendingInput += data
 }
@@ -250,7 +269,26 @@ defineExpose({ snapshot })
 
 <template>
   <div class="flex min-h-0 min-w-0 flex-1 flex-col">
-    <ErrorNotice v-if="failure !== null" class="m-2 shrink-0" :error="failure" :title="t('terminal.disconnected')" :relay-denied-reason="failureRelayDeniedReason" />
+    <ErrorNotice
+      v-if="failure !== null || evicted"
+      class="m-2 shrink-0"
+      :error="failure ?? undefined"
+      :title="evicted ? t('terminal.takenOver') : t('terminal.disconnected')"
+      :description="evicted ? t('terminal.takenOverDescription') : undefined"
+      :relay-denied-reason="failureRelayDeniedReason"
+    >
+      <template v-if="evicted && sessionStatus === 'running'" #default>
+        <UiButton
+          size="sm"
+          variant="primary"
+          data-terminal-takeover
+          :loading="connecting"
+          @click="connect()"
+        >
+          {{ t(writable ? "terminal.takeOver" : "terminal.reconnect") }}
+        </UiButton>
+      </template>
+    </ErrorNotice>
     <!-- Use overflow-clip so mobile focus-scroll cannot shift the surface with a stuck scrollTop. -->
     <div class="min-h-0 flex-1 overflow-clip bg-ui-terminal">
       <TerminalSurface

@@ -74,7 +74,7 @@ export class AgentRuntime {
   readonly #subagents = new Set<string>()
   readonly #discoveries = new Set<{ controller: AbortController; signal: AbortSignal; pending: Promise<AgentConfiguration> }>()
 
-  constructor(journal: AgentJournal, catalog: DaemonCatalog, discovery: RuntimeDiscovery, sessionId: string, mcp?: AgentMcp, terminals?: TerminalSessions, quotas: AgentQuotaAuthority = unavailableAgentQuotas, clients?: CredentialClients) {
+  constructor(journal: AgentJournal, catalog: DaemonCatalog, discovery: RuntimeDiscovery, sessionId: string, mcp?: AgentMcp, terminals?: TerminalSessions, quotas: AgentQuotaAuthority = unavailableAgentQuotas, clients?: CredentialClients, credentialDisconnectGraceMs?: number) {
     this.journal = journal
     this.#catalog = catalog
     this.#discovery = discovery
@@ -87,7 +87,7 @@ export class AgentRuntime {
     // whether a prompt can reach anybody, so without one there is no broker
     // and terminals keep their previous behavior.
     this.#credentials = clients && terminals
-      ? new CredentialBroker(journal, clients)
+      ? new CredentialBroker(journal, clients, credentialDisconnectGraceMs === undefined ? {} : { disconnectGraceMs: credentialDisconnectGraceMs })
       : undefined
     this.elicitations = new AgentElicitations(journal, sessionId, () => ({
       generation: this.#run?.generation, turnId: this.#active?.turn.id,

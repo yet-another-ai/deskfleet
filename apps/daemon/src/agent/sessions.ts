@@ -81,6 +81,7 @@ export class AgentSessions {
   readonly #catalog: DaemonCatalog
   readonly #providersMeta: () => SessionDefaultsProviderInfo[]
   readonly #sessionDefaults?: AgentSessionDefaultsHost
+  readonly #credentialDisconnectGraceMs?: number
   readonly #mcp?: AgentMcp
   readonly #terminals?: TerminalSessions
   readonly #quotas: AgentQuotaAuthority
@@ -103,7 +104,7 @@ export class AgentSessions {
   readonly #isClosed = () => this.#closed
   #closed = false
 
-  constructor(catalog: DaemonCatalog, native: AgentPersistence, provider: AgentProvider = codexProvider, providers?: AgentProviders, mcp?: AgentMcp, terminals?: TerminalSessions, quotas: AgentQuotaAuthority = unavailableAgentQuotas, sessionDefaults?: AgentSessionDefaultsHost) {
+  constructor(catalog: DaemonCatalog, native: AgentPersistence, provider: AgentProvider = codexProvider, providers?: AgentProviders, mcp?: AgentMcp, terminals?: TerminalSessions, quotas: AgentQuotaAuthority = unavailableAgentQuotas, sessionDefaults?: AgentSessionDefaultsHost, credentialDisconnectGraceMs?: number) {
     this.#catalog = catalog
     this.journal = new AgentJournal(native)
     this.#references = new ComposerReferences(catalog, this.journal)
@@ -111,6 +112,7 @@ export class AgentSessions {
     this.#terminals = terminals
     this.#quotas = quotas
     this.#sessionDefaults = sessionDefaults
+    this.#credentialDisconnectGraceMs = credentialDisconnectGraceMs
     this.#admissions = new SessionAdmissions(this.journal, quotas)
     const resolveProvider: ResolveAgentProvider = providers ? (id, signal) => providers.resolve(id, signal) : async id => {
       if (id !== "codex") throw new Error("Agent provider is unavailable")
@@ -762,7 +764,7 @@ export class AgentSessions {
       runtime = new AgentRuntime(this.journal, this.#catalog, this.#discovery, sessionId, this.#mcp, this.#terminals, this.#quotas, {
         attached: id => this.#presence.attached(id),
         onChange: listener => this.#presence.onAttachmentChange(listener),
-      })
+      }, this.#credentialDisconnectGraceMs)
       this.#runtimes.set(sessionId, runtime)
     }
     return runtime

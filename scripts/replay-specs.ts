@@ -77,6 +77,8 @@ function replayTypeScript() {
     ...generate("daemon_sync_epochs", "sync epochs"),
     ...generate("daemon_history_round", "history round"),
     ...generate("daemon_durable_sync", "durable sync"),
+    ...generate("daemon_terminal_attachment", "terminal attachment"),
+    ...generate("daemon_credential_grace", "credential grace"),
   ]
   // Every new model must be driven by an implementation test. The same
   // model may drive both Rust and TypeScript, as mux_streams does.
@@ -104,6 +106,7 @@ function replayTypeScript() {
   const result = spawnSync(process.execPath, [
     "--test", "--test-isolation=none", "--test-reporter=tap", "--test-name-pattern=^Quint ",
     "apps/daemon/src/central/sync.quint.test.ts", "apps/daemon/src/central/live-sync.test.ts",
+    "apps/daemon/src/terminals/attachment.quint.test.ts", "apps/daemon/src/terminals/credential-grace.quint.test.ts",
   ], { env, windowsHide: true, encoding: "utf8" })
   if (result.error) throw result.error
   if (result.status !== 0) throw new Error(result.stdout + result.stderr)

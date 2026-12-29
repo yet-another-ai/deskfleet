@@ -44,6 +44,8 @@ export type TerminalEvent =
   | { kind: "reset"; sessionId: string }
   | { kind: "ready"; sessionId: string }
   | { kind: "hungup"; sessionId: string }
+  /** Another interactive viewer took control of this terminal; do not auto-reconnect. */
+  | { kind: "evicted"; sessionId: string }
   /** Base64 preserves UTF-8 split across PTY reads. Acknowledge after xterm consumes it. */
   | { kind: "output"; sessionId: string; data: string; offset: number }
   | { kind: "exit"; sessionId: string; exitCode?: number }

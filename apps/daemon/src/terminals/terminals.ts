@@ -31,6 +31,7 @@ interface Session {
   error?: string
   listeners: Set<(change: TerminalChange) => void>
   controller?: object
+  onEvict?: () => void
   drained: Promise<void>
   stopping?: Promise<void>
   stopRequested: boolean
@@ -226,16 +227,27 @@ export class TerminalSessions {
     return () => session.listeners.delete(listener)
   }
 
-  claim(id: string, controller: object): void {
+  claim(id: string, controller: object, onEvict?: () => void): void {
     const session = this.#session(id)
     if (session.hangingUp) throw new Error("Terminal is hanging up")
-    if (session.controller && session.controller !== controller) throw new Error("Terminal is already attached to another client")
+    if (session.controller && session.controller !== controller) {
+      const evict = session.onEvict
+      session.controller = controller
+      session.onEvict = onEvict
+      try { evict?.() }
+      catch (error) { console.error("Failed to evict previous terminal controller", error) }
+      return
+    }
     session.controller = controller
+    session.onEvict = onEvict
   }
 
   release(id: string, controller: object): void {
     const session = this.#sessions.get(id)
-    if (session?.controller === controller) session.controller = undefined
+    if (session?.controller === controller) {
+      session.controller = undefined
+      session.onEvict = undefined
+    }
   }
 
   async input(id: string, data: Buffer): Promise<void> {

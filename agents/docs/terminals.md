@@ -169,7 +169,10 @@ Navigating away detaches the view. Losing a peer, reloading the renderer, or
 closing the window closes the transport without terminating the shell. Quitting
 the app stops the daemon it hosts, which interrupts the shell. On startup
 the client lists daemon sessions; attaching an existing ID does not spawn a new
-process. One client can control a terminal at a time. Each shell has its own tab.
+process. One client can control a terminal at a time: a new interactive `attach`
+takes over control and evicts the previous viewer with an `evicted` event so the
+displaced view stops auto-reconnecting until the user explicitly takes control
+back. Each shell has its own tab.
 The window manager keeps activated tabs attached while switching. Closing
 a shell tab with the close button or a middle-click invokes **Hang up**. It
 terminates only that shell and deletes its history. A natural shell exit reports
