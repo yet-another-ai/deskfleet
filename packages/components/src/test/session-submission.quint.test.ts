@@ -5,6 +5,7 @@ import { HttpError } from "@deskfleet/client/request-diagnostics"
 import type { AgentMethods } from "@deskfleet/protocol/agent"
 import { quintTraces } from "../../../../scripts/quint-traces.ts"
 import { useSessionDraft } from "../composables/useSessionDraft.ts"
+import { bytesToBase64, type ComposerAttachment } from "../services/composer-attachments.ts"
 import { AgentClient } from "../services/agent-client.ts"
 import { useAgentSessionsStore } from "../stores/agent-sessions.ts"
 import { agentSnapshot } from "./agent.ts"
@@ -40,20 +41,61 @@ test("after remount an unresolved input blocks its own draft but not a new one",
   expect(next.draft.value).toBe("")
 })
 
+const PNG_BYTES = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13])
+const DRAFT_ID = "550e8400-e29b-41d4-a716-446655440010"
+const DRAFT_URI = `file:///tmp/session-attachments/.drafts/${DRAFT_ID}/photo.png`
+
+function draftImage(uri = DRAFT_URI): Extract<ComposerAttachment, { kind: "local_file" }> {
+  return {
+    id: DRAFT_ID,
+    kind: "local_file",
+    name: "photo.png",
+    mimeType: "image/png",
+    size: PNG_BYTES.byteLength,
+    bytes: PNG_BYTES,
+    uploadedUri: uri,
+    uploadedTargetKey: "local:",
+    attachmentGrant: "draft-grant",
+  }
+}
+
+test("submitToSession invalidates only .drafts uploads on failure while keeping session-scoped uploads intact", async () => {
+  const store = useAgentSessionsStore()
+  store.state = "connected"
+  vi.spyOn(AgentClient.prototype, "call").mockRejectedValueOnce(new Error("Disconnected"))
+  const draftItem = draftImage()
+  const sessionItem: Extract<ComposerAttachment, { kind: "local_file" }> = {
+    ...draftImage("file:///tmp/session-attachments/a/notes.png"),
+    id: "session-file-1",
+    name: "notes.png",
+    attachmentGrant: "session-grant",
+  }
+  store.drafts.a = "Retry both"
+  store.draftAttachments.a = [draftItem, sessionItem]
+  const composer = useSessionDraft("a", { kind: "local" })
+  await expect(composer.submitToSession("a", "backlog")).rejects.toThrow("Disconnected")
+  expect(draftItem.uploadedUri).toBeUndefined()
+  expect(draftItem.attachmentGrant).toBeUndefined()
+  expect(sessionItem.uploadedUri).toBe("file:///tmp/session-attachments/a/notes.png")
+})
+
 interface CreationStep {
   op: string
+  phase: string
   creates: number
   submits: number
   source: string
   moved: string
   route: string
+  draftUpload: string
   error: boolean
 }
 for (const { file, steps } of quintTraces<CreationStep>("client_session_creation")) {
   test(`Quint Session creation ${file}`, async () => {
     const store = useAgentSessionsStore()
-    const composer = useSessionDraft("new", undefined)
+    const composer = useSessionDraft("new", { kind: "local" })
     composer.draft.value = "original"
+    composer.attachments.value = [draftImage()]
     const creation = Promise.withResolvers<void>(), registration = Promise.withResolvers<void>()
     const navigation = Promise.withResolvers<void>(), delivery = Promise.withResolvers<void>()
     const lookup = Promise.withResolvers<void>()
@@ -120,6 +162,19 @@ for (const { file, steps } of quintTraces<CreationStep>("client_session_creation
         expect(composer.draft.value).toBe(step.source)
         expect(store.drafts.a ?? "").toBe(step.moved)
         expect(Object.values(store.operations)[0]?.error).toBe(step.error ? "Delivery failed" : undefined)
+        if (step.phase === "pending" && store.optimisticInputs.a) {
+          expect(store.optimisticInputs.a.content).toEqual([
+            { type: "image", mimeType: "image/png", data: bytesToBase64(PNG_BYTES) },
+            { type: "text", text: "original" },
+          ])
+        }
+        if (step.draftUpload === "invalidated") {
+          const restored = store.draftAttachments.a?.[0] as Extract<ComposerAttachment, { kind: "local_file" }> | undefined
+          expect(restored?.uploadedUri).toBeUndefined()
+          expect(restored?.attachmentGrant).toBeUndefined()
+        } else if (step.phase === "done") {
+          expect(store.draftAttachments.a ?? []).toEqual([])
+        }
       }
     } finally {
       creation.resolve(); registration.resolve(); navigation.resolve(); delivery.resolve(); lookup.resolve()

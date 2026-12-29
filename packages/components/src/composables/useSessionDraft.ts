@@ -4,7 +4,7 @@ import type { FileTarget } from "@deskfleet/client/files"
 import type { AgentActor, AgentInput, AgentSessionRecord } from "@deskfleet/protocol/agent"
 import { useAccountSession } from "./useAccountSession.ts"
 import { usePlatformClient } from "./usePlatformClient.ts"
-import { hasIncompleteAttachmentUploads, hasSubmittableText, previewPromptContent, sessionTitleFromDraft, type ComposerAttachment } from "../services/composer-attachments.ts"
+import { hasIncompleteAttachmentUploads, hasSubmittableText, invalidateDraftAttachmentUploads, previewPromptContent, sessionTitleFromDraft, type ComposerAttachment } from "../services/composer-attachments.ts"
 import { commandDraft, type ComposerMention } from "../services/composer-mentions.ts"
 import { buildComposerPrompt } from "../services/composer-prompt.ts"
 import { commentThreadsToBlocks, isPendingCommentThread } from "../services/inline-comments.ts"
@@ -75,7 +75,14 @@ export function useSessionDraft(key: MaybeRefOrGetter<string>, resourceTarget: M
     } finally {
       delete agents.preparingDrafts[sessionId]
     }
-    await submission
+    try {
+      await submission
+    } catch (reason) {
+      if (invalidateDraftAttachmentUploads(currentAttachments) && agents.draftAttachments[sessionId]) {
+        agents.draftAttachments[sessionId] = [...agents.draftAttachments[sessionId]!]
+      }
+      throw reason
+    }
     if (pendingComments.length) inlineComments?.markSubmitted(sessionId, pendingComments.map(item => item.id))
     return true
   }
@@ -146,8 +153,9 @@ export function useSessionDraft(key: MaybeRefOrGetter<string>, resourceTarget: M
           if (pendingForSession.length) inlineComments?.markSubmitted(id, pendingForSession.map(item => item.id))
         } catch (reason) {
           delete agents.optimisticInputs[id]
+          invalidateDraftAttachmentUploads(currentAttachments)
           if (!agents.drafts[id]) agents.drafts[id] = text
-          if (!agents.draftAttachments[id]?.length && currentAttachments.length) agents.draftAttachments[id] = currentAttachments
+          if (!agents.draftAttachments[id]?.length && currentAttachments.length) agents.draftAttachments[id] = [...currentAttachments]
           if (!agents.draftMentions[id]?.length && currentMentions.length) agents.draftMentions[id] = currentMentions
           agents.draftErrors[id] = reason instanceof Error ? reason.message : String(reason)
         } finally { releasePreparation() }
