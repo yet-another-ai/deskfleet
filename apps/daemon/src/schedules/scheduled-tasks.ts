@@ -33,7 +33,7 @@ interface StoredTask extends Omit<ScheduledTask, "lastRun" | "runs"> {
 }
 interface Dependencies {
   agents: Pick<AgentSessions, "handle" | "onEvent" | "journal">
-  catalog: Pick<DaemonCatalog, "native">
+  catalog: Pick<DaemonCatalog, "native" | "sessionWorktreePreferences" | "inspectSessionWorktreeCleanup">
   providers: Pick<AgentProviders, "get">
   /** Revalidate durable user delegation against current Team membership. */
   authorize: (actor: AgentActor) => Promise<AgentActor>
@@ -83,6 +83,7 @@ function publicTask(task: StoredTask): ScheduledTask {
     workspaceId: task.workspaceId,
     enabled: task.enabled,
     ...(task.yolo === true ? { yolo: true } : {}),
+    ...(task.archiveCompleted === false ? { archiveCompleted: false } : {}),
     target: structuredClone(task.target),
     trigger: structuredClone(task.trigger),
     createdAt: task.createdAt,
@@ -91,6 +92,10 @@ function publicTask(task: StoredTask): ScheduledTask {
     runs,
     ...(runs[0] ? { lastRun: { ...runs[0] } } : {}),
   }
+}
+
+function shouldArchiveCompleted(task: StoredTask): boolean {
+  return task.target.kind === "new" && task.archiveCompleted !== false
 }
 
 function stableJson(value: unknown): string {
@@ -206,6 +211,14 @@ export class ScheduledTasks {
         await this.#reconcile(task.id, run.id)
       }
     }
+    for (const task of this.#tasks) {
+      if (!shouldArchiveCompleted(task)) continue
+      for (const run of task.runs) {
+        if (run.reportOnly) continue
+        await this.#maybeArchiveCompletedRun(task.id, run.id).catch(error =>
+          console.error("Scheduled Session auto-archive recovery failed", message(error)))
+      }
+    }
     this.#unsubscribe = this.#dependencies.agents.onEvent(event => this.#event(event))
   }
 
@@ -245,6 +258,8 @@ export class ScheduledTasks {
               value.reportDelivery = "unavailable"
               delete value.pendingReport
             })
+            await this.#maybeArchiveCompletedRun(task.id, run.id).catch(error =>
+              console.error("Scheduled Session auto-archive after report failed", message(error)))
             continue
           }
           const facts = run.pendingReport ?? await buildHostedReport(this.#dependencies.agents.journal, run, task.title, userId)
@@ -256,6 +271,8 @@ export class ScheduledTasks {
               value.reportDelivery = "not_requested"
               delete value.pendingReport
             })
+            await this.#maybeArchiveCompletedRun(task.id, run.id).catch(error =>
+              console.error("Scheduled Session auto-archive after report failed", message(error)))
             continue
           }
           if (!run.pendingReport && !await update(value => {
@@ -275,6 +292,8 @@ export class ScheduledTasks {
             value.reportDelivery = delivered ? "delivered" : "unavailable"
             delete value.pendingReport
           })
+          await this.#maybeArchiveCompletedRun(task.id, run.id).catch(error =>
+            console.error("Scheduled Session auto-archive after report failed", message(error)))
         } catch { failed = true }
       }
     }
@@ -887,7 +906,47 @@ export class ScheduledTasks {
         pendingEvents.push(this.#runEvent("run_finished", task, run))
       }
       await this.#save(tasks, this.#receipts, pendingEvents)
+      if (run.state === "completed") {
+        void this.#track(this.#maybeArchiveCompletedRun(taskId, runId)).catch(error =>
+          console.error("Scheduled Session auto-archive failed", message(error)))
+      }
     })
+  }
+
+  /**
+   * Archive a completed new-Session run after any hosted report settles and the
+   * worktree is clean (directory Sessions have no generated checkout to protect).
+   */
+  async #maybeArchiveCompletedRun(taskId: string, runId: string): Promise<void> {
+    if (this.#closed) return
+    const task = this.#tasks.find(item => item.id === taskId)
+    const run = task?.runs.find(item => item.id === runId)
+    if (!task || !run || !shouldArchiveCompleted(task) || run.state !== "completed" || !run.sessionId || !run.finishedAt) return
+    if (task.subscription) {
+      if (!run.reportDelivery || run.reportDelivery === "pending") return
+    }
+    let snapshot: AgentSnapshot
+    try { snapshot = await this.#dependencies.agents.journal.read(run.sessionId) }
+    catch { return }
+    if (snapshot.session.archiveState !== "active") return
+    if (!["ready", "provision_failed"].includes(snapshot.session.lifecycle)) return
+    const input = snapshot.inputs.find(item => item.id === run.inputId)
+    const turn = snapshot.turns.find(item => item.id === input?.turnId)
+      ?? snapshot.turns.find(item => item.id === input?.requestedTurnId)
+      ?? snapshot.turns.findLast(item => item.initialInputId === run.inputId)
+    if (input && pendingInput(input.state)) return
+    if (turn && activeTurn(turn.state)) return
+    if (task.target.kind === "new" && task.target.context === "worktree") {
+      const preferences = await this.#dependencies.catalog.sessionWorktreePreferences(run.sessionId)
+      const inspection = await this.#dependencies.catalog.inspectSessionWorktreeCleanup(
+        run.sessionId, preferences.cleanup.keepLocalChanges)
+      if (!inspection?.hasCheckouts || inspection.protected) return
+    }
+    const actor = await this.#dependencies.authorize(task.actor)
+    if (this.#closed) return
+    await this.#dependencies.agents.handle("_deskfleet/session/archive", {
+      sessionId: run.sessionId, operationId: randomUUID(),
+    }, actor)
   }
 
   async close(): Promise<void> {

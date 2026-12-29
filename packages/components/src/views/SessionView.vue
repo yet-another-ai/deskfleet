@@ -460,11 +460,26 @@ watch([pendingSessionShare, () => props.sessionId, () => fleet.targetId, () => a
   if (pendingSessionShare.value && !consumingIncomingShare.value && !busy.value) void consumeIncomingShare()
 }, { immediate: true })
 const sessionActionsDisabled = computed(() => !location.value?.machine.online || busy.value || !!pendingFork.value)
+/** Offline Machines cannot RPC archive; central force-archive frees Team capacity instead. */
+const archiveDisabled = computed(() => busy.value || !!pendingFork.value
+  || (!location.value?.machine.online && (!account?.teamId.value || !location.value)))
+async function archiveSession(sessionId: string): Promise<void> {
+  const target = location.value
+  const teamId = account?.teamId.value
+  if (target && !target.machine.online && teamId && account) {
+    await account.central.forceArchiveSession(teamId, target.machine.id, sessionId)
+    const current = agents.sessions[sessionId] ?? snapshot.value?.session ?? target.session
+    if (current) agents.applyArchiveState(sessionId, "archived", current.lastEventSeq)
+    return
+  }
+  await agents.archive(sessionId)
+}
 function confirmSessionAction(): void {
   const kind = confirmingAction.value
   const id = props.sessionId
   confirmingAction.value = null
-  if (kind && id) void action(() => agents[kind](id))
+  if (!kind || !id) return
+  void action(() => kind === "archive" ? archiveSession(id) : agents[kind](id))
 }
 function openSearch(): void {
   skipSessionMenuCloseFocus = true
@@ -505,7 +520,7 @@ function restoreSessionMenuFocus(event: Event): void { event.preventDefault(); s
               <UiMenuItem v-if="canFork" :icon="GitFork" :disabled="sessionActionsDisabled || forkDisabled" opens-dialog @select="forkOpen = true">{{ t("agent.fork") }}</UiMenuItem>
               <UiMenuItem v-if="canStop" :icon="Square" :disabled="sessionActionsDisabled" @select="confirmingAction = 'stop'">{{ t("agent.stop") }}</UiMenuItem>
               <UiMenuItem v-if="snapshot.session.archiveState === 'archived'" :icon="ArchiveRestore" :disabled="sessionActionsDisabled" @select="requestRestore(true)">{{ t("agent.restore") }}</UiMenuItem>
-              <UiMenuItem v-else :icon="Archive" :disabled="sessionActionsDisabled" @select="confirmingAction = 'archive'">{{ t(snapshot.session.archiveState === "archiving" ? "agent.retryArchive" : "agent.archive") }}</UiMenuItem>
+              <UiMenuItem v-else :icon="Archive" :disabled="archiveDisabled" @select="confirmingAction = 'archive'">{{ t(snapshot.session.archiveState === "archiving" ? "agent.retryArchive" : location?.machine.online === false ? "agent.forceArchive" : "agent.archive") }}</UiMenuItem>
               <template v-if="sessionOrigin">
                 <UiMenuSeparator />
                 <UiMenuItem :disabled="!originState.canOpen" data-session-action="open-origin" @select="openOrigin()">

@@ -299,6 +299,137 @@ async fn unarchived_sessions_count_once_archive_releases_and_restore_requires_ca
 
 #[tokio::test]
 #[ignore = "requires PostgreSQL TEST_DATABASE_URL"]
+async fn force_archive_and_stale_admission_release_free_offline_machine_capacity() {
+    let (store, owner, team, offline) = fixture().await;
+    let (online, _) = store
+        .enroll(
+            &owner,
+            &team,
+            "Online machine",
+            &uuid::Uuid::new_v4().to_string(),
+            "2",
+            json!({}),
+            &deskfleet_control_store::secret(),
+        )
+        .await
+        .unwrap();
+    for (generation, session_id) in [
+        (uuid::Uuid::new_v4().to_string(), "1"),
+        (uuid::Uuid::new_v4().to_string(), "2"),
+        (uuid::Uuid::new_v4().to_string(), "3"),
+    ] {
+        store
+            .reserve_session(&offline, &generation, "create", None)
+            .await
+            .unwrap();
+        store
+            .sync_history(
+                &offline,
+                session_id,
+                json!({"session":{"id":session_id,"lastEventSeq":"0","archiveState":"active","admissionGeneration":generation}}),
+                vec![],
+                vec![],
+            )
+            .await
+            .unwrap();
+    }
+    let stranded = uuid::Uuid::new_v4().to_string();
+    store
+        .reserve_session(&offline, &stranded, "create", None)
+        .await
+        .unwrap_err();
+    // Cap is already full from the three active Sessions; cancel path uses a
+    // separate Team with room after force-release below.
+    assert_eq!(
+        store.team_usage(&owner, &team).await.unwrap()["activeSessionCount"],
+        3
+    );
+    assert!(matches!(
+        store
+            .reserve_session(&online.id, &uuid::Uuid::new_v4().to_string(), "create", None)
+            .await,
+        Err(deskfleet_control_store::Error::Conflict(
+            "active_session_limit"
+        ))
+    ));
+    let released = store
+        .force_release_machine_capacity(&offline)
+        .await
+        .unwrap();
+    assert_eq!(released["archivedSessionIds"].as_array().unwrap().len(), 3);
+    assert_eq!(
+        store.team_usage(&owner, &team).await.unwrap()["activeSessionCount"],
+        0
+    );
+    let stranded = uuid::Uuid::new_v4().to_string();
+    store
+        .reserve_session(&offline, &stranded, "create", None)
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .force_release_stale_admissions(&offline)
+            .await
+            .unwrap()["released"],
+        1
+    );
+    assert_eq!(
+        store.team_usage(&owner, &team).await.unwrap()["activeSessionCount"],
+        0
+    );
+    store
+        .reserve_session(&online.id, &uuid::Uuid::new_v4().to_string(), "create", None)
+        .await
+        .unwrap();
+    assert_eq!(
+        store.team_usage(&owner, &team).await.unwrap()["activeSessionCount"],
+        1
+    );
+    // A reconnect upload of an active snapshot for a force-released generation
+    // stays archived and does not reoccupy capacity.
+    let generation = uuid::Uuid::new_v4().to_string();
+    store
+        .reserve_session(&online.id, &generation, "create", None)
+        .await
+        .unwrap();
+    store
+        .sync_history(
+            &online.id,
+            "10",
+            json!({"session":{"id":"10","lastEventSeq":"0","archiveState":"active","admissionGeneration":generation}}),
+            vec![],
+            vec![],
+        )
+        .await
+        .unwrap();
+    store
+        .force_archive_session(&online.id, "10")
+        .await
+        .unwrap();
+    store
+        .sync_history(
+            &online.id,
+            "10",
+            json!({"session":{"id":"10","lastEventSeq":"1","archiveState":"active","admissionGeneration":generation}}),
+            vec![],
+            vec![],
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        store.session_snapshot(&online.id, "10").await.unwrap()["snapshot"]["session"]
+            ["archiveState"],
+        "archived"
+    );
+    assert_eq!(
+        store.team_usage(&owner, &team).await.unwrap()["activeSessionCount"],
+        1,
+        "force-archived generation stays free after an active reconnect upload"
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL TEST_DATABASE_URL"]
 async fn paid_deadlines_override_and_turn_usage_preserve_independent_state() {
     let _collector_guard = COLLECTOR_TEST_LOCK.lock().await;
     let (store, owner, team, machine) = fixture().await;

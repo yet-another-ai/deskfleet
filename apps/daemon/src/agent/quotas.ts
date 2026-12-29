@@ -200,7 +200,12 @@ export class SessionAdmissions {
     if (session.archiveState === "archived") await this.#authority.release(generation, session.id)
   }
 
-  reconcile(): Promise<void> {
+  /**
+   * Reconcile local Sessions with central admissions. When central force-archived
+   * a generation while this Machine was offline, `archiveForceReleased` archives
+   * the still-active local Session before history republishes.
+   */
+  reconcile(options?: { archiveForceReleased?: (session: AgentSessionRecord) => Promise<void> }): Promise<void> {
     if (this.#reconciling) return this.#reconciling
     this.#reconciling = (async () => {
       // Allocations already underway can finish while this pass awaits central
@@ -210,6 +215,7 @@ export class SessionAdmissions {
       const sessions = await this.#journal.list()
       const generations = new Map(sessions.map(session => [session.admissionGeneration, session]))
       const sessionIds = new Set(sessions.map(session => session.id))
+      const live = new Set(admissions.map(receipt => receipt.generation))
       for (const receipt of admissions) {
         if (active.has(receipt.generation) || this.#active.has(receipt.generation) || receipt.status === "released") continue
         const current = generations.get(receipt.generation)
@@ -230,6 +236,17 @@ export class SessionAdmissions {
           // A newer restore or a durable deletion intent plus absent local row
           // proves this generation is no longer occupying a local Session.
           if (replaced || deleted) await this.#authority.release(receipt.generation, receipt.sessionId)
+        }
+      }
+      // Central force-archive releases the generation while local state can still
+      // be active. Archive locally so reconnect history cannot revive occupancy UI.
+      if (options?.archiveForceReleased) {
+        for (const session of sessions) {
+          const generation = session.admissionGeneration
+          if (!generation || active.has(generation) || this.#active.has(generation) || live.has(generation)) continue
+          if (session.archiveState === "archived" || session.archiveState === "archiving") continue
+          if (!["ready", "provision_failed"].includes(session.lifecycle)) continue
+          await options.archiveForceReleased(session)
         }
       }
     })().finally(() => { this.#reconciling = undefined })

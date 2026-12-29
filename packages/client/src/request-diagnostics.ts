@@ -60,7 +60,9 @@ const routes = [
   "/api/teams/:teamId/super-agent/memory", "/api/teams/:teamId/super-agent/sessions/:sessionId/work/stop",
   "/api/teams/:teamId/super-agent/sessions/:sessionId/conclusions", "/api/teams/:teamId/super-agent/sessions/:sessionId/work", "/api/teams/:teamId/super-agent/sessions/:sessionId/messages", "/api/teams/:teamId/super-agent/sessions/:sessionId/stream",
   "/api/teams/:teamId/machines/:machineId", "/api/teams/:teamId/machines/:machineId/catalog", "/api/teams/:teamId/machines/:machineId/sessions",
-  "/api/teams/:teamId/machines/:machineId/sessions/:sessionId", "/api/teams/:teamId/machines/:machineId/sessions/:sessionId/events",
+  "/api/teams/:teamId/machines/:machineId/sessions/:sessionId", "/api/teams/:teamId/machines/:machineId/sessions/:sessionId/force-archive",
+  "/api/teams/:teamId/machines/:machineId/force-release-capacity",
+  "/api/teams/:teamId/machines/:machineId/sessions/:sessionId/events",
   "/api/teams/:teamId/machines/:machineId/rpc", "/api/peers", "/api/peers/local", "/api/peers/:peerId",
   "/api/peers/:peerId/offer", "/api/peers/:peerId/start", "/api/peers/:peerId/candidate",
 ].map(route => ({ route, pattern: new RegExp(`^${route.replace(/:[A-Za-z]+/gu, "[^/]+")}$`, "u") }))

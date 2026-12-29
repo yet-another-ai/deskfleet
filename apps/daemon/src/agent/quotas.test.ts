@@ -392,3 +392,14 @@ test("in-flight allocations keep capacity, confirmed allocation failures cancel,
   assert.equal((await f.quotas.list()).filter(value => value.status === "committed").length, 3)
   f.catalog.native.agentCreateSession = allocate
 })
+
+test("reconnect archives Sessions whose central admissions were force-released while offline", async t => {
+  const f = await setup(t)
+  const generation = f.source.session.admissionGeneration!
+  assert.equal((await f.read()).session.archiveState, "active")
+  assert.equal((await f.quotas.list()).length, 1)
+  await f.quotas.release(generation, f.source.session.id)
+  assert.equal((await f.quotas.list()).length, 0)
+  await f.sessions.reconcileAdmissions()
+  assert.equal((await f.read()).session.archiveState, "archived")
+})

@@ -187,6 +187,10 @@ export interface CentralApi {
   catalog(teamId: string, machineId: string): Promise<{ machineId: string; snapshot: CatalogSnapshot; lastObservedAt: string; providers?: ProviderDisplaySnapshot }>
   sessions(teamId: string, machineId: string, sessionId?: string, purpose?: "sidebar" | "notifications"): Promise<AgentSessionSummary[]>
   session(teamId: string, machineId: string, sessionId: string, compact?: boolean): Promise<{ snapshot: AgentSnapshot; lastEventSeq: string; lastObservedAt: string }>
+  /** Centrally archive when the owning Machine is offline so Team capacity is not pinned. */
+  forceArchiveSession(teamId: string, machineId: string, sessionId: string): Promise<{ sessionId: string; archiveState: "archived" }>
+  /** Force-archive every unarchived Session and release stranded reservations on an offline Machine. */
+  forceReleaseMachineCapacity(teamId: string, machineId: string): Promise<{ archivedSessionIds: string[]; releasedReservations: number }>
   events(teamId: string, machineId: string, sessionId: string, after: string, limit: number, preview?: boolean, contentPage?: number, tail?: boolean): Promise<{ events: AgentEvent[]; lastEventSeq: string }>
   rpc<M extends ManagementMethod>(teamId: string, machineId: string, method: M, params: ManagementMethods[M]["params"]): Promise<ManagementMethods[M]["result"]>
   createPeer(teamId: string, machineId: string, purpose: "agent" | "terminal" | "desktop" | "files" | "ports" | "mux"): Promise<PeerGrant>

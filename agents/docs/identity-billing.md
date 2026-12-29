@@ -371,6 +371,15 @@ at or above its limit, prompting the user to archive another Session or upgrade
 their plan. Archive and restore preserve consumed-turn history, and archived
 Sessions remain readable and searchable.
 
+When a Machine is offline, Team members with manage permission can
+force-archive its Sessions (or force-release all of its capacity, including
+stranded reserved admissions) through central HTTP. That frees Team capacity
+immediately without revoking the Machine. Timeout alone still cannot release an
+unknown outcome. When the Machine reconnects, the daemon locally archives any
+Session whose generation was force-released before republishing history, and
+history sync keeps a released generation archived until restore reserves a new
+one.
+
 Central PostgreSQL owns atomic Team capacity admission. Every Session creation,
 fork, and restore entry point, including scheduled creation, uses that
 admission. Capacity counts retained unarchived Sessions (excluding generations

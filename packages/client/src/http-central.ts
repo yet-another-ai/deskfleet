@@ -571,6 +571,14 @@ export class HttpCentralClient implements CentralApi, SiteAdministrationApi {
     return this.request<{ snapshot: AgentSnapshot; lastEventSeq: string; lastObservedAt: string }>("GET",
       `${machinePath(teamId, machineId)}/sessions/${encodeURIComponent(sessionId)}${compact ? "?compact=true" : ""}`)
   }
+  forceArchiveSession(teamId: string, machineId: string, sessionId: string) {
+    return this.request<{ sessionId: string; archiveState: "archived" }>("POST",
+      `${machinePath(teamId, machineId)}/sessions/${encodeURIComponent(sessionId)}/force-archive`)
+  }
+  forceReleaseMachineCapacity(teamId: string, machineId: string) {
+    return this.request<{ archivedSessionIds: string[]; releasedReservations: number }>("POST",
+      `${machinePath(teamId, machineId)}/force-release-capacity`)
+  }
   events(teamId: string, machineId: string, sessionId: string, after: string, limit: number, preview = false, contentPage?: number, tail = false) {
     const query = new URLSearchParams({ after, limit: String(limit) })
     if (preview) query.set("preview", "true")
