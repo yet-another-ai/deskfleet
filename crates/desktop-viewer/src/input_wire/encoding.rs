@@ -72,6 +72,7 @@ impl Packet<'_> {
                 repeat: *repeat,
             }),
             InputEvent::Clipboard { text } => Event::ClipboardText(text.clone()),
+            InputEvent::Text { text } => Event::Text(text.clone()),
             InputEvent::SecureAttention => Event::SecureAttention(proto::Empty {}),
             InputEvent::ReleaseAll => Event::ReleaseAll(proto::Empty {}),
         };

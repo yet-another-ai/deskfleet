@@ -1,5 +1,9 @@
 use std::{
-    os::{fd::OwnedFd, unix::net::UnixStream},
+    fs::File,
+    os::{
+        fd::{AsFd, OwnedFd},
+        unix::{fs::FileExt, net::UnixStream},
+    },
     time::Duration,
 };
 
@@ -9,6 +13,7 @@ use reis::{
     event::{Connection, Device, DeviceCapability, EiEvent, Region},
     tokio::EiConvertEventStream,
 };
+use xkbcommon::xkb;
 
 use crate::{Error, Result, Source, virtual_input::VirtualInput};
 
@@ -58,6 +63,7 @@ pub enum Action {
     Move { x: f64, y: f64 },
     Button { code: u32, pressed: bool },
     Key { code: u32, pressed: bool },
+    Text(String),
     Wheel { dx: f64, dy: f64 },
     Release,
 }
@@ -243,6 +249,9 @@ impl Eis {
                 }
                 self.key_or_button(code, pressed, true)?;
             }
+            Action::Text(text) => {
+                self.type_text(&text)?;
+            }
             Action::Wheel { dx, dy } => {
                 if !dx.is_finite()
                     || !dy.is_finite()
@@ -306,6 +315,59 @@ impl Eis {
             let _ = send_key_or_button(&held.device, held.code, false, held.keyboard);
             self.frame(&held.device);
         }
+    }
+
+    fn type_text(&mut self, text: &str) -> Result<()> {
+        let device = self
+            .devices
+            .iter()
+            .find(|device| device.has_capability(DeviceCapability::Keyboard))
+            .ok_or_else(missing_device)?
+            .clone();
+        let keymap = load_eis_keymap(&device).or_else(default_us_keymap);
+        let mut chars = text.chars().peekable();
+        while let Some(ch) = chars.next() {
+            if ch == '\r' && chars.peek() == Some(&'\n') {
+                continue;
+            }
+            match ch {
+                '\n' | '\r' => self.tap_key(&device, 28, false, false)?,
+                '\t' => self.tap_key(&device, 15, false, false)?,
+                _ => {
+                    if let Some((evdev, shift, altgr)) = keymap
+                        .as_ref()
+                        .and_then(|km| resolve_char_in_xkb_keymap(km, 0, ch))
+                    {
+                        self.tap_key(&device, evdev, shift, altgr)?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn tap_key(&self, device: &Device, code: u32, shift: bool, altgr: bool) -> Result<()> {
+        if altgr {
+            send_key_or_button(device, 100, true, true)?;
+            self.frame(device);
+        }
+        if shift {
+            send_key_or_button(device, 42, true, true)?;
+            self.frame(device);
+        }
+        send_key_or_button(device, code, true, true)?;
+        self.frame(device);
+        send_key_or_button(device, code, false, true)?;
+        self.frame(device);
+        if shift {
+            send_key_or_button(device, 42, false, true)?;
+            self.frame(device);
+        }
+        if altgr {
+            send_key_or_button(device, 100, false, true)?;
+            self.frame(device);
+        }
+        Ok(())
     }
 
     fn pointer_region(&self, source: &Source) -> Result<(&Device, &Region)> {
@@ -435,6 +497,62 @@ fn pointer_index<'a>(
             }
         }
     }
+}
+
+pub(crate) fn resolve_char_in_xkb_keymap(
+    keymap: &xkb::Keymap,
+    layout: xkb::LayoutIndex,
+    ch: char,
+) -> Option<(u32, bool, bool)> {
+    let target = xkb::utf32_to_keysym(u32::from(ch));
+    if target.raw() == 0 {
+        return None;
+    }
+    let min = keymap.min_keycode().raw();
+    let max = keymap.max_keycode().raw();
+    for level in 0..4u32 {
+        for raw in min..=max {
+            let Some(evdev) = raw.checked_sub(8).filter(|&code| code > 0 && code <= 0x2ff) else {
+                continue;
+            };
+            let keycode = xkb::Keycode::new(raw);
+            if level >= keymap.num_levels_for_key(keycode, layout) {
+                continue;
+            }
+            let syms = keymap.key_get_syms_by_level(keycode, layout, level);
+            if syms.contains(&target) {
+                return Some((evdev, (level & 1) != 0, (level & 2) != 0));
+            }
+        }
+    }
+    None
+}
+
+fn load_eis_keymap(device: &Device) -> Option<xkb::Keymap> {
+    let km = device.keymap()?;
+    if km.type_ != ei::keyboard::KeymapType::Xkb || km.size == 0 || km.size > 4 * 1024 * 1024 {
+        return None;
+    }
+    let fd = km.fd.as_fd().try_clone_to_owned().ok()?;
+    let file = File::from(fd);
+    let mut buf = vec![0u8; km.size as usize];
+    file.read_exact_at(&mut buf, 0).ok()?;
+    if let Some(nul) = buf.iter().position(|&b| b == 0) {
+        buf.truncate(nul);
+    }
+    let text = String::from_utf8(buf).ok()?;
+    let ctx = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+    xkb::Keymap::new_from_string(
+        &ctx,
+        text,
+        xkb::KEYMAP_FORMAT_TEXT_V1,
+        xkb::COMPILE_NO_FLAGS,
+    )
+}
+
+fn default_us_keymap() -> Option<xkb::Keymap> {
+    let ctx = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+    xkb::Keymap::new_from_names(&ctx, "", "", "us", "", None, xkb::KEYMAP_COMPILE_NO_FLAGS)
 }
 
 fn input_error(error: impl std::fmt::Display) -> Error {

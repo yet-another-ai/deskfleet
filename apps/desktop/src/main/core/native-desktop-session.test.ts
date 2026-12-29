@@ -1044,3 +1044,22 @@ test("native desktop startup overlaps discovery RPCs and prioritizes host candid
   await session.ready
   expect(f.failed).not.toHaveBeenCalled()
 })
+
+test("Auto falls back to PyroWave when no standard codec is shared between viewer and display", async () => {
+  const f = fixture({ viewerCodecs: ["av1", "pyrowave"] })
+  f.central.rpc.mockResolvedValue({
+    displays: [
+      { id: 7, width: 1920, height: 1080, codecs: ["h264", "pyrowave"] },
+    ],
+    audio: false,
+  })
+  const session = f.open()
+  await connect(f)
+  await session.ready
+  const start = f.child.send.mock.calls.flatMap(([cmd]) => cmd.type === "start" ? [cmd] : []).at(-1)
+  expect(start).toMatchObject({ codec: "pyrowave" })
+  expect(f.central.offerPeer).toHaveBeenLastCalledWith("peer", "offer-1", { codec: "pyrowave", audio: false })
+  expect(f.central.startPeer).toHaveBeenLastCalledWith("peer", { displayId: 7, control: true, forceCodec: true })
+  const state = f.child.send.mock.calls.flatMap(([cmd]) => cmd.type === "ui" ? [cmd.state] : []).at(-1)
+  expect(state).toMatchObject({ status: "connected", codecPreference: "auto", codec: "pyrowave", availableCodecs: ["pyrowave"] })
+})

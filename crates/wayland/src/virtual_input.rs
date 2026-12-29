@@ -36,7 +36,10 @@ use wayland_protocols_wlr::virtual_pointer::v1::client::{
 };
 use xkbcommon::xkb;
 
-use crate::{Error, Result, Source, input::Action};
+use crate::{
+    Error, Result, Source,
+    input::{Action, resolve_char_in_xkb_keymap},
+};
 
 const EXTENT: u32 = 65_535;
 const MAX_KEYMAP_BYTES: u32 = 4 * 1024 * 1024;
@@ -435,6 +438,9 @@ impl VirtualInput {
                     self.send_modifiers();
                 }
             }
+            Action::Text(text) => {
+                self.type_text(&text);
+            }
             Action::Wheel { dx, dy } => {
                 if !dx.is_finite()
                     || !dy.is_finite()
@@ -462,6 +468,58 @@ impl VirtualInput {
             }
         }
         self.flush()
+    }
+
+    fn type_text(&mut self, text: &str) {
+        let keymap = self.xkb_state.get_keymap().clone();
+        let mut chars = text.chars().peekable();
+        while let Some(ch) = chars.next() {
+            if ch == '\r' && chars.peek() == Some(&'\n') {
+                continue;
+            }
+            match ch {
+                '\n' | '\r' => self.tap_virtual_key(28, false, false),
+                '\t' => self.tap_virtual_key(15, false, false),
+                _ => {
+                    if let Some((evdev, shift, altgr)) = resolve_char_in_xkb_keymap(&keymap, 0, ch)
+                    {
+                        self.tap_virtual_key(evdev, shift, altgr);
+                    }
+                }
+            }
+        }
+    }
+
+    fn tap_virtual_key(&mut self, code: u32, shift: bool, altgr: bool) {
+        let send = |this: &mut Self, key: u32, pressed: bool| {
+            let time = this.time_ms();
+            this.keyboard.key(time, key, u32::from(pressed));
+            let mods_changed = this.xkb_state.update_key(
+                xkb::Keycode::new(key + 8),
+                if pressed {
+                    xkb::KeyDirection::Down
+                } else {
+                    xkb::KeyDirection::Up
+                },
+            );
+            if mods_changed != 0 {
+                this.send_modifiers();
+            }
+        };
+        if altgr {
+            send(self, 100, true);
+        }
+        if shift {
+            send(self, 42, true);
+        }
+        send(self, code, true);
+        send(self, code, false);
+        if shift {
+            send(self, 42, false);
+        }
+        if altgr {
+            send(self, 100, false);
+        }
     }
 
     fn release_with_pointer(&mut self, pointer: &ZwlrVirtualPointerV1) {

@@ -10,7 +10,12 @@ use serde::{Deserialize, Serialize};
 mod focus;
 pub use focus::TextInputFocus;
 
-#[cfg(any(target_os = "macos", target_os = "windows", test))]
+#[cfg(any(
+    target_os = "macos",
+    target_os = "windows",
+    all(target_os = "linux", not(target_env = "ohos")),
+    test
+))]
 mod background_poll;
 
 #[macro_use]
@@ -42,6 +47,8 @@ mod windows_keys;
 use windows::PlatformInput;
 #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 mod linux;
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+mod linux_focus;
 #[cfg(any(
     target_os = "linux",
     target_os = "macos",
@@ -139,6 +146,9 @@ pub fn request_accessibility_access() -> Option<bool> {
 /// Maximum UTF-8 byte length for a remote desktop clipboard update.
 pub const MAX_CLIPBOARD_BYTES: usize = 32 * 1024;
 
+/// Maximum UTF-8 byte length for a single direct text injection event.
+pub const MAX_TEXT_BYTES: usize = 1024;
+
 /// Messages on the ordered desktop-input channel.
 ///
 /// Positions are normalized to the selected display, independent of video size.
@@ -171,6 +181,10 @@ pub enum InputEvent {
     },
     /// Synchronize plain-text clipboard contents to the controlled desktop.
     Clipboard {
+        text: String,
+    },
+    /// Inject layout-independent Unicode text directly without touching the clipboard.
+    Text {
         text: String,
     },
     /// Ask the Windows desktop service to send Ctrl+Alt+Del in this session.
@@ -210,6 +224,13 @@ impl InputEvent {
             Self::Clipboard { text } if text.is_empty() || text.len() > MAX_CLIPBOARD_BYTES => Err(
                 InputError::InvalidEvent("clipboard text must be 1..=32768 UTF-8 bytes"),
             ),
+            Self::Text { text }
+                if text.is_empty() || text.len() > MAX_TEXT_BYTES || text.contains('\0') =>
+            {
+                Err(InputError::InvalidEvent(
+                    "text input must be 1..=1024 UTF-8 bytes without NUL",
+                ))
+            }
             _ => Ok(()),
         }
     }
@@ -236,6 +257,15 @@ pub trait Backend {
     /// # Errors
     /// Returns key injection errors or [`InputError::UnsupportedKey`].
     fn key(&mut self, code: &str, pressed: bool, repeat: bool) -> Result<()>;
+    /// Inject layout-independent Unicode text directly without touching the clipboard.
+    ///
+    /// # Errors
+    /// Returns text injection or unsupported-backend errors.
+    fn text(&mut self, _text: &str) -> Result<()> {
+        Err(InputError::Unsupported(
+            "direct text injection is unsupported",
+        ))
+    }
     /// Replace the remote desktop clipboard text.
     ///
     /// # Errors
@@ -298,6 +328,14 @@ impl Backend for OsBackend {
         target_os = "macos",
         all(target_os = "linux", not(target_env = "ohos"))
     ))]
+    fn text(&mut self, text: &str) -> Result<()> {
+        self.0.text(text)
+    }
+    #[cfg(any(
+        target_os = "windows",
+        target_os = "macos",
+        all(target_os = "linux", not(target_env = "ohos"))
+    ))]
     fn set_clipboard(&mut self, text: &str) -> Result<()> {
         self.0.set_clipboard(text)
     }
@@ -313,11 +351,19 @@ impl Backend for OsBackend {
     fn poll_clipboard(&mut self) -> Result<Option<String>> {
         self.0.poll_clipboard()
     }
-    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    #[cfg(any(
+        target_os = "windows",
+        target_os = "macos",
+        all(target_os = "linux", not(target_env = "ohos"))
+    ))]
     fn poll_text_input_focus(&mut self) -> Option<TextInputFocus> {
         self.0.poll_text_input_focus()
     }
-    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    #[cfg(any(
+        target_os = "windows",
+        target_os = "macos",
+        all(target_os = "linux", not(target_env = "ohos"))
+    ))]
     fn pointer_in_focused_text_input(&mut self) -> Option<bool> {
         self.0.pointer_in_focused_text_input()
     }

@@ -13,7 +13,7 @@ pub struct Input {
     pub pointer: ::core::option::Option<Position>,
     #[prost(uint64, optional, tag = "4")]
     pub clipboard: ::core::option::Option<u64>,
-    #[prost(oneof = "input::Event", tags = "10, 11, 12, 13, 14, 15, 16")]
+    #[prost(oneof = "input::Event", tags = "10, 11, 12, 13, 14, 15, 16, 17")]
     pub event: ::core::option::Option<input::Event>,
 }
 /// Nested message and enum types in `Input`.
@@ -34,6 +34,8 @@ pub mod input {
         SecureAttention(super::Empty),
         #[prost(message, tag = "16")]
         ReleaseAll(super::Empty),
+        #[prost(string, tag = "17")]
+        Text(::prost::alloc::string::String),
     }
 }
 #[derive(Clone, Copy, PartialEq, ::prost::Message)]

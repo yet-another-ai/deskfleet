@@ -70,6 +70,7 @@ export type DesktopInputMessage =
   | { type: "key"; code: string; pressed: boolean; repeat: boolean }
   | { type: "secureAttention" }
   | { type: "clipboard"; text: string }
+  | { type: "text"; text: string }
   | { type: "releaseAll" }
 
 export type DesktopInputPacket =
@@ -87,6 +88,7 @@ function action(event: DesktopInputMessage): Init["event"] {
     case "wheel": return { case: "wheel", value: { deltaX: event.deltaX, deltaY: event.deltaY } }
     case "secureAttention": return { case: "secureAttention", value: {} }
     case "releaseAll": return { case: "releaseAll", value: {} }
+    case "text": return { case: "text", value: event.text }
     default: throw new Error("Desktop update cannot be an ordered action")
   }
 }
@@ -146,6 +148,7 @@ export function decodeDesktopInput(bytes: Uint8Array): Record<string, unknown> {
     }
     case "secureAttention":
     case "releaseAll": packet.event = { type }; break
+    case "text": packet.event = { type, text: event.value }; break
     default: throw new Error("Unknown desktop input event")
   }
   return packet

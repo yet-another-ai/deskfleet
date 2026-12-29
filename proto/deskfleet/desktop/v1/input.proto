@@ -20,6 +20,7 @@ message Input {
     string clipboard_text = 14;
     Empty secure_attention = 15;
     Empty release_all = 16;
+    string text = 17;
   }
 }
 

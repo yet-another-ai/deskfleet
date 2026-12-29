@@ -59,6 +59,10 @@ impl Backend for Fake {
         }
         Ok(())
     }
+    fn text(&mut self, text: &str) -> Result<()> {
+        self.events.borrow_mut().push(format!("text {text}"));
+        Ok(())
+    }
     fn set_clipboard(&mut self, text: &str) -> Result<()> {
         if self.clipboard_unsupported.get() {
             return Err(InputError::Unsupported("clipboard sharing"));
@@ -740,4 +744,40 @@ fn text_input_focus_emits_only_transitions_and_resets_on_desktop_switch() {
     fake.desktop_changed.set(true);
     controller.refresh_desktop().unwrap();
     assert_eq!(controller.poll_text_input_focus(), None);
+}
+
+#[test]
+fn direct_text_validates_utf8_bounds_and_delivers_without_touching_clipboard() {
+    let fake = Fake::default();
+    let mut controller = Controller::new(fake.clone());
+
+    assert!(
+        controller
+            .handle(InputEvent::Text {
+                text: String::new()
+            })
+            .is_err()
+    );
+    assert!(
+        controller
+            .handle(InputEvent::Text {
+                text: "a\0b".into()
+            })
+            .is_err()
+    );
+    assert!(
+        controller
+            .handle(InputEvent::Text {
+                text: "a".repeat(crate::MAX_TEXT_BYTES + 1),
+            })
+            .is_err()
+    );
+
+    controller
+        .handle(InputEvent::Text {
+            text: "p@ss-密码é".into(),
+        })
+        .unwrap();
+    assert_eq!(*fake.events.borrow(), ["text p@ss-密码é"]);
+    assert_eq!(*fake.clipboard.borrow(), None);
 }

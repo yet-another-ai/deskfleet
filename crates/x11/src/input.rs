@@ -1,9 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use x11rb::connection::Connection as _;
 use x11rb::protocol::xkb::ConnectionExt as _;
 use x11rb::protocol::xproto::{
-    BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT, KEY_PRESS_EVENT, KEY_RELEASE_EVENT,
-    MOTION_NOTIFY_EVENT,
+    BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT, ConnectionExt as _, KEY_PRESS_EVENT,
+    KEY_RELEASE_EVENT, MOTION_NOTIFY_EVENT,
 };
 use x11rb::protocol::xtest::ConnectionExt as _;
 use x11rb::rust_connection::RustConnection;
@@ -133,6 +134,126 @@ impl InputConnection {
     pub fn key(&mut self, code: u32, pressed: bool) -> Result<()> {
         let deadline = self.watchdog.operation()?;
         deadline.finish(self.key_inner(code, pressed))
+    }
+
+    /// Inject layout-independent Unicode text using the server's active keymap
+    /// (with temporary unused-keycode binding for symbols outside the active layout).
+    pub fn text(&mut self, text: &str) -> Result<()> {
+        let deadline = self.watchdog.operation()?;
+        deadline.finish(self.text_inner(text))
+    }
+
+    fn text_inner(&mut self, text: &str) -> Result<()> {
+        self.check_source()?;
+        let setup = self.connection.setup();
+        let min_keycode = setup.min_keycode;
+        let max_keycode = setup.max_keycode;
+        let count = max_keycode.saturating_sub(min_keycode).saturating_add(1);
+        let mapping = self
+            .connection
+            .get_keyboard_mapping(min_keycode, count)
+            .map_err(platform)?
+            .reply()
+            .map_err(platform)?;
+        let kpk = usize::from(mapping.keysyms_per_keycode);
+        let mod_map = self
+            .connection
+            .get_modifier_mapping()
+            .map_err(platform)?
+            .reply()
+            .map_err(platform)?;
+        let kpm = usize::from(mod_map.keycodes_per_modifier());
+        let shift_keycode = mod_map
+            .keycodes
+            .get(..kpm)
+            .and_then(|slice| slice.iter().copied().find(|&kc| kc != 0))
+            .or_else(|| keys::resolve(&self.connection, 42).ok());
+        // ISO_Level3_Shift (0xfe03) or Mode_switch (0xff7e) for AltGr levels.
+        let altgr_keycode = lookup_keysym_in_mapping(min_keycode, kpk, &mapping.keysyms, 0xfe03)
+            .or_else(|| lookup_keysym_in_mapping(min_keycode, kpk, &mapping.keysyms, 0xff7e))
+            .map(|(kc, _)| kc)
+            .or_else(|| keys::resolve(&self.connection, 100).ok());
+        let unused_keycode = find_unused_keycode(min_keycode, kpk, &mapping.keysyms);
+
+        let mut chars = text.chars().peekable();
+        while let Some(ch) = chars.next() {
+            if ch == '\r' && chars.peek() == Some(&'\n') {
+                continue;
+            }
+            match ch {
+                '\n' | '\r' => {
+                    if let Ok(kc) = keys::resolve(&self.connection, 28) {
+                        self.tap_keycode(kc)?;
+                    }
+                }
+                '\t' => {
+                    if let Ok(kc) = keys::resolve(&self.connection, 15) {
+                        self.tap_keycode(kc)?;
+                    }
+                }
+                _ => {
+                    let Some(keysym) = unicode_to_keysym(ch) else {
+                        continue;
+                    };
+                    if let Some((kc, level)) =
+                        lookup_keysym_in_mapping(min_keycode, kpk, &mapping.keysyms, keysym)
+                    {
+                        let need_shift = (level & 1) != 0;
+                        let need_altgr = (level & 2) != 0;
+                        if (!need_shift || shift_keycode.is_some())
+                            && (!need_altgr || altgr_keycode.is_some())
+                        {
+                            if need_altgr && let Some(altgr) = altgr_keycode {
+                                self.fake(KEY_PRESS_EVENT, altgr)?;
+                            }
+                            if need_shift && let Some(shift) = shift_keycode {
+                                self.fake(KEY_PRESS_EVENT, shift)?;
+                            }
+                            let tap = self.tap_keycode(kc);
+                            if need_shift && let Some(shift) = shift_keycode {
+                                let _ = self.fake(KEY_RELEASE_EVENT, shift);
+                            }
+                            if need_altgr && let Some(altgr) = altgr_keycode {
+                                let _ = self.fake(KEY_RELEASE_EVENT, altgr);
+                            }
+                            tap?;
+                            continue;
+                        }
+                    }
+                    if let Some(temp_kc) = unused_keycode {
+                        self.connection
+                            .change_keyboard_mapping(1, temp_kc, 1, &[keysym])
+                            .map_err(platform)?
+                            .check()
+                            .map_err(platform)?;
+                        let _ = self
+                            .connection
+                            .get_input_focus()
+                            .map_err(platform)?
+                            .reply()
+                            .map_err(platform)?;
+                        let tap = self.tap_keycode(temp_kc);
+                        let _ = self
+                            .connection
+                            .get_input_focus()
+                            .map_err(platform)
+                            .and_then(|c| c.reply().map_err(platform));
+                        let _ = self
+                            .connection
+                            .change_keyboard_mapping(1, temp_kc, 1, &[0])
+                            .map_err(platform)
+                            .and_then(|c| c.check().map_err(platform));
+                        tap?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn tap_keycode(&self, keycode: u8) -> Result<()> {
+        self.fake(KEY_PRESS_EVENT, keycode)?;
+        self.fake(KEY_RELEASE_EVENT, keycode)
     }
 
     fn key_inner(&mut self, code: u32, pressed: bool) -> Result<()> {
@@ -282,6 +403,54 @@ fn scroll_ticks(remainder: &mut f64, delta: f64) -> Result<i32> {
     Ok(ticks)
 }
 
+fn unicode_to_keysym(ch: char) -> Option<u32> {
+    let code = u32::from(ch);
+    match code {
+        0x0020..=0x007e | 0x00a0..=0x00ff => Some(code),
+        0x0100..=0x0010_ffff => Some(0x0100_0000 | code),
+        _ => None,
+    }
+}
+
+fn lookup_keysym_in_mapping(
+    min_keycode: u8,
+    keysyms_per_keycode: usize,
+    keysyms: &[u32],
+    target: u32,
+) -> Option<(u8, u8)> {
+    if keysyms_per_keycode == 0 {
+        return None;
+    }
+    let levels = keysyms_per_keycode.min(4);
+    for level in 0..levels {
+        for (idx, row) in keysyms.chunks_exact(keysyms_per_keycode).enumerate() {
+            if row[level] == target
+                && let Ok(offset) = u8::try_from(idx)
+                && let Some(keycode) = min_keycode.checked_add(offset)
+            {
+                return Some((keycode, level as u8));
+            }
+        }
+    }
+    None
+}
+
+fn find_unused_keycode(min_keycode: u8, keysyms_per_keycode: usize, keysyms: &[u32]) -> Option<u8> {
+    if keysyms_per_keycode == 0 {
+        return None;
+    }
+    // Prefer higher keycodes first to avoid disturbing standard hardware rows.
+    for (idx, row) in keysyms.chunks_exact(keysyms_per_keycode).enumerate().rev() {
+        if row.iter().all(|&ks| ks == 0)
+            && let Ok(offset) = u8::try_from(idx)
+            && let Some(keycode) = min_keycode.checked_add(offset)
+        {
+            return Some(keycode);
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -314,5 +483,47 @@ mod tests {
         assert_eq!(coordinates(&source, 0.0, 0.0).unwrap(), (1920, 40));
         assert_eq!(coordinates(&source, 1.0, 1.0).unwrap(), (3839, 1119));
         assert!(coordinates(&source, -0.01, 1.0).is_err());
+    }
+
+    #[test]
+    fn x11_keysym_lookup_resolves_qwertz_azerty_and_unicode() {
+        assert_eq!(unicode_to_keysym('@'), Some(0x0040));
+        assert_eq!(unicode_to_keysym('é'), Some(0x00e9));
+        assert_eq!(unicode_to_keysym('你'), Some(0x0100_4f60));
+        assert_eq!(unicode_to_keysym('\0'), None);
+
+        // Simulated German QWERTZ rows (min_keycode = 24, 4 keysyms/keycode):
+        // kc 24 = 'q'/'Q'/'@'/0, kc 29 = 'z'/'Z'/0/0, kc 52 = 'y'/'Y'/0/0, kc 61 = '-'/'_'/0/0
+        let mut keysyms = vec![0u32; 40 * 4];
+        let set = |ks: &mut [u32], kc: u8, vals: [u32; 4]| {
+            let base = usize::from(kc - 24) * 4;
+            ks[base..base + 4].copy_from_slice(&vals);
+        };
+        set(&mut keysyms, 24, [b'q' as u32, b'Q' as u32, b'@' as u32, 0]);
+        set(&mut keysyms, 29, [b'z' as u32, b'Z' as u32, 0, 0]);
+        set(&mut keysyms, 52, [b'y' as u32, b'Y' as u32, 0, 0]);
+        set(&mut keysyms, 61, [b'-' as u32, b'_' as u32, 0, 0]);
+
+        assert_eq!(
+            lookup_keysym_in_mapping(24, 4, &keysyms, unicode_to_keysym('@').unwrap()),
+            Some((24, 2))
+        );
+        assert_eq!(
+            lookup_keysym_in_mapping(24, 4, &keysyms, unicode_to_keysym('z').unwrap()),
+            Some((29, 0))
+        );
+        assert_eq!(
+            lookup_keysym_in_mapping(24, 4, &keysyms, unicode_to_keysym('y').unwrap()),
+            Some((52, 0))
+        );
+        assert_eq!(
+            lookup_keysym_in_mapping(24, 4, &keysyms, unicode_to_keysym('-').unwrap()),
+            Some((61, 0))
+        );
+        assert_eq!(
+            lookup_keysym_in_mapping(24, 4, &keysyms, unicode_to_keysym('你').unwrap()),
+            None
+        );
+        assert_eq!(find_unused_keycode(24, 4, &keysyms), Some(63));
     }
 }

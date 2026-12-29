@@ -40,6 +40,10 @@ impl X11Input {
         self.connection.key(code, pressed).map_err(platform_error)
     }
 
+    pub(super) fn text(&mut self, text: &str) -> Result<()> {
+        self.connection.text(text).map_err(platform_error)
+    }
+
     pub(super) fn set_clipboard(&mut self, text: &str) -> Result<()> {
         self.connection.set_clipboard(text).map_err(platform_error)
     }

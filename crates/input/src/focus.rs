@@ -13,21 +13,36 @@ pub struct TextInputFocus {
     pub activated: bool,
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows", test))]
+#[cfg(any(
+    target_os = "macos",
+    target_os = "windows",
+    all(target_os = "linux", not(target_env = "ohos")),
+    test
+))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct FocusSample<R> {
     pub(crate) focus: Option<TextInputFocus>,
     pub(crate) rect: Option<R>,
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows", test))]
+#[cfg(any(
+    target_os = "macos",
+    target_os = "windows",
+    all(target_os = "linux", not(target_env = "ohos")),
+    test
+))]
 pub(crate) struct FocusProbe<R> {
     worker: crate::background_poll::BackgroundPoll<u64, FocusSample<R>>,
     revision: u64,
     pub(crate) rect: Option<R>,
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows", test))]
+#[cfg(any(
+    target_os = "macos",
+    target_os = "windows",
+    all(target_os = "linux", not(target_env = "ohos")),
+    test
+))]
 impl<R: Send + 'static> FocusProbe<R> {
     pub(crate) fn new<F: FnMut(u64) -> FocusSample<R>>(
         runtime: &crate::background_poll::ObserverRuntime,
@@ -226,6 +241,107 @@ pub(crate) fn classify_windows_focus(
         focused: has_caret,
         secure: false,
         activated: false,
+    }
+}
+
+/// AT-SPI2 `AtspiRole` and `AtspiStateType` values from `atspi/atspi-constants.h`.
+#[cfg(any(all(target_os = "linux", not(target_env = "ohos")), test))]
+pub(crate) mod linux_atspi {
+    pub(crate) const ROLE_PASSWORD_TEXT: u32 = 40;
+    pub(crate) const ROLE_TERMINAL: u32 = 60;
+    #[cfg(test)]
+    pub(crate) const ROLE_ENTRY: u32 = 79;
+
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+    pub(crate) const STATE_ACTIVE: u32 = 1;
+    pub(crate) const STATE_EDITABLE: u32 = 7;
+    pub(crate) const STATE_ENABLED: u32 = 8;
+    pub(crate) const STATE_FOCUSED: u32 = 12;
+    pub(crate) const STATE_SENSITIVE: u32 = 24;
+    pub(crate) const STATE_READ_ONLY: u32 = 43;
+
+    pub(crate) fn state_has(states: &[u32], bit: u32) -> bool {
+        let word = (bit / 32) as usize;
+        let offset = bit % 32;
+        states
+            .get(word)
+            .is_some_and(|bits| (bits & (1u32 << offset)) != 0)
+    }
+}
+
+#[cfg(any(all(target_os = "linux", not(target_env = "ohos")), test))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct LinuxAccessibleInfo {
+    pub(crate) role: u32,
+    pub(crate) enabled: bool,
+    pub(crate) sensitive: bool,
+    pub(crate) editable: bool,
+    pub(crate) read_only: bool,
+}
+
+#[cfg(any(all(target_os = "linux", not(target_env = "ohos")), test))]
+impl LinuxAccessibleInfo {
+    pub(crate) fn from_atspi(role: u32, states: &[u32]) -> Self {
+        use linux_atspi::{
+            STATE_EDITABLE, STATE_ENABLED, STATE_READ_ONLY, STATE_SENSITIVE, state_has,
+        };
+        Self {
+            role,
+            enabled: state_has(states, STATE_ENABLED),
+            sensitive: state_has(states, STATE_SENSITIVE),
+            editable: state_has(states, STATE_EDITABLE),
+            read_only: state_has(states, STATE_READ_ONLY),
+        }
+    }
+}
+
+#[cfg(any(all(target_os = "linux", not(target_env = "ohos")), test))]
+pub(crate) fn classify_linux_focus(
+    element: Option<LinuxAccessibleInfo>,
+    screen_locked: bool,
+) -> TextInputFocus {
+    use linux_atspi::{ROLE_PASSWORD_TEXT, ROLE_TERMINAL};
+
+    if let Some(info) = element {
+        if !info.enabled || !info.sensitive {
+            return if screen_locked {
+                TextInputFocus {
+                    focused: true,
+                    secure: true,
+                    activated: false,
+                }
+            } else {
+                TextInputFocus::default()
+            };
+        }
+        if info.role == ROLE_PASSWORD_TEXT {
+            return TextInputFocus {
+                focused: true,
+                secure: true,
+                activated: false,
+            };
+        }
+        if info.read_only {
+            return TextInputFocus::default();
+        }
+        if info.role == ROLE_TERMINAL || info.editable {
+            return TextInputFocus {
+                focused: true,
+                secure: screen_locked,
+                activated: false,
+            };
+        }
+        return TextInputFocus::default();
+    }
+
+    if screen_locked {
+        TextInputFocus {
+            focused: true,
+            secure: true,
+            activated: false,
+        }
+    } else {
+        TextInputFocus::default()
     }
 }
 
@@ -649,5 +765,107 @@ mod tests {
         drop(dispatcher);
         job();
         assert!(!ran_after_drop.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn linux_classifies_atspi_password_text_and_lock_screen_states() {
+        use linux_atspi::*;
+        let bits = |states: &[u32]| -> [u32; 2] {
+            let mut out = [0u32; 2];
+            for &s in states {
+                out[(s / 32) as usize] |= 1u32 << (s % 32);
+            }
+            out
+        };
+
+        // AT-SPI2 password field -> focused + secure.
+        let pw = LinuxAccessibleInfo::from_atspi(
+            ROLE_PASSWORD_TEXT,
+            &bits(&[
+                STATE_ENABLED,
+                STATE_SENSITIVE,
+                STATE_EDITABLE,
+                STATE_FOCUSED,
+            ]),
+        );
+        assert_eq!(
+            classify_linux_focus(Some(pw), false),
+            TextInputFocus {
+                focused: true,
+                secure: true,
+                activated: false,
+            }
+        );
+
+        // Disabled password field outside lock screen -> not focused.
+        let disabled_pw = LinuxAccessibleInfo::from_atspi(
+            ROLE_PASSWORD_TEXT,
+            &bits(&[STATE_SENSITIVE, STATE_EDITABLE]),
+        );
+        assert_eq!(
+            classify_linux_focus(Some(disabled_pw), false),
+            TextInputFocus::default()
+        );
+
+        // Editable text entry -> focused, non-secure.
+        let entry = LinuxAccessibleInfo::from_atspi(
+            ROLE_ENTRY,
+            &bits(&[STATE_ENABLED, STATE_SENSITIVE, STATE_EDITABLE]),
+        );
+        assert_eq!(
+            classify_linux_focus(Some(entry), false),
+            TextInputFocus {
+                focused: true,
+                secure: false,
+                activated: false,
+            }
+        );
+
+        // Read-only entry (STATE_READ_ONLY = 43 -> word 1 bit 11) -> not focused.
+        let readonly_entry = LinuxAccessibleInfo::from_atspi(
+            ROLE_ENTRY,
+            &bits(&[
+                STATE_ENABLED,
+                STATE_SENSITIVE,
+                STATE_EDITABLE,
+                STATE_READ_ONLY,
+            ]),
+        );
+        assert_eq!(
+            classify_linux_focus(Some(readonly_entry), false),
+            TextInputFocus::default()
+        );
+
+        // Terminal role -> focused, non-secure.
+        let terminal = LinuxAccessibleInfo::from_atspi(
+            ROLE_TERMINAL,
+            &bits(&[STATE_ENABLED, STATE_SENSITIVE]),
+        );
+        assert_eq!(
+            classify_linux_focus(Some(terminal), false),
+            TextInputFocus {
+                focused: true,
+                secure: false,
+                activated: false,
+            }
+        );
+
+        // Non-editable button -> not focused.
+        let button = LinuxAccessibleInfo::from_atspi(43, &bits(&[STATE_ENABLED, STATE_SENSITIVE]));
+        assert_eq!(
+            classify_linux_focus(Some(button), false),
+            TextInputFocus::default()
+        );
+
+        // Lock screen fallback when AT-SPI2 exposes no element -> focused + secure.
+        assert_eq!(
+            classify_linux_focus(None, true),
+            TextInputFocus {
+                focused: true,
+                secure: true,
+                activated: false,
+            }
+        );
+        assert_eq!(classify_linux_focus(None, false), TextInputFocus::default());
     }
 }
