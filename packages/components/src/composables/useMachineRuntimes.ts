@@ -1,7 +1,7 @@
 import { clearConversationOwner, conversationCacheKey, createConversationCache } from "../services/conversation-cache.ts"
 import { clearMachinePreviews, createMachinePreview, machinePreviewKey } from "../services/machine-preview.ts"
 import { createWorkspaceAgentClient } from "../services/workspace-agent-client.ts"
-import { createPinia, disposePinia } from "pinia"
+import { createPinia, disposePinia, getActivePinia, setActivePinia } from "pinia"
 import { computed, createApp, h, inject, nextTick, onScopeDispose, ref, shallowReactive, vaporInteropPlugin, watch, type Component, type InjectionKey } from "vue"
 import type { Machine } from "@deskfleet/client/central"
 import type { DeskfleetDesktopApi, HostApi } from "@deskfleet/client/desktop-api"
@@ -132,6 +132,26 @@ export function createMachineRuntimes(
       const preview = createMachinePreview(owner.value, machine.teamId, machine.id)
       let stopSync: (() => void) | undefined
       const state = createPinia()
+      function provideMachineContext(app: ReturnType<typeof createApp>) {
+        app
+          .provide(conversationCacheKey, cache)
+          .provide(machinePreviewKey, preview)
+          .provide(accountSessionKey, session)
+          .provide(appearanceStoreKey, appearance)
+          .provide(outlineAudioStoreKey, outlineAudio)
+          .provide(platformClientKey, remote.api)
+          .provide(machineRuntimesKey, runtimes)
+          .provide(workspaceAgentSummaryKey, workspaceAgentSummary)
+          .provide(machineBatteriesKey, batteries)
+        if (uiShell) provideUiShell(app, uiShell)
+        return app
+      }
+      // Bind Pinia to this machine's injection context before publishing the
+      // runtime in `opened`, so cross-machine store reads cannot run against
+      // the outer HostApi and poison the store before mount().
+      const previousPinia = getActivePinia()
+      provideMachineContext(createApp({ render: () => null })).use(state)
+      setActivePinia(previousPinia)
       const views = new Set<() => void>()
       const renderViews = ref(true)
       let mounted = false
@@ -189,18 +209,8 @@ export function createMachineRuntimes(
           if (!hasFrontDesk()) frontDesk.close()
         },
         mount(component, root) {
-          const app = createApp({ render: () => renderViews.value ? h(component) : null })
-            .provide(conversationCacheKey, cache)
-            .provide(machinePreviewKey, preview)
-            .provide(accountSessionKey, session)
-            .provide(appearanceStoreKey, appearance)
-            .provide(outlineAudioStoreKey, outlineAudio)
-            .provide(platformClientKey, remote.api)
-            .provide(machineRuntimesKey, runtimes)
-            .provide(workspaceAgentSummaryKey, workspaceAgentSummary)
-            .provide(machineBatteriesKey, batteries)
+          const app = provideMachineContext(createApp({ render: () => renderViews.value ? h(component) : null }))
             .use(state).use(router).use(i18n)
-          if (uiShell) provideUiShell(app, uiShell)
           app.config.idPrefix = `machine-${machine.id}-${++viewId}`
           installErrorReporting(app)
           if (vaporInteropPlugin) app.use(vaporInteropPlugin)

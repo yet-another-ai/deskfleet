@@ -1,12 +1,14 @@
 import { flushPromises, mount } from "@vue/test-utils"
-import { getClient } from "@deskfleet/client/platform"
+import { configureClient, getClient, getHost } from "@deskfleet/client/platform"
+import type { HostApi } from "@deskfleet/client/desktop-api"
 import { configureDefaultUiShell, createUiShellContainer, getActiveUiShell, uiShellInjectionKey, useUiShell, type UiShellHandle } from "../core/container.ts"
 import type { Machine } from "@deskfleet/client/central"
 import { RegistrationSync, type SyncBatch } from "@deskfleet/client/registration-sync"
 import { HttpError } from "@deskfleet/client/request-diagnostics"
-import { createPinia, disposePinia } from "pinia"
+import { createPinia, disposePinia, getActivePinia, setActivePinia } from "pinia"
 import { defineComponent, effectScope, h, nextTick } from "vue"
 import { afterEach, expect, test, vi } from "vitest"
+import MachineSidebarContent from "../components/sidebar/MachineSidebarContent.vue"
 import { useAppearanceStore } from "../stores/appearance.ts"
 import { useMachineBatteries, useMachineBatteriesStore, type MachineBatteriesStore } from "../stores/machine-batteries.ts"
 import { useOutlineAudioStore } from "../stores/outline-audio.ts"
@@ -578,4 +580,55 @@ test("propagates the outer app's injected UiShell into isolated machine apps wit
     configureDefaultUiShell(previousDefault)
     await uiShell.dispose()
   }
+})
+
+test("binds an opened runtime's Pinia context before mount on an account-only web host", async () => {
+  const previousHost = getHost()
+  const f = await fixture("web", false, false)
+  const webHost: HostApi = {
+    platform: "web",
+    central: f.central,
+    settings: previousHost.settings,
+    locale: previousHost.locale,
+  }
+  configureClient(webHost)
+  const outerPinia = createPinia()
+  setActivePinia(outerPinia)
+  cleanups.push(() => {
+    configureClient(previousHost)
+    disposePinia(outerPinia)
+  })
+
+  const second = f.runtimes.open(f.second)
+  expect(getActivePinia()).toBe(outerPinia)
+
+  // Simulate a cross-machine reactive read (such as useSessionReference) running
+  // after opened.set() and before MachineSidebarSurface's onMounted calls mount().
+  const fleet = useFleetStore(second.state)
+  const agents = useAgentSessionsStore(second.state)
+  expect(fleet.targetId).toBe("m2")
+  expect(fleet.localDesktopTarget.online).toBe(false)
+  expect(fleet.findSession).toBeTypeOf("function")
+  expect(fleet.refreshViews).toBeTypeOf("function")
+  expect(agents.isWorking).toBeTypeOf("function")
+
+  const root = document.createElement("div")
+  document.body.append(root)
+  const unmount = second.mount(MachineSidebarContent, root)
+  cleanups.push(() => { unmount(); root.remove() })
+  await flushPromises()
+
+  expect(f.catalog).toHaveBeenCalledWith("team-1", "m2")
+  expect(fleet.findWorkspace("20")?.workspace.name).toBe("Workspace m2")
+})
+
+test("pre-mount store reads bind to the opened machine adapter rather than a machine-capable outer host", async () => {
+  const f = await fixture()
+  const second = f.runtimes.open(f.second)
+  const fleet = useFleetStore(second.state)
+  await fleet.refreshLocal()
+
+  expect(fleet.targetId).toBe("m2")
+  expect(f.catalog).toHaveBeenCalledWith("team-1", "m2")
+  expect(fleet.findWorkspace("20")?.workspace.name).toBe("Workspace m2")
 })
