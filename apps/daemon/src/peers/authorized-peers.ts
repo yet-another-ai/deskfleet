@@ -53,6 +53,7 @@ interface AuthorizedPeer extends AuthorizedChannels {
   native?: Promise<NativePeer>
   timer: ReturnType<typeof setTimeout>
   portConsentTimer?: ReturnType<typeof setTimeout>
+  fileConsentTimer?: ReturnType<typeof setTimeout>
   remoteSdp?: string
   localSdp?: string
   mux?: AuthorizedMux
@@ -102,6 +103,7 @@ export function normalizeCandidate(candidate: IceCandidate, sdp: string): IceCan
 export class AuthorizedPeers {
   readonly #admission: PeerAdmission
   readonly #authorizeMcpPorts?: () => Promise<void>
+  readonly #authorizeMcpFiles?: (access: "read" | "write", source?: { kind?: string; machineId?: string }) => Promise<void>
   readonly #native: ControlPeers
   readonly #agents: AgentChannelSessions
   readonly #superAgent: AgentChannelSessions["superAgent"]
@@ -132,6 +134,7 @@ export class AuthorizedPeers {
     desktopErrorDrainMs?: number
     desktopPermissions?: PreviewPermissions
     authorizeMcpPorts?: () => Promise<void>
+    authorizeMcpFiles?: (access: "read" | "write", source?: { kind?: string; machineId?: string }) => Promise<void>
     onDesktopViewersChanged?: (active: number) => void
     onDesktopControllersChanged?: (controllers: ActiveDesktopController[]) => void
   }) {
@@ -141,6 +144,7 @@ export class AuthorizedPeers {
     this.#onDesktopViewersChanged = options.onDesktopViewersChanged
     this.#admission = PeerAdmission.for(options.peers)
     this.#authorizeMcpPorts = options.authorizeMcpPorts
+    this.#authorizeMcpFiles = options.authorizeMcpFiles
     this.#identity = options.identity
     this.#signal = (id, event) => {
       if (event.kind === "error") {
@@ -207,6 +211,9 @@ export class AuthorizedPeers {
     }
     if (!["agent", "terminal", "desktop", "files", "ports", "mux"].includes(grant.purpose)) throw new Error("Unsupported peer purpose")
     if (grant.purpose === "ports" && !grant.actions.includes("ports:forward")) throw new Error("Peer grant does not allow port forwarding")
+    if (grant.purpose === "files" && grant.actor.sourceMachine && !grant.actions.includes("files:read")) {
+      throw new Error("Peer grant does not allow file access")
+    }
   }
 
   #live(id: string, action?: string): AuthorizedPeer {
@@ -234,6 +241,33 @@ export class AuthorizedPeers {
       })
     }, 5_000)
     owned.portConsentTimer.unref()
+  }
+
+  async #checkFileConsent(id: string, owned: AuthorizedPeer): Promise<void> {
+    if (!this.#authorizeMcpFiles) throw new Error("MCP file transfer is unavailable")
+    const sourceMachine = owned.authorization.actor.sourceMachine
+    const stamped = sourceMachine && typeof sourceMachine === "object"
+      ? sourceMachine as Record<string, unknown>
+      : undefined
+    const source = stamped
+      ? {
+        ...(typeof stamped.kind === "string" ? { kind: stamped.kind } : {}),
+        ...(typeof stamped.id === "string" ? { machineId: stamped.id } : {}),
+      }
+      : undefined
+    await this.#authorizeMcpFiles(
+      owned.authorization.actions.includes("files:write") ? "write" : "read",
+      source,
+    )
+    this.#live(id, "files:read")
+    owned.fileConsentTimer = setTimeout(() => {
+      void this.#checkFileConsent(id, owned).catch(() => {
+        if (this.#peers.get(id) !== owned) return
+        this.#signal(id, { kind: "error", error: "Remote Agent file access permission was withdrawn" })
+        void this.close(id).catch(error => console.error("MCP file cleanup failed", error))
+      })
+    }, 5_000)
+    owned.fileConsentTimer.unref()
   }
 
   async offer(params: PeerOffer): Promise<{ sdp: string }> {
@@ -315,6 +349,9 @@ export class AuthorizedPeers {
         if (owned.authorization.actor.sourceMachine) await this.#checkPortConsent(params.peerId, owned)
         await peer.enablePortForwarding(Date.parse(owned.authorization.expiresAt))
         this.#live(params.peerId, "ports:forward")
+      }
+      if (purpose === "files" && owned.authorization.actor.sourceMachine) {
+        await this.#checkFileConsent(params.peerId, owned)
       }
       // Candidate events can race answerOffer. Hold them until the answer SDP is bound.
       const answer = await peer.answerOffer(params.sdp)
@@ -598,6 +635,7 @@ export class AuthorizedPeers {
     clearTimeout(peer.timer)
     clearTimeout(peer.terminalErrorTimer)
     clearTimeout(peer.portConsentTimer)
+    clearTimeout(peer.fileConsentTimer)
     peer.agent?.close(); peer.terminal?.close()
     peer.input?.close()
     peer.local?.close?.(error)

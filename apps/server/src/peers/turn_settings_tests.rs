@@ -157,6 +157,7 @@ async fn legacy_grants_recover_deployment_ice_without_replacing_empty_snapshots(
                 purpose: "agent".into(),
             },
             deskfleet_protocol::control::PeerTransport::Webrtc,
+            None,
         )
         .await
         .unwrap();

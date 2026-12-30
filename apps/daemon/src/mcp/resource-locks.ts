@@ -1,5 +1,5 @@
 import { z } from "zod"
-import { AgentSessionNotFoundError } from "../agent/store.ts"
+import { AgentSessionNotFoundError, timestamp, type AgentJournal } from "../agent/store.ts"
 import type { MachineOperations } from "../machine/operations.ts"
 
 export interface ActiveResourceLock {
@@ -22,8 +22,10 @@ interface SessionLockEntry {
 
 // Registration-scoped in-memory lock table keyed by the registration's AgentSessions instance.
 // Per-lock pending reference counts protect overlapping in-flight submissions, while committed
-// locks auto-expire once the holding Session is idle.
+// locks auto-expire once the holding Session is idle. Committed locks are also mirrored onto
+// the Session journal so a daemon restart can restore them while the Session stays busy.
 const claimsByAgents = new WeakMap<MachineOperations["agents"], Map<string, SessionLockEntry>>()
+const restoredAgents = new WeakSet<MachineOperations["agents"]>()
 
 function tableFor(agents: MachineOperations["agents"]): Map<string, SessionLockEntry> {
   let table = claimsByAgents.get(agents)
@@ -34,6 +36,14 @@ function tableFor(agents: MachineOperations["agents"]): Map<string, SessionLockE
   return table
 }
 
+function sortedLocks(locks: Iterable<string>): string[] {
+  return [...new Set(locks)].sort()
+}
+
+function sameLocks(left: readonly string[], right: readonly string[]): boolean {
+  return left.length === right.length && left.every((lock, index) => lock === right[index])
+}
+
 export function isMissingSessionError(error: unknown): boolean {
   if (!error || typeof error !== "object") return false
   if (error instanceof AgentSessionNotFoundError) return true
@@ -42,10 +52,107 @@ export function isMissingSessionError(error: unknown): boolean {
   return /\b(?:agent\s+)?session(?:\s+\S+)?\s+(?:was\s+not\s+found|does\s+not\s+exist)\b|\bunknown\s+(?:agent\s+)?session\b/iu.test(message)
 }
 
+/** Mirror locks onto the Session record so restarts can restore them. */
+export async function persistSessionResourceLocks(
+  journal: AgentJournal,
+  sessionId: string,
+  locks: readonly string[],
+): Promise<void> {
+  const next = sortedLocks(locks)
+  await journal.serial(sessionId, async () => {
+    const current = await journal.session(sessionId)
+    const previous = sortedLocks(current.resourceLocks ?? [])
+    if (sameLocks(previous, next)) return
+    const { resourceLocks: _cleared, ...rest } = current
+    const session = {
+      ...rest,
+      ...(next.length ? { resourceLocks: next } : {}),
+      updatedAt: timestamp(),
+      lastEventSeq: String(BigInt(current.lastEventSeq) + 1n),
+    }
+    await journal.commit(current, {
+      session,
+      events: [journal.event(sessionId, "session", session)],
+    })
+  })
+}
+
+/** Committed locks only. Pending in-flight reservations stay process-local. */
+export function sessionCommittedResourceLocks(agents: MachineOperations["agents"], sessionId: string): string[] {
+  const entry = claimsByAgents.get(agents)?.get(sessionId)
+  if (!entry) return []
+  return sortedLocks(entry.committed)
+}
+
+/**
+ * Persist locks inside the Session journal queue. Re-reads the live committed
+ * set under the queue so a concurrent claim, rollback, or idle clear cannot
+ * overwrite with a stale snapshot. Pass `claimed` for an in-flight reservation
+ * that should survive a crash after submit acceptance but before commit.
+ */
+export async function persistLiveCommittedResourceLocks(
+  agents: MachineOperations["agents"],
+  sessionId: string,
+  claimed: readonly string[] = [],
+): Promise<void> {
+  await agents.journal.serial(sessionId, async () => {
+    const next = sortedLocks([...sessionCommittedResourceLocks(agents, sessionId), ...claimed])
+    const current = await agents.journal.session(sessionId)
+    const previous = sortedLocks(current.resourceLocks ?? [])
+    if (sameLocks(previous, next)) return
+    const { resourceLocks: _cleared, ...rest } = current
+    const session = {
+      ...rest,
+      ...(next.length ? { resourceLocks: next } : {}),
+      updatedAt: timestamp(),
+      lastEventSeq: String(BigInt(current.lastEventSeq) + 1n),
+    }
+    await agents.journal.commit(current, {
+      session,
+      events: [agents.journal.event(sessionId, "session", session)],
+    })
+  })
+}
+
+/** Rebuild the in-memory table from durable Session records after recovery. */
+export async function restoreResourceLocks(agents: MachineOperations["agents"]): Promise<void> {
+  if (restoredAgents.has(agents)) return
+  restoredAgents.add(agents)
+  const table = tableFor(agents)
+  const sessions = await agents.journal.list()
+  const busyIds = sessions
+    .filter(session => session.resourceLocks?.length
+      && session.archiveState !== "archived"
+      && session.lifecycle !== "deleting")
+    .map(session => session.id)
+  const telemetry = busyIds.length ? await agents.journal.telemetry(busyIds) : {}
+  for (const session of sessions) {
+    const locks = sortedLocks(session.resourceLocks ?? [])
+    if (!locks.length) continue
+    if (session.archiveState === "archived" || session.lifecycle === "deleting") {
+      await persistSessionResourceLocks(agents.journal, session.id, []).catch(() => {})
+      continue
+    }
+    if (telemetry[session.id]?.busy) {
+      let entry = table.get(session.id)
+      if (!entry) {
+        entry = { committed: new Set(), pending: new Map(), revision: 0 }
+        table.set(session.id, entry)
+      }
+      for (const lock of locks) entry.committed.add(lock)
+      continue
+    }
+    // Interrupted-only Sessions become idle in recovery; drop stale durable locks.
+    table.delete(session.id)
+    await persistSessionResourceLocks(agents.journal, session.id, []).catch(() => {})
+  }
+}
+
 export async function activeResourceLocks(agents: MachineOperations["agents"]): Promise<ActiveResourceLock[]> {
   const table = claimsByAgents.get(agents)
   if (!table || table.size === 0) return []
   const active: ActiveResourceLock[] = []
+  const cleared: string[] = []
   for (const [sessionId, observed] of [...table.entries()]) {
     if (observed.committed.size > 0) {
       const revision = observed.revision
@@ -56,7 +163,10 @@ export async function activeResourceLocks(agents: MachineOperations["agents"]): 
         // Only prune on definitive missing/deleted session errors; preserve claims across transient read failures.
         busy = !isMissingSessionError(error)
       }
-      if (!busy && observed.revision === revision) observed.committed.clear()
+      if (!busy && observed.revision === revision) {
+        observed.committed.clear()
+        cleared.push(sessionId)
+      }
     }
     // Stop can remove an entire entry during the read. Report its replacement
     // without applying the previous entry's idle observation to it.
@@ -68,6 +178,11 @@ export async function activeResourceLocks(agents: MachineOperations["agents"]): 
       continue
     }
     for (const lock of held) active.push({ lock, sessionId })
+  }
+  for (const sessionId of cleared) {
+    // Re-read committed locks inside the journal queue so a newer claim that
+    // landed after the idle observation cannot be wiped by this clear.
+    await persistLiveCommittedResourceLocks(agents, sessionId).catch(() => {})
   }
   active.sort((a, b) => a.lock.localeCompare(b.lock) || a.sessionId.localeCompare(b.sessionId))
   return active
@@ -135,5 +250,5 @@ export function releaseResourceLocks(
 export function sessionResourceLocks(agents: MachineOperations["agents"], sessionId: string): string[] {
   const entry = claimsByAgents.get(agents)?.get(sessionId)
   if (!entry) return []
-  return [...new Set([...entry.committed, ...entry.pending.keys()])].sort()
+  return sortedLocks([...entry.committed, ...entry.pending.keys()])
 }

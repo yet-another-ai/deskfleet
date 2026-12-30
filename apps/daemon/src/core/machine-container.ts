@@ -20,6 +20,7 @@ import { MachineOperations } from "../machine/operations.ts"
 import { RegistrationCleanupError } from "../machine/registration-startup.ts"
 import { dispatchMcp } from "../mcp/dispatch.ts"
 import { RemoteMcp } from "../mcp/remote.ts"
+import { restoreResourceLocks } from "../mcp/resource-locks.ts"
 import { SessionResultDelivery } from "../mcp/results.ts"
 import { McpServers } from "../mcp/servers.ts"
 import { McpServerInspector } from "../mcp/status.ts"
@@ -239,6 +240,7 @@ export function createMachineContainer(
           peekRunning(runtimeContainer, frontDeskKey)?.isSaWorkerSession(sessionId, creationOperationId) === true,
         authorize: async actor => { await authorize(actor) },
         ports: (actor, scope) => requireRunning(runtimeContainer, centralKey, "Machine delegation is not ready").sessionPorts(actor, scope.sessionId),
+        files: (actor, scope) => requireRunning(runtimeContainer, centralKey, "Machine delegation is not ready").sessionFiles(actor, scope.sessionId),
         dispatch: (method, params, actor, scope, context) => dispatchMcp(
           requireRunning(runtimeContainer, operationsKey, "Machine operations are not ready"),
           method, params, actor, scope,
@@ -296,6 +298,7 @@ export function createMachineContainer(
       ))
       on("stop", registerStop(value, () => value.close()))
       await value.init()
+      await restoreResourceLocks(value)
       effect(() => value.onSessionArchive(worktreeId => dependsOn.terminals.stopOwned(worktreeId)))
       void value.resumeArchiving().catch(error => console.error("Could not resume Session archiving", error))
       return value

@@ -1,6 +1,8 @@
 // Two Sessions, one registration, one Workspace and one machine resource.
 // A request can pause during provisioning (no Session ID yet) or submission.
 // The guard publishes both reservations together before any such pause.
+// An unpublished admission (claim not yet visible) is modeled separately so
+// the async TOCTOU window stays explicit; fixed dispatch uses atomic begin.
 module daemon_mcp_conflict_guard {
   type Slot = { ctx: str, phase: str, lock: bool, allowDir: bool, forceLock: bool, receipt: bool }
   type State = { op: str, who: str, request: Slot, a: Slot, b: Slot }
@@ -16,6 +18,8 @@ module daemon_mcp_conflict_guard {
   }
   pure def idle(s: Slot): Slot =
     s.with("phase", "idle").with("lock", false).with("allowDir", false).with("forceLock", false)
+  // Only published holders (creating/sending/busy) conflict. An admitted-but-
+  // unpublished peer is invisible — the bug the sync publish closes.
   pure def decision(request: Slot, peer: Slot, replay: bool): str = {
     val dirConflict = request.ctx == "directory" and peer.ctx == "directory" and not(request.allowDir)
     val lockConflict = request.lock and peer.lock and not(request.forceLock)
@@ -33,6 +37,33 @@ module daemon_mcp_conflict_guard {
     r' = update(r, id, "promptless", idle(empty)),
   }
 
+  // Broken window: record intent without publishing. Peers still see the old phase.
+  action admit(id: str, ctx: str, lock: bool, allowDir: bool, forceLock: bool): bool = {
+    val s = owner(r, id)
+    val candidate = { ctx: ctx, phase: "admitted", lock: lock, allowDir: allowDir, forceLock: forceLock, receipt: s.receipt }
+    all {
+      s.phase == "absent" or (s.phase == "idle" and s.ctx == ctx),
+      r' = update(r.with("request", candidate), id, "admit", s.with("phase", "admitted")),
+    }
+  }
+
+  // Publish a previously admitted request. Decision sees only active peers.
+  action publish(id: str): bool = {
+    val s = owner(r, id)
+    val peer = other(r, id)
+    val phase = if (s.receipt) "sending" else "creating"
+    val candidate = r.request.with("phase", phase).with("receipt", s.receipt)
+    val op = decision(candidate, peer, false)
+    // Absent creates roll back to empty; a Session that already has a submit
+    // receipt returns to idle without holding the unpublished lock.
+    val rollback = if (s.receipt) idle(s) else empty
+    all {
+      s.phase == "admitted",
+      r' = update(r.with("request", candidate), id, op, if (op == "blocked") rollback else candidate),
+    }
+  }
+
+  // Fixed path: conflict decision and reservation publish in one step.
   action begin(id: str, ctx: str, lock: bool, allowDir: bool, forceLock: bool): bool = {
     val s = owner(r, id)
     val peer = other(r, id)
@@ -66,6 +97,8 @@ module daemon_mcp_conflict_guard {
     r' = update(r, id, decision(owner(r, id), other(r, id), true), owner(r, id)),
   }
 
+  // Random exploration covers the fixed atomic begin path only. Named runs
+  // below exercise admit/publish to document the unpublished-claim window.
   action step = {
     nondet id = Set("a", "b").oneOf()
     any {
@@ -144,4 +177,12 @@ module daemon_mcp_conflict_guard {
     .then(begin("b", "worktree", true, false, false)).then(settle("b", true))
     .then(settle("a", true))
     .expect(active(r.a) and active(r.b))
+
+  // Async window: after a peer has published, a late publish is blocked.
+  // admit alone does not reserve; fixed dispatch uses atomic begin instead.
+  run publish_after_peer_begin_blocks = init
+    .then(begin("a", "worktree", true, false, false))
+    .then(admit("b", "worktree", true, false, false))
+    .then(publish("b"))
+    .expect(r.op == "blocked" and r.b.phase == "absent")
 }

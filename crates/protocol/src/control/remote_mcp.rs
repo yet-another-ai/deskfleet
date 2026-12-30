@@ -46,6 +46,7 @@ pub enum RemoteMcpOperation {
     McpCall,
     FilesRead,
     FilesWrite,
+    FilePeer,
     PortForward,
 }
 
@@ -84,6 +85,14 @@ mod tests {
         assert_eq!(
             serde_json::from_value::<RemoteMcpOperation>(json!("providerConfiguration")).unwrap(),
             RemoteMcpOperation::ProviderConfiguration
+        );
+        assert_eq!(
+            serde_json::to_value(RemoteMcpOperation::FilePeer).unwrap(),
+            json!("filePeer")
+        );
+        assert_eq!(
+            serde_json::from_value::<RemoteMcpOperation>(json!("filePeer")).unwrap(),
+            RemoteMcpOperation::FilePeer
         );
     }
 }
