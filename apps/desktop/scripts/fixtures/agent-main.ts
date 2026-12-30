@@ -454,7 +454,8 @@ async function exerciseAgent(context: AgentSmokeContext): Promise<AgentSmokeResu
     const closeShell = shellTab()!.querySelector<HTMLButtonElement>("button")
     require(closeShell, "The shell tab must support hangup")
     closeShell.click()
-    await until(() => !shellTab(), "Closed Session shell")
+    // The tab disappears as soon as hangup starts, before the daemon removes the shell.
+    await until(async () => !shellTab() && (await shells()).length === 0, "Closed Session shell")
     const remaining = await api.terminal.list()
     require(remaining.length === 1 && remaining[0]?.id === agentTerminalId, "Closing the shell must preserve the Agent transcript")
     await click("New terminal")
