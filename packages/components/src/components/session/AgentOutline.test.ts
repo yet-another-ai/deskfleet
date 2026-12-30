@@ -51,6 +51,28 @@ test("the active row scrolls to the nearest edge of the outline list", async () 
   }
 })
 
+test("touch scrub waits for a hold or movement before selecting", async () => {
+  vi.useFakeTimers()
+  const view = mount(AgentOutline, { attachTo: document.body, global: { plugins: [createPinia()] } })
+  try {
+    const list = view.get("ol").element
+    Object.defineProperty(list, "getBoundingClientRect", { value: () => ({ top: 0, bottom: 120, left: 0, right: 40, height: 120, width: 40, x: 0, y: 0, toJSON() {} }) })
+    Object.defineProperty(list, "scrollHeight", { value: 120 })
+    const down = new PointerEvent("pointerdown", { pointerId: 1, pointerType: "touch", clientX: 8, clientY: 4, isPrimary: true, bubbles: true })
+    list.dispatchEvent(down)
+    expect(view.emitted("select")).toBeUndefined()
+    list.dispatchEvent(new PointerEvent("pointerup", { pointerId: 1, pointerType: "touch", clientX: 8, clientY: 4, isPrimary: true, bubbles: true }))
+    expect(view.emitted("select")?.[0]?.[0]).toBe("preview-1")
+
+    list.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 2, pointerType: "touch", clientX: 8, clientY: 4, isPrimary: true, bubbles: true }))
+    await vi.advanceTimersByTimeAsync(160)
+    expect(view.emitted("select")?.at(-1)?.[0]).toBe("preview-1")
+  } finally {
+    view.unmount()
+    vi.useRealTimers()
+  }
+})
+
 test("RGB audio preview uses compositor scaleX and omits background-color CSS transition", async () => {
   const pinia = createPinia()
   const audio = useOutlineAudioStore(pinia)

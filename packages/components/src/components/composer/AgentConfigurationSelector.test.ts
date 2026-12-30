@@ -1025,3 +1025,20 @@ test("offers provider login and re-login in the configuration menu and its error
   expect(probe).toHaveBeenCalled()
   await vi.waitFor(() => expect(document.body.querySelector("[data-provider-login-dialog]")).not.toBeNull())
 })
+
+test("compact pointers open configuration in a bottom sheet with native selects", async () => {
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    matches: query.includes("pointer: coarse") || query.includes("max-width"), media: query, onchange: null,
+    addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false,
+  }))
+  const view = render(); await trigger(view).trigger("click"); await flushPromises()
+  const panel = content(view).get(".bottom-sheet")
+  expect(panel.find("[data-agent-configuration-menu]").exists()).toBe(true)
+  vi.mocked(agents.agentConfiguration).mockResolvedValueOnce(configuration("orbit"))
+  const model = panel.get<HTMLSelectElement>('[data-agent-control="model"]')
+  model.element.value = "orbit"
+  model.element.dispatchEvent(new Event("change", { bubbles: true }))
+  await flushPromises()
+  expect(agents.draftConfiguration.model).toBe("orbit")
+  vi.unstubAllGlobals()
+})

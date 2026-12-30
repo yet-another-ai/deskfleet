@@ -135,7 +135,11 @@ export default defineComponent({
       disposeModel(model.value)
     })
 
-    return { model, error, cameraPosition, controlsKey }
+    function onWheel(event: WheelEvent): void {
+      if (props.mode === "inline" && !event.ctrlKey && !event.metaKey) event.stopPropagation()
+    }
+
+    return { model, error, cameraPosition, controlsKey, onWheel }
   },
 })
 </script>
@@ -147,7 +151,7 @@ export default defineComponent({
     :class="mode === 'inline' ? 'h-80 min-h-80' : 'min-h-64 flex-1 h-full'"
   >
     <p v-if="error" class="p-4 text-sm text-ui-danger" role="alert">{{ error }}</p>
-    <div v-else data-preview-stage class="absolute inset-0 h-full w-full">
+    <div v-else data-preview-stage class="absolute inset-0 h-full w-full" @wheel.capture="onWheel">
       <TresCanvas clear-color="#18181b" class="h-full w-full">
         <TresPerspectiveCamera :position="cameraPosition" :look-at="[0, 0, 0]" />
         <OrbitControls :key="controlsKey" make-default enable-damping />

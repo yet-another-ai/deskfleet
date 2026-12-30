@@ -12,7 +12,7 @@ import { useSessionSearch } from "../../composables/useSessionSearch.ts"
 import { useUiShell } from "../../core/container.ts"
 import { conversationReadingKey, useConversationReadingStore } from "../../stores/conversation-reading.ts"
 import { useLayoutStore } from "../../stores/layout.ts"
-import { focusedPreviewFromRoute, pendingPreviewLocate, performPreviewLocateDom } from "../../stores/previews.ts"
+import { focusedPreviewFromRoute, locatePreviewInMainView, pendingPreviewLocate, performPreviewLocateDom } from "../../stores/previews.ts"
 import { sessionConversationLinkKey } from "../../services/preview.ts"
 import { scrollSpring, type SpringScroll } from "../../services/spring-scroll.ts"
 import { findActiveComposer, isEditableTextTarget, quoteTextIntoComposer, readSelectionInsideContent } from "../../services/session-selection.ts"
@@ -88,6 +88,11 @@ const focusedPreview = computed(() => {
     : preview
 })
 const pendingLocate = computed(() => pendingPreviewLocate.value)
+function dismissFocusedPreview(): void {
+  const preview = focusedPreview.value
+  if (!preview) return
+  void locatePreviewInMainView(preview.content || preview.text || "", preview.source)
+}
 let locatedEntry: string | undefined
 let entryHighlightTimer: ReturnType<typeof setTimeout> | undefined
 let restoringScroll = false
@@ -319,15 +324,27 @@ watch([pendingLocate, awaitingHistory, () => props.revision, focusedPreview], as
     if (pendingLocate.value === target) performPreviewLocateDom(target)
   }
 }, { flush: "post" })
+let searchReturnFocus: HTMLElement | undefined
 const search = useSessionSearch({
   pane, content, scroller,
   history: navigation.searchHistory, revealMatch: navigation.revealMatch,
   readingId: () => props.readingId, revision: () => props.revision, loading: () => awaitingHistory.value,
   disabled: () => !!focusedPreview.value, onBeforeNavigate: () => { followBottom.value = false },
   expandDisclosure: key => { reading.session(props.readingId).disclosures[key] = true },
-  focusSearchInput: () => { void searchBar.value?.focusInput() },
+  focusSearchInput: () => {
+    const active = document.activeElement
+    if (active instanceof HTMLElement && !active.closest("[data-session-search-bar]")) searchReturnFocus = active
+    void searchBar.value?.focusInput()
+  },
   rowHeights: () => reading.session(props.readingId).rowHeights,
 })
+
+function closePaneSearch(): void {
+  search.closeSearch()
+  const target = searchReturnFocus
+  searchReturnFocus = undefined
+  if (target?.isConnected) target.focus({ preventScroll: true })
+}
 
 function quoteSelection(selectedText?: string): boolean {
   const text = selectedText ?? readSelectionInsideContent(content.value)
@@ -352,6 +369,8 @@ defineExpose({
   cancelSpring,
   followLatest,
   openSearch: search.openSearch,
+  closeSearch: closePaneSearch,
+  registerTranscript: search.registerTranscript,
   quoteSelection,
 })
 </script>
@@ -376,7 +395,7 @@ defineExpose({
       >
         <div aria-hidden="true" class="pointer-events-none sticky top-0 z-16 -mb-3 h-3 bg-ui-canvas" />
         <div aria-hidden="true" class="pointer-events-none sticky top-3 z-2 -mb-6 h-6 op-0 ui-motion data-[scrolled=true]:op-100 [background:linear-gradient(to_bottom,var(--ui-color-canvas),transparent)]" :data-scrolled="showTopFade ? 'true' : undefined" />
-        <div ref="content" class="mx-auto flex min-h-full w-full max-w-3xl flex-1 flex-col px-6 pt-6" :style="{ paddingBottom: `${overlayHeight + 24}px` }">
+        <div ref="content" class="mx-auto flex min-h-full w-full max-w-3xl flex-1 flex-col px-6 pt-6" :class="layout.compact && $slots.outline && 'pl-10'" :style="{ paddingBottom: `${overlayHeight + 24}px` }">
           <slot :focused-entry="focusedEntry" />
         </div>
       </UiScrollArea>
@@ -412,7 +431,7 @@ defineExpose({
         v-model:query="search.query.value" v-model:case-sensitive="search.caseSensitive.value" v-model:whole-word="search.wholeWord.value" v-model:regex="search.regex.value"
         :open="search.open.value" :label="t('agent.searchLabel')" :placeholder="t('agent.searchPlaceholder')" :pending="search.pending.value" :error="search.error.value"
         :match-count="search.result.value.matches.length" :active-index="search.activeIndex.value" :invalid-regex="search.result.value.invalidRegex" :capped="search.result.value.capped"
-        @next="search.next()" @previous="search.previous()" @close="search.closeSearch()"
+        @next="search.next()" @previous="search.previous()" @close="closePaneSearch()"
       />
       <slot v-if="!loading" name="outline" :active-entry="activeEntry" :locate-entry="locateEntry" />
       <div v-if="ready && !loading && !followBottom" class="pointer-events-none absolute inset-x-0 z-20 flex justify-center" :style="{ bottom: `${overlayHeight + 8}px` }">
@@ -432,7 +451,7 @@ defineExpose({
         </div>
       </div>
     </SessionPaneContextMenu>
-    <FocusOverlay :content="focusedPreview" data-preview-focus-view class="absolute inset-0 z-20 flex flex-col bg-ui-canvas" @after-leave="performPreviewLocateDom()" v-slot="{ content }">
+    <FocusOverlay :content="focusedPreview" data-preview-focus-view class="absolute inset-0 z-20 flex flex-col bg-ui-canvas" @after-leave="performPreviewLocateDom()" @dismiss="dismissFocusedPreview" v-slot="{ content }">
       <div class="app-drag flex h-9 shrink-0 items-center pr-[var(--window-controls-width,0px)]" :class="toolbarLeftInset"><WindowToolbar :sidebar="sidebar" /></div>
       <PreviewViewer :key="content.content ?? content.text" v-bind="content" mode="focus" class="min-h-0 flex-1 rounded-none border-0" />
     </FocusOverlay>

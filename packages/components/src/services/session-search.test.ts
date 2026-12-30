@@ -3,7 +3,7 @@ import { agentInput } from "../test/agent.ts"
 import type { TranscriptEntry } from "./agent-conversation.ts"
 import {
   applySessionSearchHighlights, computeSessionSearchMarkers, isWholeWordMatch, MAX_SESSION_SEARCH_MATCHES,
-  searchTranscript, SESSION_SEARCH_HIGHLIGHT_ALL, SESSION_SEARCH_MARKER_BUCKETS,
+  searchTranscript, SESSION_SEARCH_HIGHLIGHT_ALL, SESSION_SEARCH_MARKER_BUCKETS, sessionSearchHighlightNames,
 } from "./session-search.ts"
 
 test("a dense DOM walk yields, discards stale work and reuses unchanged rows across navigation", async () => {
@@ -142,4 +142,10 @@ describe("computeSessionSearchMarkers", () => {
     expect(markers.filter(m => m.active)).toHaveLength(1)
     expect(markers.find(m => m.active)?.matchIndex).toBe(253)
   })
+})
+
+test("highlight names stay global without a scope and namespace per pane id", () => {
+  expect(sessionSearchHighlightNames()).toEqual({ all: "session-search-results", active: "session-search-active" })
+  expect(sessionSearchHighlightNames("session-1")).toEqual({ all: "session-search-results--session-1", active: "session-search-active--session-1" })
+  expect(sessionSearchHighlightNames("pane/a")).toEqual({ all: "session-search-results--pane_a", active: "session-search-active--pane_a" })
 })

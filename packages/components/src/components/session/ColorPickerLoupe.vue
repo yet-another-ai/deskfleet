@@ -15,6 +15,12 @@ interface ColorSample { hex: string; grid: string[]; x: number; y: number }
 interface CapturedFrame { rect: ApplicationCaptureRect; pixels: ImageData }
 
 const overlay = useTemplateRef<HTMLElement>("overlay")
+const fullscreenRoot = ref<HTMLElement | "body">("body")
+function syncFullscreenRoot(): void {
+  fullscreenRoot.value = document.fullscreenElement instanceof HTMLElement ? document.fullscreenElement : "body"
+}
+useEventListener(document, "fullscreenchange", syncFullscreenRoot)
+syncFullscreenRoot()
 const pinned = ref(false)
 const copied = ref(false)
 const sample = shallowRef<ColorSample>()
@@ -262,7 +268,7 @@ onBeforeUnmount(close)
     @pointerleave="onPointerLeave"
     @click.prevent.stop="onOverlayClick"
   >
-    <Teleport to="body">
+    <Teleport :to="fullscreenRoot">
       <div
         v-if="sample"
         data-color-picker-loupe

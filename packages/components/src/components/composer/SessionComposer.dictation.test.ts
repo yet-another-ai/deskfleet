@@ -169,6 +169,63 @@ test.each([0, 5])("dictation appends to an unfocused draft instead of using its 
   expect(f.composer.emitted("submit")).toBeUndefined()
 })
 
+test("submit stops dictation and waits for the final transcript before sending", async () => {
+  const f = await fixture()
+  await f.composer.get("[data-composer-dictation]").trigger("click")
+  const sessionId = vi.mocked(f.speech.start).mock.calls[0]![0].sessionId
+  f.emit({ type: "started", sessionId })
+  f.emit({ type: "result", text: "Please review", final: false, sessionId })
+  await flushPromises()
+  const send = f.composer.get("button.composer-send")
+  const submitted = send.trigger("click")
+  await flushPromises()
+  expect(f.speech.stop).toHaveBeenCalledWith(sessionId)
+  expect(f.composer.emitted("submit")).toBeUndefined()
+  f.emit({ type: "result", text: "Please review the changes.", final: true, sessionId })
+  f.emit({ type: "ended", sessionId })
+  await submitted
+  await flushPromises()
+  expect(f.draft.value).toBe("Please review the changes.")
+  expect(f.composer.emitted("submit")).toEqual([["backlog"]])
+})
+
+test("submit stays enabled during empty dictation, ignores a second click, and aborts when cancelled", async () => {
+  const f = await fixture()
+  await f.composer.get("[data-composer-dictation]").trigger("click")
+  const sessionId = vi.mocked(f.speech.start).mock.calls[0]![0].sessionId
+  f.emit({ type: "started", sessionId })
+  await flushPromises()
+  const send = f.composer.get("button.composer-send")
+  expect(send.attributes("disabled")).toBeUndefined()
+  const first = send.trigger("click")
+  const second = send.trigger("click")
+  await flushPromises()
+  expect(f.speech.stop).toHaveBeenCalledOnce()
+  await f.composer.get("[data-dictation-cancel]").trigger("click")
+  await first
+  await second
+  await flushPromises()
+  expect(f.composer.emitted("submit")).toBeUndefined()
+})
+
+test("submit still sends after a speech error while stopping dictation", async () => {
+  const f = await fixture()
+  await f.composer.get("[data-composer-dictation]").trigger("click")
+  const sessionId = vi.mocked(f.speech.start).mock.calls[0]![0].sessionId
+  f.emit({ type: "started", sessionId })
+  f.emit({ type: "result", text: "Ship it", final: false, sessionId })
+  await flushPromises()
+  const submitted = f.composer.get("button.composer-send").trigger("click")
+  await flushPromises()
+  expect(f.speech.stop).toHaveBeenCalledWith(sessionId)
+  f.emit({ type: "error", code: "no-speech", sessionId })
+  f.emit({ type: "ended", sessionId })
+  await submitted
+  await flushPromises()
+  expect(f.draft.value).toBe("Ship it")
+  expect(f.composer.emitted("submit")).toEqual([["backlog"]])
+})
+
 test("unsupported devices hide the microphone while preserving the stored preference", async () => {
   const f = await fixture(false)
   expect(f.composer.find("[data-composer-dictation]").exists()).toBe(false)

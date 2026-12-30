@@ -425,13 +425,17 @@ test("opens local search without sending its shortcut to the shell and keeps sea
   })
   const terminal = terminals.at(-1)!
   const handle = terminal.attachCustomKeyEventHandler.mock.calls[0]![0] as (event: KeyboardEvent) => boolean
-  for (const modifier of ["ctrlKey", "metaKey"]) {
-    const event = new KeyboardEvent("keydown", { key: "f", [modifier]: true, cancelable: true })
+  const ctrlF = new KeyboardEvent("keydown", { key: "f", ctrlKey: true, cancelable: true })
+  expect(handle(ctrlF)).toBe(true)
+  expect(ctrlF.defaultPrevented).toBe(false)
+  expect(openSearch).not.toHaveBeenCalled()
+  for (const init of [{ key: "f", metaKey: true }, { key: "F", ctrlKey: true, shiftKey: true }] as const) {
+    const event = new KeyboardEvent("keydown", { ...init, cancelable: true })
     expect(handle(event)).toBe(false)
     expect(event.defaultPrevented).toBe(true)
   }
   expect(openSearch).toHaveBeenCalledTimes(2)
-  expect(handle(new KeyboardEvent("keyup", { key: "f", ctrlKey: true }))).toBe(false)
+  expect(handle(new KeyboardEvent("keyup", { key: "f", metaKey: true }))).toBe(false)
   expect(openSearch).toHaveBeenCalledTimes(2)
   const copy = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue()
   expect(handle(new KeyboardEvent("keydown", { key: "c", ctrlKey: true }))).toBe(true)
@@ -444,6 +448,10 @@ test("opens local search without sending its shortcut to the shell and keeps sea
   expect(copy).toHaveBeenCalledWith("selected text")
   expect(handle(new KeyboardEvent("keyup", { key: "c", ctrlKey: true }))).toBe(false)
   expect(copy).toHaveBeenCalledTimes(1)
+  const shiftCopy = new KeyboardEvent("keydown", { key: "C", ctrlKey: true, shiftKey: true, cancelable: true })
+  expect(handle(shiftCopy)).toBe(false)
+  expect(shiftCopy.defaultPrevented).toBe(true)
+  expect(copy).toHaveBeenCalledTimes(2)
   copy.mockRestore()
   terminal.selection = ""
   expect(handle(new KeyboardEvent("keydown", { key: "f" }))).toBe(true)
@@ -646,6 +654,57 @@ test("skips refocusing the terminal when closing the selection overlay on coarse
   } finally {
     matchMedia.mockRestore()
     vi.useRealTimers()
+  }
+})
+
+test("refocuses the terminal when its tab becomes active unless search or text selection is open", async () => {
+  const searchOpen = ref(false)
+  const wrapper = mount(TerminalSurface, {
+    props: { tools: true, interactive: true, active: false },
+    global: { stubs: { TerminalToolbar: defineComponent({
+      setup(_props, { expose }) { expose({ openSearch: vi.fn(), reset: vi.fn(), searchOpen }); return () => null },
+    }) } },
+  })
+  const terminal = terminals.at(-1)!
+  terminal.focus.mockClear()
+  await wrapper.setProps({ active: true })
+  await nextTick()
+  expect(terminal.focus).toHaveBeenCalled()
+  terminal.focus.mockClear()
+  searchOpen.value = true
+  await wrapper.setProps({ active: false })
+  await wrapper.setProps({ active: true })
+  await nextTick()
+  expect(terminal.focus).not.toHaveBeenCalled()
+  wrapper.unmount()
+})
+
+test("leaves macOS Ctrl+C as SIGINT when text is selected and copies with Ctrl+Shift+C", () => {
+  const platformSpy = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel")
+  const userAgentSpy = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)")
+  const touchPointsSpy = vi.spyOn(navigator, "maxTouchPoints", "get").mockReturnValue(0)
+  const wrapper = mount(TerminalSurface, {
+    props: { tools: true },
+    global: { stubs: { TerminalToolbar: defineComponent({
+      setup(_props, { expose }) { expose({ openSearch: vi.fn(), reset: vi.fn(), searchOpen: ref(false) }); return () => null },
+    }) } },
+  })
+  const terminal = terminals.at(-1)!
+  const handle = terminal.attachCustomKeyEventHandler.mock.calls[0]![0] as (event: KeyboardEvent) => boolean
+  const copy = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue()
+  try {
+    terminal.selection = "selected text"
+    expect(handle(new KeyboardEvent("keydown", { key: "c", ctrlKey: true, cancelable: true }))).toBe(true)
+    expect(copy).not.toHaveBeenCalled()
+    const shiftCopy = new KeyboardEvent("keydown", { key: "C", ctrlKey: true, shiftKey: true, cancelable: true })
+    expect(handle(shiftCopy)).toBe(false)
+    expect(copy).toHaveBeenCalledWith("selected text")
+  } finally {
+    copy.mockRestore()
+    platformSpy.mockRestore()
+    userAgentSpy.mockRestore()
+    touchPointsSpy.mockRestore()
+    wrapper.unmount()
   }
 })
 

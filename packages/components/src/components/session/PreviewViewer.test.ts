@@ -97,3 +97,33 @@ test("preserves local resourceRequest (without window-scoped grantId) when poppi
   expect(reopened.find("img").exists()).toBe(true)
   reopened.unmount()
 })
+
+test("masks the HTML preview iframe during splitter drags", async () => {
+  const pinia = createPinia()
+  const view = mount(PreviewViewer, {
+    attachTo: document.body,
+    props: {
+      filename: "index.html",
+      text: "<!doctype html><html><body><h1>Hello</h1></body></html>",
+      mimeType: "text/html",
+      mode: "tab",
+    },
+    global: { plugins: [pinia, router, i18n] },
+  })
+  await flushPromises()
+  await view.get('[data-preview-action="preview-html"]').trigger("click")
+  await flushPromises()
+  const frame = view.get("iframe[data-html-preview]")
+  expect(frame.classes()).not.toContain("pointer-events-none")
+  const sash = document.createElement("div")
+  sash.className = "dv-sash"
+  document.body.appendChild(sash)
+  sash.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }))
+  await flushPromises()
+  expect(view.get("iframe[data-html-preview]").classes()).toContain("pointer-events-none")
+  document.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }))
+  await flushPromises()
+  expect(view.get("iframe[data-html-preview]").classes()).not.toContain("pointer-events-none")
+  sash.remove()
+  view.unmount()
+})

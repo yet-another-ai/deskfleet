@@ -123,6 +123,10 @@ async function refreshDirectory(): Promise<void> {
     clearSelection()
   } finally { if (current === generation) refreshing = false }
 }
+function refreshListing(): void {
+  if (listing.value) void refreshDirectory()
+  else void navigate(requestedPath)
+}
 watch(() => props.revision, () => {
   dirty = true
   if (!loading.value && !refreshing) void refreshDirectory()
@@ -147,7 +151,7 @@ onBeforeUnmount(() => { disposed = true; ++generation; pendingDestinations.clear
       <UiButton variant="ghost" size="icon" :label="t('folderPicker.home')" @click="navigate(listing?.homePath)"><Home :size="16" :stroke-width="1.75" aria-hidden="true" /></UiButton>
       <UiButton variant="ghost" size="icon" :label="t('folderPicker.up')" :disabled="!listing?.parentPath" @click="navigate(listing?.parentPath ?? undefined)"><ArrowUp :size="16" :stroke-width="1.75" aria-hidden="true" /></UiButton>
       <span v-if="listing" class="min-w-0 flex-1 truncate text-xs" :title="listing.path" :data-current-path="listing.path">{{ listing.path }}</span>
-      <UiButton variant="ghost" size="icon" :label="t('files.refresh')" :disabled="loading" @click="navigate(requestedPath)"><RefreshCw :size="16" :stroke-width="1.75" aria-hidden="true" /></UiButton>
+      <UiButton variant="ghost" size="icon" :label="t('files.refresh')" :disabled="loading" @click="refreshListing"><RefreshCw :size="16" :stroke-width="1.75" aria-hidden="true" /></UiButton>
     </nav>
     <UiScrollArea fade-size="sm" class="max-h-80 min-h-40 flex-1 border-t border-ui-border ui-motion @[36rem]/files:max-h-none @[36rem]/files:min-h-0" :class="isOverDropZone && !activeDropDirectory ? 'bg-ui-accent/5' : 'bg-ui-canvas'" :aria-busy="loading">
       <p v-if="loading" class="m-0 p-3 text-sm text-ui-text-muted" role="status">{{ t('folderPicker.loading') }}</p>
@@ -171,7 +175,7 @@ onBeforeUnmount(() => { disposed = true; ++generation; pendingDestinations.clear
               <UiMenuItem :icon="Copy" data-file-action="copy-path" @select="copyClipboardText(entry.path)">{{ t("contextMenu.copyPath") }}</UiMenuItem>
               <UiMenuItem :icon="Copy" data-file-action="copy-name" @select="copyClipboardText(entry.name)">{{ t("contextMenu.copyName") }}</UiMenuItem>
               <UiMenuSeparator />
-              <UiMenuItem :icon="RefreshCw" :disabled="loading" data-file-action="refresh" @select="navigate(requestedPath)">{{ t("files.refresh") }}</UiMenuItem>
+              <UiMenuItem :icon="RefreshCw" :disabled="loading" data-file-action="refresh" @select="refreshListing">{{ t("files.refresh") }}</UiMenuItem>
             </template>
           </UiContextMenu>
         </li>

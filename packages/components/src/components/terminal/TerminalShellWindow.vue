@@ -5,7 +5,7 @@ import { useAgentSessionsStore } from "../../stores/agent-sessions.ts"
 import { useFleetStore } from "../../stores/fleet.ts"
 import LiveTerminal from "./LiveTerminal.vue"
 
-const props = defineProps<{ terminalId: string; opening?: boolean }>()
+const props = withDefaults(defineProps<{ terminalId: string; opening?: boolean; active?: boolean }>(), { active: true })
 const emit = defineEmits<{ title: [title: string] }>()
 const { t } = useI18n()
 const agents = useAgentSessionsStore()
@@ -20,5 +20,5 @@ const readOnly = computed(() => {
 
 <template>
   <div v-if="opening" class="h-full bg-ui-terminal p-3 text-sm text-white/75" role="status">{{ t("terminal.connecting") }}</div>
-  <LiveTerminal v-else class="h-full" :terminal-id="terminalId" :read-only="readOnly" @title="emit('title', $event)" />
+  <LiveTerminal v-else class="h-full" :terminal-id="terminalId" :read-only="readOnly" :active="active" @title="emit('title', $event)" />
 </template>

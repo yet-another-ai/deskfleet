@@ -50,6 +50,18 @@ test("destination completion preserves an unrelated selection and cannot superse
   expect(list).toHaveBeenCalledOnce()
 })
 
+test("toolbar Refresh reloads the current folder without clearing selection", async () => {
+  const { view, api } = setup()
+  await flushPromises()
+  await view.get('[role="checkbox"][aria-label="Select assets"]').trigger("click")
+  const list = vi.mocked(api.list).mockClear()
+  await view.get('section[aria-label="This computer"] button[aria-label="Refresh"]').trigger("click")
+  await flushPromises()
+  expect(list).toHaveBeenCalledExactlyOnceWith({ kind: "local", grantId: "local-files" }, local.path)
+  expect(view.get('[role="checkbox"][aria-label="Select assets"]').attributes("aria-checked")).toBe("true")
+  expect(view.get('section[aria-label="This computer"] [data-current-path]').text()).toBe(local.path)
+})
+
 test("a completion received before the initial queue snapshot still refreshes its destination", async () => {
   const pending = deferred<FileTransfer[]>()
   const { view, api, update } = setup({ transfers: () => pending.promise })

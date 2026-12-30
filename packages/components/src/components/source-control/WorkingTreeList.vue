@@ -65,7 +65,7 @@ function stageGroup(items: readonly GitFileChange[]): void {
 </script>
 
 <template>
-  <UiScrollArea fade-size="sm" class="min-h-0 min-w-0 flex-1" viewport-class="px-2 pb-3 pt-1.5" data-sc-working-tree>
+  <UiScrollArea fade-size="sm" class="min-h-24 min-w-0 flex-1" viewport-class="px-2 pb-3 pt-1.5" data-sc-working-tree>
     <p v-if="!groups.length" class="m-0 px-2 py-2 text-xs text-ui-text-faint" data-sc-clean>{{ t("panel.clean") }}</p>
     <section v-for="group in groups" :key="group.kind" class="mb-2.5 last:mb-0" :data-sc-group="group.kind">
       <div class="mb-0.5 flex items-center justify-between gap-1 px-1.5 py-0.5">
