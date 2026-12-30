@@ -84,14 +84,18 @@ or marking the run failed. Automatic ticks defer the due occurrence when the
 Workspace is busy — they leave `nextRunAt` unchanged, remember that deadline as a
 directory hold, and check conflicts before misfire so a busy Workspace cannot
 expire the occurrence as missed even after the grace window.
-Deferred dues re-arm with backoff (instead of spinning every 10ms); journal
-reconcile clears that backoff when a holding Session finishes so siblings retry
-promptly. A late MCP reservation race on an automatic claim rewinds the claim and
-restores the due `nextRunAt` rather than recording skipped. Manual Run now still
-records skipped conflicts. Tick passes stay non-blocking so unrelated schedules
-that become due during a long ACP turn are not held past grace. While a tick pass
-is active overlapping `tick()` callers await that pass (re-armed timers do not
-start a second claim pass), and misfire grace for that pass is judged against the
+Deferred dues re-arm with backoff (instead of spinning every 10ms), including
+when the same tick also claims unrelated work; journal reconcile clears that
+backoff when a holding Session finishes so siblings retry promptly. A late MCP
+reservation race on an automatic claim marks the claimed run skipped, restores
+the due `nextRunAt` under a directory hold, and emits `run_skipped` so follow-up
+does not keep a ghost `run_started`. Manual Run now still records skipped
+conflicts without clearing an automatic directory hold on the same `nextRunAt`.
+Restart preserves a matching directory hold past grace so the held occurrence
+stays eligible. Tick passes stay non-blocking so unrelated schedules that become
+due during a long ACP turn are not held past grace. While a tick pass is active
+overlapping `tick()` callers await that pass (re-armed timers do not start a
+second claim pass), and misfire grace for that pass is judged against the
 observation clock at tick start so serial dispatch latency does not mark later
 siblings as missed.
 Once a Session finishes archiving, its retained inputs no longer block later

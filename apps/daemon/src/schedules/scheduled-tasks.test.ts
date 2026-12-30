@@ -786,6 +786,82 @@ test("due tick defers a sibling while an active directory turn holds the Workspa
   assert.equal(f.calls.filter(call => call.method === "_deskfleet/session/create").length, 2)
 })
 
+test("restart preserves a directory deferredHold past misfire grace", async t => {
+  const f = await fixture(t)
+  const task = await f.create()
+  const due = task.nextRunAt!
+  await f.scheduler.close()
+  const path = join(f.directory, "scheduled-tasks.json")
+  const saved = JSON.parse(await readFile(path, "utf8"))
+  saved.tasks[0].deferredHold = due
+  await writeFile(path, JSON.stringify(saved))
+  f.setTime("2026-10-26T00:20:00Z")
+  const reopened = new ScheduledTasks(f.directory, f.dependencies)
+  t.after(() => reopened.close())
+  await reopened.init()
+  const listed = await reopened.handle("scheduleList", {}, actor) as ScheduledTask[]
+  assert.equal(listed[0]!.runs.length, 0)
+  assert.equal(listed[0]!.nextRunAt, due)
+})
+
+test("manual directory conflict skip keeps an automatic deferredHold on the same nextRunAt", async t => {
+  const f = await fixture(t)
+  const busy = snapshot("busy-manual-hold")
+  busy.turns.push({
+    id: "turn-manual-hold", sessionId: "busy-manual-hold", initialInputId: "user-1", dispatchCommandId: "1",
+    runGeneration: 1, state: "running", startedAt: "2026-10-26T00:00:00Z",
+  })
+  f.snapshots.set("busy-manual-hold", busy)
+  const task = await f.create()
+  const due = task.nextRunAt!
+  f.setTime("2026-10-26T00:05:00Z")
+  await f.scheduler.tick()
+  assert.equal((await f.list())[0]!.nextRunAt, due)
+  const skipped = await f.scheduler.handle("scheduleRun", { scheduleId: task.id }, actor) as ScheduleRun
+  assert.equal(skipped.state, "skipped")
+  f.setTime("2026-10-26T00:20:00Z")
+  await f.scheduler.tick()
+  const stillHeld = await f.list()
+  assert.equal(stillHeld[0]!.nextRunAt, due)
+  assert.ok(!stillHeld[0]!.runs.some(run => run.error?.includes("Missed schedule deadline")))
+  busy.turns[0]!.state = "completed"
+  busy.turns[0]!.endedAt = "2026-10-26T00:20:00Z"
+  await f.scheduler.tick()
+  const listed = await f.list()
+  assert.equal(listed[0]!.lastRun?.state, "running", listed[0]!.lastRun?.error)
+  assert.equal(listed[0]!.lastRun?.scheduledFor, due)
+})
+
+test("late automatic directory race marks the claim skipped and restores nextRunAt", async t => {
+  const f = await fixture(t)
+  const task = await f.create()
+  const due = task.nextRunAt!
+  let lists = 0
+  const journal = f.dependencies.agents.journal as {
+    list: () => Promise<AgentSnapshot["session"][]>
+  }
+  const originalList = journal.list.bind(journal)
+  journal.list = async () => {
+    lists++
+    if (lists >= 2) {
+      const busy = snapshot("busy-auto-late")
+      busy.turns.push({
+        id: "turn-auto-late", sessionId: "busy-auto-late", initialInputId: "user-1", dispatchCommandId: "1",
+        runGeneration: 1, state: "running", startedAt: "2026-10-26T00:00:00Z",
+      })
+      f.snapshots.set("busy-auto-late", busy)
+    }
+    return originalList()
+  }
+  f.setTime("2026-10-26T00:05:00Z")
+  await f.scheduler.tick()
+  const listed = await f.list()
+  assert.equal(listed[0]!.nextRunAt, due)
+  assert.equal(listed[0]!.lastRun?.state, "skipped")
+  assert.match(listed[0]!.lastRun!.error!, /already has active directory Session\(s\): busy-auto-late/u)
+  assert.equal(f.calls.filter(call => call.method === "_deskfleet/session/create").length, 0)
+})
+
 test("due tick defers directory work while another Session is busy without consuming nextRunAt", async t => {
   const f = await fixture(t)
   const busy = snapshot("busy-ext")

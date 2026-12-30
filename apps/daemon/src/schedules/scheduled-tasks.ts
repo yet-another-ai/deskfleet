@@ -244,10 +244,12 @@ export class ScheduledTasks {
         else {
           const dueMs = Date.parse(task.nextRunAt)
           if (!Number.isFinite(dueMs)) throw new Error("Invalid saved schedule next run")
-          if (isMissedScheduleDeadline(dueMs, now.getTime(), graceMs)) {
+          // A directory hold past grace stays due until the Workspace can accept it.
+          if (task.deferredHold !== task.nextRunAt && isMissedScheduleDeadline(dueMs, now.getTime(), graceMs)) {
+            delete task.deferredHold
             await this.#recordMissedDeadline(task, task.nextRunAt, nowIso, startupEvents)
           }
-          // Within grace: keep the due nextRunAt so start()/tick() still dispatches it.
+          // Within grace (or held): keep the due nextRunAt so start()/tick() still dispatches it.
         }
         loaded.push(task)
       }
@@ -713,7 +715,6 @@ export class ScheduledTasks {
     let finish!: () => void
     this.#tickPass = new Promise<void>(resolve => { finish = resolve })
     this.#ticking = true
-    let deferredOnly = false
     try {
       const observedAt = this.#now()
       // Snapshot due IDs up front. Directory conflict guards need each prior claim to settle
@@ -735,13 +736,14 @@ export class ScheduledTasks {
         if (result) claimed += 1
         else if (this.#tasks.find(task => task.id === id)?.nextRunAt === scheduledFor) deferred += 1
       }
-      deferredOnly = deferred > 0 && claimed === 0
-      if (claimed > 0) this.#directoryDeferRetryMs = 0
-      else if (deferredOnly) {
+      // Any remaining deferred dues need backoff, even if this pass also claimed other work.
+      if (deferred > 0) {
         this.#directoryDeferRetryMs = Math.min(
           DIRECTORY_DEFER_RETRY_MAX_MS,
           Math.max(DIRECTORY_DEFER_RETRY_MIN_MS, this.#directoryDeferRetryMs * 2 || DIRECTORY_DEFER_RETRY_MIN_MS),
         )
+      } else if (claimed > 0) {
+        this.#directoryDeferRetryMs = 0
       }
     } finally {
       this.#ticking = false
@@ -868,18 +870,26 @@ export class ScheduledTasks {
   }
 
   /**
-   * Drop a claimed-but-undispatched automatic run and restore its due `nextRunAt`
-   * so a later tick can retry after a late directory reservation race.
+   * Mark a claimed-but-undispatched automatic run skipped and restore its due `nextRunAt`
+   * so a later tick can retry after a late directory reservation race. Emits `run_skipped`
+   * so follow-up does not keep a ghost `run_started` without a terminal event.
    */
-  #rewindAutomaticDirectoryClaim(taskId: string, run: StoredRun, scheduledFor: string): Promise<undefined> {
+  #rewindAutomaticDirectoryClaim(taskId: string, run: StoredRun, scheduledFor: string, error: Error): Promise<undefined> {
     return this.#serial(async () => {
       const tasks = structuredClone(this.#tasks)
       const pendingEvents = [...this.#pendingEvents]
       const task = tasks.find(item => item.id === taskId)
-      if (!task) return undefined
-      task.runs = task.runs.filter(item => item.id !== run.id)
+      const index = task?.runs.findIndex(item => item.id === run.id) ?? -1
+      if (!task || index < 0) return undefined
+      run.state = "skipped"
+      run.finishedAt = this.#now().toISOString()
+      run.error = message(error)
+      task.runs[index] = { ...run }
       task.nextRunAt = scheduledFor
       task.deferredHold = scheduledFor
+      if (this.#subscribed(task.id, run.ownerUserId ?? task.actor.userId)) {
+        pendingEvents.push(this.#runEvent("run_skipped", task, run))
+      }
       this.#directoryDeferRetryMs = Math.min(
         DIRECTORY_DEFER_RETRY_MAX_MS,
         Math.max(DIRECTORY_DEFER_RETRY_MIN_MS, this.#directoryDeferRetryMs * 2 || DIRECTORY_DEFER_RETRY_MIN_MS),
@@ -952,7 +962,10 @@ export class ScheduledTasks {
       // Preserve the private report outbox across history rotation. Bound a
       // prolonged outage independently of the normal 50-run history.
       this.#rotateRuns(task, run, retained)
-      delete task.deferredHold
+      // Manual conflict skips must not drop an automatic directory hold on the same nextRunAt.
+      if (!(skipReason && !scheduledFor && task.deferredHold && task.deferredHold === task.nextRunAt)) {
+        delete task.deferredHold
+      }
       if (scheduledFor) task.nextRunAt = nextScheduleTime(task.trigger, this.#now())
       if (this.#subscribed(task.id, run.ownerUserId ?? task.actor.userId)) {
         pendingEvents.push(this.#runEvent(skipReason ? "run_skipped" : "run_started", task, run))
@@ -1020,7 +1033,7 @@ export class ScheduledTasks {
             )
           } catch (error) {
             if (isDirectoryConflictError(error) && !run.inputId) {
-              if (claimedFor) return await this.#rewindAutomaticDirectoryClaim(task.id, run, claimedFor)
+              if (claimedFor) return await this.#rewindAutomaticDirectoryClaim(task.id, run, claimedFor, error as Error)
               return await this.#skipClaimedRun(task.id, run, error as Error)
             }
             throw error
@@ -1050,7 +1063,7 @@ export class ScheduledTasks {
       return publicRun(saved ?? run)
     } catch (error) {
       if (isDirectoryConflictError(error) && !run.inputId) {
-        if (claimedFor) return await this.#rewindAutomaticDirectoryClaim(task.id, run, claimedFor)
+        if (claimedFor) return await this.#rewindAutomaticDirectoryClaim(task.id, run, claimedFor, error as Error)
         return await this.#skipClaimedRun(task.id, run, error as Error)
       }
       let failure: "failed" | "interrupted" = "failed"
