@@ -759,12 +759,18 @@ test("Phase 1 build-33 re-verify: global takeover pause + revoke_all (with doubl
   await h1.followUp.drainScheduleEvents()
 
   // 1. Both complete while auth & global takeover are active, but 503 blocks follow-up delivery.
+  // Directory conflict guards forbid concurrent directory Sessions, so finish the formal
+  // report before starting the progress-only run.
   auth503 = true
   const preFormal = await h1.operations.handle("scheduleRun", { scheduleId: formalTask.id }, userA) as ScheduleRun
+  await eventually(
+    () => Promise.resolve(h1.schedules.inspectTask(formalTask.id)!.task.runs),
+    runs => runs.some(x => x.id === preFormal.id && x.state === "completed"),
+  )
   const preProgress = await h1.operations.handle("scheduleRun", { scheduleId: progressTask.id }, userA) as ScheduleRun
   await eventually(
-    () => Promise.resolve([h1.schedules.inspectTask(formalTask.id)!.task.runs, h1.schedules.inspectTask(progressTask.id)!.task.runs]),
-    ([r1, r2]) => r1.some(x => x.id === preFormal.id && x.state === "completed") && r2.some(x => x.id === preProgress.id && x.state === "completed"),
+    () => Promise.resolve(h1.schedules.inspectTask(progressTask.id)!.task.runs),
+    runs => runs.some(x => x.id === preProgress.id && x.state === "completed"),
   )
   await h1.followUp.drainScheduleEvents()
   assert.equal((await h1.frontDesk.handle("_deskfleet/super-agent/followUpRuns", { workspaceId: wsId, limit: 20 }, userA) as FollowUpRunsPage).runs.length, 0)

@@ -82,11 +82,11 @@ a busy directory Session or in-flight create records a skipped conflict entry
 (including late races after claim) instead of starting concurrent directory work
 or marking the run failed. Automatic ticks defer the due occurrence when the
 Workspace is busy — they leave `nextRunAt` unchanged so a later pass can dispatch
-it — and after each successful directory create/submit they wait until that
-Session's active turn clears before evaluating the next due claim, retrying any
-deferred siblings in the same tick pass. That lets ACP turns that stay busy after
-`#run` returns serialize siblings without consuming occurrences as skipped
-conflicts. While a tick pass is active overlapping `tick()` callers await that
+it — and after each successful directory create/submit they wait until that Session
+is no longer busy before evaluating the next due claim when another due
+directory sibling still needs the Workspace, retrying any deferred siblings in
+the same tick pass. That lets ACP inputs/turns that stay busy after `#run`
+returns serialize siblings without consuming occurrences as skipped conflicts. While a tick pass is active overlapping `tick()` callers await that
 pass (re-armed timers do not start a second claim pass), and misfire grace for
 that pass is judged against the observation clock at tick start so serial
 dispatch latency does not mark later siblings as missed.

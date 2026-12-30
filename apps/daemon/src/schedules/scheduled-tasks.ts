@@ -691,19 +691,29 @@ export class ScheduledTasks {
   }
 
   /**
-   * Wait until a directory Session has no active turn. ACP turns stay busy after `#run`
-   * returns; pending-input-only busy (common in fixture backends) is left to the conflict
-   * deferral path so single-task ticks do not hang.
+   * Wait until a directory Session is no longer busy so a later due sibling can claim.
+   * ACP submit returns while the input/turn is still busy; without this wait siblings defer
+   * and a single `tick()` without `start()` never drains them.
    */
-  async #awaitDirectoryActiveTurnClear(sessionId: string): Promise<void> {
+  async #awaitDirectorySessionIdle(sessionId: string): Promise<void> {
     while (!this.#closed) {
       try {
-        if (!summarizeSessionSnapshot(await this.#dependencies.agents.journal.read(sessionId)).activeTurnId) return
+        if (!summarizeSessionSnapshot(await this.#dependencies.agents.journal.read(sessionId)).busy) return
       } catch {
         return
       }
       await sleep(20)
     }
+  }
+
+  #hasDueDirectorySibling(workspaceId: string, excludeId: string, scheduledForById: Map<string, string>): boolean {
+    for (const task of this.#tasks) {
+      if (task.id === excludeId || task.workspaceId !== workspaceId || !task.enabled) continue
+      if (task.target.kind !== "new" || task.target.context !== "directory") continue
+      const scheduledFor = scheduledForById.get(task.id)
+      if (scheduledFor && task.nextRunAt === scheduledFor) return true
+    }
+    return false
   }
 
   /** Public for deterministic clock tests; the daemon normally drives this with its own timer. */
@@ -725,8 +735,9 @@ export class ScheduledTasks {
       let queue = this.#tasks
         .filter(task => task.enabled && task.nextRunAt && Date.parse(task.nextRunAt) <= observedAt.getTime())
         .map(task => ({ id: task.id, scheduledFor: task.nextRunAt! }))
+      const scheduledForById = new Map(queue.map(item => [item.id, item.scheduledFor]))
       // Directory siblings may defer while a prior Session still holds the Workspace. Retry
-      // deferred dues in the same pass after each successful claim clears its active turn.
+      // deferred dues in the same pass after each successful claim clears its busy Session.
       while (queue.length && !this.#closed) {
         const deferred: typeof queue = []
         let progressed = false
@@ -743,13 +754,16 @@ export class ScheduledTasks {
             continue
           }
           progressed = true
+          // Only wait when another due directory sibling still needs the Workspace. Single-task
+          // fixture ticks often leave a pending input forever and must not hang here.
           if (
             result.sessionId
             && result.state === "running"
             && current.target.kind === "new"
             && current.target.context === "directory"
+            && this.#hasDueDirectorySibling(current.workspaceId, id, scheduledForById)
           ) {
-            await this.#awaitDirectoryActiveTurnClear(result.sessionId)
+            await this.#awaitDirectorySessionIdle(result.sessionId)
           }
         }
         if (!deferred.length || !progressed) break
