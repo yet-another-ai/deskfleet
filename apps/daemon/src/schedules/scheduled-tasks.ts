@@ -143,6 +143,7 @@ export class ScheduledTasks {
   #unsubscribe: (() => void) | undefined
   #started = false
   #ticking = false
+  #tickPass: Promise<void> | undefined
   #closed = false
 
   constructor(directory: string, dependencies: Dependencies) {
@@ -685,7 +686,14 @@ export class ScheduledTasks {
 
   /** Public for deterministic clock tests; the daemon normally drives this with its own timer. */
   async tick(): Promise<void> {
-    if (this.#closed || this.#ticking) return
+    if (this.#closed) return
+    // Overlapping callers wait for the active pass instead of resolving against stale state.
+    if (this.#tickPass) {
+      await this.#tickPass
+      return
+    }
+    let finish!: () => void
+    this.#tickPass = new Promise<void>(resolve => { finish = resolve })
     this.#ticking = true
     try {
       const observedAt = this.#now()
@@ -701,6 +709,8 @@ export class ScheduledTasks {
       }
     } finally {
       this.#ticking = false
+      this.#tickPass = undefined
+      finish()
       if (this.#started && !this.#closed) this.#arm()
     }
   }

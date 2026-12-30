@@ -770,7 +770,7 @@ test("due tick freezes misfire grace at observation time across serial dispatch"
   assert.equal(creates, 2)
 })
 
-test("re-entrant tick while a pass is active does not skip later due directory siblings", async t => {
+test("re-entrant tick while a pass is active waits for that pass and does not skip later siblings", async t => {
   const f = await fixture(t)
   let releaseCreate!: () => void
   const createGate = new Promise<void>(resolve => { releaseCreate = resolve })
@@ -795,9 +795,9 @@ test("re-entrant tick while a pass is active does not skip later due directory s
     const listed = await f.list()
     return listed.find(task => task.title === "First")?.runs.some(run => run.state === "claimed") === true
   }, "first schedule claim")
-  await f.scheduler.tick()
+  const overlapping = f.scheduler.tick()
   releaseCreate()
-  await pass
+  await Promise.all([pass, overlapping])
   const listed = await f.list()
   const first = listed.find(task => task.title === "First")!
   const second = listed.find(task => task.title === "Second")!
