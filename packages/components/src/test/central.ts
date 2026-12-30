@@ -261,7 +261,12 @@ export function fakeCentral(options: FakeCentralOptions = {}) {
       }),
     } : {}),
     onEvent: (listener: (event: CentralEvent) => void) => { listeners.add(listener); return () => { listeners.delete(listener) } },
-    rpc: vi.fn(async () => ({}) as never) as CentralApi["rpc"],
+    rpc: vi.fn(async (_teamId: string, _machineId: string, method: string) => {
+      if (method === "_deskfleet/super-agent/summary") {
+        return { workspaces: [], generatedAt: "2026-01-01T00:00:00.000Z" } as never
+      }
+      return {} as never
+    }) as CentralApi["rpc"],
   }
   return {
     central: central as typeof central & CentralApi,

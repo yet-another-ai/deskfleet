@@ -54,6 +54,7 @@ export class CentralClient {
   readonly #peers: AuthorizedPeers
   readonly #mcpPeerListeners = new Set<(event: CentralEvent) => void>()
   readonly #sync: CentralSync
+  readonly #superAgent?: SuperHandler
   readonly #unsubscribeTerminals: () => void
   #credentials: MachineCredentials | undefined
   #socket: CentralSocket | undefined
@@ -86,6 +87,7 @@ export class CentralClient {
   }) {
     this.#remoteMcp = remoteMcp
     this.#transport = centralTransport
+    this.#superAgent = superAgent
     this.#shutdownTimeoutMs = shutdownTimeoutMs
     this.#path = join(directory, "central.json")
     this.#operations = operations
@@ -446,6 +448,12 @@ export class CentralClient {
       case "peer.candidate": await this.#peers.candidate(params.peerId as string, params.candidate as IceCandidate); return null
       case "peer.close": await this.#peers.close(params.peerId as string); return null
       case "peer.start": await this.#peers.start(params.peerId as string, validateRelayedDesktopStart(params)); return null
+      case "_deskfleet/super-agent/summary":
+        if (!this.#superAgent) throw new Error("Workspace agent is unavailable")
+        if (actor?.kind !== "user" || !actor.userId || !actor.deviceId) {
+          throw new Error("A verified user and login session are required")
+        }
+        return this.#superAgent(method, value, actor)
       default: return this.#operations.handle(method, value, actor)
     }
   }
