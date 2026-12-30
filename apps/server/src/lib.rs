@@ -251,6 +251,14 @@ pub fn configure(config: &mut ServiceConfig) {
                 web::get().to(api::snapshot),
             )
             .route(
+                "/teams/{teamId}/machines/{machineId}/sessions/{sessionId}/force-archive",
+                web::post().to(api::force_archive_session),
+            )
+            .route(
+                "/teams/{teamId}/machines/{machineId}/force-release-capacity",
+                web::post().to(api::force_release_machine_capacity),
+            )
+            .route(
                 "/teams/{teamId}/machines/{machineId}/sessions/{sessionId}/events",
                 web::get().to(api::events),
             )

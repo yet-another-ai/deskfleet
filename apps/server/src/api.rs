@@ -410,6 +410,76 @@ pub async fn snapshot(
         s.store.session_snapshot(&registration.id, &p.2).await?
     }))
 }
+
+/// Centrally archive a Session when its owning Machine is offline so Team
+/// active-session capacity is not pinned until reconnect or revoke.
+pub async fn force_archive_session(
+    req: HttpRequest,
+    s: web::Data<AppState>,
+    p: web::Path<(String, String, String)>,
+) -> Result<web::Json<Value>> {
+    let a = auth::user(&req, &s).await?;
+    let registration = s
+        .store
+        .authorize_registration(&a.user.id, &p.0, &p.1, MachineAction::Manage)
+        .await?;
+    if s.hub.online(&registration.id).await? {
+        return Err(ApiError::new(
+            actix_web::http::StatusCode::CONFLICT,
+            "machine_online",
+            "archive through the online Machine instead",
+        ));
+    }
+    let result = s
+        .store
+        .force_archive_session(&registration.id, &p.2)
+        .await?;
+    s.notify_team(
+        &registration.team_id,
+        ControlMessage::CatalogChanged {
+            team_id: registration.team_id.clone(),
+            machine_id: registration.machine_id.clone(),
+            session_id: Some(p.2.clone()),
+        },
+    )
+    .await?;
+    Ok(web::Json(result))
+}
+
+/// Force-archive every unarchived Session and release stranded reservations on
+/// an offline Machine without revoking the registration.
+pub async fn force_release_machine_capacity(
+    req: HttpRequest,
+    s: web::Data<AppState>,
+    p: web::Path<(String, String)>,
+) -> Result<web::Json<Value>> {
+    let a = auth::user(&req, &s).await?;
+    let registration = s
+        .store
+        .authorize_registration(&a.user.id, &p.0, &p.1, MachineAction::Manage)
+        .await?;
+    if s.hub.online(&registration.id).await? {
+        return Err(ApiError::new(
+            actix_web::http::StatusCode::CONFLICT,
+            "machine_online",
+            "archive through the online Machine instead",
+        ));
+    }
+    let result = s
+        .store
+        .force_release_machine_capacity(&registration.id)
+        .await?;
+    s.notify_team(
+        &registration.team_id,
+        ControlMessage::CatalogChanged {
+            team_id: registration.team_id.clone(),
+            machine_id: registration.machine_id.clone(),
+            session_id: None,
+        },
+    )
+    .await?;
+    Ok(web::Json(result))
+}
 #[derive(Deserialize)]
 pub struct Page {
     #[serde(default)]

@@ -121,6 +121,7 @@ test("creates a manual task on the selected machine with the chosen workspace, d
   await flushPromises()
   expect(rpc).toHaveBeenCalledWith("team-1", "machine-1", "scheduleCreate", { schedule: {
     title: "Review on demand", prompt: "Review the changes", workspaceId: "10", enabled: true, yolo: false,
+    archiveCompleted: true,
     target: { kind: "new", provider: "codex", context: "directory", configuration: { model: "draft-model", reasoningEffort: "medium" } },
     trigger: { kind: "manual" },
   } })
@@ -182,7 +183,7 @@ test("opening and editing a scheduled task keeps composer defaults unchanged and
   await wrapper.get("form").trigger("submit")
   await flushPromises()
   expect(rpc).toHaveBeenCalledWith("team-1", "machine-1", "scheduleUpdate", {
-    scheduleId: "schedule-1", changes: { ...input, yolo: false, target: { kind: "new", provider: "codex", context: "worktree", configuration: { model: "schedule-model", reasoningEffort: "high", mode: "plan", configValues: { fast: false, agent: "reviewer" } } } },
+    scheduleId: "schedule-1", changes: { ...input, yolo: false, archiveCompleted: true, target: { kind: "new", provider: "codex", context: "worktree", configuration: { model: "schedule-model", reasoningEffort: "high", mode: "plan", configValues: { fast: false, agent: "reviewer" } } } },
   })
   expect(agents.draftConfiguration).toEqual(defaults)
   expect(localStorage.getItem("deskfleet.agent-configuration")).toBe(persisted)
