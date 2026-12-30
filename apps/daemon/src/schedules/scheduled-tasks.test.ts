@@ -18,10 +18,10 @@ function snapshot(id: string, workspaceId = "1"): AgentSnapshot {
     inputs: [], turns: [], runs: [], permissions: [], elicitations: [] }
 }
 
-async function waitUntil(ready: () => boolean, timeoutMs = 2_000): Promise<void> {
+async function waitUntil(ready: () => boolean | Promise<boolean>, timeoutMs = 2_000): Promise<void> {
   const deadline = Date.now() + timeoutMs
   for (;;) {
-    if (ready()) return
+    if (await ready()) return
     if (Date.now() >= deadline) return
     await new Promise(resolve => setTimeout(resolve, 15))
   }
@@ -889,6 +889,13 @@ test("auto-archive waits for later Session follow-up activity", async t => {
   f.emit(state.session.id)
   await waitUntil(() => state.session.archiveState === "archived")
   assert.equal(state.session.archiveState, "archived")
+  // Wait for autoArchived persistence before restore; otherwise the restore emit
+  // can race #markAutoArchived and start another archive.
+  await waitUntil(async () => {
+    const listed = await f.list()
+    return listed.find(item => item.id === task.id)?.runs.find(item => item.id === run.id)?.autoArchived === true
+  })
+  assert.equal((await f.list()).find(item => item.id === task.id)?.runs.find(item => item.id === run.id)?.autoArchived, true)
 
   state.session = { ...state.session, archiveState: "active" }
   f.emit(state.session.id)
