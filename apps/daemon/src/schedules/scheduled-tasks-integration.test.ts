@@ -76,6 +76,10 @@ test("machine scheduling uses real Session persistence, retains approvals, and r
   const originalRun = restored[0]!.runs.find(value => value.id === run.id)!
   assert.ok(["failed", "interrupted"].includes(originalRun.state))
   assert.ok(Date.parse(restored[0]!.nextRunAt!) > Date.now(), "Missed occurrences advance without catch-up dispatch")
+  assert.ok(
+    restored[0]!.runs.some(run => run.state === "skipped" && /Missed schedule deadline/u.test(run.error ?? "")),
+    "Restart past grace records an explicit missed-run history entry",
+  )
   assert.equal(provider.prompts.length, 1, "Restart does not resubmit the accepted prompt")
   const history = await runtime.current.agents.journal.read(run.sessionId!)
   assert.equal(history.inputs.length, 1)

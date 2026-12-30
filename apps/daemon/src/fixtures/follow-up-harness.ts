@@ -129,6 +129,21 @@ export function makeAcpToolBackend(planFor: (prompt: string) => ScriptedPlan) {
 
 export type FollowUpHarness = Awaited<ReturnType<typeof openHarness>>
 
+// Directory runs in the same Workspace dispatch serially. Give each occurrence its
+// own stall deadline, and require completion of that exact occurrence.
+export async function runDueSchedules(h: FollowUpHarness, tasks: Pick<ScheduledTask, "id" | "nextRunAt">[]) {
+  h.schedules.start()
+  for (const { id, nextRunAt } of tasks) {
+    assert.ok(nextRunAt)
+    await eventually(
+      async () => h.schedules.inspectTask(id)!.task.runs.find(run => run.scheduledFor === nextRunAt),
+      run => run?.state === "completed",
+      undefined,
+      run => `Schedule ${id} due ${nextRunAt}: ${run?.state ?? "not dispatched"} ${run?.error ?? ""}`,
+    )
+  }
+}
+
 export async function runToCompletion(h: FollowUpHarness, scheduleId: string, actor: AgentActor): Promise<ScheduleRun> {
   const { id } = await h.operations.handle("scheduleRun", { scheduleId }, actor) as ScheduleRun
   const current = () => h.schedules.inspectTask(scheduleId)?.task.runs.find(run => run.id === id)

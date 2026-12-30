@@ -2,6 +2,25 @@ import type { ScheduleTrigger } from "@deskfleet/protocol/schedule"
 
 type LocalTime = { year: number; month: number; day: number; hour: number; minute: number }
 
+/** Default window after `nextRunAt` during which a late wake or restart still dispatches the due run. */
+export const DEFAULT_MISFIRE_GRACE_MS = 5 * 60_000
+
+/** True when `now` is at or after `due` and still inside the misfire grace window. */
+export function withinMisfireGrace(dueMs: number, nowMs: number, graceMs: number): boolean {
+  if (!Number.isFinite(dueMs) || !Number.isFinite(nowMs) || !Number.isFinite(graceMs) || graceMs < 0) {
+    throw new Error("Invalid misfire grace clock")
+  }
+  return nowMs >= dueMs && nowMs - dueMs <= graceMs
+}
+
+/** True when `due` is already past and outside the misfire grace window. */
+export function isMissedScheduleDeadline(dueMs: number, nowMs: number, graceMs: number): boolean {
+  if (!Number.isFinite(dueMs) || !Number.isFinite(nowMs) || !Number.isFinite(graceMs) || graceMs < 0) {
+    throw new Error("Invalid misfire grace clock")
+  }
+  return nowMs > dueMs && nowMs - dueMs > graceMs
+}
+
 /** Missing DST wall times are skipped; a repeated wall time runs at its first occurrence only. */
 export function nextScheduleTime(trigger: ScheduleTrigger, after: Date): string | undefined {
   if (!Number.isFinite(after.getTime())) throw new Error("Invalid schedule clock")

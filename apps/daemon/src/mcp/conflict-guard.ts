@@ -50,8 +50,10 @@ async function enrichClaim(agents: Agents, target: Destination, claim: Claim): P
   }
 }
 
-function directoryConflict(workspaceId: string, holder: string): Error {
-  return new Error(
+export class DirectoryConflictError extends Error {}
+
+export function directoryConflict(workspaceId: string, holder: string): DirectoryConflictError {
+  return new DirectoryConflictError(
     `Directory Workspace ${workspaceId} already has active directory Session(s): ${holder}. `
     + 'Use context="worktree" for isolated Git work, choose another machine, or pass allowConcurrentDirectory=true to override.',
   )
@@ -81,19 +83,29 @@ function checkPending(
   }
 }
 
+/** Busy directory Sessions that would collide with a new directory Session in this Workspace. */
+export async function findBusyDirectoryConflicts(
+  agents: Pick<Agents, "journal">,
+  workspaceId: string,
+  excludeSessionId?: string,
+): Promise<string[]> {
+  const conflicts: string[] = []
+  for (const session of await agents.journal.list()) {
+    if (session.workspaceId !== workspaceId || session.context !== "directory" || session.superAgent
+      || session.archiveState === "archived" || session.lifecycle === "deleting" || session.id === excludeSessionId) continue
+    try {
+      if (summarizeSessionSnapshot(await agents.journal.read(session.id)).busy) conflicts.push(session.id)
+    } catch (error) {
+      if (!isMissingSessionError(error)) throw error
+    }
+  }
+  return conflicts
+}
+
 async function checkActive(agents: Agents, claim: Claim, options: Options): Promise<void> {
   const { directoryWorkspace, sessionId, locks } = claim
   if (directoryWorkspace && !options.allowConcurrentDirectory) {
-    const conflicts: string[] = []
-    for (const session of await agents.journal.list()) {
-      if (session.workspaceId !== directoryWorkspace || session.context !== "directory" || session.superAgent
-        || session.archiveState === "archived" || session.lifecycle === "deleting" || session.id === sessionId) continue
-      try {
-        if (summarizeSessionSnapshot(await agents.journal.read(session.id)).busy) conflicts.push(session.id)
-      } catch (error) {
-        if (!isMissingSessionError(error)) throw error
-      }
-    }
+    const conflicts = await findBusyDirectoryConflicts(agents, directoryWorkspace, sessionId)
     if (conflicts.length) throw directoryConflict(directoryWorkspace, conflicts.join(", "))
   }
   if (locks.length && !options.forceResourceLock) {

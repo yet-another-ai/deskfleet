@@ -8,7 +8,7 @@ import test from "node:test"
 import { HttpError } from "@deskfleet/client/request-diagnostics"
 import { BackendAgent } from "../../../../scripts/fixtures/backend-agent.ts"
 import type { AgentActor, AgentSnapshot } from "@deskfleet/protocol/agent"
-import { eventually, makeAcpToolBackend, openHarness, type FollowUpHarness } from "../fixtures/follow-up-harness.ts"
+import { eventually, makeAcpToolBackend, openHarness, runDueSchedules, type FollowUpHarness } from "../fixtures/follow-up-harness.ts"
 import type { ScheduleRun, ScheduledTask } from "@deskfleet/protocol/schedule"
 import type {
   FollowUpAuthReceipt,
@@ -99,7 +99,7 @@ test("Phase 1 E2E: global schedule takeover covers 2 existing + SA-created + for
     await rm(dir, { recursive: true, force: true })
   })
 
-  // Start clock 31m behind real time so 30m interval schedules become due immediately when we advance offsetMs.
+  // Advance the clock twice by 31 minutes to trigger two rounds of 30-minute schedules.
   let offsetMs = -90 * 60_000
   const now = () => new Date(Date.now() + offsetMs)
 
@@ -350,19 +350,11 @@ test("Phase 1 E2E: global schedule takeover covers 2 existing + SA-created + for
   }, src => !!src?.state.enabled && !src.state.pausedReason)
   assert.equal(h.followUp.authSummary(userA.userId!, wsId).subscribedScheduleCount, 4, "all 4 schedules actively followed without per-schedule subscribing")
 
-  // Step 5: Advance clock so all 4 schedules trigger on schedule via native tick()!
+  // Step 5: Directory conflict guards forbid concurrent directory Sessions in one Workspace.
+  // Pause gated S3, let S1/S2/S4 finish via started ticks (deferred siblings retry after idle), then run S3 alone while querying live progress.
+  await h.operations.handle("scheduleUpdate", { scheduleId: s3.id, changes: { enabled: false } }, userA)
   offsetMs = -59 * 60_000
-  const tickPromise = h.schedules.tick()
-  // Wait for S1, S2 (Run 1), and S4 to complete, while S3 stays actively running on its gate!
-  await s3Started
-  await eventually(
-    () => Promise.resolve(h.schedules.snapshot()),
-    list =>
-      list.find(x => x.id === s1.id)?.runs.some(r => r.state === "completed") === true
-      && list.find(x => x.id === s2.id)?.runs.some(r => r.state === "completed") === true
-      && list.find(x => x.id === s4.id)?.runs.some(r => r.state === "completed") === true
-      && list.find(x => x.id === s3.id)?.runs.some(r => r.state === "running") === true,
-  )
+  await runDueSchedules(h, [s1, s2, s4])
   await eventually(async () => {
     await h.followUp.drainScheduleEvents()
     const snap = await h.frontDesk.handle("_deskfleet/super-agent/snapshot", { workspaceId: wsId }, userA) as SuperSnapshot
@@ -372,6 +364,15 @@ test("Phase 1 E2E: global schedule takeover covers 2 existing + SA-created + for
     snap.messages.some(m => m.provenance?.scheduleId === s1.id && m.text.includes("今日对账无变化"))
     && snap.messages.some(m => m.provenance?.scheduleId === s4.id && m.text.includes("依赖安全日报"))
     && runs.runs.some(r => r.scheduleId === s2.id && r.status === "completed"))
+
+  await h.operations.handle("scheduleUpdate", { scheduleId: s3.id, changes: { enabled: true } }, userA)
+  const s3Dispatch = h.operations.handle("scheduleRun", { scheduleId: s3.id }, userA) as Promise<ScheduleRun>
+  await s3Started
+  assert.equal((await s3Dispatch).state, "running")
+  await eventually(
+    () => Promise.resolve(h.schedules.inspectTask(s3.id)!.task.runs),
+    runs => runs.some(r => r.state === "running"),
+  )
 
   // Step 6A: Query ONLY in SA main chat while S3 is STILL RUNNING -> "哪条还在跑？"
   const runningQuery = await sendMainChat(h, wsId, userA, "哪条还在跑？")
@@ -383,7 +384,6 @@ test("Phase 1 E2E: global schedule takeover covers 2 existing + SA-created + for
 
   // Release S3 Run 1 (which ends with progress only and NO final conclusion).
   releaseS3Resolve()
-  await tickPromise
   await eventually(
     () => Promise.resolve(h.schedules.inspectTask(s3.id)!.task.runs),
     runs => runs.some(r => r.state === "completed"),
@@ -491,7 +491,7 @@ test("Phase 1 E2E: global schedule takeover covers 2 existing + SA-created + for
   // Step 8: Stop SA follow-up -> native schedules keep exact enabled/trigger/target/nextRunAt and ALL 4 still run on time!
   const beforeConfig = [s1.id, s2.id, s3.id, s4.id].map(id => {
     const task = h.schedules.inspectTask(id)!.task
-    return { id, enabled: task.enabled, trigger: task.trigger, target: task.target, nextRunAt: task.nextRunAt, runCount: task.runs.length }
+    return { id, enabled: task.enabled, trigger: task.trigger, target: task.target, nextRunAt: task.nextRunAt }
   })
   const stopChat = await sendMainChat(h, wsId, userA, "停止全部定时任务跟进")
   t.diagnostic(`Main chat [stop_all_follow_up]: ${stopChat.reply}`)
@@ -505,16 +505,9 @@ test("Phase 1 E2E: global schedule takeover covers 2 existing + SA-created + for
     assert.equal(after.nextRunAt, prev.nextRunAt, "stopping SA follow-up must NOT alter nextRunAt")
   }
 
-  // Advance clock by 31 minutes and trigger due tick -> ALL 4 native schedules execute and complete!
+  // Advance clock by 31 minutes; started ticks drain deferred directory siblings until all complete.
   offsetMs = -28 * 60_000
-  await h.schedules.tick()
-  await eventually(
-    () => Promise.resolve([s1.id, s2.id, s3.id, s4.id].map((id, i) => ({
-      count: h.schedules.inspectTask(id)!.task.runs.filter(r => r.state === "completed").length,
-      prevCount: beforeConfig[i]!.runCount,
-    }))),
-    rows => rows.every(r => r.count >= r.prevCount + 1),
-  )
+  await runDueSchedules(h, beforeConfig)
   await h.followUp.drainScheduleEvents()
   await delay(50)
 
@@ -569,11 +562,7 @@ test("Phase 1 control: classic user who never enabled SA completes schedules on 
   }, userClassic) as ScheduledTask
 
   offsetMs = 0
-  await h.schedules.tick()
-  await eventually(
-    () => Promise.resolve([c1.id, c2.id].map(id => h.schedules.inspectTask(id)!.task.runs)),
-    all => all.every(runs => runs.some(r => r.state === "completed")),
-  )
+  await runDueSchedules(h, [c1, c2])
   await h.followUp.drainScheduleEvents()
   await delay(50)
 
@@ -752,12 +741,18 @@ test("Phase 1 build-33 re-verify: global takeover pause + revoke_all (with doubl
   await h1.followUp.drainScheduleEvents()
 
   // 1. Both complete while auth & global takeover are active, but 503 blocks follow-up delivery.
+  // Directory conflict guards forbid concurrent directory Sessions, so finish the formal
+  // report before starting the progress-only run.
   auth503 = true
   const preFormal = await h1.operations.handle("scheduleRun", { scheduleId: formalTask.id }, userA) as ScheduleRun
+  await eventually(
+    () => Promise.resolve(h1.schedules.inspectTask(formalTask.id)!.task.runs),
+    runs => runs.some(x => x.id === preFormal.id && x.state === "completed"),
+  )
   const preProgress = await h1.operations.handle("scheduleRun", { scheduleId: progressTask.id }, userA) as ScheduleRun
   await eventually(
-    () => Promise.resolve([h1.schedules.inspectTask(formalTask.id)!.task.runs, h1.schedules.inspectTask(progressTask.id)!.task.runs]),
-    ([r1, r2]) => r1.some(x => x.id === preFormal.id && x.state === "completed") && r2.some(x => x.id === preProgress.id && x.state === "completed"),
+    () => Promise.resolve(h1.schedules.inspectTask(progressTask.id)!.task.runs),
+    runs => runs.some(x => x.id === preProgress.id && x.state === "completed"),
   )
   await h1.followUp.drainScheduleEvents()
   assert.equal((await h1.frontDesk.handle("_deskfleet/super-agent/followUpRuns", { workspaceId: wsId, limit: 20 }, userA) as FollowUpRunsPage).runs.length, 0)
