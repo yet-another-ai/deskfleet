@@ -711,7 +711,9 @@ test("A8: classic users and pre-upgrade SA users incur zero proactive calls or w
 test("A9: multi-device grants, last-grant revocation cleanup, stale reconnect fencing, re-enable, and team membership revocation", async t => {
   const dir = await mkdtemp(join(tmpdir(), "df-a9-"))
   const workDir = join(dir, "work")
+  const scheduleDir = join(dir, "schedule-work")
   await mkdir(workDir)
+  await mkdir(scheduleDir)
   let allowMember = true
   let holdTriage!: () => void
   const triageGate = new Promise<void>(resolve => { holdTriage = resolve })
@@ -738,6 +740,9 @@ test("A9: multi-device grants, last-grant revocation cleanup, stale reconnect fe
 
   const provider = (await h.providers.create({ template: "codex", name: "Codex", env: {} })).id
   const ws = (await h.catalog.native.createWorkspace("MultiDev", [{ path: workDir }])).id
+  // Keep the schedule's directory Session out of the busy Worker Workspace so the
+  // conflict guard does not skip the in-flight triage run under test.
+  const scheduleWs = (await h.catalog.native.createWorkspace("MultiDevSchedule", [{ path: scheduleDir }])).id
 
   // 1. Enable Mac + iPhone
   const macGrant = await h.enableAuth(userA, "inst-mac", { deviceLabel: "MacBook Pro" })
@@ -772,11 +777,11 @@ test("A9: multi-device grants, last-grant revocation cleanup, stale reconnect fe
     createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
   })
 
-  // Start a schedule run that triggers in-flight triage
+  // Start a schedule run that triggers in-flight triage (separate Workspace: busy Worker above must not skip it).
   const sched = await h.operations.handle("scheduleCreate", {
-    schedule: { title: "Nightly check", prompt: "Check logs", workspaceId: ws, enabled: true, target: { kind: "new", provider, context: "directory" }, trigger: { kind: "manual" } },
+    schedule: { title: "Nightly check", prompt: "Check logs", workspaceId: scheduleWs, enabled: true, target: { kind: "new", provider, context: "directory" }, trigger: { kind: "manual" } },
   }, userA) as ScheduledTask
-  await h.frontDesk.handle("_deskfleet/super-agent/followUpUpdateSource", { workspaceId: ws, sourceKind: "schedule", sourceId: sched.id, enabled: true, deliveryPolicy: "exceptions_only" }, userA)
+  await h.frontDesk.handle("_deskfleet/super-agent/followUpUpdateSource", { workspaceId: scheduleWs, sourceKind: "schedule", sourceId: sched.id, enabled: true, deliveryPolicy: "exceptions_only" }, userA)
   await h.operations.handle("scheduleRun", { scheduleId: sched.id }, userA)
   await eventually(async () => triageStarted, Boolean)
 
@@ -794,7 +799,7 @@ test("A9: multi-device grants, last-grant revocation cleanup, stale reconnect fe
   assert.equal(workerAfter.permissions.find(p => p.state === "pending")?.state, "pending", "Human turn remains intact!")
   const actionsAfter = await h.followUpStore.listActions(userA.userId!)
   assert.equal(actionsAfter.find(a => a.actionKey === "act-completed-auto")?.status, "completed", "Already completed action stays completed")
-  const snapAfterRevoke = await h.frontDesk.handle("_deskfleet/super-agent/snapshot", { workspaceId: ws }, userA) as SuperSnapshot
+  const snapAfterRevoke = await h.frontDesk.handle("_deskfleet/super-agent/snapshot", { workspaceId: scheduleWs }, userA) as SuperSnapshot
   assert.ok(!snapAfterRevoke.messages.some(m => m.text.includes("Late triage output")), "Late triage result must not deliver after revocation")
 
   // 4. Stale offline device cannot re-open revoked auth with old authVersion!

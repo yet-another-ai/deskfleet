@@ -685,7 +685,11 @@ export class ScheduledTasks {
   async tick(): Promise<void> {
     if (this.#closed) return
     const due = this.#tasks.filter(task => task.enabled && task.nextRunAt && Date.parse(task.nextRunAt) <= this.#now().getTime())
-    await Promise.all(due.map(task => this.#track(this.#run(task.id, undefined, task.nextRunAt)).catch(error => console.error("Scheduled task dispatch failed", message(error)))))
+    // Directory Workspace conflict guards must observe a settled prior claim before the
+    // next due sibling is considered. Parallel claims would skip every task but the first.
+    for (const task of due) {
+      await this.#track(this.#run(task.id, undefined, task.nextRunAt)).catch(error => console.error("Scheduled task dispatch failed", message(error)))
+    }
   }
 
   async #sessionPresence(sessionId: string): Promise<"missing" | "archived" | "present" | "unknown"> {

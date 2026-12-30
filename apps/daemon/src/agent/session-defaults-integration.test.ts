@@ -362,18 +362,24 @@ test("new session defaults persist across reload, apply separately to coordinato
   const mcpChild = await createMcpSession(h.agents, { requestId: randomUUID(), workspaceId: workspace.id, provider: codex.id, context: "directory" }, actor, { sessionId: baselineSession.session.id }) as AgentSnapshot
   assert.equal(mcpChild.session.yolo, undefined, "MCP session without explicit yolo must not inherit interactive auto-approval")
 
+  // Use a fresh Workspace so pending directory Sessions above do not trip the schedule conflict guard.
+  const scheduleProject = join(dir, "schedule-repo")
+  await mkdir(scheduleProject, { recursive: true })
+  const scheduleWorkspace = await h.catalog.native.createWorkspace("ScheduleRepo", [{ path: scheduleProject }])
   const manualSchedule = await h.schedules.handle("scheduleCreate", {
     schedule: {
       title: "Manual check",
       prompt: "Check status",
-      workspaceId: workspace.id,
+      workspaceId: scheduleWorkspace.id,
       enabled: true,
       target: { kind: "new", provider: codex.id, context: "directory" },
       trigger: { kind: "manual" },
     },
   }, actor) as { id: string }
-  const run = await h.schedules.handle("scheduleRun", { scheduleId: manualSchedule.id }, actor) as { sessionId?: string }
-  const schedSnap = await h.agents.journal.read(run.sessionId!)
+  const run = await h.schedules.handle("scheduleRun", { scheduleId: manualSchedule.id }, actor) as { sessionId?: string; state?: string; error?: string }
+  assert.equal(run.state, "running", run.error)
+  assert.ok(run.sessionId, "Manual schedule must create a Session")
+  const schedSnap = await h.agents.journal.read(run.sessionId)
   assert.equal(schedSnap.session.yolo, undefined, "Manual schedule must not silently inherit interactive auto-approval")
 
   // 8. Modifying defaults later does NOT alter already-created sessions!

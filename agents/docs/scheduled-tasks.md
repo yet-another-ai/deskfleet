@@ -80,6 +80,8 @@ and also treat sibling schedules that already claimed the same Workspace
 (before their Session is busy) as conflicts. A colliding directory Session or
 in-flight create records a skipped conflict entry (including late races after
 claim) instead of starting concurrent directory work or marking the run failed.
+Automatic ticks process due tasks one at a time so a just-finished directory
+sibling can clear before the next due claim is evaluated.
 Once a Session finishes archiving, its retained inputs no longer block later
 occurrences. Restoring it makes any still-pending input on the current target
 count toward overlap again. A Session still closing during archive continues to

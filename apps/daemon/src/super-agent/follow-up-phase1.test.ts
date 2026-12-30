@@ -350,18 +350,17 @@ test("Phase 1 E2E: global schedule takeover covers 2 existing + SA-created + for
   }, src => !!src?.state.enabled && !src.state.pausedReason)
   assert.equal(h.followUp.authSummary(userA.userId!, wsId).subscribedScheduleCount, 4, "all 4 schedules actively followed without per-schedule subscribing")
 
-  // Step 5: Advance clock so all 4 schedules trigger on schedule via native tick()!
+  // Step 5: Directory conflict guards forbid concurrent directory Sessions in one Workspace.
+  // Pause gated S3, let S1/S2/S4 finish on the due tick, then run S3 alone while querying live progress.
+  await h.operations.handle("scheduleUpdate", { scheduleId: s3.id, changes: { enabled: false } }, userA)
   offsetMs = -59 * 60_000
-  const tickPromise = h.schedules.tick()
-  // Wait for S1, S2 (Run 1), and S4 to complete, while S3 stays actively running on its gate!
-  await s3Started
+  await h.schedules.tick()
   await eventually(
     () => Promise.resolve(h.schedules.snapshot()),
     list =>
       list.find(x => x.id === s1.id)?.runs.some(r => r.state === "completed") === true
       && list.find(x => x.id === s2.id)?.runs.some(r => r.state === "completed") === true
-      && list.find(x => x.id === s4.id)?.runs.some(r => r.state === "completed") === true
-      && list.find(x => x.id === s3.id)?.runs.some(r => r.state === "running") === true,
+      && list.find(x => x.id === s4.id)?.runs.some(r => r.state === "completed") === true,
   )
   await eventually(async () => {
     await h.followUp.drainScheduleEvents()
@@ -373,6 +372,15 @@ test("Phase 1 E2E: global schedule takeover covers 2 existing + SA-created + for
     && snap.messages.some(m => m.provenance?.scheduleId === s4.id && m.text.includes("依赖安全日报"))
     && runs.runs.some(r => r.scheduleId === s2.id && r.status === "completed"))
 
+  await h.operations.handle("scheduleUpdate", { scheduleId: s3.id, changes: { enabled: true } }, userA)
+  const s3Dispatch = h.operations.handle("scheduleRun", { scheduleId: s3.id }, userA) as Promise<ScheduleRun>
+  await s3Started
+  assert.equal((await s3Dispatch).state, "running")
+  await eventually(
+    () => Promise.resolve(h.schedules.inspectTask(s3.id)!.task.runs),
+    runs => runs.some(r => r.state === "running"),
+  )
+
   // Step 6A: Query ONLY in SA main chat while S3 is STILL RUNNING -> "哪条还在跑？"
   const runningQuery = await sendMainChat(h, wsId, userA, "哪条还在跑？")
   t.diagnostic(`Main chat [哪条还在跑？]: ${runningQuery.reply}`)
@@ -383,7 +391,6 @@ test("Phase 1 E2E: global schedule takeover covers 2 existing + SA-created + for
 
   // Release S3 Run 1 (which ends with progress only and NO final conclusion).
   releaseS3Resolve()
-  await tickPromise
   await eventually(
     () => Promise.resolve(h.schedules.inspectTask(s3.id)!.task.runs),
     runs => runs.some(r => r.state === "completed"),
