@@ -50,8 +50,10 @@ async function enrichClaim(agents: Agents, target: Destination, claim: Claim): P
   }
 }
 
-function directoryConflict(workspaceId: string, holder: string): Error {
-  return new Error(
+export class DirectoryConflictError extends Error {}
+
+export function directoryConflict(workspaceId: string, holder: string): DirectoryConflictError {
+  return new DirectoryConflictError(
     `Directory Workspace ${workspaceId} already has active directory Session(s): ${holder}. `
     + 'Use context="worktree" for isolated Git work, choose another machine, or pass allowConcurrentDirectory=true to override.',
   )
@@ -98,18 +100,6 @@ export async function findBusyDirectoryConflicts(
     }
   }
   return conflicts
-}
-
-export function directoryConflictError(workspaceId: string, holder: string): Error {
-  return directoryConflict(workspaceId, holder)
-}
-
-export function isDirectoryConflictError(error: unknown): boolean {
-  return error instanceof Error && /already has active directory Session\(s\)/u.test(error.message)
-}
-
-export function resourceLockConflictError(detail: string): Error {
-  return resourceConflict(detail)
 }
 
 async function checkActive(agents: Agents, claim: Claim, options: Options): Promise<void> {

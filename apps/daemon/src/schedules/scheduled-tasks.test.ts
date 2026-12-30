@@ -921,6 +921,15 @@ test("manual directory conflict skip keeps an automatic deferredHold on the same
   const stillHeld = await f.list()
   assert.equal(stillHeld[0]!.nextRunAt, due)
   assert.ok(!stillHeld[0]!.runs.some(run => run.error?.includes("Missed schedule deadline")))
+  // The same hold must survive a manual claim that only loses the reservation after authorization.
+  f.snapshots.delete(busy.session.id)
+  f.dependencies.authorize = async actor => {
+    f.snapshots.set(busy.session.id, busy)
+    return actor
+  }
+  const late = await f.scheduler.handle("scheduleRun", { scheduleId: task.id }, actor) as ScheduleRun
+  assert.equal(late.state, "skipped")
+  assert.match(late.error!, /busy-manual-hold/)
   busy.turns[0]!.state = "completed"
   busy.turns[0]!.endedAt = "2026-10-26T00:20:00Z"
   await f.scheduler.tick()
@@ -957,6 +966,28 @@ test("late automatic directory race marks the claim skipped and restores nextRun
   assert.equal(listed[0]!.lastRun?.state, "skipped")
   assert.match(listed[0]!.lastRun!.error!, /already has active directory Session\(s\): busy-auto-late/u)
   assert.equal(f.calls.filter(call => call.method === "_deskfleet/session/create").length, 0)
+})
+
+test("a late directory conflict preserves a trigger edit made during dispatch", async t => {
+  const f = await fixture(t)
+  const task = await f.create()
+  f.dependencies.authorize = async actor => {
+    await f.scheduler.handle("scheduleUpdate", {
+      scheduleId: task.id, changes: { trigger: { kind: "interval", minutes: 30 } },
+    }, actor)
+    const busy = snapshot("late-holder")
+    busy.turns.push({
+      id: "turn", sessionId: busy.session.id, initialInputId: "user-1", dispatchCommandId: "1",
+      runGeneration: 1, state: "running", startedAt: "2026-10-26T00:05:00Z",
+    })
+    f.snapshots.set(busy.session.id, busy)
+    return actor
+  }
+  f.setTime(task.nextRunAt!)
+  await f.scheduler.tick()
+  const [edited] = await f.list()
+  assert.equal(edited!.lastRun?.state, "skipped")
+  assert.equal(edited!.nextRunAt, "2026-10-26T00:35:00.000Z")
 })
 
 test("due tick defers directory work while another Session is busy without consuming nextRunAt", async t => {

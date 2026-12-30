@@ -10,43 +10,22 @@ import {
   type ScheduleCommandReceipt, type ScheduleInput, type SchedulePrivateEvent, type ScheduleRun, type ScheduledTask,
 } from "@deskfleet/protocol/schedule"
 import {
-  directoryConflictError, findBusyDirectoryConflicts, isDirectoryConflictError, withDispatchReservation,
+  DirectoryConflictError, directoryConflict, findBusyDirectoryConflicts, withDispatchReservation,
 } from "../mcp/conflict-guard.ts"
 import { DEFAULT_MISFIRE_GRACE_MS, isMissedScheduleDeadline, nextScheduleTime } from "./time.ts"
 import { resolveWorktreeSources } from "../worktrees/session-worktrees.ts"
-import { buildHostedReport, hostedSubscription, notificationPolicy, reportInstructions, type HostedReport } from "./hosted-reports.ts"
+import { buildHostedReport, hostedSubscription, notificationPolicy, reportInstructions } from "./hosted-reports.ts"
+import {
+  directoryHoldActive, publicRun, publicTask, runMatchesTarget, shouldArchiveCompleted, targetKindOf,
+  type StoredRun, type StoredTask,
+} from "./schedule-state.ts"
 
 /** Backoff while automatic dues stay deferred on a busy directory Workspace. */
 const DIRECTORY_DEFER_RETRY_MIN_MS = 250
 const DIRECTORY_DEFER_RETRY_MAX_MS = 5_000
 
-interface StoredRun extends ScheduleRun {
-  createOperationId: string
-  inputOperationId: string
-  ownerUserId?: string
-  manualRunByUserId?: string
-  scheduleVersion?: number
-  notifyOn?: ScheduledTask["notifyOn"]
-  pendingReport?: HostedReport
-  reportOnly?: true
-  /** Set once auto-archive succeeds so a later restore does not re-archive. */
-  autoArchived?: true
-}
-interface StoredTask extends Omit<ScheduledTask, "lastRun" | "runs"> {
-  actor: AgentActor
-  createdByActor?: AgentActor
-  subscription?: string
-  version?: number
-  targetVersion?: number
-  /**
-   * Automatic `nextRunAt` held while a directory Workspace was busy. Survives past
-   * misfire grace so the occurrence still runs once the Workspace clears.
-   */
-  deferredHold?: string
-  runs: StoredRun[]
-}
 interface Dependencies {
-  agents: Pick<AgentSessions, "handle" | "onEvent" | "journal">
+  agents: AgentSessions
   catalog: Pick<DaemonCatalog, "native" | "sessionWorktreePreferences" | "inspectSessionWorktreeCleanup">
   providers: Pick<AgentProviders, "get">
   /** Revalidate durable user delegation against current Team membership. */
@@ -77,48 +56,6 @@ function verified(actor: AgentActor): AgentActor {
   return structuredClone(actor)
 }
 
-/** Explicit field allowlist guarantees private follow-up/ownership metadata never enters public snapshots or MCP. */
-function publicRun(run: StoredRun): ScheduleRun {
-  return {
-    id: run.id,
-    state: run.state,
-    scheduledFor: run.scheduledFor,
-    startedAt: run.startedAt,
-    ...(run.finishedAt !== undefined ? { finishedAt: run.finishedAt } : {}),
-    ...(run.sessionId !== undefined ? { sessionId: run.sessionId } : {}),
-    ...(run.inputId !== undefined ? { inputId: run.inputId } : {}),
-    ...(run.turnId !== undefined ? { turnId: run.turnId } : {}),
-    ...(run.error !== undefined ? { error: run.error } : {}),
-    ...(run.state === "completed" && run.reportDelivery && { outcome: run.outcome ?? "unverified" }),
-    ...(run.reportDelivery && { reportDelivery: run.reportDelivery }),
-  }
-}
-
-function publicTask(task: StoredTask): ScheduledTask {
-  const runs = task.runs.filter(run => !run.reportOnly).map(publicRun)
-  return {
-    id: task.id,
-    ...(task.subscription && { reportsToChat: true, notifyOn: task.notifyOn }),
-    title: task.title,
-    prompt: task.prompt,
-    workspaceId: task.workspaceId,
-    enabled: task.enabled,
-    ...(task.yolo === true ? { yolo: true } : {}),
-    ...(task.archiveCompleted === false ? { archiveCompleted: false } : {}),
-    target: structuredClone(task.target),
-    trigger: structuredClone(task.trigger),
-    createdAt: task.createdAt,
-    updatedAt: task.updatedAt,
-    ...(task.nextRunAt !== undefined ? { nextRunAt: task.nextRunAt } : {}),
-    runs,
-    ...(runs[0] ? { lastRun: { ...runs[0] } } : {}),
-  }
-}
-
-function shouldArchiveCompleted(task: StoredTask): boolean {
-  return task.target.kind === "new" && task.archiveCompleted !== false
-}
-
 function stableJson(value: unknown): string {
   if (value === null || typeof value !== "object") return JSON.stringify(value)
   if (Array.isArray(value)) return `[${value.map(stableJson).join(",")}]`
@@ -128,26 +65,6 @@ function stableJson(value: unknown): string {
 
 function hashParams(method: string, payload: unknown): string {
   return createHash("sha256").update(`${method}:${stableJson(payload)}`).digest("hex")
-}
-
-function targetKindOf(task: Pick<StoredTask, "target">): "worktree" | "directory" | "existing" {
-  return task.target.kind === "existing" ? "existing" : task.target.context
-}
-
-/** Directory holds only apply to new directory Sessions still due for that held deadline. */
-function directoryHoldActive(task: Pick<StoredTask, "target" | "nextRunAt" | "deferredHold">, scheduledFor?: string): boolean {
-  const due = scheduledFor ?? task.nextRunAt
-  return task.target.kind === "new"
-    && task.target.context === "directory"
-    && due !== undefined
-    && task.deferredHold === due
-}
-
-function runMatchesTarget(task: StoredTask, run: StoredRun): boolean {
-  if (run.state === "claimed") return (run.scheduleVersion ?? 1) >= (task.targetVersion ?? 1)
-  return task.target.kind === "existing"
-    ? run.sessionId === task.target.sessionId
-    : (run.scheduleVersion ?? 1) >= (task.targetVersion ?? 1)
 }
 
 /** Machine-owned scheduling survives viewer disconnects and never automatically replays uncertain dispatch. */
@@ -886,7 +803,7 @@ export class ScheduledTasks {
       }
     }
     if (!holders.length) return undefined
-    return directoryConflictError(task.workspaceId, holders.join(", "))
+    return directoryConflict(task.workspaceId, holders.join(", "))
   }
 
   async #directoryConflict(tasks: StoredTask[], task: StoredTask): Promise<Error | undefined> {
@@ -895,7 +812,7 @@ export class ScheduledTasks {
     if (sibling) return sibling
     const busy = await findBusyDirectoryConflicts(this.#dependencies.agents, task.workspaceId)
     if (!busy.length) return undefined
-    return directoryConflictError(task.workspaceId, busy.join(", "))
+    return directoryConflict(task.workspaceId, busy.join(", "))
   }
 
   async #skipClaimedRun(taskId: string, run: StoredRun, error: Error): Promise<ScheduleRun> {
@@ -911,26 +828,26 @@ export class ScheduledTasks {
    * so a later tick can retry after a late directory reservation race. Emits `run_skipped`
    * so follow-up does not keep a ghost `run_started` without a terminal event.
    */
-  #rewindAutomaticDirectoryClaim(taskId: string, run: StoredRun, scheduledFor: string, error: Error): Promise<undefined> {
+  #rewindAutomaticDirectoryClaim(claim: StoredTask, run: StoredRun, scheduledFor: string, error: Error): Promise<undefined> {
     return this.#serial(async () => {
       const tasks = structuredClone(this.#tasks)
       const pendingEvents = [...this.#pendingEvents]
-      const task = tasks.find(item => item.id === taskId)
+      const task = tasks.find(item => item.id === claim.id)
       const index = task?.runs.findIndex(item => item.id === run.id) ?? -1
       if (!task || index < 0) return undefined
       run.state = "skipped"
       run.finishedAt = this.#now().toISOString()
       run.error = message(error)
       task.runs[index] = { ...run }
-      task.nextRunAt = scheduledFor
-      task.deferredHold = scheduledFor
+      // Authorization and reservation can race a pause, reschedule or change of context.
+      if (task.enabled && task.target.kind === "new" && task.target.context === "directory"
+        && task.nextRunAt === claim.nextRunAt && JSON.stringify(task.trigger) === JSON.stringify(claim.trigger)) {
+        task.nextRunAt = scheduledFor
+        task.deferredHold = scheduledFor
+      }
       if (this.#subscribed(task.id, run.ownerUserId ?? task.actor.userId)) {
         pendingEvents.push(this.#runEvent("run_skipped", task, run))
       }
-      this.#directoryDeferRetryMs = Math.min(
-        DIRECTORY_DEFER_RETRY_MAX_MS,
-        Math.max(DIRECTORY_DEFER_RETRY_MIN_MS, this.#directoryDeferRetryMs * 2 || DIRECTORY_DEFER_RETRY_MIN_MS),
-      )
       await this.#save(tasks, this.#receipts, pendingEvents)
       return undefined
     })
@@ -999,11 +916,11 @@ export class ScheduledTasks {
       // Preserve the private report outbox across history rotation. Bound a
       // prolonged outage independently of the normal 50-run history.
       this.#rotateRuns(task, run, retained)
-      // Manual conflict skips must not drop an automatic directory hold on the same nextRunAt.
-      if (!(skipReason && !scheduledFor && directoryHoldActive(task))) {
+      // Manual runs never consume the automatic deadline, including late reservation conflicts.
+      if (scheduledFor) {
         delete task.deferredHold
+        task.nextRunAt = nextScheduleTime(task.trigger, this.#now())
       }
-      if (scheduledFor) task.nextRunAt = nextScheduleTime(task.trigger, this.#now())
       if (this.#subscribed(task.id, run.ownerUserId ?? task.actor.userId)) {
         pendingEvents.push(this.#runEvent(skipReason ? "run_skipped" : "run_started", task, run))
       }
@@ -1042,40 +959,7 @@ export class ScheduledTasks {
         await this.#updateRun(task.id, run, "run_started")
       } else {
         const target = task.target
-        if (target.context === "directory") {
-          // Share MCP's admission table so in-flight schedule and tool creates cannot both claim the Workspace.
-          try {
-            await withDispatchReservation(
-              this.#dependencies.agents as Parameters<typeof withDispatchReservation>[0],
-              run.inputOperationId,
-              { createId: run.createOperationId, directoryWorkspace: task.workspaceId },
-              {},
-              async () => {
-                const snapshot = await this.#dependencies.agents.handle("_deskfleet/session/create", {
-                  workspaceId: task.workspaceId, operationId: run.createOperationId, title: task.title, provider: target.provider,
-                  context: "directory", ...target.configuration, yolo: task.yolo === true,
-                }, actor) as AgentSnapshot
-                run.sessionId = snapshot.session.id
-                await this.#updateRun(task.id, run)
-                if (snapshot.session.lifecycle !== "ready") throw new Error(snapshot.session.error ?? "Scheduled Session provisioning failed")
-                if (this.#closed) throw new Error("Scheduler stopped before input submission")
-                const receipt = await this.#dependencies.agents.handle("_deskfleet/input/submit", {
-                  sessionId: snapshot.session.id, operationId: run.inputOperationId, delivery: "backlog",
-                  content: [{ type: "text", text: task.subscription ? task.prompt + "\n\n" + reportInstructions : task.prompt }],
-                }, actor) as AgentReceipt
-                run.inputId = receipt.inputId
-                run.state = "running"
-                await this.#updateRun(task.id, run, "run_started")
-              },
-            )
-          } catch (error) {
-            if (isDirectoryConflictError(error) && !run.inputId) {
-              if (claimedFor) return await this.#rewindAutomaticDirectoryClaim(task.id, run, claimedFor, error as Error)
-              return await this.#skipClaimedRun(task.id, run, error as Error)
-            }
-            throw error
-          }
-        } else {
+        const createAndSubmit = async () => {
           // Pass explicit yolo boolean so manual/legacy schedules never inherit interactive auto-approval defaults.
           const snapshot = await this.#dependencies.agents.handle("_deskfleet/session/create", {
             workspaceId: task.workspaceId, operationId: run.createOperationId, title: task.title, provider: target.provider,
@@ -1094,14 +978,24 @@ export class ScheduledTasks {
           run.state = "running"
           await this.#updateRun(task.id, run, "run_started")
         }
+        if (target.context === "directory") {
+          // Share MCP's reservation until the new Session's input is visible in the journal.
+          await withDispatchReservation(
+            this.#dependencies.agents, run.inputOperationId,
+            { createId: run.createOperationId, directoryWorkspace: task.workspaceId },
+            {}, createAndSubmit,
+          )
+        } else {
+          await createAndSubmit()
+        }
       }
       await this.#reconcile(task.id, run.id)
       const saved = this.#tasks.find(value => value.id === task.id)?.runs.find(value => value.id === run.id)
       return publicRun(saved ?? run)
     } catch (error) {
-      if (isDirectoryConflictError(error) && !run.inputId) {
-        if (claimedFor) return await this.#rewindAutomaticDirectoryClaim(task.id, run, claimedFor, error as Error)
-        return await this.#skipClaimedRun(task.id, run, error as Error)
+      if (error instanceof DirectoryConflictError && !run.sessionId) {
+        if (claimedFor) return this.#rewindAutomaticDirectoryClaim(task, run, claimedFor, error)
+        return this.#skipClaimedRun(task.id, run, error)
       }
       let failure: "failed" | "interrupted" = "failed"
       if (run.sessionId && !run.inputId) {

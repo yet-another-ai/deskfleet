@@ -95,7 +95,9 @@ when the same tick also claims unrelated work; journal reconcile clears that
 backoff when a holding Session finishes so siblings retry promptly. A late MCP
 reservation race on an automatic claim marks the claimed run skipped, restores
 the due `nextRunAt` under a directory hold, and emits `run_skipped` so follow-up
-does not keep a ghost `run_started`. Manual Run now still records skipped
+does not keep a ghost `run_started`. If the schedule was paused, rescheduled, or
+moved out of directory mode during dispatch, the newer timing takes precedence.
+Manual Run now still records skipped
 conflicts without clearing an automatic directory hold on the same `nextRunAt`.
 Restart preserves a matching directory hold past grace so the held occurrence
 stays eligible. Leaving directory mode (or rescheduling) drops the hold so
