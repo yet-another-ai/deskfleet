@@ -45,11 +45,12 @@ defineExpose({ open, close, openDialog, focusTrigger, contentElement })
   <DropdownMenuRoot :open="open" :modal="false" @update:open="changeOpen">
     <span ref="triggerHost" class="contents">
       <slot v-if="$slots['trigger-root']" name="trigger-root" :Trigger="DropdownMenuTrigger" />
-      <DropdownMenuTrigger v-else-if="triggerVariant === 'icon'" :as="UiButton" variant="ghost" size="icon" :class="triggerClass" :label="label" :disabled="disabled" v-bind="triggerAttrs">
+      <DropdownMenuTrigger v-else-if="triggerVariant === 'icon'" :as="UiButton" variant="ghost" size="icon" :class="triggerClass" :label="label" :disabled="disabled" v-bind="triggerAttrs" @pointerdown.prevent>
         <slot name="trigger" />
       </DropdownMenuTrigger>
       <DropdownMenuTrigger v-else type="button" :aria-label="label" :title="title" :disabled="disabled" v-bind="triggerAttrs"
         :class="[triggerVariant === 'row' && 'app-no-drag flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] ui-motion hover:bg-ui-hover disabled:cursor-default disabled:op-50', triggerClass]"
+        @pointerdown.prevent
       >
         <slot name="trigger" />
       </DropdownMenuTrigger>

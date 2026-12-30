@@ -1,19 +1,19 @@
 # Central server HTTP commands
 
-This inventory lists **147 method and path pairs** across **126 path patterns**. Of these, 146 are under `/api` and one is the root health check. HTTP registration includes reads and WebSocket upgrades as well as commands that change state. The handler column links to the exact registration. The [server state-machine inventory](server-state-machines.md) describes the transitions behind these endpoints.
+This inventory lists **149 method and path pairs** across **128 path patterns**. Of these, 148 are under `/api` and one is the root health check. HTTP registration includes reads and WebSocket upgrades as well as commands that change state. The handler column links to the exact registration. The [server state-machine inventory](server-state-machines.md) describes the transitions behind these endpoints.
 
 The executable mounts the library configuration first, followed by the optional web frontend. CORS middleware handles preflight requests independently of the route handlers. [Application assembly](../../apps/server/src/main.rs#L25)
 
 | Registration owner | Method and path pairs |
 | --- | ---: |
-| [Core API, Teams, Machines and peers](../../apps/server/src/lib.rs#L117) | 54 |
+| [Core API, Teams, Machines and peers](../../apps/server/src/lib.rs#L117) | 56 |
 | [Identity and account administration](../../apps/server/src/auth.rs#L59) | 49 |
 | [Billing and Session admissions](../../apps/server/src/billing/handlers.rs#L7) | 19 |
 | [Hosted Super Agent](../../apps/server/src/cloud_agent/mod.rs#L31) | 15 |
 | [GitHub App integration](../../apps/server/src/github_app.rs#L22) | 8 |
 | [Push subscriptions](../../apps/server/src/push.rs#L265) | 2 |
 
-The method totals are 9 DELETE, 54 GET, 12 PATCH, 64 POST, 8 PUT. Paths below include their enclosing scopes. The six explicit static frontend pairs and the static-file service are listed separately because the executable registers them only when web assets are configured.
+The method totals are 9 DELETE, 54 GET, 12 PATCH, 66 POST, 8 PUT. Paths below include their enclosing scopes. The six explicit static frontend pairs and the static-file service are listed separately because the executable registers them only when web assets are configured.
 
 ## Core API, Teams, Machines and peers
 
@@ -56,6 +56,8 @@ The root registers health directly and nests the remaining handlers under `/api`
 | GET | `/api/teams/{teamId}/machines/{machineId}/schedules` | [`search::schedules`](../../apps/server/src/lib.rs#L212) |
 | GET | `/api/teams/{teamId}/machines/{machineId}/sessions` | [`api::sessions`](../../apps/server/src/lib.rs#L216) |
 | GET | `/api/teams/{teamId}/machines/{machineId}/sessions/{sessionId}` | [`api::snapshot`](../../apps/server/src/lib.rs#L220) |
+| POST | `/api/teams/{teamId}/machines/{machineId}/sessions/{sessionId}/force-archive` | [`api::force_archive_session`](../../apps/server/src/lib.rs) |
+| POST | `/api/teams/{teamId}/machines/{machineId}/force-release-capacity` | [`api::force_release_machine_capacity`](../../apps/server/src/lib.rs) |
 | GET | `/api/teams/{teamId}/machines/{machineId}/sessions/{sessionId}/events` | [`api::events`](../../apps/server/src/lib.rs#L224) |
 | GET | `/api/teams/{teamId}/machines/{machineId}/sessions/{sessionId}/commands` | [`api::commands`](../../apps/server/src/lib.rs#L228) |
 | GET | `/api/teams/{teamId}/machines/{machineId}/commands/{operationId}` | [`api::command`](../../apps/server/src/lib.rs#L232) |

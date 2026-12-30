@@ -9,10 +9,14 @@ File contents are not synchronized into central conversation history.
 
 Machine-hosted Agents also use the transfer manager through
 [built-in MCP tools](scheduled-tasks.md#handing-results-to-another-agent).
-Those endpoints send chunks over the authenticated management route with
-independent host permissions on each machine. The calling daemon coordinates
-remote copies, so file contents pass through it and the backend. A transfer
-returns the actual published path and byte counts to the model.
+Bulk `fileUpload`, `fileDownload`, and `fileCopy` payloads travel over a
+delegated WebRTC `files` peer, the same DataChannel path the Remote control UI
+uses. The backend authorizes and signals that peer; file contents do not pass
+through the control WebSocket or conversation history. Listing and bounded text
+reads stay on the authenticated management route. Each host still applies its
+own read and operate permissions. The calling daemon coordinates remote copies.
+A transfer returns the actual published path and byte counts to the model.
+WebRTC setup failure fails the transfer.
 
 ## Ownership and access
 

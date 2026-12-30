@@ -242,6 +242,10 @@ export function fakeCentral(options: FakeCentralOptions = {}) {
       state.machines = state.machines.filter(machine => machine.id !== machineId || machine.teamId !== teamId)
       if (state.enrollment?.machineId === machineId) state.enrollment = { ...state.enrollment, revoked: true }
     }),
+    forceArchiveSession: vi.fn(async (_teamId: string, _machineId: string, sessionId: string) => ({
+      sessionId, archiveState: "archived" as const,
+    })),
+    forceReleaseMachineCapacity: vi.fn(async () => ({ archivedSessionIds: [] as string[], releasedReservations: 0 })),
     enrollHeadless: vi.fn(async (teamId: string, input: { name: string; originId: string; localMachineId: string }) => {
       const machine = { ...machineFixture(`machine-${state.machines.length + 1}`, teamId, input.name, false), originId: input.originId, lastSeenAt: null }
       state.machines.push(machine)

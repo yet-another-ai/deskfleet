@@ -42,6 +42,8 @@ pub struct ControlState {
     pub paused: bool,
     pub relative_mouse: bool,
     pub dragging: bool,
+    /// Previous `relative_mouse` when drag lock switched modes; restored on disable.
+    pub relative_mouse_before_drag: Option<bool>,
     pub keyboard_open: bool,
     #[serde(default = "default_true")]
     pub auto_keyboard: bool,
@@ -60,6 +62,7 @@ impl Default for ControlState {
             paused: false,
             relative_mouse: false,
             dragging: false,
+            relative_mouse_before_drag: None,
             keyboard_open: false,
             auto_keyboard: true,
             text_focus: TextFocusState::default(),
@@ -94,6 +97,8 @@ pub enum Effect {
     Paused(bool),
     RelativeMouse(bool),
     DragButton(bool),
+    /// Remember the mouse mode to restore when drag lock ends; `None` clears it.
+    RelativeMouseBeforeDrag(Option<bool>),
     ResetPointer,
     Modifiers([bool; 4]),
     /// A single ordered input batch, beginning with release-all.
@@ -166,11 +171,24 @@ impl ControlState {
             }
             Action::ToggleDrag if self.mobile && enabled => {
                 if self.dragging {
-                    return vec![E::DragButton(false)];
+                    let mut effects = vec![E::DragButton(false)];
+                    if let Some(previous) = self.relative_mouse_before_drag {
+                        effects.push(E::RelativeMouse(previous));
+                        effects.push(E::RelativeMouseBeforeDrag(None));
+                    }
+                    return effects;
                 }
                 let mut effects = vec![E::Release(false)];
                 if !self.relative_mouse {
-                    effects.extend([E::RelativeMouse(true), E::ResetPointer]);
+                    // Switch to relative for drag lock without ResetPointer, so
+                    // enabling drag cannot teleport a left-down to (0.5, 0.5).
+                    effects.extend([
+                        E::RelativeMouseBeforeDrag(Some(false)),
+                        E::RelativeMouse(true),
+                    ]);
+                } else if self.relative_mouse_before_drag.is_some() {
+                    // Forget a stale restore target from a cancelled prior drag.
+                    effects.push(E::RelativeMouseBeforeDrag(None));
                 }
                 effects.push(E::DragButton(true));
                 effects

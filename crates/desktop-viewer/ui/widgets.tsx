@@ -19,6 +19,7 @@ export function Btn(props: {
   variant?: "default" | "danger" | "icon" | "chip";
   icon?: string;
   disabled?: boolean;
+  pressed?: boolean;
   onPress: () => void;
 }) {
   const v = () => props.variant ?? "default";
@@ -29,7 +30,7 @@ export function Btn(props: {
         v() === "danger"
           ? "px-3 flex-row items-center justify-center gap-1.5 rounded-[6px] border border-destructive/30 bg-destructive/10 hover:bg-destructive/15 disabled:opacity-40"
           : v() === "icon"
-            ? "items-center justify-center rounded-[6px] hover:bg-hover disabled:opacity-40"
+            ? `items-center justify-center rounded-[6px] hover:bg-hover disabled:opacity-40${props.pressed ? " bg-hover" : ""}`
             : v() === "chip"
               ? "px-2.5 items-center justify-center rounded-[6px] border border-border bg-control hover:bg-hover disabled:opacity-40"
               : "px-3 flex-row items-center justify-center rounded-[6px] border border-border bg-control hover:bg-hover disabled:opacity-40"

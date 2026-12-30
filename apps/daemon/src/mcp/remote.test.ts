@@ -231,6 +231,28 @@ test("only an explicit machine port opt-in allows delegated peers, without discl
   await assert.rejects(authorize(source), /forward TCP ports/)
 })
 
+test("file peer consent follows read and operate access without moving list payloads onto WebRTC", async t => {
+  const f = await fixture(t)
+  const consent = (args: Record<string, unknown> = {}) =>
+    f.service.handle("remoteMcp", { source, operation: "filePeer", arguments: args }, actor, target)
+  await assert.rejects(consent(), /does not allow/)
+  await writeRemoteAgentSettings(f.directory, { allowRead: true, allowOperate: false })
+  assert.deepEqual(await consent({ access: "read" }), { allowed: true, allowRead: true, allowOperate: false })
+  await assert.rejects(consent({ access: "write" }), /operate/)
+  await writeRemoteAgentSettings(f.directory, { allowRead: false, allowOperate: true })
+  assert.deepEqual(await consent({ access: "write" }), { allowed: true, allowRead: true, allowOperate: true })
+  // allowSuperAgent alone does not authorize an ordinary machine peer.
+  await writeRemoteAgentSettings(f.directory, { allowRead: false, allowOperate: false, allowSuperAgent: true })
+  await assert.rejects(consent({ access: "read" }), /does not allow/)
+  const byoa = { ...source, kind: "superAgent" as const }
+  assert.deepEqual(await f.service.handle("remoteMcp", {
+    source: byoa, operation: "filePeer", arguments: { access: "write" },
+  }, actor, target), { allowed: true, allowRead: true, allowOperate: true })
+  await assert.rejects(f.service.handle("remoteMcp", {
+    source: { teamId: "team", sessionId: "hosted", kind: "superAgent" }, operation: "filePeer", arguments: {},
+  }, { kind: "user", userId: "user", deviceId: "login" }, target), /source machine/)
+})
+
 test("a permission change during MCP startup prevents tool dispatch", async t => {
   const f = await fixture(t)
   await writeRemoteAgentSettings(f.directory, { allowRead: true, allowOperate: true })

@@ -44,10 +44,14 @@ export function useNativeSelectionMenu(options: UseNativeSelectionMenuOptions): 
 
   const isBlocked = (): boolean => {
     const active = document.activeElement
+    const selection = window.getSelection()
+    const selectionInEditable = Boolean(selection && selection.rangeCount > 0 && (
+      isEditableTextTarget(selection.anchorNode) || isEditableTextTarget(selection.focusNode)
+    ))
     return options.disabled()
       || !options.pane.value?.isConnected
       || !options.content.value?.isConnected
-      || isEditableTextTarget(active)
+      || selectionInEditable
       || (active instanceof Element && Boolean(active.closest("[role='dialog']")))
   }
 

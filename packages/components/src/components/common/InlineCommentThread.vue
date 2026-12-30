@@ -2,6 +2,7 @@
 import { intlLocale, type AppLocale } from "@deskfleet/client/i18n"
 import { Check, CheckCircle2, ChevronDown, MessageSquare, Pencil, Reply, RotateCcw, Trash2, User, X } from "@lucide/vue"
 import { MarkdownRender } from "markstream-vue"
+import { getActivePinia } from "pinia"
 import { CollapsibleRoot } from "reka-ui"
 import { computed, nextTick, ref, useId, useTemplateRef, watch } from "vue"
 import { useI18n } from "vue-i18n"
@@ -10,6 +11,7 @@ import { formatMessageTime } from "../../services/agent-format.ts"
 import { agentMarkdownParseOptions, createAgentMarkdownParser } from "../../services/agent-markdown.ts"
 import { isImeKeyEvent } from "../../services/ime.ts"
 import type { CommentMessage, CommentThread } from "../../services/inline-comments.ts"
+import { useInlineCommentsStore, type InlineCommentComposerDraft } from "../../stores/inline-comments.ts"
 import ProviderIcon from "./ProviderIcon.vue"
 import SpringCollapse from "./SpringCollapse.vue"
 import UiButton from "./UiButton.vue"
@@ -34,11 +36,36 @@ const emit = defineEmits<{
 
 const { t, locale } = useI18n()
 const accountSession = useAccountSession()
+const inlineComments = getActivePinia() ? useInlineCommentsStore() : undefined
 const composerRef = useTemplateRef<HTMLTextAreaElement>("composer")
-const editingMessageId = ref<string | null>(null)
-const replying = ref(false)
+const localComposer = ref<InlineCommentComposerDraft>({ text: "", editingMessageId: null, replying: false })
 const resolvedExpanded = ref(false)
-const draftText = ref("")
+
+function readComposer(): InlineCommentComposerDraft {
+  return inlineComments?.composerDraft(props.thread.id) ?? localComposer.value
+}
+function writeComposer(patch: Partial<InlineCommentComposerDraft>): void {
+  const next = { ...readComposer(), ...patch }
+  if (inlineComments) inlineComments.setComposerDraft(props.thread.id, next)
+  else localComposer.value = next
+}
+function clearComposer(): void {
+  if (inlineComments) inlineComments.clearComposerDraft(props.thread.id)
+  else localComposer.value = { text: "", editingMessageId: null, replying: false }
+}
+
+const draftText = computed({
+  get: () => readComposer().text,
+  set: (text: string) => writeComposer({ text }),
+})
+const editingMessageId = computed({
+  get: () => readComposer().editingMessageId,
+  set: (editingMessageId: string | null) => writeComposer({ editingMessageId }),
+})
+const replying = computed({
+  get: () => readComposer().replying,
+  set: (value: boolean) => writeComposer({ replying: value }),
+})
 
 const isNewDraft = computed(() => props.thread.messages.length === 0)
 const isResolved = computed(() => props.thread.status === "resolved")
@@ -79,30 +106,24 @@ function focusComposer(): void {
 watch([isNewDraft, () => props.focused], ([fresh, focused]) => { if (fresh && focused) focusComposer() }, { immediate: true })
 
 function startEdit(messageId: string, body: string): void {
-  replying.value = false
-  editingMessageId.value = messageId
-  draftText.value = body
+  writeComposer({ text: body, editingMessageId: messageId, replying: false })
   focusComposer()
 }
 function startReply(): void {
-  editingMessageId.value = null
-  replying.value = true
-  draftText.value = ""
+  writeComposer({ text: "", editingMessageId: null, replying: true })
   focusComposer()
 }
 function cancelComposer(): void {
-  draftText.value = ""
+  clearComposer()
   if (isNewDraft.value) { emit("cancel"); return }
-  editingMessageId.value = null
-  replying.value = false
 }
 function submitComposer(): void {
   const body = draftText.value.trim()
   if (!body) return
   if (isNewDraft.value) emit("save", body)
-  else if (editingMessageId.value) { emit("edit", editingMessageId.value, body); editingMessageId.value = null }
-  else if (replying.value) { emit("reply", body); replying.value = false }
-  draftText.value = ""
+  else if (editingMessageId.value) emit("edit", editingMessageId.value, body)
+  else if (replying.value) emit("reply", body)
+  clearComposer()
 }
 function onKeydown(event: KeyboardEvent): void {
   if (isImeKeyEvent(event)) return

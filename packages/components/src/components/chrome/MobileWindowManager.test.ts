@@ -392,6 +392,42 @@ test("Escape returns from a companion tab to the default chat view before leavin
   disposePinia(localPinia)
 })
 
+test("pager page changes and overview open blur a focused field so the soft keyboard can close", async () => {
+  const localPinia = createPinia()
+  const view = mount(MobileWindowManager, {
+    attachTo: document.body,
+    props: {
+      headerId: "mobile-header",
+      windows: [{ id: "chat", title: "Chat" }, { id: "changes", title: "Changes" }],
+      actions: [],
+      defaultActiveId: "chat",
+      onCloseWindow: () => {},
+    },
+    slots: {
+      "panel-chat": '<input data-chat-input />',
+      "panel-changes": '<input data-changes-input />',
+    },
+    global: { plugins: [localPinia, router, i18n] },
+  })
+  await flushPromises()
+  const input = view.get("[data-chat-input]").element as HTMLInputElement
+  input.focus()
+  expect(document.activeElement).toBe(input)
+  expect((view.vm as unknown as { focus: (id: string) => boolean }).focus("changes")).toBe(true)
+  await flushPromises()
+  expect(document.activeElement).not.toBe(input)
+
+  const changesInput = view.get("[data-changes-input]").element as HTMLInputElement
+  changesInput.focus()
+  expect(document.activeElement).toBe(changesInput)
+  await view.get("[data-open-overview]").trigger("click")
+  await flushPromises()
+  expect(document.activeElement).not.toBe(changesInput)
+
+  view.unmount()
+  disposePinia(localPinia)
+})
+
 test("compact chromeless window exposes Back + Home controls when route diverges", async () => {
   const initialPath = "/sessions/30?window=chromeless&machine=local-daemon"
   window.location.hash = `#${initialPath}`

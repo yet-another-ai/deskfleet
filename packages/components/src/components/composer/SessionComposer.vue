@@ -11,9 +11,9 @@ import ConfirmDialog from "../common/ConfirmDialog.vue"
 import PathPickerDialog from "../common/PathPickerDialog.vue"
 import UiCheckbox from "../common/UiCheckbox.vue"
 import { ArrowUp, ChevronDown, ChevronUp, CircleAlert, CircleDot, CornerDownRight, File, FileText, Folder, FolderOpen, GitBranch, GitPullRequest, HardDrive, Laptop, LoaderCircle, MessageCircle, MessageSquare, Mic, Monitor, Plus, RotateCw, Sparkles, Square, Unplug, Upload, X, Zap } from "@lucide/vue"
-import { useConfirmDialog, useTextareaAutosize } from "@vueuse/core"
+import { useConfirmDialog, useMediaQuery, useTextareaAutosize } from "@vueuse/core"
 import { getActivePinia } from "pinia"
-import { computed, onBeforeUnmount, reactive, ref, useId, useTemplateRef, watch } from "vue"
+import { computed, nextTick, onBeforeUnmount, reactive, ref, useId, useTemplateRef, watch } from "vue"
 import { useI18n } from "vue-i18n"
 import { RouterLink } from "vue-router"
 import type { AgentSessionContext } from "@deskfleet/protocol/agent"
@@ -27,6 +27,7 @@ import { useSessionGit } from "../../composables/useSessionGit.ts"
 import {
   attachmentsFromFiles,
   cancelAttachmentUpload,
+  countLines,
   createMachineFileAttachment,
   createPastedTextAttachment,
   getAttachmentUploadState,
@@ -63,6 +64,7 @@ import { useComposerDictation } from "./useComposerDictation.ts"
 import { isPrivateAgentWorkspace, useWorkspaceAgentMode } from "../../services/workspace-agent-navigation.ts"
 
 const client = usePlatformClient()
+const coarsePointer = useMediaQuery("(pointer: coarse)")
 const machineClient = useOptionalMachineClient()
 const uiShell = useUiShell()
 const configurationLoading = ref(false)
@@ -494,33 +496,112 @@ function previewAttachment(item: ComposerAttachment): void {
   const preview = itemPreview(item)
   if (preview) void focusPreview(preview)
 }
+function replaceDraftSelection(inserted: string): void {
+  const input = textarea.value
+  const start = input?.selectionStart ?? draft.value.length
+  const end = input?.selectionEnd ?? start
+  draft.value = draft.value.slice(0, start) + inserted + draft.value.slice(end)
+  void nextTick(() => {
+    const caret = start + inserted.length
+    input?.focus()
+    input?.setSelectionRange(caret, caret)
+  })
+}
+function unfoldPastedText(item: ComposerAttachment): void {
+  if (item.kind !== "pasted_text" || item.comment) return
+  replaceDraftSelection(item.text)
+  removeAttachment(item.id)
+}
+function updatePastedText(item: ComposerAttachment, text: string): void {
+  if (item.kind !== "pasted_text") return
+  attachments.value = attachments.value.map(entry => entry.id === item.id && entry.kind === "pasted_text"
+    ? { ...entry, text, lines: countLines(text) }
+    : entry)
+}
+function looksLikeClipboardFileCaption(text: string, files: File[]): boolean {
+  const trimmed = text.trim()
+  if (!trimmed || trimmed.includes("\n") || trimmed.includes("\t")) return false
+  if (/^(https?:|file:|data:|\/\/|[a-zA-Z]:[\\/]|\/|\.{0,2}\/)/i.test(trimmed)) return true
+  // Finder/Photos and file managers often put the filename beside the payload.
+  return files.some(file => file.name === trimmed || trimmed.endsWith(`/${file.name}`) || trimmed.endsWith(`\\${file.name}`))
+}
+function looksLikeSpreadsheetHtml(html: string): boolean {
+  return /<table\b/i.test(html)
+    || /schemas-microsoft-com:office:(?:excel|spreadsheet)/i.test(html)
+    || /content="(?:Excel\.Sheet|Numbers|WPS)/i.test(html)
+}
+function prefersClipboardTextOverFiles(text: string, files: File[], html = ""): boolean {
+  // Spreadsheet apps put cell text (including a single cell) and a bitmap together.
+  // Prefer that text when the clipboard looks tabular; keep short captions with files.
+  if (!text.trim()) return false
+  if (looksLikeSpreadsheetHtml(html)) return true
+  if (looksLikeClipboardFileCaption(text, files)) return false
+  return text.includes("\n") || text.includes("\t") || shouldFoldPastedText(text)
+}
 function onPaste(event: ClipboardEvent): void {
   if (props.disabled || props.submitting) return
+  const text = typeof event.clipboardData?.getData === "function" ? event.clipboardData.getData("text/plain") : ""
+  const html = typeof event.clipboardData?.getData === "function" ? event.clipboardData.getData("text/html") : ""
   const files = event.clipboardData?.files
-  if (files && files.length > 0) {
+  const fileList = files && files.length > 0 ? Array.from(files) : []
+  if (text && (!fileList.length || prefersClipboardTextOverFiles(text, fileList, html))) {
+    if (!fileList.length && !shouldFoldPastedText(text)) return
     event.preventDefault()
-    void addFiles(Array.from(files))
+    if (shouldFoldPastedText(text)) {
+      const input = textarea.value
+      const start = input?.selectionStart ?? draft.value.length
+      const end = input?.selectionEnd ?? start
+      if (start !== end) draft.value = draft.value.slice(0, start) + draft.value.slice(end)
+      attachments.value = [...attachments.value, createPastedTextAttachment(text)]
+    } else {
+      replaceDraftSelection(text)
+    }
     return
   }
-  const text = event.clipboardData?.getData("text/plain")
-  if (text && shouldFoldPastedText(text)) {
+  if (fileList.length) {
     event.preventDefault()
-    attachments.value = [...attachments.value, createPastedTextAttachment(text)]
+    void addFiles(fileList)
   }
 }
-function submit(): void {
-  if (props.disabled || props.submitting || preparing.value || configurationLoading.value || preparingAttachments.value || props.submitBlocked || !canCompose.value || empty.value) return
-  dictation.cancel()
-  recordSentMessageOrigin(dropZoneRef.value)
-  emit("submit", steerOnSend.value ? "steer" : "backlog")
+function usesSoftKeyboard(): boolean {
+  if (client.mobile || coarsePointer.value) return true
+  if ((navigator.maxTouchPoints ?? 0) <= 0) return false
+  const viewport = window.visualViewport
+  return !!viewport && window.innerHeight - viewport.height > 120
+}
+const submitInFlight = ref(false)
+async function submit(): Promise<void> {
+  if (submitInFlight.value || props.disabled || props.submitting || preparing.value || configurationLoading.value || preparingAttachments.value || props.submitBlocked || !canCompose.value) return
+  submitInFlight.value = true
+  try {
+    if (dictation.active) {
+      const outcome = await dictation.stop()
+      if (outcome === "cancelled") return
+    }
+    if (empty.value) return
+    recordSentMessageOrigin(dropZoneRef.value)
+    emit("submit", steerOnSend.value ? "steer" : "backlog")
+  } finally {
+    submitInFlight.value = false
+  }
 }
 function keydown(event: KeyboardEvent): void {
   // WebKit can deliver compositionend before the IME's confirming Enter/Escape.
   if (isImeKeyEvent(event) || completion.composing) return
   if (event.key === "Escape" && dictation.active) { event.preventDefault(); dictation.cancel(); return }
   if (completion.keydown(event)) return
-  if (client.mobile) return
-  if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); submit() }
+  if (event.key !== "Enter" || event.shiftKey) return
+  const chord = event.metaKey || event.ctrlKey
+  // Soft keyboards insert a newline on Return; hardware keyboards (including
+  // iPad + keyboard and Capacitor tablets) submit with Cmd/Ctrl+Enter.
+  if (usesSoftKeyboard()) {
+    if (!chord) return
+    event.preventDefault()
+    void submit()
+    return
+  }
+  event.preventDefault()
+  void submit()
 }
 
 defineExpose({
@@ -751,6 +832,7 @@ onBeforeUnmount(() => {
           <button v-if="item.kind === 'pasted_text'" type="button" data-attachment-expand class="inline-flex h-4 w-4 shrink-0 cursor-pointer items-center justify-center rounded text-ui-text-muted outline-none ui-motion hover:bg-ui-hover hover:text-ui-text" :aria-expanded="expandedIds.has(item.id)" :aria-label="t(expandedIds.has(item.id) ? 'agent.collapseText' : 'agent.expandText')" :title="t(expandedIds.has(item.id) ? 'agent.collapseText' : 'agent.expandText')" @click="toggleExpanded(item.id)">
             <component :is="expandedIds.has(item.id) ? ChevronUp : ChevronDown" :size="12" aria-hidden="true" />
           </button>
+          <button v-if="item.kind === 'pasted_text' && !item.comment" type="button" data-attachment-unfold class="inline-flex h-4 shrink-0 cursor-pointer items-center justify-center rounded px-1 text-[11px] text-ui-text-muted outline-none ui-motion hover:bg-ui-hover hover:text-ui-text" :aria-label="t('agent.expandText')" :title="t('agent.expandText')" :disabled="disabled || submitting" @click="unfoldPastedText(item)">{{ t("agent.expandText") }}</button>
           <button
             v-if="attachmentUpload(item)?.status === 'error'"
             type="button"
@@ -766,7 +848,8 @@ onBeforeUnmount(() => {
           <button type="button" class="inline-flex h-4 w-4 shrink-0 cursor-pointer items-center justify-center rounded text-ui-text-muted outline-none ui-motion hover:bg-ui-hover hover:text-ui-text" :aria-label="t('composer.removeAttachment', { name: attachmentLabel(item) })" :disabled="disabled || submitting" @click="removeAttachment(item.id)">
             <X :size="12" aria-hidden="true" />
           </button>
-          <pre v-if="item.kind === 'pasted_text' && expandedIds.has(item.id)" data-attachment-payload-text class="-mx-2.5 -mb-1.5 mt-0.5 max-h-40 w-[calc(100%+1.25rem)] overflow-auto border-t border-ui-border bg-ui-surface/70 p-2.5 font-mono text-xs leading-5 text-ui-text-muted select-text whitespace-pre-wrap">{{ item.text }}</pre>
+          <textarea v-if="item.kind === 'pasted_text' && expandedIds.has(item.id) && !item.comment" data-attachment-payload-text class="-mx-2.5 -mb-1.5 mt-0.5 max-h-40 w-[calc(100%+1.25rem)] resize-y overflow-auto border-0 border-t border-ui-border bg-ui-surface/70 p-2.5 font-mono text-xs leading-5 text-ui-text outline-none select-text" :value="item.text" :aria-label="attachmentLabel(item)" :readonly="disabled || submitting" @input="updatePastedText(item, ($event.target as HTMLTextAreaElement).value)" />
+          <pre v-else-if="item.kind === 'pasted_text' && expandedIds.has(item.id)" data-attachment-payload-text class="-mx-2.5 -mb-1.5 mt-0.5 max-h-40 w-[calc(100%+1.25rem)] overflow-auto border-t border-ui-border bg-ui-surface/70 p-2.5 font-mono text-xs leading-5 text-ui-text-muted select-text whitespace-pre-wrap">{{ item.text }}</pre>
         </li>
       </ul>
       <ul v-if="mentions.length" class="m-0 flex list-none flex-wrap gap-2 px-3 pt-3 pb-0" :aria-label="t('composer.completions.references')" data-composer-mentions>
@@ -783,7 +866,7 @@ onBeforeUnmount(() => {
           <!-- Animate compositor scale on fixed-size bars instead of height so iOS WebKit does not reallocate backing IOSurfaces every frame. -->
           <span v-for="(level, index) in dictation.levels" :key="index" class="h-[26px] w-0.5 origin-center rounded-full bg-ui-accent [scale:1] transition-opacity duration-100 motion-reduce:transition-none" v-spring="{ scale: `1 ${(3 + level * 23) / 26}` }" :style="{ opacity: 0.3 + level * 0.7 }" />
         </div>
-        <UiButton variant="ghost" size="icon" type="button" class="absolute right-2 h-7 w-7" :title="t('dictation.cancel')" :aria-label="t('dictation.cancel')" data-dictation-cancel @click="dictation.cancel"><X :size="14" aria-hidden="true" /></UiButton>
+        <UiButton variant="ghost" size="icon" type="button" class="absolute right-2 h-7 w-7" :title="t('dictation.cancel')" :aria-label="t('dictation.cancel')" data-dictation-cancel @click="dictation.cancel()"><X :size="14" aria-hidden="true" /></UiButton>
       </div>
       <div class="flex items-center gap-1 px-3 pb-2.5">
         <UiDropdownMenu v-if="canCompose" :label="t('composer.attach')" :title="t('composer.attach')" trigger-class="ui-button-ghost h-7 w-7 shrink-0 p-0" :trigger-attrs="{ 'data-composer-attach': '' }" :disabled="disabled || submitting" side="top" menu-class="min-w-52">
@@ -815,7 +898,7 @@ onBeforeUnmount(() => {
             <Mic v-else :size="16" :stroke-width="1.75" aria-hidden="true" />
           </UiButton>
           <UiButton v-if="canCancel && (empty || (hosted && disabled))" variant="primary" size="icon" class="ml-1 rounded-full" :title="cancelLabel ?? t('agent.cancelTurn')" :aria-label="cancelLabel ?? t('agent.cancelTurn')" @click="emit('cancel')"><Square :size="11" :stroke-width="0" fill="currentColor" aria-hidden="true" /></UiButton>
-          <UiButton v-else variant="primary" size="icon" class="composer-send ml-1 rounded-full" :title="sendLabel" :aria-label="sendLabel" :disabled="disabled || submitting || preparing || configurationLoading || preparingAttachments || submitBlocked || !canCompose || empty" @click="submit()"><CornerDownRight v-if="steerOnSend" :size="16" :stroke-width="1.75" aria-hidden="true" /><ArrowUp v-else v-spring-hover="-1" :size="16" :stroke-width="1.75" class="composer-send-arrow" aria-hidden="true" /></UiButton>
+          <UiButton v-else variant="primary" size="icon" class="composer-send ml-1 rounded-full" :title="sendLabel" :aria-label="sendLabel" :disabled="disabled || submitting || submitInFlight || preparing || configurationLoading || preparingAttachments || submitBlocked || !canCompose || (empty && !dictation.active)" @click="submit()"><CornerDownRight v-if="steerOnSend" :size="16" :stroke-width="1.75" aria-hidden="true" /><ArrowUp v-else v-spring-hover="-1" :size="16" :stroke-width="1.75" class="composer-send-arrow" aria-hidden="true" /></UiButton>
         </div>
       </div>
     </div>

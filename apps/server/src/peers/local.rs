@@ -18,7 +18,7 @@ pub async fn create(
     }
     let caller = Caller::User(&req);
     let (authorization, actor, expires, registration_id) =
-        create_grant(&caller, &s, &b, PeerTransport::Local).await?;
+        create_grant(&caller, &s, &b, PeerTransport::Local, None).await?;
     let id = &authorization.peer_id;
     s.store
         .reserve_peer(&authorization, &actor.id, expires)

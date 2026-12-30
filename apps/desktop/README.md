@@ -492,9 +492,9 @@ Native OS power assertions are managed through `@deskfleet/native`
   and yields automatically on battery) plus
   `kIOPMAssertPreventUserIdleSystemSleep`; remote control adds
   `kIOPMAssertPreventUserIdleDisplaySleep`. Closed-lid display enumeration in
-  `deskfleet-capture` skips `IOPMAssertionDeclareUserActivity` while macOS
-  clamshell sleep is enforced without an external display, avoiding sleep/wake
-  reconnect loops.
+  `deskfleet-capture` and `deskfleet-input` skip
+  `IOPMAssertionDeclareUserActivity` while macOS clamshell sleep is enforced
+  without an external display, avoiding sleep/wake reconnect loops.
 - **Linux**: system wake holds a `systemd-logind` D-Bus `Inhibit` lock on
   `sleep:handle-lid-switch:idle` (released automatically when the process
   exits), with Electron's `powerSaveBlocker` layered on top for desktop display

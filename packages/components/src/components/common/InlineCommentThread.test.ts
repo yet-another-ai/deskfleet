@@ -1,11 +1,19 @@
 import { flushPromises, mount, type VueWrapper } from "@vue/test-utils"
+import { createPinia, disposePinia, setActivePinia } from "pinia"
 import { afterEach, expect, test } from "vitest"
 import { i18n } from "../../i18n/index.ts"
 import type { CommentThread } from "../../services/inline-comments.ts"
+import { LOCAL_INLINE_COMMENTS_STORAGE_KEY, useInlineCommentsStore } from "../../stores/inline-comments.ts"
 import InlineCommentThread from "./InlineCommentThread.vue"
 
 const wrappers: VueWrapper[] = []
-afterEach(() => { for (const wrapper of wrappers.splice(0)) wrapper.unmount() })
+let pinia: ReturnType<typeof createPinia> | undefined
+afterEach(() => {
+  for (const wrapper of wrappers.splice(0)) wrapper.unmount()
+  if (pinia) disposePinia(pinia)
+  pinia = undefined
+  localStorage.removeItem(LOCAL_INLINE_COMMENTS_STORAGE_KEY)
+})
 
 function makeThread(overrides: Partial<CommentThread> = {}): CommentThread {
   const now = "2026-12-22T00:00:00.000Z"
@@ -90,4 +98,34 @@ test("saved, submitted, and resolved threads render markdown and support edit, r
   expect(view.findAll("[data-inline-comment-body]")).toHaveLength(2)
   await view.get("[data-inline-comment-reopen]").trigger("click")
   expect(view.emitted("reopen")).toHaveLength(1)
+})
+
+test("composer drafts survive remount without writing the thread body", async () => {
+  pinia = createPinia()
+  setActivePinia(pinia)
+  const store = useInlineCommentsStore(pinia)
+  const thread = store.createThread({
+    sessionId: "s1",
+    label: "plan.md · L3",
+    uri: "deskfleet://comment/blocks/plan",
+    quote: "@@ plan.md (L3) @@\nShip it.",
+    anchor: { kind: "blocks", targetKey: "preview:plan.md:markdown", startIndex: 1, endIndex: 1, startLine: 3, endLine: 3 },
+  })
+  const first = mount(InlineCommentThread, {
+    props: { thread, focused: true },
+    global: { plugins: [pinia, i18n] },
+  })
+  wrappers.push(first)
+  await first.get("[data-inline-comment-input]").setValue("Keep this draft")
+  expect(store.findThread("s1", thread.id)?.messages).toEqual([])
+  expect(store.composerDraft(thread.id)?.text).toBe("Keep this draft")
+  first.unmount()
+  wrappers.pop()
+
+  const second = mount(InlineCommentThread, {
+    props: { thread: store.findThread("s1", thread.id)!, focused: true },
+    global: { plugins: [pinia, i18n] },
+  })
+  wrappers.push(second)
+  expect(second.get<HTMLTextAreaElement>("[data-inline-comment-input]").element.value).toBe("Keep this draft")
 })

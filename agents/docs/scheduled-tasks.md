@@ -28,7 +28,13 @@ implicit fetch. An empty selection uses the current checkout's HEAD. An
 existing-Session target retains that Session's provider and execution context.
 Workspace is required, and cannot change after task creation. Removing a
 Workspace requires removing its scheduled tasks first. Deleting a task retains
-its existing Sessions, Worktrees, and history.
+its existing Sessions, Worktrees, and history. Completed `target.kind === "new"`
+runs archive their Session by default once the run finishes (and any hosted
+report settles) when the worktree is clean, so capped Team active-session
+quotas are not exhausted by repeated schedules. Set `archiveCompleted: false`
+to keep those Sessions active. Existing-Session targets are never auto-archived.
+Schedules with private Super Agent follow-up subscribers also keep Sessions
+active so evidence remains readable.
 
 YOLO is off by default and omitted from saved tasks that never enabled it, so
 older `scheduled-tasks.json` files and clients that omit the field keep the

@@ -52,7 +52,11 @@ test("action slots hide on touchscreens and do not block pointer events while hi
   })
   const trailingWrapper = view.get("[data-trailing]").element.parentElement!
   const actionsWrapper = view.get("[data-action]").element.parentElement!
-  expect(trailingWrapper.className).toContain("can-hover:group-has-[:focus-visible]:op-0")
+  const link = view.get("a")
+  expect(trailingWrapper.className).not.toContain("group-hover:op-0")
+  expect(link.attributes("class")).toContain("pr-2.5")
+  expect(link.attributes("class")).not.toContain("group-hover:pr-1")
+  expect(actionsWrapper.className).toContain("absolute")
   expect(actionsWrapper.className).toContain("hidden")
   expect(actionsWrapper.className).toContain("can-hover:flex")
   expect(actionsWrapper.className).toContain("pointer-events-none")

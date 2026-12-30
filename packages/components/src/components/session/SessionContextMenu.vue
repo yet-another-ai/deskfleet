@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { useWorkspaceAgentMode } from "../../services/workspace-agent-navigation.ts"
 import { Archive, ArchiveRestore, ArrowUpRight, Copy, ExternalLink, Mail, Pencil, Pin, PinOff } from "@lucide/vue"
-import { onLongPress, useTimeoutFn } from "@vueuse/core"
+import { onLongPress, useEventListener, useTimeoutFn } from "@vueuse/core"
 import { formatWorkerReference } from "@deskfleet/client/worker-reference"
 import { DialogTitle } from "reka-ui"
 import { computed, onBeforeUnmount, ref, useTemplateRef, watch } from "vue"
@@ -74,6 +74,7 @@ const error = ref<string>()
 const peeking = ref(false)
 const peekOpeningPointerId = ref<number | null>(null)
 let suppressClickUntil = 0
+let peekPressCancelled = false
 
 let choice = 0
 watch([() => props.sessionId, machineId, () => account?.teamId.value, () => props.archiveState], () => {
@@ -168,8 +169,16 @@ const peekActions = computed<SessionPeekAction[]>(() => [
   ...menuActions.value,
 ])
 
+function cancelPeekPress(): void {
+  peekPressCancelled = true
+}
+useEventListener(peekTrigger, "pointerdown", () => { peekPressCancelled = false })
+useEventListener(peekTrigger, ["dragstart", "pointercancel"], cancelPeekPress)
+useEventListener(window, "scroll", cancelPeekPress, { capture: true, passive: true })
+
 onLongPress(peekTrigger, event => {
-  if (!props.peekOpen || (event.pointerType === "mouse" && event.button !== 0)) return
+  if (peekPressCancelled || !props.peekOpen) return
+  if (event.pointerType !== "touch" && event.pointerType !== "pen") return
   if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return
   if (event.target instanceof Element && event.target.closest("[data-peek-ignore]")) return
   suppressClickUntil = performance.now() + 800

@@ -4,6 +4,7 @@ import test from "node:test"
 import type { AgentSnapshot } from "@deskfleet/protocol/agent"
 import { quintTraces } from "../../../../scripts/quint-traces.ts"
 import { createMcpSession, sendMcpSession } from "./dispatch.ts"
+import { AgentSessionNotFoundError } from "../agent/store.ts"
 import { activeResourceLocks, beginResourceLockClaim, releaseResourceLocks, sessionResourceLocks } from "./resource-locks.ts"
 import { makeTestOperations, makeTestSessionRecord, makeTestSnapshot } from "./test-fixtures.ts"
 
@@ -38,7 +39,15 @@ function fixture(beforeList?: () => Promise<void>) {
         return [...snapshots.values()].map(s => s.session)
       },
       read: async (id: string) => snapshots.get(id)!,
+      session: async (id: string) => {
+        const snapshot = snapshots.get(id)
+        if (!snapshot) throw new AgentSessionNotFoundError(`Agent Session was not found: ${id}`)
+        return snapshot.session
+      },
       command: async (op: string) => receipts.get(op),
+      commit: async () => [],
+      serial: async (_id: string, action: () => Promise<unknown>) => action(),
+      event: (sessionId: string, kind: string, payload: unknown) => ({ sessionId, kind, payload }),
     },
     handle: async (method: string, params: Record<string, unknown>) => {
       const id = String(params.sessionId ?? params.title)
@@ -103,6 +112,33 @@ test("an older idle poll or stop cannot erase an in-flight or newer resource cla
   idle.resolve({})
   assert.deepEqual(await poll, [{ lock: "desktop", sessionId: "a" }])
   assert.deepEqual(await activeResourceLocks(agents), [])
+})
+
+test("a create publishes directory and lock claims before enrichment awaits", async () => {
+  const lookup = deferred<void>()
+  const resume = deferred<void>()
+  const { agents, create, effects } = fixture()
+  const original = agents.journal.command.bind(agents.journal)
+  let commands = 0
+  let gated = false
+  agents.journal.command = async (op: string) => {
+    commands++
+    // 1=assignmentStopped, 2=submit-receipt replay check, 3=createId enrich after
+    // the reservation is published. Gate only that enrich lookup.
+    if (commands < 3 || gated) return original(op)
+    gated = true
+    lookup.resolve()
+    await resume.promise
+    return original(op)
+  }
+  const first = create("a", "directory", { resourceLocks: ["desktop"] })()
+  await lookup.promise
+  await assert.rejects(create("b", "directory", { resourceLocks: ["usb"] })(), /Directory Workspace/)
+  await assert.rejects(create("c", "worktree", { resourceLocks: ["desktop"] })(), /Resource lock conflict/)
+  assert.deepEqual(effects, [])
+  resume.resolve()
+  await first
+  assert.deepEqual(sessionResourceLocks(agents, "a"), ["desktop"])
 })
 
 test("concurrent creates reserve before provisioning and serialize only duplicate requests", async () => {
@@ -171,8 +207,53 @@ test("retry after a partial create still checks conflicts and duplicate receipts
   assert.deepEqual(sessionResourceLocks(agents, "a"), [])
 })
 
+test("a durable submit receipt replays without reacquiring locks held by a peer", async () => {
+  const { agents, create, send, pause, snapshots } = fixture()
+  const request = create("a", "worktree", { resourceLocks: ["desktop"] })
+  await request()
+  snapshots.get("a")!.turns = []
+  await activeResourceLocks(agents)
+  assert.deepEqual(sessionResourceLocks(agents, "a"), [])
+  const peer = await pause("b", create("b", "worktree", { resourceLocks: ["desktop"] }), "session/create")
+  // Replay must not publish a reservation or fail against `b`'s pending claim.
+  await request()
+  await peer(false)
+  assert.deepEqual(sessionResourceLocks(agents, "a"), [])
+  await send("a", { resourceLocks: ["desktop"] })()
+  assert.deepEqual(sessionResourceLocks(agents, "a"), ["desktop"])
+})
+
+test("duplicate submitIds serialize across the receipt lookup so only one admission is live", async () => {
+  const lookup = deferred<void>()
+  const resume = deferred<void>()
+  const { agents, create, effects } = fixture()
+  const original = agents.journal.command.bind(agents.journal)
+  let commands = 0
+  let gated = false
+  agents.journal.command = async (op: string) => {
+    commands++
+    // 1=assignmentStopped, 2=submit-receipt probe inside the reserved slot.
+    if (commands < 2 || gated) return original(op)
+    gated = true
+    lookup.resolve()
+    await resume.promise
+    return original(op)
+  }
+  const request = create("a", "worktree", { resourceLocks: ["desktop"] })
+  const first = request()
+  await lookup.promise
+  // Same submitId must wait on the live admission instead of publishing a second claim.
+  const second = request()
+  assert.deepEqual(effects, [])
+  resume.resolve()
+  await first
+  await second
+  assert.deepEqual(sessionResourceLocks(agents, "a"), ["desktop"])
+  assert.equal(effects.filter(effect => effect === "_deskfleet/session/create:a").length, 1)
+})
+
 interface Slot {
-  phase: "absent" | "creating" | "idle" | "sending" | "busy"
+  phase: "absent" | "admitted" | "creating" | "idle" | "sending" | "busy"
   ctx: Context
   lock: boolean
   allowDir: boolean
@@ -197,6 +278,10 @@ for (const { file, steps } of quintTraces<Step>("daemon_mcp_conflict_guard")) {
       switch (op) {
         case "promptless":
           await create(who, "directory", { prompt: undefined })()
+          break
+        case "admit":
+          // Model-only: records intent without publishing. Fixed dispatch
+          // publishes in the same turn as begin, so this is a no-op here.
           break
         case "begin":
         case "blocked": {
@@ -239,10 +324,15 @@ for (const { file, steps } of quintTraces<Step>("daemon_mcp_conflict_guard")) {
       for (const id of ["a", "b"] as const) {
         const slot = step[id]
         const snapshot = snapshots.get(id)
-        assert.equal(!!snapshot, slot.phase !== "absent" && slot.phase !== "creating")
+        // Admitted is unpublished intent: no Session yet, and no lock ownership.
+        const provisioned = slot.phase !== "absent" && slot.phase !== "creating" && slot.phase !== "admitted"
+        assert.equal(!!snapshot, provisioned)
         assert.equal(!!snapshot?.turns.length, slot.phase === "busy")
         // A create has no Session ID for telemetry until provisioning finishes.
-        assert.equal(locks.some(l => l.sessionId === id), slot.lock && slot.phase !== "creating")
+        assert.equal(
+          locks.some(l => l.sessionId === id),
+          slot.lock && (slot.phase === "sending" || slot.phase === "busy"),
+        )
       }
     }
     for (const settle of pending.values()) await settle(false)

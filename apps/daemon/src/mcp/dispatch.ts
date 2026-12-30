@@ -12,7 +12,7 @@ import { validateCatalogParams } from "@deskfleet/protocol/catalog"
 import { validateProviderId } from "@deskfleet/protocol/provider"
 import type { MachineOperations } from "../machine/operations.ts"
 import type { McpCallContext } from "../agent/mcp.ts"
-import { dispatchRemoteFiles, dispatchRemoteFileTransfer } from "./files.ts"
+import { dispatchRemoteFiles } from "./files.ts"
 import {
   cancelMcpSessionTurn, forkMcpSession, runMcpSessionLifecycle,
   validateSessionCancel, validateSessionFork, validateSessionLifecycleTarget,
@@ -22,7 +22,9 @@ import {
   isRemoteSchedule, remoteSchedules, validateWorkspaceDelete, validateWorkspaceUpdate,
 } from "./inspection.ts"
 import { collectMachineRuntimeStatus, enrichSessionRecords } from "./telemetry.ts"
-import { beginResourceLockClaim, resourceLocksSchema } from "./resource-locks.ts"
+import {
+  beginResourceLockClaim, persistLiveCommittedResourceLocks, resourceLocksSchema,
+} from "./resource-locks.ts"
 import { withDispatchReservation } from "./conflict-guard.ts"
 import type { ScheduledTask } from "@deskfleet/protocol/schedule"
 import type { RemoteMcpOperation, RemoteMcpRequest } from "@deskfleet/protocol/generated/central-control"
@@ -293,7 +295,18 @@ async function submitDelegatedInput(
   turnId: string | undefined, sender: AgentActor, source: DelegationSource, requestId: string, operationId: string,
   locks: string[] | undefined,
 ): Promise<AgentReceipt> {
+  // Pending in-memory claim first so concurrent conflict scans see the locks.
+  // Persist under the journal queue as live committed∪this-claim, then again
+  // after commit/rollback so a peer write cannot leave a stale durable set.
   const claim = beginResourceLockClaim(agents, sessionId, locks)
+  if (locks?.length) {
+    try {
+      await persistLiveCommittedResourceLocks(agents, sessionId, locks)
+    } catch (error) {
+      claim.rollback()
+      throw error
+    }
+  }
   try {
     const receipt = await agents.handle("_deskfleet/input/submit", {
       sessionId, operationId, delivery, ...(turnId ? { turnId } : {}),
@@ -302,9 +315,15 @@ async function submitDelegatedInput(
       } }],
     }, sender) as AgentReceipt
     claim.commit()
+    if (locks?.length) {
+      await persistLiveCommittedResourceLocks(agents, sessionId).catch(() => {})
+    }
     return receipt
   } catch (error) {
     claim.rollback()
+    if (locks?.length) {
+      await persistLiveCommittedResourceLocks(agents, sessionId).catch(() => {})
+    }
     throw error
   }
 }
@@ -366,8 +385,8 @@ export async function dispatchMcp(
     if (!remote || actor.kind !== "user" || !actor.userId || !actor.deviceId) throw new Error("Remote Agent delegation is unavailable")
     const { userId, deviceId } = actor
     if (operation === "fileCopy" || operation === "fileUpload" || operation === "fileDownload") {
-      return dispatchRemoteFileTransfer(operation, params, machineId => (operation, args) =>
-        remote({ userId, deviceId, sessionId: scope.sessionId, operation, machineId, arguments: args }), context?.signal)
+      if (!context?.files) throw new Error("Session file transfer is unavailable")
+      return context.files.transfer(operation, params, context.signal)
     }
     if (operation === "portForward" || operation === "portForwards" || operation === "portForwardStop") {
       if (!context?.ports) throw new Error("Session port forwarding is unavailable")

@@ -161,6 +161,7 @@ function tabPresentation(params: IDockviewPanelHeaderProps) {
     icon: item?.icon,
     closable: isPanelClosable(params.api.id),
     overflow,
+    active: params.api.isActive,
   }
 }
 
@@ -486,7 +487,7 @@ defineExpose({ focus, openTerminalBelow, visiblePanelCount: () => countVisiblePa
           <WindowToolbar
             v-if="!layout.shellScope.chromeless || layout.chromelessRouteDiverged || toolbarNeedsTrafficLightInset"
             class="app-no-drag"
-            :history="layout.chromelessRouteDiverged"
+            :history="!layout.shellScope.chromeless || layout.chromelessRouteDiverged"
           />
           <slot name="prefix" />
         </div>
@@ -584,6 +585,10 @@ defineExpose({ focus, openTerminalBelow, visiblePanelCount: () => countVisiblePa
 .deskfleet-windows :deep(.dv-tabs-container .dv-tab:focus-visible) {
   outline: 2px solid var(--ui-color-focus);
   outline-offset: -2px;
+}
+.deskfleet-windows :deep(.dv-inactive-tab [data-window-tab-close]) {
+  opacity: 0;
+  pointer-events: none;
 }
 .deskfleet-windows :deep(.dv-tab::before),
 .deskfleet-windows :deep(.dv-tab::after) { display: none; }

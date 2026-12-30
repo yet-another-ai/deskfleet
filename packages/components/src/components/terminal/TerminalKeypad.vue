@@ -196,6 +196,13 @@ function onPasteKeydown(event: KeyboardEvent): void {
   }
 }
 
+function onKeypadPointerDown(event: PointerEvent): void {
+  event.stopPropagation()
+  const target = event.target
+  if (target instanceof Element && target.closest("textarea, input")) return
+  event.preventDefault()
+}
+
 function reset(): void {
   stopRepeat()
   repeated = false
@@ -215,7 +222,7 @@ defineExpose({ transformInput, reset })
     :aria-label="t('terminal.keypad')"
     data-terminal-keypad
     class="flex shrink-0 select-none flex-col gap-1 border-t border-ui-border bg-ui-surface px-1.5 py-1 text-xs text-ui-text"
-    @pointerdown.stop
+    @pointerdown="onKeypadPointerDown"
   >
     <div v-if="expanded" data-terminal-keypad-expanded class="flex flex-col gap-1 pb-0.5">
       <div class="grid grid-cols-5 gap-1 sm:grid-cols-10">

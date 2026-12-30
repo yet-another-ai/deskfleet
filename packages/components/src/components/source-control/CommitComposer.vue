@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ArrowDown, ArrowUp, Check, ChevronDown, CloudUpload, ShieldAlert, Sparkles } from "@lucide/vue"
-import { computed, ref, useId } from "vue"
+import { computed, useId } from "vue"
 import { useI18n } from "vue-i18n"
 import type { GitOperationState } from "@deskfleet/protocol/git"
 import { isImeKeyEvent } from "../../services/ime.ts"
@@ -48,7 +48,7 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 const message = defineModel<string>("message", { default: "" })
-const amend = ref(false)
+const amend = defineModel<boolean>("amend", { default: false })
 const textareaId = useId()
 
 const busy = computed(() => props.committing || props.pushing)

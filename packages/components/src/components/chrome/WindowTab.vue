@@ -14,6 +14,7 @@ export default defineComponent({
     icon: { type: [Object, Function, String] as PropType<Component | string>, default: undefined },
     closable: Boolean,
     overflow: Boolean,
+    active: { type: Boolean, default: true },
   },
   emits: { close: () => true },
   setup() {
@@ -38,8 +39,12 @@ export default defineComponent({
         v-if="closable"
         ref="closeButton"
         type="button"
-        class="ml-1 inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded text-current ui-motion hover:bg-current/15 active:scale-90 can-hover:op-0 can-hover:pointer-events-none group-hover:op-100 group-hover:pointer-events-auto group-focus-within:op-100 group-focus-within:pointer-events-auto"
+        class="ml-1 inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded text-current ui-motion hover:bg-current/15 active:scale-90"
+        :class="active
+          ? 'can-hover:op-0 can-hover:pointer-events-none group-hover:op-100 group-hover:pointer-events-auto group-focus-within:op-100 group-focus-within:pointer-events-auto'
+          : 'pointer-events-none op-0'"
         :aria-label="closeLabel"
+        data-window-tab-close
         @click="overflow ? $event.preventDefault() : $event.stopPropagation(); $emit('close')"
       >
         <X :size="13" aria-hidden="true" />

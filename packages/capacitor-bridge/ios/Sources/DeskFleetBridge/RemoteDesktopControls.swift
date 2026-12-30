@@ -105,6 +105,12 @@ final class RemoteDesktopControls: UIView {
         guard let hit = super.hitTest(point, with: event) else { return nil }
         // `self` -> `AppView.view()` -> `RootView` are transparent hosts; hits inside
         // NSH's mounted controls or popovers resolve strictly deeper than `RootView`.
-        return (hit === self || hit.superview === self || hit.superview?.superview === self) ? nil : hit
+        let transparentHost = hit === self || hit.superview === self || hit.superview?.superview === self
+        if transparentHost {
+            // While NSH owns keyboard focus, consume the tap here so it cannot fall
+            // through to metalView as a remote click.
+            return ownsKeyboardFocus ? self : nil
+        }
+        return hit
     }
 }

@@ -100,7 +100,7 @@ export function useSessionSearch(options: UseSessionSearchOptions) {
   watch([compiled, editing, () => options.loading(), retry], async ([expression, changing, loading], _, onCleanup) => {
     cancelJump()
     ranges = new WeakMap()
-    if (open.value) clearSessionSearchHighlights(options.content.value)
+    if (open.value) clearSessionSearchHighlights(options.content.value, options.readingId())
     updateTail.cancel()
     scanned.value = undefined
     scanning.value = false
@@ -133,7 +133,7 @@ export function useSessionSearch(options: UseSessionSearchOptions) {
     const token = ++syncToken, current = compiled.value, match = activeMatch.value
     if (!open.value || pending.value || options.loading() || error.value || !current || current.invalid || !options.content.value) {
       cancelJump()
-      clearSessionSearchHighlights(options.content.value)
+      clearSessionSearchHighlights(options.content.value, options.readingId())
       return
     }
     if (shouldScroll && match) {
@@ -160,7 +160,7 @@ export function useSessionSearch(options: UseSessionSearchOptions) {
     }
     const container = options.content.value
     const active = () => token === syncToken && options.content.value === container
-    const applied = await applySessionSearchHighlights(container, current.regex, wholeWord.value, ranges, active, match, pendingScroll ? options.scroller.value : undefined)
+    const applied = await applySessionSearchHighlights(container, current.regex, wholeWord.value, ranges, active, match, pendingScroll ? options.scroller.value : undefined, options.readingId())
     if (applied && active()) pendingScroll = false
   }
 
@@ -220,10 +220,10 @@ export function useSessionSearch(options: UseSessionSearchOptions) {
   function closeSearch(): void {
     commitQuery.cancel(); cancelJump()
     open.value = false; activeIndex.value = -1
-    clearSessionSearchHighlights(options.content.value)
+    clearSessionSearchHighlights(options.content.value, options.readingId())
   }
 
-  watch(options.readingId, () => { open.value ? closeSearch() : clearSessionSearchHighlights(options.content.value) })
+  watch(options.readingId, () => { open.value ? closeSearch() : clearSessionSearchHighlights(options.content.value, options.readingId()) })
 
   // Scrolling alone does not change DOM ranges. Rebuild only when the
   // transcript gains rows, text streams in, or a disclosure changes.
@@ -272,11 +272,15 @@ export function useSessionSearch(options: UseSessionSearchOptions) {
     updateTail.cancel()
     commitQuery.cancel()
     if (highlightFrame !== undefined) cancelAnimationFrame(highlightFrame)
-    clearSessionSearchHighlights(options.content.value)
+    clearSessionSearchHighlights(options.content.value, options.readingId())
   })
 
   return {
     open, query, pending, error, caseSensitive, wholeWord, regex, activeIndex, activeMatch, result, markers,
     openSearch, closeSearch, interruptNavigation, next: () => step(1), previous: () => step(-1),
+    registerTranscript: (source: Readonly<Ref<TranscriptEntry[]>>) => {
+      transcriptSource.value = source
+      return () => { if (transcriptSource.value === source) transcriptSource.value = undefined }
+    },
   }
 }

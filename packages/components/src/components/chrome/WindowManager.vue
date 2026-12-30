@@ -405,11 +405,12 @@ defineExpose<WindowManagerHandle>({
     <template v-if="$slots.prefix" #prefix>
       <slot name="prefix" :compact="false" />
     </template>
-    <template #panel-terminal="{ params, activated }">
+    <template #panel-terminal="{ params, activated, active }">
       <TerminalShellWindow
         v-if="activated && typeof params.terminalId === 'string'"
         :terminal-id="params.terminalId"
         :opening="openingTerminals.has(params.terminalId)"
+        :active="active"
         @title="updateTerminalTitle(params.terminalId, $event)"
       />
     </template>
@@ -446,11 +447,12 @@ defineExpose<WindowManagerHandle>({
     <template v-if="$slots.prefix" #prefix>
       <slot name="prefix" :compact="true" />
     </template>
-    <template #panel-terminal="{ params }">
+    <template #panel-terminal="{ params, active }">
       <TerminalShellWindow
         v-if="typeof params.terminalId === 'string'"
         :terminal-id="params.terminalId"
         :opening="openingTerminals.has(params.terminalId)"
+        :active="active"
         @title="updateTerminalTitle(params.terminalId, $event)"
       />
     </template>

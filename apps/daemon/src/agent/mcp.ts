@@ -6,8 +6,9 @@ import { DESKFLEET_SA_WORKER_TOOLS, DESKFLEET_TOOLS } from "@deskfleet/mcp/tools
 import { adapterProcess, DESKFLEET_MCP_ARGUMENT } from "../acp/adapter-host.ts"
 import type { AgentActor } from "@deskfleet/protocol/agent"
 import type { McpPortForwards } from "../mcp/ports.ts"
+import type { McpFiles } from "../mcp/files-peer.ts"
 
-export interface McpCallContext { signal: AbortSignal; readonly ports?: McpPortForwards }
+export interface McpCallContext { signal: AbortSignal; readonly ports?: McpPortForwards; readonly files?: Pick<McpFiles, "transfer"> }
 export interface AgentMcpScope { sessionId: string; workspaceId?: string; superAgent?: boolean }
 export interface AgentMcpLease { servers: McpServer[]; close(): void }
 export interface AgentMcpOptions {
@@ -15,9 +16,10 @@ export interface AgentMcpOptions {
   isSaWorkerSession?(sessionId: string, creationOperationId?: string): boolean
   authorize(actor: AgentActor, scope: AgentMcpScope): Promise<void>
   ports?(actor: AgentActor, scope: AgentMcpScope): McpPortForwards
+  files?(actor: AgentActor, scope: AgentMcpScope): McpFiles
   dispatch(method: string, params: Record<string, unknown>, actor: AgentActor, scope: AgentMcpScope, context: McpCallContext): Promise<unknown>
 }
-interface Grant { actor: AgentActor; scope: AgentMcpScope; lifetime: AbortController; ports?: McpPortForwards }
+interface Grant { actor: AgentActor; scope: AgentMcpScope; lifetime: AbortController; ports?: McpPortForwards; files?: McpFiles }
 const MAX_BODY_BYTES = 1024 * 1024
 
 /** A provider receives only its own revocable delegation, never host discovery or account credentials. */
@@ -87,6 +89,11 @@ export class AgentMcp {
         .finally(() => this.#requests.delete(closing))
       this.#requests.add(closing)
     }
+    if (grant.files) {
+      const closing = grant.files.close().catch(error => console.error("MCP file cleanup failed", error))
+        .finally(() => this.#requests.delete(closing))
+      this.#requests.add(closing)
+    }
   }
 
   #reply(response: ServerResponse, status: number, value: unknown): void {
@@ -133,6 +140,10 @@ export class AgentMcp {
       get ports() {
         signal.throwIfAborted()
         return grant.ports ??= options.ports?.(grant.actor, grant.scope)
+      },
+      get files() {
+        signal.throwIfAborted()
+        return grant.files ??= options.files?.(grant.actor, grant.scope)
       },
     })
     this.#reply(response, 200, { result: result ?? null })

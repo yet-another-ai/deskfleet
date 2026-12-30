@@ -101,15 +101,20 @@ export struct RemoteDesktopView {
   private readonly canDrawer: boolean = deviceInfo.deviceType !== '2in1';
   private paused: boolean = false;
   private relativeMouse: boolean = false;
+  private relativeMouseBeforeDrag: boolean | null = null;
   private reverseScroll: boolean = false;
   private clipboardSharing: boolean = true;
   private dragging: boolean = false;
+  /** True while a remote surface gesture is in progress; skips controls hit-tests mid-gesture. */
+  private remoteTouchActive: boolean = false;
   private pinchZoom: boolean = true;
   private fullscreen: boolean = deviceInfo.deviceType !== '2in1';
   private keyboardOpen: boolean = false;
   private imeFocused: boolean = false;
   private imeVisible: boolean = false;
   private suppressImeChange: boolean = false;
+  private imeComposing: boolean = false;
+  @State private inputSecure: boolean = false;
 
   private insets: Array<number> = [0, 0, 0, 0];
 
@@ -339,7 +344,8 @@ export struct RemoteDesktopView {
   }
 
   private snapshotJson(): string {
-    return `{"ui":${this.ui.rawJson},"mobile":true,"paused":${this.paused},"reverseScroll":${this.reverseScroll},"clipboardSharing":${this.clipboardSharing},"fullscreen":${this.fullscreen},"canDrawer":${this.canDrawer},"drawer":${this.inDrawer},"dark":${this.ui.dark},"pinchZoom":${this.pinchZoom},"relativeMouse":${this.relativeMouse},"keyboardOpen":${this.keyboardOpen},"inputSecure":${this.input.secure},"pasteShift":${this.input.pasteShift},"dragging":${this.dragging},"modifiers":${JSON.stringify(this.input.modifiers)},"insets":${JSON.stringify(this.insets)}}`;
+    const beforeDrag = this.relativeMouseBeforeDrag === null ? 'null' : `${this.relativeMouseBeforeDrag}`;
+    return `{"ui":${this.ui.rawJson},"mobile":true,"paused":${this.paused},"reverseScroll":${this.reverseScroll},"clipboardSharing":${this.clipboardSharing},"fullscreen":${this.fullscreen},"canDrawer":${this.canDrawer},"drawer":${this.inDrawer},"dark":${this.ui.dark},"pinchZoom":${this.pinchZoom},"relativeMouse":${this.relativeMouse},"relativeMouseBeforeDrag":${beforeDrag},"keyboardOpen":${this.keyboardOpen},"inputSecure":${this.input.secure},"pasteShift":${this.input.pasteShift},"dragging":${this.dragging},"modifiers":${JSON.stringify(this.input.modifiers)},"insets":${JSON.stringify(this.insets)}}`;
   }
 
   private publishControls(): void {
@@ -384,6 +390,10 @@ export struct RemoteDesktopView {
       this.relativeMouse = effect.boolValue;
       return;
     }
+    if (kind === 'relativeMouseBeforeDrag') {
+      this.relativeMouseBeforeDrag = effect.optionalBool;
+      return;
+    }
     if (kind === 'dragButton') {
       this.dragging = effect.boolValue;
       viewerSendTouch(this.sessionId, this.dragging ? 11 : 12, 0, 0, 0, 0);
@@ -400,6 +410,7 @@ export struct RemoteDesktopView {
     if (kind === 'chord') {
       this.resetLocalPointerAndKeyHolds(false);
       this.dragging = false;
+      this.relativeMouseBeforeDrag = null;
       if (this.input.enabled && effect.chordCodes.length > 0) {
         if (effect.chordCodes.includes('KeyV') || effect.chordCodes.includes('Insert')) {
           this.syncLocalClipboardToRemote(false);
@@ -427,6 +438,7 @@ export struct RemoteDesktopView {
     }
     if (kind === 'keyboardSecure') {
       this.input.secure = effect.boolValue;
+      this.inputSecure = effect.boolValue;
       return;
     }
     if (kind === 'pasteShift') {
@@ -507,6 +519,7 @@ export struct RemoteDesktopView {
 
   private resetImeBuffer(): void {
     this.suppressImeChange = true;
+    this.imeComposing = false;
     this.imeBuffer = IME_SENTINEL;
     this.suppressImeChange = false;
   }
@@ -542,19 +555,21 @@ export struct RemoteDesktopView {
     this.resetLocalPointerAndKeyHolds(preserveModifiers);
     if (this.dragging) {
       this.dragging = false;
+      this.relativeMouseBeforeDrag = null;
       viewerSendTouch(this.sessionId, 12, 0, 0, 0, 0);
     }
+    this.remoteTouchActive = false;
     viewerSendCommand(this.sessionId, '{"type":"input","event":{"type":"releaseAll"}}');
   }
 
   private handleBackPress(): boolean {
+    if (this.surface.onBackPress()) {
+      return true;
+    }
     if (this.keyboardOpen || this.imeFocused) {
       this.keyboardOpen = false;
       this.dispatchAction('{"type":"keyboardHidden"}');
       this.focusVideoSurface();
-      return true;
-    }
-    if (this.surface.onBackPress()) {
       return true;
     }
     if (this.inDrawer) {
@@ -573,8 +588,18 @@ export struct RemoteDesktopView {
     closeBridgeSession(this.bridgeId, this.sessionId);
   }
 
-  private handleImeTextChange(next: string): void {
-    if (this.suppressImeChange || next === IME_SENTINEL) {
+  private handleImeTextChange(next: string, previewText?: PreviewText): void {
+    if (this.suppressImeChange) {
+      return;
+    }
+    const preview = previewText !== undefined ? previewText.value : '';
+    if (preview.length > 0) {
+      // Keep CJK preedit in the native field; rewriting imeBuffer would abort composition.
+      this.imeComposing = true;
+      return;
+    }
+    this.imeComposing = false;
+    if (next === IME_SENTINEL) {
       return;
     }
     if (next.length === 0) {
@@ -658,6 +683,15 @@ export struct RemoteDesktopView {
     if (this.ui.status !== 'connected') {
       return;
     }
+    // Only block a new gesture that starts on controls. Mid-gesture moves that
+    // cross the toolbar must keep feeding the remote touch state machine.
+    if (this.controlsHandle !== 0 && !this.remoteTouchActive) {
+      const hitTouch = event.touches.length > 0 ? event.touches[0]
+        : (event.changedTouches.length > 0 ? event.changedTouches[0] : undefined);
+      if (hitTouch && viewerControlsHit(this.controlsHandle, hitTouch.x, hitTouch.y)) {
+        return;
+      }
+    }
     const uiCtx = this.getUIContext();
     const cancelled = event.type === TouchType.Cancel;
     if (event.type === TouchType.Down && this.input.enabled && !this.keyboardOpen && !this.imeFocused) {
@@ -687,6 +721,7 @@ export struct RemoteDesktopView {
     }
     if (this.dragging && (count >= 2 || cancelled)) {
       this.dragging = false;
+      this.relativeMouseBeforeDrag = null;
       viewerSendTouch(this.sessionId, 12, 0, 0, 0, 0);
       this.publishControls();
     }
@@ -695,12 +730,14 @@ export struct RemoteDesktopView {
       | (this.pinchZoom ? 4 : 0)
       | (this.dragging ? 8 : 0);
     viewerSendTouchFrame(this.sessionId, cancelled, flags, uiCtx.vp2px(1), count, id0, x0, y0, id1, x1, y1, id2, x2, y2);
+    this.remoteTouchActive = count > 0 && !cancelled;
   }
 
   build() {
     Stack({ alignContent: Alignment.TopStart }) {
       TextInput({ text: this.imeBuffer })
         .id('deskfleet_hidden_ime')
+        .type(this.inputSecure ? InputType.Password : InputType.Normal)
         .width(1)
         .height(1)
         .opacity(0)
@@ -711,10 +748,11 @@ export struct RemoteDesktopView {
         })
         .onBlur((): void => {
           this.imeFocused = false;
+          this.imeComposing = false;
           this.refreshWindowInsets();
         })
-        .onChange((val: string): void => {
-          this.handleImeTextChange(val);
+        .onChange((val: string, previewText?: PreviewText): void => {
+          this.handleImeTextChange(val, previewText);
         })
         .onSubmit((): void => {
           this.input.stroke('Enter');

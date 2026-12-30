@@ -182,6 +182,36 @@ function onSelect(id: string): void {
 
 let lastY = 0
 let touchPress = false
+const SCRUB_HOLD_MS = 160
+const SCRUB_MOVE_PX = 10
+let pendingTouch: { pointerId: number; x: number; y: number; timer: number } | undefined
+
+function clearPendingTouch(): void {
+  if (!pendingTouch) return
+  window.clearTimeout(pendingTouch.timer)
+  pendingTouch = undefined
+}
+
+function itemAt(clientY: number): OutlineItem | undefined {
+  const el = list.value
+  const listItems = items.value
+  const total = listItems.length
+  if (!el || !total) return undefined
+  const rect = el.getBoundingClientRect()
+  if (rect.height <= 0) return undefined
+  const rowH = (el.scrollHeight || rect.height) / total
+  const localY = Math.max(0, Math.min(rect.height - 0.01, clientY - rect.top))
+  const index = Math.max(0, Math.min(total - 1, Math.floor((el.scrollTop + localY) / rowH)))
+  return listItems[index]
+}
+
+function beginScrub(pointerId: number, clientY: number): void {
+  lastY = clientY
+  if (!scrubAt(clientY, pointerId)) return
+  const el = list.value!
+  el.setPointerCapture?.(pointerId)
+  if (edgeSpeed(clientY, el) !== 0) edgeScroll.resume()
+}
 
 function scrubAt(clientY: number, initialPointerId?: number): boolean {
   const pointerId = initialPointerId ?? scrub.value?.pointerId
@@ -233,6 +263,14 @@ const edgeScroll = useRafFn(({ delta }) => {
 }, { immediate: false })
 
 function stopScrub(event?: PointerEvent): void {
+  if (pendingTouch && (!event || event.pointerId === pendingTouch.pointerId)) {
+    const pending = pendingTouch
+    clearPendingTouch()
+    if (event?.type === "pointerup") {
+      const item = itemAt(pending.y)
+      if (item) onSelect(item.id)
+    }
+  }
   const active = scrub.value
   if (!active || (event && event.pointerId !== active.pointerId)) return
   edgeScroll.pause()
@@ -246,16 +284,35 @@ function onPointerDown(event: PointerEvent): void {
   touchPress = event.pointerType !== "mouse"
   if (!touchPress) return
   stopScrub()
+  clearPendingTouch()
   if (!event.isPrimary) return
   event.stopPropagation()
   lastY = event.clientY
-  if (!scrubAt(event.clientY, event.pointerId)) return
-  const el = list.value!
-  el.setPointerCapture?.(event.pointerId)
-  if (edgeSpeed(event.clientY, el) !== 0) edgeScroll.resume()
+  list.value?.setPointerCapture?.(event.pointerId)
+  const pointerId = event.pointerId
+  pendingTouch = {
+    pointerId,
+    x: event.clientX,
+    y: event.clientY,
+    timer: window.setTimeout(() => {
+      if (!pendingTouch || pendingTouch.pointerId !== pointerId) return
+      const y = pendingTouch.y
+      pendingTouch = undefined
+      beginScrub(pointerId, y)
+    }, SCRUB_HOLD_MS),
+  }
 }
 
 function onPointerMove(event: PointerEvent): void {
+  if (pendingTouch && event.pointerId === pendingTouch.pointerId) {
+    const moved = Math.hypot(event.clientX - pendingTouch.x, event.clientY - pendingTouch.y)
+    if (moved < SCRUB_MOVE_PX) return
+    const pointerId = pendingTouch.pointerId
+    clearPendingTouch()
+    event.stopPropagation()
+    beginScrub(pointerId, event.clientY)
+    return
+  }
   if (event.pointerId !== scrub.value?.pointerId) return
   lastY = event.clientY
   event.stopPropagation()
@@ -293,7 +350,7 @@ watch(currentActive, id => {
   <nav
     v-if="items.length"
     :style="{ width: `${scrub ? Math.max(SCRUB_WIDTH, baseWidth) : baseWidth}px` }"
-    class="pointer-events-none flex max-h-full max-w-[calc(100%-0.5rem)] flex-col"
+    class="pointer-events-none flex max-h-full max-w-[calc(100%-0.5rem)] flex-col max-md:pl-1"
   >
     <TooltipProvider :delay-duration="250" :disabled="touch || !!scrub" ignore-non-keyboard-focus disable-hoverable-content>
       <div class="ui-scroll-mask flex min-h-0 flex-col" :style="fadeStyle">

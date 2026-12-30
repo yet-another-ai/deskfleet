@@ -225,7 +225,14 @@ export class AgentSessions {
     this.#presence.disconnect(connectionId)
   }
 
-  reconcileAdmissions(): Promise<void> { return this.#admissions.reconcile() }
+  reconcileAdmissions(): Promise<void> {
+    return this.#admissions.reconcile({
+      archiveForceReleased: async session => {
+        await this.#transitions.continueForceArchive(session.id).catch(error =>
+          console.error(`Could not archive force-released Session ${session.id}`, error))
+      },
+    })
+  }
 
   /** Stops these providers' runtimes so their executable can be replaced; a failed stop aborts the replacement. */
   async stopProviders(providerIds: string[]): Promise<void> {

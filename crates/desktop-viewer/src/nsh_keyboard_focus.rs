@@ -1,4 +1,4 @@
-//! Keyboard ownership follows current UI geometry, not the last hover result.
+//! Keyboard ownership follows click/focus, not pointer hover over local UI.
 
 use gpui::{Bounds, Pixels, Point};
 
@@ -36,14 +36,12 @@ impl KeyboardFocus {
         ui_capturing: bool,
         pointer: Option<Point<Pixels>>,
         content: Bounds<Pixels>,
-        over_local_ui: impl FnOnce(Point<Pixels>) -> bool,
     ) -> bool {
         controls_enabled
             && !ui_capturing
             && (self.resumed
                 || self.pointer_exited
-                || pointer
-                    .is_none_or(|position| content.contains(&position) && !over_local_ui(position)))
+                || pointer.is_none_or(|position| content.contains(&position)))
     }
 }
 
@@ -64,52 +62,45 @@ mod tests {
     fn stationary_video_pointer_recovers_when_host_connection_becomes_ready() {
         let focus = KeyboardFocus::default();
         let pointer = Some(point(px(400.), px(300.)));
-        assert!(!focus.enabled(false, true, pointer, content(), |p| toolbar().contains(&p)));
-        assert!(focus.enabled(true, false, pointer, content(), |p| toolbar().contains(&p)));
-        // A layout change is also evaluated without another mouse event.
-        let moved_toolbar = Bounds::new(point(px(350.), px(280.)), toolbar().size);
-        assert!(!focus.enabled(true, false, pointer, content(), |p| {
-            moved_toolbar.contains(&p)
-        }));
-        assert!(focus.enabled(true, false, pointer, content(), |p| toolbar().contains(&p)));
+        assert!(!focus.enabled(false, true, pointer, content()));
+        assert!(focus.enabled(true, false, pointer, content()));
+        // Hovering local UI no longer disables keyboard; click/focus owns it.
+        assert!(focus.enabled(true, false, Some(toolbar().center()), content()));
+        assert!(focus.enabled(true, false, pointer, content()));
     }
 
     #[test]
     fn local_controls_remain_local_across_state_updates_and_pointer_exit() {
         let mut focus = KeyboardFocus::default();
         let pointer = Some(toolbar().center());
-        assert!(!focus.enabled(true, false, pointer, content(), |p| toolbar().contains(&p)));
-        assert!(!focus.enabled(false, true, pointer, content(), |p| toolbar().contains(&p)));
-        assert!(!focus.enabled(true, false, pointer, content(), |p| toolbar().contains(&p)));
+        // Hover over the toolbar keeps keyboard eligible; capturing still owns it.
+        assert!(focus.enabled(true, false, pointer, content()));
+        assert!(!focus.enabled(false, true, pointer, content()));
+        assert!(!focus.enabled(true, true, pointer, content()));
         focus.pointer_exited();
         focus.blur();
         // Reactivation must ignore the retained pre-exit toolbar coordinates.
-        assert!(focus.enabled(true, false, pointer, content(), |p| toolbar().contains(&p)));
+        assert!(focus.enabled(true, false, pointer, content()));
         focus.pointer_moved();
-        assert!(!focus.enabled(true, false, pointer, content(), |p| toolbar().contains(&p)));
-        assert!(focus.enabled(true, false, None, content(), |p| toolbar().contains(&p)));
-        assert!(!focus.enabled(
-            true,
-            false,
-            Some(point(px(400.), px(20.))),
-            content(),
-            |p| toolbar().contains(&p)
-        ));
+        assert!(focus.enabled(true, false, pointer, content()));
+        assert!(focus.enabled(true, false, None, content()));
+        assert!(!focus.enabled(true, false, Some(point(px(400.), px(20.))), content()));
     }
 
     #[test]
-    fn explicit_resume_lasts_until_pointer_motion_or_focus_loss() {
+    fn explicit_resume_lasts_until_capturing_or_controls_disable() {
         let mut focus = KeyboardFocus::default();
         let pointer = Some(toolbar().center());
         focus.resume();
-        assert!(focus.enabled(true, false, pointer, content(), |p| toolbar().contains(&p)));
-        assert!(!focus.enabled(false, false, pointer, content(), |p| toolbar().contains(&p)));
-        assert!(!focus.enabled(true, true, pointer, content(), |p| toolbar().contains(&p)));
-        assert!(focus.enabled(true, false, pointer, content(), |p| toolbar().contains(&p)));
+        assert!(focus.enabled(true, false, pointer, content()));
+        assert!(!focus.enabled(false, false, pointer, content()));
+        assert!(!focus.enabled(true, true, pointer, content()));
+        assert!(focus.enabled(true, false, pointer, content()));
         focus.pointer_moved();
-        assert!(!focus.enabled(true, false, pointer, content(), |p| toolbar().contains(&p)));
+        // After resume ends, hover over the toolbar still leaves keyboard eligible.
+        assert!(focus.enabled(true, false, pointer, content()));
         focus.resume();
         focus.blur();
-        assert!(!focus.enabled(true, false, pointer, content(), |p| toolbar().contains(&p)));
+        assert!(focus.enabled(true, false, pointer, content()));
     }
 }

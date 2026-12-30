@@ -109,9 +109,9 @@ function respond(optionId: string): void {
 </script>
 
 <template>
-  <section v-if="current && tool" class="flex flex-col gap-2" :aria-label="t('agent.permissions')">
+  <section v-if="current && tool" class="flex max-h-[36dvh] flex-col gap-2 overflow-y-auto overscroll-contain" :aria-label="t('agent.permissions')">
     <div :key="current.id" class="ui-attention relative z-1 squircle-xl border border-ui-warning/40 bg-ui-surface px-3 py-2" :data-permission-id="current.id">
-      <div class="flex items-center gap-1.5 text-xs text-ui-text-muted">
+      <div class="sticky top-0 z-1 -mx-3 -mt-2 mb-1 flex items-center gap-1.5 bg-ui-surface px-3 pt-2 text-xs text-ui-text-muted">
         <ShieldAlert :size="14" :stroke-width="1.75" class="shrink-0 text-ui-warning" aria-hidden="true" />
         <span class="shrink-0 font-medium">{{ t('agent.permissionRequired') }}</span>
         <template v-if="remote && machineName">
@@ -148,7 +148,7 @@ function respond(optionId: string): void {
           type="button"
           data-permission-details
           :title="canExpand ? t('agent.remoteMcp.details') : undefined"
-          class="-mx-1.5 flex w-[calc(100%+0.75rem)] min-w-0 gap-2 rounded-lg px-1.5 py-1 text-left ui-motion"
+          class="sticky top-8 z-1 -mx-1.5 flex w-[calc(100%+0.75rem)] min-w-0 gap-2 rounded-lg bg-ui-surface px-1.5 py-1 text-left ui-motion"
           :class="[detailsOpen ? 'items-start' : 'items-center', canExpand ? 'cursor-pointer hover:bg-ui-hover/60' : 'cursor-default']"
         >
           <component :is="icon" :size="15" :stroke-width="1.75" class="shrink-0 text-ui-text-muted" :class="detailsOpen && 'mt-0.5'" aria-hidden="true" />

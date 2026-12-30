@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { File, LoaderCircle, MessageSquare, Slash, Sparkles, TextQuote } from "@lucide/vue"
-import { computed, useTemplateRef, watch } from "vue"
+import { useEventListener } from "@vueuse/core"
+import { computed, onMounted, ref, useTemplateRef, watch } from "vue"
 import { useI18n } from "vue-i18n"
 import UiScrollArea from "../common/UiScrollArea.vue"
 import type { ComposerCandidate } from "./useComposerCompletions.ts"
@@ -8,14 +9,31 @@ const props = defineProps<{ id: string; candidates: ComposerCandidate[]; selecte
 const emit = defineEmits<{ select: [candidate: ComposerCandidate]; highlight: [index: number] }>()
 const { t } = useI18n()
 const root = useTemplateRef<HTMLElement>("root")
+const maxHeight = ref("18rem")
 const kinds = ["file", "session", "skill", "command", "snippet"] as const
 const icons = { file: File, session: MessageSquare, skill: Sparkles, command: Slash, snippet: TextQuote }
 const groups = computed(() => kinds.map(kind => ({ kind, candidates: props.candidates.map((candidate, index) => ({ candidate, index })).filter(item => item.candidate.kind === kind) })).filter(group => group.candidates.length))
 watch(() => props.selected, () => root.value?.querySelector<HTMLElement>('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" }), { flush: "post" })
+
+function measureAvailableHeight(): void {
+  const el = root.value
+  if (!el) return
+  const viewport = window.visualViewport
+  const viewportTop = viewport?.offsetTop ?? 0
+  const composerTop = el.parentElement?.getBoundingClientRect().top ?? el.getBoundingClientRect().bottom
+  const available = Math.max(96, composerTop - viewportTop - 8)
+  maxHeight.value = `${Math.min(288, available)}px`
+}
+
+onMounted(measureAvailableHeight)
+watch(() => [props.candidates.length, props.loading, props.error, props.truncated], measureAvailableHeight, { flush: "post" })
+useEventListener(() => window.visualViewport, "resize", measureAvailableHeight)
+useEventListener(() => window.visualViewport, "scroll", measureAvailableHeight)
+useEventListener(window, "resize", measureAvailableHeight)
 </script>
 
 <template>
-  <div ref="root" class="absolute bottom-full left-0 z-50 mb-2 flex max-h-72 w-full flex-col overflow-hidden squircle-xl border border-ui-border bg-ui-surface shadow-ui-card" data-composer-completions>
+  <div ref="root" class="absolute bottom-full left-0 z-50 mb-2 flex w-full flex-col overflow-hidden squircle-xl border border-ui-border bg-ui-surface shadow-ui-card" :style="{ maxHeight }" data-composer-completions>
     <UiScrollArea :focusable="false" fade-size="sm" class="min-h-0 flex-auto" content-class="p-1.5">
       <div :id="id" role="listbox" :aria-label="t('composer.completions.label')" :aria-busy="loading">
         <div v-for="group in groups" :key="group.kind" role="group" :aria-label="t(`composer.completions.${group.kind}`)">

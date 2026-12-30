@@ -8,6 +8,7 @@ import test from "node:test"
 import { makeTestOperations, makeTestSessionRecord, makeTestSnapshot } from "./test-fixtures.ts"
 import { dispatchMcp } from "./dispatch.ts"
 import { writeRemoteAgentSettings } from "../machine/host-settings.ts"
+import { dispatchRemoteFileTransfer, RemoteMcpFileEndpoint } from "./files.ts"
 import { RemoteMcp } from "./remote.ts"
 
 const actor = { kind: "user" as const, userId: "creator", deviceId: "login" }
@@ -243,36 +244,43 @@ test("cross-machine file tools reuse FilesService and FileTransferManager with l
       operation: request.operation,
       arguments: request.arguments,
     }, delegatedActor, { teamId: "team", machineId: "target" })
+  const files = {
+    transfer: (operation: "fileUpload" | "fileDownload" | "fileCopy", args: Record<string, unknown>, signal?: AbortSignal) =>
+      dispatchRemoteFileTransfer(operation, args, machineId => new RemoteMcpFileEndpoint((call, payload) =>
+        remote({ sessionId: scope.sessionId, operation: call, arguments: payload, machineId } as never)), signal),
+  }
+  const transfer = (method: string, args: Record<string, unknown>) =>
+    dispatchMcp(operations, method, args, actor, scope, remote, undefined, undefined, { signal: new AbortController().signal, files })
 
   // Read-only access permits listing, stat, and downloading, but rejects uploading.
   await writeRemoteAgentSettings(settingsDir, { allowRead: true, allowOperate: false })
   await assert.rejects(
-    dispatchMcp(operations, "remoteMcp/fileUpload", { machineId: "target", sourcePath: join(localDir, "profile.lua"), destinationDirectory: remoteDir }, actor, scope, remote),
+    transfer("remoteMcp/fileUpload", { machineId: "target", sourcePath: join(localDir, "profile.lua"), destinationDirectory: remoteDir }),
     /operate/,
   )
   assert.deepEqual(await readdir(remoteDir), [])
 
   // Operate access permits uploading files and directories with conflict policies.
   await writeRemoteAgentSettings(settingsDir, { allowRead: false, allowOperate: true })
-  const uploadedFile = await dispatchMcp(operations, "remoteMcp/fileUpload", {
+  const uploadedFile = await transfer("remoteMcp/fileUpload", {
     machineId: "target", sourcePath: join(localDir, "profile.lua"), destinationDirectory: remoteDir,
-  }, actor, scope, remote) as { name: string; kind: string; transferredBytes: number; skipped: boolean }
+  }) as { name: string; kind: string; transferredBytes: number; skipped: boolean }
   assert.equal(uploadedFile.name, "profile.lua")
   assert.equal(uploadedFile.kind, "file")
   assert.equal(uploadedFile.skipped, false)
 
   await assert.rejects(
-    dispatchMcp(operations, "remoteMcp/fileUpload", { machineId: "target", sourcePath: join(localDir, "profile.lua"), destinationDirectory: remoteDir, conflict: "ask" }, actor, scope, remote),
+    transfer("remoteMcp/fileUpload", { machineId: "target", sourcePath: join(localDir, "profile.lua"), destinationDirectory: remoteDir, conflict: "ask" }),
     /already exists/,
   )
-  const skippedFile = await dispatchMcp(operations, "remoteMcp/fileUpload", {
+  const skippedFile = await transfer("remoteMcp/fileUpload", {
     machineId: "target", sourcePath: join(localDir, "profile.lua"), destinationDirectory: remoteDir, conflict: "skip",
-  }, actor, scope, remote) as { skipped: boolean }
+  }) as { skipped: boolean }
   assert.equal(skippedFile.skipped, true)
 
-  const uploadedFolder = await dispatchMcp(operations, "remoteMcp/fileUpload", {
+  const uploadedFolder = await transfer("remoteMcp/fileUpload", {
     machineId: "target", sourcePath: join(localDir, "saves"), destinationDirectory: remoteDir, conflict: "replace",
-  }, actor, scope, remote) as { name: string; kind: string; transferredBytes: number }
+  }) as { name: string; kind: string; transferredBytes: number }
   assert.equal(uploadedFolder.name, "saves")
   assert.equal(uploadedFolder.kind, "directory")
   assert.equal(uploadedFolder.transferredBytes, payload.byteLength)
@@ -288,9 +296,9 @@ test("cross-machine file tools reuse FilesService and FileTransferManager with l
   assert.equal(statted.size, payload.byteLength)
 
   // Downloading copies the remote folder back into the local destination directory.
-  const downloaded = await dispatchMcp(operations, "remoteMcp/fileDownload", {
+  const downloaded = await transfer("remoteMcp/fileDownload", {
     machineId: "target", sourcePath: join(remoteDir, "saves"), destinationDirectory: downloadDir,
-  }, actor, scope, remote) as { transferredBytes: number; skipped: boolean }
+  }) as { transferredBytes: number; skipped: boolean }
   assert.equal(downloaded.transferredBytes, payload.byteLength)
   assert.equal(downloaded.skipped, false)
   assert.deepEqual(await readFile(join(downloadDir, "saves", "world.sav")), payload)

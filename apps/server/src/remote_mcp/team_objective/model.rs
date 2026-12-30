@@ -202,6 +202,64 @@ pub struct RetryBranch {
     pub resource_locks: Option<Vec<String>>,
 }
 
+/// Match daemon `z.strictObject` configuration keys so invalid fields never
+/// persist into Attempt.command and get permanently rejected at dispatch.
+fn validate_configuration(value: &Value) -> Result<()> {
+    let Some(object) = value.as_object() else {
+        return Err(ApiError::bad("configuration must be a JSON object"));
+    };
+    for key in object.keys() {
+        if !matches!(
+            key.as_str(),
+            "model" | "reasoningEffort" | "mode" | "configValues"
+        ) {
+            return Err(ApiError::bad(format!(
+                "configuration has unknown field '{key}'"
+            )));
+        }
+    }
+    for key in ["model", "reasoningEffort", "mode"] {
+        match object.get(key) {
+            None => {}
+            Some(Value::String(text))
+                if !text.is_empty() && !text.contains('\0') && text.len() <= 256 => {}
+            Some(_) => {
+                return Err(ApiError::bad(format!(
+                    "configuration.{key} must be a nonempty string"
+                )));
+            }
+        }
+    }
+    match object.get("configValues") {
+        None => {}
+        Some(Value::Object(values)) => {
+            for (id, entry) in values {
+                if id.is_empty() || id.len() > 256 || id.contains('\0') {
+                    return Err(ApiError::bad(
+                        "configuration.configValues keys must be nonempty",
+                    ));
+                }
+                match entry {
+                    Value::Bool(_) => {}
+                    Value::String(text)
+                        if !text.is_empty() && !text.contains('\0') && text.len() <= 256 => {}
+                    _ => {
+                        return Err(ApiError::bad(
+                            "configuration.configValues values must be nonempty strings or booleans",
+                        ));
+                    }
+                }
+            }
+        }
+        Some(_) => {
+            return Err(ApiError::bad(
+                "configuration.configValues must be a JSON object",
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn validate_assignments(assignments: &[Assignment]) -> Result<()> {
     let mut prior = HashSet::new();
     for (idx, b) in assignments.iter().enumerate() {
@@ -237,8 +295,8 @@ fn validate_assignments(assignments: &[Assignment]) -> Result<()> {
         if b.base_branch.is_some() && b.context == Some(AssignmentContext::Directory) {
             return Err(ApiError::bad("baseBranch requires context='worktree'"));
         }
-        if b.configuration.as_ref().is_some_and(|v| !v.is_object()) {
-            return Err(ApiError::bad("configuration must be a JSON object"));
+        if let Some(configuration) = &b.configuration {
+            validate_configuration(configuration)?;
         }
     }
     // Reject concurrent directory assignments on the same (machine, workspace)
@@ -672,15 +730,17 @@ impl Objective {
             };
             let mut args = json!({"requestId":a.request_id,"prompt":prompt});
             // Only the last command can be replaced, even when its report was
-            // rejected. An in-flight attempt is fenced separately on retry.
+            // rejected. Keep session reuse for invalidated in-flight attempts so
+            // retry does not orphan their worktree/session. Omit supersedes when
+            // the prior attempt is already stop-pending: an eager stop fence runs
+            // separately, and dispatch rejects superseding a stopped assignment.
             let previous = b
                 .attempts
                 .iter()
                 .rev()
                 .skip(1)
-                .find(|p| p.command.is_some())
-                .filter(|p| p.stop_status.is_none());
-            if let Some(prev) = previous {
+                .find(|p| p.command.is_some());
+            if let Some(prev) = previous.filter(|p| p.stop_status.is_none()) {
                 args["supersedesRequestId"] = json!(prev.request_id);
             }
             // A correction sent to an existing Session already has a bound

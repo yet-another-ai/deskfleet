@@ -274,10 +274,7 @@ export function ControlPanel() {
               title={t("systemKeyboard")}
               checked={store.host.keyboardOpen}
               disabled={disabled()}
-              onChange={() => {
-                if (!store.host.keyboardOpen) store.closePanel();
-                store.emit({ type: "toggleKeyboard" });
-              }}
+              onChange={() => store.emit({ type: "toggleKeyboard" })}
             />
             <ToggleRow
               title={t("autoKeyboard")}

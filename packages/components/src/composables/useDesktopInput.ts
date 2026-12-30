@@ -44,6 +44,7 @@ export function useDesktopInput(
   clipboardSharing?: Readonly<Ref<boolean>>,
   remoteClipboard?: Readonly<Ref<{ id: number; text: string } | null>>,
   pointerMode: Readonly<Ref<DesktopPointerMode>> = ref("absolute"),
+  ownsKeyboard?: () => boolean,
 ) {
   const buttons = new Set<DesktopPointerButton>()
   const keys = new Set<string>()
@@ -228,9 +229,13 @@ export function useDesktopInput(
     if (!enabled.value || event.pointerType === "touch") return
     const button = pointerButton(event.button)
     const point = position(event)
-    if (button === null || !point) return
+    if (button === null || !point) {
+      // Letterbox / ignored presses must not blur the mobile IME onto body.
+      if (ownsKeyboard?.()) event.preventDefault()
+      return
+    }
     event.preventDefault()
-    video.value?.focus({ preventScroll: true })
+    if (!ownsKeyboard?.()) video.value?.focus({ preventScroll: true })
     if (!send({ type: "pointerButton", button, pressed: true, ...point })) return
     lastPoint = point
     buttons.add(button)
@@ -398,7 +403,7 @@ export function useDesktopInput(
     if (pointers.has(event.pointerId)) release()
   }
 
-  const touch = useDesktopTouch(video, enabled, pointerMode, send, () => lastPoint, point => { lastPoint = point }, reverseScroll)
+  const touch = useDesktopTouch(video, enabled, pointerMode, send, () => lastPoint, point => { lastPoint = point }, reverseScroll, ownsKeyboard)
 
   // Replacing the surface drops keys and buttons before the listeners move with it.
   watchImmediate(video, (_element, _previous, onCleanup) => { onCleanup(release) }, { flush: "post" })

@@ -93,6 +93,7 @@ pub(crate) fn start_session(session_id: String, emitter: protocol::Emitter) {
     let (start_render, ready) = oneshot::channel();
     #[cfg(target_os = "ios")]
     let render_clipboard = clipboard.clone();
+    let render_session_id = session_id.clone();
     let render_thread = match std::thread::Builder::new()
         .name("android viewer render".into())
         .spawn(move || {
@@ -104,6 +105,7 @@ pub(crate) fn start_session(session_id: String, emitter: protocol::Emitter) {
             // Native surfaces and the renderer remain on their owning thread.
             // The shared Tokio runtime only drives its command and timer waits.
             let viewer = AndroidViewer::new(
+                render_session_id,
                 render_frames,
                 input,
                 render_shutdown,

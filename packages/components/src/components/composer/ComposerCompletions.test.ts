@@ -114,6 +114,7 @@ test("late results from a previous query cannot replace current suggestions", as
   await flushPromises()
   expect(wrapper.get("[data-composer-completions]").text()).toContain("new.ts")
   expect(wrapper.get("[data-composer-completions]").text()).not.toContain("README.md")
+  expect(wrapper.get("[data-composer-completions]").attributes("style")).toMatch(/max-height:/)
 })
 
 test.each([

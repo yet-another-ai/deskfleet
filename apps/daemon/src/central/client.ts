@@ -6,6 +6,7 @@ import { apiRequest, type ApiRequestOptions } from "@deskfleet/client/api-reques
 import { HttpError } from "@deskfleet/client/request-diagnostics"
 import type { CentralSocket, CentralTransport } from "@deskfleet/client/central-transport"
 import { McpPortForwards } from "../mcp/ports.ts"
+import { McpFiles } from "../mcp/files-peer.ts"
 import type { RemoteMcp } from "../mcp/remote.ts"
 import type { AgentActor } from "@deskfleet/protocol/agent"
 import type { CentralEvent, GithubPullRequest, GithubPullRequestQuery } from "@deskfleet/client/central"
@@ -51,7 +52,7 @@ export class CentralClient {
   readonly #path: string
   readonly #operations: MachineOperations
   readonly #peers: AuthorizedPeers
-  readonly #portListeners = new Set<(event: CentralEvent) => void>()
+  readonly #mcpPeerListeners = new Set<(event: CentralEvent) => void>()
   readonly #sync: CentralSync
   readonly #unsubscribeTerminals: () => void
   #credentials: MachineCredentials | undefined
@@ -92,6 +93,7 @@ export class CentralClient {
       peers, agents: operations.agents, terminals: operations.terminals, superAgent, superAgentFeedback,
       identity: operations.agents.journal.identity,
       authorizeMcpPorts: remoteMcp && (() => remoteMcp.authorizePortForwarding()),
+      authorizeMcpFiles: remoteMcp && ((access, source) => remoteMcp.authorizeFiles(access, source).then(() => {})),
       signal: (peerId, event) => this.#send({ type: "peerEvent", peerId, event }),
       onDesktopControllersChanged: lifecycle?.onDesktopControllersChanged,
       onDesktopViewersChanged: lifecycle?.onDesktopViewersChanged,
@@ -193,13 +195,28 @@ export class CentralClient {
     return new McpPortForwards({ serverId, teamId, machineId, originId },
       { userId: actor.userId, deviceId: actor.deviceId, sessionId }, this.#peers,
       (request, signal) => this.remoteMcp(request, signal), listener => {
-        this.#portListeners.add(listener)
-        return () => { this.#portListeners.delete(listener) }
+        this.#mcpPeerListeners.add(listener)
+        return () => { this.#mcpPeerListeners.delete(listener) }
       })
   }
 
-  #portEvent(event: CentralEvent): void {
-    for (const listener of this.#portListeners) listener(event)
+  sessionFiles(actor: AgentActor, sessionId: string): McpFiles {
+    const credentials = this.#credentials
+    if (actor.kind !== "user" || !actor.userId || !actor.deviceId || !credentials || credentials.revoked || this.#stopping) {
+      throw new Error("File transfer requires an active Machine delegation")
+    }
+    const { serverId, teamId, machineId } = credentials
+    const originId = this.#operations.agents.journal.identity.originId
+    return new McpFiles({ serverId, teamId, machineId, originId },
+      { userId: actor.userId, deviceId: actor.deviceId, sessionId }, this.#peers,
+      (request, signal) => this.remoteMcp(request, signal), listener => {
+        this.#mcpPeerListeners.add(listener)
+        return () => { this.#mcpPeerListeners.delete(listener) }
+      })
+  }
+
+  #mcpPeerEvent(event: CentralEvent): void {
+    for (const listener of this.#mcpPeerListeners) listener(event)
   }
 
   /** Fresh quota reads and admission writes with stable operation/generation IDs are safe to retry. */
@@ -386,7 +403,7 @@ export class CentralClient {
     if (message.type === "pong") return
     if (!this.#connected) throw new Error("Authenticate the control channel first")
     if (message.type === "peerRevoked") {
-      this.#portEvent(message)
+      this.#mcpPeerEvent(message)
       await this.#peers.close(message.peerId).catch(reportPeerCleanupFailure)
       return
     }
@@ -422,7 +439,7 @@ export class CentralClient {
         if (!this.#credentials || !this.#remoteMcp) throw new Error("Remote MCP is unavailable")
         return this.#remoteMcp.handle(method, value, actor, this.#credentials)
       case "peer.mcpEvent":
-        this.#portEvent({ type: "peerEvent", peerId: params.peerId, event: params.event } as CentralEvent)
+        this.#mcpPeerEvent({ type: "peerEvent", peerId: params.peerId, event: params.event } as CentralEvent)
         return null
       case "peer.offer": return this.#peers.offer(value as PeerOffer)
       case "peer.local": this.#peers.prepareLocal(value as LocalPeerGrant); return null
@@ -452,7 +469,7 @@ export class CentralClient {
    * finish, so a retry never overlaps an earlier write of the credential file.
    */
   async #retire(): Promise<void> {
-    this.#portEvent({ type: "accountChanged" })
+    this.#mcpPeerEvent({ type: "accountChanged" })
     const results = await Promise.allSettled([
       this.#peers.closeAll(),
       this.#credentials ? this.#save(this.#credentials) : undefined,
@@ -465,7 +482,7 @@ export class CentralClient {
   stop(): Promise<void> {
     if (this.#stop) return this.#stop
     this.#stopping = true; this.#connected = false
-    this.#portEvent({ type: "accountChanged" })
+    this.#mcpPeerEvent({ type: "accountChanged" })
     this.#sync.disable()
     clearTimeout(this.#retry); clearTimeout(this.#closeDeadline); clearInterval(this.#heartbeat)
     this.#closeDeadline = undefined

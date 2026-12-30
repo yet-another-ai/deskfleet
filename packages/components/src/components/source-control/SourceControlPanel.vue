@@ -35,8 +35,6 @@ const fleet = useFleetStore()
 const layout = useLayoutStore()
 const { compact } = storeToRefs(layout)
 
-const sessionId = computed(() => worktree.value?.session.id ?? "")
-const enabled = computed(() => Boolean(props.active && worktree.value?.machine.online && !unavailable.value))
 const unavailable = computed(() => {
   const session = worktree.value && agents.sessions[worktree.value.session.id]
   const archiveState = session?.archiveState ?? worktree.value?.session.archiveState
@@ -44,6 +42,16 @@ const unavailable = computed(() => {
   if (session && session.lifecycle !== "ready") return t(`agent.lifecycle.${session.lifecycle}`)
   return null
 })
+
+// Dockview keeps hidden tabs mounted. Preserve Source Control across tab switches,
+// but don't start a new Session's Git work until its Source Control tab is visible.
+const mountedSessionId = computed<string | undefined>(previous => {
+  const id = worktree.value?.session.id
+  if (unavailable.value || (!props.active && previous !== id)) return undefined
+  return id
+})
+const sessionId = computed(() => mountedSessionId.value ?? "")
+const enabled = computed(() => Boolean(mountedSessionId.value && worktree.value?.machine.online))
 
 const workspaceLocation = computed(() => worktree.value?.workspace ? fleet.findWorkspace(worktree.value.workspace.id) : null)
 const agentWorking = computed(() => Boolean(sessionId.value && agents.isWorking(sessionId.value)))
@@ -74,6 +82,7 @@ const unstagedCount = computed(() => activeRepository.value?.changes.filter(item
 
 interface RepositoryAction {
   draft: string
+  amend: boolean
   busy?: "stage" | "commit" | "push"
   error?: string
   output?: string
@@ -87,7 +96,7 @@ const action = computed(() => {
   const key = JSON.stringify([scope.value, activeRepository.value?.id])
   let state = actions.get(key)
   if (!state) {
-    state = reactive<RepositoryAction>({ draft: "" })
+    state = reactive<RepositoryAction>({ draft: "", amend: false })
     actions.set(key, state)
   }
   return state
@@ -404,9 +413,10 @@ function refreshAll(): void {
     <div v-if="!worktree || unavailable" class="flex min-h-0 flex-1 flex-col px-4 pt-2">
       <p class="m-0 text-[13px] text-ui-text-muted">{{ unavailable ?? t("panel.noWorktree") }}</p>
     </div>
-    <div v-else-if="!enabled" class="flex min-h-0 flex-1 flex-col px-4 pt-2">
+    <div v-else-if="!worktree.machine.online" class="flex min-h-0 flex-1 flex-col px-4 pt-2">
       <p class="m-0 text-[13px] text-ui-text-muted" role="status">{{ t("panel.gitUnavailable") }}</p>
     </div>
+    <div v-else-if="!mountedSessionId" class="flex min-h-0 flex-1 flex-col" />
     <div v-else class="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
       <div class="flex shrink-0 items-center justify-between gap-2 border-b border-ui-border px-3 py-1.5">
         <div class="flex min-w-0 flex-1 items-center gap-1.5 text-xs">
@@ -443,6 +453,7 @@ function refreshAll(): void {
           <CommitComposer
             :key="activeRepository.id"
             v-model:message="action.draft"
+            v-model:amend="action.amend"
             :branch="activeRepository.branch"
             :upstream="activeRepository.upstream"
             :ahead="activeRepository.ahead"
@@ -476,7 +487,7 @@ function refreshAll(): void {
             @select="toggleFilePreview"
           />
 
-          <div v-if="selectedFile" class="flex max-h-56 shrink-0 flex-col border-t border-ui-border bg-ui-surface" data-sc-file-preview>
+          <div v-if="selectedFile" class="flex min-h-0 flex-1 flex-col border-t border-ui-border bg-ui-surface" data-sc-file-preview>
             <div class="flex shrink-0 items-center justify-between gap-2 border-b border-ui-border px-2.5 py-1 text-xs">
               <span class="min-w-0 truncate font-mono text-[11px]">{{ selectedFile.change.path }}</span>
               <UiButton variant="ghost" size="icon" class="!h-6 !w-6 shrink-0" :label="t('panel.closeDiff')" @click="clearSelectedFile">

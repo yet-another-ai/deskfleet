@@ -1095,6 +1095,8 @@
     "approvals": "Approvals",
     "yolo": "YOLO",
     "yoloHint": "Auto-approve agent permission requests when this task runs. For an existing session, YOLO stays on after the run.",
+    "archiveCompleted": "Archive completed sessions",
+    "archiveCompletedHint": "After a new-session run finishes and its report is delivered, archive the session when its worktree is clean so it stops counting toward the Team session limit.",
     "yoloConfirmation": {
       "title": "Enable YOLO for this task?",
       "description": "While YOLO is enabled, agent permission requests from this task’s runs are approved automatically. New sessions are created with YOLO on; an existing session target keeps YOLO enabled after the run.",
@@ -2361,6 +2363,7 @@
     "forking": "Forking session…",
     "deleteDirectoryQuestion": "Delete this session and its conversation? Its working directory and files are left unchanged.",
     "archive": "Archive session",
+    "forceArchive": "Force archive offline",
     "restore": "Restore session",
     "retryArchive": "Retry archive",
     "archiveQuestion": "Archive this session? Running agents and terminals will stop. The conversation, working directory, and files will be retained.",

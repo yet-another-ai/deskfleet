@@ -5,20 +5,25 @@
 //! Accessibility consent at startup; remote connections only check that access.
 //! Remote control and input events also declare remote user activity through
 //! IOKit Power Management so `UserIsActive` transitions to active for display
-//! wake and lock-screen authentication.
+//! wake and lock-screen authentication—unless the MacBook lid is closed with
+//! no external display and macOS clamshell sleep is active, where declaring
+//! activity would wake the built-in display into a sleep/wake disconnect loop
+//! (matching `deskfleet-capture`'s closed-lid wake guard).
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
-use objc2_core_foundation::{CFRetained, CFString, CGPoint, CGRect};
+use objc2_core_foundation::{CFBoolean, CFDictionary, CFRetained, CFString, CGPoint, CGRect};
 use objc2_core_graphics::{
-    CGDisplayBounds, CGDisplayIsOnline, CGEvent, CGEventField, CGEventFlags, CGEventSource,
-    CGEventSourceStateID, CGEventTapLocation, CGEventType, CGMomentumScrollPhase, CGMouseButton,
-    CGPreflightPostEventAccess, CGScrollEventUnit, CGScrollPhase,
+    CGDisplayBounds, CGDisplayIsBuiltin, CGDisplayIsOnline, CGEvent, CGEventField, CGEventFlags,
+    CGEventSource, CGEventSourceStateID, CGEventTapLocation, CGEventType, CGGetOnlineDisplayList,
+    CGMomentumScrollPhase, CGMouseButton, CGPreflightPostEventAccess, CGScrollEventUnit,
+    CGScrollPhase,
 };
 use objc2_io_kit::{
-    IOPMAssertionDeclareUserActivity, IOPMAssertionID, IOPMUserActiveType, IOReturn,
-    kIOPMNullAssertionID, kIOReturnSuccess,
+    IOObjectRelease, IOPMAssertionDeclareUserActivity, IOPMAssertionID, IOPMUserActiveType,
+    IORegistryEntryCreateCFProperty, IOReturn, IOServiceGetMatchingService, IOServiceMatching,
+    kIOMainPortDefault, kIOPMNullAssertionID, kIOReturnSuccess,
 };
 
 use crate::{InputError, Result};
@@ -29,6 +34,12 @@ use crate::macos_keys as keys;
 /// is arriving. Short enough to recover well inside `loginwindow`'s 5-second
 /// unlock activity wait without spamming `powerd` on high-rate pointer motion.
 const USER_ACTIVITY_INTERVAL: Duration = Duration::from_secs(2);
+
+/// Minimum interval between closed-lid clamshell probes while input is arriving.
+/// Shorter than `USER_ACTIVITY_INTERVAL` so opening the lid can declare activity
+/// for display wake / lock-screen unlock without waiting out a full declare
+/// throttle started by a skipped probe.
+const CLOSED_LID_PROBE_INTERVAL: Duration = Duration::from_millis(500);
 
 /// Idle gap after which a continuous macOS scroll gesture closes with `Ended`.
 const SCROLL_END_TIMEOUT: Duration = Duration::from_millis(150);
@@ -89,9 +100,91 @@ impl ScrollGesture {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct ClamshellPowerState {
+    lid_closed: bool,
+    clamshell_causes_sleep: bool,
+    sleep_disabled: bool,
+}
+
+/// Whether declaring remote user activity is safe for the current lid/display
+/// topology. Matches capture's closed-lid guard: skip wake when the lid is
+/// closed, clamshell sleep is enforced, sleep is not disabled, and no external
+/// display is online.
+const fn should_declare_user_activity(
+    has_external_online_display: bool,
+    clamshell: ClamshellPowerState,
+) -> bool {
+    if has_external_online_display {
+        return true;
+    }
+    !(clamshell.lid_closed && clamshell.clamshell_causes_sleep && !clamshell.sleep_disabled)
+}
+
+#[allow(unsafe_code)]
+fn has_external_online_display() -> bool {
+    let mut count = 0u32;
+    // SAFETY: Passing a null display buffer queries the online display count.
+    let status = unsafe { CGGetOnlineDisplayList(0, std::ptr::null_mut(), &raw mut count) };
+    if status != objc2_core_graphics::CGError::Success || count == 0 {
+        return false;
+    }
+    let mut ids = vec![0u32; count as usize];
+    let mut actual = 0u32;
+    // SAFETY: `ids` has capacity for `count` display IDs and `actual` is a valid out pointer.
+    let status = unsafe { CGGetOnlineDisplayList(count, ids.as_mut_ptr(), &raw mut actual) };
+    if status != objc2_core_graphics::CGError::Success {
+        return false;
+    }
+    ids[..actual as usize]
+        .iter()
+        .any(|&id| !CGDisplayIsBuiltin(id))
+}
+
+#[allow(unsafe_code)]
+fn read_root_domain_bool(service: u32, key: &'static str) -> bool {
+    let cf_key = CFString::from_static_str(key);
+    // SAFETY: `service` is a valid IORegistry entry owned by the caller and
+    // `cf_key` is a valid CFString.
+    let Some(value) = (unsafe { IORegistryEntryCreateCFProperty(service, Some(&cf_key), None, 0) })
+    else {
+        return false;
+    };
+    value
+        .downcast_ref::<CFBoolean>()
+        .is_some_and(CFBoolean::value)
+}
+
+#[allow(unsafe_code)]
+fn read_clamshell_power_state() -> ClamshellPowerState {
+    // SAFETY: `"IOPMrootDomain"` is a static NUL-terminated C string.
+    let Some(matching) = (unsafe { IOServiceMatching(c"IOPMrootDomain".as_ptr()) }) else {
+        return ClamshellPowerState::default();
+    };
+    // SAFETY: `CFMutableDictionary` is toll-free / layout-compatible with its
+    // supertype `CFDictionary`; transferring the raw pointer preserves the +1
+    // retain count consumed by `IOServiceGetMatchingService`.
+    let service = unsafe {
+        let raw = objc2_core_foundation::CFRetained::into_raw(matching).cast::<CFDictionary>();
+        let dict = objc2_core_foundation::CFRetained::from_raw(raw);
+        IOServiceGetMatchingService(kIOMainPortDefault, Some(dict))
+    };
+    if service == 0 {
+        return ClamshellPowerState::default();
+    }
+    let state = ClamshellPowerState {
+        lid_closed: read_root_domain_bool(service, "AppleClamshellState"),
+        clamshell_causes_sleep: read_root_domain_bool(service, "AppleClamshellCausesSleep"),
+        sleep_disabled: read_root_domain_bool(service, "SleepDisabled"),
+    };
+    IOObjectRelease(service);
+    state
+}
+
 struct UserActivity {
     name: CFRetained<CFString>,
     last_declared: Option<Instant>,
+    last_closed_lid_probe: Option<Instant>,
 }
 
 impl UserActivity {
@@ -99,6 +192,7 @@ impl UserActivity {
         Self {
             name: CFString::from_static_str(USER_ACTIVITY_NAME),
             last_declared: None,
+            last_closed_lid_probe: None,
         }
     }
 
@@ -107,6 +201,17 @@ impl UserActivity {
         self.declare_at(
             Instant::now(),
             &mut assertion_id,
+            || {
+                let clamshell = read_clamshell_power_state();
+                let allow = should_declare_user_activity(has_external_online_display(), clamshell);
+                if !allow {
+                    tracing::debug!(
+                        ?clamshell,
+                        "skipping remote user activity because closed-lid clamshell sleep is active"
+                    );
+                }
+                allow
+            },
             declare_remote_user_activity,
         );
         SHARED_ACTIVITY_ASSERTION.store(assertion_id, Ordering::Release);
@@ -116,6 +221,7 @@ impl UserActivity {
         &mut self,
         now: Instant,
         assertion_id: &mut IOPMAssertionID,
+        allow: impl FnOnce() -> bool,
         declare: impl FnOnce(&CFString, &mut IOPMAssertionID) -> IOReturn,
     ) {
         if self
@@ -124,6 +230,19 @@ impl UserActivity {
         {
             return;
         }
+        if self
+            .last_closed_lid_probe
+            .is_some_and(|last| now.saturating_duration_since(last) < CLOSED_LID_PROBE_INTERVAL)
+        {
+            return;
+        }
+        if !allow() {
+            // Probe-only throttle: do not start the declare window, so a later
+            // lid-open / SleepDisabled transition can declare promptly.
+            self.last_closed_lid_probe = Some(now);
+            return;
+        }
+        self.last_closed_lid_probe = None;
         self.last_declared = Some(now);
         let status = declare(&self.name, assertion_id);
         if status != kIOReturnSuccess {
@@ -640,17 +759,23 @@ mod tests {
         let mut seen = Vec::new();
         let start = Instant::now();
 
-        activity.declare_at(start, &mut assertion_id, |_, id| {
-            seen.push(*id);
-            *id = 42;
-            kIOReturnSuccess
-        });
+        activity.declare_at(
+            start,
+            &mut assertion_id,
+            || true,
+            |_, id| {
+                seen.push(*id);
+                *id = 42;
+                kIOReturnSuccess
+            },
+        );
         assert_eq!(assertion_id, 42);
 
         // Inside the throttle window, IOKit is not called again.
         activity.declare_at(
             start + USER_ACTIVITY_INTERVAL - Duration::from_millis(1),
             &mut assertion_id,
+            || true,
             |_, id| {
                 seen.push(*id);
                 *id = 99;
@@ -664,6 +789,7 @@ mod tests {
         activity.declare_at(
             start + USER_ACTIVITY_INTERVAL,
             &mut assertion_id,
+            || true,
             |_, id| {
                 seen.push(*id);
                 -1
@@ -676,6 +802,7 @@ mod tests {
         activity.declare_at(
             start + USER_ACTIVITY_INTERVAL * 2,
             &mut assertion_id,
+            || true,
             |_, id| {
                 seen.push(*id);
                 *id = 88;
@@ -684,6 +811,96 @@ mod tests {
         );
         assert_eq!(assertion_id, 88);
         assert_eq!(seen, [kIOPMNullAssertionID, 42, kIOPMNullAssertionID]);
+    }
+
+    #[test]
+    fn skipped_closed_lid_probe_does_not_start_declare_throttle() {
+        let mut activity = UserActivity::new();
+        let mut assertion_id = kIOPMNullAssertionID;
+        let mut calls = 0usize;
+        let start = Instant::now();
+
+        activity.declare_at(
+            start,
+            &mut assertion_id,
+            || false,
+            |_, _| {
+                calls += 1;
+                kIOReturnSuccess
+            },
+        );
+        assert_eq!(calls, 0);
+        assert!(activity.last_declared.is_none());
+        assert_eq!(activity.last_closed_lid_probe, Some(start));
+
+        // Still inside the probe window: allow is not consulted again.
+        activity.declare_at(
+            start + CLOSED_LID_PROBE_INTERVAL - Duration::from_millis(1),
+            &mut assertion_id,
+            || true,
+            |_, id| {
+                calls += 1;
+                *id = 7;
+                kIOReturnSuccess
+            },
+        );
+        assert_eq!(calls, 0);
+        assert!(activity.last_declared.is_none());
+
+        // After the probe interval, a safe declare runs without waiting out
+        // USER_ACTIVITY_INTERVAL from the skipped attempt.
+        activity.declare_at(
+            start + CLOSED_LID_PROBE_INTERVAL,
+            &mut assertion_id,
+            || true,
+            |_, id| {
+                calls += 1;
+                *id = 7;
+                kIOReturnSuccess
+            },
+        );
+        assert_eq!(calls, 1);
+        assert_eq!(assertion_id, 7);
+        assert_eq!(
+            activity.last_declared,
+            Some(start + CLOSED_LID_PROBE_INTERVAL)
+        );
+        assert!(activity.last_closed_lid_probe.is_none());
+    }
+
+    #[test]
+    fn closed_lid_clamshell_sleep_blocks_user_activity_without_external_display() {
+        let active_clamshell_sleep = ClamshellPowerState {
+            lid_closed: true,
+            clamshell_causes_sleep: true,
+            sleep_disabled: false,
+        };
+        assert!(!should_declare_user_activity(false, active_clamshell_sleep));
+        assert!(should_declare_user_activity(true, active_clamshell_sleep));
+        assert!(should_declare_user_activity(
+            false,
+            ClamshellPowerState {
+                lid_closed: true,
+                clamshell_causes_sleep: true,
+                sleep_disabled: true,
+            }
+        ));
+        assert!(should_declare_user_activity(
+            false,
+            ClamshellPowerState {
+                lid_closed: false,
+                clamshell_causes_sleep: true,
+                sleep_disabled: false,
+            }
+        ));
+        assert!(should_declare_user_activity(
+            false,
+            ClamshellPowerState {
+                lid_closed: true,
+                clamshell_causes_sleep: false,
+                sleep_disabled: false,
+            }
+        ));
     }
 
     #[test]

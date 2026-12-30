@@ -244,16 +244,30 @@ impl ControlStore {
         {
             return Err(Error::HistoryBaseMissing);
         }
-        let accepted_snapshot = snapshot.filter(|_| bound >= current_snapshot_seq);
+        let mut accepted_snapshot = snapshot.filter(|_| bound >= current_snapshot_seq);
         // Sidebar and notification summaries come from snapshots. Event pages
         // stay quiet mid-backfill; closing a contiguous gap wakes viewers once.
         let gap_before = previous_watermark < current_snapshot_seq;
         let accepted = accepted_snapshot.is_some();
-        if let Some(snapshot) = &accepted_snapshot
-            && let Some(generation) = snapshot["session"]["admissionGeneration"].as_str()
+        if let Some(snapshot) = &mut accepted_snapshot
+            && let Some(generation) = snapshot["session"]["admissionGeneration"]
+                .as_str()
+                .map(str::to_owned)
         {
-            let archived = snapshot["session"]["archiveState"].as_str() == Some("archived");
-            self.sync_session_admission(&tx, machine, session_id, generation, archived)
+            let mut archived = snapshot["session"]["archiveState"].as_str() == Some("archived");
+            // A force-archived generation stays archived until restore reserves a
+            // new admission. Reconnect must not revive occupancy via an active upload.
+            if !archived
+                && self
+                    .admission_generation_released(&tx, machine, &generation)
+                    .await?
+            {
+                if let Some(session) = snapshot.get_mut("session").and_then(Value::as_object_mut) {
+                    session.insert("archiveState".into(), json!("archived"));
+                }
+                archived = true;
+            }
+            self.sync_session_admission(&tx, machine, session_id, &generation, archived)
                 .await?;
         }
         let mut previous = Vec::new();

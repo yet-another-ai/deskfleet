@@ -323,6 +323,7 @@ async fn dispatch_machine(
             | RemoteMcpOperation::ScheduleRun
             | RemoteMcpOperation::McpCall
             | RemoteMcpOperation::FilesWrite
+            | RemoteMcpOperation::FilePeer
             | RemoteMcpOperation::PortForward
     ) {
         MachineAction::Manage
@@ -340,6 +341,9 @@ async fn dispatch_machine(
     }
     if operation == RemoteMcpOperation::PortForward {
         return crate::peers::port_forward(state, actor, &source_context, &target, arguments).await;
+    }
+    if operation == RemoteMcpOperation::FilePeer {
+        return crate::peers::file_peer(state, actor, &source_context, &target, arguments).await;
     }
     if operation == RemoteMcpOperation::SessionAnswer {
         exchanges::authorize_worker_answer(state, &source, &actor, &target, arguments).await?;

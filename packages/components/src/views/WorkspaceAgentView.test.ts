@@ -2091,6 +2091,19 @@ test.each([false, true])("clickable long quote preserves start-aligned single-li
   if (ios) expect(button.classes()).toContain("min-h-11")
 })
 
+test("workspace search registers transcript rows and compact pointers enable touch actions", async () => {
+  await setup(room({ messages: [message("ask", { text: "Find this workspace needle" }), message("reply", { role: "assistant", text: "Here is the needle" })] }))
+  expect(wrapper.get('[data-super-message="ask"]').attributes("data-conversation-entry")).toBe("ask")
+  expect(wrapper.get('[data-super-message="reply"]').attributes("data-conversation-entry")).toBe("reply")
+  wrapper.get("[data-session-conversation-pane]").element.dispatchEvent(new KeyboardEvent("keydown", { key: "f", ctrlKey: true, bubbles: true, cancelable: true }))
+  await flushPromises()
+  const search = wrapper.get("[data-session-search-bar] input")
+  await search.setValue("needle")
+  await search.trigger("keydown", { key: "Enter" })
+  await flushPromises()
+  expect(wrapper.get("[data-session-search-bar] [role=status]").text()).toMatch(/of 2/)
+})
+
 test("mobile touch user messages expose a one-tap previous-message button without altering desktop actions", async () => {
   const snapshot = room({
     messages: [

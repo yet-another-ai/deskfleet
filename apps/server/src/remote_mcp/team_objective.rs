@@ -177,10 +177,11 @@ async fn reconcile(
     obj: &mut Objective,
     lookup: Option<&Value>,
 ) -> Result<Vec<Value>> {
-    let mut reports = vec![];
-    let mut observed = vec![];
-    for (i, b) in obj.branches.iter_mut().enumerate() {
-        for a in &mut b.attempts {
+    // Fetch exchanges first so availability probes can run concurrently without
+    // changing the sequential blocker / outcome ordering below.
+    let mut rows_by_request = std::collections::HashMap::new();
+    for b in &obj.branches {
+        for a in &b.attempts {
             if lookup
                 .and_then(|q| q["reportId"].as_str())
                 .is_some_and(|id| id != a.request_id)
@@ -200,6 +201,29 @@ async fn reconcile(
             if row.owner_key != owner {
                 return Err(ApiError::forbidden());
             }
+            rows_by_request.insert(a.request_id.clone(), row);
+        }
+    }
+    let probe_rows: Vec<_> = rows_by_request
+        .values()
+        .filter(|row| row.returned && !row.retained)
+        .cloned()
+        .collect();
+    let mut probes =
+        exchanges::probe_available_answers(state, src.team_id, actor, &probe_rows).await?;
+    let mut reports = vec![];
+    let mut observed = vec![];
+    for (i, b) in obj.branches.iter_mut().enumerate() {
+        for a in &mut b.attempts {
+            if lookup
+                .and_then(|q| q["reportId"].as_str())
+                .is_some_and(|id| id != a.request_id)
+            {
+                continue;
+            }
+            let Some(row) = rows_by_request.remove(&a.request_id) else {
+                continue;
+            };
             if row.binding["kind"] != "assignment"
                 || row.binding["recipient"]["machineId"] != a.session_spec.machine_id
             {
@@ -243,7 +267,7 @@ async fn reconcile(
             let conversation_search = lookup.is_some_and(|args| {
                 args["objectiveId"].as_str().is_none() && args["reportId"].as_str().is_none()
             });
-            match exchanges::available_answer(state, src.team_id, actor, &row).await {
+            match probes.remove(&row.id).unwrap_or(Ok(false)) {
                 Ok(true) => {}
                 Ok(false) if lookup.is_some() => continue,
                 Ok(false) => return Err(ApiError::forbidden()),

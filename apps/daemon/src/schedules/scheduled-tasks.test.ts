@@ -18,6 +18,15 @@ function snapshot(id: string, workspaceId = "1"): AgentSnapshot {
     inputs: [], turns: [], runs: [], permissions: [], elicitations: [] }
 }
 
+async function waitUntil(ready: () => boolean | Promise<boolean>, timeoutMs = 2_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  for (;;) {
+    if (await ready()) return
+    if (Date.now() >= deadline) return
+    await new Promise(resolve => setTimeout(resolve, 15))
+  }
+}
+
 async function fixture(t: { after(action: () => unknown): void }) {
   const directory = await mkdtemp(join(tmpdir(), "df-schedules-"))
   t.after(() => rm(directory, { recursive: true, force: true }))
@@ -34,7 +43,11 @@ async function fixture(t: { after(action: () => unknown): void }) {
   const dependencies = {
     now: () => time,
     authorize: async (actor: AgentActor) => { authorizations.push(actor); if (!authorized) throw new Error("Team membership was removed"); return actor },
-    catalog: { native: { snapshot: async () => ({ workspaces: [{ id: "1", worktrees: [{ directories: [{ path: directory }] }] }, { id: "2" }] }) } },
+    catalog: {
+      native: { snapshot: async () => ({ workspaces: [{ id: "1", worktrees: [{ directories: [{ path: directory }] }] }, { id: "2" }] }) },
+      sessionWorktreePreferences: async () => ({ cleanup: { archived: true, keepLocalChanges: "protect" as const } }),
+      inspectSessionWorktreeCleanup: async () => ({ hasCheckouts: true, protected: false, repositories: [] }),
+    },
     providers: { get: (id: string) => { if (id !== "codex") throw new Error("Provider unavailable"); return { id } } },
     agents: {
       journal: {
@@ -76,6 +89,11 @@ async function fixture(t: { after(action: () => unknown): void }) {
           if (["starting", "running"].includes(turn.state)) turn.state = "cancelling"
           for (const listener of listeners) listener({ sessionId: value.session.id, kind: "turn" } as AgentEvent)
           return { sessionId: value.session.id, operationId: params.operationId, commandId: "22" }
+        }
+        if (method === "_deskfleet/session/archive") {
+          const value = snapshots.get(params.sessionId as string)!
+          value.session = { ...value.session, archiveState: "archived", updatedAt: time.toISOString() }
+          return { session: structuredClone(value.session) }
         }
         assert.equal(method, "_deskfleet/input/submit")
         const value = snapshots.get(params.sessionId as string)!
@@ -801,4 +819,88 @@ test("switching targets retires pending scheduled inputs, cancels only scheduled
   const nextRun = await f.scheduler.handle("scheduleRun", { scheduleId: task.id }, actor) as ScheduleRun
   assert.equal(nextRun.state, "running")
   assert.equal(nextRun.sessionId, "4")
+})
+
+test("completed new-Session runs auto-archive when the worktree is clean unless opted out", async t => {
+  const f = await fixture(t)
+  const task = await f.create()
+  assert.equal(task.archiveCompleted, undefined)
+  const run = await f.scheduler.handle("scheduleRun", { scheduleId: task.id }, actor) as ScheduleRun
+  const state = f.snapshots.get(run.sessionId!)!
+  state.inputs[0]!.state = "delivered"
+  state.inputs[0]!.turnId = "30"
+  state.turns.push({
+    id: "30", sessionId: state.session.id, initialInputId: run.inputId!, dispatchCommandId: "20",
+    runGeneration: 1, state: "completed", startedAt: run.startedAt, endedAt: run.startedAt,
+  })
+  f.emit(state.session.id)
+  await waitUntil(() => state.session.archiveState === "archived")
+  assert.equal(state.session.archiveState, "archived")
+  assert.ok(f.calls.some(call => call.method === "_deskfleet/session/archive" && call.params.sessionId === state.session.id))
+
+  const kept = await f.create({ title: "Keep open", archiveCompleted: false })
+  assert.equal(kept.archiveCompleted, false)
+  const keptRun = await f.scheduler.handle("scheduleRun", { scheduleId: kept.id }, actor) as ScheduleRun
+  const keptState = f.snapshots.get(keptRun.sessionId!)!
+  keptState.inputs[0]!.state = "delivered"
+  keptState.inputs[0]!.turnId = "40"
+  keptState.turns.push({
+    id: "40", sessionId: keptState.session.id, initialInputId: keptRun.inputId!, dispatchCommandId: "20",
+    runGeneration: 1, state: "completed", startedAt: keptRun.startedAt, endedAt: keptRun.startedAt,
+  })
+  f.emit(keptState.session.id)
+  await waitUntil(() => f.calls.some(call => call.method === "_deskfleet/session/archive" && call.params.sessionId === keptState.session.id), 200)
+  assert.equal(keptState.session.archiveState, "active")
+
+  const reenabled = await f.scheduler.handle("scheduleUpdate", {
+    scheduleId: kept.id, changes: { archiveCompleted: true },
+  }, actor) as ScheduledTask
+  assert.equal(reenabled.archiveCompleted, undefined)
+  assert.equal((await f.list()).find(item => item.id === kept.id)?.archiveCompleted, undefined)
+})
+
+test("auto-archive waits for later Session follow-up activity", async t => {
+  const f = await fixture(t)
+  const task = await f.create()
+  const run = await f.scheduler.handle("scheduleRun", { scheduleId: task.id }, actor) as ScheduleRun
+  const state = f.snapshots.get(run.sessionId!)!
+  state.inputs[0]!.state = "delivered"
+  state.inputs[0]!.turnId = "30"
+  state.turns.push({
+    id: "30", sessionId: state.session.id, initialInputId: run.inputId!, dispatchCommandId: "20",
+    runGeneration: 1, state: "completed", startedAt: run.startedAt, endedAt: run.startedAt,
+  })
+  state.inputs.push({
+    id: "99", sessionId: state.session.id, submissionCommandId: "21", author: actor,
+    content: [{ type: "text", text: "follow up" }] as never, acceptedSeq: "2", state: "pending",
+    requestedDelivery: "backlog", createdAt: run.startedAt,
+  })
+  f.emit(state.session.id)
+  await waitUntil(() => f.calls.some(call => call.method === "_deskfleet/session/archive" && call.params.sessionId === state.session.id), 200)
+  assert.equal(state.session.archiveState, "active")
+  assert.ok(!f.calls.some(call => call.method === "_deskfleet/session/archive" && call.params.sessionId === state.session.id))
+
+  state.inputs[1]!.state = "delivered"
+  state.inputs[1]!.turnId = "31"
+  state.turns.push({
+    id: "31", sessionId: state.session.id, initialInputId: "99", dispatchCommandId: "21",
+    runGeneration: 1, state: "completed", startedAt: run.startedAt, endedAt: run.startedAt,
+  })
+  f.emit(state.session.id)
+  await waitUntil(() => state.session.archiveState === "archived")
+  assert.equal(state.session.archiveState, "archived")
+  // Wait for durable autoArchived before restore; otherwise the restore emit can
+  // race #markAutoArchived and start another archive. The flag is internal-only
+  // (stripped by scheduleList), so read the on-disk catalog.
+  await waitUntil(async () => {
+    const saved = JSON.parse(await readFile(join(f.directory, "scheduled-tasks.json"), "utf8")) as {
+      tasks: Array<{ id: string; runs: Array<{ id: string; autoArchived?: true }> }>
+    }
+    return saved.tasks.find(item => item.id === task.id)?.runs.find(item => item.id === run.id)?.autoArchived === true
+  })
+
+  state.session = { ...state.session, archiveState: "active" }
+  f.emit(state.session.id)
+  await waitUntil(() => state.session.archiveState === "archived", 200)
+  assert.equal(state.session.archiveState, "active", "restore must not be undone by scheduled auto-archive")
 })
