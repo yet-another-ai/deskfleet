@@ -738,6 +738,78 @@ test("due tick runs directory siblings one at a time so a finished Session clear
   assert.equal(f.calls.filter(call => call.method === "_deskfleet/session/create").length, 2)
 })
 
+test("due tick waits for an active directory turn before claiming the next sibling", async t => {
+  const f = await fixture(t)
+  let releaseTurn!: () => void
+  const turnGate = new Promise<void>(resolve => { releaseTurn = resolve })
+  let gatedFirstTurn = false
+  const agents = f.dependencies.agents as {
+    handle: (method: string, params: Record<string, unknown>, actor: AgentActor) => Promise<unknown>
+  }
+  const originalHandle = agents.handle.bind(agents)
+  agents.handle = async (method, params, handleActor) => {
+    const result = await originalHandle(method, params, handleActor)
+    if (method === "_deskfleet/input/submit") {
+      const state = f.snapshots.get(params.sessionId as string)!
+      const submitted = state.inputs.at(-1)!
+      submitted.state = "delivered"
+      if (!gatedFirstTurn) {
+        gatedFirstTurn = true
+        state.turns.push({
+          id: "turn-active", sessionId: state.session.id, initialInputId: submitted.id,
+          dispatchCommandId: "1", runGeneration: 1, state: "running", startedAt: "2026-10-26T00:05:00Z",
+        })
+        void turnGate.then(() => {
+          const turn = state.turns[0]!
+          turn.state = "completed"
+          turn.endedAt = "2026-10-26T00:05:01Z"
+        })
+      }
+    }
+    return result
+  }
+  await f.create({ title: "First" })
+  await f.create({ title: "Second" })
+  f.setTime("2026-10-26T00:05:00Z")
+  const pass = f.scheduler.tick()
+  await until(async () => {
+    const listed = await f.list()
+    return listed.find(task => task.title === "First")?.lastRun?.state === "running"
+  }, "first schedule running")
+  assert.equal((await f.list()).find(task => task.title === "Second")?.runs.length ?? 0, 0)
+  releaseTurn()
+  await pass
+  const listed = await f.list()
+  const first = listed.find(task => task.title === "First")!
+  const second = listed.find(task => task.title === "Second")!
+  assert.ok(first.lastRun, "first run must exist")
+  assert.equal(second.lastRun?.state, "running", second.lastRun?.error)
+  assert.equal(f.calls.filter(call => call.method === "_deskfleet/session/create").length, 2)
+})
+
+test("due tick defers directory work while another Session is busy without consuming nextRunAt", async t => {
+  const f = await fixture(t)
+  const busy = snapshot("busy-ext")
+  busy.turns.push({
+    id: "turn-ext", sessionId: "busy-ext", initialInputId: "user-1", dispatchCommandId: "1",
+    runGeneration: 1, state: "running", startedAt: "2026-10-26T00:00:00Z",
+  })
+  f.snapshots.set("busy-ext", busy)
+  const task = await f.create()
+  const due = task.nextRunAt!
+  f.setTime("2026-10-26T00:05:00Z")
+  await f.scheduler.tick()
+  const blocked = await f.list()
+  assert.equal(blocked[0]!.runs.length, 0)
+  assert.equal(blocked[0]!.nextRunAt, due)
+  busy.turns[0]!.state = "completed"
+  busy.turns[0]!.endedAt = "2026-10-26T00:05:00Z"
+  await f.scheduler.tick()
+  const listed = await f.list()
+  assert.equal(listed[0]!.lastRun?.state, "running", listed[0]!.lastRun?.error)
+  assert.equal(listed[0]!.lastRun?.scheduledFor, due)
+})
+
 test("due tick freezes misfire grace at observation time across serial dispatch", async t => {
   const f = await fixture(t)
   const agents = f.dependencies.agents as {

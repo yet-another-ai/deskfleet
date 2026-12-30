@@ -12,9 +12,15 @@ import {
 import {
   directoryConflictError, findBusyDirectoryConflicts, isDirectoryConflictError, withDispatchReservation,
 } from "../mcp/conflict-guard.ts"
+import { summarizeSessionSnapshot } from "../mcp/telemetry.ts"
 import { DEFAULT_MISFIRE_GRACE_MS, isMissedScheduleDeadline, nextScheduleTime } from "./time.ts"
 import { resolveWorktreeSources } from "../worktrees/session-worktrees.ts"
 import { buildHostedReport, hostedSubscription, notificationPolicy, reportInstructions, type HostedReport } from "./hosted-reports.ts"
+
+const sleep = (ms: number) => new Promise<void>(resolve => {
+  const timer = setTimeout(resolve, ms)
+  timer.unref()
+})
 
 interface StoredRun extends ScheduleRun {
   createOperationId: string
@@ -684,6 +690,22 @@ export class ScheduledTasks {
     this.#timer.unref()
   }
 
+  /**
+   * Wait until a directory Session has no active turn. ACP turns stay busy after `#run`
+   * returns; pending-input-only busy (common in fixture backends) is left to the conflict
+   * deferral path so single-task ticks do not hang.
+   */
+  async #awaitDirectoryActiveTurnClear(sessionId: string): Promise<void> {
+    while (!this.#closed) {
+      try {
+        if (!summarizeSessionSnapshot(await this.#dependencies.agents.journal.read(sessionId)).activeTurnId) return
+      } catch {
+        return
+      }
+      await sleep(20)
+    }
+  }
+
   /** Public for deterministic clock tests; the daemon normally drives this with its own timer. */
   async tick(): Promise<void> {
     if (this.#closed) return
@@ -700,12 +722,38 @@ export class ScheduledTasks {
       // Snapshot due IDs up front. Directory conflict guards need each prior claim to settle
       // before the next sibling is considered; freeze grace against this observation clock so
       // serial authorize/create/submit latency cannot mark later siblings as missed.
-      const due = this.#tasks
+      let queue = this.#tasks
         .filter(task => task.enabled && task.nextRunAt && Date.parse(task.nextRunAt) <= observedAt.getTime())
         .map(task => ({ id: task.id, scheduledFor: task.nextRunAt! }))
-      for (const { id, scheduledFor } of due) {
-        await this.#track(this.#run(id, undefined, scheduledFor, undefined, observedAt))
-          .catch(error => console.error("Scheduled task dispatch failed", message(error)))
+      // Directory siblings may defer while a prior Session still holds the Workspace. Retry
+      // deferred dues in the same pass after each successful claim clears its active turn.
+      while (queue.length && !this.#closed) {
+        const deferred: typeof queue = []
+        let progressed = false
+        for (const { id, scheduledFor } of queue) {
+          const current = this.#tasks.find(item => item.id === id)
+          if (!current?.enabled || current.nextRunAt !== scheduledFor) continue
+          const result = await this.#track(this.#run(id, undefined, scheduledFor, undefined, observedAt))
+            .catch(error => {
+              console.error("Scheduled task dispatch failed", message(error))
+              return undefined
+            })
+          if (!result) {
+            deferred.push({ id, scheduledFor })
+            continue
+          }
+          progressed = true
+          if (
+            result.sessionId
+            && result.state === "running"
+            && current.target.kind === "new"
+            && current.target.context === "directory"
+          ) {
+            await this.#awaitDirectoryActiveTurnClear(result.sessionId)
+          }
+        }
+        if (!deferred.length || !progressed) break
+        queue = deferred
       }
     } finally {
       this.#ticking = false
@@ -865,6 +913,9 @@ export class ScheduledTasks {
       }
       const { blocking, retained } = await this.#overlap(task)
       const conflict = blocking ? undefined : await this.#directoryConflict(tasks, task)
+      // Automatic ticks keep the due occurrence when the Workspace is busy so a later
+      // pass (or the idle wait inside tick) can dispatch it instead of consuming it as skipped.
+      if (conflict && scheduledFor) return undefined
       const skipReason = blocking
         ? "The previous scheduled input is still active"
         : conflict?.message

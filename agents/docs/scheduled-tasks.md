@@ -77,15 +77,19 @@ block subsequent occurrences, and runs from a previous target never block a
 newly selected target. New directory-context Sessions consult the shared
 busy-directory conflict guard and MCP dispatch reservation before create,
 and also treat sibling schedules that already claimed the same Workspace
-(before their Session is busy) as conflicts. A colliding directory Session or
-in-flight create records a skipped conflict entry (including late races after
-claim) instead of starting concurrent directory work or marking the run failed.
-Automatic ticks process due tasks one at a time so a just-finished directory
-sibling can clear before the next due claim is evaluated. While a tick pass is
-active overlapping `tick()` callers await that pass (re-armed timers do not start
-a second claim pass), and misfire grace for that pass is judged against the
-observation clock at tick start so serial dispatch latency does not mark later
-siblings as missed.
+(before their Session is busy) as conflicts. A manual Run now that collides with
+a busy directory Session or in-flight create records a skipped conflict entry
+(including late races after claim) instead of starting concurrent directory work
+or marking the run failed. Automatic ticks defer the due occurrence when the
+Workspace is busy — they leave `nextRunAt` unchanged so a later pass can dispatch
+it — and after each successful directory create/submit they wait until that
+Session's active turn clears before evaluating the next due claim, retrying any
+deferred siblings in the same tick pass. That lets ACP turns that stay busy after
+`#run` returns serialize siblings without consuming occurrences as skipped
+conflicts. While a tick pass is active overlapping `tick()` callers await that
+pass (re-armed timers do not start a second claim pass), and misfire grace for
+that pass is judged against the observation clock at tick start so serial
+dispatch latency does not mark later siblings as missed.
 Once a Session finishes archiving, its retained inputs no longer block later
 occurrences. Restoring it makes any still-pending input on the current target
 count toward overlap again. A Session still closing during archive continues to
