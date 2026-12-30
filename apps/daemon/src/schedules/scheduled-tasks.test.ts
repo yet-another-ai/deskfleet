@@ -18,6 +18,15 @@ function snapshot(id: string, workspaceId = "1"): AgentSnapshot {
     inputs: [], turns: [], runs: [], permissions: [], elicitations: [] }
 }
 
+async function waitUntil(ready: () => boolean, timeoutMs = 2_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  for (;;) {
+    if (ready()) return
+    if (Date.now() >= deadline) return
+    await new Promise(resolve => setTimeout(resolve, 15))
+  }
+}
+
 async function fixture(t: { after(action: () => unknown): void }) {
   const directory = await mkdtemp(join(tmpdir(), "df-schedules-"))
   t.after(() => rm(directory, { recursive: true, force: true }))
@@ -825,7 +834,7 @@ test("completed new-Session runs auto-archive when the worktree is clean unless 
     runGeneration: 1, state: "completed", startedAt: run.startedAt, endedAt: run.startedAt,
   })
   f.emit(state.session.id)
-  await new Promise(resolve => setTimeout(resolve, 50))
+  await waitUntil(() => state.session.archiveState === "archived")
   assert.equal(state.session.archiveState, "archived")
   assert.ok(f.calls.some(call => call.method === "_deskfleet/session/archive" && call.params.sessionId === state.session.id))
 
@@ -840,7 +849,7 @@ test("completed new-Session runs auto-archive when the worktree is clean unless 
     runGeneration: 1, state: "completed", startedAt: keptRun.startedAt, endedAt: keptRun.startedAt,
   })
   f.emit(keptState.session.id)
-  await new Promise(resolve => setTimeout(resolve, 50))
+  await waitUntil(() => f.calls.some(call => call.method === "_deskfleet/session/archive" && call.params.sessionId === keptState.session.id), 200)
   assert.equal(keptState.session.archiveState, "active")
 
   const reenabled = await f.scheduler.handle("scheduleUpdate", {
@@ -867,7 +876,7 @@ test("auto-archive waits for later Session follow-up activity", async t => {
     requestedDelivery: "backlog", createdAt: run.startedAt,
   })
   f.emit(state.session.id)
-  await new Promise(resolve => setTimeout(resolve, 50))
+  await waitUntil(() => f.calls.some(call => call.method === "_deskfleet/session/archive" && call.params.sessionId === state.session.id), 200)
   assert.equal(state.session.archiveState, "active")
   assert.ok(!f.calls.some(call => call.method === "_deskfleet/session/archive" && call.params.sessionId === state.session.id))
 
@@ -878,11 +887,11 @@ test("auto-archive waits for later Session follow-up activity", async t => {
     runGeneration: 1, state: "completed", startedAt: run.startedAt, endedAt: run.startedAt,
   })
   f.emit(state.session.id)
-  await new Promise(resolve => setTimeout(resolve, 50))
+  await waitUntil(() => state.session.archiveState === "archived")
   assert.equal(state.session.archiveState, "archived")
 
   state.session = { ...state.session, archiveState: "active" }
   f.emit(state.session.id)
-  await new Promise(resolve => setTimeout(resolve, 50))
+  await waitUntil(() => state.session.archiveState === "archived", 200)
   assert.equal(state.session.archiveState, "active", "restore must not be undone by scheduled auto-archive")
 })
