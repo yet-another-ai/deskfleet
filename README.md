@@ -299,7 +299,7 @@ mise run spec:test
 
 To run individual Cargo commands without shell activation, prefix with `mise exec --` (for example, `mise exec -- cargo test --workspace --locked`).
 
-Repository-local agent skills (`rust-skills`, `stop-that-shit`, `stss`, `i-have-adhd`, `create-pr-with-evidence-skill`, `modern-web-guidance`, `vueuse-functions`) live in `.agents/skills/` and are tracked alongside `apm.yml` and `apm.lock.yaml`. Restore them with:
+Repository-local agent skills (`rust-skills`, `stop-that-shit`, `stss`, `i-have-adhd`, `issue-swarm`, `pr`, `modern-web-guidance`, `vueuse-functions`) live in `.agents/skills/` and are tracked alongside `apm.yml` and `apm.lock.yaml`. Restore them with:
 
 ```sh
 mise run skills:install

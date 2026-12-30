@@ -456,6 +456,31 @@ dependencies:
     .agents/skills/modern-web-guidance/guides/webmcp/agentic-javascript-tools.md: sha256:cb5500844c63ee8cf869c33493d3965515a6236df6482daf449abfa74cdcb22d
     .agents/skills/modern-web-guidance/guides/webmcp/webmcp.md: sha256:ed20a7cb5bb400b186e234ec0f4ffa0d923ded078447777ff42499cce902afa9
   content_hash: sha256:a5541172ae1110a7f97c5bbe6ae9dbaa747c2b33cbfbeafbb2a7873797e6f530
+- repo_url: lemonnekogh/skills
+  materialization_repo_url: LemonNekoGH/skills
+  name: lemonneko-skills
+  host: github.com
+  resolved_commit: cface3b0cf83041635ed5b642e7e6229a399ddae
+  resolved_ref: cface3b0cf83041635ed5b642e7e6229a399ddae
+  version: 1.0.0
+  package_type: apm_package
+  deployed_files:
+  - .agents/skills/issue-swarm
+  - .agents/skills/issue-swarm/SKILL.md
+  - .agents/skills/issue-swarm/agents/openai.yaml
+  - .agents/skills/pr
+  - .agents/skills/pr/SKILL.md
+  - .agents/skills/pr/agents/openai.yaml
+  deployed_file_hashes:
+    .agents/skills/issue-swarm/SKILL.md: sha256:0988a8a44cfccc261951bee5ea2450dfcf1cb9a6b6b4ae5b0933c3f65a820acf
+    .agents/skills/issue-swarm/agents/openai.yaml: sha256:0f9aefd1de34eff94c9fbf59b06d2eb2ce07644285eae9f59de8dd08a49b24e2
+    .agents/skills/pr/SKILL.md: sha256:8978b440b385b00b61837b37930174cd34e17c3226123b69423aa1aed877742e
+    .agents/skills/pr/agents/openai.yaml: sha256:cdafeb9cb56413a3976af48a9bb357bffd82327483cf0df273c77f0416c1a621
+  content_hash: sha256:915e989fc9b2f04d803af850c961087531f2b4ec3bde7145ef6b31a737735620
+  skill_subset:
+  - issue-swarm
+  - pr
+  declared_license: MIT
 - repo_url: lennney/stop-that-shit
   name: stop-that-shit
   host: github.com
@@ -1073,27 +1098,6 @@ dependencies:
     .agents/skills/rust-skills/rules/unsafe-safety-comment.md: sha256:4892500c59f446eb8031fcf2cc98bf64f3323276abee0355409f4af53cbdcaab
     .agents/skills/rust-skills/rules/unsafe-send-sync-manual.md: sha256:106ca8ba1843ec8dfe9658c5db41fd99d106bcf2b8b4ece41e8db1dd347372f2
   content_hash: sha256:b0a055da7be8a53d7e9a15fa84ea7371d8564a7498f0a531aecf16b75213ee72
-- repo_url: luoling8192/create-pr-with-evidence-skill
-  name: create-pr-with-evidence
-  host: github.com
-  resolved_commit: ae59b8b557e1df061d9c5ee6c4d56d672f1f2aa6
-  resolved_ref: ae59b8b557e1df061d9c5ee6c4d56d672f1f2aa6
-  version: unknown
-  package_type: claude_skill
-  deployed_files:
-  - .agents/skills/create-pr-with-evidence-skill
-  - .agents/skills/create-pr-with-evidence-skill/LICENSE
-  - .agents/skills/create-pr-with-evidence-skill/README.md
-  - .agents/skills/create-pr-with-evidence-skill/SKILL.md
-  - .agents/skills/create-pr-with-evidence-skill/agents/openai.yaml
-  - .agents/skills/create-pr-with-evidence-skill/references/pr-body.md
-  deployed_file_hashes:
-    .agents/skills/create-pr-with-evidence-skill/LICENSE: sha256:a075e1a135cb05d250bba7292bc713192a494b90347eb41b9d63e7c1a9724d5f
-    .agents/skills/create-pr-with-evidence-skill/README.md: sha256:4c705ec6f9a19a5502a061fbba7a837c6792cf49a06cdaadfc91b8d42435038f
-    .agents/skills/create-pr-with-evidence-skill/SKILL.md: sha256:6def1b815322fb4b4cb0c3df2dfa2c6425e1fe6cc8c5e7341fbd5d0a04a6e7e0
-    .agents/skills/create-pr-with-evidence-skill/agents/openai.yaml: sha256:7bfe8e22a250cc7881a5ea34988dcee0947ffa793b99b16b5fa577e43816250d
-    .agents/skills/create-pr-with-evidence-skill/references/pr-body.md: sha256:7836e9abe91bdca10ca5625c825003200a5cdd08052d4fd470ce0c55cc7a7e8d
-  content_hash: sha256:1e41687d4ccb56066f12548ddcc942cf03ad6f9345cee3ebb2d8c00d1c34acab
 - repo_url: vueuse/skills
   name: d016d5f8f4816002
   host: github.com
@@ -1652,60 +1656,6 @@ dependencies:
 deployments:
 - kind: project-relative
   target: agent-skills
-  value: .agents/skills/create-pr-with-evidence-skill
-  runtime: null
-  scope: project
-  owners:
-  - luoling8192/create-pr-with-evidence-skill
-  active_owner: luoling8192/create-pr-with-evidence-skill
-  content_hash: null
-- kind: project-relative
-  target: agent-skills
-  value: .agents/skills/create-pr-with-evidence-skill/LICENSE
-  runtime: null
-  scope: project
-  owners:
-  - luoling8192/create-pr-with-evidence-skill
-  active_owner: luoling8192/create-pr-with-evidence-skill
-  content_hash: sha256:a075e1a135cb05d250bba7292bc713192a494b90347eb41b9d63e7c1a9724d5f
-- kind: project-relative
-  target: agent-skills
-  value: .agents/skills/create-pr-with-evidence-skill/README.md
-  runtime: null
-  scope: project
-  owners:
-  - luoling8192/create-pr-with-evidence-skill
-  active_owner: luoling8192/create-pr-with-evidence-skill
-  content_hash: sha256:4c705ec6f9a19a5502a061fbba7a837c6792cf49a06cdaadfc91b8d42435038f
-- kind: project-relative
-  target: agent-skills
-  value: .agents/skills/create-pr-with-evidence-skill/SKILL.md
-  runtime: null
-  scope: project
-  owners:
-  - luoling8192/create-pr-with-evidence-skill
-  active_owner: luoling8192/create-pr-with-evidence-skill
-  content_hash: sha256:6def1b815322fb4b4cb0c3df2dfa2c6425e1fe6cc8c5e7341fbd5d0a04a6e7e0
-- kind: project-relative
-  target: agent-skills
-  value: .agents/skills/create-pr-with-evidence-skill/agents/openai.yaml
-  runtime: null
-  scope: project
-  owners:
-  - luoling8192/create-pr-with-evidence-skill
-  active_owner: luoling8192/create-pr-with-evidence-skill
-  content_hash: sha256:7bfe8e22a250cc7881a5ea34988dcee0947ffa793b99b16b5fa577e43816250d
-- kind: project-relative
-  target: agent-skills
-  value: .agents/skills/create-pr-with-evidence-skill/references/pr-body.md
-  runtime: null
-  scope: project
-  owners:
-  - luoling8192/create-pr-with-evidence-skill
-  active_owner: luoling8192/create-pr-with-evidence-skill
-  content_hash: sha256:7836e9abe91bdca10ca5625c825003200a5cdd08052d4fd470ce0c55cc7a7e8d
-- kind: project-relative
-  target: agent-skills
   value: .agents/skills/i-have-adhd
   runtime: null
   scope: project
@@ -1740,6 +1690,33 @@ deployments:
   - ayghri/i-have-adhd/skills/i-have-adhd
   active_owner: ayghri/i-have-adhd/skills/i-have-adhd
   content_hash: sha256:2c51291283dcefdca43ca6b0c08172f225c7c26a9783ec444d6bdfa51ca96f8f
+- kind: project-relative
+  target: agent-skills
+  value: .agents/skills/issue-swarm
+  runtime: null
+  scope: project
+  owners:
+  - lemonnekogh/skills
+  active_owner: lemonnekogh/skills
+  content_hash: null
+- kind: project-relative
+  target: agent-skills
+  value: .agents/skills/issue-swarm/SKILL.md
+  runtime: null
+  scope: project
+  owners:
+  - lemonnekogh/skills
+  active_owner: lemonnekogh/skills
+  content_hash: sha256:0988a8a44cfccc261951bee5ea2450dfcf1cb9a6b6b4ae5b0933c3f65a820acf
+- kind: project-relative
+  target: agent-skills
+  value: .agents/skills/issue-swarm/agents/openai.yaml
+  runtime: null
+  scope: project
+  owners:
+  - lemonnekogh/skills
+  active_owner: lemonnekogh/skills
+  content_hash: sha256:0f9aefd1de34eff94c9fbf59b06d2eb2ce07644285eae9f59de8dd08a49b24e2
 - kind: project-relative
   target: agent-skills
   value: .agents/skills/modern-web-guidance
@@ -3648,6 +3625,33 @@ deployments:
   - googlechrome/modern-web-guidance/skills/modern-web-guidance
   active_owner: googlechrome/modern-web-guidance/skills/modern-web-guidance
   content_hash: sha256:ed20a7cb5bb400b186e234ec0f4ffa0d923ded078447777ff42499cce902afa9
+- kind: project-relative
+  target: agent-skills
+  value: .agents/skills/pr
+  runtime: null
+  scope: project
+  owners:
+  - lemonnekogh/skills
+  active_owner: lemonnekogh/skills
+  content_hash: null
+- kind: project-relative
+  target: agent-skills
+  value: .agents/skills/pr/SKILL.md
+  runtime: null
+  scope: project
+  owners:
+  - lemonnekogh/skills
+  active_owner: lemonnekogh/skills
+  content_hash: sha256:8978b440b385b00b61837b37930174cd34e17c3226123b69423aa1aed877742e
+- kind: project-relative
+  target: agent-skills
+  value: .agents/skills/pr/agents/openai.yaml
+  runtime: null
+  scope: project
+  owners:
+  - lemonnekogh/skills
+  active_owner: lemonnekogh/skills
+  content_hash: sha256:cdafeb9cb56413a3976af48a9bb357bffd82327483cf0df273c77f0416c1a621
 - kind: project-relative
   target: agent-skills
   value: .agents/skills/rust-skills

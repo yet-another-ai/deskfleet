@@ -1,0 +1,4 @@
+interface:
+  display_name: "Concise PR"
+  short_description: "Create, update, and cold-review concise, self-contained GitHub PRs with gh --attach media, verified Mermaid, and non-CI-only verification."
+  default_prompt: "Use $pr to create, update, or cold-review a concise, self-contained GitHub PR with a plain jargon-free title, minimal-information body, non-CI-only verification notes, verified Mermaid if needed, and gh --attach media."
