@@ -804,6 +804,51 @@ test("restart preserves a directory deferredHold past misfire grace", async t =>
   assert.equal(listed[0]!.nextRunAt, due)
 })
 
+test("retargeting clears deferredHold so a past-grace due is recorded as missed", async t => {
+  const f = await fixture(t)
+  execFileSync("git", ["-C", f.directory, "init", "-b", "main"])
+  execFileSync("git", ["-C", f.directory, "-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-m", "fixture", "--allow-empty", "--no-gpg-sign"])
+  const busy = snapshot("busy-retarget")
+  busy.turns.push({
+    id: "turn-retarget", sessionId: "busy-retarget", initialInputId: "user-1", dispatchCommandId: "1",
+    runGeneration: 1, state: "running", startedAt: "2026-10-26T00:00:00Z",
+  })
+  f.snapshots.set("busy-retarget", busy)
+  const task = await f.create()
+  const due = task.nextRunAt!
+  f.setTime("2026-10-26T00:05:00Z")
+  await f.scheduler.tick()
+  assert.equal((await f.list())[0]!.nextRunAt, due)
+  await f.scheduler.handle("scheduleUpdate", {
+    scheduleId: task.id,
+    changes: { target: { kind: "new", provider: "codex", context: "worktree", baseBranch: "main" } },
+  }, actor)
+  f.setTime("2026-10-26T00:20:00Z")
+  await f.scheduler.tick()
+  const listed = await f.list()
+  assert.ok(listed[0]!.runs.some(run => run.state === "skipped" && run.error?.includes("Missed schedule deadline")))
+  assert.notEqual(listed[0]!.nextRunAt, due)
+})
+
+test("restart drops deferredHold that no longer targets a directory Session", async t => {
+  const f = await fixture(t)
+  const task = await f.create()
+  const due = task.nextRunAt!
+  await f.scheduler.close()
+  const path = join(f.directory, "scheduled-tasks.json")
+  const saved = JSON.parse(await readFile(path, "utf8"))
+  saved.tasks[0].deferredHold = due
+  saved.tasks[0].target = { kind: "new", provider: "codex", context: "worktree", baseBranch: "main" }
+  await writeFile(path, JSON.stringify(saved))
+  f.setTime("2026-10-26T00:20:00Z")
+  const reopened = new ScheduledTasks(f.directory, f.dependencies)
+  t.after(() => reopened.close())
+  await reopened.init()
+  const listed = await reopened.handle("scheduleList", {}, actor) as ScheduledTask[]
+  assert.ok(listed[0]!.runs.some(run => run.state === "skipped" && run.error?.includes("Missed schedule deadline")))
+  assert.notEqual(listed[0]!.nextRunAt, due)
+})
+
 test("manual directory conflict skip keeps an automatic deferredHold on the same nextRunAt", async t => {
   const f = await fixture(t)
   const busy = snapshot("busy-manual-hold")

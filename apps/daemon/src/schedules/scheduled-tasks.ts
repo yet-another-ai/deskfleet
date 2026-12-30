@@ -127,6 +127,15 @@ function targetKindOf(task: Pick<StoredTask, "target">): "worktree" | "directory
   return task.target.kind === "existing" ? "existing" : task.target.context
 }
 
+/** Directory holds only apply to new directory Sessions still due for that held deadline. */
+function directoryHoldActive(task: Pick<StoredTask, "target" | "nextRunAt" | "deferredHold">, scheduledFor?: string): boolean {
+  const due = scheduledFor ?? task.nextRunAt
+  return task.target.kind === "new"
+    && task.target.context === "directory"
+    && due !== undefined
+    && task.deferredHold === due
+}
+
 function runMatchesTarget(task: StoredTask, run: StoredRun): boolean {
   if (run.state === "claimed") return (run.scheduleVersion ?? 1) >= (task.targetVersion ?? 1)
   return task.target.kind === "existing"
@@ -244,8 +253,10 @@ export class ScheduledTasks {
         else {
           const dueMs = Date.parse(task.nextRunAt)
           if (!Number.isFinite(dueMs)) throw new Error("Invalid saved schedule next run")
+          // Drop stale holds that no longer apply to a directory Session target.
+          if (task.deferredHold !== undefined && !directoryHoldActive(task)) delete task.deferredHold
           // A directory hold past grace stays due until the Workspace can accept it.
-          if (task.deferredHold !== task.nextRunAt && isMissedScheduleDeadline(dueMs, now.getTime(), graceMs)) {
+          if (!directoryHoldActive(task) && isMissedScheduleDeadline(dueMs, now.getTime(), graceMs)) {
             delete task.deferredHold
             await this.#recordMissedDeadline(task, task.nextRunAt, nowIso, startupEvents)
           }
@@ -662,9 +673,10 @@ export class ScheduledTasks {
       if (targetChanged) task.targetVersion = nextVersion
       // scheduleInput omits false YOLO; drop a previously saved flag when disabled.
       if (!input.yolo) delete task.yolo
+      // Holds are directory-admission state; retargeting or rescheduling invalidates them.
+      if (targetChanged || reschedule) delete task.deferredHold
       if (reschedule) {
         task.nextRunAt = input.enabled ? nextScheduleTime(input.trigger, this.#now()) : undefined
-        delete task.deferredHold
       }
       const result = publicTask(task)
       if (operationId) {
@@ -928,7 +940,7 @@ export class ScheduledTasks {
       const conflict = blocking ? undefined : await this.#directoryConflict(tasks, task)
       // Defer automatic dues on a busy Workspace before misfire can consume them.
       if (conflict && scheduledFor) {
-        if (task.deferredHold !== scheduledFor) {
+        if (!directoryHoldActive(task, scheduledFor)) {
           task.deferredHold = scheduledFor
           await this.#save(tasks, receipts, pendingEvents, { publicChanged: false })
         }
@@ -938,7 +950,7 @@ export class ScheduledTasks {
       // A deadline already held for a busy directory Workspace stays eligible until it can run.
       if (
         scheduledFor
-        && task.deferredHold !== scheduledFor
+        && !directoryHoldActive(task, scheduledFor)
         && isMissedScheduleDeadline(Date.parse(scheduledFor), graceClock.getTime(), this.#misfireGraceMs())
       ) {
         delete task.deferredHold
@@ -963,7 +975,7 @@ export class ScheduledTasks {
       // prolonged outage independently of the normal 50-run history.
       this.#rotateRuns(task, run, retained)
       // Manual conflict skips must not drop an automatic directory hold on the same nextRunAt.
-      if (!(skipReason && !scheduledFor && task.deferredHold && task.deferredHold === task.nextRunAt)) {
+      if (!(skipReason && !scheduledFor && directoryHoldActive(task))) {
         delete task.deferredHold
       }
       if (scheduledFor) task.nextRunAt = nextScheduleTime(task.trigger, this.#now())
