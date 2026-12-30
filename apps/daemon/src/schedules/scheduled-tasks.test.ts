@@ -738,7 +738,7 @@ test("due tick runs directory siblings one at a time so a finished Session clear
   assert.equal(f.calls.filter(call => call.method === "_deskfleet/session/create").length, 2)
 })
 
-test("due tick waits for an active directory turn before claiming the next sibling", async t => {
+test("due tick defers a sibling while an active directory turn holds the Workspace, then retries after start()", async t => {
   const f = await fixture(t)
   let releaseTurn!: () => void
   const turnGate = new Promise<void>(resolve => { releaseTurn = resolve })
@@ -763,6 +763,7 @@ test("due tick waits for an active directory turn before claiming the next sibli
           const turn = state.turns[0]!
           turn.state = "completed"
           turn.endedAt = "2026-10-26T00:05:01Z"
+          f.emit(state.session.id)
         })
       }
     }
@@ -771,19 +772,17 @@ test("due tick waits for an active directory turn before claiming the next sibli
   await f.create({ title: "First" })
   await f.create({ title: "Second" })
   f.setTime("2026-10-26T00:05:00Z")
-  const pass = f.scheduler.tick()
+  f.scheduler.start()
   await until(async () => {
     const listed = await f.list()
     return listed.find(task => task.title === "First")?.lastRun?.state === "running"
   }, "first schedule running")
   assert.equal((await f.list()).find(task => task.title === "Second")?.runs.length ?? 0, 0)
   releaseTurn()
-  await pass
-  const listed = await f.list()
-  const first = listed.find(task => task.title === "First")!
-  const second = listed.find(task => task.title === "Second")!
-  assert.ok(first.lastRun, "first run must exist")
-  assert.equal(second.lastRun?.state, "running", second.lastRun?.error)
+  await until(async () => {
+    const listed = await f.list()
+    return listed.find(task => task.title === "Second")?.lastRun?.state === "running"
+  }, "second schedule after turn clear")
   assert.equal(f.calls.filter(call => call.method === "_deskfleet/session/create").length, 2)
 })
 
@@ -802,12 +801,19 @@ test("due tick defers directory work while another Session is busy without consu
   const blocked = await f.list()
   assert.equal(blocked[0]!.runs.length, 0)
   assert.equal(blocked[0]!.nextRunAt, due)
+  // Past grace while still deferred must not record a missed run.
+  f.setTime("2026-10-26T00:20:00Z")
+  await f.scheduler.tick()
+  const stillDeferred = await f.list()
+  assert.equal(stillDeferred[0]!.runs.length, 0)
+  assert.equal(stillDeferred[0]!.nextRunAt, due)
   busy.turns[0]!.state = "completed"
-  busy.turns[0]!.endedAt = "2026-10-26T00:05:00Z"
+  busy.turns[0]!.endedAt = "2026-10-26T00:20:00Z"
   await f.scheduler.tick()
   const listed = await f.list()
   assert.equal(listed[0]!.lastRun?.state, "running", listed[0]!.lastRun?.error)
   assert.equal(listed[0]!.lastRun?.scheduledFor, due)
+  assert.ok(!listed[0]!.runs.some(run => run.error?.includes("Missed schedule deadline")))
 })
 
 test("due tick freezes misfire grace at observation time across serial dispatch", async t => {

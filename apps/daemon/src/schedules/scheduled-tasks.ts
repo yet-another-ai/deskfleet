@@ -12,15 +12,13 @@ import {
 import {
   directoryConflictError, findBusyDirectoryConflicts, isDirectoryConflictError, withDispatchReservation,
 } from "../mcp/conflict-guard.ts"
-import { summarizeSessionSnapshot } from "../mcp/telemetry.ts"
 import { DEFAULT_MISFIRE_GRACE_MS, isMissedScheduleDeadline, nextScheduleTime } from "./time.ts"
 import { resolveWorktreeSources } from "../worktrees/session-worktrees.ts"
 import { buildHostedReport, hostedSubscription, notificationPolicy, reportInstructions, type HostedReport } from "./hosted-reports.ts"
 
-const sleep = (ms: number) => new Promise<void>(resolve => {
-  const timer = setTimeout(resolve, ms)
-  timer.unref()
-})
+/** Backoff while automatic dues stay deferred on a busy directory Workspace. */
+const DIRECTORY_DEFER_RETRY_MIN_MS = 250
+const DIRECTORY_DEFER_RETRY_MAX_MS = 5_000
 
 interface StoredRun extends ScheduleRun {
   createOperationId: string
@@ -38,6 +36,11 @@ interface StoredTask extends Omit<ScheduledTask, "lastRun" | "runs"> {
   subscription?: string
   version?: number
   targetVersion?: number
+  /**
+   * Automatic `nextRunAt` held while a directory Workspace was busy. Survives past
+   * misfire grace so the occurrence still runs once the Workspace clears.
+   */
+  deferredHold?: string
   runs: StoredRun[]
 }
 interface Dependencies {
@@ -150,6 +153,7 @@ export class ScheduledTasks {
   #started = false
   #ticking = false
   #tickPass: Promise<void> | undefined
+  #directoryDeferRetryMs = 0
   #closed = false
 
   constructor(directory: string, dependencies: Dependencies) {
@@ -656,7 +660,10 @@ export class ScheduledTasks {
       if (targetChanged) task.targetVersion = nextVersion
       // scheduleInput omits false YOLO; drop a previously saved flag when disabled.
       if (!input.yolo) delete task.yolo
-      if (reschedule) task.nextRunAt = input.enabled ? nextScheduleTime(input.trigger, this.#now()) : undefined
+      if (reschedule) {
+        task.nextRunAt = input.enabled ? nextScheduleTime(input.trigger, this.#now()) : undefined
+        delete task.deferredHold
+      }
       const result = publicTask(task)
       if (operationId) {
         receipts.push({ operationId, method: "scheduleUpdate", actorUserId: owner.userId!, paramsHash, scheduleId: task.id, status: "completed", result, createdAt: now })
@@ -683,37 +690,16 @@ export class ScheduledTasks {
     clearTimeout(this.#timer)
     this.#timer = undefined
     if (!this.#started || this.#closed) return
+    const now = this.#now().getTime()
     const next = this.#tasks.filter(task => task.enabled && task.nextRunAt).map(task => Date.parse(task.nextRunAt!))
     if (!next.length) return
-    const delay = Math.max(10, Math.min(60_000, Math.min(...next) - this.#now().getTime()))
+    const soonest = Math.min(...next)
+    // Overdue dues that stayed deferred on a busy Workspace must not spin every 10ms.
+    const delay = soonest <= now && this.#directoryDeferRetryMs > 0
+      ? this.#directoryDeferRetryMs
+      : Math.max(10, Math.min(60_000, soonest - now))
     this.#timer = setTimeout(() => { this.#timer = undefined; void this.tick().catch(error => console.error("Schedule tick failed", message(error))).finally(() => this.#arm()) }, delay)
     this.#timer.unref()
-  }
-
-  /**
-   * Wait until a directory Session is no longer busy so a later due sibling can claim.
-   * ACP submit returns while the input/turn is still busy; without this wait siblings defer
-   * and a single `tick()` without `start()` never drains them.
-   */
-  async #awaitDirectorySessionIdle(sessionId: string): Promise<void> {
-    while (!this.#closed) {
-      try {
-        if (!summarizeSessionSnapshot(await this.#dependencies.agents.journal.read(sessionId)).busy) return
-      } catch {
-        return
-      }
-      await sleep(20)
-    }
-  }
-
-  #hasDueDirectorySibling(workspaceId: string, excludeId: string, scheduledForById: Map<string, string>): boolean {
-    for (const task of this.#tasks) {
-      if (task.id === excludeId || task.workspaceId !== workspaceId || !task.enabled) continue
-      if (task.target.kind !== "new" || task.target.context !== "directory") continue
-      const scheduledFor = scheduledForById.get(task.id)
-      if (scheduledFor && task.nextRunAt === scheduledFor) return true
-    }
-    return false
   }
 
   /** Public for deterministic clock tests; the daemon normally drives this with its own timer. */
@@ -727,47 +713,35 @@ export class ScheduledTasks {
     let finish!: () => void
     this.#tickPass = new Promise<void>(resolve => { finish = resolve })
     this.#ticking = true
+    let deferredOnly = false
     try {
       const observedAt = this.#now()
       // Snapshot due IDs up front. Directory conflict guards need each prior claim to settle
       // before the next sibling is considered; freeze grace against this observation clock so
       // serial authorize/create/submit latency cannot mark later siblings as missed.
-      let queue = this.#tasks
+      // Busy Workspaces defer (keep nextRunAt); `start()` + journal reconcile re-arms later.
+      // Do not hold the pass waiting on ACP turns — that would block unrelated dues past grace.
+      const due = this.#tasks
         .filter(task => task.enabled && task.nextRunAt && Date.parse(task.nextRunAt) <= observedAt.getTime())
         .map(task => ({ id: task.id, scheduledFor: task.nextRunAt! }))
-      const scheduledForById = new Map(queue.map(item => [item.id, item.scheduledFor]))
-      // Directory siblings may defer while a prior Session still holds the Workspace. Retry
-      // deferred dues in the same pass after each successful claim clears its busy Session.
-      while (queue.length && !this.#closed) {
-        const deferred: typeof queue = []
-        let progressed = false
-        for (const { id, scheduledFor } of queue) {
-          const current = this.#tasks.find(item => item.id === id)
-          if (!current?.enabled || current.nextRunAt !== scheduledFor) continue
-          const result = await this.#track(this.#run(id, undefined, scheduledFor, undefined, observedAt))
-            .catch(error => {
-              console.error("Scheduled task dispatch failed", message(error))
-              return undefined
-            })
-          if (!result) {
-            deferred.push({ id, scheduledFor })
-            continue
-          }
-          progressed = true
-          // Only wait when another due directory sibling still needs the Workspace. Single-task
-          // fixture ticks often leave a pending input forever and must not hang here.
-          if (
-            result.sessionId
-            && result.state === "running"
-            && current.target.kind === "new"
-            && current.target.context === "directory"
-            && this.#hasDueDirectorySibling(current.workspaceId, id, scheduledForById)
-          ) {
-            await this.#awaitDirectorySessionIdle(result.sessionId)
-          }
-        }
-        if (!deferred.length || !progressed) break
-        queue = deferred
+      let claimed = 0
+      let deferred = 0
+      for (const { id, scheduledFor } of due) {
+        const result = await this.#track(this.#run(id, undefined, scheduledFor, undefined, observedAt))
+          .catch(error => {
+            console.error("Scheduled task dispatch failed", message(error))
+            return undefined
+          })
+        if (result) claimed += 1
+        else if (this.#tasks.find(task => task.id === id)?.nextRunAt === scheduledFor) deferred += 1
+      }
+      deferredOnly = deferred > 0 && claimed === 0
+      if (claimed > 0) this.#directoryDeferRetryMs = 0
+      else if (deferredOnly) {
+        this.#directoryDeferRetryMs = Math.min(
+          DIRECTORY_DEFER_RETRY_MAX_MS,
+          Math.max(DIRECTORY_DEFER_RETRY_MIN_MS, this.#directoryDeferRetryMs * 2 || DIRECTORY_DEFER_RETRY_MIN_MS),
+        )
       }
     } finally {
       this.#ticking = false
@@ -893,6 +867,28 @@ export class ScheduledTasks {
     return publicRun(run)
   }
 
+  /**
+   * Drop a claimed-but-undispatched automatic run and restore its due `nextRunAt`
+   * so a later tick can retry after a late directory reservation race.
+   */
+  #rewindAutomaticDirectoryClaim(taskId: string, run: StoredRun, scheduledFor: string): Promise<undefined> {
+    return this.#serial(async () => {
+      const tasks = structuredClone(this.#tasks)
+      const pendingEvents = [...this.#pendingEvents]
+      const task = tasks.find(item => item.id === taskId)
+      if (!task) return undefined
+      task.runs = task.runs.filter(item => item.id !== run.id)
+      task.nextRunAt = scheduledFor
+      task.deferredHold = scheduledFor
+      this.#directoryDeferRetryMs = Math.min(
+        DIRECTORY_DEFER_RETRY_MAX_MS,
+        Math.max(DIRECTORY_DEFER_RETRY_MIN_MS, this.#directoryDeferRetryMs * 2 || DIRECTORY_DEFER_RETRY_MIN_MS),
+      )
+      await this.#save(tasks, this.#receipts, pendingEvents)
+      return undefined
+    })
+  }
+
   async #run(
     id: unknown,
     manualActor?: AgentActor,
@@ -918,18 +914,29 @@ export class ScheduledTasks {
       const now = clock.toISOString()
       const dueFor = scheduledFor ?? now
       const graceClock = observedAt ?? clock
+      const { blocking, retained } = await this.#overlap(task)
+      const conflict = blocking ? undefined : await this.#directoryConflict(tasks, task)
+      // Defer automatic dues on a busy Workspace before misfire can consume them.
+      if (conflict && scheduledFor) {
+        if (task.deferredHold !== scheduledFor) {
+          task.deferredHold = scheduledFor
+          await this.#save(tasks, receipts, pendingEvents, { publicChanged: false })
+        }
+        return undefined
+      }
       // Automatic ticks past the grace window record a missed occurrence instead of bursting late work.
-      if (scheduledFor && isMissedScheduleDeadline(Date.parse(scheduledFor), graceClock.getTime(), this.#misfireGraceMs())) {
+      // A deadline already held for a busy directory Workspace stays eligible until it can run.
+      if (
+        scheduledFor
+        && task.deferredHold !== scheduledFor
+        && isMissedScheduleDeadline(Date.parse(scheduledFor), graceClock.getTime(), this.#misfireGraceMs())
+      ) {
+        delete task.deferredHold
         await this.#recordMissedDeadline(task, scheduledFor, now, pendingEvents)
         await this.#save(tasks, receipts, pendingEvents)
         const missed = task.runs[0]!
         return { task: structuredClone(task), run: { ...missed } }
       }
-      const { blocking, retained } = await this.#overlap(task)
-      const conflict = blocking ? undefined : await this.#directoryConflict(tasks, task)
-      // Automatic ticks keep the due occurrence when the Workspace is busy so a later
-      // pass (or the idle wait inside tick) can dispatch it instead of consuming it as skipped.
-      if (conflict && scheduledFor) return undefined
       const skipReason = blocking
         ? "The previous scheduled input is still active"
         : conflict?.message
@@ -945,6 +952,7 @@ export class ScheduledTasks {
       // Preserve the private report outbox across history rotation. Bound a
       // prolonged outage independently of the normal 50-run history.
       this.#rotateRuns(task, run, retained)
+      delete task.deferredHold
       if (scheduledFor) task.nextRunAt = nextScheduleTime(task.trigger, this.#now())
       if (this.#subscribed(task.id, run.ownerUserId ?? task.actor.userId)) {
         pendingEvents.push(this.#runEvent(skipReason ? "run_skipped" : "run_started", task, run))
@@ -957,11 +965,11 @@ export class ScheduledTasks {
         })
       }
       await this.#save(tasks, receipts, pendingEvents)
-      return { task: structuredClone(task), run: { ...run } }
+      return { task: structuredClone(task), run: { ...run }, scheduledFor }
     })
     if (!claimed) return undefined
     if ("existing" in claimed) return claimed.existing
-    const { task, run } = claimed
+    const { task, run, scheduledFor: claimedFor } = claimed
     if (run.state === "skipped") return publicRun(run)
     try {
       const actor = await this.#dependencies.authorize(manualActor ?? task.actor)
@@ -1011,7 +1019,10 @@ export class ScheduledTasks {
               },
             )
           } catch (error) {
-            if (isDirectoryConflictError(error) && !run.inputId) return await this.#skipClaimedRun(task.id, run, error as Error)
+            if (isDirectoryConflictError(error) && !run.inputId) {
+              if (claimedFor) return await this.#rewindAutomaticDirectoryClaim(task.id, run, claimedFor)
+              return await this.#skipClaimedRun(task.id, run, error as Error)
+            }
             throw error
           }
         } else {
@@ -1038,7 +1049,10 @@ export class ScheduledTasks {
       const saved = this.#tasks.find(value => value.id === task.id)?.runs.find(value => value.id === run.id)
       return publicRun(saved ?? run)
     } catch (error) {
-      if (isDirectoryConflictError(error) && !run.inputId) return await this.#skipClaimedRun(task.id, run, error as Error)
+      if (isDirectoryConflictError(error) && !run.inputId) {
+        if (claimedFor) return await this.#rewindAutomaticDirectoryClaim(task.id, run, claimedFor)
+        return await this.#skipClaimedRun(task.id, run, error as Error)
+      }
       let failure: "failed" | "interrupted" = "failed"
       if (run.sessionId && !run.inputId) {
         try {
@@ -1136,6 +1150,8 @@ export class ScheduledTasks {
       if (this.#subscribed(task.id, run.ownerUserId ?? task.actor.userId) && run.state !== "running" && previousState !== run.state) {
         pendingEvents.push(this.#runEvent("run_finished", task, run))
       }
+      // A finished directory Session can free deferred siblings; drop defer backoff so #arm retries promptly.
+      if (run.state !== "running" && previousState === "running") this.#directoryDeferRetryMs = 0
       await this.#save(tasks, this.#receipts, pendingEvents)
     })
   }

@@ -351,10 +351,10 @@ test("Phase 1 E2E: global schedule takeover covers 2 existing + SA-created + for
   assert.equal(h.followUp.authSummary(userA.userId!, wsId).subscribedScheduleCount, 4, "all 4 schedules actively followed without per-schedule subscribing")
 
   // Step 5: Directory conflict guards forbid concurrent directory Sessions in one Workspace.
-  // Pause gated S3, let S1/S2/S4 finish on the due tick, then run S3 alone while querying live progress.
+  // Pause gated S3, let S1/S2/S4 finish via started ticks (deferred siblings retry after idle), then run S3 alone while querying live progress.
   await h.operations.handle("scheduleUpdate", { scheduleId: s3.id, changes: { enabled: false } }, userA)
   offsetMs = -59 * 60_000
-  await h.schedules.tick()
+  h.schedules.start()
   await eventually(
     () => Promise.resolve(h.schedules.snapshot()),
     list =>
@@ -512,9 +512,9 @@ test("Phase 1 E2E: global schedule takeover covers 2 existing + SA-created + for
     assert.equal(after.nextRunAt, prev.nextRunAt, "stopping SA follow-up must NOT alter nextRunAt")
   }
 
-  // Advance clock by 31 minutes and trigger due tick -> ALL 4 native schedules execute and complete!
+  // Advance clock by 31 minutes; started ticks drain deferred directory siblings until all complete.
   offsetMs = -28 * 60_000
-  await h.schedules.tick()
+  h.schedules.start()
   await eventually(
     () => Promise.resolve([s1.id, s2.id, s3.id, s4.id].map((id, i) => ({
       count: h.schedules.inspectTask(id)!.task.runs.filter(r => r.state === "completed").length,
@@ -576,7 +576,7 @@ test("Phase 1 control: classic user who never enabled SA completes schedules on 
   }, userClassic) as ScheduledTask
 
   offsetMs = 0
-  await h.schedules.tick()
+  h.schedules.start()
   await eventually(
     () => Promise.resolve([c1.id, c2.id].map(id => h.schedules.inspectTask(id)!.task.runs)),
     all => all.every(runs => runs.some(r => r.state === "completed")),
