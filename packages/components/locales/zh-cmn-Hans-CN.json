@@ -3394,17 +3394,33 @@
     "removeTitle": "删除 /{command}？",
     "removeHint": "此片段将不再出现在输入框中。现有草稿不会改变。",
     "errors": {
+      "limit": "最多可保存 500 个提示词片段。",
       "command": "请输入命令名称。",
+      "commandTooLong": "命令名称请控制在 48 个字符以内。",
       "commandInvalid": "请使用不含空格或斜杠的单个词。",
       "commandReserved": "此命令由 DeskFleet 保留。",
       "commandDuplicate": "另一个提示词片段已使用此命令。",
-      "content": "请输入提示词内容。"
+      "descriptionTooLong": "说明请控制在 160 个字符以内。",
+      "content": "请输入提示词内容。",
+      "contentTooLong": "提示词内容大小不能超过 100 KB。"
     },
     "sync": {
       "syncing": "正在与 DeskFleet 账户同步…",
       "synced": "已与 DeskFleet 账户同步。",
+      "conflict": "请解决下方的冲突更改以完成同步。",
       "error": "无法与 DeskFleet 账户同步。更改已保存在此设备上。",
       "retry": "重试"
+    },
+    "conflicts": {
+      "title": "解决冲突的提示词片段",
+      "description": "这些提示词片段在此设备同步前已在其他设备上更改。请选择要保留的版本。",
+      "thisDevice": "此设备",
+      "cloudAccount": "云端版本",
+      "deleted": "已删除",
+      "keepLocal": "保留此设备版本",
+      "keepLocalNamed": "/{command} 保留此设备版本",
+      "useCloud": "使用云端版本",
+      "useCloudNamed": "/{command} 使用云端版本"
     }
   },
   "seasonalAppIcon": {

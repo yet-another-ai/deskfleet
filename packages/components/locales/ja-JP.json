@@ -3382,17 +3382,33 @@
     "removeTitle": "/{command} を削除しますか？",
     "removeHint": "このスニペットはコンポーザーに表示されなくなります。既存の下書きは変更されません。",
     "errors": {
+      "limit": "プロンプトスニペットは最大 500 件まで保存できます。",
       "command": "コマンド名を入力してください。",
+      "commandTooLong": "コマンド名は 48 文字以内で入力してください。",
       "commandInvalid": "スペースやスラッシュを含まない 1 語で入力してください。",
       "commandReserved": "このコマンドは DeskFleet が予約しています。",
       "commandDuplicate": "別のプロンプトスニペットが同じコマンドを使用しています。",
-      "content": "プロンプト本文を入力してください。"
+      "descriptionTooLong": "説明は 160 文字以内で入力してください。",
+      "content": "プロンプト本文を入力してください。",
+      "contentTooLong": "プロンプト本文は 100 KB 以内にしてください。"
     },
     "sync": {
       "syncing": "DeskFleet アカウントと同期しています…",
       "synced": "DeskFleet アカウントと同期済みです。",
+      "conflict": "同期を完了するには、以下の競合する変更を解決してください。",
       "error": "DeskFleet アカウントと同期できませんでした。変更はこのデバイスに保存されています。",
       "retry": "再試行"
+    },
+    "conflicts": {
+      "title": "競合するプロンプトスニペットを解決",
+      "description": "これらのプロンプトスニペットは、同期前に別のデバイスでも変更されました。残すバージョンを選択してください。",
+      "thisDevice": "このデバイス",
+      "cloudAccount": "アカウント版",
+      "deleted": "削除済み",
+      "keepLocal": "このデバイスを残す",
+      "keepLocalNamed": "/{command} はこのデバイスを残す",
+      "useCloud": "アカウント版を使用",
+      "useCloudNamed": "/{command} はアカウント版を使用"
     }
   },
   "exitPrompt": {

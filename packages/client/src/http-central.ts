@@ -393,7 +393,7 @@ export class HttpCentralClient implements CentralApi, SiteAdministrationApi {
     return this.request<GithubRepositoryItemsPage>("GET", `/api/integrations/github/repository-items?${params}`)
   }
   promptSnippets() { return this.request<PromptSnippetsSnapshot>("GET", "/api/me/prompt-snippets") }
-  updatePromptSnippets(snippets: PromptSnippet[]) { return this.request<PromptSnippetsSnapshot>("PUT", "/api/me/prompt-snippets", { snippets }) }
+  updatePromptSnippets(snippets: PromptSnippet[], expectedRevision: number) { return this.request<PromptSnippetsSnapshot>("PUT", "/api/me/prompt-snippets", { snippets, expectedRevision }) }
   billing(teamId: string) { return this.request<TeamBilling>("GET", `${teamPath(teamId)}/billing`) }
   async checkout(teamId: string, request: CheckoutRequest) {
     const { url } = await this.request<{ url: string }>("POST", `${teamPath(teamId)}/billing/checkout`, request)
