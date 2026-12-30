@@ -6,7 +6,7 @@ import { setTimeout as delay } from "node:timers/promises"
 import test from "node:test"
 import { HttpError } from "@deskfleet/client/request-diagnostics"
 import type { AgentActor } from "@deskfleet/protocol/agent"
-import { eventually, fillPausedHistory, makeAcpToolBackend, openHarness, runToCompletion, type FollowUpHarness, type ScriptedPlan } from "../fixtures/follow-up-harness.ts"
+import { eventually, fillPausedHistory, makeAcpToolBackend, openHarness, runDueSchedules, runToCompletion, type FollowUpHarness, type ScriptedPlan } from "../fixtures/follow-up-harness.ts"
 import type { ScheduleRun, ScheduledTask } from "@deskfleet/protocol/schedule"
 import type { FollowUpRunsPage } from "@deskfleet/protocol/super-agent-follow-up"
 import type { SuperSnapshot } from "@deskfleet/protocol/super-agent"
@@ -374,13 +374,7 @@ test("R6 due-trigger control: SA turned off keeps native schedule running with 0
   const subMessagesBefore = (await snapshotOf(h, wsId)).messages.length
 
   clockMs += 31 * 60_000
-  h.schedules.start()
-  await eventually(
-    () => Promise.resolve([offTask, classicTask, subTask].map(task => h.schedules.inspectTask(task.id)!.task.runs)),
-    all => all.every(runs => runs.some(r => r.state === "completed")),
-    undefined,
-    runs => `Scheduled runs did not complete: ${JSON.stringify(runs)}`,
-  )
+  await runDueSchedules(h, [offTask, classicTask, subTask])
   const snapA = await eventually(async () => {
     await h.followUp.drainScheduleEvents()
     return snapshotOf(h, wsId)

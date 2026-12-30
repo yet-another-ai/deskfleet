@@ -8,7 +8,7 @@ import test from "node:test"
 import { HttpError } from "@deskfleet/client/request-diagnostics"
 import { BackendAgent } from "../../../../scripts/fixtures/backend-agent.ts"
 import type { AgentActor, AgentSnapshot } from "@deskfleet/protocol/agent"
-import { eventually, makeAcpToolBackend, openHarness, type FollowUpHarness } from "../fixtures/follow-up-harness.ts"
+import { eventually, makeAcpToolBackend, openHarness, runDueSchedules, type FollowUpHarness } from "../fixtures/follow-up-harness.ts"
 import type { ScheduleRun, ScheduledTask } from "@deskfleet/protocol/schedule"
 import type {
   FollowUpAuthReceipt,
@@ -99,7 +99,7 @@ test("Phase 1 E2E: global schedule takeover covers 2 existing + SA-created + for
     await rm(dir, { recursive: true, force: true })
   })
 
-  // Start clock 31m behind real time so 30m interval schedules become due immediately when we advance offsetMs.
+  // Advance the clock twice by 31 minutes to trigger two rounds of 30-minute schedules.
   let offsetMs = -90 * 60_000
   const now = () => new Date(Date.now() + offsetMs)
 
@@ -354,14 +354,7 @@ test("Phase 1 E2E: global schedule takeover covers 2 existing + SA-created + for
   // Pause gated S3, let S1/S2/S4 finish via started ticks (deferred siblings retry after idle), then run S3 alone while querying live progress.
   await h.operations.handle("scheduleUpdate", { scheduleId: s3.id, changes: { enabled: false } }, userA)
   offsetMs = -59 * 60_000
-  h.schedules.start()
-  await eventually(
-    () => Promise.resolve(h.schedules.snapshot()),
-    list =>
-      list.find(x => x.id === s1.id)?.runs.some(r => r.state === "completed") === true
-      && list.find(x => x.id === s2.id)?.runs.some(r => r.state === "completed") === true
-      && list.find(x => x.id === s4.id)?.runs.some(r => r.state === "completed") === true,
-  )
+  await runDueSchedules(h, [s1, s2, s4])
   await eventually(async () => {
     await h.followUp.drainScheduleEvents()
     const snap = await h.frontDesk.handle("_deskfleet/super-agent/snapshot", { workspaceId: wsId }, userA) as SuperSnapshot
@@ -498,7 +491,7 @@ test("Phase 1 E2E: global schedule takeover covers 2 existing + SA-created + for
   // Step 8: Stop SA follow-up -> native schedules keep exact enabled/trigger/target/nextRunAt and ALL 4 still run on time!
   const beforeConfig = [s1.id, s2.id, s3.id, s4.id].map(id => {
     const task = h.schedules.inspectTask(id)!.task
-    return { id, enabled: task.enabled, trigger: task.trigger, target: task.target, nextRunAt: task.nextRunAt, runCount: task.runs.length }
+    return { id, enabled: task.enabled, trigger: task.trigger, target: task.target, nextRunAt: task.nextRunAt }
   })
   const stopChat = await sendMainChat(h, wsId, userA, "停止全部定时任务跟进")
   t.diagnostic(`Main chat [stop_all_follow_up]: ${stopChat.reply}`)
@@ -514,14 +507,7 @@ test("Phase 1 E2E: global schedule takeover covers 2 existing + SA-created + for
 
   // Advance clock by 31 minutes; started ticks drain deferred directory siblings until all complete.
   offsetMs = -28 * 60_000
-  h.schedules.start()
-  await eventually(
-    () => Promise.resolve([s1.id, s2.id, s3.id, s4.id].map((id, i) => ({
-      count: h.schedules.inspectTask(id)!.task.runs.filter(r => r.state === "completed").length,
-      prevCount: beforeConfig[i]!.runCount,
-    }))),
-    rows => rows.every(r => r.count >= r.prevCount + 1),
-  )
+  await runDueSchedules(h, beforeConfig)
   await h.followUp.drainScheduleEvents()
   await delay(50)
 
@@ -576,11 +562,7 @@ test("Phase 1 control: classic user who never enabled SA completes schedules on 
   }, userClassic) as ScheduledTask
 
   offsetMs = 0
-  h.schedules.start()
-  await eventually(
-    () => Promise.resolve([c1.id, c2.id].map(id => h.schedules.inspectTask(id)!.task.runs)),
-    all => all.every(runs => runs.some(r => r.state === "completed")),
-  )
+  await runDueSchedules(h, [c1, c2])
   await h.followUp.drainScheduleEvents()
   await delay(50)
 
