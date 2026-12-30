@@ -64,10 +64,9 @@ function activeWorkspace(): string | undefined {
 }
 function choose(action: "edit" | "delete"): void {
   if (props.disabled || pending.value || (action === "delete" && edit.value?.pending)) return
-  // Mount the dialog before the menu unmounts so close/focus handlers see it.
+  // Mount the dialog after opens-dialog closes the menu and focuses its trigger.
   error.value = undefined
   dialog.value = action
-  menu.value?.focusTrigger()
 }
 function toggleHidden(): void {
   if (hidden.value) hiddenWorkspaces.unhide(props.machineId, props.workspaceId)
@@ -98,9 +97,9 @@ defineExpose({ cursor: computed(() => menu.value?.cursor), pointerReference: com
     <template #menu>
       <UiMenuItem v-if="canOpenInNewWindow" :icon="ExternalLink" :class="itemClass" data-workspace-action="open-in-new-window" @select="openInNewWindow">{{ t("agent.openInNewWindow") }}</UiMenuItem>
       <UiMenuSeparator v-if="canOpenInNewWindow" />
-      <UiMenuItem :icon="Pencil" :class="itemClass" :disabled="disabled" @select="choose('edit')">{{ t("workspace.edit") }}</UiMenuItem>
+      <UiMenuItem :icon="Pencil" :class="itemClass" :disabled="disabled" opens-dialog @select="choose('edit')">{{ t("workspace.edit") }}</UiMenuItem>
       <UiMenuItem :icon="hidden ? Eye : EyeOff" :class="itemClass" :data-workspace-action="hidden ? 'unhide' : 'hide'" @select="toggleHidden">{{ t(hidden ? "workspace.unhide" : "workspace.hide") }}</UiMenuItem>
-      <UiMenuItem :icon="Trash2" danger :class="itemClass" :disabled="disabled || edit?.pending" @select="choose('delete')">{{ t("workspace.delete") }}</UiMenuItem>
+      <UiMenuItem :icon="Trash2" danger :class="itemClass" :disabled="disabled || edit?.pending" opens-dialog @select="choose('delete')">{{ t("workspace.delete") }}</UiMenuItem>
     </template>
   </UiContextMenu>
   <p v-if="!dialog && edit?.error" role="alert" class="mx-2.5 my-1 text-xs text-ui-danger">

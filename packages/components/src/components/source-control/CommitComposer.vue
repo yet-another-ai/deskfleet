@@ -3,6 +3,7 @@ import { ArrowDown, ArrowUp, Check, ChevronDown, CloudUpload, ShieldAlert, Spark
 import { computed, useId } from "vue"
 import { useI18n } from "vue-i18n"
 import type { GitOperationState } from "@deskfleet/protocol/git"
+import { isImeKeyEvent } from "../../services/ime.ts"
 import UiButton from "../common/UiButton.vue"
 import UiCheckbox from "../common/UiCheckbox.vue"
 import UiDropdownMenu from "../common/UiDropdownMenu.vue"
@@ -78,7 +79,7 @@ function submit(pushAfter: boolean): void {
 
 function onKeydown(event: KeyboardEvent): void {
   if (event.key !== "Enter" || (!event.ctrlKey && !event.metaKey)) return
-  if (event.isComposing || event.keyCode === 229) return
+  if (isImeKeyEvent(event)) return
   event.preventDefault()
   submit(event.shiftKey)
 }

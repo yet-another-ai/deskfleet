@@ -18,12 +18,22 @@ function render(props: InstanceType<typeof ErrorNotice>["$props"], account?: Pic
 test("keeps raw diagnostics inside an initially collapsed disclosure", async () => {
   const view = render({ error: new Error("Capture failed\nDXGI_ERROR_ACCESS_LOST"), title: "Could not connect", description: "Unlock the machine and try again." })
   expect(view.get('[role="alert"]').text()).toContain("Could not connect")
+  expect(view.get('[role="alert"]').classes()).toContain("select-text")
   expect(view.get("details").element.open).toBe(false)
   expect(view.get("pre").text()).toBe("Capture failed\nDXGI_ERROR_ACCESS_LOST")
   await view.get("summary").trigger("click")
   expect(view.get("details").element.open).toBe(true)
+  expect(view.find("[data-error-notice-copy]").exists()).toBe(true)
   await view.get("summary").trigger("click")
   expect(view.get("details").element.open).toBe(false)
+})
+
+test("copies diagnostic details from the disclosure", async () => {
+  const writeText = vi.fn(async () => undefined)
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } })
+  const view = render({ error: new Error("stack trace"), detailsOpen: true })
+  await view.get("[data-error-notice-copy]").trigger("click")
+  expect(writeText).toHaveBeenCalledWith("stack trace")
 })
 
 test("renders an unknown object as plain text and never as HTML", () => {

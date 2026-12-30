@@ -118,6 +118,10 @@ test("a close request retains the inert panel until its spring settles before cl
   await content().get("button").trigger("click")
   expect(document.querySelector('[role="dialog"]')).toBe(element)
   expect(element.hasAttribute("inert")).toBe(true)
+  expect(element.style.pointerEvents).toBe("none")
+  await flushPromises()
+  await tick(16)
+  expect(document.body.style.pointerEvents).not.toBe("none")
   await tick(96)
   expect(Number(element.style.scale)).toBeLessThan(1)
   expect(Number(element.style.scale)).toBeGreaterThan(0.98)
@@ -189,9 +193,14 @@ test.each([
     active.blur()
     expect(document.activeElement).toBe(document.body)
   }
+  document.body.style.pointerEvents = "none"
   await view.setProps({ open: true })
   expect(document.querySelector('[role="dialog"]')).toBe(element)
   expect(element.style.scale).toBe(duringExit)
+  await flushPromises()
+  // Advance the mocked frame so any stale unlock rAF from the close path can run.
+  await tick(16)
+  expect(document.body.style.pointerEvents).toBe("none")
   await tick(1600)
   expect(view.emitted("close")).toBeUndefined()
   await view.setProps({ open: false })

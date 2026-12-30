@@ -531,6 +531,7 @@ const machineSummaryUnknown = computed(() => sidebarSummary.value.unknown)
             class="whitespace-nowrap"
             :disabled="projectHome ? !machine.online : (unopened || !fleet.canManageCatalog)"
             data-machine-action="add-workspace"
+            :opens-dialog="!projectHome"
             @select="projectHome ? openRoute(newProject) : (addingWorkspace = true)"
           >{{ t(projectHome ? "superAgent.newProject" : "machine.addWorkspace") }}</UiMenuItem>
           <UiMenuItem

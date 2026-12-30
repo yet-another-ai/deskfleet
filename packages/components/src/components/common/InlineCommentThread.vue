@@ -9,6 +9,7 @@ import { useI18n } from "vue-i18n"
 import { useAccountSession } from "../../composables/account-session-context.ts"
 import { formatMessageTime } from "../../services/agent-format.ts"
 import { agentMarkdownParseOptions, createAgentMarkdownParser } from "../../services/agent-markdown.ts"
+import { isImeKeyEvent } from "../../services/ime.ts"
 import type { CommentMessage, CommentThread } from "../../services/inline-comments.ts"
 import { useInlineCommentsStore, type InlineCommentComposerDraft } from "../../stores/inline-comments.ts"
 import ProviderIcon from "./ProviderIcon.vue"
@@ -125,7 +126,7 @@ function submitComposer(): void {
   clearComposer()
 }
 function onKeydown(event: KeyboardEvent): void {
-  if (event.isComposing) return
+  if (isImeKeyEvent(event)) return
   if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); cancelComposer() }
   else if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) { event.preventDefault(); event.stopPropagation(); submitComposer() }
 }

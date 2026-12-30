@@ -34,6 +34,7 @@ import { captureCentralRequestError, initializeErrorReporting } from "@deskfleet
 import { installVitePreloadRecovery } from "@deskfleet/components/services/module-recovery.ts"
 import { watch } from "vue"
 import { capacitorClientOptions } from "./capacitor-auth.ts"
+import { handleAndroidBack } from "./android-back.ts"
 import { syncIosKeyboardInset } from "./ios-keyboard.ts"
 import { listenForNativeBackground, listenForNativeResume } from "./native-resume.ts"
 import "virtual:uno.css"
@@ -178,24 +179,10 @@ if (Capacitor.isNativePlatform()) {
     }
   }, { immediate: true })
   void CapApp.addListener("backButton", ({ canGoBack }) => {
-    const overlay = document.querySelector('[data-dismissable-layer]:not([data-state="closed"]):not(:has([role="tooltip"])), [data-view-overview]')
-    if (overlay) {
-      const target = document.querySelector("[data-mobile-windows]") ?? document.activeElement ?? document
-      target.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true, cancelable: true }))
-      return
-    }
-    if (window.history.state?.back != null) {
-      router.back()
-      return
-    }
-    if (!location.pathname.startsWith("/auth/") && router.currentRoute.value.path !== "/") {
-      void router.replace("/")
-      return
-    }
-    if (location.pathname.startsWith("/auth/") && canGoBack) {
-      window.history.back()
-      return
-    }
-    void CapApp.minimizeApp()
+    handleAndroidBack({
+      canGoBack,
+      router,
+      minimizeApp: () => CapApp.minimizeApp(),
+    })
   })
 }

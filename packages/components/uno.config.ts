@@ -204,9 +204,9 @@ export default defineConfig({
       "flex flex-col items-center gap-1 rounded-xl border border-dashed border-ui-border-strong bg-ui-surface/40 px-6 py-10 text-center",
     "ui-dialog":
       "max-w-[calc(100vw-2rem)] rounded-2xl border border-ui-border bg-ui-surface p-6 text-ui-text shadow-ui-dialog",
-    "ui-dialog-overlay": "fixed inset-0 z-50 bg-ui-scrim backdrop-blur-[3px] backdrop-saturate-120",
+    "ui-dialog-overlay": "fixed top-[var(--app-viewport-top,0px)] right-0 bottom-auto left-0 z-50 h-[var(--app-viewport-height,100dvh)] bg-ui-scrim backdrop-blur-[3px] backdrop-saturate-120",
     "ui-dialog-content":
-      "fixed top-1/2 left-1/2 z-50 max-h-[calc(100dvh-2rem)] overflow-y-auto [transform:translate(-50%,-50%)]",
+      "fixed top-[calc(var(--app-viewport-top,0px)+min(50%,var(--app-viewport-height,100dvh)/2))] left-1/2 z-50 max-h-[calc(var(--app-viewport-height,100dvh)-2rem)] overflow-y-auto [transform:translate(-50%,-50%)]",
     "ui-dialog-title": "m-0 text-base font-semibold",
     "ui-dialog-description": "m-0 mt-1.5 text-[13px] leading-relaxed text-ui-text-muted",
     "ui-dialog-actions": "mt-6 flex justify-end gap-2",

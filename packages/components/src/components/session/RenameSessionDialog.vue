@@ -3,6 +3,7 @@ import { DialogTitle } from "reka-ui"
 import { computed, ref, useId, useTemplateRef } from "vue"
 import { useI18n } from "vue-i18n"
 import { useCatalogEditsStore } from "../../stores/catalog-edits.ts"
+import { isImeKeyEvent } from "../../services/ime.ts"
 import UiButton from "../common/UiButton.vue"
 import UiDialog from "../common/UiDialog.vue"
 
@@ -34,12 +35,15 @@ function submit(): void {
   void edits.submit(edits.renames, props.sessionId, draft, () => props.confirm(draft.trim())).catch(() => {})
   dialog.value?.close()
 }
+function onFormKeydown(event: KeyboardEvent): void {
+  if (isImeKeyEvent(event) && (event.key === "Enter" || event.key === "Escape")) event.preventDefault()
+}
 </script>
 
 <template>
   <UiDialog ref="dialog" v-slot="{ close }" class="w-[28rem]" @close="emit('close')" @open-auto-focus="focus">
     <DialogTitle class="ui-dialog-title">{{ t('agent.rename') }}</DialogTitle>
-    <form class="mt-5" @submit.prevent="submit">
+    <form class="mt-5" @submit.prevent="submit" @keydown="onFormKeydown">
       <label :for="id" class="mb-2 block text-sm font-medium">{{ t('agent.sessionName') }}</label>
       <input :id="id" ref="input" v-model="title" class="ui-input w-full" type="text" maxlength="200" required :aria-invalid="!!error" :aria-describedby="error ? `${id}-error` : undefined" />
       <p v-if="error" :id="`${id}-error`" role="alert" class="mb-0 mt-3 text-sm text-ui-danger">{{ error }}</p>

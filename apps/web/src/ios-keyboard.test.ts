@@ -1,3 +1,4 @@
+/** @vitest-environment happy-dom */
 import { describe, expect, it, vi } from "vitest"
 import { syncIosKeyboardInset, type IosKeyboardPlugin } from "./ios-keyboard.ts"
 
@@ -35,10 +36,18 @@ describe("syncIosKeyboardInset", () => {
   it("animates and updates keyboard inset on willShow/didShow and willHide/didHide", () => {
     const { plugin, emit } = createFakeKeyboard()
     const root = createFakeRoot()
+    const originalViewport = Object.getOwnPropertyDescriptor(window, "visualViewport")
+    const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight")
+    Object.defineProperty(window, "visualViewport", {
+      configurable: true,
+      value: Object.assign(new EventTarget(), { height: 844, scale: 1, offsetTop: 0 }),
+    })
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: 844 })
     const stop = syncIosKeyboardInset(plugin, root)
 
     emit("keyboardWillShow", { keyboardHeight: 345.4 })
     expect(root.style.getPropertyValue("--app-keyboard-inset")).toBe("345px")
+    expect(root.style.getPropertyValue("--app-viewport-height")).toBe("499px")
     expect(root.dataset.keyboardOpen).toBe("true")
     expect(root.dataset.keyboardAnimating).toBe("true")
 
@@ -49,6 +58,7 @@ describe("syncIosKeyboardInset", () => {
 
     emit("keyboardWillHide")
     expect(root.style.getPropertyValue("--app-keyboard-inset")).toBe("0px")
+    expect(root.style.getPropertyValue("--app-viewport-height")).toBe("844px")
     expect(root.dataset.keyboardOpen).toBeUndefined()
     expect(root.dataset.keyboardAnimating).toBe("true")
 
@@ -57,6 +67,33 @@ describe("syncIosKeyboardInset", () => {
 
     stop()
     expect(root.style.getPropertyValue("--app-keyboard-inset")).toBe("")
+    if (originalViewport) Object.defineProperty(window, "visualViewport", originalViewport)
+    else Reflect.deleteProperty(window, "visualViewport")
+    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight)
+    else Reflect.deleteProperty(window, "innerHeight")
+  })
+
+  it("does not overwrite --app-viewport-height when visualViewport already shrunk", () => {
+    const { plugin, emit } = createFakeKeyboard()
+    const root = createFakeRoot()
+    const originalViewport = Object.getOwnPropertyDescriptor(window, "visualViewport")
+    const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight")
+    Object.defineProperty(window, "visualViewport", {
+      configurable: true,
+      value: Object.assign(new EventTarget(), { height: 499, scale: 1, offsetTop: 0 }),
+    })
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: 844 })
+    const stop = syncIosKeyboardInset(plugin, root)
+
+    emit("keyboardWillShow", { keyboardHeight: 345 })
+    expect(root.style.getPropertyValue("--app-keyboard-inset")).toBe("345px")
+    expect(root.style.getPropertyValue("--app-viewport-height")).toBe("")
+
+    stop()
+    if (originalViewport) Object.defineProperty(window, "visualViewport", originalViewport)
+    else Reflect.deleteProperty(window, "visualViewport")
+    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight)
+    else Reflect.deleteProperty(window, "innerHeight")
   })
 
   it("keeps inset at 0 without animating when iPad QuickType bar reports height 0", () => {

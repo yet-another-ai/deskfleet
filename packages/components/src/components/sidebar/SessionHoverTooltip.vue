@@ -83,7 +83,7 @@ export default defineComponent({
 </script>
 
 <template>
-  <TooltipProvider :delay-duration="250" :disabled="noHover">
+  <TooltipProvider :delay-duration="250" :disabled="noHover" ignore-non-keyboard-focus disable-hoverable-content>
     <TooltipRoot v-model:open="open">
       <TooltipTrigger as="div" class="w-full"><slot /></TooltipTrigger>
       <TooltipPortal>

@@ -5,6 +5,7 @@ import { cubicBezier, spring, waapi, type WAAPIAnimation } from "animejs"
 import { DialogClose, DialogContent, DialogPortal, DialogRoot, DialogTitle } from "reka-ui"
 import { onBeforeUnmount, nextTick, ref, useTemplateRef, watch } from "vue"
 import { useI18n } from "vue-i18n"
+import { isImeKeyEvent } from "../../services/ime.ts"
 
 const props = defineProps<{
   open: boolean
@@ -147,6 +148,11 @@ function runStageMotion(fromY: number, toY: number, mode: "open" | "close", onDo
 }
 
 function requestClose(): void { if (props.open && !props.preventClose) emit("close") }
+function onEscapeKeyDown(event: KeyboardEvent): void {
+  if (isImeKeyEvent(event)) { event.preventDefault(); return }
+  event.preventDefault()
+  requestClose()
+}
 
 function settleScroll(): void {
   clearTimeout(settleTimer)
@@ -309,8 +315,8 @@ function restoreFocus(event: Event): void {
 <template>
   <DialogRoot :open="present" :unmount-on-hide="!keepAlive" @update:open="!$event && requestClose()">
     <DialogPortal v-if="keepAlive || present">
-      <div ref="overlay" v-show="present" aria-hidden="true" class="bottom-sheet-overlay pointer-events-none fixed inset-0 z-50 bg-ui-scrim" />
-      <div ref="stage" v-show="present" class="bottom-sheet-stage pointer-events-none fixed inset-0 z-50 will-change-transform">
+      <div ref="overlay" v-show="present" aria-hidden="true" class="bottom-sheet-overlay pointer-events-none fixed top-[var(--app-viewport-top,0px)] right-0 bottom-auto left-0 z-50 h-[var(--app-viewport-height,100dvh)] bg-ui-scrim" />
+      <div ref="stage" v-show="present" class="bottom-sheet-stage pointer-events-none fixed top-[var(--app-viewport-top,0px)] right-0 bottom-auto left-0 z-50 h-[var(--app-viewport-height,100dvh)] will-change-transform">
         <div
           ref="scroller"
           data-bottom-sheet-scroller
@@ -321,17 +327,17 @@ function restoreFocus(event: Event): void {
           @touchend.passive="handleTouchEnd"
           @touchcancel.passive="handleTouchEnd"
         >
-          <div class="bottom-sheet-closed-slot h-dvh snap-start snap-always" @click="requestClose" />
+          <div class="bottom-sheet-closed-slot h-[var(--app-viewport-height,100dvh)] snap-start snap-always" @click="requestClose" />
           <div ref="openSlot" class="bottom-sheet-open-slot mx-auto w-full max-w-3xl snap-end snap-always">
             <DialogContent
               force-mount
               :role="present ? 'dialog' : undefined"
               :aria-describedby="undefined"
-              class="bottom-sheet app-no-drag flex w-full flex-col overflow-hidden rounded-t-3xl pb-[var(--safe-area-bottom,env(safe-area-inset-bottom,0px))] shadow-ui-dialog outline-none [contain:layout_paint] [&_[data-reka-scroll-area-viewport]]:overscroll-y-auto"
-              :class="[fitContent ? 'h-auto max-h-[88dvh]' : 'h-[88dvh]', background === 'sidebar' ? 'bg-ui-sidebar' : 'bg-ui-canvas']"
+              class="bottom-sheet app-no-drag flex w-full flex-col overflow-hidden rounded-t-3xl pb-[var(--safe-area-bottom,env(safe-area-inset-bottom,0px))] shadow-ui-dialog outline-none [contain:layout_paint]"
+              :class="[fitContent ? 'h-auto max-h-[min(88dvh,calc(var(--app-viewport-height,100dvh)*0.88))]' : 'h-[min(88dvh,calc(var(--app-viewport-height,100dvh)*0.88))]', background === 'sidebar' ? 'bg-ui-sidebar' : 'bg-ui-canvas']"
               @open-auto-focus="focusPanel"
               @close-auto-focus="restoreFocus"
-              @escape-key-down.prevent="requestClose"
+              @escape-key-down="onEscapeKeyDown"
               @pointer-down-outside.prevent
               @interact-outside.prevent
             >

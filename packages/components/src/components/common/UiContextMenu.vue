@@ -19,6 +19,7 @@ const slots = useSlots()
 const trigger = useTemplateRef<InstanceType<typeof ContextMenuTrigger>>("trigger")
 const open = ref(false)
 const cursor = ref<ContextMenuPoint>()
+const openingDialog = ref(false)
 let cancelNextOpen = false
 let closingForAnotherMenu = false
 let releaseActiveMenu: (() => void) | undefined
@@ -56,7 +57,10 @@ const canOpen = computed(() => !props.disabled && !!slots.menu)
 function handleUpdateOpen(value: boolean): void {
   if (value && (cancelNextOpen || !canOpen.value)) { cancelNextOpen = false; open.value = false; return }
   cancelNextOpen = false
-  if (value) cursor.value = undefined
+  if (value) {
+    cursor.value = undefined
+    openingDialog.value = false
+  }
   open.value = value
 }
 
@@ -98,9 +102,15 @@ function openActions(event?: Event): void {
 
 function close(): void { open.value = false }
 function focusTrigger(): void { (trigger.value?.$el as HTMLElement | undefined)?.querySelector<HTMLElement>("a, button")?.focus() }
-function openDialog(show?: () => void): void { open.value = false; focusTrigger(); show?.() }
+function openDialog(show?: () => void): void {
+  openingDialog.value = true
+  open.value = false
+  focusTrigger()
+  show?.()
+}
 
 function handleCloseAutoFocus(event: Event): void {
+  if (openingDialog.value) { openingDialog.value = false; event.preventDefault(); return }
   if (closingForAnotherMenu) { closingForAnotherMenu = false; event.preventDefault(); return }
   if (props.closeAutoFocus) { props.closeAutoFocus(event); return }
   event.preventDefault()

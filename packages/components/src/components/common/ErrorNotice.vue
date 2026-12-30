@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { vSpringEnter } from "../../directives/spring.ts"
-import { CircleAlert, ChevronRight, X } from "@lucide/vue"
-import { computed } from "vue"
+import { CircleAlert, ChevronRight, Copy, X } from "@lucide/vue"
+import { computed, ref } from "vue"
 import { useI18n } from "vue-i18n"
 import type { RelayDeniedReason } from "@deskfleet/client/relay"
 import { useAccountSession } from "../../composables/account-session-context.ts"
@@ -25,10 +25,23 @@ const description = computed(() => {
   return t(`errors.${presentation.value.kind}.description`)
 })
 const detail = computed(() => presentation.value.detail !== title.value && presentation.value.detail !== description.value ? presentation.value.detail : undefined)
+const copied = ref(false)
+let copiedReset: ReturnType<typeof setTimeout> | undefined
+async function copyDetail(): Promise<void> {
+  if (!detail.value) return
+  try {
+    await navigator.clipboard.writeText(detail.value)
+    copied.value = true
+    if (copiedReset) clearTimeout(copiedReset)
+    copiedReset = setTimeout(() => { copied.value = false }, 1500)
+  } catch {
+    copied.value = false
+  }
+}
 </script>
 
 <template>
-  <div v-spring-enter role="alert" class="ui-rise-in min-w-0 squircle-xl border border-ui-danger/25 bg-ui-danger/5 p-3 text-left" data-error-notice>
+  <div v-spring-enter role="alert" class="ui-rise-in min-w-0 select-text squircle-xl border border-ui-danger/25 bg-ui-danger/5 p-3 text-left" data-error-notice>
     <div class="flex items-start gap-2.5">
       <CircleAlert :size="17" :stroke-width="1.75" class="mt-0.5 shrink-0 text-ui-danger" aria-hidden="true" />
       <div class="min-w-0 flex-1">
@@ -42,9 +55,14 @@ const detail = computed(() => presentation.value.detail !== title.value && prese
           <summary class="flex w-fit cursor-pointer list-none items-center gap-1 rounded-sm outline-offset-2 ui-motion hover:text-ui-text focus-visible:outline focus-visible:outline-2 focus-visible:outline-ui-accent">
             <ChevronRight :size="13" class="shrink-0 ui-motion duration-[var(--ui-duration-base)] group-open:rotate-90" aria-hidden="true" />{{ t("errors.details") }}
           </summary>
-          <UiScrollArea orientation="both" fade-size="sm" class="mt-2 max-h-48 rounded-md bg-ui-canvas/70">
-            <pre class="m-0 whitespace-pre-wrap break-words p-2 font-mono text-[11px] leading-relaxed" style="overflow-wrap: anywhere">{{ detail }}</pre>
-          </UiScrollArea>
+          <div class="mt-2 flex items-start gap-1">
+            <UiScrollArea orientation="both" fade-size="sm" class="max-h-48 min-w-0 flex-1 rounded-md bg-ui-canvas/70">
+              <pre class="m-0 select-text whitespace-pre-wrap break-words p-2 font-mono text-[11px] leading-relaxed" style="overflow-wrap: anywhere">{{ detail }}</pre>
+            </UiScrollArea>
+            <UiButton variant="ghost" size="icon" class="shrink-0" :label="copied ? t('common.copied') : t('common.copy')" data-error-notice-copy @click="copyDetail">
+              <Copy :size="14" :stroke-width="1.75" aria-hidden="true" />
+            </UiButton>
+          </div>
         </details>
       </div>
       <button

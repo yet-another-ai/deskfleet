@@ -89,7 +89,6 @@ async function choose(action: "rename" | "archive" | "restore"): Promise<void> {
   if (props.disabled || operation.value?.pending || (action !== "rename" && (!props.context || acting.value))) return
   const current = beginChoice()
   const id = props.sessionId
-  menu.value?.focusTrigger()
   error.value = undefined
   restoreLimitBlocked.value = false
   if (action === "restore") {
@@ -106,7 +105,6 @@ async function choose(action: "rename" | "archive" | "restore"): Promise<void> {
 }
 async function markUnread(): Promise<void> {
   if (pending.value || props.disabled || !canMarkUnread.value) return
-  menu.value?.focusTrigger()
   pending.value = true
   error.value = undefined
   try {
@@ -160,10 +158,10 @@ const menuActions = computed<SessionPeekAction[]>(() => {
   if (canOpenInNewWindow.value) items.push({ id: "open-in-new-window", icon: ExternalLink, label: t("agent.openInNewWindow"), run: openInNewWindow })
   if (workerRegistration.value) items.push({ id: "copy-id", icon: Copy, label: t("superAgent.copyWorkerId"), run: copyWorkerId })
   if (props.archiveState !== "archived") items.push({ id: "pin", icon: pinned.value ? PinOff : Pin, label: t(pinned.value ? "agent.unpin" : "agent.pin"), run: togglePin })
-  if (canMarkUnread.value) items.push({ id: "mark-unread", icon: Mail, label: t("agent.markUnread"), disabled: props.disabled || pending.value, run: markUnread })
-  items.push({ id: "rename", icon: Pencil, label: t("agent.rename"), disabled: props.disabled || operation.value?.pending || !props.archiveState, run: () => choose("rename") })
-  if (props.archiveState === "archived") items.push({ id: "restore", icon: ArchiveRestore, label: t("agent.restore"), disabled: props.disabled || acting.value || !props.context, run: () => choose("restore") })
-  else items.push({ id: "archive", icon: Archive, tone: "danger", label: t(props.archiveState === "archiving" ? "agent.retryArchive" : "agent.archive"), disabled: props.disabled || acting.value || !props.archiveState || !props.context, run: () => choose("archive") })
+  if (canMarkUnread.value) items.push({ id: "mark-unread", icon: Mail, label: t("agent.markUnread"), disabled: props.disabled || pending.value, opensDialog: true, run: markUnread })
+  items.push({ id: "rename", icon: Pencil, label: t("agent.rename"), disabled: props.disabled || operation.value?.pending || !props.archiveState, opensDialog: true, run: () => choose("rename") })
+  if (props.archiveState === "archived") items.push({ id: "restore", icon: ArchiveRestore, label: t("agent.restore"), disabled: props.disabled || acting.value || !props.context, opensDialog: true, run: () => choose("restore") })
+  else items.push({ id: "archive", icon: Archive, tone: "danger", label: t(props.archiveState === "archiving" ? "agent.retryArchive" : "agent.archive"), disabled: props.disabled || acting.value || !props.archiveState || !props.context, opensDialog: true, run: () => choose("archive") })
   return items
 })
 const peekActions = computed<SessionPeekAction[]>(() => [
@@ -208,7 +206,7 @@ defineExpose({ cursor: computed(() => menu.value?.cursor), pointerReference: com
     </div>
     <slot v-else :request-archive="() => choose('archive')" :pending="pending || acting" />
     <template #menu>
-      <UiMenuItem v-for="item in menuActions" :key="item.id" :icon="item.icon" :disabled="item.disabled" :data-session-action="item.id" @select="item.run()">{{ item.label }}</UiMenuItem>
+      <UiMenuItem v-for="item in menuActions" :key="item.id" :icon="item.icon" :disabled="item.disabled" :opens-dialog="item.opensDialog" :data-session-action="item.id" @select="item.run()">{{ item.label }}</UiMenuItem>
     </template>
   </UiContextMenu>
   <SessionPeekDialog v-if="peeking" :session-id="sessionId" :machine-id="machineId" :machine-name="machineName ?? machineId" :title="title" :context="context" :online="online" :actions="peekActions" :opening-pointer-id="peekOpeningPointerId" @close="peeking = false; peekOpeningPointerId = null" />
