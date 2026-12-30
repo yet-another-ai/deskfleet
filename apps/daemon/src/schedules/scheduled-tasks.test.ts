@@ -889,13 +889,15 @@ test("auto-archive waits for later Session follow-up activity", async t => {
   f.emit(state.session.id)
   await waitUntil(() => state.session.archiveState === "archived")
   assert.equal(state.session.archiveState, "archived")
-  // Wait for autoArchived persistence before restore; otherwise the restore emit
-  // can race #markAutoArchived and start another archive.
+  // Wait for durable autoArchived before restore; otherwise the restore emit can
+  // race #markAutoArchived and start another archive. The flag is internal-only
+  // (stripped by scheduleList), so read the on-disk catalog.
   await waitUntil(async () => {
-    const listed = await f.list()
-    return listed.find(item => item.id === task.id)?.runs.find(item => item.id === run.id)?.autoArchived === true
+    const saved = JSON.parse(await readFile(join(f.directory, "scheduled-tasks.json"), "utf8")) as {
+      tasks: Array<{ id: string; runs: Array<{ id: string; autoArchived?: true }> }>
+    }
+    return saved.tasks.find(item => item.id === task.id)?.runs.find(item => item.id === run.id)?.autoArchived === true
   })
-  assert.equal((await f.list()).find(item => item.id === task.id)?.runs.find(item => item.id === run.id)?.autoArchived, true)
 
   state.session = { ...state.session, archiveState: "active" }
   f.emit(state.session.id)
