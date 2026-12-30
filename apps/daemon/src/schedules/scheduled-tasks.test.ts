@@ -830,6 +830,40 @@ test("retargeting clears deferredHold so a past-grace due is recorded as missed"
   assert.notEqual(listed[0]!.nextRunAt, due)
 })
 
+test("directory configuration edits keep a matching deferredHold past grace", async t => {
+  const f = await fixture(t)
+  const busy = snapshot("busy-config-hold")
+  busy.turns.push({
+    id: "turn-config-hold", sessionId: "busy-config-hold", initialInputId: "user-1", dispatchCommandId: "1",
+    runGeneration: 1, state: "running", startedAt: "2026-10-26T00:00:00Z",
+  })
+  f.snapshots.set("busy-config-hold", busy)
+  const task = await f.create()
+  const due = task.nextRunAt!
+  f.setTime("2026-10-26T00:05:00Z")
+  await f.scheduler.tick()
+  await f.scheduler.handle("scheduleUpdate", {
+    scheduleId: task.id,
+    changes: {
+      target: {
+        kind: "new", provider: "codex", context: "directory",
+        configuration: { model: "model-b", mode: "readonly", configValues: { "fast-mode": true } },
+      },
+    },
+  }, actor)
+  f.setTime("2026-10-26T00:20:00Z")
+  await f.scheduler.tick()
+  const stillHeld = await f.list()
+  assert.equal(stillHeld[0]!.nextRunAt, due)
+  assert.ok(!stillHeld[0]!.runs.some(run => run.error?.includes("Missed schedule deadline")))
+  busy.turns[0]!.state = "completed"
+  busy.turns[0]!.endedAt = "2026-10-26T00:20:00Z"
+  await f.scheduler.tick()
+  const listed = await f.list()
+  assert.equal(listed[0]!.lastRun?.state, "running", listed[0]!.lastRun?.error)
+  assert.equal(listed[0]!.lastRun?.scheduledFor, due)
+})
+
 test("restart drops deferredHold that no longer targets a directory Session", async t => {
   const f = await fixture(t)
   const task = await f.create()

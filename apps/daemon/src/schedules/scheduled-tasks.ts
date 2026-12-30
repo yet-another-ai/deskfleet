@@ -673,10 +673,13 @@ export class ScheduledTasks {
       if (targetChanged) task.targetVersion = nextVersion
       // scheduleInput omits false YOLO; drop a previously saved flag when disabled.
       if (!input.yolo) delete task.yolo
-      // Holds are directory-admission state; retargeting or rescheduling invalidates them.
-      if (targetChanged || reschedule) delete task.deferredHold
       if (reschedule) {
         task.nextRunAt = input.enabled ? nextScheduleTime(input.trigger, this.#now()) : undefined
+        delete task.deferredHold
+      } else if (task.deferredHold !== undefined && !directoryHoldActive(task)) {
+        // Leaving directory mode (or losing the due match) drops admission holds;
+        // directory→directory model/mode/provider edits keep a matching hold.
+        delete task.deferredHold
       }
       const result = publicTask(task)
       if (operationId) {

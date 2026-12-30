@@ -92,13 +92,14 @@ the due `nextRunAt` under a directory hold, and emits `run_skipped` so follow-up
 does not keep a ghost `run_started`. Manual Run now still records skipped
 conflicts without clearing an automatic directory hold on the same `nextRunAt`.
 Restart preserves a matching directory hold past grace so the held occurrence
-stays eligible, and retargeting or a non-directory target drops the hold so
-stale deadlines miss normally. Tick passes stay non-blocking so unrelated
-schedules that become due during a long ACP turn are not held past grace. While
-a tick pass is active overlapping `tick()` callers await that pass (re-armed
-timers do not start a second claim pass), and misfire grace for that pass is
-judged against the observation clock at tick start so serial dispatch latency
-does not mark later siblings as missed.
+stays eligible. Leaving directory mode (or rescheduling) drops the hold so
+stale deadlines miss normally; directory→directory model/mode/provider edits
+keep a matching hold. Tick passes stay non-blocking so unrelated schedules that
+become due during a long ACP turn are not held past grace. While a tick pass is
+active overlapping `tick()` callers await that pass (re-armed timers do not
+start a second claim pass), and misfire grace for that pass is judged against
+the observation clock at tick start so serial dispatch latency does not mark
+later siblings as missed.
 Once a Session finishes archiving, its retained inputs no longer block later
 occurrences. Restoring it makes any still-pending input on the current target
 count toward overlap again. A Session still closing during archive continues to
