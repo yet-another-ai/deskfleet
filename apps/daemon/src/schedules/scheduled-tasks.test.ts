@@ -738,6 +738,74 @@ test("due tick runs directory siblings one at a time so a finished Session clear
   assert.equal(f.calls.filter(call => call.method === "_deskfleet/session/create").length, 2)
 })
 
+test("due tick freezes misfire grace at observation time across serial dispatch", async t => {
+  const f = await fixture(t)
+  const agents = f.dependencies.agents as {
+    handle: (method: string, params: Record<string, unknown>, actor: AgentActor) => Promise<unknown>
+  }
+  const originalHandle = agents.handle.bind(agents)
+  let creates = 0
+  agents.handle = async (method, params, handleActor) => {
+    const result = await originalHandle(method, params, handleActor)
+    if (method === "_deskfleet/session/create") {
+      creates += 1
+      if (creates === 1) f.setTime("2026-10-26T00:15:00Z")
+    }
+    if (method === "_deskfleet/input/submit") {
+      const state = f.snapshots.get(params.sessionId as string)!
+      state.inputs.at(-1)!.state = "delivered"
+    }
+    return result
+  }
+  await f.create({ title: "First" })
+  await f.create({ title: "Second" })
+  f.setTime("2026-10-26T00:05:00Z")
+  await f.scheduler.tick()
+  const listed = await f.list()
+  const first = listed.find(task => task.title === "First")!
+  const second = listed.find(task => task.title === "Second")!
+  assert.equal(first.lastRun?.state, "running", first.lastRun?.error)
+  assert.equal(second.lastRun?.state, "running", second.lastRun?.error)
+  assert.ok(!second.lastRun?.error?.includes("Missed schedule deadline"))
+  assert.equal(creates, 2)
+})
+
+test("re-entrant tick while a pass is active does not skip later due directory siblings", async t => {
+  const f = await fixture(t)
+  let releaseCreate!: () => void
+  const createGate = new Promise<void>(resolve => { releaseCreate = resolve })
+  const agents = f.dependencies.agents as {
+    handle: (method: string, params: Record<string, unknown>, actor: AgentActor) => Promise<unknown>
+  }
+  const originalHandle = agents.handle.bind(agents)
+  agents.handle = async (method, params, handleActor) => {
+    if (method === "_deskfleet/session/create") await createGate
+    const result = await originalHandle(method, params, handleActor)
+    if (method === "_deskfleet/input/submit") {
+      const state = f.snapshots.get(params.sessionId as string)!
+      state.inputs.at(-1)!.state = "delivered"
+    }
+    return result
+  }
+  await f.create({ title: "First" })
+  await f.create({ title: "Second" })
+  f.setTime("2026-10-26T00:05:00Z")
+  const pass = f.scheduler.tick()
+  await until(async () => {
+    const listed = await f.list()
+    return listed.find(task => task.title === "First")?.runs.some(run => run.state === "claimed") === true
+  }, "first schedule claim")
+  await f.scheduler.tick()
+  releaseCreate()
+  await pass
+  const listed = await f.list()
+  const first = listed.find(task => task.title === "First")!
+  const second = listed.find(task => task.title === "Second")!
+  assert.equal(first.lastRun?.state, "running", first.lastRun?.error)
+  assert.equal(second.lastRun?.state, "running", second.lastRun?.error)
+  assert.equal(f.calls.filter(call => call.method === "_deskfleet/session/create").length, 2)
+})
+
 test("late directory conflict after claim skips instead of failing the run", async t => {
   const f = await fixture(t)
   const task = await f.create({ trigger: { kind: "manual" } })

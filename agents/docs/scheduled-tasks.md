@@ -81,7 +81,10 @@ and also treat sibling schedules that already claimed the same Workspace
 in-flight create records a skipped conflict entry (including late races after
 claim) instead of starting concurrent directory work or marking the run failed.
 Automatic ticks process due tasks one at a time so a just-finished directory
-sibling can clear before the next due claim is evaluated.
+sibling can clear before the next due claim is evaluated. While a tick pass is
+active the scheduler ignores re-armed timers, and misfire grace for that pass is
+judged against the observation clock at tick start so serial dispatch latency
+does not mark later siblings as missed.
 Once a Session finishes archiving, its retained inputs no longer block later
 occurrences. Restoring it makes any still-pending input on the current target
 count toward overlap again. A Session still closing during archive continues to

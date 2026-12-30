@@ -142,6 +142,7 @@ export class ScheduledTasks {
   #timer: ReturnType<typeof setTimeout> | undefined
   #unsubscribe: (() => void) | undefined
   #started = false
+  #ticking = false
   #closed = false
 
   constructor(directory: string, dependencies: Dependencies) {
@@ -453,7 +454,8 @@ export class ScheduledTasks {
     this.#pendingEvents = boundedEvents
     if (options.publicChanged !== false) {
       for (const listener of this.#listeners) listener()
-      this.#arm()
+      // An in-flight tick re-arms once after the pass finishes so claims cannot race siblings.
+      if (!this.#ticking) this.#arm()
     }
     if (options.notifyPrivate ?? addedPrivate) {
       for (const listener of this.#privateListeners) listener()
@@ -683,12 +685,23 @@ export class ScheduledTasks {
 
   /** Public for deterministic clock tests; the daemon normally drives this with its own timer. */
   async tick(): Promise<void> {
-    if (this.#closed) return
-    const due = this.#tasks.filter(task => task.enabled && task.nextRunAt && Date.parse(task.nextRunAt) <= this.#now().getTime())
-    // Directory Workspace conflict guards must observe a settled prior claim before the
-    // next due sibling is considered. Parallel claims would skip every task but the first.
-    for (const task of due) {
-      await this.#track(this.#run(task.id, undefined, task.nextRunAt)).catch(error => console.error("Scheduled task dispatch failed", message(error)))
+    if (this.#closed || this.#ticking) return
+    this.#ticking = true
+    try {
+      const observedAt = this.#now()
+      // Snapshot due IDs up front. Directory conflict guards need each prior claim to settle
+      // before the next sibling is considered; freeze grace against this observation clock so
+      // serial authorize/create/submit latency cannot mark later siblings as missed.
+      const due = this.#tasks
+        .filter(task => task.enabled && task.nextRunAt && Date.parse(task.nextRunAt) <= observedAt.getTime())
+        .map(task => ({ id: task.id, scheduledFor: task.nextRunAt! }))
+      for (const { id, scheduledFor } of due) {
+        await this.#track(this.#run(id, undefined, scheduledFor, undefined, observedAt))
+          .catch(error => console.error("Scheduled task dispatch failed", message(error)))
+      }
+    } finally {
+      this.#ticking = false
+      if (this.#started && !this.#closed) this.#arm()
     }
   }
 
@@ -808,7 +821,14 @@ export class ScheduledTasks {
     return publicRun(run)
   }
 
-  async #run(id: unknown, manualActor?: AgentActor, scheduledFor?: string, operationId?: string): Promise<ScheduleRun | undefined> {
+  async #run(
+    id: unknown,
+    manualActor?: AgentActor,
+    scheduledFor?: string,
+    operationId?: string,
+    /** When set by `tick()`, misfire grace is judged against this observation clock. */
+    observedAt?: Date,
+  ): Promise<ScheduleRun | undefined> {
     const claimed = await this.#serial(async () => {
       if (this.#closed) throw new Error("Scheduler is stopping")
       if (operationId && manualActor) {
@@ -825,8 +845,9 @@ export class ScheduledTasks {
       const clock = this.#now()
       const now = clock.toISOString()
       const dueFor = scheduledFor ?? now
+      const graceClock = observedAt ?? clock
       // Automatic ticks past the grace window record a missed occurrence instead of bursting late work.
-      if (scheduledFor && isMissedScheduleDeadline(Date.parse(scheduledFor), clock.getTime(), this.#misfireGraceMs())) {
+      if (scheduledFor && isMissedScheduleDeadline(Date.parse(scheduledFor), graceClock.getTime(), this.#misfireGraceMs())) {
         await this.#recordMissedDeadline(task, scheduledFor, now, pendingEvents)
         await this.#save(tasks, receipts, pendingEvents)
         const missed = task.runs[0]!
