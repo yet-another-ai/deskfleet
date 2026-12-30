@@ -11,6 +11,7 @@ import { routeMachineId, routeTeamId, useWorkspaceAgentMode, type MachineScopedR
 import { isCompactSettingsViewport } from "../services/navigation-motion.ts"
 import { router } from "../router/index.ts"
 import { captureAnalyticsContext, identifyAnalytics, trackEvent } from "../services/analytics.ts"
+import { i18n } from "../i18n/index.ts"
 
 export { accountSessionKey, useAccountSession } from "./account-session-context.ts"
 
@@ -285,7 +286,7 @@ export function createAccountSession(central: CentralApi, initialNotice?: string
     }
   }
   async function enrollLocal(name?: string): Promise<void> {
-    if (!user.enrollLocal || !teamId.value) throw new Error("This computer cannot be connected from this client")
+    if (!user.enrollLocal || !teamId.value) throw new Error(i18n.global.t("errors.enrollLocalUnavailable"))
     const track = captureAnalyticsContext()
     const selected = teamId.value, scope = resourceScope()
     const enrolled = await user.enrollLocal(selected, name)
@@ -296,7 +297,7 @@ export function createAccountSession(central: CentralApi, initialNotice?: string
     await loadMachines(enrolled.machineId, user)
   }
   async function enrollHeadless(value: HeadlessMachine): Promise<{ machine: Machine; token: string }> {
-    if (!teamId.value) throw new Error("Select a team first")
+    if (!teamId.value) throw new Error(i18n.global.t("errors.selectTeamFirst"))
     const track = captureAnalyticsContext()
     const selected = teamId.value, scope = resourceScope()
     const result = await user.enrollHeadless(selected, value)

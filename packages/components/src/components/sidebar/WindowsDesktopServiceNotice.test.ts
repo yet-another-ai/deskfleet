@@ -184,15 +184,14 @@ test("dismiss hides the notice for the current session across remounts", async (
   expect(remounted.find("[data-windows-service-update]").exists()).toBe(false)
 })
 
-test("appears above the account footer when no machine is selected", async () => {
+test("appears in the shell status strip when no machine is selected", async () => {
   pinia = createPinia()
   const central = fakeCentral()
   const desktopHost = { ...host, platform: "win32" as const, windowsDesktopService: api, central: central.central }
   configureClient(desktopHost)
   await router.replace("/")
   wrapper = mount(AccountShell, { props: { host: desktopHost }, global: { plugins: [pinia, router, i18n] } })
-  await vi.waitFor(() => expect(wrapper!.find("aside [data-windows-service-update]").exists()).toBe(true))
-  const notice = wrapper.get("aside [data-windows-service-update]").element
-  expect(notice.nextElementSibling?.tagName).toBe("FOOTER")
+  await vi.waitFor(() => expect(wrapper!.find("[data-shell-status-strip] [data-windows-service-update]").exists()).toBe(true))
+  expect(wrapper!.find("aside [data-windows-service-update]").exists()).toBe(false)
   expect(update).not.toHaveBeenCalled()
 })

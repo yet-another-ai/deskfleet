@@ -48,7 +48,7 @@ async function refreshFollowUpSources(): Promise<void> {
 watch([workspaceMode, online, () => fleet.targetId, () => props.scheduleId], () => { void refreshFollowUpSources() }, { immediate: true })
 
 async function connectFollowUp(task: ScheduledTask, enabled: boolean, deliveryPolicy: FollowUpDeliveryPolicy): Promise<void> {
-  if (!client.superAgent) throw new Error("Proactive follow-up is unavailable on this host")
+  if (!client.superAgent) throw new Error(t("errors.followUpUnavailableHost"))
   await client.superAgent.followUpUpdateSource({ workspaceId: task.workspaceId, sourceKind: "schedule", sourceId: task.id, enabled, deliveryPolicy })
   await refreshFollowUpSources()
 }

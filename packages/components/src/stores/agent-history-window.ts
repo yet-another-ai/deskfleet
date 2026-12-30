@@ -6,6 +6,7 @@ import { fetchRange, stageHistory, type HistoryRange } from "./agent-history.ts"
 import { beforeEvent, fitHistoryPage, pageTurns, readerSpan, turnEdges } from "./agent-history-turns.ts"
 import { messageOf, sequenceCompare, type AgentSessionView } from "./agent-sessions-shared.ts"
 import type { useAgentSessionJournal } from "./agent-sessions-journal.ts"
+import { i18n } from "../i18n/index.ts"
 
 export type HistoryDestination = "earlier" | "later" | "fill" | "latest" | "all" | { seq: string }
 export type PreparePage = (events: readonly AgentEvent[], snapshot: AgentSnapshot, active: () => boolean, followsLive: boolean) => Promise<void>
@@ -28,7 +29,7 @@ export function useAgentHistoryWindow({ views, journal, cache, anchors, online, 
     const read = range(id, active)
     function available(): boolean {
       if (read.active()) return true
-      if (active()) throw new Error("Agent connection closed")
+      if (active()) throw new Error(i18n.global.t("errors.agentConnectionClosed"))
       return false
     }
     return { ...read, active: available }
@@ -64,7 +65,7 @@ export function useAgentHistoryWindow({ views, journal, cache, anchors, online, 
     let deadline = performance.now() + mainThreadBudgetMs
     for (let seq = BigInt(start), last = BigInt(stop); seq <= last; seq++) {
       const event = read.committed.get(String(seq)) ?? read.staged.get(String(seq))
-      if (!event) throw new Error("Conversation history is incomplete; reconnect to load missing events")
+      if (!event) throw new Error(i18n.global.t("errors.historyIncomplete"))
       events.push(markRaw(event))
       if (seq < last && performance.now() >= deadline) {
         await yieldToMain()

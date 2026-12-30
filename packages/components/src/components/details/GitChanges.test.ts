@@ -119,7 +119,7 @@ test("lists each checkout once, separates staged and unstaged versions, and expa
 
 test("shows unavailable, initial load, per-directory failure and stale state without calling it clean", async () => {
   const view = panel(false)
-  expect(view.text()).toContain("online local machine")
+  expect(view.text()).toContain("when this machine is online")
   expect(view.find('button[aria-label="Refresh Git changes"]').exists()).toBe(false)
   state.loading.value = true
   await view.setProps({ enabled: true })

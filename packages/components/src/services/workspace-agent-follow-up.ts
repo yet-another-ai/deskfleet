@@ -1,5 +1,6 @@
 import type { SuperAgentApi } from "@deskfleet/client/desktop-api"
 import type { FollowUpAuthReceipt } from "@deskfleet/protocol/super-agent"
+import { i18n } from "../i18n/index.ts"
 
 const INSTALLATION_ID_KEY = "deskfleet.workspace-agent.installation-id"
 const FOLLOW_UP_STATE_KEY = "deskfleet.workspace-agent.follow-up-state"
@@ -218,7 +219,7 @@ async function enableOnMachine(
   info: DeviceInfo,
   mode: "follow-up" | "takeover",
 ): Promise<FollowUpAuthReceipt> {
-  if (!api) throw new Error("Target machine does not support proactive background follow-up")
+  if (!api) throw new Error(i18n.global.t("errors.followUpUnsupported"))
   const installationId = getClientInstallationId()
   const synced = await syncAndFlushPendingRevocation(api, scope)
   const receipt = await api.followUpAuth({
@@ -256,7 +257,7 @@ export async function disableTakeoverOnMachine(
   api: SuperAgentApi | undefined,
   scope: FollowUpScope,
 ): Promise<FollowUpAuthReceipt> {
-  if (!api) throw new Error("Target machine does not support proactive background follow-up")
+  if (!api) throw new Error(i18n.global.t("errors.followUpUnsupported"))
   const installationId = getClientInstallationId()
   const receipt = await api.followUpAuth({
     action: "configure",

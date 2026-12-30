@@ -259,7 +259,7 @@ const readAttachment = computed(() => {
     const result = await api.snapshot({ workspaceId, attachment: { messageId, index } })
     const preview = result.attachmentPreview
     if (attachmentScope.value === scope && props.api === api && result.workspaceId === workspaceId && preview?.messageId === messageId && preview.index === index) return preview.content
-    throw new Error("Attachment unavailable")
+    throw new Error(t("errors.attachmentUnavailable"))
   }
 })
 

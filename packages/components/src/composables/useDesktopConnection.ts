@@ -23,6 +23,7 @@ import type {
   VideoCodec,
 } from "@deskfleet/client/desktop-media"
 import { DESKTOP_START_TIMEOUT_MS, desktopErrorReason } from "@deskfleet/client/desktop-media"
+import { i18n } from "../i18n/index.ts"
 
 export type DesktopConnectionState = "idle" | "connecting" | "starting" | "connected" | "error"
 export interface DesktopFailure {
@@ -355,7 +356,7 @@ export function useDesktopConnection(api: DesktopMediaApi) {
       const preferences = browserCodecPreferences(
         selected, RTCRtpReceiver.getCapabilities("video")?.codecs ?? [],
       )
-      if (preferences.length === 0) throw new Error("The selected video codec is unavailable.")
+      if (preferences.length === 0) throw new Error(i18n.global.t("errors.videoCodecUnavailable"))
       const id = crypto.randomUUID()
       const preparing = generation
       const iceServers = api.prepare ? await api.prepare(id) : []
@@ -387,7 +388,7 @@ export function useDesktopConnection(api: DesktopMediaApi) {
           () => session !== null && current === session && !!session.options.liveSettings && session.input?.readyState === "open",
         ),
         configurationTimeout: null,
-        disconnects: createPeerDisconnectGuard(() => { if (session) fail(session, { kind: "connection", detail: "Desktop connection lost" }) }),
+        disconnects: createPeerDisconnectGuard(() => { if (session) fail(session, { kind: "connection", detail: i18n.global.t("errors.desktopConnectionLost") }) }),
       }
       current = session
       stream.value = session.stream
@@ -401,10 +402,10 @@ export function useDesktopConnection(api: DesktopMediaApi) {
           if (current !== active) return
           try {
             const reply: unknown = JSON.parse(String(event.data))
-            if (typeof reply !== "object" || reply === null) throw new Error("Invalid desktop input response")
+            if (typeof reply !== "object" || reply === null) throw new Error(i18n.global.t("errors.desktopInputInvalid"))
             const message = reply as { type?: unknown; error?: unknown; requestId?: unknown; control?: unknown; audio?: unknown }
             const needsClipboardChannel = message.type === "clipboard" && protocol !== "json-single"
-            if (needsClipboardChannel !== clipboardReply) throw new Error("Desktop response is on the wrong channel")
+            if (needsClipboardChannel !== clipboardReply) throw new Error(i18n.global.t("errors.desktopResponseWrongChannel"))
             if (message.type === "ready") {
               active.startupInputReady = true
               if (!active.options.control || active.liveSettings.pending) return
@@ -421,9 +422,9 @@ export function useDesktopConnection(api: DesktopMediaApi) {
               }
             } else if (message.type === "configured" || message.type === "configurationError") {
               if (typeof message.requestId !== "number" || message.requestId !== active.liveSettings.pending?.requestId) return
-              if (typeof message.control !== "boolean" || typeof message.audio !== "boolean") throw new Error("Invalid desktop configuration response")
+              if (typeof message.control !== "boolean" || typeof message.audio !== "boolean") throw new Error(i18n.global.t("errors.desktopConfigurationInvalid"))
               if (message.type === "configurationError") {
-                if (typeof message.error !== "string") throw new Error("Invalid desktop configuration response")
+                if (typeof message.error !== "string") throw new Error(i18n.global.t("errors.desktopConfigurationInvalid"))
                 const reason = desktopErrorReason(message)
                 settingsRejected(active, { kind: "operation", detail: message.error, ...(reason ? { reason } : {}) }, message.control, message.requestId, message.audio)
               } else {

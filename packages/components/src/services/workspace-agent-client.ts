@@ -7,6 +7,7 @@ import type {
   SuperHistory, SuperMachineSummary, SuperMarkReadParams, SuperSnapshot, SuperWorkspaceSummary,
 } from "@deskfleet/protocol/super-agent"
 import { AgentClient } from "./agent-client.ts"
+import { i18n } from "../i18n/index.ts"
 
 interface FeedbackListener {
   workspaceId: SuperFeedbackSubscribeParams["workspaceId"]
@@ -36,14 +37,14 @@ export function createWorkspaceAgentClient(signaling: AgentSignalingApi, availab
     listener.onEvent(push)
   })
   async function call<R = SuperSnapshot>(name: string, params: unknown) {
-    if (!available()) throw new Error("Workspace Agent is unavailable on this machine")
+    if (!available()) throw new Error(i18n.global.t("errors.workspaceAgentUnavailable"))
     const ready = initialized ??= client.call("initialize", { protocolVersion: 1 })
     try { await ready }
     catch (error) {
       if (initialized === ready) client.close()
       throw error
     }
-    if (!available() || initialized !== ready) throw new Error("Workspace Agent connection changed before dispatch")
+    if (!available() || initialized !== ready) throw new Error(i18n.global.t("errors.workspaceAgentConnectionChanged"))
     return client.call<R>(`_deskfleet/super-agent/${name}`, params)
   }
   async function subscribeFeedback(
