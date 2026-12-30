@@ -532,7 +532,10 @@ class DeskFleetBridge : Plugin() {
                 if (payload.contains("\"type\":\"clipboard\"")) {
                     entry.host.applyRemoteClipboard(payload)
                 } else if (payload.contains("\"type\":\"textInputFocus\"")) {
-                    entry.host.applyRemoteTextInputFocus(payload)
+                    val focused = runCatching { JSONObject(payload).optBoolean("focused") }.getOrDefault(false)
+                    if (!focused || entry.presentation != "drawer" || entry.host.holdsKeyboardFocus()) {
+                        entry.host.applyRemoteTextInputFocus(payload)
+                    }
                 }
             }
             notifyListeners("viewerEvent", JSObject().put("sessionId", sessionId).put("payload", payload))

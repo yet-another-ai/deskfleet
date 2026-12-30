@@ -7,7 +7,7 @@ import type { DesktopInputMessage } from "@deskfleet/client/desktop-input"
 const disposers: (() => void)[] = []
 afterEach(() => { for (const dispose of disposers.splice(0)) dispose() })
 
-function fixture(platform = "Win32") {
+function fixture(platform = "Win32", ownsKeyboard?: () => boolean) {
   vi.spyOn(navigator, "platform", "get").mockReturnValue(platform)
   const video = document.createElement("video")
   video.tabIndex = 0
@@ -31,7 +31,7 @@ function fixture(platform = "Win32") {
   const send = vi.fn((_message: DesktopInputMessage) => true)
   const surface = shallowRef<HTMLVideoElement | null>(video)
   const pointerMode = ref<DesktopPointerMode>("absolute")
-  scope.run(() => useDesktopInput(surface, enabled, send, reverseScroll, clipboardSharing, remoteClipboard, pointerMode))
+  scope.run(() => useDesktopInput(surface, enabled, send, reverseScroll, clipboardSharing, remoteClipboard, pointerMode, ownsKeyboard))
   disposers.push(() => { scope.stop(); video.remove() })
   let mouseButtons = 0
   function pointer(type: string, init: PointerEventInit = {}) {
@@ -51,6 +51,33 @@ function fixture(platform = "Win32") {
   }
   return { video, surface, enabled, reverseScroll, clipboardSharing, remoteClipboard, send, pointer, key, scope, pointerMode }
 }
+
+test("video pointerdown leaves the mobile input bar focused when it owns the keyboard", () => {
+  const editor = document.createElement("textarea")
+  document.body.append(editor)
+  editor.focus()
+  const f = fixture("Win32", () => true)
+  f.pointer("pointerdown")
+  expect(document.activeElement).toBe(editor)
+  f.pointer("pointerup")
+  f.pointer("pointerdown", { pointerType: "touch" })
+  expect(document.activeElement).toBe(editor)
+  editor.remove()
+})
+
+test("letterbox taps preventDefault while the mobile input bar owns the keyboard", () => {
+  const editor = document.createElement("textarea")
+  document.body.append(editor)
+  editor.focus()
+  const f = fixture("Win32", () => true)
+  const mouse = f.pointer("pointerdown", { clientY: 40 })
+  expect(mouse.defaultPrevented).toBe(true)
+  expect(document.activeElement).toBe(editor)
+  const touch = f.pointer("pointerdown", { pointerType: "touch", clientY: 40 })
+  expect(touch.defaultPrevented).toBe(true)
+  expect(document.activeElement).toBe(editor)
+  editor.remove()
+})
 
 test("touch taps map to the image and absolute drags release on pause", () => {
   const f = fixture()
