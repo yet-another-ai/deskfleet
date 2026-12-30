@@ -1,5 +1,5 @@
 import { registerPlugin, type PluginListenerHandle } from "@capacitor/core"
-import type { ApplicationCaptureRect, ApplicationShareFileRequest } from "@deskfleet/client/application"
+import type { ApplicationCaptureRect } from "@deskfleet/client/application"
 import type { CentralApi } from "@deskfleet/client/central"
 import type { NativeTelemetrySink } from "@deskfleet/client/google-tag"
 import type { HttpCentralClient } from "@deskfleet/client/http-central"
@@ -42,6 +42,11 @@ export {
   type IncomingShareBridgePlugin,
   type ShareTargetPlugin,
 } from "./incoming-share.ts"
+import {
+  createCapacitorShareFileApi as shareFileApi,
+  type ShareFileBridgePlugin,
+} from "./share-file.ts"
+export type { ShareFileBridgePlugin } from "./share-file.ts"
 export {
   ANDROID_TASK_NOTIFICATION_CHANNEL_ID,
   createCapacitorPushNotifications,
@@ -84,7 +89,10 @@ export interface DeskFleetBridgeCapacitorPlugin extends SpeechBridgePlugin, File
   outlineAudioStatus(): Promise<OutlineAudioStatus>
   haptic(options: { kind: "activate" | "tick" }): Promise<void>
   capturePage(options?: ApplicationCaptureRect): Promise<{ pngBase64: string | null }>
-  shareFile(options: { name: string; mimeType?: string; dataBase64: string }): Promise<void>
+  shareFileBegin(options: { name: string; mimeType?: string }): Promise<{ exportId: string }>
+  shareFileAppend(options: { exportId: string; dataBase64: string }): Promise<void>
+  shareFilePresent(options: { exportId: string }): Promise<void>
+  shareFileAbort(options: { exportId: string }): Promise<void>
   addListener(
     eventName: "speechEvent",
     listenerFunc: Parameters<SpeechBridgePlugin["addListener"]>[1],
@@ -134,7 +142,6 @@ export type OutlineAudioBridgePlugin = Pick<
 export const DeskFleetBridge = registerPlugin<DeskFleetBridgeCapacitorPlugin>("DeskFleetBridge")
 
 export type CapturePageBridgePlugin = Pick<DeskFleetBridgeCapacitorPlugin, "capturePage">
-export type ShareFileBridgePlugin = Pick<DeskFleetBridgeCapacitorPlugin, "shareFile">
 
 export function createCapacitorCapturePageApi(
   plugin: CapturePageBridgePlugin = DeskFleetBridge,
@@ -146,25 +153,10 @@ export function createCapacitorCapturePageApi(
   }
 }
 
-function encodeBytesBase64(data: Uint8Array): string {
-  // Avoid spreading large buffers past the JS engine's argument limit.
-  const chunks: string[] = []
-  for (let offset = 0; offset < data.length; offset += 8192) {
-    chunks.push(String.fromCharCode(...data.subarray(offset, offset + 8192)))
-  }
-  return btoa(chunks.join(""))
-}
-
 export function createCapacitorShareFileApi(
   plugin: ShareFileBridgePlugin = DeskFleetBridge,
-): (file: ApplicationShareFileRequest) => Promise<void> {
-  return async file => {
-    await plugin.shareFile({
-      name: file.name,
-      ...(file.mimeType ? { mimeType: file.mimeType } : {}),
-      dataBase64: encodeBytesBase64(file.data),
-    })
-  }
+) {
+  return shareFileApi(plugin)
 }
 
 export function createCapacitorAppIconApi(plugin: AppIconBridgePlugin = DeskFleetBridge) {

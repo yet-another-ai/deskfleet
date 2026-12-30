@@ -68,6 +68,43 @@ class DeskFleetBridge : Plugin() {
     private var firebaseTelemetry: FirebaseTelemetryBridge? = null
     private val portsExecutor = Executors.newCachedThreadPool()
     private val shareExecutor = Executors.newSingleThreadExecutor()
+    private val shareExports = ConcurrentHashMap<String, ShareExportSession>()
+    private val shareExportsLock = Any()
+    @Volatile private var shareExportsDisposed = false
+
+    private data class ShareExportSession(
+        val directory: File,
+        val file: File,
+        val mimeType: String,
+        val output: java.io.FileOutputStream,
+    )
+
+    private fun storeShareExport(exportId: String, session: ShareExportSession): Boolean {
+        synchronized(shareExportsLock) {
+            if (shareExportsDisposed) return false
+            shareExports[exportId] = session
+            return true
+        }
+    }
+
+    private fun shareExport(exportId: String): ShareExportSession? {
+        synchronized(shareExportsLock) {
+            return if (shareExportsDisposed) null else shareExports[exportId]
+        }
+    }
+
+    private fun removeShareExport(exportId: String): ShareExportSession? {
+        synchronized(shareExportsLock) {
+            return shareExports.remove(exportId)
+        }
+    }
+
+    private fun takeShareExports(): List<ShareExportSession> {
+        synchronized(shareExportsLock) {
+            shareExportsDisposed = true
+            return shareExports.values.toList().also { shareExports.clear() }
+        }
+    }
 
     override fun load() {
         super.load()
@@ -233,25 +270,70 @@ class DeskFleetBridge : Plugin() {
         firebaseTelemetry ?: FirebaseTelemetryBridge(context).also { firebaseTelemetry = it }
 
     @PluginMethod
-    fun shareFile(call: PluginCall) {
+    fun shareFileBegin(call: PluginCall) {
+        if (shareExportsDisposed) return call.reject("Share export is unavailable")
         val safeName = ShareInbox.sanitizeFileName(call.getString("name") ?: "File")
         val explicitMime = call.getString("mimeType")?.substringBefore(';')?.trim()?.lowercase()
-        val encoded = call.getString("dataBase64") ?: return call.reject("Missing file data")
         shareExecutor.execute {
-            val stagedFile = try {
+            if (shareExportsDisposed) return@execute call.reject("Share export is unavailable")
+            try {
                 val root = File(context.cacheDir, SHARE_EXPORT_DIR)
                 ShareInbox.sweepStale(root, maxAgeMs = 3_600_000L)
                 val dir = File(root, UUID.randomUUID().toString()).apply { mkdirs() }
-                File(dir, safeName).apply { writeBytes(Base64.decode(encoded, Base64.DEFAULT)) }
+                val stagedFile = File(dir, safeName)
+                val output = java.io.FileOutputStream(stagedFile)
+                val ext = safeName.substringAfterLast('.', "").lowercase()
+                val mimeType = explicitMime?.takeIf { it.contains('/') && it != "application/octet-stream" }
+                    ?: ext.takeIf { it.isNotEmpty() }?.let { MimeTypeMap.getSingleton().getMimeTypeFromExtension(it) }
+                    ?: "*/*"
+                val exportId = UUID.randomUUID().toString()
+                val session = ShareExportSession(dir, stagedFile, mimeType, output)
+                if (!storeShareExport(exportId, session)) {
+                    runCatching { output.close() }
+                    dir.deleteRecursively()
+                    return@execute call.reject("Share export is unavailable")
+                }
+                call.resolve(JSObject().put("exportId", exportId))
             } catch (error: Exception) {
-                return@execute call.reject(error.message ?: "Could not prepare file for sharing")
+                call.reject(error.message ?: "Could not prepare file for sharing")
             }
-            val ext = safeName.substringAfterLast('.', "").lowercase()
-            val mimeType = explicitMime?.takeIf { it.contains('/') && it != "application/octet-stream" }
-                ?: ext.takeIf { it.isNotEmpty() }?.let { MimeTypeMap.getSingleton().getMimeTypeFromExtension(it) }
-                ?: "*/*"
+        }
+    }
+
+    @PluginMethod
+    fun shareFileAppend(call: PluginCall) {
+        val exportId = call.getString("exportId") ?: return call.reject("Missing share export id")
+        val encoded = call.getString("dataBase64") ?: return call.reject("Missing share export chunk")
+        shareExecutor.execute {
+            val session = shareExport(exportId) ?: return@execute call.reject("Share export is closed")
+            try {
+                session.output.write(Base64.decode(encoded, Base64.DEFAULT))
+                call.resolve()
+            } catch (error: Exception) {
+                call.reject(error.message ?: "Could not write share export chunk")
+            }
+        }
+    }
+
+    @PluginMethod
+    fun shareFilePresent(call: PluginCall) {
+        val exportId = call.getString("exportId") ?: return call.reject("Missing share export id")
+        shareExecutor.execute {
+            val session = removeShareExport(exportId) ?: return@execute call.reject("Share export is closed")
+            try {
+                session.output.flush()
+                session.output.close()
+            } catch (error: Exception) {
+                session.directory.deleteRecursively()
+                return@execute call.reject(error.message ?: "Could not finalize share export")
+            }
+            val stagedFile = session.file
+            val mimeType = session.mimeType
             Handler(Looper.getMainLooper()).post {
-                val currentActivity = activity ?: return@post call.reject("Activity unavailable")
+                val currentActivity = activity ?: run {
+                    session.directory.deleteRecursively()
+                    return@post call.reject("Activity unavailable")
+                }
                 runCatching {
                     val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", stagedFile)
                     val sendIntent = Intent(Intent.ACTION_SEND).apply {
@@ -284,8 +366,23 @@ class DeskFleetBridge : Plugin() {
                         chooser.putExtra(Intent.EXTRA_CHOOSER_CUSTOM_ACTIONS, arrayOf(saveAction))
                     }
                     currentActivity.startActivity(chooser)
-                }.fold({ call.resolve() }, { call.reject(it.message ?: "Failed to open share sheet") })
+                }.fold({ call.resolve() }, {
+                    session.directory.deleteRecursively()
+                    call.reject(it.message ?: "Failed to open share sheet")
+                })
             }
+        }
+    }
+
+    @PluginMethod
+    fun shareFileAbort(call: PluginCall) {
+        val exportId = call.getString("exportId") ?: return call.reject("Missing share export id")
+        shareExecutor.execute {
+            removeShareExport(exportId)?.let { session ->
+                runCatching { session.output.close() }
+                session.directory.deleteRecursively()
+            }
+            call.resolve()
         }
     }
 
@@ -821,7 +918,14 @@ class DeskFleetBridge : Plugin() {
             }
         }
         portsExecutor.shutdown()
-        shareExecutor.shutdown()
+        // Refuse new exports and drain without blocking the activity thread.
+        // All map ownership transfers go through shareExportsLock helpers so
+        // present/abort cannot claim the same session teardown is closing.
+        for (session in takeShareExports()) {
+            runCatching { session.output.close() }
+            session.directory.deleteRecursively()
+        }
+        shareExecutor.shutdownNow()
         super.handleOnDestroy()
     }
 

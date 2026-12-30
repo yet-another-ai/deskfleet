@@ -69,8 +69,11 @@ export class CapacitorFilesEndpoint implements LocalFilesEndpoint {
   }
 
   async choose(purpose?: "download"): Promise<FileListing | null> {
-    // HarmonyOS only exposes the app's Documents root. Keep explicit folder browsing separate.
-    if (purpose === "download" && Capacitor.getPlatform() === "ohos") return (await this.call("list", {})).value
+    // HarmonyOS only exposes the app's Documents root; external folder picking is unsupported.
+    if (Capacitor.getPlatform() === "ohos") {
+      if (purpose === "download") return (await this.call("list", {})).value
+      return null
+    }
     try {
       await this.#ready()
       const result = await this.#plugin.filesChooseDirectory({ id: this.#id })
