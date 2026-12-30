@@ -158,6 +158,38 @@ test("lists running and stopped AVDs, starts a stopped AVD, and triggers navigat
   expect(stopAndroidEmulator).toHaveBeenCalledWith("Pixel_3_XL_31")
 })
 
+test("does not list or stream emulators while the preview tab is inactive", async () => {
+  const androidEmulators = vi.fn(async () => [])
+  const desktop: DesktopMediaApi = {
+    target: async () => ({ id: "machine-1", name: "Dev Machine", online: true, desktop: true }),
+    capabilities: async () => ({ displays: [], audio: false }),
+    androidEmulators,
+    daemonVersion: async () => "0.37.0",
+    offer: async () => ({ sdp: "" }),
+    candidate: async () => {},
+    start: async () => {},
+    close: async () => {},
+    onEvent: () => () => {},
+  }
+
+  const wrapper = activeWrapper = mount(SessionAndroidPreviewPanel, {
+    props: {
+      hostMachine: sampleSessionContext.machine,
+      desktop,
+      active: false,
+    },
+    global: {
+      plugins: [createPinia(), i18n],
+    },
+  })
+
+  await flushPromises()
+  expect(androidEmulators).not.toHaveBeenCalled()
+  await wrapper.setProps({ active: true })
+  await flushPromises()
+  expect(androidEmulators).toHaveBeenCalled()
+})
+
 test("surfaces Android SDK discovery errors visibly instead of hiding them behind empty state", async () => {
   const sdkError = "Android SDK not found. Install the Android SDK and emulator package or set ANDROID_HOME."
   const desktop: DesktopMediaApi = {

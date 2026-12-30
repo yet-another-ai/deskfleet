@@ -106,6 +106,7 @@ impl From<&ToolbarState> for deskfleet_viewer_controls::ControlState {
             paused: state.paused,
             relative_mouse: state.relative_mouse,
             dragging: state.dragging,
+            relative_mouse_before_drag: None,
             keyboard_open: state.keyboard_open,
             auto_keyboard: state.auto_keyboard,
             text_focus: deskfleet_viewer_controls::TextFocusState::default(),

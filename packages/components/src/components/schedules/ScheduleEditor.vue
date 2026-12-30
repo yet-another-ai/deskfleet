@@ -4,7 +4,7 @@ import UiSelect from "../common/UiSelect.vue"
 import UiSwitch from "../common/UiSwitch.vue"
 import ConfirmDialog from "../common/ConfirmDialog.vue"
 import { RadioGroupItem, RadioGroupRoot } from "reka-ui"
-import { Folder, GitBranch, MessagesSquare, Zap } from "@lucide/vue"
+import { Archive, Folder, GitBranch, MessagesSquare, Zap } from "@lucide/vue"
 import { useConfirmDialog } from "@vueuse/core"
 import { computed, onBeforeUnmount, ref, useId, watch } from "vue"
 import { useI18n } from "vue-i18n"
@@ -60,6 +60,8 @@ const cloneTrigger = (value: ScheduleInput["trigger"]): ScheduleInput["trigger"]
   value.kind === "weekly" ? { ...value, weekdays: [...value.weekdays] } : { ...value }
 const trigger = ref<ScheduleInput["trigger"]>(cloneTrigger(props.initial?.trigger ?? { kind: "daily", time: "09:00", timeZone: localTimeZone() }))
 const yolo = ref(props.initial?.yolo === true)
+/** Default true for new-Session targets; explicit false keeps completed Sessions active. */
+const archiveCompleted = ref(props.initial?.archiveCompleted !== false)
 const showFollowUp = computed(() => !!props.followUp?.supported && !!props.followUp?.authorized)
 const followUpEnabled = ref(props.followUp?.initialEnabled ?? true)
 const policyTouched = ref(props.followUp?.initialPolicy !== undefined)
@@ -125,13 +127,15 @@ async function submit(): Promise<void> {
   if (!canSave.value || confirmingTargetSwitch.value) return
   error.value = undefined
   const choices = selection.value.provider === providerId.value ? selection.value : undefined
-  const configuration = choices ? { model: choices.model, reasoningEffort: choices.reasoningEffort, mode: choices.mode,
+  const configuration = choices ? { model: choices.model, reasoningEffort: choices.reasoningEffort,
+    ...(choices.mode !== undefined && { mode: choices.mode }),
     ...(choices.configValues && { configValues: choices.configValues }),
   } : undefined
   const schedule: ScheduleInput = {
     // Pause and Resume own the enabled state; saving the form keeps whatever it currently is.
     title: title.value.trim(), prompt: prompt.value.trim(), workspaceId: workspaceId.value, enabled: props.initial?.enabled ?? true,
     yolo: yolo.value,
+    ...(destination.value !== "existing" ? { archiveCompleted: archiveCompleted.value } : {}),
     target: destination.value === "existing" ? { kind: "existing", sessionId: sessionId.value }
       : { kind: "new", provider: providerId.value, context: destination.value, ...(configuration && { configuration }),
         ...(destination.value === "worktree" && baseBranch.value.trim() && { baseBranch: baseBranch.value.trim() }) },
@@ -265,6 +269,23 @@ async function submit(): Promise<void> {
         <span class="min-w-0">
           <span class="block text-sm font-medium">{{ t('schedules.yolo') }}</span>
           <span class="mt-0.5 block text-xs leading-4.5 text-ui-text-muted">{{ t('schedules.yoloHint') }}</span>
+        </span>
+      </button>
+      <button
+        v-if="destination !== 'existing'"
+        type="button"
+        class="flex max-w-xl cursor-pointer items-start gap-3 rounded-xl border px-3 py-2.5 text-left ui-motion disabled:cursor-default disabled:opacity-60"
+        :class="archiveCompleted ? 'border-ui-accent/60 bg-ui-accent/6 hover:bg-ui-accent/12' : 'border-ui-border bg-ui-surface hover:border-ui-border-strong hover:bg-ui-hover'"
+        :aria-pressed="archiveCompleted"
+        :aria-label="t('schedules.archiveCompletedHint')"
+        data-schedule-archive-completed
+        :disabled="blocked || !!pendingConnectTask"
+        @click="archiveCompleted = !archiveCompleted"
+      >
+        <Archive :size="16" :stroke-width="1.75" class="mt-0.5 shrink-0" :class="archiveCompleted ? 'text-ui-accent' : 'text-ui-text-muted'" aria-hidden="true" />
+        <span class="min-w-0">
+          <span class="block text-sm font-medium">{{ t('schedules.archiveCompleted') }}</span>
+          <span class="mt-0.5 block text-xs leading-4.5 text-ui-text-muted">{{ t('schedules.archiveCompletedHint') }}</span>
         </span>
       </button>
     </section>

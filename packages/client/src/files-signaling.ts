@@ -1,5 +1,4 @@
-import { connectSignaledPeer, type PeerEvents, type SignaledPeer } from "./peer-signaling.ts"
-import type { CentralApi } from "./central.ts"
+import { connectSignaledPeer, type PeerEvents, type PeerSignaling, type SignaledPeer } from "./peer-signaling.ts"
 import type { FileTarget } from "./files.ts"
 import type { FileTransport } from "./files-rpc.ts"
 
@@ -10,7 +9,7 @@ export type FilePeerFactory = (iceServers: RTCIceServer[], events: FilePeerEvent
 
 /** Authorization and signaling survive UI/machine navigation, but never account changes. */
 export async function connectFilePeer(
-  central: CentralApi, target: MachineFileTarget, factory: FilePeerFactory,
+  central: PeerSignaling, target: MachineFileTarget, factory: FilePeerFactory,
   receive: (bytes: Uint8Array) => void, failed: (error: Error) => void,
 ): Promise<FileTransport> {
   const connection = await connectSignaledPeer(central, target, {

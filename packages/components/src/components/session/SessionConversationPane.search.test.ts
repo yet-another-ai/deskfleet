@@ -4,7 +4,7 @@ import { h, reactive } from "vue"
 import { createMemoryHistory, createRouter } from "vue-router"
 import { afterEach, beforeEach, expect, test, vi } from "vitest"
 import { i18n } from "../../i18n/index.ts"
-import { SESSION_SEARCH_HIGHLIGHT_ACTIVE, SESSION_SEARCH_HIGHLIGHT_ALL } from "../../services/session-search.ts"
+import { sessionSearchHighlightNames } from "../../services/session-search.ts"
 import { useConversationReadingStore } from "../../stores/conversation-reading.ts"
 import type { AgentEvent } from "@deskfleet/protocol/agent"
 import type { ConversationHistory } from "../../composables/useConversationHistory.ts"
@@ -674,23 +674,39 @@ test("Ctrl+F expands collapsed thoughts, navigates matches, and manages CSS high
   await input.trigger("keydown", { key: "Enter" }); await flushPromises()
   expect(searchBar.get("[role=status]").text()).toBe("2 of 2")
   expect(view.text()).toContain("Internal alpha reasoning")
-  expect(highlights.get(SESSION_SEARCH_HIGHLIGHT_ALL)?.ranges.length).toBeGreaterThanOrEqual(2)
-  expect(highlights.get(SESSION_SEARCH_HIGHLIGHT_ACTIVE)?.priority).toBe(1)
-  expect(highlights.get(SESSION_SEARCH_HIGHLIGHT_ACTIVE)?.ranges).toHaveLength(1)
+  const names = sessionSearchHighlightNames("session-1")
+  expect(highlights.get(names.all)?.ranges.length).toBeGreaterThanOrEqual(2)
+  expect(highlights.get(names.active)?.priority).toBe(1)
+  expect(highlights.get(names.active)?.ranges).toHaveLength(1)
   expect(scrollIntoView).toHaveBeenCalled()
 
-  const activeRange = highlights.get(SESSION_SEARCH_HIGHLIGHT_ACTIVE)!.ranges[0]!
+  const activeRange = highlights.get(names.active)!.ranges[0]!
   const unchangedRow = view.get('[data-conversation-entry="input-1"]').element
-  const original = highlights.get(SESSION_SEARCH_HIGHLIGHT_ALL)!.ranges.find(range => unchangedRow.contains(range.startContainer))
+  const original = highlights.get(names.all)!.ranges.find(range => unchangedRow.contains(range.startContainer))
   expect(original).toBeDefined()
   await view.get("[data-session-scroll-viewport]").trigger("scroll")
   activeRange.startContainer.textContent = "alpha alpha"
-  await vi.waitFor(() => expect(highlights.get(SESSION_SEARCH_HIGHLIGHT_ALL)?.ranges).toHaveLength(3))
-  expect(highlights.get(SESSION_SEARCH_HIGHLIGHT_ALL)?.ranges).toContain(original)
+  await vi.waitFor(() => expect(highlights.get(names.all)?.ranges).toHaveLength(3))
+  expect(highlights.get(names.all)?.ranges).toContain(original)
 
   await input.trigger("keydown", { key: "Escape" }); await flushPromises()
   expect(view.find("[data-session-search-bar]").exists()).toBe(false)
   expect(highlights.size).toBe(0)
+})
+
+test("closing session search restores the previously focused control", async () => {
+  const view = await mountPane([
+    { id: "input-1", kind: "input", input: agentInput({ id: "1", content: [{ type: "text", text: "alpha" }] }) },
+  ])
+  const composer = document.createElement("textarea")
+  document.body.append(composer)
+  composer.focus()
+  ctrlF(); await flushPromises()
+  expect(view.find("[data-session-search-bar]").exists()).toBe(true)
+  await view.get("[data-session-search-bar] input").trigger("keydown", { key: "Escape" }); await flushPromises()
+  expect(view.find("[data-session-search-bar]").exists()).toBe(false)
+  expect(document.activeElement).toBe(composer)
+  composer.remove()
 })
 
 test("pins offscreen virtualized rows with fallback marker, ignores terminal Ctrl+F, and closes on session switch", async () => {

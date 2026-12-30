@@ -83,6 +83,27 @@ export class SessionTransitions {
     })
   }
 
+  /** Archives a Session whose central admission was force-released while offline. */
+  continueForceArchive(sessionId: string): Promise<void> {
+    const { journal, admissions } = this.#host
+    return this.#after(sessionId, async () => {
+      if (this.#host.closed()) return
+      const current = await journal.session(sessionId)
+      if (current.archiveState === "archived") {
+        await admissions.synchronize(current)
+        return
+      }
+      if (current.archiveState === "archiving") {
+        await this.#archive(sessionId)
+        await admissions.synchronize(await journal.session(sessionId))
+        return
+      }
+      if (!["ready", "provision_failed"].includes(current.lifecycle) || current.archiveState !== "active") return
+      await this.#archive(sessionId)
+      await admissions.synchronize(await journal.session(sessionId))
+    })
+  }
+
   /** Recheck the candidate under the same gate used by input and terminal admission. */
   cleanupWorktree(sessionId: string, sequence: string, settings: CleanupSettings, git?: string): Promise<void> {
     if (this.#host.closed() || this.#pending.has(sessionId)) return Promise.resolve()

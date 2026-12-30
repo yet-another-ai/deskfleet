@@ -293,14 +293,16 @@ lifecycle controls to schedule multi-machine work without collisions:
   in distinct directory Sessions in one Workspace requires
   `allowConcurrentDirectory: true`. Overlapping `resourceLocks` require a
   separate `forceResourceLock: true` override.
-  The daemon reserves both dimensions together before checking busy Sessions,
-  provisioning a checkout, switching providers, or submitting input. Other
-  Workspaces and unrelated locks can proceed. Failed attempts release their
-  reservations. Accepted input transfers ownership to the busy Session until
-  it becomes idle, stops, archives, or deletes. Concurrent retries of the same
-  operation wait for the first attempt. Only a durable submit receipt permits
-  replay without reacquiring locks. A create receipt alone requires fresh
-  checks. The [dispatch model](../../specs/daemon_mcp_conflict_guard.qnt)
+  The daemon publishes both dimensions synchronously before any journal await,
+  then checks busy Sessions, provisions a checkout, switches providers, or
+  submits input. Other Workspaces and unrelated locks can proceed. Failed
+  attempts release their reservations. Accepted input transfers ownership to
+  the busy Session and persists the locks on that Session's journal record so
+  a daemon restart can restore them while the Session stays busy. Ownership
+  ends when the Session becomes idle, stops, archives, or deletes. Concurrent
+  retries of the same operation wait for the first attempt. Only a durable
+  submit receipt permits replay without reacquiring locks. A create receipt
+  alone requires fresh checks. The [dispatch model](../../specs/daemon_mcp_conflict_guard.qnt)
   exercises these interleavings against the daemon dispatch handlers.
   The [lock lifetime model](../../specs/daemon_mcp_lock_lifetime.qnt) checks
   that a late idle read cannot hide or expire a newer claim.

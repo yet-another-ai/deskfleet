@@ -46,7 +46,7 @@ const playbackBlocked = ref(false)
 const connection = useDesktopConnection(desktopApi)
 const { state, failure, stream } = connection
 const pointerMode = ref<DesktopPointerMode>("absolute")
-useDesktopInput(video, computed(() => connection.inputReady.value), connection.sendInput, ref(false), ref(true), connection.remoteClipboard, pointerMode)
+useDesktopInput(video, computed(() => props.active && connection.inputReady.value), connection.sendInput, ref(false), computed(() => props.active), connection.remoteClipboard, pointerMode)
 
 const machine = computed(() =>
   props.hostMachine ?? (props.sessionId ? fleet.findSession(props.sessionId)?.machine : props.machineId ? fleet.findMachine(props.machineId) : undefined),
@@ -155,8 +155,8 @@ watch([video, stream], ([el, media]) => {
   if (el) { el.srcObject = media; if (media) void play() }
 }, { flush: "post" })
 
-watchImmediate([() => machine.value?.id, () => Boolean(machine.value?.local || machine.value?.online)], ([, ok]) => {
-  if (!ok) { void connection.disconnect(); return }
+watchImmediate([() => machine.value?.id, () => Boolean(machine.value?.local || machine.value?.online), () => props.active], ([, ok, active]) => {
+  if (!ok || !active) { void connection.disconnect(); return }
   void refresh(Boolean(selectedId.value))
 })
 

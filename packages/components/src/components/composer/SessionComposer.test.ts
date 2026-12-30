@@ -510,6 +510,173 @@ test("composer folds long pasted text into an attachment chip, allows attachment
   expect(card.get("pre").text()).toContain("line 30: diagnostic output")
 })
 
+test("image paste with a short URL caption still attaches the file", async () => {
+  const uploadAttachment = vi.spyOn(platformClient.files!, "uploadAttachment").mockImplementation(async request => ({
+    path: `/tmp/.drafts/${request.draftId}/${request.name}`,
+    uri: `file:///tmp/.drafts/${request.draftId}/${request.name}`,
+    name: request.name,
+    size: request.data?.byteLength ?? 0,
+  }))
+  pinia = createPinia()
+  const location: WorkspaceLocation = {
+    machine: { id: "local-daemon", name: "Host", local: true, online: true, desktop: true, workspaces: [], sessions: [], terminals: [] },
+    workspace: { id: workspaceId, name: "DeskFleet", directories: [{ path: "/repo", git: undefined }], sessions: [], terminals: [] },
+  }
+  const attachments = ref<ComposerAttachment[]>([])
+  const wrapper = mount(SessionComposer, {
+    attachTo: document.body,
+    props: {
+      location,
+      attachments: attachments.value,
+      "onUpdate:attachments": (value: ComposerAttachment[]) => { attachments.value = value; void wrapper.setProps({ attachments: value }) },
+    },
+    global: { plugins: [pinia, router, i18n], stubs: { AgentConfigurationSelector: true } },
+  })
+  try {
+    await flushPromises()
+    const pasteEvent = new Event("paste", { bubbles: true, cancelable: true })
+    Object.defineProperty(pasteEvent, "clipboardData", {
+      value: {
+        files: [new File([new Uint8Array([137, 80, 78, 71])], "image.png", { type: "image/png" })],
+        getData: (type: string) => (type === "text/plain" ? "https://example.invalid/image.png" : ""),
+      },
+    })
+    wrapper.get("textarea").element.dispatchEvent(pasteEvent)
+    await flushPromises()
+    expect(uploadAttachment).toHaveBeenCalledOnce()
+    expect(attachments.value).toHaveLength(1)
+    expect(attachments.value[0]?.kind).toBe("local_file")
+  } finally {
+    wrapper.unmount()
+    uploadAttachment.mockRestore()
+  }
+})
+
+test("Excel-style paste prefers text/plain over a clipboard bitmap and unfolds a pasted_text chip", async () => {
+  pinia = createPinia()
+  const modelValue = ref("")
+  const attachments = ref<ComposerAttachment[]>([])
+  const wrapper = mount(SessionComposer, {
+    attachTo: document.body,
+    props: {
+      location: yoloLocation,
+      modelValue: modelValue.value,
+      "onUpdate:modelValue": (value: string) => { modelValue.value = value; void wrapper.setProps({ modelValue: value }) },
+      attachments: attachments.value,
+      "onUpdate:attachments": (value: ComposerAttachment[]) => { attachments.value = value; void wrapper.setProps({ attachments: value }) },
+    },
+    global: { plugins: [pinia, router, i18n], stubs: { AgentConfigurationSelector: true } },
+  })
+  try {
+    await flushPromises()
+    const longText = Array.from({ length: 30 }, (_, index) => `cell ${index + 1}`).join("\n")
+    const pasteEvent = new Event("paste", { bubbles: true, cancelable: true })
+    Object.defineProperty(pasteEvent, "clipboardData", {
+      value: {
+        files: [new File(["bitmap"], "sheet.png", { type: "image/png" })],
+        getData: (type: string) => (type === "text/plain" ? longText : ""),
+      },
+    })
+    wrapper.get("textarea").element.dispatchEvent(pasteEvent)
+    await flushPromises()
+    expect(attachments.value).toHaveLength(1)
+    expect(attachments.value[0]?.kind).toBe("pasted_text")
+    expect(attachments.value[0]).toMatchObject({ text: longText })
+
+    await wrapper.get("[data-attachment-expand]").trigger("click")
+    const payload = wrapper.get<HTMLTextAreaElement>("[data-attachment-payload-text]")
+    expect(payload.element.tagName).toBe("TEXTAREA")
+    await payload.setValue(`${longText}\nedited`)
+    expect(attachments.value[0]).toMatchObject({ text: `${longText}\nedited` })
+
+    await wrapper.get("[data-attachment-unfold]").trigger("click")
+    await flushPromises()
+    expect(attachments.value).toHaveLength(0)
+    expect(modelValue.value).toContain("cell 1")
+  } finally {
+    wrapper.unmount()
+  }
+})
+
+test("single-cell spreadsheet paste inserts short text instead of the clipboard bitmap", async () => {
+  const uploadAttachment = vi.spyOn(platformClient.files!, "uploadAttachment")
+  pinia = createPinia()
+  const modelValue = ref("")
+  const attachments = ref<ComposerAttachment[]>([])
+  const wrapper = mount(SessionComposer, {
+    attachTo: document.body,
+    props: {
+      location: yoloLocation,
+      modelValue: modelValue.value,
+      "onUpdate:modelValue": (value: string) => { modelValue.value = value; void wrapper.setProps({ modelValue: value }) },
+      attachments: attachments.value,
+      "onUpdate:attachments": (value: ComposerAttachment[]) => { attachments.value = value; void wrapper.setProps({ attachments: value }) },
+    },
+    global: { plugins: [pinia, router, i18n], stubs: { AgentConfigurationSelector: true } },
+  })
+  try {
+    await flushPromises()
+    const pasteEvent = new Event("paste", { bubbles: true, cancelable: true })
+    Object.defineProperty(pasteEvent, "clipboardData", {
+      value: {
+        files: [new File(["bitmap"], "sheet.png", { type: "image/png" })],
+        getData: (type: string) => {
+          if (type === "text/plain") return "42"
+          if (type === "text/html") return "<table><tr><td>42</td></tr></table>"
+          return ""
+        },
+      },
+    })
+    wrapper.get("textarea").element.dispatchEvent(pasteEvent)
+    await flushPromises()
+    expect(pasteEvent.defaultPrevented).toBe(true)
+    expect(uploadAttachment).not.toHaveBeenCalled()
+    expect(attachments.value).toHaveLength(0)
+    expect(modelValue.value).toBe("42")
+  } finally {
+    wrapper.unmount()
+    uploadAttachment.mockRestore()
+  }
+})
+
+test("image paste with a short non-URL caption still attaches the file", async () => {
+  const uploadAttachment = vi.spyOn(platformClient.files!, "uploadAttachment").mockImplementation(async request => ({
+    path: `/tmp/.drafts/${request.draftId}/${request.name}`,
+    uri: `file:///tmp/.drafts/${request.draftId}/${request.name}`,
+    name: request.name,
+    size: request.data?.byteLength ?? 0,
+  }))
+  pinia = createPinia()
+  const attachments = ref<ComposerAttachment[]>([])
+  const wrapper = mount(SessionComposer, {
+    attachTo: document.body,
+    props: {
+      location: yoloLocation,
+      attachments: attachments.value,
+      "onUpdate:attachments": (value: ComposerAttachment[]) => { attachments.value = value; void wrapper.setProps({ attachments: value }) },
+    },
+    global: { plugins: [pinia, router, i18n], stubs: { AgentConfigurationSelector: true } },
+  })
+  try {
+    await flushPromises()
+    const pasteEvent = new Event("paste", { bubbles: true, cancelable: true })
+    Object.defineProperty(pasteEvent, "clipboardData", {
+      value: {
+        files: [new File([new Uint8Array([137, 80, 78, 71])], "vacation.png", { type: "image/png" })],
+        getData: (type: string) => (type === "text/plain" ? "Beach sunset" : ""),
+      },
+    })
+    wrapper.get("textarea").element.dispatchEvent(pasteEvent)
+    await flushPromises()
+    expect(uploadAttachment).toHaveBeenCalledOnce()
+    expect(attachments.value).toHaveLength(1)
+    expect(attachments.value[0]?.kind).toBe("local_file")
+  } finally {
+    wrapper.unmount()
+    uploadAttachment.mockRestore()
+  }
+})
+
 test("dropping a local file starts uploading immediately, renders a circular progress bar, blocks submission until complete, and reuses the staged URI", async () => {
   let reportProgress!: (transferredBytes: number, totalBytes: number) => void
   let finishUpload!: (result: { path: string; uri: string; name: string; size: number }) => void
@@ -690,8 +857,12 @@ test("removing an uploading attachment aborts the upload and retrying a failed u
   }
 })
 
-test("mobile session composer lets Enter insert a newline instead of submitting", async () => {
+test("soft-keyboard composers let Enter insert a newline and submit with Cmd/Ctrl+Enter", async () => {
   pinia = createPinia()
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    matches: query.includes("pointer: coarse"), media: query, onchange: null,
+    addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false,
+  }))
   const wrapper = mount(SessionComposer, {
     props: { location: yoloLocation, modelValue: "First line" },
     global: {
@@ -707,7 +878,31 @@ test("mobile session composer lets Enter insert a newline instead of submitting"
     expect(event.defaultPrevented).toBe(false)
     expect(wrapper.emitted("submit")).toBeUndefined()
 
-    await wrapper.get("button.composer-send").trigger("click")
+    const chord = new KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true, cancelable: true })
+    wrapper.get("textarea").element.dispatchEvent(chord)
+    expect(chord.defaultPrevented).toBe(true)
+    expect(wrapper.emitted("submit")).toEqual([["backlog"]])
+  } finally {
+    wrapper.unmount()
+    vi.unstubAllGlobals()
+  }
+})
+
+test("native mobile hosts keep Enter as a newline and submit with Cmd/Ctrl+Enter", async () => {
+  pinia = createPinia()
+  const wrapper = mount(SessionComposer, {
+    props: { location: yoloLocation, modelValue: "First line" },
+    global: {
+      plugins: [pinia, router, i18n],
+      provide: { [platformClientKey as symbol]: { ...getClient(), platform: "web", mobile: true } },
+      stubs: { AgentConfigurationSelector: true },
+    },
+  })
+  try {
+    await flushPromises()
+    await wrapper.get("textarea").trigger("keydown", { key: "Enter" })
+    expect(wrapper.emitted("submit")).toBeUndefined()
+    await wrapper.get("textarea").trigger("keydown", { key: "Enter", ctrlKey: true })
     expect(wrapper.emitted("submit")).toEqual([["backlog"]])
   } finally {
     wrapper.unmount()

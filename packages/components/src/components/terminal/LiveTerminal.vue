@@ -18,13 +18,15 @@ const MAX_PENDING_INPUT = 4096
 const INITIAL_RETRY_MS = 1_500
 const MAX_RETRY_MS = 15_000
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   terminalId: string
   readOnly?: boolean
   independent?: boolean
   /** Read the final buffer when the process exits; callers use it to quote a setup failure. */
   captureOutput?: boolean
-}>()
+  /** Surrounding Dockview/mobile tab is the visible active panel. */
+  active?: boolean
+}>(), { active: true })
 /** The surrounding tab shows the connection and the title the running program reports. */
 const emit = defineEmits<{
   connection: [state: TerminalConnection, label: string]
@@ -297,6 +299,7 @@ defineExpose({ snapshot })
         tools
         :writable="writable"
         :interactive="live"
+        :active="active"
         @ready="ready"
         @input="input"
         @resize="resize"

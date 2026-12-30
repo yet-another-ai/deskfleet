@@ -49,6 +49,27 @@ export class RemoteMcp {
     }
   }
 
+  async authorizeFiles(
+    access: "read" | "write",
+    source?: { kind?: string; machineId?: string },
+  ): Promise<{ allowRead: boolean; allowOperate: boolean }> {
+    this.#closing.signal.throwIfAborted()
+    const current = await readRemoteAgentSettings(this.#directory)
+    // Match readAccess(): Super Agent may use allowSuperAgent; ordinary machine
+    // peers use only the peer read/operate switches.
+    const superAgent = source?.kind === "superAgent"
+    const allowRead = superAgent
+      ? current.allowSuperAgent || current.allowRead || current.allowOperate
+      : current.allowRead || current.allowOperate
+    const allowOperate = superAgent
+      ? current.allowSuperAgent || current.allowOperate
+      : current.allowOperate
+    if (access === "write") {
+      if (!allowOperate) throw new Error("This machine does not allow remote Agents to operate it")
+    } else if (!allowRead) throw new Error("This machine does not allow remote Agent access")
+    return { allowRead, allowOperate }
+  }
+
   async handle(method: "remoteMcpDiscover" | "remoteMcp", value: unknown, actor: AgentActor | undefined, target: { teamId: string; machineId: string }): Promise<unknown> {
     this.#closing.signal.throwIfAborted()
     const envelope = record.parse(value)
@@ -101,6 +122,12 @@ export class RemoteMcp {
       z.strictObject({}).parse(params)
       await this.authorizePortForwarding()
       return { allowed: true }
+    }
+    if (operation === "filePeer") {
+      if (!("machineId" in source)) throw new Error("A source machine is required for file transfer")
+      const { access } = z.strictObject({ access: z.enum(["read", "write"]).optional() }).parse(params)
+      const current = await this.authorizeFiles(access ?? "read", source)
+      return { allowed: true, ...current }
     }
     const rawFileParams = record.safeParse(params.params).data
     // The backend authenticates the source registration and stamps the delegated actor.

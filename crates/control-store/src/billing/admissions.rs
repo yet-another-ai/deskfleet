@@ -512,4 +512,249 @@ impl ControlStore {
             .map(admission)
             .collect()
     }
+
+    /// Centrally archive an unarchived Session and release its generation so an
+    /// offline Machine cannot pin Team active-session capacity. The owning daemon
+    /// reconciles local checkout state when it reconnects.
+    pub async fn force_archive_session(
+        &self,
+        registration_id: &str,
+        session_id: &str,
+    ) -> Result<Value> {
+        resource_id(session_id)?;
+        let machine = resource_id(registration_id)?;
+        let tx = self.db.begin().await?;
+        let team: i64 = one_query(
+            &tx,
+            Query::select()
+                .column(registrations::Column::TeamId)
+                .from(registrations::Entity)
+                .and_where(Expr::col(registrations::Column::Id).eq(machine))
+                .and_where(Expr::col(registrations::Column::Revoked).not()),
+        )
+        .await?
+        .try_get("", "team_id")?;
+        one_query(
+            &tx,
+            Query::select()
+                .column(teams::Column::Id)
+                .from(teams::Entity)
+                .and_where(Expr::col(teams::Column::Id).eq(team))
+                .lock(LockType::Update),
+        )
+        .await?;
+        one_query(
+            &tx,
+            Query::select()
+                .column(registrations::Column::Id)
+                .from(registrations::Entity)
+                .and_where(Expr::col(registrations::Column::Id).eq(machine))
+                .and_where(Expr::col(registrations::Column::TeamId).eq(team))
+                .and_where(Expr::col(registrations::Column::Revoked).not())
+                .lock(LockType::Share),
+        )
+        .await?;
+        let row = one_query(
+            &tx,
+            Query::select()
+                .column(sessions::Column::Snapshot)
+                .from(sessions::Entity)
+                .and_where(Expr::col(sessions::Column::RegistrationId).eq(machine))
+                .and_where(Expr::col(sessions::Column::SessionId).eq(session_id))
+                .and_where(Expr::col(sessions::Column::DeletedAt).is_null())
+                .lock(LockType::Update),
+        )
+        .await?;
+        let mut snapshot: Value = row.try_get("", "snapshot")?;
+        let session = snapshot
+            .get_mut("session")
+            .and_then(Value::as_object_mut)
+            .ok_or(Error::Invalid("session snapshot is missing session"))?;
+        let state = session
+            .get("archiveState")
+            .and_then(Value::as_str)
+            .unwrap_or("active");
+        if state == "archived" {
+            // Idempotent: still release any live admission for this Session.
+        } else {
+            session.insert("archiveState".into(), json!("archived"));
+            tx.execute(
+                Query::update()
+                    .table(sessions::Entity)
+                    .value(sessions::Column::Snapshot, snapshot.clone())
+                    .and_where(Expr::col(sessions::Column::RegistrationId).eq(machine))
+                    .and_where(Expr::col(sessions::Column::SessionId).eq(session_id)),
+            )
+            .await?;
+        }
+        tx.execute(
+            Query::update()
+                .table(admissions::Entity)
+                .value(admissions::Column::Status, "released")
+                .and_where(Expr::col(admissions::Column::RegistrationId).eq(machine))
+                .and_where(Expr::col(admissions::Column::SessionId).eq(session_id))
+                .and_where(Expr::col(admissions::Column::Status).ne("released")),
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(json!({"sessionId": session_id, "archiveState": "archived"}))
+    }
+
+    /// Release reserved admissions that never bound a Session on this Machine.
+    /// Explicit operator action only; elapsed time alone never frees capacity.
+    pub async fn force_release_stale_admissions(&self, registration_id: &str) -> Result<Value> {
+        let machine = resource_id(registration_id)?;
+        let tx = self.db.begin().await?;
+        let team: i64 = one_query(
+            &tx,
+            Query::select()
+                .column(registrations::Column::TeamId)
+                .from(registrations::Entity)
+                .and_where(Expr::col(registrations::Column::Id).eq(machine))
+                .and_where(Expr::col(registrations::Column::Revoked).not()),
+        )
+        .await?
+        .try_get("", "team_id")?;
+        one_query(
+            &tx,
+            Query::select()
+                .column(teams::Column::Id)
+                .from(teams::Entity)
+                .and_where(Expr::col(teams::Column::Id).eq(team))
+                .lock(LockType::Update),
+        )
+        .await?;
+        one_query(
+            &tx,
+            Query::select()
+                .column(registrations::Column::Id)
+                .from(registrations::Entity)
+                .and_where(Expr::col(registrations::Column::Id).eq(machine))
+                .and_where(Expr::col(registrations::Column::TeamId).eq(team))
+                .and_where(Expr::col(registrations::Column::Revoked).not())
+                .lock(LockType::Share),
+        )
+        .await?;
+        let result = tx
+            .execute(
+                Query::update()
+                    .table(admissions::Entity)
+                    .value(admissions::Column::Status, "released")
+                    .and_where(Expr::col(admissions::Column::RegistrationId).eq(machine))
+                    .and_where(Expr::col(admissions::Column::Status).eq("reserved"))
+                    .and_where(Expr::col(admissions::Column::SessionId).is_null()),
+            )
+            .await?;
+        tx.commit().await?;
+        Ok(json!({"released": result.rows_affected()}))
+    }
+
+    /// Force-archive every retained unarchived Session on a Machine and release
+    /// stranded reserved admissions. Frees Team capacity without revoking the Machine.
+    pub async fn force_release_machine_capacity(&self, registration_id: &str) -> Result<Value> {
+        let machine = resource_id(registration_id)?;
+        let tx = self.db.begin().await?;
+        let team: i64 = one_query(
+            &tx,
+            Query::select()
+                .column(registrations::Column::TeamId)
+                .from(registrations::Entity)
+                .and_where(Expr::col(registrations::Column::Id).eq(machine))
+                .and_where(Expr::col(registrations::Column::Revoked).not()),
+        )
+        .await?
+        .try_get("", "team_id")?;
+        one_query(
+            &tx,
+            Query::select()
+                .column(teams::Column::Id)
+                .from(teams::Entity)
+                .and_where(Expr::col(teams::Column::Id).eq(team))
+                .lock(LockType::Update),
+        )
+        .await?;
+        one_query(
+            &tx,
+            Query::select()
+                .column(registrations::Column::Id)
+                .from(registrations::Entity)
+                .and_where(Expr::col(registrations::Column::Id).eq(machine))
+                .and_where(Expr::col(registrations::Column::TeamId).eq(team))
+                .and_where(Expr::col(registrations::Column::Revoked).not())
+                .lock(LockType::Share),
+        )
+        .await?;
+        let rows = tx
+            .query_all(
+                Query::select()
+                    .columns([sessions::Column::SessionId, sessions::Column::Snapshot])
+                    .from(sessions::Entity)
+                    .and_where(Expr::col(sessions::Column::RegistrationId).eq(machine))
+                    .and_where(Expr::col(sessions::Column::DeletedAt).is_null())
+                    .cond_where(session_unarchived())
+                    .lock(LockType::Update),
+            )
+            .await?;
+        let mut archived = Vec::with_capacity(rows.len());
+        for row in rows {
+            let session_id: String = row.try_get("", "session_id")?;
+            let mut snapshot: Value = row.try_get("", "snapshot")?;
+            if let Some(session) = snapshot.get_mut("session").and_then(Value::as_object_mut) {
+                session.insert("archiveState".into(), json!("archived"));
+            } else {
+                return Err(Error::Invalid("session snapshot is missing session"));
+            }
+            tx.execute(
+                Query::update()
+                    .table(sessions::Entity)
+                    .value(sessions::Column::Snapshot, snapshot)
+                    .and_where(Expr::col(sessions::Column::RegistrationId).eq(machine))
+                    .and_where(Expr::col(sessions::Column::SessionId).eq(&session_id)),
+            )
+            .await?;
+            tx.execute(
+                Query::update()
+                    .table(admissions::Entity)
+                    .value(admissions::Column::Status, "released")
+                    .and_where(Expr::col(admissions::Column::RegistrationId).eq(machine))
+                    .and_where(Expr::col(admissions::Column::SessionId).eq(&session_id))
+                    .and_where(Expr::col(admissions::Column::Status).ne("released")),
+            )
+            .await?;
+            archived.push(session_id);
+        }
+        let stale = tx
+            .execute(
+                Query::update()
+                    .table(admissions::Entity)
+                    .value(admissions::Column::Status, "released")
+                    .and_where(Expr::col(admissions::Column::RegistrationId).eq(machine))
+                    .and_where(Expr::col(admissions::Column::Status).eq("reserved"))
+                    .and_where(Expr::col(admissions::Column::SessionId).is_null()),
+            )
+            .await?
+            .rows_affected();
+        tx.commit().await?;
+        Ok(json!({"archivedSessionIds": archived, "releasedReservations": stale}))
+    }
+
+    /// True when this generation was already released (including force-archive).
+    pub(crate) async fn admission_generation_released(
+        &self,
+        db: &impl ConnectionTrait,
+        registration: i64,
+        generation: &str,
+    ) -> Result<bool> {
+        Ok(db
+            .query_one(
+                Query::select()
+                    .expr(Expr::val(1))
+                    .from(admissions::Entity)
+                    .and_where(Expr::col(admissions::Column::RegistrationId).eq(registration))
+                    .and_where(Expr::col(admissions::Column::Id).eq(generation))
+                    .and_where(Expr::col(admissions::Column::Status).eq("released")),
+            )
+            .await?
+            .is_some())
+    }
 }

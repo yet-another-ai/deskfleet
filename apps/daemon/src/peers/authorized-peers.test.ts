@@ -208,6 +208,17 @@ test("ports require their own action and enable native forwarding before negotia
   assert.deepEqual(f.forwardingDeadlines, [Date.parse(authorization.expiresAt)])
 })
 
+test("a delegated files peer cannot open without the host permission check", async context => {
+  const f = fixture(); context.after(() => f.peers.closeAll())
+  const authorization: PeerAuthorization = {
+    ...grant(), purpose: "files", actions: ["files:read"],
+    actor: { ...grant().actor, sourceMachine: { originId: "remote", id: "source" } },
+  }
+  await assert.rejects(f.peers.offer({ peerId: "peer", sdp, authorization, iceServers: [] }), /MCP file transfer is unavailable/)
+  assert.deepEqual(f.negotiation, ["create"])
+  assert.equal(f.closeCalls(), 1)
+})
+
 test("a delegated ports peer cannot enable forwarding without the host permission check", async context => {
   const f = fixture(); context.after(() => f.peers.closeAll())
   const authorization: PeerAuthorization = {

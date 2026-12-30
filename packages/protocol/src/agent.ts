@@ -97,6 +97,8 @@ export interface AgentSessionRecord {
   yoloActor?: AgentActor
   /** Whether this Session acts as a Team Super Agent with cross-workspace delegation. */
   superAgent?: boolean
+  /** Machine resource locks held by a busy MCP-dispatched Session. Absent or empty when none. */
+  resourceLocks?: string[]
   /** Actor recorded with the creation command. Absent on older Sessions. */
   createdBy?: AgentActor
   /** Immutable parent or fork source captured at creation time. */

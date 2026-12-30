@@ -37,6 +37,7 @@ const svg = ref<string>()
 const copied = ref(false)
 let cancelRegion = () => {}
 const { scale, panX, panY, dragging, holdRing, cancelHold, zoomIn, zoomOut, resetView, setView, startDrag, moveDrag, endDrag } = usePanZoom({
+  disabled: () => props.commentMode,
   onPanActivate: () => cancelRegion(),
 })
 const { canComment, regions, mediaBox, updateMediaBox, removeRegion, cancelSelection } = useRegionComments({
@@ -110,6 +111,7 @@ watchEffect(() => {
 })
 
 function onWheel(event: WheelEvent): void {
+  if (props.commentMode) return
   if (!event.ctrlKey && !event.metaKey && props.mode === "inline") return
   event.preventDefault()
   if (event.deltaY < 0) zoomIn()

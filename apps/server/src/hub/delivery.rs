@@ -227,7 +227,7 @@ impl Hub {
                     let routes = self.inner.lock().await;
                     let mut deliveries = Vec::new();
                     for peer in peers {
-                        let source = crate::peers::mcp_port_source(&peer);
+                        let source = crate::peers::mcp_delegated_source(&peer);
                         let message = ControlMessage::PeerRevoked {
                             peer_id: peer.peer_id.clone(),
                             reason: reason.clone(),

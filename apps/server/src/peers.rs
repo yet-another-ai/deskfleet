@@ -24,7 +24,7 @@ mod mux;
 mod signaling;
 pub use local::create as create_local;
 use mcp::Caller;
-pub(crate) use mcp::{mcp_port_source, port_forward};
+pub(crate) use mcp::{file_peer, mcp_delegated_source, port_forward};
 pub(crate) use mux::advertise as advertise_mux;
 pub(crate) use signaling::daemon_event;
 pub use signaling::{candidate, offer};
@@ -45,7 +45,17 @@ pub async fn create(
 }
 
 async fn create_webrtc(caller: &Caller<'_>, s: &AppState, b: &Create) -> Result<web::Json<Value>> {
-    let (authorization, a, expires, _) = create_grant(caller, s, b, PeerTransport::Webrtc).await?;
+    create_webrtc_with_actions(caller, s, b, None).await
+}
+
+async fn create_webrtc_with_actions(
+    caller: &Caller<'_>,
+    s: &AppState,
+    b: &Create,
+    actions: Option<Vec<String>>,
+) -> Result<web::Json<Value>> {
+    let (authorization, a, expires, _) =
+        create_grant(caller, s, b, PeerTransport::Webrtc, actions).await?;
     let id = &authorization.peer_id;
     s.store.reserve_peer(&authorization, &a.id, expires).await?;
     let result = async {
@@ -84,6 +94,7 @@ async fn create_grant(
     s: &AppState,
     b: &Create,
     transport: PeerTransport,
+    actions_override: Option<Vec<String>>,
 ) -> Result<(PeerAuthorization, AuthSession, i64, String)> {
     let a = caller.login(s).await?;
     let machine = s
@@ -107,6 +118,8 @@ async fn create_grant(
         "mux" => mux::actions(&machine.capabilities, transport)?,
         _ => return Err(ApiError::bad("unsupported peer purpose")),
     };
+    let actions =
+        actions_override.unwrap_or_else(|| actions.into_iter().map(str::to_owned).collect());
     let now = now_ms();
     let (actor, expires) = match caller {
         Caller::User(_) => (api::actor(&a), now + 24 * 60 * 60 * 1000),
@@ -125,7 +138,7 @@ async fn create_grant(
         },
         transport,
         purpose: b.purpose.clone(),
-        actions: actions.into_iter().map(str::to_owned).collect(),
+        actions,
         issued_at: timestamp(now),
         expires_at: timestamp(expires),
     };

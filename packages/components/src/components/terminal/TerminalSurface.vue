@@ -8,7 +8,7 @@ import { Terminal } from "@xterm/xterm"
 import "@xterm/xterm/css/xterm.css"
 import { useMediaQuery, useResizeObserver, useTimeoutFn } from "@vueuse/core"
 import { storeToRefs } from "pinia"
-import { computed, onBeforeUnmount, onMounted, onUnmounted, ref, shallowRef, useTemplateRef, watch } from "vue"
+import { computed, nextTick, onBeforeUnmount, onMounted, onUnmounted, ref, shallowRef, useTemplateRef, watch } from "vue"
 import { useI18n } from "vue-i18n"
 import { DEFAULT_TERMINAL_FONT } from "@deskfleet/client/appearance"
 import type { TerminalKeyboardInputEvent } from "@deskfleet/client/terminal-keyboard"
@@ -46,11 +46,13 @@ const props = withDefaults(defineProps<{
   scrollback?: number
   /** Search, export, clipboard requests, and program progress for live/history viewers. */
   tools?: boolean
+  /** Visible Dockview/mobile tab; becoming true refocuses the terminal. */
+  active?: boolean
   /** Preview overrides; omitted values use the saved appearance. */
   fontFamily?: string
   ligatures?: boolean
   theme?: TerminalColors
-}>(), { ligatures: undefined, writable: undefined })
+}>(), { ligatures: undefined, writable: undefined, active: true })
 const emit = defineEmits<{
   ready: [size: { cols: number; rows: number }]
   input: [data: string]
@@ -211,7 +213,11 @@ const CURSOR_SEQUENCES: Record<string, { alt: string; meta: string } | undefined
 // iPadOS also requests desktop pages using the MacIntel platform identifier.
 const appleMobile = /iPad|iPhone|iPod/.test(navigator.platform) || /iPad|iPhone|iPod/.test(navigator.userAgent)
   || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1)
-const mobileKeyboard = appleMobile || /Android/i.test(navigator.userAgent)
+// HarmonyOS phone/tablet ArkWeb UAs carry OpenHarmony/ArkWeb. PC agents also
+// include a Windows compatibility token — exclude those so desktop paste stays.
+const harmonyMobile = /(?:OpenHarmony|ArkWeb)/i.test(navigator.userAgent)
+  && !/Windows/i.test(navigator.userAgent)
+const mobileKeyboard = appleMobile || /Android/i.test(navigator.userAgent) || harmonyMobile
 const desktopMac = navigator.platform.startsWith("Mac") && !appleMobile
 const desktopWindows = !mobileKeyboard && (/^Win/i.test(navigator.platform) || /Windows/i.test(navigator.userAgent))
 terminal.loadAddon(fit)
@@ -236,7 +242,7 @@ terminal.attachCustomKeyEventHandler(event => {
     event.preventDefault()
     return false
   }
-  if (handleTerminalCommandShortcut(key, { ctrl: event.ctrlKey, alt: event.altKey, meta: event.metaKey }, { execute: event.type === "keydown" })) {
+  if (handleTerminalCommandShortcut(key, { ctrl: event.ctrlKey, alt: event.altKey, meta: event.metaKey, shift: event.shiftKey }, { execute: event.type === "keydown" })) {
     if (event.type === "keydown") event.preventDefault()
     return false
   }
@@ -265,21 +271,31 @@ function resolveCursorSequence(key: string, ctrl: boolean, alt: boolean, shift: 
   return cursor ? (meta ? cursor.meta : cursor.alt) : undefined
 }
 
+function isDesktopMacPlatform(): boolean {
+  return navigator.platform.startsWith("Mac") && navigator.maxTouchPoints <= 1
+    && !/iPad|iPhone|iPod/.test(navigator.userAgent)
+}
+
 function handleTerminalCommandShortcut(
   key: string,
-  modifiers: { ctrl: boolean; alt: boolean; meta: boolean },
+  modifiers: { ctrl: boolean; alt: boolean; meta: boolean; shift?: boolean },
   options?: { execute?: boolean; allowMetaCopy?: boolean },
 ): boolean {
   const execute = options?.execute ?? true
   const lowered = key.toLowerCase()
-  if (props.tools && (modifiers.ctrl || modifiers.meta) && !modifiers.alt && lowered === "f") {
+  const shift = Boolean(modifiers.shift)
+  // Leave Ctrl+F for Vim/Bash/Zsh; search uses Ctrl+Shift+F or Cmd+F.
+  if (props.tools && !modifiers.alt && lowered === "f" && (modifiers.meta || (modifiers.ctrl && shift))) {
     if (execute) {
       setNativeTerminalFocus(false)
       void toolbar.value?.openSearch()
     }
     return true
   }
-  const copyKey = modifiers.ctrl ? key === "c" : Boolean(options?.allowMetaCopy && modifiers.meta && lowered === "c")
+  const copyLetter = lowered === "c"
+  // macOS keeps Ctrl+C as SIGINT even when text is selected; copy with Cmd+C or Ctrl+Shift+C.
+  const macCtrlC = isDesktopMacPlatform() && modifiers.ctrl && !shift && !modifiers.meta
+  const copyKey = copyLetter && !macCtrlC && (modifiers.ctrl || Boolean(options?.allowMetaCopy && modifiers.meta))
   if (copyKey && !modifiers.alt && terminal.hasSelection()) {
     if (execute) void navigator.clipboard?.writeText(terminal.getSelection())?.catch(() => {})
     return true
@@ -402,7 +418,7 @@ function handleNativeKeyboardEvent(event: TerminalKeyboardInputEvent): void {
   const alt = Boolean(event.alt)
   const shift = Boolean(event.shift)
   const meta = Boolean(event.meta)
-  if (handleTerminalCommandShortcut(event.key, { ctrl, alt, meta }, { allowMetaCopy: true })) return
+  if (handleTerminalCommandShortcut(event.key, { ctrl, alt, meta, shift }, { allowMetaCopy: true })) return
   if (meta && !ctrl && !alt && event.key.toLowerCase() === "v") {
     void pasteToTerminal()
     return
@@ -435,6 +451,13 @@ watch(() => toolbar.value?.searchOpen, (open) => {
 watch(() => props.interactive, (interactive) => {
   terminal.options.cursorBlink = interactive ?? false
   if (interactive && !coarsePointer.value) focus()
+})
+watch(() => props.active, async (active) => {
+  // Match the interactive focus path: skip coarse pointers so tab switches do not
+  // force the soft keyboard open on touch clients.
+  if (!active || coarsePointer.value) return
+  await nextTick()
+  focus()
 })
 watch(() => props.scrollback, (scrollback) => { terminal.options.scrollback = scrollback ?? 5_000 })
 watch(fontFamily, (fontFamily) => {

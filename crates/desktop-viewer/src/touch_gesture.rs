@@ -3,7 +3,8 @@
 //! Translates raw active touch snapshots (in surface pixels) into remote pointer/wheel
 //! events (`TouchInput` kinds) and local viewport zoom/pan actions:
 //! - 1 finger: tap -> click, long press (500ms) -> right-click, drag -> direct drag
-//!   or trackpad move, double-tap-and-hold (trackpad) -> drag.
+//!   or trackpad move, double-tap-and-hold (trackpad) -> drag. View-only zoomed
+//!   drags pan the local viewport.
 //! - 2 fingers: automatically classifies parallel slide (remote mouse wheel) vs pinch
 //!   (local zoom), locking the decision for the remainder of the gesture.
 //! - 3+ fingers: pans the zoomed local viewport without sending remote input.
@@ -43,6 +44,18 @@ pub(crate) struct TouchConfig {
     pub(crate) reverse_scroll: bool,
     pub(crate) pinch_zoom: bool,
     pub(crate) drag_locked: bool,
+}
+
+/// One atomic multi-touch frame for [`TouchGesture::update`].
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct TouchFrame<'a> {
+    pub(crate) contacts: &'a [TouchContact],
+    pub(crate) cancelled: bool,
+    pub(crate) density: f64,
+    pub(crate) config: TouchConfig,
+    pub(crate) control: bool,
+    pub(crate) zoomed: bool,
+    pub(crate) now: Instant,
 }
 
 impl TouchConfig {
@@ -88,6 +101,10 @@ enum Phase {
     /// Single finger down while input control is disabled; still allows a 2nd/3rd
     /// finger to join for local pinch zoom or 3-finger viewport pan.
     ViewOnlySingle,
+    /// View-only one-finger drag pans a zoomed viewport without remote input.
+    ViewOnlyPan {
+        last: (f64, f64),
+    },
     SinglePending {
         id: i64,
         start: (f64, f64),
@@ -182,15 +199,16 @@ impl TouchGesture {
     }
 
     /// Process one atomic snapshot of all currently-down touch contacts.
-    pub(crate) fn update(
-        &mut self,
-        contacts: &[TouchContact],
-        cancelled: bool,
-        density: f64,
-        config: TouchConfig,
-        control: bool,
-        now: Instant,
-    ) -> Vec<GestureAction> {
+    pub(crate) fn update(&mut self, frame: TouchFrame<'_>) -> Vec<GestureAction> {
+        let TouchFrame {
+            contacts,
+            cancelled,
+            density,
+            config,
+            control,
+            zoomed,
+            now,
+        } = frame;
         let density = if density.is_finite() && density > 0.0 {
             density
         } else {
@@ -247,6 +265,7 @@ impl TouchGesture {
                 }
                 Phase::Idle
                 | Phase::ViewOnlySingle
+                | Phase::ViewOnlyPan { .. }
                 | Phase::SingleRelativeMove {
                     dragging: false, ..
                 }
@@ -446,7 +465,11 @@ impl TouchGesture {
         match self.phase {
             Phase::Idle => {
                 if !control {
-                    self.phase = Phase::ViewOnlySingle;
+                    self.phase = if zoomed {
+                        Phase::ViewOnlyPan { last: pos }
+                    } else {
+                        Phase::ViewOnlySingle
+                    };
                     return actions;
                 }
                 if config.drag_locked {
@@ -562,6 +585,17 @@ impl TouchGesture {
                 }
             }
             Phase::ViewOnlySingle => {}
+            Phase::ViewOnlyPan { last } => {
+                if zoomed {
+                    let delta = (pos.0 - last.0, pos.1 - last.1);
+                    if delta.0 != 0.0 || delta.1 != 0.0 {
+                        actions.push(GestureAction::Pan { delta });
+                    }
+                    self.phase = Phase::ViewOnlyPan { last: pos };
+                } else {
+                    self.phase = Phase::ViewOnlySingle;
+                }
+            }
             Phase::TwoPinch { .. } => {
                 actions.push(GestureAction::PinchEnd);
                 self.phase = Phase::Consumed;
@@ -598,7 +632,7 @@ impl TouchGesture {
                     delta: (0.0, 0.0),
                 });
             }
-            Phase::ViewOnlySingle => {}
+            Phase::ViewOnlySingle | Phase::ViewOnlyPan { .. } => {}
             Phase::TwoPinch { .. } => {
                 actions.push(GestureAction::PinchEnd);
             }
@@ -695,6 +729,28 @@ mod tests {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn upd(
+        g: &mut TouchGesture,
+        contacts: &[TouchContact],
+        cancelled: bool,
+        density: f64,
+        config: TouchConfig,
+        control: bool,
+        zoomed: bool,
+        now: Instant,
+    ) -> Vec<GestureAction> {
+        g.update(TouchFrame {
+            contacts,
+            cancelled,
+            density,
+            config,
+            control,
+            zoomed,
+            now,
+        })
+    }
+
     #[test]
     fn two_finger_parallel_slide_locks_to_scroll_even_with_pinch_zoom_enabled() {
         let mut g = TouchGesture::default();
@@ -702,22 +758,26 @@ mod tests {
         let cfg = default_cfg();
         // Retina 3x display: 2 fingers slide down 20pt (60px) while drifting 4pt (12px) apart.
         assert!(
-            g.update(
+            upd(
+                &mut g,
                 &[pt(1, 300., 300.), pt(2, 450., 300.)],
                 false,
                 3.0,
                 cfg,
                 true,
+                false,
                 t0
             )
             .is_empty()
         );
-        let actions = g.update(
+        let actions = upd(
+            &mut g,
             &[pt(1, 300., 360.), pt(2, 462., 360.)],
             false,
             3.0,
             cfg,
             true,
+            false,
             t0 + Duration::from_millis(16),
         );
         assert_eq!(
@@ -731,12 +791,14 @@ mod tests {
         );
 
         // Once locked to scroll, even a larger finger-span drift keeps scrolling without pinching.
-        let more = g.update(
+        let more = upd(
+            &mut g,
             &[pt(1, 270., 420.), pt(2, 510., 420.)],
             false,
             3.0,
             cfg,
             true,
+            false,
             t0 + Duration::from_millis(32),
         );
         assert!(
@@ -746,19 +808,30 @@ mod tests {
 
         // Lifting one finger must NOT become a drag or click.
         assert!(
-            g.update(
+            upd(
+                &mut g,
                 &[pt(1, 270., 420.)],
                 false,
                 3.0,
                 cfg,
                 true,
+                false,
                 t0 + Duration::from_millis(48)
             )
             .is_empty()
         );
         assert!(
-            g.update(&[], false, 3.0, cfg, true, t0 + Duration::from_millis(64))
-                .is_empty()
+            upd(
+                &mut g,
+                &[],
+                false,
+                3.0,
+                cfg,
+                true,
+                false,
+                t0 + Duration::from_millis(64)
+            )
+            .is_empty()
         );
     }
 
@@ -769,22 +842,26 @@ mod tests {
         let cfg = default_cfg();
         // Density 2.0: initial span = 100px (50pt). Spread symmetrically to 160px (80pt).
         assert!(
-            g.update(
+            upd(
+                &mut g,
                 &[pt(1, 200., 300.), pt(2, 300., 300.)],
                 false,
                 2.0,
                 cfg,
                 true,
+                false,
                 t0
             )
             .is_empty()
         );
-        let actions = g.update(
+        let actions = upd(
+            &mut g,
             &[pt(1, 170., 300.), pt(2, 330., 300.)],
             false,
             2.0,
             cfg,
             true,
+            false,
             t0 + Duration::from_millis(16),
         );
         assert_eq!(
@@ -802,19 +879,30 @@ mod tests {
         );
         // Lifting one finger ends the pinch and consumes the remaining contact.
         assert_eq!(
-            g.update(
+            upd(
+                &mut g,
                 &[pt(1, 170., 300.)],
                 false,
                 2.0,
                 cfg,
                 true,
+                false,
                 t0 + Duration::from_millis(32)
             ),
             vec![GestureAction::PinchEnd]
         );
         assert!(
-            g.update(&[], false, 2.0, cfg, true, t0 + Duration::from_millis(48))
-                .is_empty()
+            upd(
+                &mut g,
+                &[],
+                false,
+                2.0,
+                cfg,
+                true,
+                false,
+                t0 + Duration::from_millis(48)
+            )
+            .is_empty()
         );
     }
 
@@ -824,21 +912,25 @@ mod tests {
         let t0 = Instant::now();
         let cfg = default_cfg();
         assert!(
-            g.update(
+            upd(
+                &mut g,
                 &[pt(1, 100., 100.), pt(2, 200., 100.), pt(3, 300., 100.)],
                 false,
                 2.0,
                 cfg,
                 false,
+                false,
                 t0,
             )
             .is_empty()
         );
-        let actions = g.update(
+        let actions = upd(
+            &mut g,
             &[pt(1, 140., 160.), pt(2, 240., 160.), pt(3, 340., 160.)],
             false,
             2.0,
             cfg,
+            false,
             false,
             t0 + Duration::from_millis(16),
         );
@@ -846,19 +938,30 @@ mod tests {
 
         // Dropping from 3 fingers to 2 or 1 stays consumed and never scrolls or clicks.
         assert!(
-            g.update(
+            upd(
+                &mut g,
                 &[pt(1, 140., 220.), pt(2, 240., 220.)],
                 false,
                 2.0,
                 cfg,
                 true,
+                false,
                 t0 + Duration::from_millis(32),
             )
             .is_empty()
         );
         assert!(
-            g.update(&[], false, 2.0, cfg, true, t0 + Duration::from_millis(48))
-                .is_empty()
+            upd(
+                &mut g,
+                &[],
+                false,
+                2.0,
+                cfg,
+                true,
+                false,
+                t0 + Duration::from_millis(48)
+            )
+            .is_empty()
         );
     }
 
@@ -869,14 +972,25 @@ mod tests {
         let direct = default_cfg();
 
         // Single tap -> left click (kind 3).
-        g.update(&[pt(1, 100., 100.)], false, 2.0, direct, true, t0);
+        upd(
+            &mut g,
+            &[pt(1, 100., 100.)],
+            false,
+            2.0,
+            direct,
+            true,
+            false,
+            t0,
+        );
         assert_eq!(
-            g.update(
+            upd(
+                &mut g,
                 &[],
                 false,
                 2.0,
                 direct,
                 true,
+                false,
                 t0 + Duration::from_millis(80)
             ),
             vec![GestureAction::Input {
@@ -888,7 +1002,16 @@ mod tests {
 
         // Long press (500ms) -> right click (kind 4), lift does not left click.
         let t1 = t0 + Duration::from_millis(500);
-        g.update(&[pt(2, 120., 120.)], false, 2.0, direct, true, t1);
+        upd(
+            &mut g,
+            &[pt(2, 120., 120.)],
+            false,
+            2.0,
+            direct,
+            true,
+            false,
+            t1,
+        );
         assert!(g.tick(t1 + Duration::from_millis(400), true).is_empty());
         assert_eq!(
             g.tick(t1 + LONG_PRESS_DURATION, true),
@@ -898,12 +1021,14 @@ mod tests {
             }]
         );
         assert!(
-            g.update(
+            upd(
+                &mut g,
                 &[],
                 false,
                 2.0,
                 direct,
                 true,
+                false,
                 t1 + Duration::from_millis(600)
             )
             .is_empty()
@@ -915,14 +1040,25 @@ mod tests {
             ..direct
         };
         let t2 = t1 + Duration::from_secs(1);
-        g.update(&[pt(3, 200., 200.)], false, 2.0, trackpad, true, t2);
+        upd(
+            &mut g,
+            &[pt(3, 200., 200.)],
+            false,
+            2.0,
+            trackpad,
+            true,
+            false,
+            t2,
+        );
         assert_eq!(
-            g.update(
+            upd(
+                &mut g,
                 &[],
                 false,
                 2.0,
                 trackpad,
                 true,
+                false,
                 t2 + Duration::from_millis(50)
             ),
             vec![GestureAction::Input {
@@ -932,12 +1068,14 @@ mod tests {
             }]
         );
         assert_eq!(
-            g.update(
+            upd(
+                &mut g,
                 &[pt(4, 210., 205.)],
                 false,
                 2.0,
                 trackpad,
                 true,
+                false,
                 t2 + Duration::from_millis(180),
             ),
             vec![GestureAction::Input {
@@ -947,12 +1085,14 @@ mod tests {
             }]
         );
         assert_eq!(
-            g.update(
+            upd(
+                &mut g,
                 &[pt(4, 260., 225.)],
                 false,
                 2.0,
                 trackpad,
                 true,
+                false,
                 t2 + Duration::from_millis(210),
             ),
             vec![GestureAction::Input {
@@ -962,12 +1102,14 @@ mod tests {
             }]
         );
         assert_eq!(
-            g.update(
+            upd(
+                &mut g,
                 &[],
                 false,
                 2.0,
                 trackpad,
                 true,
+                false,
                 t2 + Duration::from_millis(260)
             ),
             vec![GestureAction::Input {
@@ -986,22 +1128,35 @@ mod tests {
             pinch_zoom: false,
             ..default_cfg()
         };
-        g.update(&[pt(1, 100., 100.)], false, 1.0, cfg, true, t0);
-        let drag = g.update(
+        upd(
+            &mut g,
+            &[pt(1, 100., 100.)],
+            false,
+            1.0,
+            cfg,
+            true,
+            false,
+            t0,
+        );
+        let drag = upd(
+            &mut g,
             &[pt(1, 120., 100.)],
             false,
             1.0,
             cfg,
             true,
+            false,
             t0 + Duration::from_millis(16),
         );
         assert_eq!(drag.len(), 2); // kind 1 + kind 0
-        let join = g.update(
+        let join = upd(
+            &mut g,
             &[pt(1, 120., 100.), pt(2, 160., 100.)],
             false,
             1.0,
             cfg,
             true,
+            false,
             t0 + Duration::from_millis(32),
         );
         assert_eq!(
@@ -1021,25 +1176,38 @@ mod tests {
         let cfg = default_cfg();
         // Finger 1 lands slightly before Finger 2 while control is false.
         assert!(
-            g.update(&[pt(1, 200., 300.)], false, 2.0, cfg, false, t0)
-                .is_empty()
+            upd(
+                &mut g,
+                &[pt(1, 200., 300.)],
+                false,
+                2.0,
+                cfg,
+                false,
+                false,
+                t0
+            )
+            .is_empty()
         );
         assert!(
-            g.update(
+            upd(
+                &mut g,
                 &[pt(1, 200., 300.), pt(2, 300., 300.)],
                 false,
                 2.0,
                 cfg,
                 false,
+                false,
                 t0 + Duration::from_millis(10),
             )
             .is_empty()
         );
-        let actions = g.update(
+        let actions = upd(
+            &mut g,
             &[pt(1, 160., 300.), pt(2, 340., 300.)],
             false,
             2.0,
             cfg,
+            false,
             false,
             t0 + Duration::from_millis(26),
         );
@@ -1055,6 +1223,52 @@ mod tests {
                     ratio: 1.8,
                 },
             ]
+        );
+    }
+
+    #[test]
+    fn view_only_one_finger_pans_when_zoomed() {
+        let mut g = TouchGesture::default();
+        let t0 = Instant::now();
+        let cfg = default_cfg();
+        assert!(
+            upd(
+                &mut g,
+                &[pt(1, 200., 300.)],
+                false,
+                2.0,
+                cfg,
+                false,
+                true,
+                t0
+            )
+            .is_empty()
+        );
+        assert_eq!(
+            upd(
+                &mut g,
+                &[pt(1, 240., 330.)],
+                false,
+                2.0,
+                cfg,
+                false,
+                true,
+                t0 + Duration::from_millis(16),
+            ),
+            vec![GestureAction::Pan { delta: (40., 30.) }]
+        );
+        assert!(
+            upd(
+                &mut g,
+                &[],
+                false,
+                2.0,
+                cfg,
+                false,
+                true,
+                t0 + Duration::from_millis(32)
+            )
+            .is_empty()
         );
     }
 }

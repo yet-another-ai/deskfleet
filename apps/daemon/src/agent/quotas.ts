@@ -152,6 +152,7 @@ export class SessionAdmissions {
   readonly #authority: AgentQuotaAuthority
   readonly #active = new Set<string>()
   #reconciling?: Promise<void>
+  #archiveForceReleased?: (session: AgentSessionRecord) => Promise<void>
 
   constructor(journal: AgentJournal, authority: AgentQuotaAuthority) {
     this.#journal = journal; this.#authority = authority
@@ -200,8 +201,17 @@ export class SessionAdmissions {
     if (session.archiveState === "archived") await this.#authority.release(generation, session.id)
   }
 
-  reconcile(): Promise<void> {
-    if (this.#reconciling) return this.#reconciling
+  /**
+   * Reconcile local Sessions with central admissions. When central force-archived
+   * a generation while this Machine was offline, `archiveForceReleased` archives
+   * the still-active local Session before history republishes.
+   */
+  reconcile(options?: { archiveForceReleased?: (session: AgentSessionRecord) => Promise<void> }): Promise<void> {
+    if (options?.archiveForceReleased) this.#archiveForceReleased = options.archiveForceReleased
+    if (this.#reconciling) {
+      // Join the in-flight pass, then run again if a force-archive callback arrived.
+      return this.#reconciling.then(() => this.#archiveForceReleased ? this.reconcile() : undefined)
+    }
     this.#reconciling = (async () => {
       // Allocations already underway can finish while this pass awaits central
       // responses. Do not judge them using the pass's earlier local snapshot.
@@ -230,6 +240,22 @@ export class SessionAdmissions {
           // A newer restore or a durable deletion intent plus absent local row
           // proves this generation is no longer occupying a local Session.
           if (replaced || deleted) await this.#authority.release(receipt.generation, receipt.sessionId)
+        }
+      }
+      // Central force-archive releases the generation while local state can still
+      // be active. Archive locally so reconnect history cannot revive occupancy UI.
+      const archiveForceReleased = this.#archiveForceReleased
+      this.#archiveForceReleased = undefined
+      if (archiveForceReleased) {
+        // Refresh live generations after the admission loop so a Session allocated
+        // between the first list() and this pass is not treated as force-released.
+        const currentLive = new Set((await this.#authority.list()).map(receipt => receipt.generation))
+        for (const session of sessions) {
+          const generation = session.admissionGeneration
+          if (!generation || active.has(generation) || this.#active.has(generation) || currentLive.has(generation)) continue
+          if (session.archiveState === "archived" || session.archiveState === "archiving") continue
+          if (!["ready", "provision_failed"].includes(session.lifecycle)) continue
+          await archiveForceReleased(session)
         }
       }
     })().finally(() => { this.#reconciling = undefined })

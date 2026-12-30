@@ -1,4 +1,4 @@
-//! A machine credential can signal only its own Session's ports peer.
+//! A machine credential can signal only its own Session's delegated peers.
 use super::*;
 use crate::hub::outbox::Outbound;
 use deskfleet_protocol::control::{RemoteMcpOperation, RemoteMcpRequest};
@@ -413,6 +413,176 @@ async fn postgres_mcp_ports_bind_the_session_and_signal_between_registrations() 
     let revoked = fixture.a.store.revoke_machine_peers(&source).await.unwrap();
     assert_eq!(revoked.len(), 1);
     assert_eq!(revoked[0].peer_id, other["peerId"]);
+    fixture.a.hub.remove_daemon(&source.id, "daemon-a").await;
+    drop(state);
+    fixture.close().await;
+}
+
+#[actix_web::test]
+#[ignore = "requires a real PostgreSQL TEST_DATABASE_URL"]
+async fn postgres_mcp_files_bind_the_session_and_grant_read_or_write_actions() {
+    let mut fixture = Fixture::new().await;
+    let login = fixture.a.store.authenticate(&fixture.token).await.unwrap();
+    let (source, token) = fixture
+        .a
+        .store
+        .enroll(
+            &login.user.id,
+            &fixture.team,
+            "Source daemon",
+            &uuid::Uuid::new_v4().to_string(),
+            "1",
+            json!({}),
+            &deskfleet_control_store::secret(),
+        )
+        .await
+        .unwrap();
+    let (send, _source_events) = mpsc::channel(16);
+    let (shutdown, _shutdown) = watch::channel(None);
+    fixture
+        .a
+        .hub
+        .add_daemon(
+            &source.id,
+            &source.team_id,
+            &source.machine_id,
+            "daemon-a",
+            send,
+            shutdown,
+        )
+        .await
+        .unwrap();
+
+    let state = fixture.a.clone();
+    let machine = fixture.machine.clone();
+    let call = |session: &str, arguments: Value| {
+        let body = RemoteMcpRequest {
+            user_id: login.user.id.clone(),
+            device_id: login.device_id.clone(),
+            session_id: session.into(),
+            operation: RemoteMcpOperation::FilePeer,
+            machine_id: Some(machine.clone()),
+            arguments,
+        };
+        let state = state.clone();
+        let req = request(&token);
+        actix_web::rt::spawn(
+            async move { crate::remote_mcp::call(req, state, web::Json(body)).await },
+        )
+    };
+
+    let invalid = call("one", json!({"action":"create","access":"admin"}))
+        .await
+        .unwrap();
+    assert_eq!(invalid.unwrap_err().status, StatusCode::BAD_REQUEST);
+
+    let denied = call("one", json!({"action":"create","access":"read"}));
+    let (id, params) = fixture.next_request("remoteMcp").await;
+    assert_eq!(
+        params,
+        json!({
+            "source":{"teamId":fixture.team,"machineId":source.machine_id,"sessionId":"one"},
+            "operation":"filePeer", "arguments":{"access":"read"}
+        })
+    );
+    fixture
+        .response(
+            &id,
+            json!({"allowed":false,"allowRead":false,"allowOperate":false}),
+        )
+        .await;
+    assert_eq!(
+        denied.await.unwrap().unwrap_err().status,
+        StatusCode::FORBIDDEN
+    );
+
+    let creating = call("one", json!({"action":"create","access":"read"}));
+    let (id, _) = fixture.next_request("remoteMcp").await;
+    fixture
+        .response(
+            &id,
+            json!({"allowed":true,"allowRead":true,"allowOperate":false}),
+        )
+        .await;
+    let grant = creating.await.unwrap().unwrap();
+    let peer_id = grant["peerId"].as_str().unwrap();
+    let auth = &grant["authorization"];
+    assert_eq!(auth["purpose"], "files");
+    assert_eq!(auth["actions"], json!(["files:read"]));
+    assert_eq!(
+        auth["actor"]["sourceMachine"],
+        json!({
+            "id":source.machine_id, "originId":source.origin_id, "sessionId":"one",
+        })
+    );
+
+    let write_denied = call("one", json!({"action":"create","access":"write"}));
+    let (id, _) = fixture.next_request("remoteMcp").await;
+    fixture
+        .response(
+            &id,
+            json!({"allowed":true,"allowRead":true,"allowOperate":false}),
+        )
+        .await;
+    assert_eq!(
+        write_denied.await.unwrap().unwrap_err().status,
+        StatusCode::FORBIDDEN
+    );
+
+    let writing = call("one", json!({"action":"create","access":"write"}));
+    let (id, _) = fixture.next_request("remoteMcp").await;
+    fixture
+        .response(
+            &id,
+            json!({"allowed":true,"allowRead":true,"allowOperate":true}),
+        )
+        .await;
+    let write_grant = writing.await.unwrap().unwrap();
+    assert_eq!(
+        write_grant["authorization"]["actions"],
+        json!(["files:read", "files:write"])
+    );
+
+    let check = |peer: &str| json!({"action":"check","peerId":peer});
+    assert_eq!(
+        call("one", check(peer_id))
+            .await
+            .unwrap()
+            .unwrap()
+            .into_inner(),
+        json!({"active": true})
+    );
+    assert_eq!(
+        call("other", check(peer_id))
+            .await
+            .unwrap()
+            .unwrap_err()
+            .status,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        peers::close(
+            request(&fixture.token),
+            state.clone(),
+            peer_id.to_owned().into()
+        )
+        .await
+        .unwrap_err()
+        .status,
+        StatusCode::FORBIDDEN
+    );
+
+    call("one", json!({"action":"close","peerId":peer_id}))
+        .await
+        .unwrap()
+        .unwrap();
+    call(
+        "one",
+        json!({"action":"close","peerId":write_grant["peerId"].as_str().unwrap()}),
+    )
+    .await
+    .unwrap()
+    .unwrap();
     fixture.a.hub.remove_daemon(&source.id, "daemon-a").await;
     drop(state);
     fixture.close().await;

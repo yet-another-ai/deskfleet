@@ -1095,6 +1095,8 @@
     "approvals": "审批",
     "yolo": "YOLO",
     "yoloHint": "此任务运行时自动批准 Agent 的权限请求。若目标为已有会话，运行后 YOLO 会保持开启。",
+    "archiveCompleted": "归档已完成的会话",
+    "archiveCompletedHint": "新建会话的运行结束后（若有报告则在报告送达后），在工作树干净时自动归档该会话，使其不再占用团队活跃会话配额。",
     "yoloConfirmation": {
       "title": "为此任务启用 YOLO？",
       "description": "启用 YOLO 后，此任务运行时的 Agent 权限请求会自动同意。新建会话会带上 YOLO；已有会话目标会在运行后保持 YOLO 开启。",
@@ -2361,6 +2363,7 @@
     "forking": "正在创建会话分支…",
     "deleteDirectoryQuestion": "删除此会话及其对话记录？工作目录及其中的文件将保持不变。",
     "archive": "归档会话",
+    "forceArchive": "强制归档（离线）",
     "restore": "恢复会话",
     "retryArchive": "重试归档",
     "archiveQuestion": "归档此会话？正在运行的 Agent 和终端将停止，对话记录、工作目录及其中的文件将保留。",

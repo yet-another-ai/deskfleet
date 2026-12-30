@@ -14,6 +14,12 @@ import { fileSize } from "../../services/file-format.ts"
 const props = withDefaults(defineProps<{ api: FilesApi; target: FileTarget; name: string; revision?: number; resetKey: number; selection: FileEntry[]; initialPath?: string; selectable?: boolean; droppable?: boolean; dropDisabled?: boolean }>(), { selectable: true, droppable: false, dropDisabled: false })
 const emit = defineEmits<{ selection: [entries: FileEntry[]]; location: [location: FileLocation | undefined]; dropFiles: [transfer: DataTransfer, directoryPath?: string] }>()
 const { t } = useI18n()
+function isNativeOhos(): boolean {
+  const capacitor = (globalThis as { Capacitor?: { isNativePlatform?: () => boolean; getPlatform?: () => string } }).Capacitor
+  return Boolean(capacitor?.isNativePlatform?.() && capacitor.getPlatform?.() === "ohos")
+}
+/** HarmonyOS NEXT has no external folder picker; downloads stay in the app Documents root. */
+const canChooseLocalDirectory = !isNativeOhos()
 const listing = ref<FileListing>()
 const target = computed<FileTarget>(() => props.target.kind === "local" && listing.value?.grantId
   ? { kind: "local", grantId: listing.value.grantId } : props.target)
@@ -123,6 +129,10 @@ async function refreshDirectory(): Promise<void> {
     clearSelection()
   } finally { if (current === generation) refreshing = false }
 }
+function refreshListing(): void {
+  if (listing.value) void refreshDirectory()
+  else void navigate(requestedPath)
+}
 watch(() => props.revision, () => {
   dirty = true
   if (!loading.value && !refreshing) void refreshDirectory()
@@ -142,17 +152,17 @@ onBeforeUnmount(() => { disposed = true; ++generation; pendingDestinations.clear
 
 <template>
   <section ref="paneRef" class="flex min-h-64 min-w-0 flex-col overflow-hidden rounded-lg border ui-motion @[36rem]/files:min-h-0" :class="isOverDropZone ? (activeDropDirectory ? 'border-ui-accent/50' : 'border-ui-accent bg-ui-accent/5') : 'border-ui-border'" :data-dropping="isOverDropZone ? '' : undefined" :aria-label="name">
-    <div class="flex shrink-0 items-center justify-between px-3 py-2"><span class="truncate text-sm font-medium">{{ name }}</span><UiButton v-if="target.kind === 'local'" variant="ghost" size="icon" :label="t('files.chooseFolder')" @click="choose"><FolderOpen :size="16" :stroke-width="1.75" aria-hidden="true" /></UiButton></div>
+    <div class="flex shrink-0 items-center justify-between px-3 py-2"><span class="truncate text-sm font-medium">{{ name }}</span><UiButton v-if="target.kind === 'local' && canChooseLocalDirectory" variant="ghost" size="icon" :label="t('files.chooseFolder')" @click="choose"><FolderOpen :size="16" :stroke-width="1.75" aria-hidden="true" /></UiButton></div>
     <nav class="flex min-w-0 shrink-0 items-center gap-1 px-2 pb-2" :aria-label="t('folderPicker.location')">
       <UiButton variant="ghost" size="icon" :label="t('folderPicker.home')" @click="navigate(listing?.homePath)"><Home :size="16" :stroke-width="1.75" aria-hidden="true" /></UiButton>
       <UiButton variant="ghost" size="icon" :label="t('folderPicker.up')" :disabled="!listing?.parentPath" @click="navigate(listing?.parentPath ?? undefined)"><ArrowUp :size="16" :stroke-width="1.75" aria-hidden="true" /></UiButton>
       <span v-if="listing" class="min-w-0 flex-1 truncate text-xs" :title="listing.path" :data-current-path="listing.path">{{ listing.path }}</span>
-      <UiButton variant="ghost" size="icon" :label="t('files.refresh')" :disabled="loading" @click="navigate(requestedPath)"><RefreshCw :size="16" :stroke-width="1.75" aria-hidden="true" /></UiButton>
+      <UiButton variant="ghost" size="icon" :label="t('files.refresh')" :disabled="loading" @click="refreshListing"><RefreshCw :size="16" :stroke-width="1.75" aria-hidden="true" /></UiButton>
     </nav>
     <UiScrollArea fade-size="sm" class="max-h-80 min-h-40 flex-1 border-t border-ui-border ui-motion @[36rem]/files:max-h-none @[36rem]/files:min-h-0" :class="isOverDropZone && !activeDropDirectory ? 'bg-ui-accent/5' : 'bg-ui-canvas'" :aria-busy="loading">
       <p v-if="loading" class="m-0 p-3 text-sm text-ui-text-muted" role="status">{{ t('folderPicker.loading') }}</p>
       <ErrorNotice v-else-if="error" :error="error" class="m-3">
-        <UiButton v-if="target.kind === 'local'" type="button" @click="choose">{{ t('files.chooseFolder') }}</UiButton>
+        <UiButton v-if="target.kind === 'local' && canChooseLocalDirectory" type="button" @click="choose">{{ t('files.chooseFolder') }}</UiButton>
         <UiButton v-else type="button" @click="navigate(requestedPath)">{{ t('folderPicker.retry') }}</UiButton>
       </ErrorNotice>
       <ul v-else-if="entries.length" class="m-0 list-none p-0">
@@ -171,7 +181,7 @@ onBeforeUnmount(() => { disposed = true; ++generation; pendingDestinations.clear
               <UiMenuItem :icon="Copy" data-file-action="copy-path" @select="copyClipboardText(entry.path)">{{ t("contextMenu.copyPath") }}</UiMenuItem>
               <UiMenuItem :icon="Copy" data-file-action="copy-name" @select="copyClipboardText(entry.name)">{{ t("contextMenu.copyName") }}</UiMenuItem>
               <UiMenuSeparator />
-              <UiMenuItem :icon="RefreshCw" :disabled="loading" data-file-action="refresh" @select="navigate(requestedPath)">{{ t("files.refresh") }}</UiMenuItem>
+              <UiMenuItem :icon="RefreshCw" :disabled="loading" data-file-action="refresh" @select="refreshListing">{{ t("files.refresh") }}</UiMenuItem>
             </template>
           </UiContextMenu>
         </li>

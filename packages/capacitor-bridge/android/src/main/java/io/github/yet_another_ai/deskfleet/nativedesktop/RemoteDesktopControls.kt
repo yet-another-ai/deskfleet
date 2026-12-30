@@ -42,6 +42,7 @@ internal class RemoteDesktopControls(
         private set
     var dragging = false
         private set
+    private var relativeMouseBeforeDrag: Boolean? = null
     /** Local presentation zoom; it does not need input control. */
     var pinchZoom = true
         private set
@@ -83,6 +84,11 @@ internal class RemoteDesktopControls(
             }
         }
         keyboard.setOnFocusChangeListener { _, hasFocus ->
+            // NSH overlay / panel focus can blur the hidden editor without releasing IME.
+            if (!hasFocus && (keyboardOpen || overlayOwnsKeyboard())) {
+                onKeyboardFocusChanged(true)
+                return@setOnFocusChangeListener
+            }
             onKeyboardFocusChanged(hasFocus)
             if (!hasFocus && imeVisible) {
                 imeVisible = false
@@ -147,6 +153,9 @@ internal class RemoteDesktopControls(
         val obj = runCatching { JSONObject(payload) }.getOrNull() ?: return
         if (obj.optString("type") != "textInputFocus") return
         val focused = obj.opt("focused") as? Boolean ?: return
+        // Drawer keeps the top-half WebView interactive; don't steal its keyboard unless
+        // the viewer already owns IME. Blur still clears remote text-focus state.
+        if (focused && drawer && !isKeyboardFocused()) return
         val secure = obj.opt("secure") as? Boolean ?: false
         val activated = obj.opt("activated") as? Boolean ?: false
         val cfg = context.resources.configuration
@@ -181,6 +190,10 @@ internal class RemoteDesktopControls(
                 send(JSONObject().put("type", "pauseInput").put("paused", paused).toString())
             }
             "relativeMouse" -> relative = effect.getBoolean("value")
+            "relativeMouseBeforeDrag" -> {
+                relativeMouseBeforeDrag =
+                    if (effect.isNull("value")) null else effect.getBoolean("value")
+            }
             "dragButton" -> {
                 dragging = effect.getBoolean("value")
                 DeskFleetBridge.nativeTouch(sessionId, if (dragging) 11 else 12, 0.0, 0.0, 0.0, 0.0)
@@ -195,6 +208,7 @@ internal class RemoteDesktopControls(
                 // The ordered chord batch releases the remote; only reset local gestures here.
                 onRelease()
                 dragging = false
+                relativeMouseBeforeDrag = null
                 keyboard.cancelComposition()
                 input.chord(List(codes.length()) { codes.getString(it) })
             }
@@ -238,11 +252,16 @@ internal class RemoteDesktopControls(
     fun stopDrag() {
         if (!dragging) return
         dragging = false
+        // Cancelled outside ToggleDrag — do not restore mouse mode from a stale snapshot.
+        relativeMouseBeforeDrag = null
         DeskFleetBridge.nativeTouch(sessionId, 12, 0.0, 0.0, 0.0, 0.0)
         publish()
     }
 
-    fun isKeyboardFocused(): Boolean = keyboardOpen || overlay.hasFocus() || keyboard.hasFocus()
+    fun isKeyboardFocused(): Boolean = keyboardOpen || overlayOwnsKeyboard() || keyboard.hasFocus()
+
+    private fun overlayOwnsKeyboard(): Boolean =
+        overlay.hasFocus() || (nativeHandle != 0L && DeskFleetBridge.nativeControlsOwnFocus(nativeHandle))
 
     fun hasFocusWithin(view: View?): Boolean {
         var current = view
@@ -254,12 +273,13 @@ internal class RemoteDesktopControls(
     }
 
     fun closeKeyboard(): Boolean {
+        if (overlay.handleBack()) return true
         if (keyboardOpen || keyboard.hasFocus()) {
             dispatchAction(JSONObject().put("type", "keyboardHidden").toString())
             hideKeyboard()
             return true
         }
-        return overlay.handleBack()
+        return false
     }
 
     fun hideKeyboardSilently() {
@@ -325,7 +345,7 @@ internal class RemoteDesktopControls(
         val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
         val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
         val rawImeVisible = insets.isVisible(WindowInsetsCompat.Type.ime())
-        val remoteImeActive = rawImeVisible && (keyboardOpen || overlay.hasFocus())
+        val remoteImeActive = rawImeVisible && (keyboardOpen || overlayOwnsKeyboard())
         val hiddenByUser = imeVisible && !rawImeVisible && keyboardOpen && !suppressingKeyboardDismiss
         if (hiddenByUser) {
             keyboardOpen = false
@@ -379,6 +399,7 @@ internal class RemoteDesktopControls(
             .put("fullscreen", fullscreen).put("canDrawer", true).put("drawer", drawer)
             .put("dark", context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES)
             .put("pinchZoom", pinchZoom).put("relativeMouse", relative)
+            .put("relativeMouseBeforeDrag", relativeMouseBeforeDrag ?: JSONObject.NULL)
             .put("keyboardOpen", keyboardOpen).put("autoKeyboard", autoKeyboard)
             .put("inputSecure", inputSecure).put("composingText", composingText)
             .put("textFocus", textFocus)

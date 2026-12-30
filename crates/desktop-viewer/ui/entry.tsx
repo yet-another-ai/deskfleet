@@ -72,8 +72,8 @@ function ToolbarBar() {
               store.moveToolbar(dragStart[2] + (e.pageX - dragStart[0]), dragStart[3] + (e.pageY - dragStart[1]));
             }
           }}
-          onResponderRelease={() => { dragStart = null; }}
-          onResponderTerminate={() => { dragStart = null; }}
+          onResponderRelease={() => { dragStart = null; store.setGripFocused(false); }}
+          onResponderTerminate={() => { dragStart = null; store.setGripFocused(false); }}
         >
           <Icon name="grip" tone="faint" size={14} />
         </View>
@@ -147,6 +147,16 @@ function ToolbarBar() {
             >
               <MonitorPanel />
             </ToolbarPopover>
+
+            <If when={store.mobile}>
+              <Btn
+                variant="icon"
+                title={t("systemKeyboard")}
+                icon="keyboard"
+                pressed={store.host.keyboardOpen}
+                onPress={() => store.emit({ type: "toggleKeyboard" })}
+              />
+            </If>
           </If>
 
           <If when={!store.mobile && (store.connected || store.host.fullscreen)}>
@@ -225,7 +235,7 @@ function ViewerControls() {
           }}
         >
           <If when={store.hackerOpen}><HackerKeyboardPanel /></If>
-          <If when={store.showInputBar}><MobileInputBar /></If>
+          <If when={store.showInputBar && !store.hackerOpen}><MobileInputBar /></If>
         </View>
       </If>
 

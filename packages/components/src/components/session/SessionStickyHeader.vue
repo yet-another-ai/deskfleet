@@ -35,6 +35,8 @@ async function onClick(): Promise<void> {
     return
   }
   if (!group.isConnected || !scroller.isConnected) return
+  await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
+  if (!group.isConnected || !scroller.isConnected) return
   const currentOffset = group.getBoundingClientRect().top - scroller.getBoundingClientRect().top
   scroller.scrollTop = Math.max(0, scroller.scrollTop + currentOffset - targetOffset)
 }

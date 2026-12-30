@@ -100,6 +100,7 @@ impl Viewer {
                 | Effect::ResetZoom
                 | Effect::RelativeMouse(_)
                 | Effect::DragButton(_)
+                | Effect::RelativeMouseBeforeDrag(_)
                 | Effect::ResetPointer
                 | Effect::PasteShift(_) => {}
             }

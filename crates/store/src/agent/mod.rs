@@ -339,6 +339,7 @@ impl LocalCatalog {
             yolo: request.yolo,
             yolo_actor: request.yolo_actor,
             super_agent: request.super_agent,
+            resource_locks: Vec::new(),
             created_by: Some(request.command.actor.clone()),
             origin: request.origin,
             created_at: request.command.received_at.clone(),

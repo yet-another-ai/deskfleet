@@ -5,6 +5,14 @@ import { useSpring } from "./useSpring.ts"
 const MARGIN = 12
 const STEP = 16
 
+/** How far the stage extends below the visual viewport, typically the soft keyboard. */
+export function stageViewportInset(stage: HTMLElement | null | undefined): number {
+  const viewport = typeof window !== "undefined" ? window.visualViewport : null
+  if (!viewport || !stage) return 0
+  const rect = stage.getBoundingClientRect()
+  return Math.max(0, Math.round(rect.bottom - (viewport.offsetTop + viewport.height)))
+}
+
 /**
  * A toolbar floating over a stage that the viewer can drag, or move with the arrow
  * keys from its handle. Its position is relative to the stage and stays inside it;
@@ -13,7 +21,7 @@ const STEP = 16
 export function useFloatingToolbar(stage: Readonly<Ref<HTMLElement | null>>, toolbar: Readonly<Ref<HTMLElement | null>>) {
   const placed = ref(false)
   const maximumX = () => Math.max(MARGIN, (stage.value?.clientWidth ?? 0) - (toolbar.value?.offsetWidth ?? 0) - MARGIN)
-  const maximumY = () => Math.max(MARGIN, (stage.value?.clientHeight ?? 0) - (toolbar.value?.offsetHeight ?? 0) - MARGIN)
+  const maximumY = () => Math.max(MARGIN, (stage.value?.clientHeight ?? 0) - (toolbar.value?.offsetHeight ?? 0) - MARGIN - stageViewportInset(stage.value))
   const x = useSpring(MARGIN, { bounce: 0, min: MARGIN, max: maximumX })
   const y = useSpring(MARGIN, { bounce: 0, min: MARGIN, max: maximumY })
   const position = computed(() => placed.value ? { x: x.position.value, y: y.position.value } : null)
@@ -69,6 +77,8 @@ export function useFloatingToolbar(stage: Readonly<Ref<HTMLElement | null>>, too
   }
   useResizeObserver(stage, keepInside)
   useResizeObserver(toolbar, keepInside)
+  useEventListener(() => typeof window !== "undefined" ? window.visualViewport : null, "resize", keepInside)
+  useEventListener(() => typeof window !== "undefined" ? window.visualViewport : null, "scroll", keepInside)
   useEventListener(toolbar, "lostpointercapture", endDrag)
 
   /** Where the toolbar's panel opens: toward the larger part of the stage. */

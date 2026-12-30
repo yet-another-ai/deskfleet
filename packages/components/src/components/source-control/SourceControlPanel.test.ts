@@ -72,7 +72,7 @@ const fileDiffResult: GitCommitFileDiff = {
 
 const service = reactive({
   state: "connected",
-  sessions: { "30": agentSnapshot().session },
+  sessions: { "30": agentSnapshot().session } as Record<string, ReturnType<typeof agentSnapshot>["session"]>,
   isWorking: vi.fn(() => false),
   gitStatus: vi.fn(async () => statusSnapshot.value),
   gitDiff: vi.fn(async () => ({ sessionId: "30", repositoryId: "repo-1", path: "staged.ts", kind: "staged", patch: "", binary: false, truncated: false })),
@@ -107,6 +107,7 @@ const initialStatus = statusSnapshot.value
 beforeEach(() => {
   window.localStorage.clear()
   pinia = createPinia()
+  context.value.session.id = "30"
   context.value.workspace.trusted = false
   statusSnapshot.value = initialStatus
   service.sessions["30"] = agentSnapshot().session
@@ -164,6 +165,51 @@ test.each(["stage", "commit", "return", "trust", "log"])("pins commit and push t
   if (phase === "stage" || phase === "trust") expect(service.gitCommit).not.toHaveBeenCalled()
   if (phase !== "log") expect(service.gitPush).not.toHaveBeenCalled()
   if (phase !== "return") expect(wrapper.get<HTMLTextAreaElement>("[data-sc-commit-input]").element.value).toBe("draft in B")
+})
+
+test("a hidden Source Control tab keeps the current snapshot but waits to load a different Session", async () => {
+  const wrapper = mount(SourceControlPanel, { props: { active: false }, global: { plugins: [pinia!, i18n] } })
+  unmount = () => wrapper.unmount()
+  await flushPromises()
+  expect(service.watchGit).not.toHaveBeenCalled()
+  expect(wrapper.text()).not.toContain("Git inspection is available")
+
+  await wrapper.setProps({ active: true })
+  await flushPromises()
+  expect(service.watchGit).toHaveBeenCalledOnce()
+  expect(wrapper.find('[data-sc-file="staged.ts"]').exists()).toBe(true)
+
+  await wrapper.get("[data-sc-commit-input]").setValue("keep this draft")
+  await wrapper.get("[data-sc-amend-checkbox]").trigger("click")
+  await wrapper.get('[data-sc-file="staged.ts"] button').trigger("click")
+  await flushPromises()
+  expect(wrapper.find("[data-sc-file-preview]").exists()).toBe(true)
+  expect(wrapper.get("[data-sc-working-tree]").classes()).toContain("min-h-24")
+
+  await wrapper.setProps({ active: false })
+  await flushPromises()
+  expect(wrapper.find('[data-sc-file="staged.ts"]').exists()).toBe(true)
+  expect(wrapper.get<HTMLTextAreaElement>("[data-sc-commit-input]").element.value).toBe("keep this draft")
+  expect(wrapper.get("[data-sc-amend-checkbox]").attributes("data-state")).toBe("checked")
+  expect(wrapper.find("[data-sc-file-preview]").exists()).toBe(true)
+  expect(wrapper.text()).not.toContain("Git inspection is available")
+  expect(service.watchGit).toHaveBeenCalledOnce()
+
+  await wrapper.setProps({ active: true })
+  await flushPromises()
+  expect(wrapper.get<HTMLTextAreaElement>("[data-sc-commit-input]").element.value).toBe("keep this draft")
+  expect(wrapper.get("[data-sc-amend-checkbox]").attributes("data-state")).toBe("checked")
+
+  await wrapper.setProps({ active: false })
+  context.value.session.id = "31"
+  service.sessions["31"] = agentSnapshot().session
+  await flushPromises()
+  expect(stop).toHaveBeenCalledOnce()
+  expect(service.watchGit).toHaveBeenCalledOnce()
+  expect(wrapper.find('[data-sc-file="staged.ts"]').exists()).toBe(false)
+  await wrapper.setProps({ active: true })
+  await flushPromises()
+  expect(service.gitStatus).toHaveBeenLastCalledWith("31", false, "uncommitted")
 })
 
 test("stages and unstages individual files and renders the commit graph", async () => {

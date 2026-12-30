@@ -3,7 +3,7 @@ import { z } from "zod"
 import type { AgentActor, AgentTurn } from "@deskfleet/protocol/agent"
 import type { MachineOperations } from "../machine/operations.ts"
 import { delegationOperationId, type DelegationSource } from "./delegation.ts"
-import { releaseResourceLocks } from "./resource-locks.ts"
+import { persistLiveCommittedResourceLocks, releaseResourceLocks } from "./resource-locks.ts"
 
 const nonEmpty = z.string().refine(v => v.trim().length > 0)
 const requestIdSchema = z.uuid().transform(id => id.toLowerCase())
@@ -73,7 +73,10 @@ export async function runMcpSessionLifecycle(
   const { requestId, sessionId } = validateSessionLifecycleTarget(params)
   const operationId = delegationOperationId(source, actor, requestId, tool.action)
   const result = await agents.handle(tool.method, { sessionId, operationId }, mcpSender(actor, source.kind === "superAgent"))
-  if (tool.action !== "restore") releaseResourceLocks(agents, sessionId)
+  if (tool.action !== "restore") {
+    releaseResourceLocks(agents, sessionId)
+    await persistLiveCommittedResourceLocks(agents, sessionId).catch(() => {})
+  }
   return result
 }
 

@@ -84,7 +84,7 @@ test("syncs locale, editable focus, selection scope, actions, and overlapping pa
   const composer = view.get<HTMLTextAreaElement>("[data-composer-input]").element
   composer.focus(); composer.dispatchEvent(new FocusEvent("focusin", { bubbles: true }))
   await flushPromises()
-  expect(mock.states.at(-1)).toMatchObject({ canSearch: false, canQuote: false })
+  expect(mock.states.at(-1)).toMatchObject({ canSearch: true, canQuote: true })
 
   composer.blur(); composer.dispatchEvent(new FocusEvent("focusout", { bubbles: true }))
   await flushPromises()

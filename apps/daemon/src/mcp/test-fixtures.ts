@@ -102,8 +102,14 @@ export function makeTestOperations(options: TestMachineOperationsOptions = {}): 
     read: async (id: string) => {
       throw new AgentSessionNotFoundError(`Agent Session was not found: ${id}`)
     },
+    session: async (id: string) => {
+      throw new AgentSessionNotFoundError(`Agent Session was not found: ${id}`)
+    },
     command: async () => null,
     commands: async () => [],
+    commit: async () => [],
+    serial: async (_id: string, action: () => Promise<unknown>) => action(),
+    event: (sessionId: string, kind: string, payload: unknown) => ({ sessionId, kind, payload }),
   }
   const agents = {
     requireActive: async (id: string) => makeTestSnapshot(id),

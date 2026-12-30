@@ -165,6 +165,84 @@ test.each([false, true])("replacing a selected shared prefix collapses the selec
   expect(document.activeElement).toBe(f.textarea)
 })
 
+test("edits strictly before the dictated span only shift recognition", async () => {
+  const f = await fixture("hello world", 6)
+  await f.dictation.toggle()
+  f.emit({ type: "result", text: "voice", final: false } as SpeechEvent)
+  f.draft.value = "hello! voice world"
+  f.emit({ type: "result", text: "voice again", final: true } as SpeechEvent)
+  expect(f.draft.value).toBe("hello! voice again world")
+  expect(f.api.cancel).not.toHaveBeenCalled()
+})
+
+test("typing a matching character before the span shifts recognition instead of cancelling", async () => {
+  const f = await fixture()
+  await f.dictation.toggle()
+  f.emit({ type: "result", text: "hello", final: false } as SpeechEvent)
+  expect(f.draft.value).toBe("hello")
+  f.draft.value = "hhello"
+  f.emit({ type: "result", text: "hello again", final: true } as SpeechEvent)
+  expect(f.draft.value).toBe("h hello again")
+  expect(f.api.cancel).not.toHaveBeenCalled()
+})
+
+test("appending a repeated suffix after the span does not steal recognition", async () => {
+  const f = await fixture()
+  await f.dictation.toggle()
+  f.emit({ type: "result", text: "aaa", final: false } as SpeechEvent)
+  f.draft.value = "aaaa"
+  f.emit({ type: "result", text: "aaa again", final: true } as SpeechEvent)
+  expect(f.draft.value).toBe("aaa again a")
+  expect(f.api.cancel).not.toHaveBeenCalled()
+})
+
+test("stop waits for recognition to end after the final transcript", async () => {
+  const f = await fixture("draft")
+  await f.dictation.toggle()
+  f.emit({ type: "result", text: "spoken", final: false } as SpeechEvent)
+  const stopping = f.dictation.stop()
+  expect(f.api.stop).toHaveBeenCalledWith(f.id())
+  f.emit({ type: "result", text: "spoken words", final: true } as SpeechEvent)
+  f.emit({ type: "ended" })
+  await expect(stopping).resolves.toBe("completed")
+  expect(f.draft.value).toBe("draft spoken words")
+  expect(f.dictation.active.value).toBe(false)
+})
+
+test("cancel during stop reports cancelled instead of completed", async () => {
+  const f = await fixture("draft")
+  await f.dictation.toggle()
+  f.emit({ type: "result", text: "spoken", final: false } as SpeechEvent)
+  const stopping = f.dictation.stop()
+  f.dictation.cancel()
+  await expect(stopping).resolves.toBe("cancelled")
+  expect(f.dictation.active.value).toBe(false)
+})
+
+test("a click-event cancel during stop still reports cancelled", async () => {
+  const f = await fixture("draft")
+  await f.dictation.toggle()
+  f.emit({ type: "result", text: "spoken", final: false } as SpeechEvent)
+  const stopping = f.dictation.stop()
+  // Vue `@click="dictation.cancel"` passes the MouseEvent as the first argument.
+  f.dictation.cancel({ type: "click" } as unknown as "user")
+  await expect(stopping).resolves.toBe("cancelled")
+  expect(f.dictation.active.value).toBe(false)
+})
+
+test("speech errors during stop report failed instead of cancelled", async () => {
+  const f = await fixture("draft")
+  await f.dictation.toggle()
+  f.emit({ type: "result", text: "spoken", final: false } as SpeechEvent)
+  const stopping = f.dictation.stop()
+  f.emit({ type: "error", code: "no-speech" } as SpeechEvent)
+  f.emit({ type: "ended" })
+  await expect(stopping).resolves.toBe("failed")
+  expect(f.draft.value).toBe("draft spoken")
+  expect(f.dictation.error.value).toBe("no-speech")
+  expect(f.dictation.active.value).toBe(false)
+})
+
 test("editing recognized text cancels recognition and preserves the user's correction", async () => {
   const f = await fixture("before end", 7)
   await f.dictation.toggle()

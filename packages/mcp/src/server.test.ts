@@ -168,6 +168,15 @@ test("remote tools are discoverable and retain the remote MCP result, including 
     assert.equal(props?.provider?.type, "string")
     assert.equal(props?.configuration?.properties?.model?.type, "string")
   }
+  const teamObjectiveProps = findTool("deskfleet_team_objective")?.inputSchema.properties as Record<string, {
+    type?: string
+    additionalProperties?: unknown
+    properties?: Record<string, { type?: string }>
+  }> | undefined
+  assert.equal(teamObjectiveProps?.configuration?.type, "object")
+  assert.equal(teamObjectiveProps?.configuration?.additionalProperties, false)
+  assert.equal(teamObjectiveProps?.configuration?.properties?.model?.type, "string")
+  assert.equal(teamObjectiveProps?.configuration?.properties?.configValues?.type, "object")
   assert.deepEqual(await client.callTool({ name: "deskfleet_remote_mcp_call", arguments: { machineId: "target", serverId: "server", name: "tool", arguments: {} } }), result)
 })
 

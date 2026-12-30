@@ -6,7 +6,8 @@
     allow(dead_code)
 )]
 
-use std::sync::LazyLock;
+use std::collections::HashMap;
+use std::sync::{LazyLock, Mutex};
 
 use tokio::sync::watch;
 
@@ -154,19 +155,42 @@ fn shift(position: f64, surface: f64) -> f64 {
     }
 }
 
-static SCALE: LazyLock<watch::Sender<f64>> = LazyLock::new(|| watch::channel(1.).0);
+static SCALES: LazyLock<Mutex<HashMap<String, watch::Sender<f64>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 
-/// The presented zoom factor, shown by the controls' Control panel.
-pub(crate) fn subscribe() -> watch::Receiver<f64> {
-    SCALE.subscribe()
+fn channel(key: &str) -> watch::Sender<f64> {
+    let mut scales = SCALES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    scales
+        .entry(key.to_owned())
+        .or_insert_with(|| watch::channel(1.).0)
+        .clone()
 }
 
-pub(crate) fn publish(scale: f64) {
-    SCALE.send_if_modified(|current| {
+/// Bind a session or controls slot so later publishes reach its subscribers.
+pub(crate) fn bind(key: &str) {
+    let _ = channel(key);
+}
+
+/// The presented zoom factor, shown by the controls' Control panel.
+pub(crate) fn subscribe(key: &str) -> watch::Receiver<f64> {
+    channel(key).subscribe()
+}
+
+pub(crate) fn publish(key: &str, scale: f64) {
+    channel(key).send_if_modified(|current| {
         let changed = (*current - scale).abs() > f64::EPSILON;
         *current = scale;
         changed
     });
+}
+
+pub(crate) fn release(key: &str) {
+    let mut scales = SCALES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    scales.remove(key);
 }
 
 #[cfg(test)]
@@ -251,5 +275,17 @@ mod tests {
         close(after.1, before.1 - 40.);
         close(after.2, before.2);
         close(after.3, before.3);
+    }
+
+    #[test]
+    fn published_scale_stays_on_its_session() {
+        publish("session-a", 2.5);
+        publish("session-b", 1.25);
+        assert!((*subscribe("session-a").borrow() - 2.5).abs() < f64::EPSILON);
+        assert!((*subscribe("session-b").borrow() - 1.25).abs() < f64::EPSILON);
+        release("session-a");
+        release("session-b");
+        assert!((*subscribe("session-a").borrow() - 1.).abs() < f64::EPSILON);
+        release("session-a");
     }
 }

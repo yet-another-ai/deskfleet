@@ -380,13 +380,9 @@ impl Viewer {
         self.send(release, window, cx);
         let pointer = window.is_window_hovered().then(|| window.mouse_position());
         let content = Chrome::for_window(window).content_bounds();
-        let ui_allows_keyboard = self.keyboard_focus.enabled(
-            enabled,
-            self.toolbar.capturing(),
-            pointer,
-            content,
-            |pos| self.toolbar.hits(content, pos),
-        );
+        let ui_allows_keyboard =
+            self.keyboard_focus
+                .enabled(enabled, self.toolbar.capturing(), pointer, content);
         if !ui_allows_keyboard {
             self.release_for_local_ui(window, cx);
         }
@@ -480,7 +476,11 @@ impl Viewer {
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.keyboard_focus.pointer_moved();
         if let Some(hit) = Chrome::for_window(window).hit_test(event.position) {
-            self.local_pointer = true;
+            // Compositor move/size loops can consume the matching button-up.
+            // Do not latch `local_pointer`, or remote pointer forwarding would
+            // stay suspended until the next click.
+            let compositor_loop = matches!(hit, ChromeHit::Move | ChromeHit::Resize(_));
+            self.local_pointer = !compositor_loop;
             self.video_focused = false;
             self.release(window, cx);
             if event.button == gpui::MouseButton::Left {
@@ -533,10 +533,12 @@ impl Viewer {
     fn mouse_move(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.keyboard_focus.pointer_moved();
         if !self.local_pointer {
-            if self.local_ui(event.position, window)
-                || Chrome::for_window(window)
-                    .hit_test(event.position)
-                    .is_some()
+            // A remote button stays captured across the toolbar until button-up.
+            if !self.controls.buttons_held()
+                && (self.local_ui(event.position, window)
+                    || Chrome::for_window(window)
+                        .hit_test(event.position)
+                        .is_some())
             {
                 self.release_for_local_ui(window, cx);
             } else {
@@ -550,6 +552,13 @@ impl Viewer {
     fn mouse_up(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.local_pointer {
             self.local_pointer = false;
+            // Non-capturing toolbar clicks (Fullscreen, etc.) must restore video
+            // keyboard focus. Capturing panels and a focused grip keep local UI.
+            if !self.toolbar.capturing() {
+                self.keyboard_focus.resume();
+                self.resume_focus(window, cx);
+                self.sync_input(window, cx);
+            }
             return;
         }
         self.keys(window, cx);

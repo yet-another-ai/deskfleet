@@ -75,6 +75,10 @@ impl Input {
         (captured_keyboard || self.buttons != 0).then(|| self.release())
     }
 
+    pub(crate) fn buttons_held(&self) -> bool {
+        self.buttons != 0
+    }
+
     pub(crate) fn mouse_move(
         &mut self,
         event: &MouseMoveEvent,
@@ -83,7 +87,8 @@ impl Input {
         if !self.enabled {
             return Vec::new();
         }
-        let Some(point) = normalized_point(event.position, video, false) else {
+        // Keep a captured drag alive when the pointer crosses local UI or letterbox.
+        let Some(point) = normalized_point(event.position, video, self.buttons != 0) else {
             return Vec::new();
         };
         let (x, y) = inverse_point(point, self.rotation);
@@ -373,6 +378,48 @@ mod tests {
                 x: 0.5,
                 y: 0.
             }]
+        );
+    }
+
+    #[test]
+    fn captured_drag_clamps_motion_outside_the_video() {
+        let mut input = active();
+        input.mouse_down(
+            &MouseDownEvent {
+                position: point(px(400.), px(300.)),
+                ..Default::default()
+            },
+            video(),
+        );
+        assert!(input.buttons_held());
+        assert_eq!(
+            input.mouse_move(
+                &MouseMoveEvent {
+                    position: point(px(400.), px(10.)),
+                    ..Default::default()
+                },
+                video()
+            ),
+            vec![InputEvent::PointerMove { x: 0.5, y: 0. }]
+        );
+        input.mouse_up(
+            &MouseUpEvent {
+                position: point(px(400.), px(10.)),
+                ..Default::default()
+            },
+            video(),
+        );
+        assert!(!input.buttons_held());
+        assert!(
+            input
+                .mouse_move(
+                    &MouseMoveEvent {
+                        position: point(px(400.), px(10.)),
+                        ..Default::default()
+                    },
+                    video()
+                )
+                .is_empty()
         );
     }
 

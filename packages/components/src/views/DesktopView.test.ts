@@ -867,6 +867,16 @@ test("the floating toolbar moves by keyboard and drag, stays inside the stage, a
   await handle.trigger("pointermove", { pointerId: 1, clientX: 300, clientY: 300 })
   expect(toolbar.style.left).toBe("12px")
 
+  // Grip preventDefault + explicit focus: keep IME/video from losing to body, still enable nudge.
+  const gripDown = new PointerEvent("pointerdown", { bubbles: true, cancelable: true, button: 0, pointerId: 3, clientX: 20, clientY: 20 })
+  handle.element.dispatchEvent(gripDown)
+  expect(gripDown.defaultPrevented).toBe(true)
+  expect(document.activeElement).toBe(handle.element)
+  await handle.trigger("pointerup", { pointerId: 3 })
+  const padding = new PointerEvent("pointerdown", { bubbles: true, cancelable: true, button: 0 })
+  toolbar.dispatchEvent(padding)
+  expect(padding.defaultPrevented).toBe(true)
+
   await openStreamSettings(wrapper)
   await flushPromises()
   expect(wrapper.get('[role="dialog"]').attributes("data-align")).toBe("start")
@@ -1082,6 +1092,54 @@ test("remote textInputFocus auto-opens the mobile input bar and can be toggled i
     peer.input.onmessage?.({ data: JSON.stringify({ type: "textInputFocus", focused: true, secure: false }) })
     await flushPromises()
     expect(wrapper.find("[data-desktop-input-bar]").exists()).toBe(false)
+  } finally {
+    Object.defineProperty(window, "matchMedia", { configurable: true, value: originalMatchMedia })
+  }
+})
+
+test("mobile keyboard stays open when settings, pointer mode, or the video take a tap", async () => {
+  const originalMatchMedia = window.matchMedia
+  Object.defineProperty(window, "matchMedia", {
+    configurable: true,
+    value: vi.fn((query: string) => ({
+      matches: query === "(any-pointer: coarse)",
+      media: query,
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    })),
+  })
+  try {
+    const { wrapper, peer } = await connectDesktop()
+    peer.input.ready()
+    await flushPromises()
+    peer.input.onmessage?.({ data: JSON.stringify({ type: "textInputFocus", focused: true, secure: false }) })
+    await flushPromises()
+    const editor = wrapper.get("textarea").element as HTMLTextAreaElement
+    expect(document.activeElement).toBe(editor)
+
+    const settings = wrapper.get('[aria-label="Stream settings"]')
+    const settingsDown = new PointerEvent("pointerdown", { bubbles: true, cancelable: true })
+    settings.element.dispatchEvent(settingsDown)
+    expect(settingsDown.defaultPrevented).toBe(true)
+
+    const pointerMode = wrapper.get("[data-desktop-pointer-mode]")
+    const modeDown = new PointerEvent("pointerdown", { bubbles: true, cancelable: true })
+    pointerMode.element.dispatchEvent(modeDown)
+    expect(modeDown.defaultPrevented).toBe(true)
+
+    const video = wrapper.get("video").element as HTMLVideoElement
+    Object.defineProperties(video, { videoWidth: { value: 1920 }, videoHeight: { value: 1080 } })
+    vi.spyOn(video, "getBoundingClientRect").mockReturnValue({ left: 0, top: 0, width: 800, height: 600, right: 800, bottom: 600, x: 0, y: 0, toJSON: () => ({}) })
+    vi.spyOn(video, "setPointerCapture").mockImplementation(() => {})
+    vi.spyOn(video, "hasPointerCapture").mockReturnValue(false)
+    video.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 1, pointerType: "touch", clientX: 400, clientY: 300, bubbles: true, cancelable: true }))
+    await flushPromises()
+    expect(wrapper.find("[data-desktop-input-bar]").exists()).toBe(true)
+    expect(document.activeElement).toBe(editor)
   } finally {
     Object.defineProperty(window, "matchMedia", { configurable: true, value: originalMatchMedia })
   }

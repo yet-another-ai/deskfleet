@@ -408,6 +408,15 @@ struct Delivery<'a> {
 }
 impl Delivery<'_> {
     async fn machine(&self, state: &AppState, receipt: &str, text: Option<&str>) -> Result<Value> {
+        self.machine_within(state, receipt, text, None).await
+    }
+    async fn machine_within(
+        &self,
+        state: &AppState,
+        receipt: &str,
+        text: Option<&str>,
+        timeout: Option<std::time::Duration>,
+    ) -> Result<Value> {
         let reg = registration(state, self.team, self.user, self.to).await?;
         let source_machine = if self.from.machine_id.is_some() {
             let m = registration(state, self.team, self.user, self.from).await?;
@@ -431,23 +440,29 @@ impl Delivery<'_> {
         };
         let assignment = (text.is_some() && self.binding.kind == "assignment")
             .then_some(&self.binding.request_id);
-        state
-            .hub
-            .request(
-                &reg.id,
-                "remoteMcp",
-                json!({
-                    "operation":"sessionExchangeDelivery",
-                    "source":self.from.source(self.team),
-                    "arguments":{
-                        "sessionId":self.to.session_id, "exchangeId":receipt, "text":text,
-                        "proof":self.proof, "returning":returning, "continueInputId":continue_input,
-                        "assignmentRequestId":assignment
-                    }
-                }),
-                Some(actor),
-            )
-            .await
+        let params = json!({
+            "operation":"sessionExchangeDelivery",
+            "source":self.from.source(self.team),
+            "arguments":{
+                "sessionId":self.to.session_id, "exchangeId":receipt, "text":text,
+                "proof":self.proof, "returning":returning, "continueInputId":continue_input,
+                "assignmentRequestId":assignment
+            }
+        });
+        match timeout {
+            Some(timeout) => {
+                state
+                    .hub
+                    .request_with_timeout(&reg.id, "remoteMcp", params, Some(actor), timeout, None)
+                    .await
+            }
+            None => {
+                state
+                    .hub
+                    .request(&reg.id, "remoteMcp", params, Some(actor))
+                    .await
+            }
+        }
     }
     async fn deliver(
         &self,
@@ -577,6 +592,128 @@ pub(super) async fn report_page(
     .await
 }
 
+/// Collapse duplicate historical rows for the same worker conversation.
+/// Availability is session-scoped, so the key includes the resolved session id.
+/// Unreturned rows never RPC and stay unique so they cannot poison siblings.
+pub(super) fn worker_probe_key(row: &SessionExchange) -> String {
+    if !row.returned {
+        return format!("pending:{}", row.id);
+    }
+    let mut session = row.binding["recipient"]["sessionId"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    if session.is_empty()
+        && let Some(answer) = row.answer.as_deref()
+        && let Ok(result) = serde_json::from_str::<Value>(answer)
+        && let Some(id) = result["worker"]["sessionId"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+    {
+        session = id.to_owned();
+    }
+    if let Some(registration) = row.binding["recipient"]["registrationId"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+    {
+        return format!("reg:{registration}:sess:{session}");
+    }
+    if let Some(login) = row.binding["loginId"].as_str().filter(|id| !id.is_empty()) {
+        return format!("cloud:{login}:sess:{session}");
+    }
+    row.id.clone()
+}
+
+#[derive(Clone)]
+enum SharedProbe {
+    Readable(bool),
+    Failed {
+        status: actix_web::http::StatusCode,
+        code: &'static str,
+        message: String,
+    },
+}
+
+impl SharedProbe {
+    fn from_result(result: Result<bool>) -> Self {
+        match result {
+            Ok(readable) => Self::Readable(readable),
+            Err(err) => Self::Failed {
+                status: err.status,
+                code: match err.code.as_ref() {
+                    "machine_offline" => "machine_offline",
+                    "machine_busy" => "machine_busy",
+                    "daemon_timeout" => "daemon_timeout",
+                    "daemon_error" => "daemon_error",
+                    "forbidden" => "forbidden",
+                    "unauthorized" => "unauthorized",
+                    "not_found" => "not_found",
+                    "conflict" => "conflict",
+                    _ => "internal",
+                },
+                message: err.message,
+            },
+        }
+    }
+
+    fn into_result(self) -> Result<bool> {
+        match self {
+            Self::Readable(readable) => Ok(readable),
+            Self::Failed {
+                status,
+                code,
+                message,
+            } => Err(ApiError::new(status, code, message)),
+        }
+    }
+}
+
+/// Probe distinct worker registrations concurrently with the discovery timeout.
+/// Results are keyed by exchange id; rows that share a probe key share one RPC.
+pub(super) async fn probe_available_answers(
+    state: &AppState,
+    team: &str,
+    actor: &PeerActor,
+    rows: &[SessionExchange],
+) -> Result<std::collections::HashMap<String, Result<bool>>> {
+    use futures_util::{StreamExt, stream};
+    use std::collections::HashMap;
+
+    let mut representatives = HashMap::<String, SessionExchange>::new();
+    let mut row_keys = Vec::with_capacity(rows.len());
+    for row in rows {
+        let key = worker_probe_key(row);
+        row_keys.push((row.id.clone(), key.clone()));
+        representatives.entry(key).or_insert_with(|| row.clone());
+    }
+
+    let probes = representatives.into_iter().map(|(key, row)| {
+        let actor = actor.clone();
+        async move {
+            (
+                key,
+                SharedProbe::from_result(available_answer(state, team, &actor, &row).await),
+            )
+        }
+    });
+    let mut by_key = HashMap::with_capacity(row_keys.len());
+    let mut replies = stream::iter(probes).buffer_unordered(8);
+    while let Some((key, outcome)) = replies.next().await {
+        by_key.insert(key, outcome);
+    }
+
+    let mut by_row = HashMap::with_capacity(rows.len());
+    for (row_id, key) in row_keys {
+        let outcome = by_key
+            .get(&key)
+            .cloned()
+            .unwrap_or(SharedProbe::Readable(false))
+            .into_result();
+        by_row.insert(row_id, outcome);
+    }
+    Ok(by_row)
+}
+
 pub(super) async fn available_answer(
     state: &AppState,
     team: &str,
@@ -626,7 +763,10 @@ pub(super) async fn available_answer(
         to: &recipient,
         proof: None,
     };
-    match delivery.machine(state, &row.id, None).await {
+    match delivery
+        .machine_within(state, &row.id, None, Some(super::DISCOVERY_TIMEOUT))
+        .await
+    {
         Ok(_) => Ok(true),
         Err(err) if is_consent_or_auth_denial(&err) => Ok(false),
         Err(err) => Err(err),
@@ -649,12 +789,16 @@ pub(super) async fn handle(
                 .store
                 .session_exchanges(team, &actor.user_id, &addr.key(), args["before"].as_str())
                 .await?;
-            let mut waits = Vec::with_capacity(rows.len());
-            for row in rows {
-                if row.binding["kind"] != "assignment" && row.binding["kind"] != "question" {
-                    continue;
-                }
-                let readable = match available_answer(state, team, actor, &row).await {
+            let candidates: Vec<_> = rows
+                .into_iter()
+                .filter(|row| {
+                    row.binding["kind"] == "assignment" || row.binding["kind"] == "question"
+                })
+                .collect();
+            let mut probes = probe_available_answers(state, team, actor, &candidates).await?;
+            let mut waits = Vec::with_capacity(candidates.len());
+            for row in candidates {
+                let readable = match probes.remove(&row.id).unwrap_or(Ok(false)) {
                     Ok(readable) => readable,
                     Err(err) if is_transient_worker_error(&err) => false,
                     Err(err) => return Err(err),
