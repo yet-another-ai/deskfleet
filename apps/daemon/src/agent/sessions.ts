@@ -672,6 +672,15 @@ export class AgentSessions {
       if (method === "_deskfleet/session/rename") return await renameSession(this.journal, command, this.#isClosed)
       if (method === "_deskfleet/session/read") return await markSessionRead(this.journal, command, this.#isClosed)
       if (method === "_deskfleet/session/unread") return await markSessionUnread(this.journal, command, this.#isClosed)
+      if (method === "_deskfleet/input/submit") return await this.#conversation.submit(command)
+      if (method === "_deskfleet/input/steer" || method === "_deskfleet/input/withdraw" || method === "_deskfleet/input/retry") return await this.#conversation.updateInput(command)
+      if (method === "_deskfleet/permission/respond") return await this.#conversation.decide(command)
+      if (method === "_deskfleet/turn/cancel") return await this.#conversation.cancel(command)
+      if (method === "_deskfleet/elicitation/respond") {
+        recordId(params.elicitationId, "Question ID")
+        // The audit keeps only a fingerprint; the Agent receives the answer itself.
+        return await this.#runtime(command.sessionId!).elicitations.respond(command, params.response)
+      }
       await this.journal.saveCommand(command)
       const sessionId = command.sessionId!
       if (method === "_deskfleet/session/configure" || method === "_deskfleet/session/switch-agent"
@@ -703,16 +712,7 @@ export class AgentSessions {
         await this.journal.complete(command, snapshot)
         return snapshot
       }
-      if (method === "_deskfleet/input/submit") return await this.#conversation.submit(command)
-      if (method === "_deskfleet/input/steer" || method === "_deskfleet/input/withdraw" || method === "_deskfleet/input/retry") return await this.#conversation.updateInput(command)
-      if (method === "_deskfleet/permission/respond") return await this.#conversation.decide(command)
       if (method === "_deskfleet/session/yolo") return await this.#conversation.setYolo(command)
-      if (method === "_deskfleet/elicitation/respond") {
-        recordId(params.elicitationId, "Question ID")
-        // The audit keeps only a fingerprint; the Agent receives the answer itself.
-        return await this.#runtime(sessionId).elicitations.respond(command, params.response)
-      }
-      if (method === "_deskfleet/turn/cancel") return await this.#conversation.cancel(command)
       if (method === "_deskfleet/session/resume") {
         this.#provisioning.allowStart(sessionId)
         if (session.lifecycle !== "ready") throw new Error("This Session has no usable execution context")

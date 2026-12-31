@@ -240,6 +240,17 @@ const connection = acp.agent({ name: "deskfleet-test-agent" })
   })
   .onRequest(acp.methods.agent.session.resume, ({ params }) => ({ _meta: { request: params } }))
   .onRequest(acp.methods.agent.session.prompt, async ({ params, client }) => {
+    if (mode === "burst-updates") {
+      const count = Number(process.env.DESKFLEET_TEST_BURST_COUNT || "256")
+      const payload = "x".repeat(Number(process.env.DESKFLEET_TEST_BURST_BYTES || "2048"))
+      for (let i = 0; i < count; i++) {
+        await client.notify(acp.methods.client.session.update, {
+          sessionId: params.sessionId,
+          update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `${i}:${payload}` } },
+        })
+      }
+      return { stopReason: "end_turn" }
+    }
     const pending = mode === "wait" || mode?.startsWith("steer-")
       ? new Promise<acp.PromptResponse>(resolve => { activePrompts.set(params.sessionId, resolve) })
       : undefined

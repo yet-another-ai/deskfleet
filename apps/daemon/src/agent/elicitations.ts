@@ -118,6 +118,7 @@ export class AgentElicitations {
         : await this.#journal.runtime(this.#sessionId, {
             elicitationId: command.params.elicitationId as string, includeSteering: command.params.requireUnshared === true,
           })
+      if (snapshot.session.lifecycle === "deleting") throw new Error("Session deletion is in progress")
       requireActiveSession(snapshot.session)
       const previous = snapshot.elicitations.find(row => row.id === command.params.elicitationId)
       if (!previous) throw new Error("Question was not found")
@@ -162,7 +163,7 @@ export class AgentElicitations {
         this.#pending.delete(result.id)
       }
       return result
-    })
+    }, { priority: "high" })
   }
 
   async cancel(id?: string, turnId?: string): Promise<void> {

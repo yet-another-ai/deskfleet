@@ -64,6 +64,10 @@ const METHODS = new Set<AgentMethod>([
   "_deskfleet/session/attend", "_deskfleet/session/leave",
 ])
 const MAX_PENDING_REQUESTS = 128
+const PRIORITY_METHODS = new Set<AgentMethod>([
+  "_deskfleet/input/submit", "_deskfleet/input/steer", "_deskfleet/input/withdraw", "_deskfleet/input/retry",
+  "_deskfleet/turn/cancel", "_deskfleet/permission/respond", "_deskfleet/elicitation/respond",
+])
 const MAX_QUEUED_BYTES = AGENT_MESSAGE_BYTES * 2
 const gzipAsync = promisify(gzip)
 
@@ -102,7 +106,10 @@ export class AgentChannel {
   #fragments: Uint8Array[] = []
   #fragmentBytes = 0
   #requestBytes = 0
+  #current: Uint8Array | undefined
+  #priority: Uint8Array[] = []
   #outgoing: Uint8Array[] = []
+  #previews: { sessionId: string; bytes: Uint8Array }[] = []
   #history: Uint8Array[] = []
   #queuedBytes = 0
   #writeScheduled: ReturnType<typeof setImmediate> | undefined
@@ -175,7 +182,10 @@ export class AgentChannel {
     this.#requests.clear()
     this.#fragments = []
     this.#fragmentBytes = 0
+    this.#current = undefined
+    this.#priority = []
     this.#outgoing = []
+    this.#previews = []
     this.#history = []
     this.#queuedBytes = 0
   }
@@ -336,6 +346,8 @@ export class AgentChannel {
         if (size > AGENT_MESSAGE_BYTES) throw new Error("Conversation snapshot exceeds the Agent message size limit")
         const encoded = await encodeResult(json, size, true)
         this.#queueBytes(Buffer.from(`{"jsonrpc":"2.0","id":${JSON.stringify(id)},"result":${encoded}}\n`))
+      } else if (PRIORITY_METHODS.has(method as AgentMethod)) {
+        this.#queuePriority({ jsonrpc: "2.0", id, result })
       } else this.#queue({ jsonrpc: "2.0", id, result })
       if (this.#closed) return
       if (subscribing && this.#subscriptions.get(subscribing.sessionId) === subscribing.subscription) {
@@ -383,7 +395,7 @@ export class AgentChannel {
         for (const item of subscribing.subscription.events) this.#queuedBytes -= item.bytes
       }
       const errorCode = error && typeof error === "object" && "code" in error && typeof error.code === "string" ? error.code : undefined
-      this.#error(id, -32000, errorMessage(error), errorCode === "active_session_limit" ? { code: errorCode } : undefined)
+      this.#error(id, -32000, errorMessage(error), errorCode === "active_session_limit" ? { code: errorCode } : undefined, PRIORITY_METHODS.has(method as AgentMethod))
     }
   }
 
@@ -396,6 +408,7 @@ export class AgentChannel {
     if (!subscription) return
     if (mode === "transcript") {
       subscription.transcript = false
+      this.#dropQueuedPreviews(sessionId)
       if (subscription.events.length) {
         const kept: Subscription["events"] = []
         for (const item of subscription.events) {
@@ -407,12 +420,13 @@ export class AgentChannel {
       return
     }
     this.#subscriptions.delete(sessionId)
+    this.#dropQueuedPreviews(sessionId)
     for (const item of subscription.events) this.#queuedBytes = Math.max(0, this.#queuedBytes - item.bytes)
     subscription.events = []
     for (const [callId, call] of this.#permissionCalls) {
       if (call.sessionId !== sessionId) continue
       this.#permissionCalls.delete(callId)
-      if (!call.resolved) this.#queue({ jsonrpc: "2.0", method: "$/cancel_request", params: { requestId: callId } })
+      if (!call.resolved) this.#queuePriority({ jsonrpc: "2.0", method: "$/cancel_request", params: { requestId: callId } })
     }
     this.#sessions.unsubscribed?.(sessionId, this.#connectionId)
   }
@@ -482,7 +496,7 @@ export class AgentChannel {
     for (const [id, call] of this.#permissionCalls) {
       if (call.sessionId !== permission.sessionId || call.permissionId !== permission.id || call.resolved) continue
       call.resolved = true
-      this.#queue({ jsonrpc: "2.0", method: "$/cancel_request", params: { requestId: id } })
+      this.#queuePriority({ jsonrpc: "2.0", method: "$/cancel_request", params: { requestId: id } })
     }
   }
 
@@ -490,7 +504,7 @@ export class AgentChannel {
     // A reconnect can replay five seconds of text. Keep each notification
     // bounded like an ordinary event instead of encoding the whole tail once.
     for (const [index, event] of preview.events.entries()) {
-      this.#queue({ jsonrpc: "2.0", method: "_deskfleet/session/preview", params: {
+      this.#queuePreview(preview.sessionId, { jsonrpc: "2.0", method: "_deskfleet/session/preview", params: {
         ...preview, offset: preview.offset + index, events: [event],
       } })
       if (this.#closed) return
@@ -505,7 +519,7 @@ export class AgentChannel {
     if (this.#permissionCalls.size >= MAX_PENDING_REQUESTS) { this.#fail(new Error("Too many unanswered ACP permission requests")); return }
     const id = `permission-${++this.#nextPermission}`
     this.#permissionCalls.set(id, { sessionId: permission.sessionId, permissionId: permission.id, resolved: false })
-    this.#queue({ jsonrpc: "2.0", id, method: "session/request_permission", params: {
+    this.#queuePriority({ jsonrpc: "2.0", id, method: "session/request_permission", params: {
       ...permission.request,
       sessionId: permission.sessionId,
       _meta: { ...permission.request._meta, deskfleet: { permissionId: permission.id } },
@@ -526,14 +540,16 @@ export class AgentChannel {
     void this.#sessions.handle("_deskfleet/permission/respond", {
       sessionId: call.sessionId, permissionId: call.permissionId, operationId, optionId: outcome.optionId,
     }, this.#actor).then(result => {
-      this.#queue({ jsonrpc: "2.0", method: "_deskfleet/permission/receipt", params: { operationId, permissionId: call.permissionId, result } })
+      this.#queuePriority({ jsonrpc: "2.0", method: "_deskfleet/permission/receipt", params: { operationId, permissionId: call.permissionId, result } })
     }, error => {
-      this.#queue({ jsonrpc: "2.0", method: "_deskfleet/permission/receipt", params: { operationId, permissionId: call.permissionId, error: errorMessage(error) } })
+      this.#queuePriority({ jsonrpc: "2.0", method: "_deskfleet/permission/receipt", params: { operationId, permissionId: call.permissionId, error: errorMessage(error) } })
     })
   }
 
-  #error(id: RpcId, code: number, message: string, data?: Record<string, unknown>): void {
-    this.#queue({ jsonrpc: "2.0", id, error: { code, message, ...(data ? { data } : {}) } })
+  #error(id: RpcId, code: number, message: string, data?: Record<string, unknown>, priority = false): void {
+    const payload = { jsonrpc: "2.0", id, error: { code, message, ...(data ? { data } : {}) } }
+    if (priority) this.#queuePriority(payload)
+    else this.#queue(payload)
   }
 
   async #queueHistory(id: RpcId, events: AgentEvent[], compress: boolean, pageBytes = AGENT_MESSAGE_BYTES + 1, contentPage?: number, tail = false): Promise<void> {
@@ -566,6 +582,32 @@ export class AgentChannel {
     this.#queueBytes(Buffer.from(JSON.stringify(message) + "\n"))
   }
 
+  #queuePriority(message: JsonObject): void {
+    if (this.#closed) return
+    this.#queueBytes(Buffer.from(JSON.stringify(message) + "\n"), this.#priority)
+  }
+
+  #queuePreview(sessionId: string, message: JsonObject): void {
+    if (this.#closed) return
+    const bytes = Buffer.from(JSON.stringify(message) + "\n")
+    if (bytes.byteLength > AGENT_MESSAGE_BYTES + 1 || this.#queuedBytes + bytes.byteLength > MAX_QUEUED_BYTES) {
+      this.#fail(new Error("ACP viewer exceeded its output byte limit")); return
+    }
+    this.#queuedBytes += bytes.byteLength
+    this.#previews.push({ sessionId, bytes })
+    this.#scheduleWrite()
+  }
+
+  #dropQueuedPreviews(sessionId: string): void {
+    if (!this.#previews.length) return
+    const kept: { sessionId: string; bytes: Uint8Array }[] = []
+    for (const item of this.#previews) {
+      if (item.sessionId === sessionId) this.#queuedBytes = Math.max(0, this.#queuedBytes - item.bytes.byteLength)
+      else kept.push(item)
+    }
+    this.#previews = kept
+  }
+
   #queueBytes(bytes: Uint8Array, queue = this.#outgoing): void {
     if (this.#closed) return
     if (bytes.byteLength > AGENT_MESSAGE_BYTES + 1 || this.#queuedBytes + bytes.byteLength > MAX_QUEUED_BYTES) {
@@ -573,6 +615,10 @@ export class AgentChannel {
     }
     this.#queuedBytes += bytes.byteLength
     queue.push(bytes)
+    this.#scheduleWrite()
+  }
+
+  #scheduleWrite(): void {
     if (!this.#writing && !this.#writeScheduled) {
       // Collect the current burst without adding a timer to interactive replies.
       this.#writeScheduled = setImmediate(() => {
@@ -585,13 +631,19 @@ export class AgentChannel {
   #chunk(): Uint8Array {
     const parts: Uint8Array[] = []
     let bytes = 0
-    while (this.#outgoing.length && bytes < this.#chunkBytes) {
-      const message = this.#outgoing[0]!
-      const size = Math.min(message.byteLength, this.#chunkBytes - bytes)
-      parts.push(message.subarray(0, size))
+    while (bytes < this.#chunkBytes) {
+      if (!this.#current) {
+        this.#current = this.#priority.shift()
+          ?? this.#outgoing.shift()
+          ?? this.#previews.shift()?.bytes
+          ?? (bytes === 0 ? this.#history.shift() : undefined)
+        if (!this.#current) break
+      }
+      const size = Math.min(this.#current.byteLength, this.#chunkBytes - bytes)
+      parts.push(this.#current.subarray(0, size))
       bytes += size
-      if (size === message.byteLength) this.#outgoing.shift()
-      else this.#outgoing[0] = message.subarray(size)
+      if (size === this.#current.byteLength) this.#current = undefined
+      else this.#current = this.#current.subarray(size)
     }
     return parts.length === 1 ? parts[0]! : Buffer.concat(parts, bytes)
   }
@@ -599,10 +651,7 @@ export class AgentChannel {
   async #write(): Promise<void> {
     this.#writing = true
     try {
-      while (!this.#closed && (this.#outgoing.length || this.#history.length)) {
-        // Admit one history line only when interactive output has drained.
-        // Its remaining fragments stay first, even across blocked writes.
-        if (!this.#outgoing.length) this.#outgoing.push(this.#history.shift()!)
+      while (!this.#closed && (this.#current || this.#priority.length || this.#outgoing.length || this.#previews.length || this.#history.length)) {
         // Each transport waits for capacity and releases the write on close.
         const chunk = this.#chunk()
         await this.#send(chunk)
