@@ -456,8 +456,11 @@ Markdown `resource_link` all use the same document card with the Source and
 Preview lenses, capped to the reading column. Other pasted text keeps its
 collapsible raw card, and non-Markdown links keep their link card.
 
-UTF-8 CSV previews display a read-only, scrollable table with the first record as
-the column headers. The preview shows up to 200 records and 50 columns and
+CSV previews decode UTF-8, UTF-16 (with BOM), and locale-hinted GB18030/GBK,
+Shift_JIS, or Windows-1252 files into a read-only, scrollable table with a
+one-click encoding switcher for raw byte sources, using the first record as
+column headers when multiple records exist and rendering single-record files as
+a data row. The preview shows up to 200 records and 50 columns and
 indicates when it shows part of the file.
 
 The PDF preview plugin registers with the Preview SDK and lazy-loads PDF.js

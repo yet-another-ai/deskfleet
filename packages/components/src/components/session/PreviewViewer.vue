@@ -13,11 +13,13 @@ import { useOptionalMachineClient, usePlatformClient } from "../../composables/u
 import { useUiShell } from "../../core/container.ts"
 import { router } from "../../router/index.ts"
 import { agentResourceContextKey, downloadPreview, isFileResource, revealResourceLabel, type AgentResourceContext } from "../../services/agent-resources.ts"
+import type { CsvManualEncoding } from "../../services/csv-preview.ts"
 import { markdownBlockRanges } from "../../services/markdown-blocks.ts"
 import {
   conversationEntryIdKey,
+  decodeDataUrlBytes,
   decodeDataUrlText,
-  decodeUtf8Text,
+  decodePreviewText,
   previewDefaultTitle,
   registerPreviewActionsKey,
   resolveAvailableViews,
@@ -177,10 +179,19 @@ const kind = computed<PreviewKind | undefined>(() =>
   format.value ? (format.value.mediaKind ?? format.value.id) as PreviewKind : props.kind,
 )
 const activeBytes = computed(() => loadedBytes.value ?? props.data)
+const csvEncoding = ref<CsvManualEncoding>()
+const inlineDataBytes = computed(() =>
+  activeBytes.value ?? (props.content?.startsWith("data:") ? decodeDataUrlBytes(props.content) : undefined),
+)
 const sourceText = computed(() => {
+  if (inlineDataBytes.value && csvEncoding.value !== undefined) {
+    return decodePreviewText(inlineDataBytes.value, format.value, csvEncoding.value)
+  }
   if (props.text !== undefined) return props.text
   if (!format.value?.views.includes("source") && format.value?.payload !== "text") return undefined
-  return activeBytes.value ? decodeUtf8Text(activeBytes.value) : (props.content ? decodeDataUrlText(props.content) : undefined)
+  return inlineDataBytes.value
+    ? decodePreviewText(inlineDataBytes.value, format.value)
+    : (props.content ? decodeDataUrlText(props.content, format.value) : undefined)
 })
 const availableViews = computed(() => resolveAvailableViews(format.value, sourceText.value !== undefined))
 const activeView = ref<PreviewView>(resolveInitialView(availableViews.value, Boolean(props.requestedLines)))
@@ -223,6 +234,7 @@ watch([
   () => props.source?.itemId,
   format,
 ], () => {
+  csvEncoding.value = undefined
   requestedLayout.value = undefined
   pinnedLine.value = props.requestedLines?.start
   blockCommentRanges.value = []
@@ -695,7 +707,7 @@ onBeforeUnmount(() => {
             <ImagePreview v-else-if="activeView === 'image' && url" :src="url" :alt="alt || title" :mode="mode" :fullscreen="isFullscreen" :svg-source="format?.id === 'svg' ? sourceText : undefined" :comment-target="activeCommentTarget" :comment-mode="commentMode" @focus="showFocused" />
             <ModelPreview v-else-if="activeView === 'model' && (url || activeBytes)" :src="url ?? ''" :data="activeBytes" :mime-type="resolvedMime" :filename="filename" :mode="mode" />
             <OfficePreview v-else-if="isOfficeView(activeView) && (url || activeBytes)" :kind="activeView" :src="url ?? ''" :data="activeBytes" :mode="mode" />
-            <CsvPreview v-else-if="activeView === 'csv' && (url || activeBytes)" :src="url ?? ''" :data="activeBytes" :mode="mode" :title="title" :local-actions="canOpenResource || canRevealResource" />
+            <CsvPreview v-else-if="activeView === 'csv' && (url || inlineDataBytes)" v-model:encoding="csvEncoding" :src="url ?? ''" :data="inlineDataBytes" :mode="mode" :title="title" :local-actions="canOpenResource || canRevealResource" />
             <div v-else-if="(activeView === 'audio' || activeView === 'video') && url" ref="mediaCanvas" data-preview-canvas class="relative flex flex-1 items-center justify-center overflow-hidden p-4" :class="isFullscreen || mode !== 'inline' ? 'min-h-0' : activeView === 'audio' ? 'min-h-20' : 'min-h-44'">
               <div data-preview-stage class="flex h-full min-h-0 w-full items-center justify-center" :style="videoRotatedBounds && mode === 'inline' && !isFullscreen ? { height: `${videoRotatedBounds.width}px` } : undefined">
                 <audio v-if="activeView === 'audio'" :src="url" controls preload="metadata" class="w-full max-w-md" />

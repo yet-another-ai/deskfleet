@@ -2720,6 +2720,7 @@
     "pdfPage": "Page {page} of {total}",
     "csvEmpty": "This CSV file is empty.",
     "csvPreviewLimit": "Showing the first {rows} rows and {columns} columns.",
+    "csvEncoding": "Encoding",
     "resourceUnavailable": "This resource is unavailable. Connect to its machine and try again.",
     "notImage": "This file cannot be displayed as an image.",
     "state": {
