@@ -44,8 +44,6 @@ test("decodes UTF-8, UTF-16 BOM, locale-hinted legacy encodings, and manual over
   expect(decodeCsvBytes(new TextEncoder().encode("id,name\n1,Ada"))).toEqual({
     text: "id,name\n1,Ada",
     encoding: "utf-8",
-    isStrictUtf8: true,
-    isUtf16Bom: false,
   })
   expect(decodeCsvText(new Uint8Array([0xef, 0xbb, 0xbf, ...new TextEncoder().encode("id,name")]))).toBe("id,name")
 
@@ -53,8 +51,6 @@ test("decodes UTF-8, UTF-16 BOM, locale-hinted legacy encodings, and manual over
   expect(decodeCsvBytes(utf16le)).toEqual({
     text: "a,東京",
     encoding: "utf-16le",
-    isStrictUtf8: false,
-    isUtf16Bom: true,
   })
   const utf16be = new Uint8Array([0xfe, 0xff, 0x00, 0x61, 0x00, 0x2c, 0x00, 0x62])
   expect(decodeCsvText(utf16be)).toBe("a,b")
@@ -64,39 +60,36 @@ test("decodes UTF-8, UTF-16 BOM, locale-hinted legacy encodings, and manual over
     0x69, 0x64, 0x2c, 0xe9, 0x74, 0x61, 0x74, 0x0a,
     0x31, 0x2c, 0x63, 0x72, 0xe9, 0xe9,
   ])
-  expect(decodeCsvBytes(frenchWin1252, { locale: "fr-FR" })).toMatchObject({
+  expect(decodeCsvBytes(frenchWin1252, { locale: "fr-FR" })).toEqual({
     text: "id,état\n1,créé",
     encoding: "windows-1252",
-    isStrictUtf8: false,
   })
   expect(decodeCsvText(frenchWin1252, { locale: "en-US" })).toBe("id,état\n1,créé")
   expect(decodeCsvText(frenchWin1252, { locale: "zh-CN", encoding: "windows-1252" })).toBe("id,état\n1,créé")
 
   // Counterexample 2: Shift_JIS "漾,A" (0xE0 0x40 0x2C 0x41 must not misdecode as Windows-1252 "à@,A")
   const shiftJisCounterexample = new Uint8Array([0xe0, 0x40, 0x2c, 0x41])
-  expect(decodeCsvBytes(shiftJisCounterexample, { locale: "ja-JP" })).toMatchObject({
+  expect(decodeCsvBytes(shiftJisCounterexample, { locale: "ja-JP" })).toEqual({
     text: "漾,A",
     encoding: "shift_jis",
-    isStrictUtf8: false,
   })
   expect(decodeCsvText(shiftJisCounterexample, { locale: "en-US", encoding: "shift_jis" })).toBe("漾,A")
 
   // Counterexample 3: GB18030 "张吕,垺" (0xD5 0xC5 0xC2 0xC0 0x2C 0x88 0xA1 must not misdecode as Shift_JIS "ﾕﾅﾂﾀ,娃")
   const gb18030Counterexample = new Uint8Array([0xd5, 0xc5, 0xc2, 0xc0, 0x2c, 0x88, 0xa1])
-  expect(decodeCsvBytes(gb18030Counterexample, { locale: "zh-cmn-Hans-CN" })).toMatchObject({
+  expect(decodeCsvBytes(gb18030Counterexample, { locale: "zh-cmn-Hans-CN" })).toEqual({
     text: "张吕,垺",
     encoding: "gb18030",
-    isStrictUtf8: false,
   })
   expect(decodeCsvText(gb18030Counterexample, { locale: "en-US", encoding: "gb18030" })).toBe("张吕,垺")
 
   // Incomplete trailing multibyte lead byte (0xE9 in "Café") falls back cleanly to Windows-1252 under zh/ja locales
   const trailingSingleByte = new Uint8Array([0x43, 0x61, 0x66, 0xe9])
-  expect(decodeCsvBytes(trailingSingleByte, { locale: "zh-CN" })).toMatchObject({
+  expect(decodeCsvBytes(trailingSingleByte, { locale: "zh-CN" })).toEqual({
     text: "Café",
     encoding: "windows-1252",
   })
-  expect(decodeCsvBytes(trailingSingleByte, { locale: "ja-JP" })).toMatchObject({
+  expect(decodeCsvBytes(trailingSingleByte, { locale: "ja-JP" })).toEqual({
     text: "Café",
     encoding: "windows-1252",
   })

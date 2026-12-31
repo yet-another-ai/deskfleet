@@ -291,9 +291,11 @@ export function decodeUtf8Text(data: Uint8Array): string | undefined {
 export function decodePreviewText(
   data: Uint8Array,
   format?: PreviewFormat,
-  csvEncoding?: CsvManualEncoding,
+  options?: { csvEncoding?: CsvManualEncoding; locale?: string },
 ): string | undefined {
-  return format?.id === "csv" ? decodeCsvText(data, { encoding: csvEncoding }) : decodeUtf8Text(data)
+  return format?.id === "csv"
+    ? decodeCsvText(data, { encoding: options?.csvEncoding, locale: options?.locale })
+    : decodeUtf8Text(data)
 }
 
 export function decodeDataUrlBytes(url: string): Uint8Array | undefined {
@@ -311,20 +313,7 @@ export function decodeDataUrlBytes(url: string): Uint8Array | undefined {
   } catch { return undefined }
 }
 
-export function decodeDataUrlText(
-  url: string,
-  format?: PreviewFormat,
-  csvEncoding?: CsvManualEncoding,
-): string | undefined {
-  const comma = url.startsWith("data:") ? url.indexOf(",") : -1
-  if (comma < 0) return undefined
-  const body = url.slice(comma + 1)
-  try {
-    if (url.slice(5, comma).includes(";base64")) {
-      const bytes = decodeDataUrlBytes(url)
-      return bytes ? decodePreviewText(bytes, format, csvEncoding) : undefined
-    }
-    const text = decodeURIComponent(body)
-    return text.includes("\0") ? undefined : text
-  } catch { return undefined }
+export function decodeDataUrlText(url: string, format?: PreviewFormat, locale?: string): string | undefined {
+  const bytes = decodeDataUrlBytes(url)
+  return bytes ? decodePreviewText(bytes, format, { locale }) : undefined
 }

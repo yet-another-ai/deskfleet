@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { useNavigatorLanguage, watchImmediate } from "@vueuse/core"
+import { watchImmediate } from "@vueuse/core"
 import { computed, ref, shallowRef } from "vue"
 import { useI18n } from "vue-i18n"
 import {
@@ -24,8 +24,7 @@ const emit = defineEmits<{
   "update:encoding": [encoding: CsvManualEncoding | undefined]
 }>()
 
-const { t } = useI18n()
-const { language } = useNavigatorLanguage()
+const { t, locale } = useI18n()
 const rawBytes = shallowRef<Uint8Array>()
 const localEncoding = ref<CsvManualEncoding>()
 const loading = ref(true)
@@ -70,7 +69,7 @@ const decodedState = computed(() => {
   if (fetchFailed.value || !rawBytes.value) return undefined
   return decodeCsvBytes(rawBytes.value, {
     encoding: selectedEncoding.value,
-    locale: language.value,
+    locale: locale.value,
   })
 })
 
@@ -84,13 +83,13 @@ const parsedState = computed(() => {
   }
 })
 
-const showEncodingPicker = computed(() =>
-  Boolean(!loading.value && decodedState.value && !decodedState.value.isUtf16Bom),
-)
 const activeEncoding = computed<CsvManualEncoding | undefined>(() => {
   const enc = decodedState.value?.encoding
   return enc === "utf-16le" || enc === "utf-16be" ? undefined : enc
 })
+const showEncodingPicker = computed(() =>
+  Boolean(!loading.value && rawBytes.value?.length && activeEncoding.value !== undefined),
+)
 const failed = computed(() =>
   !loading.value && (fetchFailed.value || !decodedState.value || Boolean(parsedState.value?.parseError)),
 )

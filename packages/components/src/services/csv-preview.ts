@@ -29,8 +29,6 @@ const manualDecoders: Record<CsvManualEncoding, TextDecoder> = {
 export interface DecodedCsvBytes {
   text: string
   encoding: CsvDetectedEncoding
-  isStrictUtf8: boolean
-  isUtf16Bom: boolean
 }
 
 function tryDecode(decoder: TextDecoder, bytes: Uint8Array): string | undefined {
@@ -48,40 +46,38 @@ export function decodeCsvBytes(
 ): DecodedCsvBytes | undefined {
   if (data.length >= 2 && data[0] === 0xff && data[1] === 0xfe) {
     const text = tryDecode(utf16LeFatalDecoder, data.subarray(2))
-    return text !== undefined ? { text, encoding: "utf-16le", isStrictUtf8: false, isUtf16Bom: true } : undefined
+    return text !== undefined ? { text, encoding: "utf-16le" } : undefined
   }
   if (data.length >= 2 && data[0] === 0xfe && data[1] === 0xff) {
     const text = tryDecode(utf16BeFatalDecoder, data.subarray(2))
-    return text !== undefined ? { text, encoding: "utf-16be", isStrictUtf8: false, isUtf16Bom: true } : undefined
+    return text !== undefined ? { text, encoding: "utf-16be" } : undefined
   }
   if (data.includes(0)) return undefined
 
   const hasUtf8Bom = data.length >= 3 && data[0] === 0xef && data[1] === 0xbb && data[2] === 0xbf
   const body = hasUtf8Bom ? data.subarray(3) : data
-  const strictUtf8 = tryDecode(utf8FatalDecoder, body)
 
   if (options?.encoding) {
     const slice = options.encoding === "utf-8" && hasUtf8Bom ? body : data
     const text = manualDecoders[options.encoding].decode(slice)
-    return text.includes("\0")
-      ? undefined
-      : { text, encoding: options.encoding, isStrictUtf8: strictUtf8 !== undefined, isUtf16Bom: false }
+    return text.includes("\0") ? undefined : { text, encoding: options.encoding }
   }
 
+  const strictUtf8 = tryDecode(utf8FatalDecoder, body)
   if (strictUtf8 !== undefined) {
-    return { text: strictUtf8, encoding: "utf-8", isStrictUtf8: true, isUtf16Bom: false }
+    return { text: strictUtf8, encoding: "utf-8" }
   }
 
-  const lang = (options?.locale ?? globalThis.navigator?.language ?? "").trim().toLowerCase()
+  const lang = (options?.locale || globalThis.navigator?.language || "").trim().toLowerCase()
   if (lang.startsWith("zh")) {
     const gb = tryDecode(gb18030FatalDecoder, data)
-    if (gb !== undefined) return { text: gb, encoding: "gb18030", isStrictUtf8: false, isUtf16Bom: false }
+    if (gb !== undefined) return { text: gb, encoding: "gb18030" }
   } else if (lang.startsWith("ja")) {
     const sjis = tryDecode(shiftJisFatalDecoder, data)
-    if (sjis !== undefined) return { text: sjis, encoding: "shift_jis", isStrictUtf8: false, isUtf16Bom: false }
+    if (sjis !== undefined) return { text: sjis, encoding: "shift_jis" }
   }
   const win = tryDecode(windows1252Decoder, data)
-  return win !== undefined ? { text: win, encoding: "windows-1252", isStrictUtf8: false, isUtf16Bom: false } : undefined
+  return win !== undefined ? { text: win, encoding: "windows-1252" } : undefined
 }
 
 export function decodeCsvText(
