@@ -1,6 +1,8 @@
 import { flushPromises, mount } from "@vue/test-utils"
-import { beforeEach, expect, test, vi } from "vitest"
+import { defineComponent, h, provide } from "vue"
+import { afterEach, beforeEach, expect, test, vi } from "vitest"
 import { i18n } from "../../i18n/index.ts"
+import { registerPreviewActionsKey, type PreviewToolbarAction } from "../../services/preview.ts"
 import PdfPreview from "./PdfPreview.vue"
 
 const { getDocument } = vi.hoisted(() => ({ getDocument: vi.fn() }))
@@ -33,6 +35,7 @@ function load<T>(promise: Promise<T>) {
 }
 
 beforeEach(() => { getDocument.mockReset() })
+afterEach(() => { vi.useRealTimers() })
 
 test("renders one page at a time and retains the source bytes for download", async () => {
   const first = page("Opening page"), second = page("Closing page")
@@ -123,4 +126,115 @@ test("explains when a PDF requires a password", async () => {
   expect(view.get('[role="alert"]').text()).toBe(i18n.global.t("files.pdfPasswordRequired"))
   expect(view.find("[data-pdf-retry]").exists()).toBe(false)
   view.unmount()
+})
+
+test("supports toolbar zoom, debounced smooth pinch/wheel zoom without redundant text extraction, and direct page jump", async () => {
+  vi.useFakeTimers()
+  const pages = [page("Page one"), page("Page two"), page("Page three"), page("Page four")]
+  load(Promise.resolve(documentWith(...pages)))
+
+  let actions: PreviewToolbarAction[] = []
+  const Host = defineComponent({
+    setup() {
+      provide(registerPreviewActionsKey, next => { actions = next })
+      return () => h(PdfPreview, { title: "Manual.pdf", content: "blob:manual", mode: "tab" })
+    },
+  })
+  const view = mount(Host, { global: { plugins: [i18n] } })
+  await flushPromises()
+
+  expect(actions.map(a => a.id)).toEqual(["zoom-in", "zoom-out", "reset"])
+  expect(view.get("canvas").attributes("width")).toBe("640")
+  expect(pages[0]!.getTextContent).toHaveBeenCalledOnce()
+
+  // Pending zoom render keeps the previous canvas visible without flashing the loading overlay.
+  const zoomRender = Promise.withResolvers<void>()
+  pages[0]!.render.mockReturnValueOnce({ promise: zoomRender.promise, cancel: vi.fn() })
+  actions.find(a => a.id === "zoom-in")!.onClick()
+  await flushPromises()
+  expect(view.find('[role="status"]').exists()).toBe(false)
+  expect(view.findAll("canvas")).toHaveLength(1)
+  expect(view.get("canvas").attributes("width")).toBe("640")
+
+  zoomRender.resolve()
+  await flushPromises()
+  expect(view.get("canvas").attributes("width")).toBe("800")
+  expect(view.get("[data-pdf-zoom-readout]").text()).toBe("125%")
+  // Pure zoom re-render must NOT re-extract page.getTextContent().
+  expect(pages[0]!.getTextContent).toHaveBeenCalledOnce()
+  expect(view.text()).toContain("Page one")
+
+  // Unmodified wheel scrolls normally (not prevented).
+  const plainWheel = new WheelEvent("wheel", { deltaY: -40, bubbles: true, cancelable: true })
+  view.get("[data-pdf-preview]").element.dispatchEvent(plainWheel)
+  expect(plainWheel.defaultPrevented).toBe(false)
+
+  // Rapid macOS trackpad pinch ticks update CSS layout & readout smoothly without spawning a render storm.
+  actions.find(a => a.id === "reset")!.onClick()
+  await flushPromises()
+  const rendersBeforePinch = pages[0]!.render.mock.calls.length
+
+  for (let i = 0; i < 6; i++) {
+    const tick = new WheelEvent("wheel", { deltaY: -12, deltaMode: 0, bubbles: true, cancelable: true })
+    Object.defineProperty(tick, "ctrlKey", { value: true })
+    view.get("[data-pdf-preview]").element.dispatchEvent(tick)
+  }
+  // Line-mode wheel event (deltaMode === 1 -> * 16 px) also normalizes smoothly.
+  const lineWheel = new WheelEvent("wheel", { deltaY: -2, deltaMode: 1, bubbles: true, cancelable: true })
+  Object.defineProperty(lineWheel, "metaKey", { value: true })
+  view.get("[data-pdf-preview]").element.dispatchEvent(lineWheel)
+  await flushPromises()
+
+  expect(lineWheel.defaultPrevented).toBe(true)
+  // Total deltaPixels = -72 + -32 = -104 -> exp(104 * 0.004) = exp(0.416) ≈ 1.5159 -> 152%
+  expect(view.get("[data-pdf-zoom-readout]").text()).toBe("152%")
+  // Zero intermediate canvas renders during the 90 ms burst!
+  expect(pages[0]!.render.mock.calls.length).toBe(rendersBeforePinch)
+
+  vi.advanceTimersByTime(95)
+  await flushPromises()
+  // Single debounced canvas rasterization after pinch settles, still zero extra getTextContent() calls.
+  expect(pages[0]!.render.mock.calls.length).toBe(rendersBeforePinch + 1)
+  expect(view.get("canvas").attributes("width")).toBe(String(Math.floor(640 * Math.round(Math.exp(0.416) * 10_000) / 10_000)))
+  expect(pages[0]!.getTextContent).toHaveBeenCalledOnce()
+
+  actions.find(a => a.id === "reset")!.onClick()
+  await flushPromises()
+  expect(view.find("[data-pdf-zoom-readout]").exists()).toBe(false)
+  expect(view.get("canvas").attributes("width")).toBe("640")
+
+  // Direct numeric page jump + clamping + invalid input revert
+  const input = view.get("[data-pdf-page-input]")
+  await input.setValue("3")
+  await view.get("form").trigger("submit")
+  await flushPromises()
+  expect(pages[2]!.render).toHaveBeenCalledOnce()
+  expect(pages[2]!.getTextContent).toHaveBeenCalledOnce()
+  expect(view.text()).toContain("Page three")
+
+  await input.setValue("99")
+  await input.trigger("blur")
+  await flushPromises()
+  expect((input.element as HTMLInputElement).value).toBe("4")
+  expect(view.text()).toContain("Page four")
+
+  await input.setValue("invalid")
+  await input.trigger("blur")
+  await flushPromises()
+  expect((input.element as HTMLInputElement).value).toBe("4")
+
+  // Escape only intercepts when uncommitted edits exist, allowing dialog/fullscreen Escape when clean.
+  const cleanEsc = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })
+  input.element.dispatchEvent(cleanEsc)
+  expect(cleanEsc.defaultPrevented).toBe(false)
+
+  await input.setValue("2")
+  const dirtyEsc = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })
+  input.element.dispatchEvent(dirtyEsc)
+  await flushPromises()
+  expect(dirtyEsc.defaultPrevented).toBe(true)
+  expect((input.element as HTMLInputElement).value).toBe("4")
+
+  view.unmount()
+  expect(actions).toEqual([])
 })
