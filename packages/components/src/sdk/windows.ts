@@ -48,7 +48,11 @@ export interface CustomWindowPanelProps {
 
 export interface WindowConversationLinkHandler {
   canHandle(href: string): boolean
-  onIntercept(context: { readonly href: string; readonly sessionId: string }): boolean
+  onIntercept(context: {
+    readonly href: string
+    readonly scopeKey: string
+    readonly sessionId?: string
+  }): boolean
   readonly overlayComponent?: Component
 }
 

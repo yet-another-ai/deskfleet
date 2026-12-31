@@ -1,5 +1,5 @@
 import type { DeskfleetDesktopApi } from "@deskfleet/client/desktop-api"
-import type { PortForwardHost, PortForwardTarget, PortsApi } from "@deskfleet/client/ports"
+import type { PortForwardHost } from "@deskfleet/client/ports"
 
 export type WebPreviewProtocol = "http:" | "https:"
 
@@ -166,37 +166,11 @@ export function findReusableWebPreview<T>(
   return blank
 }
 
-const externalForwardIds = new WeakMap<PortsApi, Map<string, string>>()
-
-async function openExternalUrl(client: Pick<DeskfleetDesktopApi, "openExternal">, url: string): Promise<string> {
+export async function openExternalLoopbackUrl(
+  client: Pick<DeskfleetDesktopApi, "openExternal">,
+  url: string,
+): Promise<string> {
   if (client.openExternal) await client.openExternal(url)
   else window.open(url, "_blank", "noopener,noreferrer")
   return url
-}
-
-/** Opens a loopback target in the system browser, reusing or starting an app-owned forward on remote machines. */
-export async function openLoopbackTargetExternally(options: {
-  client: Pick<DeskfleetDesktopApi, "openExternal">
-  ports?: PortsApi
-  target: WebPreviewTarget
-  local: boolean
-  portTarget?: PortForwardTarget
-  unavailableMessage?: string
-}): Promise<string> {
-  if (options.local) return openExternalUrl(options.client, formatWebPreviewUrl(options.target, true))
-  const { ports, portTarget, target } = options
-  if (!ports || !portTarget) throw new Error(options.unavailableMessage ?? "Port forwarding is unavailable")
-  let cache = externalForwardIds.get(ports)
-  if (!cache) externalForwardIds.set(ports, cache = new Map())
-  const key = JSON.stringify([portTarget.teamId, portTarget.machineId, target.host, target.port])
-  const cachedId = cache.get(key)
-  const active = cachedId ? (await ports.list().catch(() => [])).find(entry => entry.id === cachedId) : undefined
-  if (cachedId && !active) cache.delete(key)
-  let localPort = active?.localPort
-  if (localPort === undefined) {
-    const started = await ports.start({ target: portTarget, targetHost: target.host, targetPort: target.port })
-    cache.set(key, started.id)
-    localPort = started.localPort
-  }
-  return openExternalUrl(options.client, formatForwardedLoopbackUrl(target, localPort, true))
 }
