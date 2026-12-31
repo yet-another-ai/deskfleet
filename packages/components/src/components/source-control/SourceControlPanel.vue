@@ -23,6 +23,7 @@ import UiButton from "../common/UiButton.vue"
 import UiDialog from "../common/UiDialog.vue"
 import GitDiffView from "../details/GitDiffView.vue"
 import { gitDiffCardKey } from "../details/git-diff-card.ts"
+import { useGitDiffWorker } from "../details/useGitDiffWorker.ts"
 import CommitComposer from "./CommitComposer.vue"
 import CommitGraphView from "./CommitGraphView.vue"
 import WorkingTreeList from "./WorkingTreeList.vue"
@@ -57,11 +58,11 @@ const enabled = computed(() => Boolean(mountedSessionId.value && worktree.value?
 const workspaceLocation = computed(() => worktree.value?.workspace ? fleet.findWorkspace(worktree.value.workspace.id) : null)
 const agentWorking = computed(() => Boolean(sessionId.value && agents.isWorking(sessionId.value)))
 
+const prepareDiff = useGitDiffWorker()
 const { snapshot, loading, error, connected, cards, expand, collapse, refresh } = useSessionGit(
   sessionId,
   enabled,
   "uncommitted",
-  { includeContext: true },
 )
 
 const repositories = computed(() => snapshot.value?.repositories ?? [])
@@ -561,6 +562,9 @@ function refreshAll(): void {
             <div class="min-h-0 flex-1 overflow-auto bg-ui-canvas">
               <GitDiffView
                 :diff="selectedFileCard?.diff ?? null"
+                :change="selectedFile?.change ?? null"
+                :prepare="prepareDiff"
+                :reset-key="selectedFileKey"
                 :loading="selectedFileCard?.loading ?? false"
                 :error="selectedFileCard?.error ?? null"
                 :connected="connected && enabled"
@@ -583,6 +587,7 @@ function refreshAll(): void {
             :repository-id="activeRepository.id"
             :commits="commits"
             :scope="logScope"
+            :prepare="prepareDiff"
             :loading="logLoading"
             :loading-more="logLoadingMore"
             :has-more="logHasMore"

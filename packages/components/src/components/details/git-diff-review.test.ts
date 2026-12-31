@@ -21,6 +21,9 @@ test("auto-collapses deleted, generated/lock, and large files while leaving norm
   expect(diffCollapseReason(change({ additions: LARGE_DIFF_LINES, deletions: 1 }))).toBe("large")
   expect(diffCollapseReason(change({ additions: LARGE_DIFF_LINES, deletions: 0 }))).toBeUndefined()
   expect(diffCollapseReason(change({ additions: null, deletions: null }))).toBeUndefined()
+  expect(diffCollapseReason({ status: "modified", additions: 1, deletions: 0 })).toBeUndefined()
+  expect(diffCollapseReason({ status: "deleted" })).toBe("deleted")
+  expect(diffCollapseReason({ path: "src/app.ts", status: "modified", additions: 140, deletions: 5 })).toBe("large")
 })
 
 test("checks actual hunk and context sizes before automatically rendering a small edit", () => {
