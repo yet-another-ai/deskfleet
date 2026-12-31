@@ -47,7 +47,6 @@ export const standaloneModels = [
   "server_team_objective",
   "ui_batch",
   "ui_catalog",
-  "ui_git",
   "ui_renderer",
   "ui_renderer_bytes",
   "ui_session_intent",

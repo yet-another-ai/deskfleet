@@ -3499,11 +3499,24 @@
     "push": "推送",
     "pushAhead": "推送 ({count})",
     "publishBranch": "发布分支",
+    "fetch": "抓取",
+    "pull": "拉取",
+    "pullBehind": "拉取 ({count})",
     "noChangesToCommit": "当前没有可提交的更改。",
     "commitSuccess": "已提交 {oid}",
     "pushSuccess": "已推送 {branch} 到 {remote}",
+    "fetchSuccess": "已从 {remote} 抓取更新",
+    "pullSuccess": "已从 {remote} 拉取 {branch}",
     "stageFile": "暂存 {path}",
     "unstageFile": "取消暂存 {path}",
+    "discardFile": "放弃 {path} 的更改",
+    "discardUntrackedFile": "删除未跟踪的 {path}",
+    "discardAction": "放弃更改",
+    "deleteFileAction": "删除文件",
+    "discardDialogTitle": "放弃文件更改？",
+    "discardDialogBody": "“{path}”中未暂存的修改将被永久还原。",
+    "discardUntrackedTitle": "删除未跟踪文件？",
+    "discardUntrackedBody": "未跟踪文件“{path}”将从磁盘中永久删除。",
     "stageGroup": "暂存此分组全部文件",
     "unstageAll": "取消暂存全部文件",
     "commitTree": "提交图",
@@ -3528,6 +3541,30 @@
       "rebase": "当前仓库正在进行 Git 变基（rebase）。",
       "cherry-pick": "当前仓库正在进行 Git 拣选（cherry-pick）。",
       "revert": "当前仓库正在进行 Git 回退（revert）。"
+    },
+    "abortOperation": {
+      "merge": "中止合并",
+      "rebase": "中止变基",
+      "cherry-pick": "中止拣选",
+      "revert": "中止回退"
+    },
+    "abortDialogTitle": {
+      "merge": "中止 Git 合并？",
+      "rebase": "中止 Git 变基？",
+      "cherry-pick": "中止 Git 拣选？",
+      "revert": "中止 Git 回退？"
+    },
+    "abortDialogBody": {
+      "merge": "这将中止正在进行的合并，并将仓库恢复到合并前的 HEAD 状态。",
+      "rebase": "这将中止正在进行的变基，并恢复原分支状态。",
+      "cherry-pick": "这将中止正在进行的拣选，并恢复 HEAD 状态。",
+      "revert": "这将中止正在进行的回退，并恢复 HEAD 状态。"
+    },
+    "abortSuccess": {
+      "merge": "已中止 Git 合并。",
+      "rebase": "已中止 Git 变基。",
+      "cherry-pick": "已中止 Git 拣选。",
+      "revert": "已中止 Git 回退。"
     }
   }
 }

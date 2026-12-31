@@ -35,7 +35,7 @@ export const within = (root: string, path: string) => { const rel = relative(roo
 const statuses: Record<string, GitFileStatus> = { M: "modified", A: "added", D: "deleted", R: "renamed", C: "copied", T: "typeChanged", U: "conflicted" }
 const diffOptions = ["--no-ext-diff", "--no-textconv", "--no-color", "--find-renames", "--ignore-submodules=none"]
 
-async function detectOperationState(root: string): Promise<GitOperationState | null> {
+export async function detectOperationState(root: string): Promise<GitOperationState | null> {
   try {
     const { gitDirectory } = await inspectGitPolicy(root)
     const exists = (name: string) => stat(join(gitDirectory, name)).then(() => true, () => false)

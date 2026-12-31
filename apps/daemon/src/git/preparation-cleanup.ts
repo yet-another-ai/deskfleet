@@ -16,14 +16,17 @@ async function exists(path: string): Promise<boolean> {
   })
 }
 
-async function cleanupEntry(root: string, path: string) {
+export async function cleanupEntry(root: string, path: string) {
   const absolute = resolve(root, path)
   const parent = dirname(absolute)
   // Git emits root-relative paths. Reject lossy decoding, redirection and
   // nested repositories, including bare ones Git can report as loose files.
   if (path.includes("\uFFFD") || /(^|\/)(?:\.\.|\.git)(?:\/|$)/iu.test(path)
-    || relative(root, absolute).split(sep).join("/") !== path || await realpath(parent) !== parent) {
+    || relative(root, absolute).split(sep).join("/") !== path) {
     throw new Error(`${root}: cannot safely clean ${path}`)
+  }
+  if (await realpath(parent) !== parent) {
+    throw new Error(`${root}: cannot safely clean ${path} through a symlink directory`)
   }
   for (let directory = parent; directory !== root; directory = dirname(directory)) {
     if (dirname(directory) === directory || await exists(join(directory, ".git"))

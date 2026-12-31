@@ -3499,11 +3499,24 @@
     "push": "Push",
     "pushAhead": "Push ({count})",
     "publishBranch": "Publish Branch",
+    "fetch": "Fetch",
+    "pull": "Pull",
+    "pullBehind": "Pull ({count})",
     "noChangesToCommit": "No changes to commit.",
     "commitSuccess": "Committed {oid}",
     "pushSuccess": "Pushed {branch} to {remote}",
+    "fetchSuccess": "Fetched from {remote}",
+    "pullSuccess": "Pulled {branch} from {remote}",
     "stageFile": "Stage {path}",
     "unstageFile": "Unstage {path}",
+    "discardFile": "Discard changes in {path}",
+    "discardUntrackedFile": "Delete untracked {path}",
+    "discardAction": "Discard Changes",
+    "deleteFileAction": "Delete File",
+    "discardDialogTitle": "Discard file changes?",
+    "discardDialogBody": "Unstaged modifications in \"{path}\" will be permanently reverted.",
+    "discardUntrackedTitle": "Delete untracked file?",
+    "discardUntrackedBody": "Untracked file \"{path}\" will be permanently deleted from disk.",
     "stageGroup": "Stage all in section",
     "unstageAll": "Unstage all changes",
     "commitTree": "Commit Graph",
@@ -3528,6 +3541,30 @@
       "rebase": "A Git rebase is in progress.",
       "cherry-pick": "A Git cherry-pick is in progress.",
       "revert": "A Git revert is in progress."
+    },
+    "abortOperation": {
+      "merge": "Abort Merge",
+      "rebase": "Abort Rebase",
+      "cherry-pick": "Abort Cherry-Pick",
+      "revert": "Abort Revert"
+    },
+    "abortDialogTitle": {
+      "merge": "Abort Git merge?",
+      "rebase": "Abort Git rebase?",
+      "cherry-pick": "Abort Git cherry-pick?",
+      "revert": "Abort Git revert?"
+    },
+    "abortDialogBody": {
+      "merge": "This will abort the in-progress merge and restore the repository to its pre-merge HEAD.",
+      "rebase": "This will abort the in-progress rebase and restore the original branch state.",
+      "cherry-pick": "This will abort the in-progress cherry-pick and restore HEAD.",
+      "revert": "This will abort the in-progress revert and restore HEAD."
+    },
+    "abortSuccess": {
+      "merge": "Aborted Git merge.",
+      "rebase": "Aborted Git rebase.",
+      "cherry-pick": "Aborted Git cherry-pick.",
+      "revert": "Aborted Git revert."
     }
   }
 }

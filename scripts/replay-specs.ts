@@ -67,6 +67,7 @@ function replayTypeScript() {
     ...generate("client_session_progress", "Session progress"),
     ...generate("client_workspace_catalog", "workspace catalog"),
     ...generate("client_remote_pin", "remote pin"),
+    ...generate("ui_git", "Source Control"),
   ]
   const client = [
     ...generate("client_sync_convergence", "sync convergence"),
@@ -96,7 +97,7 @@ function replayTypeScript() {
     "--project", "renderer", "--project", "main", "registration-sync.quint.test.ts",
     "mux-client.test.ts", "http-central-recovery.test.ts",
     "stores/agent-sessions.test.ts", "stores/fleet.test.ts", "stores/pinned-sessions.test.ts",
-    "session-submission.quint.test.ts", "inline-comments.quint.test.ts", "-t", "Quint ",
+    "session-submission.quint.test.ts", "inline-comments.quint.test.ts", "SourceControlPanel.test.ts", "-t", "Quint ",
     "--silent", "--reporter=default", "--reporter=json", `--outputFile.json=${report}`,
   ], { ...options, cwd: "apps/desktop", env })
 
