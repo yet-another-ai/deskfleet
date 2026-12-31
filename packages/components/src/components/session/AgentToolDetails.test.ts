@@ -1,7 +1,7 @@
 import { flushPromises, mount } from "@vue/test-utils"
 import { computed, reactive, ref } from "vue"
 import { expect, test, vi } from "vitest"
-import { printingConversationKey } from "../../composables/useConversationViewport.ts"
+import { conversationContextKey } from "../../composables/useConversationViewport.ts"
 import { sessionSearchKey } from "../../composables/useSessionSearch.ts"
 import { i18n } from "../../i18n/index.ts"
 import { conversationEntryIdKey } from "../../services/preview.ts"
@@ -18,7 +18,7 @@ test("oversized output pages by complete characters, retaining expansion across 
   const mountDetails = () => mount(AgentToolDetails, {
     props: { tool: { toolCallId: "1", title: "Read file", rawOutput } },
     global: { plugins: [i18n], provide: {
-      [printingConversationKey as symbol]: ref(false),
+      [conversationContextKey as symbol]: true,
       [conversationReadingKey as symbol]: () => reading,
       [conversationEntryIdKey as symbol]: computed(() => "tool-1"),
       [sessionSearchKey as symbol]: { activeMatch },

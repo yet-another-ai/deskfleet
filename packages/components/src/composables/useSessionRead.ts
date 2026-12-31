@@ -13,7 +13,7 @@ export function useSessionRead(sessionId: MaybeRefOrGetter<string | undefined>):
     const view = agents.views[id]
     const seq = view?.snapshot?.session.lastCompletedSeq
     if (visibility.value === "hidden" || agents.state !== "connected" || !view || view.loading || view.syncing || view.error
-      || !seq || view.hasLater || view.printing || BigInt(view.historyAfter ?? "0") >= BigInt(seq) || BigInt(view.historySeq) < BigInt(seq)) return undefined
+      || !seq || view.hasLater || BigInt(view.historyAfter ?? "0") >= BigInt(seq) || BigInt(view.historySeq) < BigInt(seq)) return undefined
     return seq
   })
   const unreadMarker = computed(() => {

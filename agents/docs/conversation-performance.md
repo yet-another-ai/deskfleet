@@ -662,8 +662,8 @@ Once an offscreen row has a measured, nonzero height, the pane enables
 `auto` followed by the measured height in pixels. The browser can skip
 rendering distant content while preserving its space. Each new row gets
 a real layout first. Live responses, the last row and targets of explicit
-navigation stay fully rendered. Printing includes every loaded row.
-Memory grows with the loaded range until
+navigation stay fully rendered. Printing renders only currently mounted rows
+without loading offscreen history. Memory grows with the loaded range until
 the pane releases history or an explicit jump replaces the range.
 
 Paragraphs loaded from history containing plain text, emphasis, strong text
@@ -692,8 +692,8 @@ keeping complete copy sources. Large ordinary code fences start with a
 plain-text preview.
 **Show more** highlights the revealed prefix with Shiki for supported languages.
 **Collapse** releases those tokens and returns to the plain first page.
-Search reveals full text for its active entry and printing expands resident
-content. These automatic expansions never send additional code to Shiki.
+Search reveals full text for its active entry without sending additional code
+to Shiki.
 
 ### Standalone transcripts
 

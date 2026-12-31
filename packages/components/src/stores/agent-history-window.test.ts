@@ -27,7 +27,7 @@ function history(cached = false) {
   const reader = useAgentHistoryWindow({
     online: () => true,
     views: shallowRef({ "30": view }), anchors: new Map(), repairTail: () => undefined,
-    journal: { ordered: () => events.slice(6), journalTail: () => events.at(-1)!.seq, previewAfter: () => [], showTail },
+    journal: { ordered: () => events.slice(6), journalTail: () => events.at(-1)!.seq, showTail },
     cache: { readPage: async () => cached ? events.slice(0, 6) : undefined, writePage },
     range: (id, active) => ({ id, active, committed: new Map(), staged: new Map(), page }),
   })

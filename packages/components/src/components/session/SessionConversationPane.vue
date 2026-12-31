@@ -272,7 +272,7 @@ watchImmediate(() => props.readingId, (id, previous) => {
   if (saved && !focusedEntry.value && !pendingLocate.value) followBottom.value = saved.bottom
   void nextTick(() => { if (props.readingId === id) restoreReading() })
 })
-// Reconnecting or finishing print can leave a gap after the displayed
+// Reconnecting across a trim can leave a gap after the displayed
 // range without firing a scroll event. Make the jump to latest available.
 watch(() => !!props.history?.view.hasLater, hasLater => {
   if (!hasLater || !followBottom.value) return

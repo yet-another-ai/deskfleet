@@ -10,7 +10,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, expect, test, vi } from "vi
 import type { FileResourceRequest, FilesApi } from "@deskfleet/client/files"
 import { platformClientKey } from "../../composables/usePlatformClient.ts"
 import { i18n } from "../../i18n/index.ts"
-import { pagedConversationKey, printingConversationKey } from "../../composables/useConversationViewport.ts"
+import { conversationContextKey, pagedConversationKey } from "../../composables/useConversationViewport.ts"
 import { mermaidUiPlugin } from "../../plugins/mermaid/plugin.ts"
 import { previewUiPlugin } from "../../plugins/preview/plugin.ts"
 import { router } from "../../router/index.ts"
@@ -94,7 +94,7 @@ test("a paged Session keeps all loaded paragraphs in flow, including rich replie
     attachTo: document.body,
     props: { text, final: true },
     global: { plugins: [i18n, router], provide: {
-      [printingConversationKey as symbol]: ref(false), [pagedConversationKey as symbol]: ref(true),
+      [conversationContextKey as symbol]: true, [pagedConversationKey as symbol]: ref(true),
     } },
   })
   await flushPromises()
@@ -126,23 +126,24 @@ test("a paged answer keeps its paragraph when streaming finishes", async () => {
   expect(view.text()).toContain("Next paragraph.")
 })
 
-test("standalone conversations window Markdown blocks but expose every block for printing", async () => {
-  const printing = ref(false)
+test("standalone conversations window Markdown blocks while standalone previews render in full", async () => {
   const text = Array.from({ length: 300 }, (_, i) => `Paragraph **${i}**`).join("\n\n")
   const view = wrapper = mount(AgentMarkdown, {
     attachTo: document.body,
     props: { text },
-    global: { plugins: [i18n, router], provide: { [printingConversationKey as symbol]: printing } },
+    global: { plugins: [i18n, router], provide: { [conversationContextKey as symbol]: true } },
   })
   await flushPromises()
   expect(view.findAll("strong").length).toBeGreaterThan(0)
   expect(view.findAll("strong").length).toBeLessThan(300)
-  printing.value = true
+  view.unmount()
+  const preview = wrapper = mount(AgentMarkdown, {
+    attachTo: document.body,
+    props: { text },
+    global: { plugins: [i18n, router] },
+  })
   await flushPromises()
-  expect(view.findAll("strong")).toHaveLength(300)
-  printing.value = false
-  await flushPromises()
-  expect(view.findAll("strong").length).toBeLessThan(300)
+  expect(preview.findAll("strong")).toHaveLength(300)
 })
 
 test("mounting another message leaves completed Markdown renderers idle", async () => {

@@ -188,8 +188,8 @@ test("long history mounts nearby messages, releases their media on exit, and res
     const revoke = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {})
     const projection = Array.from({ length: 30 }, (_, i) => [
       { id: `input-${i}`, kind: "input" as const, input: agentInput({ id: String(i), state: "delivered" }) },
-      { id: `message-${i}`, kind: "message" as const, role: "assistant" as const,
-        content: [{ type: "text" as const, text: i ? `Answer ${i}` : "![Chart](chart.png)" }] },
+    { id: `message-${i}`, kind: "message" as const, role: "assistant" as const,
+        content: [{ type: "text" as const, text: i ? (i === 29 ? "L".repeat(50_000) : `Answer ${i}`) : "![Chart](chart.png)" }] },
     ]).flat()
     wrapper = mount(AgentConversation, {
       attachTo: viewport, props: { sessionId: "30", projection, resourceTarget: { kind: "local" } },
@@ -212,7 +212,11 @@ test("long history mounts nearby messages, releases their media on exit, and res
     expect(wrapper.find('[data-conversation-row="response-message-0"] .ui-markdown').exists()).toBe(false)
     window.dispatchEvent(new Event("beforeprint"))
     await flushPromises()
-    expect(wrapper.findAll(".ui-markdown")).toHaveLength(30)
+    expect(wrapper.findAll(".ui-markdown").length).toBeLessThan(15)
+    const lastRow = wrapper.get('[data-conversation-row="response-message-29"]')
+    expect(lastRow.text().length).toBeLessThan(34_000)
+    expect(wrapper.get("ol").classes()).toContain("print:!pt-0")
+    expect(lastRow.classes()).toEqual(expect.arrayContaining(["print:!static", "print:!top-auto"]))
     window.dispatchEvent(new Event("afterprint"))
     await flushPromises()
     expect(wrapper.findAll(".ui-markdown").length).toBeLessThan(15)

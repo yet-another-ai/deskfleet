@@ -70,7 +70,7 @@ export function useAgentSessionJournal(options: AgentSessionJournalOptions) {
   }
   function readerTail(id: string, current: AgentSessionView): AgentEvent[] {
     const live = ordered(id)
-    if (current.hasLater || current.printing || retainedDisplays.has(id)) return live
+    if (current.hasLater || retainedDisplays.has(id)) return live
     const older = readerPrefixLength(current)
     return older ? toRaw(current.events).slice(0, older).concat(live) : live
   }
@@ -103,7 +103,7 @@ export function useAgentSessionJournal(options: AgentSessionJournalOptions) {
     const current = view(id)
     // An old attached prefix cannot straddle a skipped checkpoint range.
     // A detached reader keeps its position and can still page forward.
-    if (!current.hasLater && !current.printing) {
+    if (!current.hasLater) {
       const displayed = toRaw(current.events)
       if (current.readers && displayed.length && !retainedDisplays.has(id) && sequenceCompare(displayed[0]!.seq, current.historySeq) <= 0) {
         // The next checkpoint skips a gap. Keep the committed reader range
@@ -242,16 +242,16 @@ export function useAgentSessionJournal(options: AgentSessionJournalOptions) {
       previews.committed(id, current.historySeq)
       // A repair may release more buffered events than the journal can keep.
       // Capture the contiguous display before advancing the journal floor.
-      const repaired = current.readers && history?.id === id && current.events.length && !current.hasLater && !current.printing
+      const repaired = current.readers && history?.id === id && current.events.length && !current.hasLater
         ? readerTail(id, current) : undefined
       const trimmed = trim(id, current, additions)
       tails.commit(current, trimmed || history?.id === id ? undefined : additions, () => ordered(id))
       if (history?.id === id && (history.complete || !retainedDisplays.has(id))) {
-        if (!current.hasLater && !current.printing) showTail(id, repaired ?? trimmed)
+        if (!current.hasLater) showTail(id, repaired ?? trimmed)
         retainedDisplays.delete(id)
         continue
       }
-      if (current.hasLater || current.printing) continue
+      if (current.hasLater) continue
       if (trimmed && !current.readers) { showTail(id, trimmed); continue }
       // A committed preview has exactly the same draft and sequence. Promote it
       // without replacing display history, even when a commit spans many frames.
@@ -271,22 +271,17 @@ export function useAgentSessionJournal(options: AgentSessionJournalOptions) {
       appendPreview(id)
     }
   }
-  function previewAfter(id: string, after: string): AgentEvent[] {
-    const events = previews.after(id, after)
-    if (events.length && after !== "0" && BigInt(events[0]!.seq) > BigInt(after) + 1n) return []
-    return events.map(event => markRaw(event))
-  }
   function takePreview(id: string, after: string): AgentEvent[] {
-    const events = previewAfter(id, after)
-    if (events.length) {
-      let visible = visiblePreviews.get(id)
-      if (!visible) { visible = new Set(); visiblePreviews.set(id, visible) }
-      for (const event of events) visible.add(event.seq)
-    }
+    const raw = previews.after(id, after)
+    if (!raw.length || (after !== "0" && BigInt(raw[0]!.seq) > BigInt(after) + 1n)) return []
+    const events = raw.map(event => markRaw(event))
+    let visible = visiblePreviews.get(id)
+    if (!visible) { visible = new Set(); visiblePreviews.set(id, visible) }
+    for (const event of events) visible.add(event.seq)
     return events
   }
   function appendPreview(id: string): void {
-    if (deletedSessions.has(id) || views.value[id]?.hasLater || views.value[id]?.printing || options.cold.has(id)) return
+    if (deletedSessions.has(id) || views.value[id]?.hasLater || options.cold.has(id)) return
     const current = view(id)
     const events = takePreview(id, current.events.at(-1)?.seq ?? "0")
     if (events.length) tails.append(current.events, events)
@@ -313,7 +308,7 @@ export function useAgentSessionJournal(options: AgentSessionJournalOptions) {
     visiblePreviews.clear()
     for (const id of previews.ids()) {
       previews.delete(id)
-      if (views.value[id] && !views.value[id]!.hasLater && !views.value[id]!.printing) showTail(id)
+      if (views.value[id] && !views.value[id]!.hasLater) showTail(id)
     }
   }
   /** Queue a live event; streamed message chunks are batched, everything else flushes now. */
@@ -348,5 +343,5 @@ export function useAgentSessionJournal(options: AgentSessionJournalOptions) {
     previews.delete(sessionId)
     visiblePreviews.delete(sessionId)
   }
-  return { journal, journalTail, dropThrough, ordered, liveEvents, showTail, previewAfter, sizes, advance, remember, flushDisplay, clearPreviews, eventReceived, previewReceived, discardPendingDisplay, forgetJournal }
+  return { journal, journalTail, dropThrough, ordered, liveEvents, showTail, sizes, advance, remember, flushDisplay, clearPreviews, eventReceived, previewReceived, discardPendingDisplay, forgetJournal }
 }

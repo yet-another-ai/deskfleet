@@ -1,14 +1,16 @@
 import { getClient } from "@deskfleet/client/platform"
-import { mount } from "@vue/test-utils"
+import { flushPromises, mount } from "@vue/test-utils"
 import { createPinia, disposePinia } from "pinia"
 import { expect, test, vi } from "vitest"
-import { defineComponent, inject, nextTick, shallowRef } from "vue"
+import { defineComponent, h, inject, nextTick, shallowRef } from "vue"
 import { createMemoryHistory, createRouter } from "vue-router"
+import { textPageSize } from "../../composables/useConversationText.ts"
 import { transcriptNavigationKey } from "../../composables/useConversationViewport.ts"
 import { platformClientKey } from "../../composables/usePlatformClient.ts"
 import { i18n } from "../../i18n/index.ts"
 import { useConversationReadingStore } from "../../stores/conversation-reading.ts"
 import { useLayoutStore } from "../../stores/layout.ts"
+import AgentMarkdown from "./AgentMarkdown.vue"
 import SessionConversationPane from "./SessionConversationPane.vue"
 
 test.each([["darwin", "pl-20"], ["win32", "pl-2"]] as const)("focus overlay toolbars follow the sidebar on %s", async (platform, closedInset) => {
@@ -184,6 +186,31 @@ test.each(["grow", "clamp"])("a reader who scrolled up stays detached through a 
     height += 100
     resizeTranscript()
     expect(scroll).toHaveBeenCalledExactlyOnceWith({ top: height })
+  } finally {
+    wrapper.unmount()
+    disposePinia(pinia)
+  }
+})
+
+test("provides conversation text paging and Markdown block windowing without mounting AgentConversation", async () => {
+  const pinia = createPinia()
+  const router = createRouter({ history: createMemoryHistory(), routes: [{ path: "/", component: SessionConversationPane }] })
+  await router.push("/")
+  const paragraphs = Array.from({ length: 220 }, (_, i) => `Paragraph **${i}**`).join("\n\n")
+  const largeCode = "```ts\n" + "const x = 1;\n".repeat(3200) + "```"
+  const wrapper = mount(SessionConversationPane, {
+    attachTo: document.body,
+    props: { readingId: "workspace-agent-1", ready: true },
+    slots: { default: () => [h(AgentMarkdown, { text: paragraphs }), h(AgentMarkdown, { text: largeCode })] },
+    global: { plugins: [pinia, router, i18n], stubs: { ReadingSpotlight: true } },
+  })
+  try {
+    await flushPromises()
+    const strongCount = wrapper.findAll("strong").length
+    expect(strongCount).toBeGreaterThan(0)
+    expect(strongCount).toBeLessThan(220)
+    expect(wrapper.get("pre code").text().length).toBeLessThanOrEqual(textPageSize)
+    expect(wrapper.find("[data-message-actions]").exists()).toBe(true)
   } finally {
     wrapper.unmount()
     disposePinia(pinia)

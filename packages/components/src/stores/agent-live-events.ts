@@ -18,7 +18,7 @@ export function createLiveEvents() {
   const detached = new WeakMap<AgentSessionView, ShallowRef<AgentEvent[]>>()
 
   function read(view: AgentSessionView, ordered: () => AgentEvent[]): AgentEvent[] {
-    if (view.hasLater || view.printing) {
+    if (view.hasLater) {
       if (view.historySeq === "0") return []
       let tail = detached.get(view)
       if (!tail) {
@@ -51,7 +51,7 @@ export function createLiveEvents() {
   function commit(view: AgentSessionView, additions: AgentEvent[] | undefined, ordered: () => AgentEvent[]): void {
     const tail = detached.get(view)
     if (!tail) return
-    if (!view.hasLater && !view.printing) detached.delete(view)
+    if (!view.hasLater) detached.delete(view)
     else if (!additions || !followsTail(tail.value, additions)) tail.value = shallowReactive(ordered())
     else tail.value.push(...additions)
   }

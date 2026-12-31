@@ -26,7 +26,7 @@ export default defineComponent({
 
 <template>
   <li v-for="{ entry, index, top } in rows" :key="entryKey(entry)" :ref="measure" :data-index="index"
-    class="scroll-mt-6" :style="top == null ? undefined : { position: 'absolute', top, width: '100%' }"
+    class="scroll-mt-6 print:!static print:!top-auto" :style="top == null ? undefined : { position: 'absolute', top, width: '100%' }"
     :aria-posinset="index + 1" :aria-setsize="count"
     @focusin="$emit('focusRow', entry.id)" @focusout="$emit('focusRow', undefined)"
     :class="{
