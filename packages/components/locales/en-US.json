@@ -3222,7 +3222,7 @@
     "new": "New web preview",
     "reload": "Reload",
     "addressLabel": "Preview address or port",
-    "addressPlaceholder": "Enter port or localhost URL (e.g. 5173)",
+    "addressPlaceholder": "Enter port or localhost URL (e.g. 5173 or https://localhost:5173)",
     "open": "Open",
     "openInPreview": "Open in preview",
     "openExternal": "Open in browser",
@@ -3243,7 +3243,7 @@
       "desktop": "Desktop"
     },
     "resizeViewport": "Resize viewport. Use arrow keys to adjust.",
-    "invalidAddress": "Enter a loopback port or HTTP URL (localhost, 127.0.0.1, or [::1]).",
+    "invalidAddress": "Enter a loopback port or HTTP/HTTPS URL (localhost, 127.0.0.1, or [::1]).",
     "emptyTitle": "Preview a local web server",
     "emptyDescription": "Connect to a development server running on this Session’s machine by port or loopback URL.",
     "offlineTitle": "Machine is offline",
@@ -3251,7 +3251,8 @@
     "connecting": "Connecting preview tunnel…",
     "connectErrorTitle": "Could not connect preview",
     "retry": "Retry",
-    "unavailable": "Web preview is unavailable on this platform."
+    "unavailable": "Web preview is unavailable on this platform.",
+    "ipv6TunnelUnavailable": "Previewing [::1] inside the app requires an online machine tunnel. Reconnect this machine, use localhost or 127.0.0.1, or open it in your system browser."
   },
   "androidPreview": {
     "title": "Android Emulator",

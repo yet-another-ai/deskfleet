@@ -218,19 +218,22 @@ ports: portsApiKey }`:
   creation actions, ignoring persisted `web-preview:*` entries, and eliminating
   ad-hoc `isWebPreviewSupported` platform checks from host views.
 
-Preview inputs accept loopback port shorthands (`5173`, `:5173/docs`) or HTTP
-loopback URLs (`localhost`, `127.0.0.1`, `[::1]`) and reject credentials or
-non-`http:` schemes. Clicking or opening an `http://` loopback link inside a
-Session conversation pane prompts for confirmation before opening: the primary
-action opens (or reuses an existing matching `host:port` or blank) Web
-Preview tab/view, while a secondary action opens the target in the system
-browser—connecting directly on local Desktop machines or reusing/starting an
-app-owned `ports.start()` forward on remote machines and Capacitor mobile
-clients. Non-session views and terminal surfaces keep ordinary external link
-handling. The toolbar always shows the logical loopback URL while the
-underlying transport connects directly on local Desktop machines or opens an
-ephemeral `ports.start()` forward (`127.0.0.1:<localPort>`) on remote machines
-and Capacitor mobile clients.
+Preview inputs accept loopback port shorthands (`5173`, `:5173/docs`) or
+`http://` / `https://` loopback URLs (`localhost`, `127.0.0.1`, `[::1]`) and
+reject credentials or other schemes. Clicking or opening an `http://` or
+`https://` loopback link inside a Session conversation pane prompts for
+confirmation before opening: the primary action opens (or reuses an existing
+matching `protocol://host:port` or blank) Web Preview tab/view, while a
+secondary action opens the target in the system browser—connecting directly on
+local Desktop machines or reusing/starting an app-owned `ports.start()` forward
+on remote machines and Capacitor mobile clients. Non-session views and terminal
+surfaces keep ordinary external link handling. The toolbar always shows the
+logical loopback URL while the underlying transport connects directly on local
+Desktop machines for `localhost` and `127.0.0.1`, or tunnels via
+`localhost:<localPort>` (preserving `localhost` for TLS SNI, X.509 SANs, and
+dev-server host checks) or `127.0.0.1:<localPort>` (for remote `127.0.0.1` and
+both local and remote `[::1]` targets) with the target's `http:` / `https:`
+scheme preserved.
 
 Pages render inside a unified sandboxed `<iframe>` (`allow-scripts`,
 `allow-same-origin`, `allow-forms`, `allow-modals`, `allow-downloads`; omitting
@@ -243,17 +246,22 @@ would inspect DeskFleet itself. Guest-app inspection belongs in an isolated
 Electron `WebContentsView` (or the system browser via Open External) once that
 hosting path exists.
 
-- **Desktop (Electron)** keeps `webviewTag` disabled, restricts framed HTTP
-  origins in CSP `frame-src` to `localhost` and `127.0.0.1` (remote `[::1]`
-  targets tunnel through `127.0.0.1:<localPort>`), and denies subframe
+- **Desktop (Electron)** keeps `webviewTag` disabled, restricts framed HTTP and
+  HTTPS origins in CSP `frame-src` to `localhost` and `127.0.0.1` (Blink's CSP
+  parser rejects `[::1]` host literals, so both local and remote `[::1]`
+  previews tunnel through `127.0.0.1:<localPort>` while external browser opens
+  still launch `[::1]` directly on local Desktop), and denies subframe
   permission requests via `configureRendererPermissions`.
-- **Mobile (Capacitor iOS & Android)** binds local forwards through
+- **Mobile (Capacitor iOS, Android & HarmonyOS)** binds local forwards through
   `crates/desktop-viewer` JNI / C-FFI (`mobile_ports`), permits loopback-only
   HTTP cleartext (`NSAllowsLocalNetworking` on iOS, loopback
   `network_security_config.xml` and compatibility mixed-content mode on
-  Android), allows external browser handoff, and on Android runs a `dataSync`
-  foreground service (`PortForwardingService`) while forwards are active with
-  notification quick-open links to the forwarded loopback URLs.
+  Android, with `MainActivity` keeping loopback `http://` and `https://`
+  subframe navigations inside the WebView), routes loopback `http://` and
+  `https://` external opens through in-app `SFSafariViewController` on iOS,
+  background-keepalive handoff on HarmonyOS, and `PortForwardingService`
+  (`dataSync` foreground service) on Android with notification quick-open links
+  preserving scheme and host.
 
 Open targets persist per WindowManager scope (`deskfleet.window-layout-v4:<scope>`
 and `deskfleet.mobile-web-previews:<sessionId>` or

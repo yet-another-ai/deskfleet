@@ -196,6 +196,19 @@ test("registers web-preview custom window for both Session and Machine control s
   expect(
     windowsSdk.openWindow({
       windowId: "web-preview",
+      target: { sessionId },
+      params: { url: "https://localhost:5173/secure" },
+    }),
+  ).toBe(true)
+  expect(windowsSdk.lastOpenRequest.value).toMatchObject({
+    windowId: "web-preview",
+    target: { sessionId },
+    title: "localhost:5173",
+    params: { url: "https://localhost:5173/secure" },
+  })
+  expect(
+    windowsSdk.openWindow({
+      windowId: "web-preview",
       target: { machineId: "machine-1" },
       title: "Vite Dev",
       params: { url: "5173" },
@@ -212,6 +225,7 @@ test("registers web-preview custom window for both Session and Machine control s
 
   const registered = activeShell.uiShell.state.customWindows.value.find(w => w.id === "web-preview")
   expect(registered?.conversationLink?.canHandle("http://localhost:5173/app")).toBe(true)
+  expect(registered?.conversationLink?.canHandle("https://localhost:8443/app")).toBe(true)
   expect(registered?.conversationLink?.canHandle("https://example.com")).toBe(false)
 
   await stop(activeShell.uiShell.pluginContainers[0]!)
