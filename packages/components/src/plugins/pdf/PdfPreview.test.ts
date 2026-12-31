@@ -1,6 +1,8 @@
 import { flushPromises, mount } from "@vue/test-utils"
+import { createGenerator } from "unocss"
 import { defineComponent, h, provide, ref } from "vue"
 import { afterEach, beforeEach, expect, test, vi } from "vitest"
+import unoConfig from "../../../uno.config.ts"
 import { i18n } from "../../i18n/index.ts"
 import { registerPreviewActionsKey, type PreviewToolbarAction } from "../../services/preview.ts"
 import PdfPreview from "./PdfPreview.vue"
@@ -119,12 +121,18 @@ test("retries the current document after a parser error", async () => {
   view.unmount()
 })
 
-test("explains when a PDF requires a password and allows dialog mode to flex within bounded containers", async () => {
+test("explains when a PDF requires a password and preserves dialog height basis while allowing flex shrink", async () => {
   const locked = Promise.withResolvers<ReturnType<typeof documentWith>>()
   load(locked.promise)
   const view = mount(PdfPreview, { props: { title: "Report.pdf", content: "blob:locked", mode: "dialog" }, global: { plugins: [i18n] } })
   await flushPromises()
-  expect(view.get("[data-pdf-preview]").classes()).toEqual(expect.arrayContaining(["h-[60vh]", "min-h-0", "flex-1"]))
+  const dialogClasses = view.get("[data-pdf-preview]").classes().join(" ")
+  const uno = await createGenerator(unoConfig)
+  const { css } = await uno.generate(dialogClasses, { preflights: false })
+  expect(css).toContain(".h-\\[60vh\\]{height:60vh;}")
+  expect(css).toMatch(/\.min-h-0\{min-height:(?:0|calc\(var\(--spacing\)\s*\*\s*0\));\}/)
+  expect(css).toContain(".flex-auto{flex:1 1 auto;}")
+  expect(css).not.toContain("flex:1 1 0%")
   locked.reject(Object.assign(new Error("No password given"), { name: "PasswordException" }))
   await flushPromises()
   expect(view.get('[role="alert"]').text()).toBe(i18n.global.t("files.pdfPasswordRequired"))
@@ -201,7 +209,7 @@ test("supports toolbar zoom, debounced smooth pinch/wheel zoom without redundant
   vi.advanceTimersByTime(95)
   await flushPromises()
   expect(pages[0]!.render.mock.calls.length).toBe(rendersBeforePinch + 1)
-  expect(view.get("canvas").attributes("width")).toBe(String(Math.floor(640 * Math.round(Math.exp(0.416) * 10_000) / 10_000)))
+  expect(view.get("canvas").attributes("width")).toBe("970")
   expect(pages[0]!.getTextContent).toHaveBeenCalledOnce()
 
   actions.find(a => a.id === "reset")!.onClick()
@@ -258,12 +266,10 @@ test("flushes pending wheel zoom on page change, retries failed text extraction,
   })
   await flushPromises()
 
-  // M2a: Rejected getTextContent() does not poison extraction cache; next render retries and succeeds.
+  // Rejected getTextContent() does not poison the extraction cache; the next render retries and succeeds.
   expect(p1.getTextContent).toHaveBeenCalledTimes(1)
   expect(view.text()).not.toContain("Recovered page one")
 
-  // Pinch wheel zoom followed within 90 ms by page navigation (m1):
-  // First trigger a settled zoom on page 1 so we verify text extraction retries cleanly on p1.
   const zoomTick1 = new WheelEvent("wheel", { deltaY: -50, deltaMode: 0, bubbles: true, cancelable: true })
   Object.defineProperty(zoomTick1, "ctrlKey", { value: true })
   view.get("[data-pdf-preview]").element.dispatchEvent(zoomTick1)
@@ -272,19 +278,19 @@ test("flushes pending wheel zoom on page change, retries failed text extraction,
   expect(p1.getTextContent).toHaveBeenCalledTimes(2)
   expect(view.text()).toContain("Recovered page one")
 
-  // m1: Pinch again on page 1, then immediately click Next page within 90 ms -> p2 renders ONCE at new zoom.
+  // Navigating pages within the 90 ms wheel debounce window flushes the zoom immediately and renders the new page once.
   const zoomTick2 = new WheelEvent("wheel", { deltaY: -50, deltaMode: 0, bubbles: true, cancelable: true })
   Object.defineProperty(zoomTick2, "ctrlKey", { value: true })
   view.get("[data-pdf-preview]").element.dispatchEvent(zoomTick2)
   await view.get("[data-pdf-next]").trigger("click")
   await flushPromises()
   expect(p2.render).toHaveBeenCalledTimes(1)
-  expect(view.get("canvas").attributes("width")).toBe(String(Math.floor(640 * Math.round(Math.exp(0.4) * 10_000) / 10_000)))
+  expect(view.get("canvas").attributes("width")).toBe("954")
   vi.advanceTimersByTime(120)
   await flushPromises()
   expect(p2.render).toHaveBeenCalledTimes(1)
 
-  // M2b: Navigating pages while collapsed (width === 0) still resets scrollTop and stale pageText when re-shown.
+  // Navigating pages while collapsed (width === 0) still resets scrollTop and stale pageText when re-shown.
   const scrollViewport = view.get("[data-pdf-preview] .overflow-auto").element as HTMLElement
   scrollViewport.scrollTop = 180
   measuredWidth.value = 0
@@ -297,7 +303,7 @@ test("flushes pending wheel zoom on page change, retries failed text extraction,
   expect(view.text()).toContain("Recovered page one")
   expect(view.text()).not.toContain("Page two content")
 
-  // m2: Uncommitted dirty pageInput text on page 1 resets to "1" when props.content changes to a new PDF.
+  // Uncommitted dirty pageInput text on page 1 resets to "1" when props.content changes to a new PDF.
   const input = view.get("[data-pdf-page-input]")
   await input.setValue("dirty-draft")
   expect((input.element as HTMLInputElement).value).toBe("dirty-draft")

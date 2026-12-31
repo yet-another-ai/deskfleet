@@ -247,7 +247,7 @@ watch([pdf, pageNumber, width, rasterZoom, surface], async ([doc, number, availa
     ref="root"
     data-pdf-preview
     class="relative w-full overflow-hidden bg-ui-canvas"
-    :class="mode === 'dialog' ? 'h-[60vh] min-h-0 flex-1' : mode === 'inline' ? 'h-96 flex-none' : 'h-full min-h-0 flex-1'"
+    :class="mode === 'dialog' ? 'h-[60vh] min-h-0 flex-auto' : mode === 'inline' ? 'h-96 flex-none' : 'h-full min-h-0 flex-1'"
   >
     <div class="absolute inset-0 flex min-h-0 flex-col">
       <div v-if="pdf" class="flex shrink-0 items-center justify-center gap-2 border-b border-ui-border bg-ui-surface px-2 py-1">
