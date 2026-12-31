@@ -141,6 +141,38 @@ export interface GitPushResult {
   output?: string
 }
 
+export interface GitFetchRequest extends GitWriteRequest {
+  remote?: string
+}
+
+export interface GitFetchResult {
+  remote: string
+  output?: string
+}
+
+export interface GitPullRequest extends GitWriteRequest {
+  remote?: string
+}
+
+export interface GitPullResult {
+  remote: string
+  branch: string
+  head: string
+  output?: string
+}
+
+export interface GitDiscardRequest extends GitWriteRequest {
+  path: string
+  kind: "unstaged" | "untracked"
+}
+
+export type GitAbortRequest = GitWriteRequest
+
+export interface GitAbortResult {
+  operation: GitOperationState
+  output?: string
+}
+
 export interface GitCommitRef {
   kind: GitCommitRefKind
   name: string

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Minus, Plus } from "@lucide/vue"
+import { Minus, Plus, Undo2 } from "@lucide/vue"
 import { computed } from "vue"
 import { useI18n } from "vue-i18n"
 import type { GitFileChange, GitFileStatus } from "@deskfleet/protocol/git"
@@ -17,9 +17,9 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   stage: [paths: string[]]
-  stageAll: []
   unstage: [paths: string[]]
   unstageAll: []
+  discard: [change: GitFileChange]
   select: [change: GitFileChange]
 }>()
 
@@ -43,13 +43,18 @@ const statusColor: Record<GitFileStatus, string> = {
   copied: "text-ui-success", untracked: "text-ui-text-muted", conflicted: "text-ui-danger", typeChanged: "text-ui-warning",
 }
 
+function trimTrailingSlash(path: string): string {
+  return path.length > 1 && path.endsWith("/") ? path.slice(0, -1) : path
+}
 function fileName(path: string): string {
-  const index = path.lastIndexOf("/")
-  return index < 0 ? path : path.slice(index + 1)
+  const normalized = trimTrailingSlash(path)
+  const index = normalized.lastIndexOf("/")
+  return index < 0 ? normalized : normalized.slice(index + 1)
 }
 function parentDir(path: string): string {
-  const index = path.lastIndexOf("/")
-  return index < 0 ? "" : path.slice(0, index)
+  const normalized = trimTrailingSlash(path)
+  const index = normalized.lastIndexOf("/")
+  return index < 0 ? "" : normalized.slice(0, index)
 }
 function rowKey(change: GitFileChange): string {
   return gitDiffCardKey(props.repositoryId, change.path, change.kind)
@@ -61,6 +66,11 @@ function changePaths(change: GitFileChange): string[] {
 }
 function stageGroup(items: readonly GitFileChange[]): void {
   emit("stage", [...new Set(items.flatMap(changePaths))])
+}
+function canDiscard(groupKind: "staged" | "unstaged" | "untracked", change: GitFileChange): boolean {
+  return (groupKind === "unstaged" || groupKind === "untracked")
+    && change.status !== "conflicted"
+    && !change.path.endsWith("/")
 }
 </script>
 
@@ -99,14 +109,15 @@ function stageGroup(items: readonly GitFileChange[]): void {
         </UiButton>
       </div>
 
-      <ul class="m-0 list-none p-0">
+      <ul role="list" class="m-0 list-none p-0">
         <li
           v-for="change in group.items"
           :key="`${change.kind}:${change.path}`"
-          class="group flex min-h-7 items-center gap-1 rounded-md pr-1 ui-motion"
+          class="group flex min-h-7 items-center gap-0.5 rounded-md pr-1 ui-motion"
           :class="selectedKey === rowKey(change) ? 'ui-nav-active' : 'hover:bg-ui-hover'"
           :data-sc-file="change.path"
           :data-sc-kind="change.kind"
+          :data-sc-status="change.status"
         >
           <button
             type="button"
@@ -128,6 +139,18 @@ function stageGroup(items: readonly GitFileChange[]): void {
               {{ statusLetter[change.status] }}
             </span>
           </button>
+          <UiButton
+            v-if="canDiscard(group.kind, change)"
+            variant="ghost"
+            size="icon"
+            class="!h-6 !w-6 shrink-0 opacity-75 transition-opacity group-hover:opacity-100 focus-visible:opacity-100"
+            :label="t(group.kind === 'untracked' ? 'sourceControl.discardUntrackedFile' : 'sourceControl.discardFile', { path: change.path })"
+            :disabled="disabled || busy"
+            data-sc-discard-file
+            @click.stop="emit('discard', change)"
+          >
+            <Undo2 :size="12.5" :stroke-width="2" aria-hidden="true" />
+          </UiButton>
           <UiButton
             v-if="group.kind === 'staged'"
             variant="ghost"

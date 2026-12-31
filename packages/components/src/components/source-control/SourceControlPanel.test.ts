@@ -1,8 +1,24 @@
 import { flushPromises, mount } from "@vue/test-utils"
 import { createPinia, disposePinia } from "pinia"
 import { reactive, ref } from "vue"
-import { afterEach, beforeEach, expect, test, vi } from "vitest"
-import type { GitCommitDetail, GitCommitFileDiff, GitLogResult, GitStatusSnapshot } from "@deskfleet/protocol/git"
+import { afterEach, beforeEach, expect, onTestFinished, test, vi } from "vitest"
+import type {
+  GitAbortRequest,
+  GitCheckout,
+  GitCommitDetail,
+  GitCommitFileDiff,
+  GitCommitRequest,
+  GitDiffRequest,
+  GitDiscardRequest,
+  GitFileDiff,
+  GitLogResult,
+  GitOperationState,
+  GitPullRequest,
+  GitPushRequest,
+  GitStageRequest,
+  GitStatusSnapshot,
+} from "@deskfleet/protocol/git"
+import { quintTraces } from "../../../../../scripts/quint-traces.ts"
 import { i18n } from "../../i18n/index.ts"
 import { router } from "../../router/index.ts"
 import { agentSnapshot } from "../../test/agent.ts"
@@ -80,6 +96,10 @@ const service = reactive({
   gitUnstage: vi.fn(async () => null),
   gitCommit: vi.fn(async () => ({ oid: "2222222222222222222222222222222222222222", summary: "feat: test" })),
   gitPush: vi.fn(async () => ({ remote: "origin", branch: "main" })),
+  gitFetch: vi.fn(async () => ({ remote: "origin" })),
+  gitPull: vi.fn(async () => ({ remote: "origin", branch: "main", head: "3333333333333333333333333333333333333333" })),
+  gitDiscard: vi.fn(async () => null),
+  gitAbort: vi.fn(async () => ({ operation: "merge" as const })),
   gitLog: vi.fn(async () => logResult.value),
   gitCommitDetail: vi.fn(async () => detailResult),
   gitCommitDiff: vi.fn(async () => fileDiffResult),
@@ -453,3 +473,453 @@ test("keeps rename preview on destination path after unstaging and preserves pre
   await flushPromises()
   expect(wrapper.find("[data-sc-file-preview]").exists()).toBe(false)
 })
+
+test("supports operation abort and per-file discard with confirmation plus fetch and fast-forward pull", async () => {
+  statusSnapshot.value = {
+    ...statusSnapshot.value,
+    workspaceTrusted: true,
+    repositories: [{
+      ...statusSnapshot.value.repositories[0]!,
+      behind: 2,
+      operationState: "merge",
+      changes: [
+        { path: "conflict.ts", kind: "unstaged", status: "conflicted", additions: null, deletions: null },
+        { path: "vendor/nested-repo/", kind: "untracked", status: "untracked", additions: null, deletions: null },
+        { path: "unstaged.ts", kind: "unstaged", status: "modified", additions: 2, deletions: 1 },
+        { path: "staged.ts", kind: "staged", status: "modified", additions: 1, deletions: 0 },
+      ],
+    }],
+  }
+
+  const wrapper = mount(SourceControlPanel, { attachTo: document.body, global: { plugins: [pinia!, i18n] } })
+  unmount = () => wrapper.unmount()
+  await flushPromises()
+
+  // Discard is hidden on conflicted, staged, and trailing-slash nested-repo entries, shown on unstaged/untracked files, and Pull is disabled while merge is active.
+  expect(wrapper.get('[data-sc-file="conflict.ts"]').find("[data-sc-discard-file]").exists()).toBe(false)
+  const nestedRow = wrapper.get('[data-sc-file="vendor/nested-repo/"]')
+  expect(nestedRow.find("[data-sc-discard-file]").exists()).toBe(false)
+  expect(nestedRow.text()).toContain("nested-repo")
+  expect(nestedRow.text()).toContain("vendor")
+  expect(wrapper.get('[data-sc-group="staged"]').find("[data-sc-discard-file]").exists()).toBe(false)
+  expect(wrapper.get('[data-sc-file="unstaged.ts"]').find("[data-sc-discard-file]").exists()).toBe(true)
+  expect(wrapper.get<HTMLButtonElement>("[data-sc-pull-button]").element.disabled).toBe(true)
+
+  // Abort merge opens confirmation dialog with initial focus on Cancel and runs gitAbort on confirm.
+  await wrapper.get("[data-sc-abort-operation]").trigger("click")
+  await flushPromises()
+  expect(service.gitAbort).not.toHaveBeenCalled()
+  expect(document.activeElement).toBe(document.body.querySelector("[data-sc-cancel-confirm]"))
+  document.body.querySelector<HTMLButtonElement>("[data-sc-confirm-abort]")!.click()
+  await flushPromises()
+  expect(service.gitAbort).toHaveBeenCalledWith({
+    sessionId: "30",
+    repositoryId: "repo-1",
+    expectedCheckout: { branch: "main", head: "1".repeat(40) },
+  })
+
+  // Update snapshot to post-abort state and test Discard confirmation + Fetch + Pull.
+  statusSnapshot.value = {
+    ...statusSnapshot.value,
+    workspaceTrusted: true,
+    repositories: [{
+      ...statusSnapshot.value.repositories[0]!,
+      behind: 2,
+      operationState: null,
+      changes: [{ path: "unstaged.ts", kind: "unstaged", status: "modified", additions: 2, deletions: 1 }],
+    }],
+  }
+  await wrapper.get('button[aria-label="Refresh Git changes"]').trigger("click")
+  await flushPromises()
+
+  await wrapper.get('[data-sc-file="unstaged.ts"] [data-sc-discard-file]').trigger("click")
+  await flushPromises()
+  expect(service.gitDiscard).not.toHaveBeenCalled()
+  document.body.querySelector<HTMLButtonElement>("[data-sc-confirm-discard]")!.click()
+  await flushPromises()
+  expect(service.gitDiscard).toHaveBeenCalledWith({
+    sessionId: "30",
+    repositoryId: "repo-1",
+    expectedCheckout: { branch: "main", head: "1".repeat(40) },
+    path: "unstaged.ts",
+    kind: "unstaged",
+  })
+
+  await wrapper.get("[data-sc-fetch-button]").trigger("click")
+  await flushPromises()
+  expect(service.gitFetch).toHaveBeenCalledWith({
+    sessionId: "30",
+    repositoryId: "repo-1",
+    expectedCheckout: { branch: "main", head: "1".repeat(40) },
+  })
+
+  await wrapper.get("[data-sc-pull-button]").trigger("click")
+  await flushPromises()
+  expect(service.gitPull).toHaveBeenCalledWith({
+    sessionId: "30",
+    repositoryId: "repo-1",
+    expectedCheckout: { branch: "main", head: "1".repeat(40) },
+  })
+})
+
+type RepoKey = "A" | "B"
+interface UiGitStep {
+  op: string
+  selected: RepoKey
+  epoch: number
+  target: "" | RepoKey
+  owner: number
+  phase: string
+  checkout: number
+  expected: number
+  committed: number
+  pushed: number
+  activeOp: boolean
+  lastWrite: "" | RepoKey
+  writeEpoch: number
+  logPending: boolean
+  status: number
+  diff: number
+  dirty: boolean
+}
+
+const headOid = (n: number) => n.toString(16).padStart(40, "0")
+const repoIdOf = (key: RepoKey) => (key === "A" ? "repo-1" : "repo-2")
+const repoKeyOf = (id: string): RepoKey => (id === "repo-1" ? "A" : "B")
+
+function installQuintHarness() {
+  const daemon = {
+    checkout: 0,
+    committed: -1,
+    pushed: -1,
+    activeOp: false,
+    workspaceTrusted: false,
+    lastWrite: "" as "" | RepoKey,
+    statusVersion: 0,
+    logPending: true,
+  }
+  let logGate = Promise.withResolvers<void>()
+  let stageGate = Promise.withResolvers<void>()
+  let commitReplyGate = Promise.withResolvers<void>()
+  let pullGate = Promise.withResolvers<void>()
+  let nextDiffGateVersion: number | null = null
+  let queuedDiffGateVersion: number | null = null
+  let inFlightDiff: { version: number; request: GitDiffRequest; gate: PromiseWithResolvers<GitFileDiff> } | null = null
+
+  const assertExpectedCheckout = (expected?: GitCheckout) => {
+    if (!expected) return
+    if (expected.branch !== "main" || expected.head !== headOid(daemon.checkout)) {
+      throw new Error("Git checkout changed. Review the current branch and changes before trying again.")
+    }
+  }
+  const changes = Array.from({ length: 6 }, (_, i) => ({
+    path: i === 0 ? "unstaged.ts" : `unstaged-${i}.ts`,
+    kind: "unstaged" as const,
+    status: "modified" as const,
+    additions: 2,
+    deletions: 1,
+  }))
+
+  service.gitStatus.mockImplementation(async () => {
+    const operationState: GitOperationState | null = daemon.activeOp ? "merge" : null
+    const common = {
+      branch: "main",
+      head: headOid(daemon.checkout),
+      upstream: "origin/main",
+      ahead: 1,
+      behind: 1,
+      operationState,
+      changes,
+    }
+    return {
+      sessionId: "30",
+      workspaceTrusted: daemon.workspaceTrusted,
+      directories: [{ path: "/a", repositoryId: "repo-1" }, { path: "/b", repositoryId: "repo-2" }],
+      repositories: [
+        { id: "repo-1", root: "/a", ...common },
+        { id: "repo-2", root: "/b", ...common },
+      ],
+    }
+  })
+  service.gitDiff.mockImplementation((request?: GitDiffRequest) => {
+    const req = request ?? { sessionId: "30", repositoryId: "repo-1", path: "unstaged.ts", kind: "unstaged" as const }
+    const gatedVersion = nextDiffGateVersion
+    if (gatedVersion !== null) {
+      nextDiffGateVersion = null
+      const gate = Promise.withResolvers<GitFileDiff>()
+      inFlightDiff = { version: gatedVersion, request: req, gate }
+      return gate.promise
+    }
+    return Promise.resolve({
+      ...req,
+      patch: `@@ -1 +1 @@\n-v0\n+v${daemon.statusVersion}\n`,
+      binary: false,
+      truncated: false,
+    })
+  })
+  service.gitStage.mockImplementation(async (request?: GitStageRequest) => {
+    assertExpectedCheckout(request?.expectedCheckout)
+    daemon.lastWrite = repoKeyOf(request?.repositoryId ?? "repo-1")
+    await stageGate.promise
+    return null
+  })
+  service.gitCommit.mockImplementation(async (request?: GitCommitRequest) => {
+    assertExpectedCheckout(request?.expectedCheckout)
+    daemon.lastWrite = repoKeyOf(request?.repositoryId ?? "repo-1")
+    daemon.checkout += 1
+    daemon.committed = daemon.checkout
+    const oid = headOid(daemon.checkout)
+    await commitReplyGate.promise
+    return { oid, summary: request?.message ?? "" }
+  })
+  service.gitPush.mockImplementation(async (request?: GitPushRequest) => {
+    assertExpectedCheckout(request?.expectedCheckout)
+    daemon.lastWrite = repoKeyOf(request?.repositoryId ?? "repo-1")
+    daemon.pushed = daemon.checkout
+    return { remote: "origin", branch: "main" }
+  })
+  service.gitPull.mockImplementation(async (request?: GitPullRequest) => {
+    await pullGate.promise
+    assertExpectedCheckout(request?.expectedCheckout)
+    if (daemon.activeOp) throw new Error("Finish or abort the active Git merge before pulling.")
+    daemon.lastWrite = repoKeyOf(request?.repositoryId ?? "repo-1")
+    daemon.checkout += 1
+    return { remote: "origin", branch: "main", head: headOid(daemon.checkout) }
+  })
+  service.gitDiscard.mockImplementation(async (request?: GitDiscardRequest) => {
+    assertExpectedCheckout(request?.expectedCheckout)
+    daemon.lastWrite = repoKeyOf(request?.repositoryId ?? "repo-1")
+    return null
+  })
+  service.gitAbort.mockImplementation(async (request?: GitAbortRequest) => {
+    assertExpectedCheckout(request?.expectedCheckout)
+    if (!daemon.activeOp) throw new Error("No Git merge, rebase, cherry-pick, or revert is currently in progress.")
+    daemon.lastWrite = repoKeyOf(request?.repositoryId ?? "repo-1")
+    daemon.activeOp = false
+    return { operation: "merge" as const }
+  })
+  service.gitLog.mockImplementation(async () => {
+    if (daemon.logPending) await logGate.promise
+    return { repositoryId: "repo-1", scope: "head", head: headOid(daemon.checkout), commits: [], hasMore: false }
+  })
+  fleet.updateWorkspace.mockImplementation(async (_id: string, _name: string, _dirs: { path: string }[], trusted?: boolean) => {
+    if (trusted !== undefined) {
+      context.value.workspace.trusted = trusted
+      daemon.workspaceTrusted = trusted
+    }
+  })
+
+  onTestFinished(() => {
+    logGate.resolve()
+    stageGate.resolve()
+    commitReplyGate.resolve()
+    pullGate.resolve()
+    if (inFlightDiff) {
+      inFlightDiff.gate.resolve({ ...inFlightDiff.request, patch: "", binary: false, truncated: false })
+      inFlightDiff = null
+    }
+    service.gitStatus.mockImplementation(async () => statusSnapshot.value)
+    service.gitDiff.mockImplementation(async () => ({ sessionId: "30", repositoryId: "repo-1", path: "staged.ts", kind: "staged", patch: "", binary: false, truncated: false }))
+    service.gitStage.mockImplementation(async () => null)
+    service.gitCommit.mockImplementation(async () => ({ oid: "2".repeat(40), summary: "feat: test" }))
+    service.gitPush.mockImplementation(async () => ({ remote: "origin", branch: "main" }))
+    service.gitPull.mockImplementation(async () => ({ remote: "origin", branch: "main", head: "3".repeat(40) }))
+    service.gitDiscard.mockImplementation(async () => null)
+    service.gitAbort.mockImplementation(async () => ({ operation: "merge" as const }))
+    service.gitLog.mockImplementation(async () => logResult.value)
+    fleet.updateWorkspace.mockImplementation(async (_id: string, _name: string, _dirs: { path: string }[], trusted?: boolean) => {
+      if (trusted !== undefined) {
+        context.value.workspace.trusted = trusted
+        statusSnapshot.value = { ...statusSnapshot.value, workspaceTrusted: trusted }
+      }
+    })
+  })
+
+  return {
+    daemon,
+    resetStageGate: () => { stageGate = Promise.withResolvers<void>() },
+    resolveStageGate: () => stageGate.resolve(),
+    resetCommitGate: () => { commitReplyGate = Promise.withResolvers<void>() },
+    resolveCommitGate: () => commitReplyGate.resolve(),
+    resetPullGate: () => { pullGate = Promise.withResolvers<void>() },
+    resolvePullGate: () => pullGate.resolve(),
+    resolveLogGate: () => logGate.resolve(),
+    queueStatusDiff: (version: number) => {
+      if (inFlightDiff === null) nextDiffGateVersion = version
+      else queuedDiffGateVersion = version
+    },
+    completeDiff: () => {
+      const current = inFlightDiff
+      expect(current).not.toBeNull()
+      inFlightDiff = null
+      if (queuedDiffGateVersion !== null) {
+        nextDiffGateVersion = queuedDiffGateVersion
+        queuedDiffGateVersion = null
+      }
+      current!.gate.resolve({
+        ...current!.request,
+        patch: `@@ -1 +1 @@\n-v0\n+v${current!.version}\n`,
+        binary: false,
+        truncated: false,
+      })
+    },
+    cancelAbandonedDiff: () => {
+      if (inFlightDiff) {
+        const abandoned = inFlightDiff
+        inFlightDiff = null
+        abandoned.gate.resolve({ ...abandoned.request, patch: "", binary: false, truncated: false })
+      }
+      nextDiffGateVersion = null
+      queuedDiffGateVersion = null
+    },
+    inFlightVersion: () => inFlightDiff?.version ?? null,
+    hasQueuedDiff: () => queuedDiffGateVersion !== null,
+  }
+}
+
+test("cancels pending discard and abort confirmation dialogs on repository switch and fences moved HEAD", async () => {
+  const { daemon } = installQuintHarness()
+  const wrapper = mount(SourceControlPanel, { attachTo: document.body, global: { plugins: [pinia!, i18n] } })
+  unmount = () => wrapper.unmount()
+  await flushPromises()
+
+  await wrapper.get('[data-sc-file="unstaged.ts"] [data-sc-discard-file]').trigger("click")
+  await flushPromises()
+  expect(document.body.querySelector("[data-sc-confirm-discard]")).not.toBeNull()
+  await wrapper.get("[data-sc-repo-select]").setValue("repo-2")
+  await flushPromises()
+  expect(document.body.querySelector("[data-sc-confirm-discard]")).toBeNull()
+  expect(service.gitDiscard).not.toHaveBeenCalled()
+
+  await wrapper.get('[data-sc-file="unstaged.ts"] [data-sc-discard-file]').trigger("click")
+  await flushPromises()
+  daemon.checkout = 1
+  document.body.querySelector<HTMLButtonElement>("[data-sc-confirm-discard]")!.click()
+  await flushPromises()
+  expect(daemon.lastWrite).toBe("")
+  expect(wrapper.get("[data-sc-error]").text()).toContain("Git checkout changed")
+
+  daemon.activeOp = true
+  await wrapper.get('button[aria-label="Refresh Git changes"]').trigger("click")
+  await flushPromises()
+  await wrapper.get("[data-sc-abort-operation]").trigger("click")
+  await flushPromises()
+  expect(document.body.querySelector("[data-sc-confirm-abort]")).not.toBeNull()
+  await wrapper.get("[data-sc-repo-select]").setValue("repo-1")
+  await flushPromises()
+  expect(document.body.querySelector("[data-sc-confirm-abort]")).toBeNull()
+  expect(service.gitAbort).not.toHaveBeenCalled()
+})
+
+for (const { file, steps } of quintTraces<UiGitStep>("ui_git")) {
+  test(`Quint Source Control ${file}`, async () => {
+    const h = installQuintHarness()
+    const wrapper = mount(SourceControlPanel, { attachTo: document.body, global: { plugins: [pinia!, i18n] } })
+    unmount = () => wrapper.unmount()
+    await flushPromises()
+
+    let prevPhase = "idle"
+    const syncSnapshot = async () => {
+      await wrapper.get('button[aria-label="Refresh Git changes"]').trigger("click")
+      await flushPromises()
+    }
+
+    for (const step of steps) {
+      switch (step.op) {
+        case "start": {
+          h.daemon.lastWrite = ""
+          h.resetStageGate()
+          h.resetCommitGate()
+          await syncSnapshot()
+          const input = wrapper.get("[data-sc-commit-input]")
+          await input.setValue("feat: quint commit")
+          await input.trigger("keydown", { key: "Enter", ctrlKey: true, shiftKey: true })
+          break
+        }
+        case "startPull": {
+          h.daemon.lastWrite = ""
+          h.resetPullGate()
+          await syncSnapshot()
+          await wrapper.get("[data-sc-pull-button]").trigger("click")
+          break
+        }
+        case "startDiscard": {
+          h.daemon.lastWrite = ""
+          await syncSnapshot()
+          await wrapper.get('[data-sc-file="unstaged.ts"] [data-sc-discard-file]').trigger("click")
+          break
+        }
+        case "startAbort": {
+          h.daemon.lastWrite = ""
+          await syncSnapshot()
+          await wrapper.get("[data-sc-abort-operation]").trigger("click")
+          break
+        }
+        case "navigate": {
+          await wrapper.get("[data-sc-repo-select]").setValue(repoIdOf(step.selected))
+          h.cancelAbandonedDiff()
+          break
+        }
+        case "moveHead": {
+          h.daemon.checkout += 1
+          break
+        }
+        case "enterOp": {
+          h.daemon.activeOp = true
+          break
+        }
+        case "advance": {
+          if (prevPhase === "trust") document.body.querySelector<HTMLButtonElement>("[data-sc-confirm-trust]")?.click()
+          else if (prevPhase === "stage") h.resolveStageGate()
+          else if (prevPhase === "commit") h.resolveCommitGate()
+          else if (prevPhase === "pull") h.resolvePullGate()
+          else if (prevPhase === "discard") document.body.querySelector<HTMLButtonElement>("[data-sc-confirm-discard]")?.click()
+          else if (prevPhase === "abort") document.body.querySelector<HTMLButtonElement>("[data-sc-confirm-abort]")?.click()
+          break
+        }
+        case "logResult": {
+          h.daemon.logPending = false
+          h.resolveLogGate()
+          break
+        }
+        case "statusResult": {
+          h.daemon.statusVersion = step.status
+          h.queueStatusDiff(step.status)
+          await syncSnapshot()
+          if (!wrapper.find("[data-sc-file-preview]").exists()) {
+            await wrapper.get('[data-sc-file="unstaged.ts"] button').trigger("click")
+          }
+          break
+        }
+        case "diffResult": {
+          h.completeDiff()
+          break
+        }
+        default:
+          throw new Error(`Unknown ui_git step: ${step.op}`)
+      }
+      await flushPromises()
+      if (step.phase === "done" && !wrapper.find("[data-sc-file-preview]").exists()) {
+        h.cancelAbandonedDiff()
+      }
+      prevPhase = step.phase
+
+      expect(wrapper.get<HTMLSelectElement>("[data-sc-repo-select]").element.value).toBe(repoIdOf(step.selected))
+      expect(h.daemon.checkout).toBe(step.checkout)
+      expect(h.daemon.committed).toBe(step.committed)
+      expect(h.daemon.pushed).toBe(step.pushed)
+      expect(h.daemon.activeOp).toBe(step.activeOp)
+      expect(h.daemon.lastWrite).toBe(step.lastWrite)
+      if (step.diff === -1) {
+        expect(h.inFlightVersion()).toBeNull()
+        expect(h.hasQueuedDiff()).toBe(false)
+        if (wrapper.find("[data-sc-file-preview]").exists()) {
+          expect(wrapper.get("[data-sc-file-preview]").text()).toContain(`+v${step.status}`)
+        }
+      } else {
+        expect(h.inFlightVersion()).toBe(step.diff)
+        expect(h.hasQueuedDiff()).toBe(step.dirty)
+      }
+    }
+  })
+}

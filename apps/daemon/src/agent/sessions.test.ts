@@ -1920,6 +1920,37 @@ test("Git write and log RPCs enforce user authentication and workspace trust", a
 
   const commitDiff = await f.service.handle("_deskfleet/git/commit-diff", { sessionId: f.sessionId, repositoryId, oid: commit.oid, path: "README.md" }, actor) as { patch: string }
   assert.match(commitDiff.patch, /\+source control edit/u)
+
+  // Fetch, fast-forward pull, discard, and operation abort require a verified user and operate on the session worktree.
+  const remote = join(f.directory, "origin.git")
+  await mkdir(remote, { recursive: true })
+  await execute("git", ["-C", remote, "init", "--bare", "--initial-branch=feature"])
+  await execute("git", ["-C", checkout, "checkout", "-B", "feature"])
+  await execute("git", ["-C", checkout, "remote", "add", "origin", remote])
+  await execute("git", ["-C", checkout, "push", "-u", "origin", "feature"])
+
+  await assert.rejects(
+    f.service.handle("_deskfleet/git/fetch", { sessionId: f.sessionId, repositoryId }, { kind: "local_token" }),
+    /verified user/u,
+  )
+  const fetched = await f.service.handle("_deskfleet/git/fetch", { sessionId: f.sessionId, repositoryId }, actor) as { remote: string }
+  assert.equal(fetched.remote, "origin")
+  const pulled = await f.service.handle("_deskfleet/git/pull", { sessionId: f.sessionId, repositoryId }, actor) as { remote: string; branch: string }
+  assert.equal(pulled.remote, "origin")
+
+  await writeFile(join(checkout, "untracked-temp.txt"), "discard me\n")
+  await f.service.handle("_deskfleet/git/discard", {
+    sessionId: f.sessionId,
+    repositoryId,
+    path: "untracked-temp.txt",
+    kind: "untracked",
+  }, actor)
+  await assert.rejects(readFile(join(checkout, "untracked-temp.txt"), "utf8"), { code: "ENOENT" })
+
+  await assert.rejects(
+    f.service.handle("_deskfleet/git/abort", { sessionId: f.sessionId, repositoryId }, actor),
+    /No Git merge, rebase, cherry-pick, or revert/u,
+  )
 })
 
 test("Git subscribe and status complete during a blocked scan and reconcile an edit before any watch exists", async t => {

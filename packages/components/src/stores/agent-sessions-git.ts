@@ -1,12 +1,16 @@
 import type { AgentSessionContext } from "@deskfleet/protocol/agent"
 import type {
+  GitAbortRequest,
   GitChangedNotification,
   GitChangesMode,
   GitCommitDetailRequest,
   GitCommitFileDiffRequest,
   GitCommitRequest,
   GitDiffRequest,
+  GitDiscardRequest,
+  GitFetchRequest,
   GitLogRequest,
+  GitPullRequest,
   GitPushRequest,
   GitStageRequest,
   GitUnstageRequest,
@@ -33,6 +37,10 @@ export function useAgentSessionGit({ call, connectionGeneration, canUnsubscribe,
   const gitUnstage = (request: GitUnstageRequest) => call("_deskfleet/git/unstage", request)
   const gitCommit = (request: GitCommitRequest) => call("_deskfleet/git/commit", request)
   const gitPush = (request: GitPushRequest) => call("_deskfleet/git/push", request)
+  const gitFetch = (request: GitFetchRequest) => call("_deskfleet/git/fetch", request)
+  const gitPull = (request: GitPullRequest) => call("_deskfleet/git/pull", request)
+  const gitDiscard = (request: GitDiscardRequest) => call("_deskfleet/git/discard", request)
+  const gitAbort = (request: GitAbortRequest) => call("_deskfleet/git/abort", request)
   const gitLog = (request: GitLogRequest) => call("_deskfleet/git/log", request)
   const gitCommitDetail = (request: GitCommitDetailRequest) => call("_deskfleet/git/commit-detail", request)
   const gitCommitDiff = (request: GitCommitFileDiffRequest) => call("_deskfleet/git/commit-diff", request)
@@ -67,6 +75,7 @@ export function useAgentSessionGit({ call, connectionGeneration, canUnsubscribe,
   return {
     gitBranches, prepareGit, gitStatus, gitDiff,
     gitStage, gitUnstage, gitCommit, gitPush,
+    gitFetch, gitPull, gitDiscard, gitAbort,
     gitLog, gitCommitDetail, gitCommitDiff,
     watchGit, gitChanged, clearGitSubscriptions,
   }

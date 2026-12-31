@@ -3517,11 +3517,24 @@
     "push": "プッシュ",
     "pushAhead": "プッシュ ({count})",
     "publishBranch": "ブランチを公開",
+    "fetch": "フェッチ",
+    "pull": "プル",
+    "pullBehind": "プル ({count})",
     "noChangesToCommit": "コミットする変更はありません。",
     "commitSuccess": "{oid} をコミットしました",
     "pushSuccess": "{branch} を {remote} にプッシュしました",
+    "fetchSuccess": "{remote} からフェッチしました",
+    "pullSuccess": "{remote} から {branch} をプルしました",
     "stageFile": "{path} をステージ",
     "unstageFile": "{path} のステージを解除",
+    "discardFile": "{path} の変更を破棄",
+    "discardUntrackedFile": "未追跡の {path} を削除",
+    "discardAction": "変更を破棄",
+    "deleteFileAction": "ファイルを削除",
+    "discardDialogTitle": "ファイルの変更を破棄しますか？",
+    "discardDialogBody": "「{path}」の未ステージの変更は元に戻せなくなります。",
+    "discardUntrackedTitle": "未追跡ファイルを削除しますか？",
+    "discardUntrackedBody": "未追跡ファイル「{path}」をディスクから完全に削除します。",
     "stageGroup": "このセクションをすべてステージ",
     "unstageAll": "すべてのステージを解除",
     "commitTree": "コミットグラフ",
@@ -3546,6 +3559,30 @@
       "rebase": "Git リベースが進行中です。",
       "cherry-pick": "Git チェリーピックが進行中です。",
       "revert": "Git リバートが進行中です。"
+    },
+    "abortOperation": {
+      "merge": "マージを中止",
+      "rebase": "リベースを中止",
+      "cherry-pick": "チェリーピックを中止",
+      "revert": "リバートを中止"
+    },
+    "abortDialogTitle": {
+      "merge": "Git マージを中止しますか？",
+      "rebase": "Git リベースを中止しますか？",
+      "cherry-pick": "Git チェリーピックを中止しますか？",
+      "revert": "Git リバートを中止しますか？"
+    },
+    "abortDialogBody": {
+      "merge": "進行中のマージを中止し、マージ前の HEAD の状態に戻します。",
+      "rebase": "進行中のリベースを中止し、元のブランチの状態に戻します。",
+      "cherry-pick": "進行中のチェリーピックを中止し、HEAD の状態に戻します。",
+      "revert": "進行中のリバートを中止し、HEAD の状態に戻します。"
+    },
+    "abortSuccess": {
+      "merge": "Git マージを中止しました。",
+      "rebase": "Git リベースを中止しました。",
+      "cherry-pick": "Git チェリーピックを中止しました。",
+      "revert": "Git リバートを中止しました。"
     }
   }
 }
