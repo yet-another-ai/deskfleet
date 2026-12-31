@@ -1,16 +1,16 @@
 import { flushPromises, mount } from "@vue/test-utils"
-import { defineComponent, h, provide } from "vue"
+import { defineComponent, h, provide, ref } from "vue"
 import { afterEach, beforeEach, expect, test, vi } from "vitest"
 import { i18n } from "../../i18n/index.ts"
 import { registerPreviewActionsKey, type PreviewToolbarAction } from "../../services/preview.ts"
 import PdfPreview from "./PdfPreview.vue"
 
+const measuredWidth = ref(640)
 const { getDocument } = vi.hoisted(() => ({ getDocument: vi.fn() }))
 vi.mock("pdfjs-dist/legacy/build/pdf.mjs", () => ({ getDocument, GlobalWorkerOptions: {} }))
 vi.mock("@vueuse/core", async importOriginal => {
   const actual = await importOriginal<typeof import("@vueuse/core")>()
-  const { ref } = await import("vue")
-  return { ...actual, useElementSize: () => ({ width: ref(640), height: ref(480) }) }
+  return { ...actual, useElementSize: () => ({ width: measuredWidth, height: ref(480) }) }
 })
 
 function page(text: string) {
@@ -34,7 +34,10 @@ function load<T>(promise: Promise<T>) {
   return task
 }
 
-beforeEach(() => { getDocument.mockReset() })
+beforeEach(() => {
+  getDocument.mockReset()
+  measuredWidth.value = 640
+})
 afterEach(() => { vi.useRealTimers() })
 
 test("renders one page at a time and retains the source bytes for download", async () => {
@@ -116,11 +119,12 @@ test("retries the current document after a parser error", async () => {
   view.unmount()
 })
 
-test("explains when a PDF requires a password", async () => {
+test("explains when a PDF requires a password and allows dialog mode to flex within bounded containers", async () => {
   const locked = Promise.withResolvers<ReturnType<typeof documentWith>>()
   load(locked.promise)
   const view = mount(PdfPreview, { props: { title: "Report.pdf", content: "blob:locked", mode: "dialog" }, global: { plugins: [i18n] } })
   await flushPromises()
+  expect(view.get("[data-pdf-preview]").classes()).toEqual(expect.arrayContaining(["h-[60vh]", "min-h-0", "flex-1"]))
   locked.reject(Object.assign(new Error("No password given"), { name: "PasswordException" }))
   await flushPromises()
   expect(view.get('[role="alert"]').text()).toBe(i18n.global.t("files.pdfPasswordRequired"))
@@ -146,6 +150,12 @@ test("supports toolbar zoom, debounced smooth pinch/wheel zoom without redundant
   expect(actions.map(a => a.id)).toEqual(["zoom-in", "zoom-out", "reset"])
   expect(view.get("canvas").attributes("width")).toBe("640")
   expect(pages[0]!.getTextContent).toHaveBeenCalledOnce()
+
+  // Accessible page status description is linked to the page-number input via aria-describedby.
+  const input = view.get("[data-pdf-page-input]")
+  const describedBy = input.attributes("aria-describedby")
+  expect(describedBy).toBeTruthy()
+  expect(view.get(`#${describedBy}`).text()).toBe(i18n.global.t("files.pdfPage", { page: 1, total: 4 }))
 
   // Pending zoom render keeps the previous canvas visible without flashing the loading overlay.
   const zoomRender = Promise.withResolvers<void>()
@@ -179,21 +189,17 @@ test("supports toolbar zoom, debounced smooth pinch/wheel zoom without redundant
     Object.defineProperty(tick, "ctrlKey", { value: true })
     view.get("[data-pdf-preview]").element.dispatchEvent(tick)
   }
-  // Line-mode wheel event (deltaMode === 1 -> * 16 px) also normalizes smoothly.
   const lineWheel = new WheelEvent("wheel", { deltaY: -2, deltaMode: 1, bubbles: true, cancelable: true })
   Object.defineProperty(lineWheel, "metaKey", { value: true })
   view.get("[data-pdf-preview]").element.dispatchEvent(lineWheel)
   await flushPromises()
 
   expect(lineWheel.defaultPrevented).toBe(true)
-  // Total deltaPixels = -72 + -32 = -104 -> exp(104 * 0.004) = exp(0.416) ≈ 1.5159 -> 152%
   expect(view.get("[data-pdf-zoom-readout]").text()).toBe("152%")
-  // Zero intermediate canvas renders during the 90 ms burst!
   expect(pages[0]!.render.mock.calls.length).toBe(rendersBeforePinch)
 
   vi.advanceTimersByTime(95)
   await flushPromises()
-  // Single debounced canvas rasterization after pinch settles, still zero extra getTextContent() calls.
   expect(pages[0]!.render.mock.calls.length).toBe(rendersBeforePinch + 1)
   expect(view.get("canvas").attributes("width")).toBe(String(Math.floor(640 * Math.round(Math.exp(0.416) * 10_000) / 10_000)))
   expect(pages[0]!.getTextContent).toHaveBeenCalledOnce()
@@ -204,7 +210,6 @@ test("supports toolbar zoom, debounced smooth pinch/wheel zoom without redundant
   expect(view.get("canvas").attributes("width")).toBe("640")
 
   // Direct numeric page jump + clamping + invalid input revert
-  const input = view.get("[data-pdf-page-input]")
   await input.setValue("3")
   await view.get("form").trigger("submit")
   await flushPromises()
@@ -237,4 +242,69 @@ test("supports toolbar zoom, debounced smooth pinch/wheel zoom without redundant
 
   view.unmount()
   expect(actions).toEqual([])
+})
+
+test("flushes pending wheel zoom on page change, retries failed text extraction, handles collapsed-width page transitions, and resets dirty pageInput on reload", async () => {
+  vi.useFakeTimers()
+  const p1 = page("Recovered page one")
+  p1.getTextContent.mockRejectedValueOnce(new Error("Transient worker error"))
+  const p2 = page("Page two content")
+  load(Promise.resolve(documentWith(p1, p2)))
+  load(Promise.resolve(documentWith(page("Second doc page one"), page("Second doc page two"))))
+
+  const view = mount(PdfPreview, {
+    props: { title: "Manual.pdf", content: "blob:doc-1", mode: "tab" },
+    global: { plugins: [i18n] },
+  })
+  await flushPromises()
+
+  // M2a: Rejected getTextContent() does not poison extraction cache; next render retries and succeeds.
+  expect(p1.getTextContent).toHaveBeenCalledTimes(1)
+  expect(view.text()).not.toContain("Recovered page one")
+
+  // Pinch wheel zoom followed within 90 ms by page navigation (m1):
+  // First trigger a settled zoom on page 1 so we verify text extraction retries cleanly on p1.
+  const zoomTick1 = new WheelEvent("wheel", { deltaY: -50, deltaMode: 0, bubbles: true, cancelable: true })
+  Object.defineProperty(zoomTick1, "ctrlKey", { value: true })
+  view.get("[data-pdf-preview]").element.dispatchEvent(zoomTick1)
+  vi.advanceTimersByTime(95)
+  await flushPromises()
+  expect(p1.getTextContent).toHaveBeenCalledTimes(2)
+  expect(view.text()).toContain("Recovered page one")
+
+  // m1: Pinch again on page 1, then immediately click Next page within 90 ms -> p2 renders ONCE at new zoom.
+  const zoomTick2 = new WheelEvent("wheel", { deltaY: -50, deltaMode: 0, bubbles: true, cancelable: true })
+  Object.defineProperty(zoomTick2, "ctrlKey", { value: true })
+  view.get("[data-pdf-preview]").element.dispatchEvent(zoomTick2)
+  await view.get("[data-pdf-next]").trigger("click")
+  await flushPromises()
+  expect(p2.render).toHaveBeenCalledTimes(1)
+  expect(view.get("canvas").attributes("width")).toBe(String(Math.floor(640 * Math.round(Math.exp(0.4) * 10_000) / 10_000)))
+  vi.advanceTimersByTime(120)
+  await flushPromises()
+  expect(p2.render).toHaveBeenCalledTimes(1)
+
+  // M2b: Navigating pages while collapsed (width === 0) still resets scrollTop and stale pageText when re-shown.
+  const scrollViewport = view.get("[data-pdf-preview] .overflow-auto").element as HTMLElement
+  scrollViewport.scrollTop = 180
+  measuredWidth.value = 0
+  await flushPromises()
+  await view.get("[data-pdf-previous]").trigger("click")
+  await flushPromises()
+  measuredWidth.value = 640
+  await flushPromises()
+  expect(scrollViewport.scrollTop).toBe(0)
+  expect(view.text()).toContain("Recovered page one")
+  expect(view.text()).not.toContain("Page two content")
+
+  // m2: Uncommitted dirty pageInput text on page 1 resets to "1" when props.content changes to a new PDF.
+  const input = view.get("[data-pdf-page-input]")
+  await input.setValue("dirty-draft")
+  expect((input.element as HTMLInputElement).value).toBe("dirty-draft")
+  await view.setProps({ content: "blob:doc-2" })
+  await flushPromises()
+  expect((view.get("[data-pdf-page-input]").element as HTMLInputElement).value).toBe("1")
+  expect(view.text()).toContain("Second doc page one")
+
+  view.unmount()
 })

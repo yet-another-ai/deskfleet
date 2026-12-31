@@ -3,7 +3,7 @@ import { ChevronLeft, ChevronRight, RotateCcw, ZoomIn, ZoomOut } from "@lucide/v
 import { useDebounceFn, useElementSize, useEventListener, watchImmediate } from "@vueuse/core"
 import { getDocument, GlobalWorkerOptions, type PDFDocumentProxy, type PDFPageProxy, type RenderTask } from "pdfjs-dist/legacy/build/pdf.mjs"
 import workerUrl from "pdfjs-dist/legacy/build/pdf.worker.min.mjs?url"
-import { computed, inject, onBeforeUnmount, ref, shallowRef, useTemplateRef, watch, watchEffect } from "vue"
+import { computed, inject, onBeforeUnmount, ref, shallowRef, useId, useTemplateRef, watch, watchEffect } from "vue"
 import { useI18n } from "vue-i18n"
 import UiButton from "../../components/common/UiButton.vue"
 import type { PreviewViewerPluginProps } from "../../sdk/index.ts"
@@ -18,6 +18,7 @@ const WHEEL_RASTER_DEBOUNCE_MS = 90
 const props = defineProps<PreviewViewerPluginProps>()
 
 const { t } = useI18n()
+const pageStatusId = useId()
 const registerActions = inject(registerPreviewActionsKey, undefined)
 const root = useTemplateRef<HTMLElement>("root")
 const viewport = useTemplateRef<HTMLElement>("viewport")
@@ -35,6 +36,8 @@ const loading = ref(true)
 const hasRenderedPage = ref(false)
 const error = ref<string>()
 
+let renderedDoc: PDFDocumentProxy | undefined
+let renderedPage = 0
 let extractedTextDoc: PDFDocumentProxy | undefined
 let extractedTextPage = 0
 
@@ -109,7 +112,11 @@ function onWheel(event: WheelEvent): void {
 
 useEventListener(root, "wheel", onWheel, { passive: false })
 
-watch(pageNumber, next => { pageInput.value = String(next) }, { immediate: true })
+watch(pageNumber, next => {
+  pageInput.value = String(next)
+  scheduleRasterZoom.cancel()
+  rasterZoom.value = zoom.value
+}, { immediate: true })
 
 watchEffect(() => {
   registerActions?.(pdf.value
@@ -132,12 +139,15 @@ const assetBase = new URL(`${import.meta.env.BASE_URL}pdfjs/`, document.baseURI)
 watchImmediate([() => props.content, () => props.data, retry], async ([src, data], previous, onCleanup) => {
   let active = true
   pdf.value = undefined
+  renderedDoc = undefined
+  renderedPage = 0
   extractedTextDoc = undefined
   extractedTextPage = 0
   hasRenderedPage.value = false
   surface.value?.replaceChildren()
   if (src !== previous?.[0] || data !== previous?.[1]) {
     pageNumber.value = 1
+    resetPageInput()
     setImmediateZoom(1)
   }
   loading.value = true
@@ -156,6 +166,7 @@ watchImmediate([() => props.content, () => props.data, retry], async ([src, data
     const loaded = await task.promise
     if (active) {
       pageNumber.value = Math.min(pageNumber.value, loaded.numPages)
+      resetPageInput()
       pdf.value = loaded
     }
   } catch (reason) {
@@ -166,7 +177,7 @@ watchImmediate([() => props.content, () => props.data, retry], async ([src, data
   }
 })
 
-watch([pdf, pageNumber, width, rasterZoom, surface], async ([doc, number, availableWidth, zoomFactor, host], previous, onCleanup) => {
+watch([pdf, pageNumber, width, rasterZoom, surface], async ([doc, number, availableWidth, zoomFactor, host], _previous, onCleanup) => {
   if (!doc || !host || availableWidth <= 0) return
   let active = true
   let page: PDFPageProxy | undefined
@@ -176,7 +187,9 @@ watch([pdf, pageNumber, width, rasterZoom, surface], async ([doc, number, availa
   canvas.setAttribute("aria-hidden", "true")
   if (!hasRenderedPage.value) loading.value = true
   error.value = undefined
-  if (doc !== previous[0] || number !== previous[1]) {
+  if (doc !== renderedDoc || number !== renderedPage) {
+    renderedDoc = doc
+    renderedPage = number
     pageText.value = ""
     extractedTextDoc = undefined
     extractedTextPage = 0
@@ -217,13 +230,13 @@ watch([pdf, pageNumber, width, rasterZoom, surface], async ([doc, number, availa
     return
   }
 
-  // Only extract page text when (doc, pageNumber) changed; skip redundant work on zoom/resize re-renders.
+  // Only extract page text when (doc, pageNumber) changed; retry if a prior extraction failed.
   if (extractedTextDoc !== doc || extractedTextPage !== number) {
     const content = await page.getTextContent().catch(() => undefined)
-    if (active) {
+    if (active && content) {
       extractedTextDoc = doc
       extractedTextPage = number
-      if (content) pageText.value = content.items.map(item => "str" in item ? item.str : "").join(" ")
+      pageText.value = content.items.map(item => "str" in item ? item.str : "").join(" ")
     }
   }
 }, { flush: "post" })
@@ -234,7 +247,7 @@ watch([pdf, pageNumber, width, rasterZoom, surface], async ([doc, number, availa
     ref="root"
     data-pdf-preview
     class="relative w-full overflow-hidden bg-ui-canvas"
-    :class="mode === 'dialog' ? 'h-[60vh] flex-none' : mode === 'inline' ? 'h-96 flex-none' : 'h-full min-h-0 flex-1'"
+    :class="mode === 'dialog' ? 'h-[60vh] min-h-0 flex-1' : mode === 'inline' ? 'h-96 flex-none' : 'h-full min-h-0 flex-1'"
   >
     <div class="absolute inset-0 flex min-h-0 flex-col">
       <div v-if="pdf" class="flex shrink-0 items-center justify-center gap-2 border-b border-ui-border bg-ui-surface px-2 py-1">
@@ -252,6 +265,7 @@ watch([pdf, pageNumber, width, rasterZoom, surface], async ([doc, number, availa
             autocapitalize="none"
             spellcheck="false"
             :aria-label="t('files.pdfGoToPage')"
+            :aria-describedby="pageStatusId"
             class="w-11 rounded border border-ui-border bg-ui-canvas px-1.5 py-0.5 text-center text-xs text-ui-text tabular-nums focus-visible:outline-2 focus-visible:outline-ui-accent"
             @blur="commitPageInput"
             @keydown.escape="onPageInputEscape"
@@ -262,7 +276,7 @@ watch([pdf, pageNumber, width, rasterZoom, surface], async ([doc, number, availa
           <ChevronRight :size="16" aria-hidden="true" />
         </UiButton>
         <span v-if="zoomPercent !== 100" data-pdf-zoom-readout class="text-xs text-ui-text-muted tabular-nums">{{ zoomPercent }}%</span>
-        <span aria-live="polite" class="sr-only">{{ t('files.pdfPage', { page: pageNumber, total: pdf.numPages }) }}</span>
+        <span :id="pageStatusId" aria-live="polite" class="sr-only">{{ t('files.pdfPage', { page: pageNumber, total: pdf.numPages }) }}</span>
       </div>
       <div class="relative min-h-0 flex-1">
         <div ref="viewport" class="absolute inset-0 overflow-auto p-3 [scrollbar-gutter:stable]">
