@@ -3396,17 +3396,33 @@
     "removeTitle": "Remove /{command}?",
     "removeHint": "The snippet will no longer appear in the composer. Existing drafts are unchanged.",
     "errors": {
+      "limit": "You can save up to 500 prompt snippets.",
       "command": "Enter a command name.",
+      "commandTooLong": "Use 48 characters or fewer for the command name.",
       "commandInvalid": "Use one word without spaces or slashes.",
       "commandReserved": "This command is reserved by DeskFleet.",
       "commandDuplicate": "Another prompt snippet already uses this command.",
-      "content": "Enter the prompt text."
+      "descriptionTooLong": "Use 160 characters or fewer for the description.",
+      "content": "Enter the prompt text.",
+      "contentTooLong": "Prompt text must be 100 KB or smaller."
     },
     "sync": {
       "syncing": "Syncing with your DeskFleet account…",
       "synced": "Synced with your DeskFleet account.",
+      "conflict": "Resolve conflicting changes below to finish syncing.",
       "error": "Could not sync with your DeskFleet account. Changes are saved on this device.",
       "retry": "Retry"
+    },
+    "conflicts": {
+      "title": "Resolve conflicting prompt snippets",
+      "description": "These prompt snippets were changed on another device before this device synced. Choose which version to keep.",
+      "thisDevice": "This device",
+      "cloudAccount": "Account copy",
+      "deleted": "Removed",
+      "keepLocal": "Keep mine",
+      "keepLocalNamed": "Keep mine for /{command}",
+      "useCloud": "Use account copy",
+      "useCloudNamed": "Use account copy for /{command}"
     }
   },
   "seasonalAppIcon": {

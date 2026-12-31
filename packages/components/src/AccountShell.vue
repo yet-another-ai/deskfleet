@@ -42,6 +42,7 @@ import { createFollowUpMachineResolver } from "./services/workspace-agent-follow
 import { useAppearanceStore } from "./stores/appearance.ts"
 import { machineBatteriesKey, useMachineBatteriesStore } from "./stores/machine-batteries.ts"
 import { useOutlineAudioStore } from "./stores/outline-audio.ts"
+import { promptSnippetsStoreKey, usePromptSnippetsStore } from "./stores/prompt-snippets.ts"
 import { platformClientKey } from "./composables/usePlatformClient.ts"
 import { incomingShareApiKey, useOptionalPluginService } from "./sdk/index.ts"
 
@@ -94,7 +95,10 @@ provide(accountSessionKey, session)
 const batteries = useMachineBatteriesStore()
 batteries.attachAccount(session)
 provide(machineBatteriesKey, batteries)
-const runtimes = createMachineRuntimes(props.host, session, useAppearanceStore(), useOutlineAudioStore(), batteries)
+const promptSnippets = usePromptSnippetsStore()
+promptSnippets.attachAccount(session)
+provide(promptSnippetsStoreKey, promptSnippets)
+const runtimes = createMachineRuntimes(props.host, session, useAppearanceStore(), useOutlineAudioStore(), batteries, promptSnippets)
 provide(machineRuntimesKey, runtimes)
 if (runtimes.workspaceAgentSummary) provide(workspaceAgentSummaryKey, runtimes.workspaceAgentSummary)
 const stopBeforeSignOut = session.onBeforeSignOut?.(async ({ serverUrl, userId }) => {

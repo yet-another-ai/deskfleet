@@ -1052,9 +1052,9 @@ test("reads and replaces the signed-in user's prompt snippets", async () => {
   const f = setup()
   f.responses.push(snapshot, { ...snapshot, revision: 3 })
   expect(await f.client.promptSnippets()).toEqual(snapshot)
-  expect(await f.client.updatePromptSnippets(snippets)).toEqual({ ...snapshot, revision: 3 })
+  expect(await f.client.updatePromptSnippets(snippets, 2)).toEqual({ ...snapshot, revision: 3 })
   await expectRequest(f.fetch, 1, "https://fleet.example/api/me/prompt-snippets", { method: "GET" })
-  await expectRequest(f.fetch, 2, "https://fleet.example/api/me/prompt-snippets", { method: "PUT", body: JSON.stringify({ snippets }) })
+  await expectRequest(f.fetch, 2, "https://fleet.example/api/me/prompt-snippets", { method: "PUT", body: JSON.stringify({ snippets, expectedRevision: 2 }) })
 })
 
 test("GitHub pull-request lookup keeps fork identity and branch punctuation in query values", async () => {

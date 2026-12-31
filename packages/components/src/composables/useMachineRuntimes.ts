@@ -23,6 +23,7 @@ import { useAgentSessionsStore } from "../stores/agent-sessions.ts"
 import { useFleetStore } from "../stores/fleet.ts"
 import { useTerminalsStore } from "../stores/terminals.ts"
 import { machineBatteriesKey, type MachineBatteriesStore } from "../stores/machine-batteries.ts"
+import { promptSnippetsStoreKey, type PromptSnippetsStore } from "../stores/prompt-snippets.ts"
 import { installErrorReporting } from "../services/error-reporting.ts"
 
 export interface MachineRuntime {
@@ -54,6 +55,7 @@ export function createMachineRuntimes(
   appearance: ReturnType<typeof useAppearanceStore>,
   outlineAudio: ReturnType<typeof useOutlineAudioStore>,
   batteries: MachineBatteriesStore,
+  promptSnippets?: PromptSnippetsStore,
 ): MachineRuntimes {
   const uiShell = getActiveUiShell()
   const canUseWorkspaceAgent = host.platform !== "web" || host.remoteWorkspaceAgent === true
@@ -151,6 +153,7 @@ export function createMachineRuntimes(
           .provide(machineRuntimesKey, runtimes)
           .provide(workspaceAgentSummaryKey, workspaceAgentSummary)
           .provide(machineBatteriesKey, batteries)
+        if (promptSnippets) app.provide(promptSnippetsStoreKey, promptSnippets)
         if (uiShell) provideUiShell(app, uiShell)
         return app
       }

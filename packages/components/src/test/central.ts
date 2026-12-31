@@ -1,4 +1,5 @@
 import { adminPlanQuotasFixture, creditRatesFixture, planCatalogFixture, quotaFixture } from "./plan-quotas.ts"
+import { CentralRequestError } from "@deskfleet/client/request-diagnostics"
 import { vi } from "vitest"
 import type { CreditRates, HostedPlan, PlanQuota, TrialSettings } from "@deskfleet/client/billing"
 import type { AdminPlanQuota } from "@deskfleet/client/central"
@@ -108,7 +109,20 @@ export function fakeCentral(options: FakeCentralOptions = {}) {
       revision: state.promptSnippetsRevision,
       updatedAt: state.promptSnippetsRevision ? "2026-12-19T00:00:00.000Z" : null,
     })),
-    updatePromptSnippets: vi.fn<CentralApi["updatePromptSnippets"]>(async snippets => {
+    updatePromptSnippets: vi.fn<CentralApi["updatePromptSnippets"]>(async (snippets, expectedRevision) => {
+      if (expectedRevision !== state.promptSnippetsRevision) {
+        throw new CentralRequestError("cloud sync revision mismatch", {
+          method: "PUT",
+          route: "/api/me/prompt-snippets",
+          elapsedMs: 1,
+          causes: [],
+          kind: "http",
+          transport: "browser_fetch",
+          phase: "fetch",
+          status: 409,
+          apiErrorCode: "conflict",
+        })
+      }
       state.promptSnippets = snippets.map(snippet => ({ ...snippet }))
       state.promptSnippetsRevision += 1
       return {
