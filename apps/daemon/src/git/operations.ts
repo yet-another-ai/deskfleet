@@ -1,6 +1,7 @@
 import { realpath, unlink } from "node:fs/promises"
 import { isAbsolute, resolve } from "node:path"
 import {
+  GIT_CONFLICTS_UNRESOLVED_CODE,
   GIT_WORKSPACE_UNTRUSTED_CODE,
   type GitAbortRequest,
   type GitAbortResult,
@@ -27,7 +28,16 @@ const HOOK_TIMEOUT_MS = 55_000
 const MAX_STAGE_PATHS = 2_000
 const PATH_CHUNK_SIZE = 200
 
+export interface GitWriteTrust {
+  allowWrite: boolean
+  allowHooks: boolean
+}
+
 type CommandError = Error & { stdout?: string; stderr?: string; code?: string | number; signal?: string }
+
+function normalizeWriteTrust(trust: boolean | GitWriteTrust): GitWriteTrust {
+  return typeof trust === "boolean" ? { allowWrite: trust, allowHooks: trust } : trust
+}
 
 function formatGitFailure(command: string, reason: unknown): Error {
   if (reason instanceof GitPolicyError || reason instanceof GitTimeoutError) return reason
@@ -92,6 +102,29 @@ function isSubmodulePorcelainEntry(porcelain: string, targetPath: string): boole
     if (header[2]?.startsWith("S") || header.slice(3, 7).includes("160000")) return true
   }
   return false
+}
+
+async function unmergedPaths(root: string): Promise<string[]> {
+  const output = await executeGit(["-C", root, "ls-files", "-u", "-z"], {
+    optionalLocks: false,
+    literalPaths: true,
+    timeout: WRITE_TIMEOUT_MS,
+  })
+  const paths = new Set<string>()
+  for (const entry of output.stdout.split("\0")) {
+    if (!entry) continue
+    const tab = entry.indexOf("\t")
+    const path = tab >= 0 ? entry.slice(tab + 1) : ""
+    if (path) paths.add(path)
+  }
+  return [...paths]
+}
+
+async function assertNoUnmergedConflicts(root: string, action: "staging all changes" | "committing"): Promise<void> {
+  const conflicts = await unmergedPaths(root)
+  if (!conflicts.length) return
+  const preview = conflicts.slice(0, 3).join(", ") + (conflicts.length > 3 ? ", …" : "")
+  throw new Error(`${GIT_CONFLICTS_UNRESOLVED_CODE}: Resolve merge conflicts before ${action} (${preview}).`)
 }
 
 export function parseExpectedCheckout(value: unknown): GitCheckout | undefined {
@@ -164,6 +197,7 @@ export class GitOperations {
       try {
         await checkCheckout(root, request.expectedCheckout)
         if (request.all) {
+          await assertNoUnmergedConflicts(root, "staging all changes")
           await runWrite(root, ["add", "-A"])
         } else {
           for (let offset = 0; offset < files!.length; offset += PATH_CHUNK_SIZE) {
@@ -202,8 +236,9 @@ export class GitOperations {
     })
   }
 
-  async commit(request: GitCommitRequest, sessionDirectories: string[], workspaceTrusted: boolean): Promise<GitCommitResult> {
-    if (!workspaceTrusted) {
+  async commit(request: GitCommitRequest, sessionDirectories: string[], trust: boolean | GitWriteTrust): Promise<GitCommitResult> {
+    const policy = normalizeWriteTrust(trust)
+    if (!policy.allowWrite) {
       throw new Error(`${GIT_WORKSPACE_UNTRUSTED_CODE}: Trust this workspace in workspace settings before committing with local Git hooks.`)
     }
     const message = request.message.replace(/\r\n/gu, "\n")
@@ -212,10 +247,11 @@ export class GitOperations {
     return this.#serialize(root, async () => {
       try {
         await checkCheckout(root, request.expectedCheckout)
+        await assertNoUnmergedConflicts(root, "committing")
         const args = ["commit", ...(request.amend ? ["--amend"] : []), "-F", "-"]
         const result = await runWrite(root, args, {
           input: message,
-          allowHooks: true,
+          allowHooks: policy.allowHooks,
           timeout: HOOK_TIMEOUT_MS,
           literalPaths: false,
         })
@@ -229,8 +265,9 @@ export class GitOperations {
     })
   }
 
-  async push(request: GitPushRequest, sessionDirectories: string[], workspaceTrusted: boolean): Promise<GitPushResult> {
-    if (!workspaceTrusted) {
+  async push(request: GitPushRequest, sessionDirectories: string[], trust: boolean | GitWriteTrust): Promise<GitPushResult> {
+    const policy = normalizeWriteTrust(trust)
+    if (!policy.allowWrite) {
       throw new Error(`${GIT_WORKSPACE_UNTRUSTED_CODE}: Trust this workspace in workspace settings before pushing with local Git hooks.`)
     }
     const root = await this.#resolveRoot(request.repositoryId, sessionDirectories)
@@ -251,7 +288,7 @@ export class GitOperations {
         const args = ["push", ...(setUpstream ? ["-u"] : []), "--", remote, refspec]
         await checkCheckout(root, request.expectedCheckout)
         const result = await runWrite(root, args, {
-          allowHooks: true,
+          allowHooks: policy.allowHooks,
           timeout: HOOK_TIMEOUT_MS,
           literalPaths: false,
         })

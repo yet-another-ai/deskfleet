@@ -139,7 +139,9 @@ export async function executeGit(args: string[], options: GitExecutionOptions = 
     }
 
     const invocation = args.slice()
-    if (command === "diff") invocation.splice(3, 0, "--no-ext-diff", "--no-textconv")
+    if (command === "diff" || command === "show" || command === "log") {
+      invocation.splice(3, 0, "--no-ext-diff", "--no-textconv")
+    }
     // A per-submodule fetch/push setting can override submodule.recurse=false. Avoid
     // contacting targets that have not passed the remote policy inspection above.
     if (command === "fetch") invocation.splice(invocation.indexOf("--", 3), 0, "--no-recurse-submodules")

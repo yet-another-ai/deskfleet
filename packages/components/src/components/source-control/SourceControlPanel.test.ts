@@ -124,11 +124,13 @@ let unmount: (() => void) | undefined
 let pinia: ReturnType<typeof createPinia> | undefined
 const initialStatus = statusSnapshot.value
 
+const defaultWorkspace = { id: "ws-1", name: "Demo", trusted: false, directories: [{ path: "/repo" }] }
+
 beforeEach(() => {
   window.localStorage.clear()
   pinia = createPinia()
   context.value.session.id = "30"
-  context.value.workspace.trusted = false
+  context.value.workspace = { ...defaultWorkspace }
   statusSnapshot.value = initialStatus
   service.sessions["30"] = agentSnapshot().session
   vi.clearAllMocks()
@@ -923,3 +925,180 @@ for (const { file, steps } of quintTraces<UiGitStep>("ui_git")) {
     }
   })
 }
+
+test("isolates merge conflicts, blocks Stage All & Commit while conflicts exist, and allows single-file conflict staging", async () => {
+  statusSnapshot.value = {
+    ...statusSnapshot.value,
+    workspaceTrusted: true,
+    repositories: [{
+      ...statusSnapshot.value.repositories[0]!,
+      operationState: "merge",
+      changes: [
+        { path: "conflict.ts", kind: "unstaged", status: "conflicted", additions: null, deletions: null },
+        { path: "unstaged.ts", kind: "unstaged", status: "modified", additions: 2, deletions: 1 },
+      ],
+    }],
+  }
+
+  const wrapper = mount(SourceControlPanel, { attachTo: document.body, global: { plugins: [pinia!, i18n] } })
+  unmount = () => wrapper.unmount()
+  await flushPromises()
+
+  // Conflicted file is isolated in its own group without group-stage control.
+  const conflictGroup = wrapper.get('[data-sc-group="conflicted"]')
+  expect(conflictGroup.find('[data-sc-file="conflict.ts"]').exists()).toBe(true)
+  expect(conflictGroup.find("[data-sc-stage-group]").exists()).toBe(false)
+  expect(conflictGroup.find("[data-sc-stage-file]").exists()).toBe(true)
+
+  // Commit button and Ctrl+Enter are blocked while conflicts exist.
+  expect(wrapper.find("[data-sc-conflicts-banner]").exists()).toBe(true)
+  await wrapper.get("[data-sc-commit-input]").setValue("attempt conflicted commit")
+  expect(wrapper.get<HTMLButtonElement>("[data-sc-commit-submit]").element.disabled).toBe(true)
+  expect(wrapper.get("[data-sc-commit-submit]").text()).toBe("Commit")
+  await wrapper.get("[data-sc-commit-input]").trigger("keydown", { key: "Enter", ctrlKey: true })
+  await flushPromises()
+  expect(service.gitCommit).not.toHaveBeenCalled()
+  expect(service.gitStage).not.toHaveBeenCalled()
+
+  // Single-file staging on a resolved conflict stages only that path.
+  await conflictGroup.get('[data-sc-file="conflict.ts"] [data-sc-stage-file]').trigger("click")
+  await flushPromises()
+  expect(service.gitStage).toHaveBeenCalledWith({
+    sessionId: "30",
+    repositoryId: "repo-1",
+    expectedCheckout: { branch: "main", head: "1".repeat(40) },
+    paths: ["conflict.ts"],
+  })
+
+  // Resolving all conflicts to match HEAD ("ours", stagedCount=0) during an active merge
+  // enables committing the merge directly without running git add -A on unrelated unstaged files,
+  // and keeps Amend disabled during the active merge.
+  service.gitStage.mockClear()
+  statusSnapshot.value = {
+    ...statusSnapshot.value,
+    workspaceTrusted: true,
+    repositories: [{
+      ...statusSnapshot.value.repositories[0]!,
+      operationState: "merge",
+      changes: [
+        { path: "unrelated-unstaged.ts", kind: "unstaged", status: "modified", additions: 1, deletions: 0 },
+      ],
+    }],
+  }
+  await wrapper.get('button[aria-label="Refresh Git changes"]').trigger("click")
+  await flushPromises()
+  expect(wrapper.get("[data-sc-amend-checkbox]").attributes("disabled")).toBeDefined()
+  expect(wrapper.get("[data-sc-commit-submit]").text()).toBe("Commit")
+  expect(wrapper.get<HTMLButtonElement>("[data-sc-commit-submit]").element.disabled).toBe(false)
+  await wrapper.get("form").trigger("submit")
+  await flushPromises()
+  expect(service.gitStage).not.toHaveBeenCalled()
+  expect(service.gitCommit).toHaveBeenCalledWith({
+    sessionId: "30",
+    repositoryId: "repo-1",
+    expectedCheckout: { branch: "main", head: "1".repeat(40) },
+    message: "attempt conflicted commit",
+  })
+})
+
+test("workspace-less directory sessions commit directly without workspace trust deadlock", async () => {
+  ;(context.value as { workspace?: typeof defaultWorkspace }).workspace = undefined
+  fleet.findWorkspace.mockReturnValueOnce(null as unknown as ReturnType<typeof fleet.findWorkspace>)
+  statusSnapshot.value = {
+    ...statusSnapshot.value,
+    workspaceTrusted: false,
+    repositories: [{
+      ...statusSnapshot.value.repositories[0]!,
+      changes: [
+        { path: "staged.ts", kind: "staged", status: "modified", additions: 3, deletions: 1 },
+      ],
+    }],
+  }
+
+  const wrapper = mount(SourceControlPanel, { attachTo: document.body, global: { plugins: [pinia!, i18n] } })
+  unmount = () => wrapper.unmount()
+  await flushPromises()
+
+  expect(wrapper.find("[data-sc-untrusted-banner]").exists()).toBe(true)
+  expect(wrapper.find("[data-sc-trust-button]").exists()).toBe(false)
+  await wrapper.get("[data-sc-commit-input]").setValue("feat: directory commit")
+  await wrapper.get("form").trigger("submit")
+  await flushPromises()
+  expect(service.gitCommit).toHaveBeenCalledWith(expect.objectContaining({ message: "feat: directory commit" }))
+})
+
+test("trusted workspace session with external checkout and non-Git folder shows per-repo hook banner without trust modal loop", async () => {
+  context.value.workspace = {
+    id: "ws-1",
+    name: "Demo",
+    trusted: true,
+    directories: [{ path: "/repo" }, { path: "/notes" }],
+  }
+  statusSnapshot.value = {
+    sessionId: "30",
+    workspaceTrusted: true,
+    directories: [
+      { path: "/external", repositoryId: "repo-ext" },
+      { path: "/repo", repositoryId: "repo-1" },
+      { path: "/notes", repositoryId: null },
+    ],
+    repositories: [
+      {
+        id: "repo-ext",
+        root: "/external",
+        branch: "main",
+        head: "1".repeat(40),
+        upstream: "origin/main",
+        ahead: 1,
+        behind: 0,
+        operationState: null,
+        hooksTrusted: false,
+        changes: [
+          { path: "ext.ts", kind: "staged", status: "modified", additions: 1, deletions: 0 },
+        ],
+      },
+      {
+        ...statusSnapshot.value.repositories[0]!,
+        hooksTrusted: true,
+      },
+    ],
+  }
+
+  const wrapper = mount(SourceControlPanel, { attachTo: document.body, global: { plugins: [pinia!, i18n] } })
+  unmount = () => wrapper.unmount()
+  await flushPromises()
+
+  // External checkout inside an already-trusted Workspace shows the hookless banner without [Trust]
+  // and commits/pushes directly without re-opening the "Trust this workspace?" dialog.
+  expect(wrapper.find("[data-sc-untrusted-banner]").exists()).toBe(true)
+  expect(wrapper.get("[data-sc-untrusted-banner]").text()).toContain(
+    "Local Git hooks are disabled for repositories outside a trusted workspace.",
+  )
+  expect(wrapper.find("[data-sc-trust-button]").exists()).toBe(false)
+
+  await wrapper.get("[data-sc-commit-input]").setValue("feat: external checkout commit")
+  await wrapper.get("form").trigger("submit")
+  await flushPromises()
+  expect(fleet.updateWorkspace).not.toHaveBeenCalled()
+  expect(document.body.textContent).not.toContain("Trust this workspace?")
+  expect(service.gitCommit).toHaveBeenCalledWith({
+    sessionId: "30",
+    repositoryId: "repo-ext",
+    expectedCheckout: { branch: "main", head: "1".repeat(40) },
+    message: "feat: external checkout commit",
+  })
+
+  await wrapper.get("[data-sc-push-button]").trigger("click")
+  await flushPromises()
+  expect(fleet.updateWorkspace).not.toHaveBeenCalled()
+  expect(service.gitPush).toHaveBeenCalledWith({
+    sessionId: "30",
+    repositoryId: "repo-ext",
+    expectedCheckout: { branch: "main", head: "1".repeat(40) },
+  })
+
+  // Switching to the trusted Workspace repository hides the hookless banner.
+  await wrapper.get("[data-sc-repo-select]").setValue("repo-1")
+  await flushPromises()
+  expect(wrapper.find("[data-sc-untrusted-banner]").exists()).toBe(false)
+})

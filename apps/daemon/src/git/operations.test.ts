@@ -5,7 +5,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test, { type TestContext } from "node:test"
 import { promisify } from "node:util"
-import { GIT_WORKSPACE_UNTRUSTED_CODE } from "@deskfleet/protocol/git"
+import { GIT_CONFLICTS_UNRESOLVED_CODE, GIT_WORKSPACE_UNTRUSTED_CODE } from "@deskfleet/protocol/git"
 import { GitInspection } from "./inspection.ts"
 import { GitOperations } from "./operations.ts"
 
@@ -305,4 +305,74 @@ test("discard reverts unstaged edits, safely unlinks untracked entries, blocks s
   const afterAbort = (await inspection.status("1", [root], true)).repositories[0]!
   assert.equal(afterAbort.operationState, null)
   assert.equal(afterAbort.changes.some(c => c.status === "conflicted"), false)
+})
+
+test("blocks bulk-stage and commit on unresolved merge conflicts while allowing single-file resolution", async context => {
+  const root = await fixture(context)
+  await initRepo(root)
+  const inspection = new GitInspection()
+  const ops = new GitOperations(inspection)
+  const repoId = (await inspection.status("1", [root], true)).repositories[0]!.id
+
+  await git(root, "checkout", "-b", "incoming")
+  await writeFile(join(root, "source.txt"), "incoming line\n")
+  await git(root, "commit", "-am", "incoming change")
+
+  await git(root, "checkout", "main")
+  await writeFile(join(root, "source.txt"), "main line\n")
+  await git(root, "commit", "-am", "main change")
+
+  await assert.rejects(git(root, "merge", "--no-commit", "incoming"))
+  await writeFile(join(root, "notes.txt"), "extra unstaged\n")
+
+  await assert.rejects(
+    ops.stage({ sessionId: "1", repositoryId: repoId, all: true }, [root]),
+    new RegExp(GIT_CONFLICTS_UNRESOLVED_CODE),
+  )
+  await assert.rejects(
+    ops.commit({ sessionId: "1", repositoryId: repoId, message: "should block" }, [root], true),
+    new RegExp(GIT_CONFLICTS_UNRESOLVED_CODE),
+  )
+
+  // Resolve file manually, stage that single file, and commit cleanly.
+  await rm(join(root, "notes.txt"), { force: true })
+  await writeFile(join(root, "source.txt"), "resolved cleanly\n")
+  await ops.stage({ sessionId: "1", repositoryId: repoId, paths: ["source.txt"] }, [root])
+  const committed = await ops.commit({ sessionId: "1", repositoryId: repoId, message: "merge: resolve source.txt" }, [root], true)
+  assert.equal(committed.summary, "merge: resolve source.txt")
+  assert.equal(await git(root, "show", "HEAD:source.txt"), "resolved cleanly")
+})
+
+test("hookless trust policy commits and pushes without executing local Git hooks", async context => {
+  const base = await fixture(context)
+  const root = join(base, "repo")
+  const remote = join(base, "remote.git")
+  await initRepo(root)
+  await mkdir(remote, { recursive: true })
+  await git(remote, "init", "--bare", "--initial-branch=main")
+  await git(root, "remote", "add", "origin", remote)
+
+  const preCommitMarker = join(base, "pre-commit-ran.txt").replace(/\\/gu, "/")
+  const prePushMarker = join(base, "pre-push-ran.txt").replace(/\\/gu, "/")
+  await writeFile(join(root, ".git", "hooks", "pre-commit"), `#!/bin/sh\necho "bad" > "${preCommitMarker}"\nexit 1\n`)
+  await writeFile(join(root, ".git", "hooks", "pre-push"), `#!/bin/sh\necho "bad" > "${prePushMarker}"\nexit 1\n`)
+  await chmod(join(root, ".git", "hooks", "pre-commit"), 0o755)
+  await chmod(join(root, ".git", "hooks", "pre-push"), 0o755)
+
+  const inspection = new GitInspection()
+  const ops = new GitOperations(inspection)
+  const repoId = (await inspection.status("1", [root], true)).repositories[0]!.id
+
+  await writeFile(join(root, "source.txt"), "directory session edit\n")
+  await ops.stage({ sessionId: "1", repositoryId: repoId, paths: ["source.txt"] }, [root])
+
+  const hookless = { allowWrite: true, allowHooks: false }
+  const committed = await ops.commit({ sessionId: "1", repositoryId: repoId, message: "feat: hookless commit" }, [root], hookless)
+  assert.equal(committed.summary, "feat: hookless commit")
+  const pushed = await ops.push({ sessionId: "1", repositoryId: repoId }, [root], hookless)
+  assert.equal(pushed.branch, "main")
+
+  await assert.rejects(lstat(join(base, "pre-commit-ran.txt")), { code: "ENOENT" })
+  await assert.rejects(lstat(join(base, "pre-push-ran.txt")), { code: "ENOENT" })
+  assert.equal(await git(remote, "rev-parse", "main"), committed.oid)
 })
