@@ -458,7 +458,9 @@ the column headers. The preview shows up to 200 records and 50 columns and
 indicates when it shows part of the file.
 
 The PDF preview plugin registers with the Preview SDK and lazy-loads PDF.js
-to render one page at a time at the width of the preview.
+to render one page at a time at the width of the preview, with toolbar and
+debounced `Ctrl`/`Cmd`+wheel zoom controls and direct page-number jump
+navigation.
 Readers can move between pages, and screen readers can access text extracted
 from the current page. Password-protected files prompt the reader to open them
 in an external PDF reader. The worker, character maps, fallback fonts, color

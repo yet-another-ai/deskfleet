@@ -2716,6 +2716,7 @@
     "pdfPasswordRequired": "This PDF requires a password. Open it in a PDF reader to continue.",
     "pdfPreviousPage": "Previous page",
     "pdfNextPage": "Next page",
+    "pdfGoToPage": "Page number",
     "pdfPage": "Page {page} of {total}",
     "csvEmpty": "This CSV file is empty.",
     "csvPreviewLimit": "Showing the first {rows} rows and {columns} columns.",

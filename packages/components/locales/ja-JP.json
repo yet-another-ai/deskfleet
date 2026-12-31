@@ -2716,6 +2716,7 @@
     "pdfPasswordRequired": "この PDF にはパスワードが必要です。PDF リーダーで開いてください。",
     "pdfPreviousPage": "前のページ",
     "pdfNextPage": "次のページ",
+    "pdfGoToPage": "ページ番号",
     "pdfPage": "{total} ページ中 {page} ページ",
     "csvEmpty": "この CSV ファイルは空です。",
     "csvPreviewLimit": "先頭の {rows} 行と {columns} 列を表示しています。",
