@@ -3,6 +3,7 @@ import VueI18nPlugin from "@intlify/unplugin-vue-i18n/vite"
 import vue from "@vitejs/plugin-vue"
 import UnoCSS from "unocss/vite"
 import { defineConfig } from "vite"
+import { htmlPreviewAsset } from "@deskfleet/components/build/html-preview-asset.ts"
 import { pdfjsAssets } from "@deskfleet/components/build/pdfjs-assets.ts"
 import { clientCodeSplitting, tresTemplateCompilerOptions } from "@deskfleet/components/chunking.ts"
 import { injectRendererContentSecurityPolicy } from "./src/shared/renderer-csp.ts"
@@ -14,6 +15,7 @@ export default defineConfig(({ command }) => {
     base: "./",
     root: resolve(import.meta.dirname, "src/renderer"),
     plugins: [
+      htmlPreviewAsset(),
       pdfjsAssets(),
       {
         name: "deskfleet-renderer-content-security-policy",
@@ -24,10 +26,8 @@ export default defineConfig(({ command }) => {
         },
         transformIndexHtml: {
           order: "pre",
-          handler: (html, ctx) =>
-            ctx.path === "/html-preview.html"
-              ? html
-              : injectRendererContentSecurityPolicy(html, command === "build", statsigEnabled, sentryDsn),
+          handler: html =>
+            injectRendererContentSecurityPolicy(html, command === "build", statsigEnabled, sentryDsn),
         },
       },
       UnoCSS({ configFile: resolve(import.meta.dirname, "../../packages/components/uno.config.ts") }),

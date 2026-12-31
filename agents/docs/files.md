@@ -420,10 +420,13 @@ Text previews highlight the whole line for
 separators remain filename characters. Invalid or unavailable line numbers do
 not select another line.
 HTML `.html` and `.htm` files open in the syntax-highlighted source view first
-and offer a toggle into a sandboxed `<iframe src="./html-preview.html">` preview
-(`sandbox="allow-scripts allow-forms"`, without `allow-same-origin`) that replaces
-its location with an opaque-origin Blob document inside its own policy container,
-so inline scripts run without inheriting the host renderer's `script-src` policy.
+and offer a toggle into a sandboxed `<iframe :src="\`\${BASE_URL}html-preview.html\`">`
+preview (`sandbox="allow-scripts allow-forms"`, without `allow-same-origin`)
+emitted by the shared `htmlPreviewAsset()` Vite plugin. Updates render inside an
+inner sandboxed `#stage` iframe navigated to opaque-origin Blob documents in its
+own policy container, revoking each Blob URL immediately on load or replacement
+while allowing inline scripts to run without inheriting the host renderer's
+`script-src` policy.
 Other authorized files can be opened locally or downloaded from that tab or dialog.
 
 Markdown `.md` and `.markdown` files open in the rendered preview first and offer a

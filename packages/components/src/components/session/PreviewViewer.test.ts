@@ -4,6 +4,7 @@ import { parseRendererWindowHash } from "@deskfleet/client/session-window"
 import { flushPromises, mount } from "@vue/test-utils"
 import { createPinia } from "pinia"
 import { afterEach, expect, test, vi } from "vitest"
+import { HTML_PREVIEW_DOCUMENT } from "../../build/html-preview-asset.ts"
 import { i18n } from "../../i18n/index.ts"
 import { router } from "../../router/index.ts"
 import PreviewViewer from "./PreviewViewer.vue"
@@ -126,4 +127,118 @@ test("masks the HTML preview iframe during splitter drags", async () => {
   expect(view.get("iframe[data-html-preview]").classes()).not.toContain("pointer-events-none")
   sash.remove()
   view.unmount()
+})
+
+test("updates HTML previews in place on text and data-URL changes without remounting the outer frame", async () => {
+  const view = mount(PreviewViewer, {
+    attachTo: document.body,
+    props: {
+      filename: "report.html",
+      title: "Draft 1",
+      text: "<h1>Initial</h1>",
+      mimeType: "text/html",
+      mode: "tab",
+      source: { sessionId: "s-1", itemId: "item-1" },
+    },
+    global: { plugins: [createPinia(), router, i18n] },
+  })
+  await flushPromises()
+  await view.get('[data-preview-action="preview-html"]').trigger("click")
+  await flushPromises()
+
+  const frame = view.get("iframe[data-html-preview]")
+  const initialElement = frame.element
+  const postMessage = vi.fn()
+  Object.defineProperty(initialElement, "contentWindow", { value: { postMessage }, configurable: true })
+  await frame.trigger("load")
+  expect(postMessage).toHaveBeenCalledExactlyOnceWith({ html: "<h1>Initial</h1>" }, "*")
+
+  // Updating text + title keeps the HTML preview lens active without remounting the outer shell.
+  await view.setProps({ text: "<h1>Updated text</h1>", title: "Draft 2" })
+  await flushPromises()
+  expect(view.get("iframe[data-html-preview]").element).toBe(initialElement)
+  expect(postMessage).toHaveBeenCalledTimes(2)
+  expect(postMessage).toHaveBeenLastCalledWith({ html: "<h1>Updated text</h1>" }, "*")
+
+  // Non-HTML prop updates do not re-post unchanged HTML.
+  await view.setProps({ title: "Final Report" })
+  await flushPromises()
+  expect(postMessage).toHaveBeenCalledTimes(2)
+
+  // Updating a data:text/html URL also updates in place without resetting back to Source.
+  await view.setProps({
+    text: undefined,
+    content: "data:text/html;charset=utf-8,%3Ch1%3EFrom%20Data%20URL%3C%2Fh1%3E",
+  })
+  await flushPromises()
+  expect(view.get("iframe[data-html-preview]").element).toBe(initialElement)
+  expect(postMessage).toHaveBeenCalledTimes(3)
+  expect(postMessage).toHaveBeenLastCalledWith({ html: "<h1>From Data URL</h1>" }, "*")
+
+  // If the outer iframe reloads (e.g. Dockview panel reparenting), onLoad re-hydrates the frame.
+  await frame.trigger("load")
+  expect(postMessage).toHaveBeenCalledTimes(4)
+  expect(postMessage).toHaveBeenLastCalledWith({ html: "<h1>From Data URL</h1>" }, "*")
+
+  // Switching to a different preview item resets back to the format's default ("source") view.
+  await view.setProps({ source: { sessionId: "s-1", itemId: "item-2" }, content: undefined, text: "<h1>Other</h1>" })
+  await flushPromises()
+  expect(view.find("iframe[data-html-preview]").exists()).toBe(false)
+  view.unmount()
+})
+
+test("shared html-preview.html shell rejects untrusted senders, navigates #stage to blob URLs, and revokes Blob URLs on replacement and load", () => {
+  const parsed = new DOMParser().parseFromString(HTML_PREVIEW_DOCUMENT, "text/html")
+  const stageTemplate = parsed.getElementById("stage") as HTMLIFrameElement | null
+  expect(stageTemplate?.getAttribute("sandbox")).toBe("allow-scripts allow-forms")
+
+  const hostContainer = document.createElement("div")
+  const stage = document.createElement("iframe")
+  stage.id = "stage"
+  stage.setAttribute("sandbox", stageTemplate?.getAttribute("sandbox") ?? "")
+  hostContainer.appendChild(stage)
+  document.body.appendChild(hostContainer)
+
+  const listeners: { type: string; fn: EventListener }[] = []
+  const origAdd = window.addEventListener.bind(window)
+  vi.spyOn(window, "addEventListener").mockImplementation(((type: string, listener: EventListenerOrEventListenerObject, options?: boolean | AddEventListenerOptions) => {
+    if (typeof listener === "function") listeners.push({ type, fn: listener })
+    origAdd(type, listener, options)
+  }) as typeof window.addEventListener)
+
+  let blobCounter = 0
+  const createSpy = vi.spyOn(URL, "createObjectURL").mockImplementation(() => `blob:null/preview-${++blobCounter}`)
+  const revokeSpy = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {})
+
+  try {
+    const scriptCode = parsed.querySelector("script")?.textContent ?? ""
+    new Function(scriptCode)()
+
+    // Ignore messages from non-parent sources or malformed payloads.
+    window.dispatchEvent(new MessageEvent("message", { data: { html: "<h1>Spoof</h1>" }, source: null }))
+    window.dispatchEvent(new MessageEvent("message", { data: { html: 123 }, source: window.parent }))
+    expect(createSpy).not.toHaveBeenCalled()
+
+    // First parent message creates blob:null/preview-1 and navigates #stage.
+    window.dispatchEvent(new MessageEvent("message", { data: { html: "<h1>First</h1>" }, source: window.parent }))
+    expect(createSpy).toHaveBeenCalledTimes(1)
+    expect(stage.getAttribute("src")).toBe("blob:null/preview-1")
+    expect(revokeSpy).not.toHaveBeenCalled()
+
+    // Superseding parent message before #stage finishes loading revokes preview-1 immediately.
+    window.dispatchEvent(new MessageEvent("message", { data: { html: "<h1>Second</h1>" }, source: window.parent }))
+    expect(createSpy).toHaveBeenCalledTimes(2)
+    expect(revokeSpy).toHaveBeenCalledExactlyOnceWith("blob:null/preview-1")
+    expect(stage.getAttribute("src")).toBe("blob:null/preview-2")
+
+    // Once #stage finishes loading, preview-2 is revoked immediately and pagehide does not double-revoke.
+    stage.dispatchEvent(new Event("load"))
+    expect(revokeSpy).toHaveBeenCalledTimes(2)
+    expect(revokeSpy).toHaveBeenLastCalledWith("blob:null/preview-2")
+    window.dispatchEvent(new Event("pagehide"))
+    expect(revokeSpy).toHaveBeenCalledTimes(2)
+  } finally {
+    for (const { type, fn } of listeners) window.removeEventListener(type, fn)
+    hostContainer.remove()
+  }
 })

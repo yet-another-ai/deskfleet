@@ -46,6 +46,7 @@ import { copyClipboardText, UiMenuItem, UiMenuSeparator } from "../common/ui-men
 import CodeSourcePreview from "./CodeSourcePreview.vue"
 import ColorPickerLoupe from "./ColorPickerLoupe.vue"
 import CsvPreview from "./CsvPreview.vue"
+import HtmlPreview from "./HtmlPreview.vue"
 import ImagePreview from "./ImagePreview.vue"
 import MarkdownPreview from "./MarkdownPreview.vue"
 import PreviewToolbar from "./PreviewToolbar.vue"
@@ -151,11 +152,20 @@ function dismissOpenMenus(): void {
   // and other window key handlers would treat that as a real dismiss.
   document.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true }))
 }
-let htmlPreviewSent = false
 let loadGeneration = 0
 let disposed = false
 
 provide(registerPreviewActionsKey, actions => { registeredActions.value = actions })
+
+const request = computed<FileResourceRequest | undefined>(() => {
+  if (props.resourceRequest) return { ...props.resourceRequest, target: { ...props.resourceRequest.target } }
+  return isLocalResource.value && resourceContext.value && props.content
+    ? { ...resourceContext.value, target: { ...resourceContext.value.target }, uri: props.content }
+    : undefined
+})
+const nonDataContent = computed(() =>
+  props.content && /^data:/iu.test(props.content) ? undefined : props.content,
+)
 
 const resolvedName = computed(() => loadedName.value ?? props.filename)
 const resolvedMime = computed(() => loadedMime.value ?? props.mimeType)
@@ -202,8 +212,17 @@ function ensureBlobUrl(): string | undefined {
   return generatedBlobUrl.value
 }
 
-watch([() => props.content, () => props.text, () => props.kind, () => props.filename, format], () => {
-  htmlPreviewSent = false
+watch([
+  nonDataContent,
+  () => props.basePath,
+  () => request.value?.uri,
+  () => props.kind,
+  () => props.filename,
+  () => props.source?.sessionId,
+  () => props.source?.entryId,
+  () => props.source?.itemId,
+  format,
+], () => {
   requestedLayout.value = undefined
   pinnedLine.value = props.requestedLines?.start
   blockCommentRanges.value = []
@@ -213,7 +232,6 @@ watch(availableViews, views => {
   if (!views.includes(activeView.value)) activeView.value = resolveInitialView(views, Boolean(props.requestedLines))
 })
 watch(activeView, view => {
-  htmlPreviewSent = false
   if ((URL_VIEWS.has(view) || resolvePreviewContribution(view, uiShell)?.format.payload === "url") && !isLocalResource.value) ensureBlobUrl()
 }, { immediate: true })
 
@@ -261,12 +279,6 @@ async function toggleFullscreen(): Promise<void> {
   }
   fallbackFullscreen.value = true
 }
-const request = computed<FileResourceRequest | undefined>(() => {
-  if (props.resourceRequest) return { ...props.resourceRequest, target: { ...props.resourceRequest.target } }
-  return isLocalResource.value && resourceContext.value && props.content
-    ? { ...resourceContext.value, target: { ...resourceContext.value.target }, uri: props.content }
-    : undefined
-})
 const isLocalFile = computed(() => Boolean((loadedCanOpen.value ?? props.canOpen) && request.value))
 const canOpenResource = computed(() => Boolean(isLocalFile.value && filesApi.value?.openResource))
 const canRevealResource = computed(() => Boolean(isLocalFile.value && filesApi.value?.revealResource))
@@ -569,14 +581,6 @@ async function runAction(task: () => Promise<void>): Promise<void> {
   catch (reason) { if (!disposed && version === loadGeneration) actionError.value = reason instanceof Error ? reason.message : String(reason) }
 }
 
-function sendHtmlPreview(event: Event): void {
-  if (htmlPreviewSent || sourceText.value === undefined) return
-  const frame = event.currentTarget instanceof HTMLIFrameElement ? event.currentTarget : undefined
-  if (!frame?.contentWindow) return
-  htmlPreviewSent = true
-  frame.contentWindow.postMessage({ html: sourceText.value }, "*")
-}
-
 onBeforeUnmount(() => {
   disposed = true
   ++loadGeneration
@@ -672,10 +676,7 @@ onBeforeUnmount(() => {
           </template>
           <template v-else>
             <CodeSourcePreview v-if="activeView === 'source' && sourceText !== undefined" :content="sourceText" :filename="filename" :requested-lines="requestedLines" :compact="compact" :comment-target="activeCommentTarget" :comment-ranges="blockCommentRanges" :block-ranges="sourceBlockRanges" />
-            <div v-else-if="activeView === 'html' && sourceText !== undefined" class="relative min-h-0" :class="compact ? 'h-[60vh]' : 'flex-1'">
-              <iframe data-html-preview src="./html-preview.html" sandbox="allow-scripts allow-forms" :title="title" class="h-full w-full bg-white" :class="[compact ? 'rounded border border-ui-border' : 'border-0', iframeMasked && 'pointer-events-none']" @load="sendHtmlPreview" @focus="dismissOpenMenus" />
-              <div v-if="iframeMasked" class="absolute inset-0 z-10" aria-hidden="true" />
-            </div>
+            <HtmlPreview v-else-if="activeView === 'html' && sourceText !== undefined" :html="sourceText" :title="title" :compact="compact" :masked="iframeMasked" @focus="dismissOpenMenus" />
             <MarkdownPreview v-else-if="activeView === 'markdown' && sourceText !== undefined" data-markdown-preview :text="sourceText" :api="filesApi" :base-path="basePath" :compact="compact" :comment-target="markdownCommentTarget" @scroll="onPaneScroll" />
             <component
               :is="activePluginContribution.viewer"
