@@ -247,7 +247,7 @@ export class AgentChannel {
         this.#initialized = true
         this.#queue({ jsonrpc: "2.0", id, result: {
           protocolVersion: 1,
-          agentInfo: { name: "deskfleet", title: "DeskFleet", version: "0.39.4" },
+          agentInfo: { name: "deskfleet", title: "DeskFleet", version: "0.40.0" },
           agentCapabilities: { _meta: { deskfleet: { sessions: true, historyRestore: true, historyRanges: true, maxMessageBytes: AGENT_MESSAGE_BYTES } } },
           _meta: { deskfleet: { identity: this.#sessions.journal.identity } },
         } })
