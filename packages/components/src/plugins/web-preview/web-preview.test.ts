@@ -3,36 +3,42 @@ import type { PortForward, PortsApi } from "@deskfleet/client/ports"
 import {
   clampWebPreviewDimension,
   computeWebPreviewFitScale,
+  findReusableWebPreview,
+  formatForwardedLoopbackUrl,
   formatWebPreviewTabTitle,
   formatWebPreviewUrl,
   normalizeWebPreviewUrl,
   openLoopbackTargetExternally,
-  parseLoopbackHttpUrl,
+  parseLoopbackUrl,
   parseWebPreviewInput,
   WEB_PREVIEW_VIEWPORT_MAX,
   WEB_PREVIEW_VIEWPORT_MIN,
 } from "./web-preview.ts"
 
-test("parses port shorthands and loopback URLs while rejecting non-loopback or non-HTTP inputs", () => {
-  expect(parseWebPreviewInput("5173")).toEqual({ host: "localhost", port: 5173, path: "/" })
-  expect(parseWebPreviewInput(":3000/docs?tab=1#top")).toEqual({ host: "localhost", port: 3000, path: "/docs?tab=1#top" })
-  expect(parseWebPreviewInput("localhost:4321/app")).toEqual({ host: "localhost", port: 4321, path: "/app" })
-  expect(parseWebPreviewInput("http://127.0.0.1:8080/api")).toEqual({ host: "127.0.0.1", port: 8080, path: "/api" })
-  expect(parseWebPreviewInput("http://[::1]:9000/metrics")).toEqual({ host: "::1", port: 9000, path: "/metrics" })
-  expect(parseWebPreviewInput("http://localhost")).toEqual({ host: "localhost", port: 80, path: "/" })
+test("parses port shorthands and HTTP/HTTPS loopback URLs while rejecting non-loopback or unsafe inputs", () => {
+  expect(parseWebPreviewInput("5173")).toEqual({ protocol: "http:", host: "localhost", port: 5173, path: "/" })
+  expect(parseWebPreviewInput(":3000/docs?tab=1#top")).toEqual({ protocol: "http:", host: "localhost", port: 3000, path: "/docs?tab=1#top" })
+  expect(parseWebPreviewInput("localhost:4321/app")).toEqual({ protocol: "http:", host: "localhost", port: 4321, path: "/app" })
+  expect(parseWebPreviewInput("http://127.0.0.1:8080/api")).toEqual({ protocol: "http:", host: "127.0.0.1", port: 8080, path: "/api" })
+  expect(parseWebPreviewInput("https://localhost:5173/dashboard")).toEqual({ protocol: "https:", host: "localhost", port: 5173, path: "/dashboard" })
+  expect(parseWebPreviewInput("https://[::1]:9443/metrics")).toEqual({ protocol: "https:", host: "::1", port: 9443, path: "/metrics" })
+  expect(parseWebPreviewInput("http://localhost")).toEqual({ protocol: "http:", host: "localhost", port: 80, path: "/" })
+  expect(parseWebPreviewInput("https://localhost")).toEqual({ protocol: "https:", host: "localhost", port: 443, path: "/" })
 
   for (const invalid of [
     "",
     "   ",
     "0",
     "65536",
-    "https://localhost:5173",
+    "ftp://localhost:5173",
     "javascript:alert(1)",
     "data:text/html,hi",
     "file:///tmp/index.html",
     "http://user:pass@localhost:5173",
+    "https://user:pass@localhost:5173",
     "example.com:3000",
     "http://192.168.1.2:3000",
+    "https://192.168.1.2:3000",
     "http://127.0.0.2:3000",
     "http://0.0.0.0:3000",
     "http://localhost:5173\0",
@@ -41,19 +47,40 @@ test("parses port shorthands and loopback URLs while rejecting non-loopback or n
   }
 })
 
-test("formats URLs, normalizes stored URLs, formats tab titles, and gates platforms", () => {
+test("formats logical and forwarded URLs preserving scheme, default ports, and localhost SNI host", () => {
   const target = parseWebPreviewInput("localhost:5173/dashboard?a=1")!
   const root = parseWebPreviewInput("5173")!
+  const httpsTarget = parseWebPreviewInput("https://localhost:5173/app?tls=1")!
+  const httpsDefault = parseWebPreviewInput("https://localhost/login")!
+  const httpsPort80 = parseWebPreviewInput("https://localhost:80/alt")!
+  const httpPort443 = parseWebPreviewInput("http://localhost:443/alt")!
+  const ipv6Https = parseWebPreviewInput("https://[::1]:8443/v6")!
+
   expect(formatWebPreviewUrl(target)).toBe("http://localhost:5173/dashboard?a=1")
   expect(formatWebPreviewUrl(root)).toBe("http://localhost:5173")
   expect(formatWebPreviewUrl(root, true)).toBe("http://localhost:5173/")
+  expect(formatWebPreviewUrl(httpsTarget)).toBe("https://localhost:5173/app?tls=1")
+  expect(formatWebPreviewUrl(httpsDefault)).toBe("https://localhost/login")
+  expect(formatWebPreviewUrl(httpsPort80)).toBe("https://localhost:80/alt")
+  expect(formatWebPreviewUrl(httpPort443)).toBe("http://localhost:443/alt")
   expect(formatWebPreviewUrl(parseWebPreviewInput("[::1]:8080")!)).toBe("http://[::1]:8080")
   expect(normalizeWebPreviewUrl("http://localhost:5173/")).toBe("http://localhost:5173")
-  expect(normalizeWebPreviewUrl("https://localhost:5173")).toBeNull()
+  expect(normalizeWebPreviewUrl("https://localhost:5173/")).toBe("https://localhost:5173")
+  expect(normalizeWebPreviewUrl("https://localhost:443/")).toBe("https://localhost")
+
+  expect(formatForwardedLoopbackUrl(httpsTarget, 45123)).toBe("https://localhost:45123/app?tls=1")
+  expect(formatForwardedLoopbackUrl(parseWebPreviewInput("http://127.0.0.1:8080/api")!, 45124)).toBe("http://127.0.0.1:45124/api")
+  expect(formatForwardedLoopbackUrl(ipv6Https, 45125)).toBe("https://127.0.0.1:45125/v6")
 
   expect(formatWebPreviewTabTitle(target)).toBe("localhost:5173")
-  expect(formatWebPreviewTabTitle("http://[::1]:8080/app")).toBe("[::1]:8080")
+  expect(formatWebPreviewTabTitle(httpsDefault)).toBe("localhost")
+  expect(formatWebPreviewTabTitle(httpsPort80)).toBe("localhost:80")
+  expect(formatWebPreviewTabTitle(httpPort443)).toBe("localhost:443")
+  expect(formatWebPreviewTabTitle("https://[::1]:8080/app")).toBe("[::1]:8080")
   expect(formatWebPreviewTabTitle(null, "Web Preview")).toBe("Web Preview")
+
+  const entries = [{ url: "http://localhost:5173" }, { url: "https://localhost:5173" }]
+  expect(findReusableWebPreview(entries, e => e.url, httpsTarget)).toBe(entries[1])
 })
 
 test("clamps and scales web preview viewports", () => {
@@ -67,28 +94,35 @@ test("clamps and scales web preview viewports", () => {
   expect(computeWebPreviewFitScale(1440, 900, 752, 932, 32)).toBeCloseTo(0.5, 4)
 })
 
-test("parses only explicit http loopback URLs for conversation links", () => {
-  expect(parseLoopbackHttpUrl("http://localhost:5173/docs?x=1#s")).toEqual({
+test("parses explicit http and https loopback URLs for conversation links", () => {
+  expect(parseLoopbackUrl("http://localhost:5173/docs?x=1#s")).toEqual({
+    protocol: "http:",
     host: "localhost",
     port: 5173,
     path: "/docs?x=1#s",
   })
-  expect(parseLoopbackHttpUrl("http://127.0.0.1:8080")).toEqual({ host: "127.0.0.1", port: 8080, path: "/" })
-  expect(parseLoopbackHttpUrl("http://[::1]:3000/api")).toEqual({ host: "::1", port: 3000, path: "/api" })
+  expect(parseLoopbackUrl("https://localhost:8443/app")).toEqual({
+    protocol: "https:",
+    host: "localhost",
+    port: 8443,
+    path: "/app",
+  })
+  expect(parseLoopbackUrl("http://127.0.0.1:8080")).toEqual({ protocol: "http:", host: "127.0.0.1", port: 8080, path: "/" })
+  expect(parseLoopbackUrl("http://[::1]:3000/api")).toEqual({ protocol: "http:", host: "::1", port: 3000, path: "/api" })
 
   for (const rejected of [
     "5173",
     ":5173/docs",
     "localhost:5173",
-    "https://localhost:5173",
     "http://example.com:5173",
+    "https://example.com:5173",
     "http://user:pass@localhost:5173",
   ]) {
-    expect(parseLoopbackHttpUrl(rejected)).toBeNull()
+    expect(parseLoopbackUrl(rejected)).toBeNull()
   }
 })
 
-test("opens local loopback URLs directly and reuses active external port forwards on remote machines", async () => {
+test("opens local loopback URLs directly and preserves localhost/https on remote port forwards", async () => {
   const openExternal = vi.fn(async (_url: string) => {})
   const active = new Map<string, PortForward>()
   let seq = 0
@@ -110,25 +144,23 @@ test("opens local loopback URLs directly and reuses active external port forward
     list: vi.fn(async () => [...active.values()]),
   }
 
-  const target = parseLoopbackHttpUrl("http://localhost:5173/docs?tab=1")!
+  const target = parseLoopbackUrl("https://localhost:5173/docs?tab=1")!
   await openLoopbackTargetExternally({ client: { openExternal }, ports, target, local: true })
   expect(ports.start).not.toHaveBeenCalled()
-  expect(openExternal).toHaveBeenLastCalledWith("http://localhost:5173/docs?tab=1")
+  expect(openExternal).toHaveBeenLastCalledWith("https://localhost:5173/docs?tab=1")
 
   const portTarget = { teamId: "team-1", machineId: "machine-1" }
   await openLoopbackTargetExternally({ client: { openExternal }, ports, target, local: false, portTarget })
   expect(ports.start).toHaveBeenCalledTimes(1)
-  expect(openExternal).toHaveBeenLastCalledWith("http://127.0.0.1:45001/docs?tab=1")
+  expect(openExternal).toHaveBeenLastCalledWith("https://localhost:45001/docs?tab=1")
 
-  // Subsequent external open on the same origin reuses the live forward and updates the path.
-  const nextPath = parseLoopbackHttpUrl("http://localhost:5173/settings")!
+  const nextPath = parseLoopbackUrl("https://localhost:5173/settings")!
   await openLoopbackTargetExternally({ client: { openExternal }, ports, target: nextPath, local: false, portTarget })
   expect(ports.start).toHaveBeenCalledTimes(1)
-  expect(openExternal).toHaveBeenLastCalledWith("http://127.0.0.1:45001/settings")
+  expect(openExternal).toHaveBeenLastCalledWith("https://localhost:45001/settings")
 
-  // Once the forward is stopped, opening externally starts a fresh listener.
   active.clear()
   await openLoopbackTargetExternally({ client: { openExternal }, ports, target: nextPath, local: false, portTarget })
   expect(ports.start).toHaveBeenCalledTimes(2)
-  expect(openExternal).toHaveBeenLastCalledWith("http://127.0.0.1:45002/settings")
+  expect(openExternal).toHaveBeenLastCalledWith("https://localhost:45002/settings")
 })

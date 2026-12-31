@@ -13,7 +13,7 @@ import {
   findReusableWebPreview,
   formatWebPreviewTabTitle,
   normalizeWebPreviewUrl,
-  parseLoopbackHttpUrl,
+  parseLoopbackUrl,
   parseWebPreviewInput,
   type WebPreviewTarget,
 } from "./web-preview.ts"
@@ -143,9 +143,9 @@ export const webPreviewUiPlugin: PluginDefinition = defineUiPlugin("web-preview"
         },
         component: WebPreviewPanelView,
         conversationLink: {
-          canHandle: href => parseLoopbackHttpUrl(href) !== null,
+          canHandle: href => parseLoopbackUrl(href) !== null,
           onIntercept: ({ href, sessionId }) => {
-            const target = parseLoopbackHttpUrl(href)
+            const target = parseLoopbackUrl(href)
             if (!target) return false
             activeLoopbackDialog.value = { id: ++dialogSeq, sessionId, target }
             return true

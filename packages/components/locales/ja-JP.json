@@ -3222,7 +3222,7 @@
     "new": "新しい Web プレビュー",
     "reload": "再読み込み",
     "addressLabel": "プレビューのアドレスまたはポート",
-    "addressPlaceholder": "ポートまたは localhost URL を入力（例: 5173）",
+    "addressPlaceholder": "ポートまたは localhost URL を入力（例: 5173 または https://localhost:5173）",
     "open": "開く",
     "openInPreview": "プレビューで開く",
     "openExternal": "ブラウザーで開く",
@@ -3243,7 +3243,7 @@
       "desktop": "デスクトップ"
     },
     "resizeViewport": "ビューポートサイズを調整します。矢印キーでも調整できます。",
-    "invalidAddress": "ループバックポートまたは HTTP URL（localhost、127.0.0.1、[::1]）を入力してください。",
+    "invalidAddress": "ループバックポートまたは HTTP/HTTPS URL（localhost、127.0.0.1、[::1]）を入力してください。",
     "emptyTitle": "ローカル Web サーバーをプレビュー",
     "emptyDescription": "このセッションのマシンの開発サーバーにポートまたはループバック URL で接続します。",
     "offlineTitle": "マシンがオフラインです",
@@ -3251,7 +3251,8 @@
     "connecting": "プレビュートンネルに接続中…",
     "connectErrorTitle": "プレビューに接続できませんでした",
     "retry": "再試行",
-    "unavailable": "このプラットフォームでは Web プレビューを利用できません。"
+    "unavailable": "このプラットフォームでは Web プレビューを利用できません。",
+    "ipv6TunnelUnavailable": "アプリ内で [::1] をプレビューするにはマシンがオンラインである必要があります。再接続するか、localhost または 127.0.0.1 を使用するか、システムブラウザーで開いてください。"
   },
   "androidPreview": {
     "title": "Android エミュレーター",

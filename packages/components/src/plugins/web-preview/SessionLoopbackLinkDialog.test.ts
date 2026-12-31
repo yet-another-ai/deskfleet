@@ -119,7 +119,7 @@ async function setup(options: {
         { readingId: "reading-1", ...((options.withSessionId ?? true) ? { sessionId } : {}), ready: true },
         {
           default: () => [
-            h(AgentMarkdown, { text: "Preview [dev server](http://localhost:5173/docs?tab=1#top) or [external](https://example.com/docs) or [tls](https://localhost:8443)." }),
+            h(AgentMarkdown, { text: "Preview [dev server](http://localhost:5173/docs?tab=1#top) or [external](https://example.com/docs) or [tls](https://localhost:8443/secure)." }),
             h(AgentResourceLink, { uri: "http://127.0.0.1:8080/health", name: "Health check" }),
           ],
         },
@@ -138,14 +138,14 @@ async function setup(options: {
   return { wrapper, windowsSdk, startMock, openExternalMock }
 }
 
-test("clicking Markdown loopback link opens confirmation dialog and defaults to opening in session preview", async () => {
+test("clicking HTTP or HTTPS Markdown loopback link opens confirmation dialog and defaults to opening in session preview", async () => {
   const { wrapper, windowsSdk, startMock, openExternalMock } = await setup({ local: false })
   const clickEvent = new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 })
-  wrapper.get('a[href="http://localhost:5173/docs?tab=1#top"]').element.dispatchEvent(clickEvent)
+  wrapper.get('a[href="https://localhost:8443/secure"]').element.dispatchEvent(clickEvent)
   await flushPromises()
 
   expect(clickEvent.defaultPrevented).toBe(true)
-  expect(page().get("[data-loopback-link-url]").text()).toBe("http://localhost:5173/docs?tab=1#top")
+  expect(page().get("[data-loopback-link-url]").text()).toBe("https://localhost:8443/secure")
   expect(page().get("[data-loopback-link-dialog]").text()).toContain("remote-box")
   expect(document.activeElement).toBe(page().get("[data-loopback-open-preview]").element)
   expect(actionOrder()).toEqual(["cancel", "external", "preview"])
@@ -155,7 +155,7 @@ test("clicking Markdown loopback link opens confirmation dialog and defaults to 
   expect(windowsSdk?.lastOpenRequest.value).toMatchObject({
     windowId: "web-preview",
     target: { sessionId },
-    params: { url: "http://localhost:5173/docs?tab=1#top" },
+    params: { url: "https://localhost:8443/secure" },
   })
   expect(startMock).not.toHaveBeenCalled()
   expect(openExternalMock).not.toHaveBeenCalled()
@@ -210,15 +210,13 @@ test("compact mobile layout stacks three full-width action buttons with primary 
   expect(document.activeElement).toBe(page().get("[data-loopback-open-preview]").element)
 })
 
-test("leaves non-loopback links, https loopback, pure web browsers, and non-session views untouched", async () => {
+test("leaves non-loopback links, pure web browsers, and non-session views untouched", async () => {
   const { wrapper } = await setup({ local: false })
-  for (const selector of ['a[href="https://example.com/docs"]', 'a[href="https://localhost:8443"]']) {
-    const event = new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 })
-    wrapper.get(selector).element.dispatchEvent(event)
-    await flushPromises()
-    expect(event.defaultPrevented).toBe(false)
-    expect(page().find("[data-loopback-link-dialog]").exists()).toBe(false)
-  }
+  const event = new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 })
+  wrapper.get('a[href="https://example.com/docs"]').element.dispatchEvent(event)
+  await flushPromises()
+  expect(event.defaultPrevented).toBe(false)
+  expect(page().find("[data-loopback-link-dialog]").exists()).toBe(false)
   wrapper.unmount()
 
   for (const opts of [{ platform: "web" as const, mobile: false }, { inSessionRoute: false, withSessionId: false }]) {

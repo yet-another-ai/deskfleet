@@ -14,6 +14,7 @@ import { useFleetStore } from "../../stores/fleet.ts"
 import {
   clampWebPreviewDimension,
   computeWebPreviewFitScale,
+  formatForwardedLoopbackUrl,
   formatWebPreviewTabTitle,
   formatWebPreviewUrl,
   parseWebPreviewInput,
@@ -86,7 +87,10 @@ const machine = computed(() =>
         ? fleet.findMachine(props.machineId)
         : undefined),
 )
-const useDirectLocal = computed(() => Boolean(machine.value?.local && client.platform !== "web"))
+const isLocalDesktop = computed(() => Boolean(machine.value?.local && client.platform !== "web"))
+// Chromium's CSP3 parser rejects bracketed IPv6 host literals ([::1]) in frame-src, so local
+// Desktop [::1] previews tunnel through 127.0.0.1:<localPort> rather than framing [::1] directly.
+const useDirectLocal = computed(() => isLocalDesktop.value && committedTarget.value?.host !== "::1")
 const teamId = computed(() =>
   props.hostMachine?.teamId
   ?? account?.machines.value.find(item => item.id === machine.value?.id)?.teamId
@@ -98,7 +102,12 @@ const actualUrl = computed(() => {
   const target = committedTarget.value
   if (!target || !machine.value || machineOffline.value) return undefined
   if (useDirectLocal.value) return formatWebPreviewUrl(target, true)
-  return forward.value ? `http://127.0.0.1:${forward.value.localPort}${target.path}` : undefined
+  return forward.value ? formatForwardedLoopbackUrl(target, forward.value.localPort, true) : undefined
+})
+const externalUrl = computed(() => {
+  const target = committedTarget.value
+  if (isLocalDesktop.value && target && machine.value) return formatWebPreviewUrl(target, true)
+  return actualUrl.value
 })
 const title = computed(() => formatWebPreviewTabTitle(committedTarget.value, t("webPreview.title")))
 const committedLogicalUrl = computed(() => (committedTarget.value ? formatWebPreviewUrl(committedTarget.value) : ""))
@@ -130,14 +139,15 @@ watch([actualUrl, iframeKey], ([url]) => {
 watchImmediate(
   [
     () => machine.value?.id,
-    () => Boolean(machine.value?.local || machine.value?.online),
+    () => Boolean(machine.value?.online),
+    isLocalDesktop,
     useDirectLocal,
     teamId,
     () => committedTarget.value?.host,
     () => committedTarget.value?.port,
     retryNonce,
   ],
-  ([machineId, reachable, direct, resolvedTeamId, host, port], _previous, onCleanup) => {
+  ([machineId, online, localDesktop, direct, resolvedTeamId, host, port], _previous, onCleanup) => {
     let cancelled = false
     let startedId: string | undefined
 
@@ -151,12 +161,16 @@ watchImmediate(
       if (startedId) void portsApi?.stop(startedId).catch(() => {})
     })
 
-    if (direct || !machineId || !reachable || !resolvedTeamId || !host || !port) {
+    if (direct || !machineId || !host || !port) {
       connecting.value = false
       return
     }
-    if (!portsApi) {
-      connectError.value = t("webPreview.unavailable")
+    if (!online || !resolvedTeamId || !portsApi) {
+      if (localDesktop) {
+        connectError.value = t(!portsApi ? "webPreview.unavailable" : "webPreview.ipv6TunnelUnavailable")
+      } else if (online && resolvedTeamId && !portsApi) {
+        connectError.value = t("webPreview.unavailable")
+      }
       connecting.value = false
       return
     }
@@ -215,6 +229,10 @@ async function ensureForwardAlive(): Promise<boolean> {
   return true
 }
 
+function isSameOrigin(previous: WebPreviewTarget | null, next: WebPreviewTarget): boolean {
+  return previous?.protocol === next.protocol && previous?.host === next.host && previous?.port === next.port
+}
+
 async function applyTarget(raw: string): Promise<void> {
   const parsed = parseWebPreviewInput(raw)
   if (!parsed) {
@@ -222,7 +240,7 @@ async function applyTarget(raw: string): Promise<void> {
     return
   }
   const previous = committedTarget.value
-  const sameOrigin = previous?.host === parsed.host && previous?.port === parsed.port
+  const sameOrigin = isSameOrigin(previous, parsed)
   const samePath = previous?.path === parsed.path
   const logicalUrl = formatWebPreviewUrl(parsed)
   committedTarget.value = parsed
@@ -239,7 +257,7 @@ watch(
     const parsed = nextUrl ? parseWebPreviewInput(nextUrl) : null
     if (!parsed) return
     const previous = committedTarget.value
-    const sameOrigin = previous?.host === parsed.host && previous?.port === parsed.port
+    const sameOrigin = isSameOrigin(previous, parsed)
     const samePath = previous?.path === parsed.path
     const explicitNavigation = nextNavId !== undefined && nextNavId !== prevNavId
     if (sameOrigin && samePath && !explicitNavigation) return
@@ -263,7 +281,7 @@ async function reload(): Promise<void> {
 }
 
 function openExternal(): void {
-  const url = actualUrl.value
+  const url = externalUrl.value
   if (!url) return
   if (client.openExternal) void client.openExternal(url)
   else window.open(url, "_blank", "noopener,noreferrer")
@@ -298,7 +316,7 @@ function onCornerKeydown(event: KeyboardEvent): void {
         <UiButton v-if="addressDirty && addressInput.trim()" type="submit" size="sm" variant="primary" data-web-preview-go class="h-8 shrink-0 px-2.5 text-xs">{{ t('webPreview.open') }}</UiButton>
       </form>
       <WebPreviewViewportMenu :viewport="viewport" :fit-to-stage="fitToStage" :scale="fixedScale" :disabled="!actualUrl" @update:viewport="viewport = $event" @update:fit-to-stage="fitToStage = $event" />
-      <UiButton variant="ghost" size="icon" :label="t('webPreview.openExternal')" :disabled="!actualUrl" data-web-preview-external @click="openExternal">
+      <UiButton variant="ghost" size="icon" :label="t('webPreview.openExternal')" :disabled="!externalUrl" data-web-preview-external @click="openExternal">
         <ExternalLink :size="15" :stroke-width="1.75" aria-hidden="true" />
       </UiButton>
     </header>

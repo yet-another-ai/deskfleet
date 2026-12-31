@@ -3222,7 +3222,7 @@
     "new": "新建网页预览",
     "reload": "刷新",
     "addressLabel": "预览地址或端口",
-    "addressPlaceholder": "输入端口或 localhost 地址（如 5173）",
+    "addressPlaceholder": "输入端口或 localhost 地址（如 5173 或 https://localhost:5173）",
     "open": "打开",
     "openInPreview": "在网页预览中打开",
     "openExternal": "在系统浏览器中打开",
@@ -3243,7 +3243,7 @@
       "desktop": "桌面端"
     },
     "resizeViewport": "调整视口尺寸，可使用方向键微调。",
-    "invalidAddress": "请输入回环端口或 HTTP 地址（localhost、127.0.0.1 或 [::1]）。",
+    "invalidAddress": "请输入回环端口或 HTTP/HTTPS 地址（localhost、127.0.0.1 或 [::1]）。",
     "emptyTitle": "预览本地 Web 服务",
     "emptyDescription": "通过端口号或回环地址连接此会话所在机器上运行的开发服务器。",
     "offlineTitle": "机器已离线",
@@ -3251,7 +3251,8 @@
     "connecting": "正在建立预览隧道…",
     "connectErrorTitle": "无法连接预览",
     "retry": "重试",
-    "unavailable": "当前平台不支持网页预览。"
+    "unavailable": "当前平台不支持网页预览。",
+    "ipv6TunnelUnavailable": "在应用内预览 [::1] 需要机器在线以建立本地隧道。请重新连接机器、改用 localhost 或 127.0.0.1，或在系统浏览器中打开。"
   },
   "androidPreview": {
     "title": "Android 模拟器",

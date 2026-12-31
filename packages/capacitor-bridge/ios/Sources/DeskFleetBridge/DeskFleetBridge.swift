@@ -757,17 +757,6 @@ public class DeskFleetBridge: CAPPlugin, CAPBridgedPlugin, ASWebAuthenticationPr
         }
     }
 
-    private static func isLoopbackHttpURL(_ url: URL) -> Bool {
-        guard url.scheme?.lowercased() == "http",
-              let host = url.host?.lowercased(),
-              host == "127.0.0.1" || host == "localhost" || host == "::1" || host == "[::1]",
-              let port = url.port,
-              (1...65535).contains(port) else {
-            return false
-        }
-        return true
-    }
-
     private static func didPortCreateSucceed(_ response: String) -> Bool {
         guard let data = response.data(using: .utf8),
               let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
@@ -807,7 +796,7 @@ public class DeskFleetBridge: CAPPlugin, CAPBridgedPlugin, ASWebAuthenticationPr
             call.reject("Invalid external URL")
             return
         }
-        if Self.isLoopbackHttpURL(url) {
+        if isLoopbackWebURL(url) {
             DispatchQueue.main.async { [weak self] in
                 let root = self?.bridge?.viewController
                     ?? UIApplication.shared.connectedScenes

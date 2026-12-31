@@ -41,8 +41,8 @@ export function rendererContentSecurityPolicy(
     // Fetch bundled WASM and in-memory previews; API traffic stays in main.
     `connect-src ${connectSources.join(" ")}`,
     "object-src 'none'",
-    // Sandboxed HTML previews use app/Blob documents; Web Preview frames loopback HTTP dev servers.
-    "frame-src 'self' blob: http://localhost:* http://127.0.0.1:*",
+    // Sandboxed HTML previews use app/Blob documents; Web Preview frames loopback HTTP/HTTPS dev servers.
+    "frame-src 'self' blob: http://localhost:* http://127.0.0.1:* https://localhost:* https://127.0.0.1:*",
     "form-action 'none'",
     "base-uri 'none'",
   ].join("; ")
