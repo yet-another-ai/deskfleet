@@ -946,3 +946,46 @@ test("AgentChannel serializes ACP RequestError data.details instead of bare Inte
   const reply = await h.waitFor(message => message.id === "err")
   assert.equal(reply.error?.message, "Internal error: mcp-client(HomeAssistant): initial connection or tool synchronization failed")
 })
+
+test("interactive input mutations preempt queued streaming events and previews without interleaving lines", async t => {
+  const blocked = deferred<void>(), resume = deferred<void>()
+  let pause = false
+  const sessions = new Sessions()
+  const h = attach(sessions, actor, async () => {
+    if (pause) { pause = false; blocked.resolve(); await resume.promise }
+  })
+  t.after(() => { resume.resolve(); h.channel.close() })
+  await h.initialize()
+  await h.subscribe()
+  h.messages.length = 0
+  sessions.handler = async method => ({ ok: method })
+  pause = true
+  // First large event starts writing and blocks on the slow transport.
+  sessions.emit({
+    sessionId: "1", seq: "1", kind: "acp", createdAt: now,
+    payload: { sessionId: "provider", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "a".repeat(20_000) } } },
+  })
+  await blocked.promise
+  // Queue a preview and another committed event behind the blocked write.
+  for (const listener of sessions.previewListeners) {
+    listener({
+      sessionId: "1", streamId: "stream-1", baseSeq: "1", offset: 0,
+      events: [{ sessionId: "1", kind: "acp", createdAt: now, payload: { sessionId: "provider", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "draft" } } } }],
+    })
+  }
+  sessions.emit({
+    sessionId: "1", seq: "2", kind: "acp", createdAt: now,
+    payload: { sessionId: "provider", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "after" } } },
+  })
+  // Submit and withdraw arrive while the transport is blocked.
+  h.request("submit-1", "_deskfleet/input/submit", { sessionId: "1", operationId: "op-1", delivery: "backlog", content: [{ type: "text", text: "hi" }] })
+  h.request("withdraw-1", "_deskfleet/input/withdraw", { sessionId: "1", operationId: "op-2", inputId: "in-1" })
+  await nextTurn()
+  resume.resolve()
+  await h.waitFor(message => message.method === "_deskfleet/session/preview")
+  // In-flight seq 1 finishes intact, then priority replies preempt queued seq 2 and preview.
+  assert.deepEqual(
+    h.messages.map(message => message.id ?? `${message.method}:${message.params?.seq ?? message.params?.offset}`),
+    ["_deskfleet/session/event:1", "submit-1", "withdraw-1", "_deskfleet/session/event:2", "_deskfleet/session/preview:0"],
+  )
+})

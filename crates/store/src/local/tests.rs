@@ -1,9 +1,67 @@
-use std::{future::poll_fn, task::Poll};
+use std::{
+    future::poll_fn,
+    sync::atomic::{AtomicU64, Ordering},
+    task::Poll,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 use deskfleet_model::DirectoryBinding;
-use sea_orm::ConnectionTrait;
+use sea_orm::{ConnectionTrait, DbBackend, Statement};
 
 use super::*;
+
+#[tokio::test]
+async fn local_file_catalog_uses_wal_and_normal_synchronous() {
+    static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!(
+        "deskfleet-wal-normal-{}-{nonce}-{}",
+        std::process::id(),
+        NEXT_ID.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("catalog.db");
+    let local = LocalCatalog::open(&path, "wal-host").await.unwrap();
+    let db = local.catalog.database();
+    let journal_mode: String = db
+        .query_one_raw(Statement::from_string(
+            DbBackend::Sqlite,
+            "PRAGMA journal_mode",
+        ))
+        .await
+        .unwrap()
+        .unwrap()
+        .try_get("", "journal_mode")
+        .unwrap();
+    let synchronous: i64 = db
+        .query_one_raw(Statement::from_string(
+            DbBackend::Sqlite,
+            "PRAGMA synchronous",
+        ))
+        .await
+        .unwrap()
+        .unwrap()
+        .try_get("", "synchronous")
+        .unwrap();
+    let foreign_keys: i64 = db
+        .query_one_raw(Statement::from_string(
+            DbBackend::Sqlite,
+            "PRAGMA foreign_keys",
+        ))
+        .await
+        .unwrap()
+        .unwrap()
+        .try_get("", "foreign_keys")
+        .unwrap();
+    assert_eq!(journal_mode.to_ascii_lowercase(), "wal");
+    assert_eq!(synchronous, 1);
+    assert_eq!(foreign_keys, 1);
+    local.close().await.unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
 
 #[tokio::test]
 async fn snapshot_keeps_workspaces_and_machine_sessions_in_one_transaction() {

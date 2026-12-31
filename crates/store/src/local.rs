@@ -10,6 +10,7 @@ use deskfleet_model::{
 use sea_orm::{
     ActiveModelTrait, ConnectOptions, Database, DatabaseConnection, EntityTrait, IntoActiveModel,
     QueryOrder, Set, TransactionTrait,
+    sqlx::sqlite::{SqliteJournalMode, SqliteSynchronous},
 };
 
 use crate::{
@@ -63,6 +64,8 @@ impl LocalCatalog {
                 .filename(&path)
                 .create_if_missing(true)
                 .foreign_keys(true)
+                .journal_mode(SqliteJournalMode::Wal)
+                .synchronous(SqliteSynchronous::Normal)
         });
         let database = Database::connect(options).await?;
         Self::initialize(database, machine_name).await
