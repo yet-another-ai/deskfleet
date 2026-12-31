@@ -505,11 +505,7 @@ async fn crossing_month_boundaries_keeps_distinct_periods_and_migration_reverts(
         .await
         .unwrap();
     let now = now_ms();
-    let boundary = chrono::DateTime::from_timestamp_millis(now + 10_000).unwrap();
-    let anchor = boundary
-        .checked_sub_months(chrono::Months::new(1))
-        .unwrap()
-        .timestamp_millis();
+    let anchor = now + 10_000;
     f.store
         .database()
         .execute_raw(sql(
