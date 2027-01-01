@@ -7,7 +7,7 @@ import { useSessionLabel } from "./composables/useSessionLabel.ts"
 
 import { storeToRefs } from "pinia"
 import { useEventListener, useTitle, whenever } from "@vueuse/core"
-import { computed, onBeforeUnmount, onMounted, watch } from "vue"
+import { computed, onBeforeUnmount, onMounted, useTemplateRef, watch } from "vue"
 import { useI18n } from "vue-i18n"
 import { RouterView, useRoute, useRouter } from "vue-router"
 import AppContextMenu from "./components/common/AppContextMenu.vue"
@@ -23,6 +23,7 @@ import { useAgentSessionsStore } from "./stores/agent-sessions.ts"
 
 const workspaceMode = useWorkspaceAgentMode()
 const platformClient = useMachineClient()
+const sidebarNoticeTarget = useTemplateRef<HTMLElement>("sidebarNoticeTarget")
 
 const layout = useLayoutStore()
 const { compact, sidebarOpen, shellScope } = storeToRefs(layout)
@@ -107,15 +108,17 @@ onBeforeUnmount(() => {
 <template>
   <AppContextMenu>
     <div class="flex h-full flex-col overflow-clip">
-      <!-- Local-only hosts have no AccountShell; signed-in machines already render the strip there. -->
-      <ShellStatusStrip v-if="!platformClient.central" />
       <div class="flex min-h-0 flex-1 overflow-clip">
         <AppSidebar
           v-if="!compact && !route.meta.fullWindow && !shellScope.chromeless"
           v-show="sidebarOpen"
           :aria-hidden="!sidebarOpen || undefined"
           :inert="!sidebarOpen"
-        />
+        >
+          <template #notices>
+            <slot v-if="sidebarOpen" name="sidebarNotices"><div ref="sidebarNoticeTarget" class="contents" /></slot>
+          </template>
+        </AppSidebar>
         <SessionWorkspaceView
           v-if="sessionSurface"
           :session-id="activeSessionId"
@@ -128,6 +131,7 @@ onBeforeUnmount(() => {
         </BottomSheet>
         <SeasonalAppIconPrompt v-if="!platformClient.central" />
       </div>
+      <ShellStatusStrip v-if="!platformClient.central" :target="sidebarNoticeTarget" />
     </div>
   </AppContextMenu>
 </template>

@@ -2,7 +2,7 @@ import { clearConversationOwner, conversationCacheKey, createConversationCache }
 import { clearMachinePreviews, createMachinePreview, machinePreviewKey } from "../services/machine-preview.ts"
 import { createWorkspaceAgentClient } from "../services/workspace-agent-client.ts"
 import { createPinia, disposePinia, getActivePinia, setActivePinia } from "pinia"
-import { computed, createApp, h, inject, nextTick, onScopeDispose, ref, shallowReactive, vaporInteropPlugin, watch, type Component, type InjectionKey } from "vue"
+import { computed, createApp, h, inject, nextTick, onScopeDispose, ref, shallowReactive, vaporInteropPlugin, watch, type Component, type InjectionKey, type Slots } from "vue"
 import type { Machine } from "@deskfleet/client/central"
 import type { DeskfleetDesktopApi, HostApi } from "@deskfleet/client/desktop-api"
 import { remoteMachineClient } from "@deskfleet/client/remote"
@@ -31,7 +31,7 @@ export interface MachineRuntime {
   api: DeskfleetDesktopApi
   refreshCatalog(): void | Promise<void>
   updateMachine(machine: Machine, rosterRefreshed?: boolean): void
-  mount(component: Component, root: Element): () => void
+  mount(component: Component, root: Element, slots?: Slots): () => void
   dispose(): void
 }
 export interface MachineRuntimes {
@@ -219,8 +219,11 @@ export function createMachineRuntimes(
           supportsRemoteFrontDesk.value = value.capabilities?.superAgent === true
           if (!hasFrontDesk()) frontDesk.close()
         },
-        mount(component, root) {
-          const app = provideMachineContext(createApp({ render: () => renderViews.value ? h(component) : null }))
+        mount(component, root, slots) {
+          // VNode normalization annotates its slots object. The parent's Vue slots proxy is read-only.
+          const app = provideMachineContext(createApp({
+            render: () => renderViews.value ? h(component, null, slots && { ...slots }) : null,
+          }))
             .use(state).use(router).use(i18n)
           app.config.idPrefix = `machine-${machine.id}-${++viewId}`
           installErrorReporting(app)

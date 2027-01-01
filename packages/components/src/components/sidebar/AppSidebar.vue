@@ -389,6 +389,7 @@ function refresh(): void {
     <SidebarDesktopsPanel v-else-if="activePanel === 'desktops'" />
     <SidebarSearchPanel v-else-if="activePanel === 'search'" />
 
+    <slot name="notices" />
     <SidebarFooter />
 
     <div

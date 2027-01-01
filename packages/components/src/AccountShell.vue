@@ -2,8 +2,8 @@
 import { useWorkspaceAgentMode, withMachineRoute } from "./services/workspace-agent-navigation.ts"
 import UiButton from "./components/common/UiButton.vue"
 import UiScrollArea from "./components/common/UiScrollArea.vue"
-import { computed, defineAsyncComponent, onBeforeUnmount, provide, ref, watch } from "vue"
-import { useEventListener, useStorage, useTitle } from "@vueuse/core"
+import { computed, defineAsyncComponent, onBeforeUnmount, provide, ref, useTemplateRef, watch } from "vue"
+import { useEventListener, useMediaQuery, useStorage, useTitle } from "@vueuse/core"
 import { useI18n } from "vue-i18n"
 import { RouterView } from "vue-router"
 import { Monitor, Orbit } from "@lucide/vue"
@@ -53,6 +53,9 @@ const WorkspaceAgentSetupView = defineAsyncComponent(() => import("./views/Works
 void loadMachineSurface()
 
 const props = defineProps<{ host: HostApi }>()
+const compact = useMediaQuery("(width < 768px)")
+const sidebarNoticeTarget = useTemplateRef<HTMLElement>("sidebarNoticeTarget")
+const mobileNoticeTarget = useTemplateRef<HTMLElement>("mobileNoticeTarget")
 const pushNotificationsEnabled = useFeatureGate("mobile_push_notifications")
 const notificationsEnabled = computed(() => !props.host.mobile || pushNotificationsEnabled.value)
 if (props.host.platform === "web") {
@@ -250,12 +253,15 @@ const showShellStatusStrip = computed(() =>
         <p role="status" class="m-0 whitespace-pre-wrap break-words px-5 py-2 text-sm">{{ site.announcement }}</p>
       </UiScrollArea>
     </div>
-    <ShellStatusStrip v-if="showShellStatusStrip" />
+    <!-- Mobile shells keep notices above the content, clear of the keyboard and home indicator. -->
+    <div v-if="host.mobile || (host.platform === 'web' && compact)" ref="mobileNoticeTarget" class="contents" />
     <template v-if="ready && onboarding">
       <BrowserNotificationOnboarding v-if="browserNotificationPrompt" :site-name="site?.siteName ?? 'DeskFleet'" :show-demo="!account.user" @complete="browserNotificationOnboardingComplete = true" />
       <WelcomePage v-else-if="onboarding.step !== 'complete' || !account.user" :host="host" :state="onboarding" @change="onboarding = $event" />
       <!-- Only the selected route mounts here; opened machines retain their stores and peers. -->
-      <MachineSurface v-else-if="machine" :key="machineScopeKey" :session="session" :machine="machine" @ready="finishBillingReturn" />
+      <MachineSurface v-else-if="machine" :key="machineScopeKey" :session="session" :machine="machine" @ready="finishBillingReturn">
+        <template #sidebarNotices><div ref="sidebarNoticeTarget" class="contents" /></template>
+      </MachineSurface>
       <RouterView v-else-if="route.meta.fullWindow" />
       <div v-else class="flex min-h-0 flex-1 flex-col md:flex-row md:overflow-clip" :class="route.name === 'super-agent' ? 'overflow-clip' : 'overflow-y-auto'">
         <aside class="flex w-full shrink-0 flex-col border-b border-ui-border bg-ui-sidebar pt-2 md:w-65 md:border-b-0 md:border-r md:pt-0">
@@ -266,6 +272,7 @@ const showShellStatusStrip = computed(() =>
           </nav>
           <div class="hidden md:block md:flex-1" />
           <div :class="route.name === 'super-agent' ? 'hidden md:contents' : 'contents'">
+            <div v-if="!compact" ref="sidebarNoticeTarget" class="contents" />
             <AccountFooter />
           </div>
         </aside>
@@ -288,6 +295,7 @@ const showShellStatusStrip = computed(() =>
       </template>
       <p v-else role="status" class="m-0 text-sm text-ui-text-muted">{{ t("welcome.loading") }}</p>
     </div>
+    <ShellStatusStrip v-if="showShellStatusStrip" :target="mobileNoticeTarget ?? sidebarNoticeTarget" />
     <TeamAccessDialog v-if="dialog === 'create-team' || dialog === 'join-team'" :mode="dialog === 'create-team' ? 'create' : 'join'" @close="dialog = undefined" />
     <AddMachineDialog v-if="dialog === 'add-machine' && team" @close="dialog = undefined" />
     <ShareTargetDialog v-if="activeIncomingShare && incomingShare" :share="activeIncomingShare" @close="closeIncomingShare" />
