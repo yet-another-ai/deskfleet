@@ -27,28 +27,32 @@ export interface UpdateSmokeContext {
 }
 export interface UpdateSmokeResult { downloads: number; installs: number; shutdowns: number; screenshots: string[] }
 
-async function inspectNotice(expected: string | null) {
+async function inspectNotice(expected: string | null, readySelector?: string) {
   const deadline = Date.now() + 12_000
-  let opening = false
   while (true) {
-    const sidebar = document.querySelector("aside")
-    const toggle = document.querySelector('[data-sidebar-icon="bottom"]')?.closest("button")
-    if (!sidebar && toggle && !opening) { opening = true; toggle.click() }
-    const notice = sidebar?.querySelector<HTMLElement>("[data-app-update]")
+    const notices = [...document.querySelectorAll<HTMLElement>("[data-app-update]")].filter(element => element.checkVisibility())
+    const notice = notices[0]
     const button = notice?.querySelector<HTMLButtonElement>("button")
-    if (sidebar && (expected === null ? !notice : button?.textContent?.trim() === expected)) {
-      if (notice && button) {
-        const panel = sidebar.closest(".bottom-sheet-stage")
-        if (panel) await Promise.allSettled(panel.getAnimations().map(animation => animation.finished))
-        const bounds = notice.getBoundingClientRect()
-        const footer = notice.nextElementSibling?.getBoundingClientRect()
-        if (!footer || bounds.bottom > footer.top + 1 || bounds.left - sidebar.getBoundingClientRect().left > 20 || bounds.width < 180) throw new Error("Update notice must sit above the sidebar footer")
-        if (button.scrollWidth > button.clientWidth || bounds.bottom > innerHeight) throw new Error("Update notice overflows")
+    if (expected === null && !notice && readySelector && document.querySelector(readySelector)) return {}
+    const sidebar = notice?.closest("aside")
+    if (notices.length === 1 && notice && sidebar && button?.textContent?.trim() === expected) {
+      const sheet = sidebar.closest(".bottom-sheet-stage")
+      if (sheet) await Promise.allSettled(sheet.getAnimations().map(animation => animation.finished))
+      const bounds = notice.getBoundingClientRect()
+      // The opening sheet may have laid out offscreen before scrolling into view.
+      if (bounds.width && bounds.bottom <= innerHeight + 1) {
+        const panel = sidebar.getBoundingClientRect()
+        const footer = sidebar.querySelector("footer")?.getBoundingClientRect()
+        if (!footer || bounds.top < panel.top + panel.height / 2 || bounds.bottom > footer.top + 1
+          || bounds.left < panel.left - 1 || bounds.right > panel.right + 1) throw new Error("Expected the update notice above the sidebar footer")
+        if (button.scrollWidth > button.clientWidth || bounds.width < 180) throw new Error("Update notice overflows")
+        const action = button.getBoundingClientRect()
+        const hit = document.elementFromPoint(action.x + action.width / 2, action.y + action.height / 2)
+        if (!button.disabled && !button.contains(hit)) throw new Error("Update button is obscured")
+        return { disabled: button.disabled, text: notice.textContent }
       }
-      await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
-      return { disabled: button?.disabled, text: notice?.textContent }
     }
-    if (Date.now() >= deadline) throw new Error(`Update notice ${expected} timed out: ${document.body.innerText}`)
+    if (Date.now() >= deadline) throw new Error(`Update notice ${expected ?? "hidden"} timed out: ${document.body.innerText}`)
     await new Promise(resolve => setTimeout(resolve, 25))
   }
 }
@@ -100,20 +104,26 @@ void app.whenReady().then(async () => {
   const updates = provideUpdates(container)
   await updates.updates.replace(() => ({ controller, settings: undefined }))
   await start(container)
-  installOfflineSmokeStubs("/projects/worktrees", {
+  const catalog = {
     teamId: "1", machineId: "1", machineName: "Development computer", sessions: [], sessionIds: [], workspaces: [
       { id: "1", name: "DeskFleet", worktrees: [{ id: "1", workspaceId: "1", directories: [{ path: "/projects/deskfleet" }] }] },
     ],
-  })
+  }
+  installOfflineSmokeStubs("/projects/worktrees", catalog)
+  const machine = { id: catalog.machineId, teamId: "team-1", name: catalog.machineName, originId: "fixture-origin", localMachineId: "1", online: false, capabilities: {} }
+  let hasMachine = false
   handleApi(getMainIpc(), {
     onboardingGet: onboardingEvents.get, centralStatus: centralEvents.status, centralSite: centralEvents.site,
     centralTeams: centralEvents.teams, centralMachines: centralEvents.machines, centralMembers: centralEvents.members, centralContext: centralContextEvent,
+    centralCatalog: centralEvents.catalog, centralSessions: centralEvents.sessions,
   }, {
     onboardingGet: () => ({ step: "complete", permissionSteps: [] }),
     centralStatus: () => ({ serverUrl: "https://fleet.example", siteAdmin: false, user: { id: "user-1", name: "Ada", email: "ada@example.test" } }),
     centralSite: () => ({ siteName: "DeskFleet", announcement: "", allowTeamCreation: true, termsOfServiceUrl: "", privacyTermsUrl: "", telemetryEnabled: false }),
     centralTeams: () => [{ id: "team-1", name: "Design team", role: "admin" }],
-    centralMachines: () => [], centralMembers: () => [],
+    centralMachines: () => hasMachine ? [machine] : [], centralMembers: () => [],
+    centralCatalog: () => ({ machineId: machine.id, snapshot: { ...catalog, teamId: machine.teamId }, lastObservedAt: new Date().toISOString() }),
+    centralSessions: () => [],
     centralContext: () => ({ os: { name: "fixture", version: "fixture" }, architecture: process.arch, appVersion: "0.2.2", electronVersion: process.versions.electron, nodeVersion: process.versions.node, chromeVersion: process.versions.chrome }),
   })
   process.on("message", () => { controller.close(); app.quit() })
@@ -133,31 +143,51 @@ void app.whenReady().then(async () => {
     return window
   }
   const screenshots: string[] = []
-  const inspect = (window: BrowserWindow, expected: string | null) => window.webContents.executeJavaScript(`(${inspectNotice.toString()})(${JSON.stringify(expected)})`) as Promise<{ disabled?: boolean; text?: string }>
+  const inspect = (window: BrowserWindow, expected: string | null, readySelector?: string) =>
+    window.webContents.executeJavaScript(`(${inspectNotice.toString()})(${JSON.stringify(expected)}, ${JSON.stringify(readySelector)})`) as Promise<{ disabled?: boolean; text?: string }>
   async function screenshot(window: BrowserWindow, name: string): Promise<void> {
     const path = join(context.outputDirectory, `${name}.png`)
     await new Promise(resolve => setTimeout(resolve, 250))
-    const pixels = await new Promise<Buffer>((resolve, reject) => {
+    await new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error("Update screenshot paint timed out")), 5_000)
-      window.webContents.once("paint", (_event, _dirty, image) => { clearTimeout(timer); resolve(image.toPNG()) })
+      window.webContents.once("paint", () => { clearTimeout(timer); resolve() })
       window.webContents.invalidate()
     })
-    await writeFile(path, pixels)
+    const image = await window.webContents.capturePage(undefined, { stayHidden: true })
+    await writeFile(path, image.toPNG())
     screenshots.push(path)
   }
   const local = await createWindow()
   controller.start()
-  await inspect(local, null)
+  await inspect(local, null, "aside footer")
   assert.equal(downloads, 0)
   version = "0.2.0"
   await controller.check()
   assert.equal((await inspect(local, "Update and restart")).disabled, false)
   assert.equal(downloads, 0, "Available updates must not download before a click")
   await screenshot(local, "updates-available-en-light")
+  const toggleSidebar = (window: BrowserWindow) => window.webContents.executeJavaScript(`document.querySelector("[data-sidebar-icon]").closest("button").click()`)
+  await toggleSidebar(local)
+  await inspect(local, null, 'aside[inert]')
+  await screenshot(local, "updates-collapsed-en-light")
+  await toggleSidebar(local)
+  await inspect(local, "Update and restart")
   const account = await createWindow(true)
   await inspect(account, "Update and restart")
   await screenshot(account, "updates-account-en-light")
   account.destroy()
+  hasMachine = true
+  const selected = await createWindow(true)
+  await inspect(selected, "Update and restart")
+  assert.equal(await selected.webContents.executeJavaScript(`!!document.querySelector("aside [data-sidebar-panel]")`), true)
+  await screenshot(selected, "updates-account-machine-en-light")
+  await toggleSidebar(selected)
+  await inspect(selected, null, 'aside[inert]')
+  await toggleSidebar(selected)
+  await inspect(selected, "Update and restart")
+  await selected.webContents.executeJavaScript(`location.hash = "#/settings/appearance"`)
+  await inspect(selected, null, "#appearance-interface-font")
+  selected.destroy()
   await local.webContents.executeJavaScript(`(${setAppearance.toString()})("dark", "zh-cmn-Hans-CN")`)
   await inspect(local, "更新并重启")
   await screenshot(local, "updates-available-zh-dark")
@@ -166,11 +196,18 @@ void app.whenReady().then(async () => {
     for (let index = 0; index < 4; index++) separator.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }))
   })()`)
   await inspect(local, "更新并重启")
-  // At the minimum window size the sidebar moves into the compact bottom sheet.
   local.setSize(960, 700)
   await local.webContents.executeJavaScript(`new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))`)
   await inspect(local, "更新并重启")
   await screenshot(local, "updates-minimum-zh-dark")
+  // At compact widths the same notices follow the navigation sheet.
+  local.setContentSize(700, 600)
+  await inspect(local, null, '[data-sidebar-icon="bottom"]')
+  await toggleSidebar(local)
+  await inspect(local, "更新并重启")
+  await screenshot(local, "updates-compact-zh-dark")
+  local.setSize(960, 700)
+  await inspect(local, "更新并重启")
   const click = () => local.webContents.executeJavaScript(`document.querySelector('[data-app-update] button').click()`)
   await click()
   await inspect(local, "重试更新")

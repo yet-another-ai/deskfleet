@@ -250,7 +250,7 @@ const showShellStatusStrip = computed(() =>
         <p role="status" class="m-0 whitespace-pre-wrap break-words px-5 py-2 text-sm">{{ site.announcement }}</p>
       </UiScrollArea>
     </div>
-    <ShellStatusStrip v-if="showShellStatusStrip" />
+    <ShellStatusStrip v-if="showShellStatusStrip" placement="mobile-header" />
     <template v-if="ready && onboarding">
       <BrowserNotificationOnboarding v-if="browserNotificationPrompt" :site-name="site?.siteName ?? 'DeskFleet'" :show-demo="!account.user" @complete="browserNotificationOnboardingComplete = true" />
       <WelcomePage v-else-if="onboarding.step !== 'complete' || !account.user" :host="host" :state="onboarding" @change="onboarding = $event" />
@@ -266,6 +266,7 @@ const showShellStatusStrip = computed(() =>
           </nav>
           <div class="hidden md:block md:flex-1" />
           <div :class="route.name === 'super-agent' ? 'hidden md:contents' : 'contents'">
+            <ShellStatusStrip placement="sidebar" />
             <AccountFooter />
           </div>
         </aside>
