@@ -51,17 +51,17 @@ function open(
       :class="[
         compact ? 'h-6 w-6 justify-center rounded-md' : 'min-h-8 rounded-lg',
         selected && isActive
-          ? 'ui-nav-active hover:bg-ui-accent/20'
+          ? 'ui-nav-active hover:bg-ui-accent/20 has-[:focus-visible]:bg-ui-accent/20'
           : compact
-            ? 'text-ui-text-faint hover:bg-ui-text/8 hover:text-ui-text'
-            : 'text-ui-text hover:bg-ui-hover',
+            ? 'text-ui-text-faint hover:bg-ui-text/8 hover:text-ui-text has-[:focus-visible]:bg-ui-text/8 has-[:focus-visible]:text-ui-text'
+            : 'text-ui-text hover:bg-ui-hover has-[:focus-visible]:bg-ui-hover',
       ]"
     >
       <a
         :href="href"
         draggable="false"
         :title="compact ? label : undefined"
-        class="flex min-h-full min-w-0 flex-1 items-center gap-2.5 text-[13px] text-current no-underline active:scale-[0.985]"
+        class="flex min-h-full min-w-0 flex-1 self-stretch items-center gap-2.5 rounded-[inherit] text-[13px] text-current no-underline active:scale-[0.985]"
         :class="compact ? 'justify-center px-0' : ['py-1 pr-2.5', indent[depth]]"
         :aria-current="selected && isActive ? 'page' : undefined"
         @click="open($event, navigate, resolvedRoute)"
@@ -71,6 +71,7 @@ function open(
         <span
           v-if="$slots.trailing"
           class="inline-flex shrink-0 items-center justify-center gap-1.5"
+          :class="$slots.actions && !compact ? 'ui-motion group-hover:op-0 can-hover:group-has-[:focus-visible]:op-0' : undefined"
         ><slot name="trailing" /></span>
       </a>
       <div
