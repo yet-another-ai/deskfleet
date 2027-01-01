@@ -72,7 +72,7 @@ test.each(["/", "/sessions/30"])("mounts the current runtime only after unqualif
   current.navigation.resolve()
   await flushPromises()
 
-  expect(current.mountRuntime).toHaveBeenCalledExactlyOnceWith(App, current.view.element, current.view.vm.$slots)
+  expect(current.mountRuntime).toHaveBeenCalledExactlyOnceWith(App, current.view.element)
   expect(current.view.emitted("ready")).toEqual([["m1"]])
   current.view.unmount()
   expect(current.unmount).toHaveBeenCalledOnce()
@@ -84,7 +84,7 @@ test.each(["/sessions/30?entry=message-8&machine=m1", "/schedules/task-1?machine
   await router.push(destination)
   await flushPromises()
   expect(router.currentRoute.value.fullPath).toBe(destination)
-  expect(current.mountRuntime).toHaveBeenCalledExactlyOnceWith(App, current.view.element, current.view.vm.$slots)
+  expect(current.mountRuntime).toHaveBeenCalledExactlyOnceWith(App, current.view.element)
 
   router.back()
   await flushPromises()
@@ -98,7 +98,7 @@ test("Back returns to the desktop overview after opening a display on another ma
   await router.push(destination)
   await flushPromises()
   expect(router.currentRoute.value.fullPath).toBe(destination)
-  expect(current.mountRuntime).toHaveBeenCalledExactlyOnceWith(App, current.view.element, current.view.vm.$slots)
+  expect(current.mountRuntime).toHaveBeenCalledExactlyOnceWith(App, current.view.element)
   router.back()
   await flushPromises()
   expect(router.currentRoute.value.fullPath).toBe("/desktops")
@@ -107,7 +107,7 @@ test("Back returns to the desktop overview after opening a display on another ma
 test("the desktop overview survives machine surface initialization", async () => {
   const current = await fixture("/desktops", false)
   expect(router.currentRoute.value.fullPath).toBe("/desktops")
-  expect(current.mountRuntime).toHaveBeenCalledExactlyOnceWith(App, current.view.element, current.view.vm.$slots)
+  expect(current.mountRuntime).toHaveBeenCalledExactlyOnceWith(App, current.view.element)
 })
 
 test.each(["team", "account", "roster"] as const)("does not mount a runtime released by the %s while navigation is pending", async reason => {
@@ -215,7 +215,7 @@ test("mobile chromeless scenes keep window descriptors in the URL so reload reta
   })
 
   const current = await fixture(path, false)
-  expect(current.mountRuntime).toHaveBeenCalledExactlyOnceWith(App, current.view.element, current.view.vm.$slots)
+  expect(current.mountRuntime).toHaveBeenCalledExactlyOnceWith(App, current.view.element)
   expect(router.currentRoute.value.fullPath).toBe(path)
   expect(router.currentRoute.value.query).toMatchObject({
     window: "chromeless",

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { inject, onBeforeUnmount, onMounted, useSlots, useTemplateRef } from "vue"
+import { inject, onBeforeUnmount, onMounted, useTemplateRef } from "vue"
 import { routerKey } from "vue-router"
 import type { Machine } from "@deskfleet/client/central"
 import App from "../../App.vue"
@@ -15,7 +15,6 @@ const emit = defineEmits<{ ready: [machineId: string] }>()
 const activeRouter = inject(routerKey, undefined) ?? appRouter
 const runtimes = useMachineRuntimes()!
 const root = useTemplateRef<HTMLElement>("root")
-const slots = useSlots()
 let unmount: (() => void) | undefined
 let disposed = false
 
@@ -53,7 +52,7 @@ onMounted(async () => {
     }
   }
   if (disposed || !root.value || props.session.machineId.value !== props.machine.id || runtimes.opened.get(props.machine.id) !== runtime) return
-  unmount = runtime.mount(App, root.value, slots)
+  unmount = runtime.mount(App, root.value)
   emit("ready", props.machine.id)
 })
 onBeforeUnmount(() => {

@@ -21,6 +21,7 @@ import { useFleetStore } from "../../stores/fleet.ts"
 import { useLayoutStore } from "../../stores/layout.ts"
 import { usePinnedSessionsStore } from "../../stores/pinned-sessions.ts"
 import WindowToolbar from "../chrome/WindowToolbar.vue"
+import ShellStatusStrip from "../chrome/ShellStatusStrip.vue"
 import UiButton from "../common/UiButton.vue"
 import UiScrollArea from "../common/UiScrollArea.vue"
 import MachineSection from "./MachineSection.vue"
@@ -389,7 +390,7 @@ function refresh(): void {
     <SidebarDesktopsPanel v-else-if="activePanel === 'desktops'" />
     <SidebarSearchPanel v-else-if="activePanel === 'search'" />
 
-    <slot name="notices" />
+    <ShellStatusStrip placement="sidebar" />
     <SidebarFooter />
 
     <div

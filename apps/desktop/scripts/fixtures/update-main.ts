@@ -27,35 +27,32 @@ export interface UpdateSmokeContext {
 }
 export interface UpdateSmokeResult { downloads: number; installs: number; shutdowns: number; screenshots: string[] }
 
-type NoticePlacement = "sidebar" | "shell"
-
-async function inspectNotice(expected: string | null, placement: NoticePlacement) {
+async function inspectNotice(expected: string | null, readySelector?: string) {
   const deadline = Date.now() + 12_000
   while (true) {
-    const notices = document.querySelectorAll<HTMLElement>("[data-app-update]")
+    const notices = [...document.querySelectorAll<HTMLElement>("[data-app-update]")].filter(element => element.checkVisibility())
     const notice = notices[0]
     const button = notice?.querySelector<HTMLButtonElement>("button")
-    if (expected === null && !notice && document.querySelector("aside footer")) return {}
-    if (notices.length === 1 && notice && button?.textContent?.trim() === expected) {
-      const sidebar = notice.closest("aside")
+    if (expected === null && !notice && readySelector && document.querySelector(readySelector)) return {}
+    const sidebar = notice?.closest("aside")
+    if (notices.length === 1 && notice && sidebar && button?.textContent?.trim() === expected) {
+      const sheet = sidebar.closest(".bottom-sheet-stage")
+      if (sheet) await Promise.allSettled(sheet.getAnimations().map(animation => animation.finished))
       const bounds = notice.getBoundingClientRect()
-      if (bounds.width && (placement === "sidebar") === !!sidebar) {
-        if (sidebar) {
-          const panel = sidebar.getBoundingClientRect()
-          const footer = sidebar.querySelector("footer")?.getBoundingClientRect()
-          if (!footer || bounds.top < panel.top + panel.height / 2 || bounds.bottom > footer.top + 1
-            || bounds.left < panel.left - 1 || bounds.right > panel.right + 1) throw new Error("Expected the update notice above the sidebar footer")
-        } else if (bounds.top < innerHeight / 2 || Math.abs(bounds.bottom - innerHeight) > 2) {
-          throw new Error(`Expected the shell update notice at the bottom, got ${bounds.bottom} of ${innerHeight}`)
-        }
-        if (button.scrollWidth > button.clientWidth || bounds.width < 180 || bounds.bottom > innerHeight + 1) throw new Error("Update notice overflows")
+      // The opening sheet may have laid out offscreen before scrolling into view.
+      if (bounds.width && bounds.bottom <= innerHeight + 1) {
+        const panel = sidebar.getBoundingClientRect()
+        const footer = sidebar.querySelector("footer")?.getBoundingClientRect()
+        if (!footer || bounds.top < panel.top + panel.height / 2 || bounds.bottom > footer.top + 1
+          || bounds.left < panel.left - 1 || bounds.right > panel.right + 1) throw new Error("Expected the update notice above the sidebar footer")
+        if (button.scrollWidth > button.clientWidth || bounds.width < 180) throw new Error("Update notice overflows")
         const action = button.getBoundingClientRect()
         const hit = document.elementFromPoint(action.x + action.width / 2, action.y + action.height / 2)
         if (!button.disabled && !button.contains(hit)) throw new Error("Update button is obscured")
         return { disabled: button.disabled, text: notice.textContent }
       }
     }
-    if (Date.now() >= deadline) throw new Error(`Update notice ${expected} in ${placement} timed out: ${document.body.innerText}`)
+    if (Date.now() >= deadline) throw new Error(`Update notice ${expected ?? "hidden"} timed out: ${document.body.innerText}`)
     await new Promise(resolve => setTimeout(resolve, 25))
   }
 }
@@ -146,8 +143,8 @@ void app.whenReady().then(async () => {
     return window
   }
   const screenshots: string[] = []
-  const inspect = (window: BrowserWindow, expected: string | null, placement: NoticePlacement = "sidebar") =>
-    window.webContents.executeJavaScript(`(${inspectNotice.toString()})(${JSON.stringify(expected)}, ${JSON.stringify(placement)})`) as Promise<{ disabled?: boolean; text?: string }>
+  const inspect = (window: BrowserWindow, expected: string | null, readySelector?: string) =>
+    window.webContents.executeJavaScript(`(${inspectNotice.toString()})(${JSON.stringify(expected)}, ${JSON.stringify(readySelector)})`) as Promise<{ disabled?: boolean; text?: string }>
   async function screenshot(window: BrowserWindow, name: string): Promise<void> {
     const path = join(context.outputDirectory, `${name}.png`)
     await new Promise(resolve => setTimeout(resolve, 250))
@@ -162,16 +159,16 @@ void app.whenReady().then(async () => {
   }
   const local = await createWindow()
   controller.start()
-  await inspect(local, null)
+  await inspect(local, null, "aside footer")
   assert.equal(downloads, 0)
   version = "0.2.0"
   await controller.check()
   assert.equal((await inspect(local, "Update and restart")).disabled, false)
   assert.equal(downloads, 0, "Available updates must not download before a click")
   await screenshot(local, "updates-available-en-light")
-  const toggleSidebar = (window: BrowserWindow) => window.webContents.executeJavaScript(`document.querySelector('[data-sidebar-icon="left"]').closest("button").click()`)
+  const toggleSidebar = (window: BrowserWindow) => window.webContents.executeJavaScript(`document.querySelector("[data-sidebar-icon]").closest("button").click()`)
   await toggleSidebar(local)
-  await inspect(local, "Update and restart", "shell")
+  await inspect(local, null, 'aside[inert]')
   await screenshot(local, "updates-collapsed-en-light")
   await toggleSidebar(local)
   await inspect(local, "Update and restart")
@@ -185,11 +182,11 @@ void app.whenReady().then(async () => {
   assert.equal(await selected.webContents.executeJavaScript(`!!document.querySelector("aside [data-sidebar-panel]")`), true)
   await screenshot(selected, "updates-account-machine-en-light")
   await toggleSidebar(selected)
-  await inspect(selected, "Update and restart", "shell")
+  await inspect(selected, null, 'aside[inert]')
   await toggleSidebar(selected)
   await inspect(selected, "Update and restart")
-  await selected.webContents.executeJavaScript(`location.hash = "#/settings"`)
-  await inspect(selected, "Update and restart", "shell")
+  await selected.webContents.executeJavaScript(`location.hash = "#/settings/appearance"`)
+  await inspect(selected, null, "#appearance-interface-font")
   selected.destroy()
   await local.webContents.executeJavaScript(`(${setAppearance.toString()})("dark", "zh-cmn-Hans-CN")`)
   await inspect(local, "更新并重启")
@@ -203,9 +200,11 @@ void app.whenReady().then(async () => {
   await local.webContents.executeJavaScript(`new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))`)
   await inspect(local, "更新并重启")
   await screenshot(local, "updates-minimum-zh-dark")
-  // Compact mode starts below 768 CSS pixels. Leave the navigation sheet closed.
+  // At compact widths the same notices follow the navigation sheet.
   local.setContentSize(700, 600)
-  await inspect(local, "更新并重启", "shell")
+  await inspect(local, null, '[data-sidebar-icon="bottom"]')
+  await toggleSidebar(local)
+  await inspect(local, "更新并重启")
   await screenshot(local, "updates-compact-zh-dark")
   local.setSize(960, 700)
   await inspect(local, "更新并重启")
