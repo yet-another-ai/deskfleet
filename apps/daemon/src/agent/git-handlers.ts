@@ -1,5 +1,5 @@
 import type { AgentActor, AgentMethod } from "@deskfleet/protocol/agent"
-import type { GitInspection } from "../git/inspection.ts"
+import { resolveDirectories, type GitInspection } from "../git/inspection.ts"
 import { readCommitDetail, readCommitFileDiff, readGitLog } from "../git/log.ts"
 import { parseExpectedCheckout, type GitOperations } from "../git/operations.ts"
 import { prepareGitWorkspace } from "../git/preparation.ts"
@@ -134,7 +134,10 @@ export async function handleAgentGitQuery(
     if (method === "_deskfleet/git/abort") {
       return deps.track(deps.gitOps.abort({ sessionId, repositoryId, expectedCheckout }, directories))
     }
-    const workspaceTrusted = await deps.catalog.isSessionWorkspaceTrusted(sessionId)
+    const { roots } = await resolveDirectories(directories)
+    const targetRoot = roots.get(repositoryId)
+    if (!targetRoot) throw new Error("Repository does not belong to this Session")
+    const trust = await deps.catalog.resolveSessionGitTrust(sessionId, targetRoot)
     if (method === "_deskfleet/git/commit") {
       if (typeof params.message !== "string") throw new Error("Commit message is required")
       if (params.amend !== undefined && typeof params.amend !== "boolean") throw new Error("Invalid Git amend flag")
@@ -144,7 +147,7 @@ export async function handleAgentGitQuery(
         expectedCheckout,
         message: params.message,
         ...(params.amend !== undefined ? { amend: params.amend } : {}),
-      }, directories, workspaceTrusted))
+      }, directories, trust))
     }
     if (params.remote !== undefined && typeof params.remote !== "string") throw new Error("Invalid Git remote")
     if (params.branch !== undefined && typeof params.branch !== "string") throw new Error("Invalid Git branch")
@@ -156,7 +159,7 @@ export async function handleAgentGitQuery(
       ...(params.remote !== undefined ? { remote: params.remote } : {}),
       ...(params.branch !== undefined ? { branch: params.branch } : {}),
       ...(params.setUpstream !== undefined ? { setUpstream: params.setUpstream } : {}),
-    }, directories, workspaceTrusted))
+    }, directories, trust))
   }
   if (method === "_deskfleet/git/log") {
     const repositoryId = requiredString(params.repositoryId, "repository ID")
@@ -196,8 +199,13 @@ export async function handleAgentGitQuery(
   const baseBranch = effectiveMode === "base" ? await sessionBaseBranch(deps.journal, sessionId) : undefined
   if (method === "_deskfleet/git/status") {
     if (params.force !== undefined && typeof params.force !== "boolean") throw new Error("Invalid Git refresh flag")
-    const workspaceTrusted = await deps.catalog.isSessionWorkspaceTrusted(sessionId)
-    return deps.git.status(sessionId, directories, params.force === true, effectiveMode, baseBranch, workspaceTrusted)
+    const { workspaceTrusted } = await deps.catalog.resolveSessionGitTrust(sessionId)
+    const snapshot = await deps.git.status(sessionId, directories, params.force === true, effectiveMode, baseBranch, workspaceTrusted)
+    const repositories = await Promise.all(snapshot.repositories.map(async repo => {
+      const { allowHooks } = await deps.catalog.resolveSessionGitTrust(sessionId, repo.root)
+      return { ...repo, hooksTrusted: allowHooks }
+    }))
+    return { ...snapshot, repositories }
   }
   const kind = params.kind
   if (kind !== "branch" && kind !== "staged" && kind !== "unstaged" && kind !== "untracked") throw new Error("Invalid Git diff kind")

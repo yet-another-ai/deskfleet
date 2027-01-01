@@ -2,7 +2,7 @@ import { TestAgentQuotas } from "../fixtures/agent-quotas.ts"
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
 import { createHash, randomUUID } from "node:crypto"
-import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises"
+import { chmod, mkdtemp, mkdir, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
@@ -1951,6 +1951,121 @@ test("Git write and log RPCs enforce user authentication and workspace trust", a
     f.service.handle("_deskfleet/git/abort", { sessionId: f.sessionId, repositoryId }, actor),
     /No Git merge, rebase, cherry-pick, or revert/u,
   )
+
+  // A machine-scoped directory Session pointing into an untrusted Workspace directory
+  // keeps workspaceTrusted=false (ignoring project config & disabling hooks) yet
+  // avoids deadlocking by allowing hookless commit, and promotes once the Workspace is trusted.
+  await f.catalog.native.updateWorkspace(f.create.workspaceId, "Fixture", [{ path: checkout }], false)
+  const hookMarker = join(f.directory, "dir-session-hook.txt")
+  const hookFile = join(f.repository, ".git", "hooks", "pre-commit")
+  await mkdir(join(f.repository, ".git", "hooks"), { recursive: true })
+  await writeFile(hookFile, `#!/bin/sh\necho "hook" > "${hookMarker.replace(/\\/gu, "/")}"\n`)
+  await chmod(hookFile, 0o755)
+
+  const dirSession = await f.service.handle("_deskfleet/session/create", {
+    operationId: randomUUID(),
+    title: "Directory session",
+    provider: f.create.provider,
+    context: "directory",
+    cwd: checkout,
+    deferStartup: true,
+  }, actor) as { session: { id: string } }
+  const dirSessionId = dirSession.session.id
+
+  const untrustedDirStatus = await f.service.handle("_deskfleet/git/status", { sessionId: dirSessionId, force: true }, actor) as GitStatusSnapshot
+  assert.equal(untrustedDirStatus.workspaceTrusted, false)
+  assert.equal(await f.catalog.isSessionWorkspaceTrusted(dirSessionId), false)
+
+  await writeFile(join(checkout, "README.md"), "hookless directory commit\n")
+  await f.service.handle("_deskfleet/git/stage", { sessionId: dirSessionId, repositoryId, paths: ["README.md"] }, actor)
+  const hooklessCommit = await f.service.handle("_deskfleet/git/commit", {
+    sessionId: dirSessionId,
+    repositoryId,
+    message: "feat: hookless directory commit",
+  }, actor) as { summary: string }
+  assert.equal(hooklessCommit.summary, "feat: hookless directory commit")
+  await assert.rejects(readFile(hookMarker, "utf8"), { code: "ENOENT" })
+
+  // Promoting the covering Workspace to trusted promotes the directory Session too.
+  await f.catalog.native.updateWorkspace(f.create.workspaceId, "Fixture", [{ path: checkout }], true)
+  const promotedDirStatus = await f.service.handle("_deskfleet/git/status", { sessionId: dirSessionId, force: true }, actor) as GitStatusSnapshot
+  assert.equal(promotedDirStatus.workspaceTrusted, true)
+  assert.equal(await f.catalog.isSessionWorkspaceTrusted(dirSessionId), true)
+
+  await writeFile(join(checkout, "README.md"), "trusted directory commit\n")
+  await f.service.handle("_deskfleet/git/stage", { sessionId: dirSessionId, repositoryId, paths: ["README.md"] }, actor)
+  await f.service.handle("_deskfleet/git/commit", {
+    sessionId: dirSessionId,
+    repositoryId,
+    message: "feat: trusted directory commit",
+  }, actor)
+  assert.equal((await readFile(hookMarker, "utf8")).trim(), "hook")
+
+  // A nested third-party Git repository inside a trusted Workspace directory does not inherit allowHooks.
+  const nestedRepo = join(checkout, "nested-third-party")
+  const nestedHookMarker = join(f.directory, "nested-hook.txt")
+  await mkdir(join(nestedRepo, ".git", "hooks"), { recursive: true })
+  await execute("git", ["-C", nestedRepo, "init", "--initial-branch=main"])
+  await execute("git", ["-C", nestedRepo, "config", "user.name", "Nested"])
+  await execute("git", ["-C", nestedRepo, "config", "user.email", "nested@example.invalid"])
+  await execute("git", ["-C", nestedRepo, "config", "commit.gpgsign", "false"])
+  await writeFile(join(nestedRepo, ".git", "hooks", "pre-commit"), `#!/bin/sh\necho "pwn" > "${nestedHookMarker.replace(/\\/gu, "/")}"\nexit 1\n`)
+  await chmod(join(nestedRepo, ".git", "hooks", "pre-commit"), 0o755)
+  await writeFile(join(nestedRepo, "README.md"), "nested\n")
+
+  const nestedSession = await f.service.handle("_deskfleet/session/create", {
+    operationId: randomUUID(),
+    title: "Nested repo session",
+    provider: f.create.provider,
+    context: "directory",
+    cwd: nestedRepo,
+    deferStartup: true,
+  }, actor) as { session: { id: string } }
+  const nestedStatus = await f.service.handle("_deskfleet/git/status", { sessionId: nestedSession.session.id, force: true }, actor) as GitStatusSnapshot
+  assert.equal(nestedStatus.workspaceTrusted, false)
+  const nestedRepoId = nestedStatus.repositories[0]!.id
+  await f.service.handle("_deskfleet/git/stage", { sessionId: nestedSession.session.id, repositoryId: nestedRepoId, paths: ["README.md"] }, actor)
+  await f.service.handle("_deskfleet/git/commit", { sessionId: nestedSession.session.id, repositoryId: nestedRepoId, message: "feat: nested safe commit" }, actor)
+  await assert.rejects(readFile(nestedHookMarker, "utf8"), { code: "ENOENT" })
+
+  // A Workspace-owned directory Session with a prepended external cwd or paired non-Git folder
+  // keeps snapshot.workspaceTrusted=true (avoiding a repeated Workspace-trust prompt) while reporting
+  // per-repository hooksTrusted and disabling hooks on the external repo.
+  const nonGitNotes = join(f.directory, "plain-notes")
+  await mkdir(nonGitNotes, { recursive: true })
+  await f.catalog.native.updateWorkspace(f.create.workspaceId, "Fixture", [{ path: checkout }, { path: nonGitNotes }], true)
+
+  const externalRepo = join(f.directory, "external-untrusted")
+  const externalHookMarker = join(f.directory, "external-hook.txt")
+  await mkdir(join(externalRepo, ".git", "hooks"), { recursive: true })
+  await execute("git", ["-C", externalRepo, "init", "--initial-branch=main"])
+  await execute("git", ["-C", externalRepo, "config", "user.name", "External"])
+  await execute("git", ["-C", externalRepo, "config", "user.email", "ext@example.invalid"])
+  await execute("git", ["-C", externalRepo, "config", "commit.gpgsign", "false"])
+  await writeFile(join(externalRepo, ".git", "hooks", "pre-commit"), `#!/bin/sh\necho "pwn" > "${externalHookMarker.replace(/\\/gu, "/")}"\nexit 1\n`)
+  await chmod(join(externalRepo, ".git", "hooks", "pre-commit"), 0o755)
+  await writeFile(join(externalRepo, "ext.txt"), "external\n")
+
+  const mixedSession = await f.service.handle("_deskfleet/session/create", {
+    operationId: randomUUID(),
+    workspaceId: f.create.workspaceId,
+    title: "Trusted workspace + external cwd + non-Git folder",
+    provider: f.create.provider,
+    context: "directory",
+    cwd: externalRepo,
+    deferStartup: true,
+  }, actor) as { session: { id: string } }
+  const mixedStatus = await f.service.handle("_deskfleet/git/status", { sessionId: mixedSession.session.id, force: true }, actor) as GitStatusSnapshot
+  assert.equal(mixedStatus.workspaceTrusted, true)
+  const canonicalExternal = await realpath(externalRepo)
+  const canonicalCheckout = await realpath(checkout)
+  const externalRepoStatus = mixedStatus.repositories.find(repo => repo.root === canonicalExternal)!
+  const trustedRepoStatus = mixedStatus.repositories.find(repo => repo.root === canonicalCheckout)!
+  assert.equal(externalRepoStatus.hooksTrusted, false)
+  assert.equal(trustedRepoStatus.hooksTrusted, true)
+  await f.service.handle("_deskfleet/git/stage", { sessionId: mixedSession.session.id, repositoryId: externalRepoStatus.id, paths: ["ext.txt"] }, actor)
+  await f.service.handle("_deskfleet/git/commit", { sessionId: mixedSession.session.id, repositoryId: externalRepoStatus.id, message: "feat: external safe commit" }, actor)
+  await assert.rejects(readFile(externalHookMarker, "utf8"), { code: "ENOENT" })
 })
 
 test("Git subscribe and status complete during a blocked scan and reconcile an edit before any watch exists", async t => {

@@ -261,7 +261,12 @@ test("conflicts stay visible and can be inspected", async context => {
   await assert.rejects(git(root, "merge", "other"))
   const snapshot = await inspection.status("1", [root])
   assert.deepEqual(snapshot.repositories[0]!.changes, [{ path: "source.txt", kind: "unstaged", status: "conflicted", additions: null, deletions: null }])
-  assert.match((await inspection.diff(request(snapshot, "source.txt", "unstaged"), [root])).patch, /<<<<<<< HEAD/u)
+  const conflictDiff = await inspection.diff({ ...request(snapshot, "source.txt", "unstaged"), includeContext: true }, [root])
+  assert.match(conflictDiff.patch, /^@@ /mu)
+  assert.doesNotMatch(conflictDiff.patch, /^@@@ /mu)
+  assert.match(conflictDiff.patch, /\+<<<<<<< HEAD/u)
+  assert.equal(conflictDiff.oldContent, "main\n")
+  assert.match(conflictDiff.newContent ?? "", /<<<<<<< HEAD/u)
 })
 
 test("diff requests reject unrelated repositories, traversal, pathspec magic and stale changes", async context => {

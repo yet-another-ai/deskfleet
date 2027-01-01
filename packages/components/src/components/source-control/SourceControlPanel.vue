@@ -78,8 +78,11 @@ watch(repositories, (list) => {
 
 const activeRepository = computed(() => repositories.value.find(repo => repo.id === activeRepositoryId.value) ?? repositories.value[0] ?? null)
 const workspaceTrusted = computed(() => Boolean(snapshot.value?.workspaceTrusted ?? workspaceLocation.value?.workspace.trusted))
-const stagedCount = computed(() => activeRepository.value?.changes.filter(item => item.kind === "staged").length ?? 0)
-const unstagedCount = computed(() => activeRepository.value?.changes.filter(item => item.kind === "unstaged" || item.kind === "untracked").length ?? 0)
+const activeHooksTrusted = computed(() => Boolean(activeRepository.value?.hooksTrusted ?? workspaceTrusted.value))
+const needsWorkspaceTrust = computed(() => Boolean(workspaceLocation.value && !workspaceTrusted.value))
+const conflictedCount = computed(() => activeRepository.value?.changes.filter(item => item.status === "conflicted").length ?? 0)
+const stagedCount = computed(() => activeRepository.value?.changes.filter(item => item.kind === "staged" && item.status !== "conflicted").length ?? 0)
+const unstagedCount = computed(() => activeRepository.value?.changes.filter(item => (item.kind === "unstaged" || item.kind === "untracked") && item.status !== "conflicted").length ?? 0)
 
 interface RepositoryAction {
   draft: string
@@ -246,6 +249,7 @@ function requestDiscard(change: GitFileChange): void {
 function requestWrite(write: Write): void {
   const repo = activeRepository.value
   if (!repo || !enabled.value || !connected.value || !sessionId.value || action.value.busy || pendingAction.value) return
+  if (write.kind === "commit" && conflictedCount.value > 0) return
   const expectedCheckout = { branch: repo.branch, head: repo.head }
   const request = { sessionId: sessionId.value, repositoryId: repo.id, expectedCheckout }
   const intent = { request, state: action.value, epoch, write }
@@ -253,7 +257,7 @@ function requestWrite(write: Write): void {
     pendingAction.value = intent
     confirmTarget.value = write
     confirmDialogOpen.value = true
-  } else if (write.kind === "trust-only" || ((write.kind === "commit" || write.kind === "push") && !workspaceTrusted.value && workspaceLocation.value)) {
+  } else if (write.kind === "trust-only" || ((write.kind === "commit" || write.kind === "push") && needsWorkspaceTrust.value)) {
     promptWorkspaceTrust(intent)
   } else void executeWrite(intent)
 }
@@ -294,6 +298,7 @@ async function executeWrite(intent: Intent): Promise<void> {
       return
     }
     if (write.kind === "commit") {
+      if (conflictedCount.value > 0) throw new Error(t("sourceControl.unresolvedConflictsHint", { count: conflictedCount.value }))
       const { payload } = write
       if (payload.stageAllIfEmpty) {
         await agents.gitStage({ ...request, all: true })
@@ -518,9 +523,11 @@ function refreshAll(): void {
             :behind="activeRepository.behind"
             :staged-count="stagedCount"
             :unstaged-count="unstagedCount"
+            :conflicted-count="conflictedCount"
             :operation-state="activeRepository.operationState"
             :agent-working="agentWorking"
             :workspace-trusted="workspaceTrusted"
+            :hooks-trusted="activeHooksTrusted"
             :has-workspace="Boolean(workspaceLocation)"
             :committing="action.busy === 'commit'"
             :pushing="action.busy === 'push'"

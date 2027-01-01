@@ -401,6 +401,11 @@ export class ManagedSessionWorktrees {
     await this.#catalog.deleteWorkspaceSession(sessionId)
   }
 
+  async generatedWorktreePaths(sessionId: string): Promise<string[]> {
+    if (!/^[1-9][0-9]*$/u.test(sessionId)) return []
+    return (await this.#load(sessionId))?.worktrees.map(worktree => worktree.path) ?? []
+  }
+
   async #load(sessionId: string): Promise<Manifest | undefined> {
     const directory = this.#sessionDirectory(sessionId)
     let manifest: Manifest
