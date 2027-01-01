@@ -505,16 +505,15 @@ async fn crossing_month_boundaries_keeps_distinct_periods_and_migration_reverts(
         .await
         .unwrap();
     let now = now_ms();
-    let boundary = chrono::DateTime::from_timestamp_millis(now + 10_000).unwrap();
-    let anchor = boundary
-        .checked_sub_months(chrono::Months::new(1))
-        .unwrap()
-        .timestamp_millis();
+    // Use the upcoming boundary itself as the billing anchor. Month-end calendar
+    // days do not round-trip through checked_sub_months + period_at, so anchoring
+    // one month earlier fails on dates like Dec 31 and Mar 31.
+    let boundary = now + 10_000;
     f.store
         .database()
         .execute_raw(sql(
             "UPDATE cp_billing_profiles SET period_anchor=$2 WHERE team_id=$1",
-            vec![f.team.parse::<i64>().unwrap().into(), anchor.into()],
+            vec![f.team.parse::<i64>().unwrap().into(), boundary.into()],
         ))
         .await
         .unwrap();
@@ -529,6 +528,7 @@ async fn crossing_month_boundaries_keeps_distinct_periods_and_migration_reverts(
         .await
         .unwrap();
     assert_eq!(queries.len(), 2);
+    assert_eq!(queries[0].period_end, boundary);
     assert_eq!(queries[0].period_end, queries[1].period_start);
     assert!(
         f.store

@@ -76,4 +76,18 @@ mod tests {
             (ms("2027-02-28T00:00:00Z"), ms("2027-03-31T00:00:00Z"))
         );
     }
+
+    #[test]
+    fn month_end_future_anchor_keeps_period_end_on_that_day() {
+        // Dec 31 and Mar 31 do not round-trip through sub-month then add-month.
+        // Anchoring on the upcoming boundary itself still ends the open period there.
+        assert_eq!(
+            period_at(ms("2026-12-31T07:00:10Z"), ms("2026-12-31T07:00:00Z")),
+            (ms("2026-11-30T07:00:10Z"), ms("2026-12-31T07:00:10Z"))
+        );
+        assert_eq!(
+            period_at(ms("2027-03-31T12:00:10Z"), ms("2027-03-31T12:00:00Z")),
+            (ms("2027-02-28T12:00:10Z"), ms("2027-03-31T12:00:10Z"))
+        );
+    }
 }
