@@ -51,6 +51,9 @@ function timings() {
   } }
 }
 
+const PROBE_INTERVAL_MS = 3_000
+const PROBE_BACKOFF_MAX_MS = 30_000
+
 /** The account owns polling, so opening more views adds no heartbeat
  * traffic. A scope change invalidates both roster and change-page reads. */
 export function useRegistrationSync(api: CentralApi, owner: () => string, team: () => string | undefined,
@@ -61,17 +64,22 @@ export function useRegistrationSync(api: CentralApi, owner: () => string, team: 
   let background = false
   let pending: string | undefined
   let generation = 0
+  let failures = 0
+  let nextProbeAt = 0
   let roster = new Map<string, { epoch: string; rosterSeq: string }>()
   const hidden = () => background || document.visibilityState === "hidden"
-  async function probe() {
+  const resetBackoff = () => { failures = 0; nextProbeAt = 0 }
+  async function probe(scheduled = false) {
+    if (!scheduled) resetBackoff()
     const teamId = team()
     const scope = owner()
-    if (disposed || !teamId || hidden() || pending === scope) return
+    if (disposed || !teamId || hidden() || pending === scope || (scheduled && Date.now() < nextProbeAt)) return
     pending = scope
     const token = ++generation
     try {
       const { machines: remote } = await api.syncWatermarks(teamId)
       if (disposed || token !== generation || scope !== owner() || hidden()) return
+      resetBackoff()
       sync.reconcile(teamId, remote)
       const current = new Map(machines().map(row => [row.id, row]))
       const changed = current.size !== remote.length || remote.some(row => {
@@ -83,8 +91,11 @@ export function useRegistrationSync(api: CentralApi, owner: () => string, team: 
       if (changed && !await refreshRoster()) return
       if (token === generation && scope === owner()) roster = new Map(remote.map(row => [row.machineId, row]))
     } catch (error) {
-      if (!disposed && token === generation && scope === owner() && error instanceof CentralRequestError
-        && [401, 403].includes(error.diagnostics.status ?? 0)) await refreshAccount()
+      if (!disposed && token === generation && scope === owner()) {
+        const delay = Math.min(PROBE_BACKOFF_MAX_MS, PROBE_INTERVAL_MS * 2 ** Math.min(++failures, 4))
+        nextProbeAt = Date.now() + delay
+        if (error instanceof CentralRequestError && [401, 403].includes(error.diagnostics.status ?? 0)) await refreshAccount()
+      }
       // The next probe is independent of WebSocket health and UI activity.
       // Central's background request reporter owns transport diagnostics.
     } finally {
@@ -92,7 +103,7 @@ export function useRegistrationSync(api: CentralApi, owner: () => string, team: 
     }
   }
 
-  const poll = useIntervalFn(() => { void probe() }, 3_000, { immediate: false })
+  const poll = useIntervalFn(() => { void probe(true) }, PROBE_INTERVAL_MS, { immediate: false })
   function visibility(check = true) {
     sync.pause(hidden())
     if (hidden()) poll.pause()
@@ -111,12 +122,13 @@ export function useRegistrationSync(api: CentralApi, owner: () => string, team: 
   function clear() {
     generation++
     pending = undefined
+    resetBackoff()
     roster.clear()
     sync.clear()
     stats.clear()
   }
   return {
-    sync, clear, probe,
+    sync, clear, probe: () => probe(),
     dispose() {
       disposed = true
       clear()

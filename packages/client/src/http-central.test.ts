@@ -71,6 +71,57 @@ test("scopes watermark probes and preserves opaque feed epochs and decimal curso
   await expectRequest(f.fetch, 3, feed + "&epoch=first%3A2%2F%2B%26&after=" + cursor)
 })
 
+test("gives sync watermark and change reads room for slow links and a full timeout retry", async () => {
+  vi.useFakeTimers()
+  const f = setup()
+  const changePage = { epoch: "e1", cursor: "1", through: "1", changes: [] }
+  const delayed = (body: unknown, delayMs: number): typeof globalThis.fetch => (input) => new Promise((resolve, reject) => {
+    const { signal } = input as Request
+    const timer = setTimeout(() => resolve(Response.json(body)), delayMs)
+    signal.addEventListener("abort", () => { clearTimeout(timer); reject(signal.reason) }, { once: true })
+  })
+  const hang: typeof globalThis.fetch = (input) => new Promise((_resolve, reject) => {
+    const { signal } = input as Request
+    signal.addEventListener("abort", () => reject(signal.reason), { once: true })
+  })
+
+  // Slow first attempt succeeds without hitting the old 3s/4s watermark or 4s/6s change limits.
+  f.fetch.mockImplementationOnce(delayed({ machines: [] }, 5_000))
+  const watermarkSlow = f.client.syncWatermarks("team-1")
+  await vi.advanceTimersByTimeAsync(5_000)
+  expect(await watermarkSlow).toEqual({ machines: [] })
+  expect(f.fetch).toHaveBeenCalledTimes(1)
+
+  f.fetch.mockImplementationOnce(delayed(changePage, 7_000))
+  const changesSlow = f.client.syncChanges("team-1", "machine-1")
+  await vi.advanceTimersByTimeAsync(7_000)
+  expect(await changesSlow).toEqual(changePage)
+  expect(f.fetch).toHaveBeenCalledTimes(2)
+
+  // A timed-out first attempt still gets a full retry window before the total deadline.
+  f.fetch.mockImplementationOnce(hang).mockImplementationOnce(delayed({ machines: [] }, 5_000))
+  const watermarkRetry = f.client.syncWatermarks("team-1")
+  await vi.advanceTimersByTimeAsync(14_000)
+  expect(await watermarkRetry).toEqual({ machines: [] })
+  expect(f.fetch).toHaveBeenCalledTimes(4)
+
+  f.fetch.mockImplementationOnce(hang).mockImplementationOnce(delayed(changePage, 7_000))
+  const changesRetry = f.client.syncChanges("team-1", "machine-1")
+  await vi.advanceTimersByTimeAsync(18_000)
+  expect(await changesRetry).toEqual(changePage)
+  expect(f.fetch).toHaveBeenCalledTimes(6)
+
+  // Persistent hangs stay bounded by each endpoint's total timeout.
+  f.fetch.mockImplementation(hang)
+  const watermarkFailure = f.client.syncWatermarks("team-1").catch(error => error)
+  await vi.advanceTimersByTimeAsync(18_000)
+  expect(await watermarkFailure).toMatchObject({ diagnostics: { kind: "timeout", route: "/api/teams/:teamId/sync/watermarks" } })
+
+  const changesFailure = f.client.syncChanges("team-1", "machine-1").catch(error => error)
+  await vi.advanceTimersByTimeAsync(22_000)
+  expect(await changesFailure).toMatchObject({ diagnostics: { kind: "timeout", route: "/api/teams/:teamId/machines/:machineId/sync/changes" } })
+})
+
 test("exchanges the callback code with its client verifier and exposes account data without the token", async () => {
   const f = setup()
   f.responses.push({ authorizationUrl: "https://login.example", loginVerifier: "verifier" }, { token: "new-token", user: { id: "u1", name: "Ada" } }, { user: { id: "u1", name: "Ada" } })
