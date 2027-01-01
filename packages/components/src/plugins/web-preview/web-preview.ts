@@ -1,7 +1,10 @@
 import type { DeskfleetDesktopApi } from "@deskfleet/client/desktop-api"
-import type { PortForwardHost, PortForwardTarget, PortsApi } from "@deskfleet/client/ports"
+import type { PortForwardHost } from "@deskfleet/client/ports"
+
+export type WebPreviewProtocol = "http:" | "https:"
 
 export interface WebPreviewTarget {
+  protocol: WebPreviewProtocol
   host: PortForwardHost
   port: number
   path: string
@@ -35,6 +38,10 @@ export function computeWebPreviewFitScale(w: number, h: number, cw: number, ch: 
   return Math.max(0.1, Math.min(1, Math.max(1, cw - padding) / w, Math.max(1, ch - padding) / h))
 }
 
+function defaultPortForProtocol(protocol: WebPreviewProtocol): number {
+  return protocol === "https:" ? 443 : 80
+}
+
 function normalizeHost(hostname: string): PortForwardHost | null {
   const lower = hostname.toLowerCase()
   if (lower === "localhost") return "localhost"
@@ -43,12 +50,16 @@ function normalizeHost(hostname: string): PortForwardHost | null {
   return null
 }
 
-function formatLoopbackHostPort(host: PortForwardHost, port: number): string {
+function formatLoopbackHostPort(
+  host: PortForwardHost,
+  port: number,
+  protocol: WebPreviewProtocol = "http:",
+): string {
   const formattedHost = host === "::1" ? "[::1]" : host
-  return port === 80 ? formattedHost : `${formattedHost}:${port}`
+  return port === defaultPortForProtocol(protocol) ? formattedHost : `${formattedHost}:${port}`
 }
 
-/** Parses a loopback port shorthand (`5173`, `:5173/docs`) or HTTP loopback URL. */
+/** Parses a loopback port shorthand (`5173`, `:5173/docs`) or HTTP/HTTPS loopback URL. */
 export function parseWebPreviewInput(raw: string): WebPreviewTarget | null {
   if (typeof raw !== "string" || raw.includes("\0")) return null
   const trimmed = raw.trim()
@@ -70,14 +81,18 @@ export function parseWebPreviewInput(raw: string): WebPreviewTarget | null {
   } catch {
     return null
   }
-  if (parsed.protocol !== "http:" || parsed.username !== "" || parsed.password !== "") return null
+  if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || parsed.username !== "" || parsed.password !== "") {
+    return null
+  }
+  const protocol: WebPreviewProtocol = parsed.protocol
   const host = normalizeHost(parsed.hostname)
   if (!host) return null
 
-  const port = parsed.port === "" ? 80 : Number(parsed.port)
+  const port = parsed.port === "" ? defaultPortForProtocol(protocol) : Number(parsed.port)
   if (!Number.isInteger(port) || port < 1 || port > 65535) return null
 
   return {
+    protocol,
     host,
     port,
     path: `${parsed.pathname}${parsed.search}${parsed.hash}`,
@@ -94,7 +109,29 @@ export function formatWebPreviewUrl(target: WebPreviewTarget, includeRootSlash =
   const path = target.path && (includeRootSlash || target.path !== "/")
     ? (target.path.startsWith("/") ? target.path : `/${target.path}`)
     : ""
-  return `http://${formatLoopbackHostPort(target.host, target.port)}${path}`
+  return `${target.protocol}//${formatLoopbackHostPort(target.host, target.port, target.protocol)}${path}`
+}
+
+/**
+ * Formats the local tunneled URL for a remote loopback forward, preserving `http:` vs `https:`
+ * and `localhost` vs `127.0.0.1` (for TLS SNI, X.509 SANs, and dev-server host checks) while
+ * mapping `[::1]` to `127.0.0.1` so Desktop CSP `frame-src` permits framing.
+ */
+export function formatForwardedLoopbackUrl(
+  target: WebPreviewTarget,
+  localPort: number,
+  includeRootSlash = true,
+): string {
+  const forwardedHost: PortForwardHost = target.host === "localhost" ? "localhost" : "127.0.0.1"
+  return formatWebPreviewUrl(
+    {
+      protocol: target.protocol,
+      host: forwardedHost,
+      port: localPort,
+      path: target.path,
+    },
+    includeRootSlash,
+  )
 }
 
 export function formatWebPreviewTabTitle(
@@ -102,15 +139,15 @@ export function formatWebPreviewTabTitle(
   fallback = "Web Preview",
 ): string {
   const resolved = typeof target === "string" ? parseWebPreviewInput(target) : target
-  return resolved ? formatLoopbackHostPort(resolved.host, resolved.port) : fallback
+  return resolved ? formatLoopbackHostPort(resolved.host, resolved.port, resolved.protocol) : fallback
 }
 
-/** Parses an explicit `http://` loopback URL (`localhost`, `127.0.0.1`, `[::1]`). */
-export function parseLoopbackHttpUrl(raw: string): WebPreviewTarget | null {
-  return typeof raw === "string" && /^http:\/\//iu.test(raw.trim()) ? parseWebPreviewInput(raw) : null
+/** Parses an explicit `http://` or `https://` loopback URL (`localhost`, `127.0.0.1`, `[::1]`). */
+export function parseLoopbackUrl(raw: string): WebPreviewTarget | null {
+  return typeof raw === "string" && /^https?:\/\//iu.test(raw.trim()) ? parseWebPreviewInput(raw) : null
 }
 
-/** Picks an existing entry matching `host:port` first, falling back to the first blank entry. */
+/** Picks an existing entry matching `protocol://host:port` first, falling back to the first blank entry. */
 export function findReusableWebPreview<T>(
   items: Iterable<T>,
   getUrl: (item: T) => unknown,
@@ -121,43 +158,19 @@ export function findReusableWebPreview<T>(
     const url = getUrl(item)
     const existing = typeof url === "string" ? parseWebPreviewInput(url) : null
     if (existing) {
-      if (existing.host === target.host && existing.port === target.port) return item
+      if (existing.protocol === target.protocol && existing.host === target.host && existing.port === target.port) {
+        return item
+      }
     } else if (!blank) blank = item
   }
   return blank
 }
 
-const externalForwardIds = new WeakMap<PortsApi, Map<string, string>>()
-
-async function openExternalUrl(client: Pick<DeskfleetDesktopApi, "openExternal">, url: string): Promise<string> {
+export async function openExternalLoopbackUrl(
+  client: Pick<DeskfleetDesktopApi, "openExternal">,
+  url: string,
+): Promise<string> {
   if (client.openExternal) await client.openExternal(url)
   else window.open(url, "_blank", "noopener,noreferrer")
   return url
-}
-
-/** Opens a loopback target in the system browser, reusing or starting an app-owned forward on remote machines. */
-export async function openLoopbackTargetExternally(options: {
-  client: Pick<DeskfleetDesktopApi, "openExternal">
-  ports?: PortsApi
-  target: WebPreviewTarget
-  local: boolean
-  portTarget?: PortForwardTarget
-  unavailableMessage?: string
-}): Promise<string> {
-  if (options.local) return openExternalUrl(options.client, formatWebPreviewUrl(options.target, true))
-  const { ports, portTarget, target } = options
-  if (!ports || !portTarget) throw new Error(options.unavailableMessage ?? "Port forwarding is unavailable")
-  let cache = externalForwardIds.get(ports)
-  if (!cache) externalForwardIds.set(ports, cache = new Map())
-  const key = JSON.stringify([portTarget.teamId, portTarget.machineId, target.host, target.port])
-  const cachedId = cache.get(key)
-  const active = cachedId ? (await ports.list().catch(() => [])).find(entry => entry.id === cachedId) : undefined
-  if (cachedId && !active) cache.delete(key)
-  let localPort = active?.localPort
-  if (localPort === undefined) {
-    const started = await ports.start({ target: portTarget, targetHost: target.host, targetPort: target.port })
-    cache.set(key, started.id)
-    localPort = started.localPort
-  }
-  return openExternalUrl(options.client, formatWebPreviewUrl({ host: "127.0.0.1", port: localPort, path: target.path }, true))
 }

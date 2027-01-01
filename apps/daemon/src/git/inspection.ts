@@ -2,7 +2,7 @@ import { createHash } from "node:crypto"
 import { lstat, open, readlink, realpath, stat } from "node:fs/promises"
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import type { GitBranchesSnapshot, GitChangesMode, GitDiffRequest, GitFileChange, GitFileDiff, GitFileStatus, GitOperationState, GitRepositoryStatus, GitStatusSnapshot } from "@deskfleet/protocol/git"
-import { isProtectedRoot, parsePorcelainV2Status, resolveBaseRevision, resolveCheckoutRoot, tryGitText } from "./client.ts"
+import { isProtectedRoot, parsePorcelainV2Status, resolveBaseRevision, resolveCheckoutRoot, resolveCommitRevision, tryGitText } from "./client.ts"
 import { executeGit, inspectGitPolicy } from "./execution.ts"
 import { GitWatch, type GitWatchHooks } from "./watch.ts"
 
@@ -35,7 +35,7 @@ export const within = (root: string, path: string) => { const rel = relative(roo
 const statuses: Record<string, GitFileStatus> = { M: "modified", A: "added", D: "deleted", R: "renamed", C: "copied", T: "typeChanged", U: "conflicted" }
 const diffOptions = ["--no-ext-diff", "--no-textconv", "--no-color", "--find-renames", "--ignore-submodules=none"]
 
-async function detectOperationState(root: string): Promise<GitOperationState | null> {
+export async function detectOperationState(root: string): Promise<GitOperationState | null> {
   try {
     const { gitDirectory } = await inspectGitPolicy(root)
     const exists = (name: string) => stat(join(gitDirectory, name)).then(() => true, () => false)
@@ -161,7 +161,7 @@ async function readDiffContext(
     oldSpec = `${baseRevision}:${oldPath}`
     newFromWorktree = true
   } else if (request.kind === "unstaged") {
-    oldSpec = `:${oldPath}`
+    oldSpec = change.status === "conflicted" ? `HEAD:${oldPath}` : `:${oldPath}`
     newFromWorktree = true
   } else {
     newFromWorktree = true
@@ -496,9 +496,17 @@ export class GitInspection {
       if (request.includeContext && !result.binary) return { ...result, ...await readDiffContext(root, request, change) }
       return result
     }
+    if (!baseRevision && change.status === "conflicted" && !(await resolveCommitRevision(root, "HEAD"))) {
+      const content = await untrackedContent(root, request.path, PATCH_BYTES).catch(() => null)
+      const patch = content ? newFilePatch(request.path, content) : { patch: "", binary: false, truncated: false }
+      const result: GitFileDiff = { ...request, ...patch }
+      if (request.includeContext && !result.binary) return { ...result, ...await readDiffContext(root, request, change) }
+      return result
+    }
     const args = ["diff", ...diffOptions, "--unified=3", "--src-prefix=a/", "--dst-prefix=b/"]
     if (request.ignoreWhitespace) args.push("-w")
     if (baseRevision) args.push(baseRevision)
+    else if (change.status === "conflicted") args.push("HEAD")
     else if (request.kind === "staged") args.push("--cached")
     args.push("--", request.path, ...(change.previousPath ? [change.previousPath] : []))
     const output = await git(root, args, PATCH_BYTES, true)

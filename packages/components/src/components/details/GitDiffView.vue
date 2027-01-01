@@ -12,14 +12,26 @@ import type { CommentThread } from "../../services/inline-comments.ts"
 import { useAppearanceStore } from "../../stores/appearance.ts"
 import { useInlineCommentsStore } from "../../stores/inline-comments.ts"
 import InlineCommentThread from "../common/InlineCommentThread.vue"
+import UiButton from "../common/UiButton.vue"
 import { gitDiffLineElement, gitDiffLineHighlightStyle, gitDiffLineIndexAt } from "./git-diff-line-view.ts"
 import { buildDiffThreadExtendData, buildDiffThreadInput, diffCommentTargetKey, findDiffThreadForSelection, indexDiffLines, isCommentableDiffLine, normalizeDiffSelection, parseGitDiffLines, prepareGitDiff, selectedDiffThreadIndices } from "./git-diff-lines.ts"
 import { gitDiffHighlighter } from "./git-diff-highlighter.ts"
+import type { DiffCollapseCandidate } from "./git-diff-review.ts"
+import { useGitDiffWorker } from "./useGitDiffWorker.ts"
+import { usePreparedGitDiff } from "./usePreparedGitDiff.ts"
 
 const props = withDefaults(defineProps<{
   diff: GitFileDiff | null
   /** A prebuilt review, or null for a plain diff if the worker failed. */
   diffFile?: DiffFile | null
+  /** Shared background diff worker; defaults to a lazy per-view worker when `diffFile` is omitted. */
+  prepare?: ReturnType<typeof useGitDiffWorker>
+  /** Optional file metadata so deleted/large files fold immediately before inspecting patch lines. */
+  change?: DiffCollapseCandidate | null
+  /** Key identifying the logical target so user-expanded large diffs fold again on file/commit switch. */
+  resetKey?: string | null
+  /** Fold large, generated/lockfile, and deleted text diffs behind Load diff by default. */
+  collapsible?: boolean
   loading: boolean
   error: string | null
   connected: boolean
@@ -27,15 +39,36 @@ const props = withDefaults(defineProps<{
   wrap?: boolean
   /** When false, the diff is read-only (e.g. historical Commit Graph patches). */
   commentable?: boolean
-}>(), { viewMode: "unified", wrap: false, commentable: true })
+}>(), { viewMode: "unified", wrap: false, commentable: true, collapsible: true })
+const emit = defineEmits<{ ready: [] }>()
 const { t } = useI18n()
 const activePinia = getActivePinia()
 const inlineComments = activePinia ? useInlineCommentsStore(activePinia) : undefined
 const appearance = activePinia ? useAppearanceStore(activePinia) : undefined
-const lines = computed(() => parseGitDiffLines(props.diff?.patch))
+const workerPrepare = props.diffFile !== undefined ? undefined : (props.prepare ?? useGitDiffWorker())
+const { rendered, preparing, collapseReason, forceLoad } = usePreparedGitDiff(
+  () => props.diffFile !== undefined ? null : props.diff,
+  {
+    prepare: workerPrepare,
+    collapsible: () => props.collapsible && props.diffFile === undefined,
+    change: () => props.change,
+    resetKey: () => props.resetKey,
+  },
+)
+const displayedDiff = computed<GitFileDiff | null>(() =>
+  props.diffFile !== undefined ? props.diff : (rendered.value?.diff ?? null),
+)
+const displayedDiffFile = computed<DiffFile | null | undefined>(() =>
+  props.diffFile !== undefined ? props.diffFile : rendered.value?.file,
+)
+const busy = computed(() => props.loading || (props.diffFile === undefined && preparing.value))
+const lines = computed(() => parseGitDiffLines(displayedDiff.value?.patch))
 const lineIndexes = computed(() => indexDiffLines(lines.value))
-const prepared = computed(() => prepareGitDiff(props.diff?.patch))
+const prepared = computed(() => prepareGitDiff(displayedDiff.value?.patch))
 const root = useTemplateRef<HTMLElement>("root")
+watch(() => Boolean(root.value && !busy.value), ready => {
+  if (ready) emit("ready")
+}, { flush: "post" })
 const scope = useId()
 const diffView = useTemplateRef<{ getDiffFileInstance: () => DiffFile | null }>("diffView")
 const lineViewVersion = ref(0)
@@ -45,7 +78,7 @@ const diffTheme = computed<"light" | "dark">(() => appearance
   : (document.documentElement.dataset.theme === "dark" ? "dark" : "light"))
 
 const diffData = computed(() => {
-  const diff = props.diff
+  const diff = displayedDiff.value
   if (!diff || !prepared.value.patch) return null
   const fileLang = fileCodeLanguage(diff.path)
   return {
@@ -65,17 +98,17 @@ function lineViewOptions() {
 
 // Existing threads stay editable on a stale/disconnected diff; only new selections
 // require a live connection so comments stay anchored to current line numbers.
-const canMutateThreads = computed(() => Boolean(props.commentable && props.diff && !props.diff.binary && inlineComments))
+const canMutateThreads = computed(() => Boolean(props.commentable && displayedDiff.value && !displayedDiff.value.binary && inlineComments))
 const canComment = computed(() => Boolean(canMutateThreads.value && props.connected))
 const threads = computed<CommentThread[]>(() => {
   // Read-only surfaces (Commit Graph) must not bind shared session threads whose
   // patch indices belong to a different diff with the same path/kind key.
-  if (!props.commentable || !props.diff || !inlineComments) return []
-  return inlineComments.threadsForTarget(props.diff.sessionId, diffCommentTargetKey(props.diff))
+  if (!props.commentable || !displayedDiff.value || !inlineComments) return []
+  return inlineComments.threadsForTarget(displayedDiff.value.sessionId, diffCommentTargetKey(displayedDiff.value))
 })
 const visibleThreads = computed(() => threads.value.filter(thread => thread.status !== "resolved" || inlineComments?.activeThreadId === thread.id))
 const threadExtendData = computed(() => buildDiffThreadExtendData(visibleThreads.value, lines.value))
-const committedIndices = computed(() => (props.diff ? selectedDiffThreadIndices(threads.value, props.diff, lines.value.length) : new Set<number>()))
+const committedIndices = computed(() => (displayedDiff.value ? selectedDiffThreadIndices(threads.value, displayedDiff.value, lines.value.length) : new Set<number>()))
 
 const drag = ref<{ anchor: number; focus: number } | null>(null)
 const lastAnchor = ref<number | null>(null)
@@ -96,7 +129,7 @@ function isActiveLine(index: number): boolean {
 }
 
 function openThreadForSelection(anchorIndex: number, focusIndex: number): void {
-  const diff = props.diff
+  const diff = displayedDiff.value
   if (!diff || !inlineComments || !canMutateThreads.value) return
   const selection = normalizeDiffSelection(lines.value, anchorIndex, focusIndex)
   if (!selection) return
@@ -146,34 +179,34 @@ useEventListener("pointerup", () => {
   openThreadForSelection(current.anchor, current.focus)
 })
 useEventListener("pointercancel", () => { drag.value = null })
-watch(() => [props.diff?.repositoryId, props.diff?.path, props.diff?.kind] as const, () => {
+watch(() => [displayedDiff.value?.repositoryId, displayedDiff.value?.path, displayedDiff.value?.kind] as const, () => {
   drag.value = null
   lastAnchor.value = null
 })
 
 function saveThread(thread: CommentThread, body: string): void {
-  if (canMutateThreads.value && props.diff && inlineComments) inlineComments.saveDraftBody(props.diff.sessionId, thread.id, body)
+  if (canMutateThreads.value && displayedDiff.value && inlineComments) inlineComments.saveDraftBody(displayedDiff.value.sessionId, thread.id, body)
 }
 function replyToThread(thread: CommentThread, body: string): void {
-  if (canMutateThreads.value && props.diff && inlineComments) inlineComments.addReply(props.diff.sessionId, thread.id, body)
+  if (canMutateThreads.value && displayedDiff.value && inlineComments) inlineComments.addReply(displayedDiff.value.sessionId, thread.id, body)
 }
 function editThreadMessage(thread: CommentThread | undefined, messageId: string, body: string): void {
-  if (canMutateThreads.value && props.diff && inlineComments && thread) inlineComments.updateMessage(props.diff.sessionId, thread.id, messageId, body)
+  if (canMutateThreads.value && displayedDiff.value && inlineComments && thread) inlineComments.updateMessage(displayedDiff.value.sessionId, thread.id, messageId, body)
 }
 function deleteThreadMessage(thread: CommentThread, messageId: string): void {
-  if (canMutateThreads.value && props.diff && inlineComments) inlineComments.deleteMessage(props.diff.sessionId, thread.id, messageId)
+  if (canMutateThreads.value && displayedDiff.value && inlineComments) inlineComments.deleteMessage(displayedDiff.value.sessionId, thread.id, messageId)
 }
 function deleteThread(thread: CommentThread): void {
-  if (canMutateThreads.value && props.diff && inlineComments) inlineComments.removeThread(props.diff.sessionId, thread.id)
+  if (canMutateThreads.value && displayedDiff.value && inlineComments) inlineComments.removeThread(displayedDiff.value.sessionId, thread.id)
 }
 function resolveThread(thread: CommentThread): void {
-  if (canMutateThreads.value && props.diff && inlineComments) inlineComments.resolveThread(props.diff.sessionId, thread.id)
+  if (canMutateThreads.value && displayedDiff.value && inlineComments) inlineComments.resolveThread(displayedDiff.value.sessionId, thread.id)
 }
 function reopenThread(thread: CommentThread): void {
-  if (canMutateThreads.value && props.diff && inlineComments) inlineComments.reopenThread(props.diff.sessionId, thread.id)
+  if (canMutateThreads.value && displayedDiff.value && inlineComments) inlineComments.reopenThread(displayedDiff.value.sessionId, thread.id)
 }
 function cancelThread(thread: CommentThread): void {
-  if (canMutateThreads.value && props.diff && inlineComments) inlineComments.discardIfEmpty(props.diff.sessionId, thread.id)
+  if (canMutateThreads.value && displayedDiff.value && inlineComments) inlineComments.discardIfEmpty(displayedDiff.value.sessionId, thread.id)
 }
 function focusThread(thread: CommentThread): void {
   if (inlineComments) inlineComments.activeThreadId = thread.id
@@ -183,9 +216,9 @@ function hoverThread(threadId: string | null): void {
 }
 
 watch([pendingCommentLocate, root, diffView, () => lineViewVersion.value, () => lines.value.length], ([request]) => {
-  if (!request || !props.commentable || !props.diff || !inlineComments) return
-  if (request.sessionId !== props.diff.sessionId || request.comment.kind !== "lines" || request.comment.targetKey !== diffCommentTargetKey(props.diff)) return
-  const thread = inlineComments.findThread(props.diff.sessionId, request.id)
+  if (!request || !props.commentable || !displayedDiff.value || !inlineComments) return
+  if (request.sessionId !== displayedDiff.value.sessionId || request.comment.kind !== "lines" || request.comment.targetKey !== diffCommentTargetKey(displayedDiff.value)) return
+  const thread = inlineComments.findThread(displayedDiff.value.sessionId, request.id)
   if (!thread) return
   inlineComments.activeThreadId = thread.id
   inlineComments.pulseThread(thread.id)
@@ -225,26 +258,34 @@ const highlightStyle = computed(() => {
     <div v-if="error || !connected" class="border-b border-ui-border px-3 py-2 text-[13px]">
       <p v-if="error" class="m-0 break-words text-ui-danger" role="alert">{{ error }}</p>
       <p v-if="!connected" class="m-0 text-ui-warning" role="status">{{ t('panel.gitPaused') }}</p>
-      <p v-if="diff" class="m-0 mt-1 text-ui-text-muted">{{ t('panel.gitStale') }}</p>
+      <p v-if="displayedDiff" class="m-0 mt-1 text-ui-text-muted">{{ t('panel.gitStale') }}</p>
     </div>
-    <p v-if="loading && !diff" class="m-0 flex items-center gap-2 px-3 py-4 text-sm text-ui-text-muted" role="status"><LoaderCircle :size="16" class="animate-spin" aria-hidden="true" />{{ t('panel.diffLoading') }}</p>
-    <p v-else-if="diff?.binary" class="m-0 px-3 py-4 text-sm text-ui-text-muted" role="status">{{ t('panel.binaryDiff') }}</p>
-    <p v-else-if="diff && !diff.patch" class="m-0 px-3 py-4 text-sm text-ui-text-muted" role="status">{{ t('panel.emptyDiff') }}</p>
-    <div v-else-if="diff" class="git-diff-content">
+    <div
+      v-if="collapseReason && !loading && !error"
+      class="flex items-center justify-between gap-3 px-3 py-2.5 text-xs text-ui-text-muted"
+      data-git-diff-prompt
+    >
+      <span class="min-w-0 break-words">{{ t(`panel.collapseReason.${collapseReason}`) }}</span>
+      <UiButton variant="default" size="sm" :label="t('panel.loadDiff')" data-git-load-diff @click="forceLoad = true">{{ t("panel.loadDiff") }}</UiButton>
+    </div>
+    <p v-else-if="busy && !displayedDiff" class="m-0 flex items-center gap-2 px-3 py-4 text-sm text-ui-text-muted" role="status"><LoaderCircle :size="16" class="animate-spin" aria-hidden="true" />{{ t('panel.diffLoading') }}</p>
+    <p v-else-if="displayedDiff?.binary" class="m-0 px-3 py-4 text-sm text-ui-text-muted" role="status">{{ t('panel.binaryDiff') }}</p>
+    <p v-else-if="displayedDiff && !displayedDiff.patch" class="m-0 px-3 py-4 text-sm text-ui-text-muted" role="status">{{ t('panel.emptyDiff') }}</p>
+    <div v-else-if="displayedDiff" class="git-diff-content">
       <ul v-if="prepared.metadata.length" class="m-0 flex flex-wrap gap-x-3 gap-y-0.5 border-b border-ui-border bg-ui-hover/40 px-3 py-1.5 font-mono text-[11px] text-ui-text-muted" data-git-diff-metadata>
         <li v-for="(line, index) in prepared.metadata" :key="index">{{ line }}</li>
       </ul>
       <DiffView
         v-if="diffData"
         ref="diffView"
-        :data="diffFile ? undefined : diffData"
-        :diff-file="diffFile ?? undefined"
+        :data="displayedDiffFile ? undefined : diffData"
+        :diff-file="displayedDiffFile ?? undefined"
         :diff-view-mode="diffMode"
         :diff-view-wrap="wrap"
         :diff-view-theme="diffTheme"
         :diff-view-font-size="12"
-        :diff-view-highlight="diffFile === undefined || !!diffFile?._getHighlighterName()"
-        :register-highlighter="diffFile ? undefined : gitDiffHighlighter"
+        :diff-view-highlight="displayedDiffFile === undefined || !!displayedDiffFile?._getHighlighterName()"
+        :register-highlighter="displayedDiffFile ? undefined : gitDiffHighlighter"
         :extend-data="threadExtendData"
         class="git-diff-view"
       >
@@ -278,7 +319,7 @@ const highlightStyle = computed(() => {
         </template>
       </DiffView>
     </div>
-    <p v-if="diff?.truncated" class="m-0 border-t border-ui-border px-3 py-2 text-[13px] text-ui-warning" role="status">{{ t('panel.truncatedDiff') }}</p>
-    <p v-if="diff?.contextTruncated" class="m-0 border-t border-ui-border px-3 py-2 text-[13px] text-ui-text-muted" role="status" data-git-context-truncated>{{ t('panel.contextTruncated') }}</p>
+    <p v-if="displayedDiff?.truncated" class="m-0 border-t border-ui-border px-3 py-2 text-[13px] text-ui-warning" role="status">{{ t('panel.truncatedDiff') }}</p>
+    <p v-if="displayedDiff?.contextTruncated" class="m-0 border-t border-ui-border px-3 py-2 text-[13px] text-ui-text-muted" role="status" data-git-context-truncated>{{ t('panel.contextTruncated') }}</p>
   </div>
 </template>

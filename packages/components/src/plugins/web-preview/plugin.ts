@@ -1,6 +1,6 @@
 import { Globe } from "@lucide/vue"
-import { invoke } from "injeca"
-import { defineComponent, h, markRaw, shallowRef, watch } from "vue"
+import { invoke, optional } from "injeca"
+import { defineComponent, h, markRaw, onScopeDispose, shallowRef, watch } from "vue"
 import { i18n } from "../../i18n/index.ts"
 import {
   defineUiPlugin,
@@ -13,7 +13,7 @@ import {
   findReusableWebPreview,
   formatWebPreviewTabTitle,
   normalizeWebPreviewUrl,
-  parseLoopbackHttpUrl,
+  parseLoopbackUrl,
   parseWebPreviewInput,
   type WebPreviewTarget,
 } from "./web-preview.ts"
@@ -24,16 +24,19 @@ const titleForUrl = (url: string | null): string | undefined =>
 
 /**
  * User-level UI window plugin (`builtin: false`) that registers `web-preview` as a
- * removable `CustomWindowContribution` on `windowsSdkKey` across both Session and
- * Remote Control `<WindowManager>` surfaces whenever `portsApiKey` is present.
+ * removable `CustomWindowContribution` on `windowsSdkKey`.
  *
- * Stays quiescently `pending` with zero code executed on pure Web browsers.
+ * Uses `optional(portsApiKey)` so Session and Remote Control Web Preview panels activate
+ * whenever `portsApiKey` is provided (Desktop and Capacitor Mobile), while pure Web browsers
+ * keep Web Preview panels hidden and still intercept `http://` loopback links in Session
+ * conversations with `SessionLoopbackLinkDialog`.
  */
 export const webPreviewUiPlugin: PluginDefinition = defineUiPlugin("web-preview", (container, { view }) => {
   let dialogSeq = 0
   const activeLoopbackDialog = shallowRef<{
     readonly id: number
-    readonly sessionId: string
+    readonly scopeKey: string
+    readonly sessionId?: string
     readonly target: WebPreviewTarget
   }>()
 
@@ -69,15 +72,26 @@ export const webPreviewUiPlugin: PluginDefinition = defineUiPlugin("web-preview"
     },
   ))
 
-  const LoopbackOverlayView = view(defineComponent((props: { sessionId: string }) => {
-    watch(() => props.sessionId, nextSessionId => {
-      if (activeLoopbackDialog.value && activeLoopbackDialog.value.sessionId !== nextSessionId) {
+  const LoopbackOverlayView = view(defineComponent((props: { scopeKey: string; sessionId?: string }) => {
+    let currentScope = props.scopeKey
+    watch(
+      () => props.scopeKey,
+      nextScopeKey => {
+        currentScope = nextScopeKey
+        if (activeLoopbackDialog.value && activeLoopbackDialog.value.scopeKey !== nextScopeKey) {
+          activeLoopbackDialog.value = undefined
+        }
+      },
+      { immediate: true },
+    )
+    onScopeDispose(() => {
+      if (activeLoopbackDialog.value?.scopeKey === currentScope) {
         activeLoopbackDialog.value = undefined
       }
     })
     return () => {
       const current = activeLoopbackDialog.value
-      if (!current || current.sessionId !== props.sessionId) return null
+      if (!current || current.scopeKey !== props.scopeKey) return null
       return h(LazyLoopbackDialog, {
         key: current.id,
         sessionId: current.sessionId,
@@ -87,11 +101,16 @@ export const webPreviewUiPlugin: PluginDefinition = defineUiPlugin("web-preview"
         },
       })
     }
-  }, { props: ["sessionId"] }))
+  }, { props: ["scopeKey", "sessionId"] }))
 
   invoke(container, {
-    dependsOn: { windows: windowsSdkKey, ports: portsApiKey },
-    callback({ windows }, { effect, on }) {
+    dependsOn: { windows: windowsSdkKey, ports: optional(portsApiKey) },
+    callback({ windows, ports }, { effect, on }) {
+      const hasPorts = shallowRef(Boolean(ports?.value))
+      on("dependency-change", ({ dependsOn: next, decide }) => {
+        hasPorts.value = Boolean(next.ports?.value)
+        return decide.handled()
+      })
       on("stop", () => { activeLoopbackDialog.value = undefined })
 
       effect(() => windows.registerWindow({
@@ -104,7 +123,8 @@ export const webPreviewUiPlugin: PluginDefinition = defineUiPlugin("web-preview"
         lazy: true,
         unopenedKind: "web-preview",
         when: ctx =>
-          (ctx.surface === "session" || ctx.surface === "machine")
+          hasPorts.value
+          && (ctx.surface === "session" || ctx.surface === "machine")
           && Boolean(ctx.machine),
         mobileStorageKey: ctx =>
           ctx.surface === "session" && ctx.sessionId
@@ -127,6 +147,7 @@ export const webPreviewUiPlugin: PluginDefinition = defineUiPlugin("web-preview"
           }
         },
         resolveOpenState: ({ title, params }) => {
+          if (!hasPorts.value) return null
           const normalized = normalizeWebPreviewUrl(params.url)
           if (!normalized || !parseWebPreviewInput(normalized)) return null
           const resolvedTitle =
@@ -143,11 +164,11 @@ export const webPreviewUiPlugin: PluginDefinition = defineUiPlugin("web-preview"
         },
         component: WebPreviewPanelView,
         conversationLink: {
-          canHandle: href => parseLoopbackHttpUrl(href) !== null,
-          onIntercept: ({ href, sessionId }) => {
-            const target = parseLoopbackHttpUrl(href)
+          canHandle: href => parseLoopbackUrl(href) !== null,
+          onIntercept: ({ href, scopeKey, sessionId }) => {
+            const target = parseLoopbackUrl(href)
             if (!target) return false
-            activeLoopbackDialog.value = { id: ++dialogSeq, sessionId, target }
+            activeLoopbackDialog.value = { id: ++dialogSeq, scopeKey, sessionId, target }
             return true
           },
           overlayComponent: LoopbackOverlayView,

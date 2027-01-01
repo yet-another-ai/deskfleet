@@ -42,12 +42,13 @@ export class SessionConversation {
     const delivery = command.params.delivery
     if (delivery !== "backlog" && delivery !== "steer") throw new Error("Invalid input delivery")
     const runtime = this.#host.runtime(sessionId)
-    if (delivery === "steer" && !runtime.running) throw new Error("Resume the Agent before steering")
     const inputId = await journal.id()
     const result = receipt(command, inputId)
     let retained = false
     await journal.serial(sessionId, async () => {
+      if (this.#host.closed()) throw new Error("Agent service is stopping")
       const snapshot = await journal.runtime(sessionId)
+      if (snapshot.session.lifecycle === "deleting") throw new Error("Session deletion is in progress")
       if (await shouldHoldSessionExchange(journal, snapshot, command)) {
         // Keep the answer in its durable exchange. A stop, archive or replacement
         // before submission wins without reviving the former assignment.
@@ -56,6 +57,7 @@ export class SessionConversation {
         return
       }
       requireActiveSession(snapshot.session)
+      if (delivery === "steer" && !runtime.running) throw new Error("Resume the Agent before steering")
       const stillProvisioning = snapshot.session.lifecycle === "provisioning" && provisioning.inProgress(sessionId)
       if (snapshot.session.lifecycle !== "ready" && !(delivery === "backlog" && stillProvisioning)) {
         throw new Error("This Session has no usable execution context")
@@ -80,7 +82,7 @@ export class SessionConversation {
       await journal.commit(snapshot, { session, inputs: [input], command: { ...command, status: delivery === "steer" ? "accepted" : "completed", result, completedAt: delivery === "steer" ? undefined : timestamp() }, events: [
         journal.event(sessionId, "input", input), journal.event(sessionId, "session", session),
       ] })
-    })
+    }, { priority: "high" })
     if (retained) return receipt(command)
     if (delivery === "steer") this.#steerLater(command, inputId, command.params.turnId as string | undefined)
     else if (!provisioning.inProgress(sessionId) && command.params.defer !== true) this.#deliver(sessionId)
@@ -94,7 +96,9 @@ export class SessionConversation {
     const inputId = recordId(command.params.inputId, "Input ID")
     const result = receipt(command, inputId)
     await journal.serial(sessionId, async () => {
+      if (this.#host.closed()) throw new Error("Agent service is stopping")
       const snapshot = await journal.runtime(sessionId, { inputId })
+      if (snapshot.session.lifecycle === "deleting") throw new Error("Session deletion is in progress")
       requireActiveSession(snapshot.session)
       const previous = snapshot.inputs.find(input => input.id === inputId)
       if (!previous) throw new Error("Input was not found")
@@ -114,7 +118,7 @@ export class SessionConversation {
       }
       const steering = command.method === "_deskfleet/input/steer"
       await journal.commit(snapshot, { inputs: [input], command: { ...command, status: steering ? "accepted" : "completed", result, completedAt: steering ? undefined : timestamp() }, events: [journal.event(sessionId, "input", input)] })
-    })
+    }, { priority: "high" })
     if (command.method === "_deskfleet/input/steer") this.#steerLater(command, inputId, command.params.turnId as string)
     else if (command.method === "_deskfleet/input/retry") this.#deliver(sessionId)
     else void this.#host.runtime(sessionId).pump()
@@ -128,7 +132,9 @@ export class SessionConversation {
     const optionId = requiredString(command.params.optionId, "permission option")
     let selected = false
     const result = await journal.serial(sessionId, async () => {
+      if (this.#host.closed()) throw new Error("Agent service is stopping")
       const snapshot = await journal.runtime(sessionId, { permissionId })
+      if (snapshot.session.lifecycle === "deleting") throw new Error("Session deletion is in progress")
       requireActiveSession(snapshot.session)
       const previous = snapshot.permissions.find(permission => permission.id === permissionId)
       if (!previous) throw new Error("Permission request was not found")
@@ -142,7 +148,7 @@ export class SessionConversation {
       await journal.commit(snapshot, { permissions: [permission], command: { ...command, status: "completed", result: permission, completedAt: timestamp() }, events: [journal.event(sessionId, "permission", permission)] })
       selected = true
       return permission
-    })
+    }, { priority: "high" })
     if (selected) this.#host.runtime(sessionId).resolvePermission(permissionId, optionId)
     return result
   }
@@ -189,7 +195,7 @@ export class SessionConversation {
         events,
       })
       return await journal.viewerSnapshot(sessionId)
-    })
+    }, { priority: "high" })
 
     await journal.complete(command, snapshot)
     for (const resolution of pendingResolutions) {
@@ -204,7 +210,9 @@ export class SessionConversation {
     const turnId = recordId(command.params.turnId, "Turn ID")
     const result = receipt(command)
     await journal.serial(sessionId, async () => {
+      if (this.#host.closed()) throw new Error("Agent service is stopping")
       const snapshot = await journal.runtime(sessionId, { turnId, includeSteering: command.params.requireUnshared === true })
+      if (snapshot.session.lifecycle === "deleting") throw new Error("Session deletion is in progress")
       requireActiveSession(snapshot.session)
       const previous = snapshot.turns.find(turn => turn.id === turnId)
       if (!previous) throw new Error("Turn was not found")
@@ -213,7 +221,7 @@ export class SessionConversation {
       }
       const turn = liveTurn(previous) ? { ...previous, state: "cancelling" as const } : previous
       await journal.commit(snapshot, { turns: [turn], command: { ...command, status: "completed", result, completedAt: timestamp() }, events: [journal.event(sessionId, "turn", turn)] })
-    })
+    }, { priority: "high" })
     await this.#host.runtime(sessionId).cancel(turnId)
     return result
   }

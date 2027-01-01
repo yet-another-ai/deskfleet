@@ -366,6 +366,7 @@ pub const MANAGEMENT_METHODS: &[&str] = &[
     "_deskfleet/agent/usage",
     "_deskfleet/command/get",
     "_deskfleet/git/branches",
+    "_deskfleet/super-agent/summary",
     "scheduleList",
     "scheduleCreate",
     "scheduleUpdate",

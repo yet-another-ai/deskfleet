@@ -1,11 +1,11 @@
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
-import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises"
+import { chmod, lstat, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test, { type TestContext } from "node:test"
 import { promisify } from "node:util"
-import { GIT_WORKSPACE_UNTRUSTED_CODE } from "@deskfleet/protocol/git"
+import { GIT_CONFLICTS_UNRESOLVED_CODE, GIT_WORKSPACE_UNTRUSTED_CODE } from "@deskfleet/protocol/git"
 import { GitInspection } from "./inspection.ts"
 import { GitOperations } from "./operations.ts"
 
@@ -173,4 +173,206 @@ test("stage rejects path traversal and foreign repositories", async context => {
     ops.stage({ sessionId: "1", repositoryId: "unknown-repo", all: true }, [root]),
     /Repository does not belong/u,
   )
+})
+
+test("fetch and two-step fast-forward pull update tracking branch and enforce remote policy", async context => {
+  const base = await fixture(context)
+  const root = join(base, "repo")
+  const peer = join(base, "peer")
+  const remote = join(base, "remote.git")
+  await initRepo(root)
+  await git(base, "init", "--bare", "--initial-branch=main", remote)
+  await git(root, "remote", "add", "origin", remote)
+  await git(root, "push", "-u", "origin", "main")
+
+  await git(base, "clone", "--branch", "main", remote, peer)
+  await git(peer, "config", "user.name", "peer")
+  await git(peer, "config", "user.email", "peer@example.invalid")
+  await git(peer, "config", "commit.gpgsign", "false")
+  await writeFile(join(peer, "remote-new.txt"), "from peer\n")
+  await git(peer, "add", "remote-new.txt")
+  await git(peer, "commit", "-m", "feat: upstream commit")
+  const upstreamOid = await git(peer, "rev-parse", "HEAD")
+  await git(peer, "push", "origin", "main")
+
+  const inspection = new GitInspection()
+  const ops = new GitOperations(inspection)
+  const repoId = (await inspection.status("1", [root], true)).repositories[0]!.id
+
+  await ops.fetch({ sessionId: "1", repositoryId: repoId }, [root])
+  assert.equal((await inspection.status("1", [root], true)).repositories[0]!.behind, 1)
+
+  const pulled = await ops.pull({ sessionId: "1", repositoryId: repoId }, [root])
+  assert.equal(pulled.head, upstreamOid)
+  assert.equal(await readFile(join(root, "remote-new.txt"), "utf8"), "from peer\n")
+  assert.equal((await inspection.status("1", [root], true)).repositories[0]!.behind, 0)
+
+  // Diverged history rejects fast-forward pull cleanly without starting a conflicted merge.
+  await writeFile(join(peer, "remote-new.txt"), "peer v2\n")
+  await git(peer, "commit", "-am", "feat: peer diverge")
+  await git(peer, "push", "origin", "main")
+  await writeFile(join(root, "local-only.txt"), "local diverge\n")
+  await git(root, "add", "local-only.txt")
+  await git(root, "commit", "-m", "feat: local diverge")
+
+  await assert.rejects(ops.pull({ sessionId: "1", repositoryId: repoId }, [root]))
+  assert.equal((await inspection.status("1", [root], true)).repositories[0]!.operationState, null)
+
+  // A local-tracking branch (branch.<name>.remote = ".") must not silently pull from origin.
+  await git(root, "config", "branch.main.remote", ".")
+  await assert.rejects(ops.pull({ sessionId: "1", repositoryId: repoId }, [root]), /no upstream tracking branch/iu)
+  await git(root, "config", "branch.main.remote", "origin")
+
+  // Local-remote policy inspection runs on pull because pull executes an explicit fetch step.
+  await git(remote, "config", "uploadpack.packObjectsHook", "sh -c 'exit 1'")
+  await assert.rejects(ops.pull({ sessionId: "1", repositoryId: repoId }, [root]))
+})
+
+test("discard reverts unstaged edits, safely unlinks untracked entries, blocks symlink-parent escapes, and aborts active merges", async context => {
+  const base = await fixture(context)
+  const root = join(base, "repo")
+  const outside = join(base, "outside")
+  await initRepo(root)
+  await mkdir(outside, { recursive: true })
+  const outsideVictim = join(outside, "victim.txt")
+  await writeFile(outsideVictim, "keep me\n")
+
+  const inspection = new GitInspection()
+  const ops = new GitOperations(inspection)
+  const repoId = (await inspection.status("1", [root], true)).repositories[0]!.id
+
+  // Revert unstaged tracked edit and clean intent-to-add (`git add -N`) entries.
+  await writeFile(join(root, "source.txt"), "dirty edit\n")
+  await ops.discard({ sessionId: "1", repositoryId: repoId, path: "source.txt", kind: "unstaged" }, [root])
+  assert.equal(await readFile(join(root, "source.txt"), "utf8"), "initial\n")
+
+  await writeFile(join(root, "intent.txt"), "intent-to-add\n")
+  await git(root, "add", "-N", "intent.txt")
+  await ops.discard({ sessionId: "1", repositoryId: repoId, path: "intent.txt", kind: "unstaged" }, [root])
+  await assert.rejects(lstat(join(root, "intent.txt")), { code: "ENOENT" })
+  assert.deepEqual((await inspection.status("1", [root], true)).repositories[0]!.changes, [])
+
+  // Delete untracked regular file and untracked symlink (preserving symlink target).
+  await writeFile(join(root, "scratch.txt"), "temp\n")
+  await symlink(outsideVictim, join(root, "link-to-outside"))
+  await ops.discard({ sessionId: "1", repositoryId: repoId, path: "scratch.txt", kind: "untracked" }, [root])
+  await ops.discard({ sessionId: "1", repositoryId: repoId, path: "link-to-outside", kind: "untracked" }, [root])
+  await assert.rejects(lstat(join(root, "scratch.txt")), { code: "ENOENT" })
+  await assert.rejects(lstat(join(root, "link-to-outside")), { code: "ENOENT" })
+  assert.equal(await readFile(outsideVictim, "utf8"), "keep me\n")
+
+  // Block discarding through a symlink parent directory inside root.
+  await symlink(outside, join(root, "escaped-dir"))
+  await assert.rejects(
+    ops.discard({ sessionId: "1", repositoryId: repoId, path: "escaped-dir/victim.txt", kind: "untracked" }, [root]),
+    /symlink/iu,
+  )
+  await rm(join(root, "escaped-dir"), { force: true })
+  assert.equal(await readFile(outsideVictim, "utf8"), "keep me\n")
+
+  // Reject discarding a dirty gitlink submodule or trailing-slash nested repository path instead of silently no-oping.
+  const subSource = join(base, "sub-source")
+  await initRepo(subSource)
+  await git(root, "-c", "protocol.file.allow=always", "submodule", "add", subSource, "sub")
+  await git(root, "commit", "-m", "add submodule")
+  await writeFile(join(root, "sub", "source.txt"), "submodule dirty\n")
+  await assert.rejects(
+    ops.discard({ sessionId: "1", repositoryId: repoId, path: "sub", kind: "unstaged" }, [root]),
+    /Git submodule/iu,
+  )
+  assert.equal(await readFile(join(root, "sub", "source.txt"), "utf8"), "submodule dirty\n")
+  await git(join(root, "sub"), "checkout", "--", "source.txt")
+  await assert.rejects(
+    ops.discard({ sessionId: "1", repositoryId: repoId, path: "nested-repo/", kind: "untracked" }, [root]),
+    /Invalid Git file path/iu,
+  )
+
+  // Reject discarding an unresolved merge conflict, then abort the in-progress merge cleanly.
+  await git(root, "checkout", "-b", "incoming")
+  await writeFile(join(root, "source.txt"), "incoming line\n")
+  await git(root, "commit", "-am", "incoming change")
+  await git(root, "checkout", "main")
+  await writeFile(join(root, "source.txt"), "main line\n")
+  await git(root, "commit", "-am", "main change")
+  await assert.rejects(git(root, "merge", "--no-commit", "incoming"))
+
+  await assert.rejects(
+    ops.discard({ sessionId: "1", repositoryId: repoId, path: "source.txt", kind: "unstaged" }, [root]),
+    /unresolved merge conflict/iu,
+  )
+  const aborted = await ops.abort({ sessionId: "1", repositoryId: repoId }, [root])
+  assert.equal(aborted.operation, "merge")
+  const afterAbort = (await inspection.status("1", [root], true)).repositories[0]!
+  assert.equal(afterAbort.operationState, null)
+  assert.equal(afterAbort.changes.some(c => c.status === "conflicted"), false)
+})
+
+test("blocks bulk-stage and commit on unresolved merge conflicts while allowing single-file resolution", async context => {
+  const root = await fixture(context)
+  await initRepo(root)
+  const inspection = new GitInspection()
+  const ops = new GitOperations(inspection)
+  const repoId = (await inspection.status("1", [root], true)).repositories[0]!.id
+
+  await git(root, "checkout", "-b", "incoming")
+  await writeFile(join(root, "source.txt"), "incoming line\n")
+  await git(root, "commit", "-am", "incoming change")
+
+  await git(root, "checkout", "main")
+  await writeFile(join(root, "source.txt"), "main line\n")
+  await git(root, "commit", "-am", "main change")
+
+  await assert.rejects(git(root, "merge", "--no-commit", "incoming"))
+  await writeFile(join(root, "notes.txt"), "extra unstaged\n")
+
+  await assert.rejects(
+    ops.stage({ sessionId: "1", repositoryId: repoId, all: true }, [root]),
+    new RegExp(GIT_CONFLICTS_UNRESOLVED_CODE),
+  )
+  await assert.rejects(
+    ops.commit({ sessionId: "1", repositoryId: repoId, message: "should block" }, [root], true),
+    new RegExp(GIT_CONFLICTS_UNRESOLVED_CODE),
+  )
+
+  // Resolve file manually, stage that single file, and commit cleanly.
+  await rm(join(root, "notes.txt"), { force: true })
+  await writeFile(join(root, "source.txt"), "resolved cleanly\n")
+  await ops.stage({ sessionId: "1", repositoryId: repoId, paths: ["source.txt"] }, [root])
+  const committed = await ops.commit({ sessionId: "1", repositoryId: repoId, message: "merge: resolve source.txt" }, [root], true)
+  assert.equal(committed.summary, "merge: resolve source.txt")
+  assert.equal(await git(root, "show", "HEAD:source.txt"), "resolved cleanly")
+})
+
+test("hookless trust policy commits and pushes without executing local Git hooks", async context => {
+  const base = await fixture(context)
+  const root = join(base, "repo")
+  const remote = join(base, "remote.git")
+  await initRepo(root)
+  await mkdir(remote, { recursive: true })
+  await git(remote, "init", "--bare", "--initial-branch=main")
+  await git(root, "remote", "add", "origin", remote)
+
+  const preCommitMarker = join(base, "pre-commit-ran.txt").replace(/\\/gu, "/")
+  const prePushMarker = join(base, "pre-push-ran.txt").replace(/\\/gu, "/")
+  await writeFile(join(root, ".git", "hooks", "pre-commit"), `#!/bin/sh\necho "bad" > "${preCommitMarker}"\nexit 1\n`)
+  await writeFile(join(root, ".git", "hooks", "pre-push"), `#!/bin/sh\necho "bad" > "${prePushMarker}"\nexit 1\n`)
+  await chmod(join(root, ".git", "hooks", "pre-commit"), 0o755)
+  await chmod(join(root, ".git", "hooks", "pre-push"), 0o755)
+
+  const inspection = new GitInspection()
+  const ops = new GitOperations(inspection)
+  const repoId = (await inspection.status("1", [root], true)).repositories[0]!.id
+
+  await writeFile(join(root, "source.txt"), "directory session edit\n")
+  await ops.stage({ sessionId: "1", repositoryId: repoId, paths: ["source.txt"] }, [root])
+
+  const hookless = { allowWrite: true, allowHooks: false }
+  const committed = await ops.commit({ sessionId: "1", repositoryId: repoId, message: "feat: hookless commit" }, [root], hookless)
+  assert.equal(committed.summary, "feat: hookless commit")
+  const pushed = await ops.push({ sessionId: "1", repositoryId: repoId }, [root], hookless)
+  assert.equal(pushed.branch, "main")
+
+  await assert.rejects(lstat(join(base, "pre-commit-ran.txt")), { code: "ENOENT" })
+  await assert.rejects(lstat(join(base, "pre-push-ran.txt")), { code: "ENOENT" })
+  assert.equal(await git(remote, "rev-parse", "main"), committed.oid)
 })

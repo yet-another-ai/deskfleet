@@ -24,10 +24,17 @@ function isGeneratedPath(path: string): boolean {
   return LOCKFILES.has(name) || GENERATED_SUFFIX.test(name) || segments.some(segment => GENERATED_SEGMENTS.has(segment))
 }
 
+export interface DiffCollapseCandidate {
+  status: string
+  path?: string
+  additions?: number | null
+  deletions?: number | null
+}
+
 /** Files whose diffs stay collapsed behind an explicit Load diff prompt. */
-export function diffCollapseReason(change: GitFileChange): GitDiffCollapseReason | undefined {
+export function diffCollapseReason(change: DiffCollapseCandidate): GitDiffCollapseReason | undefined {
   if (change.status === "deleted") return "deleted"
-  if (isGeneratedPath(change.path)) return "generated"
+  if (change.path && isGeneratedPath(change.path)) return "generated"
   const lines = (change.additions ?? 0) + (change.deletions ?? 0)
   return lines > LARGE_DIFF_LINES ? "large" : undefined
 }

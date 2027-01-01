@@ -6,6 +6,7 @@ import vue from "@vitejs/plugin-vue"
 import { defineConfig } from "histoire"
 import UnoCSS from "unocss/vite"
 import type { Plugin as VitePlugin } from "vite"
+import { htmlPreviewAsset } from "./src/build/html-preview-asset.ts"
 import { tresTemplateCompilerOptions } from "./src/chunking.ts"
 
 const packageRoot = import.meta.dirname
@@ -66,6 +67,7 @@ export default defineConfig({
         return {
           publicDir: resolve(packageRoot, "histoire/generated"),
           plugins: [
+            htmlPreviewAsset(),
             watchNshViewerUi(),
             UnoCSS({ configFile: resolve(packageRoot, "uno.config.ts") }),
             vue({ ...tresTemplateCompilerOptions }),

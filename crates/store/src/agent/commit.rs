@@ -1,8 +1,13 @@
+use std::collections::HashSet;
+
 use deskfleet_model::agent::*;
 use sea_orm::{
     ConnectionTrait, EntityTrait, Set, TransactionTrait,
     sea_query::{Expr, ExprTrait, OnConflict, Query},
 };
+
+/// 7 columns per row * 128 = 896 SQLite parameters, safely under SQLite's 999 legacy limit.
+const EVENT_INSERT_BATCH_SIZE: usize = 128;
 
 use super::{queries::generation, scoped_session, validation};
 use crate::{
@@ -255,10 +260,16 @@ impl LocalCatalog {
             }
             let mut seq = current.last_event_seq.as_i64();
             current.last_event_seq = final_seq.into();
+            let mut validated_commands = HashSet::new();
+            let mut event_rows =
+                Vec::with_capacity(changes.events.len().min(EVENT_INSERT_BATCH_SIZE));
             for mut draft in changes.events {
                 validation::same_session(id, draft.session_id)?;
                 if let Some(command_id) = draft.command_id {
-                    validation::command_session(&db, command_id.as_i64(), id).await?;
+                    let raw_id = command_id.as_i64();
+                    if validated_commands.insert(raw_id) {
+                        validation::command_session(&db, raw_id, id).await?;
+                    }
                 }
                 seq += 1; // checked as a whole before writing any records
                 if draft.kind == EventKind::Session {
@@ -268,7 +279,7 @@ impl LocalCatalog {
                     seq: seq.into(),
                     event: draft,
                 };
-                agent_event::Entity::insert(agent_event::ActiveModel {
+                event_rows.push(agent_event::ActiveModel {
                     session_id: Set(id.as_i64()),
                     seq: Set(seq),
                     run_generation: Set(event.event.run_generation.map(generation).transpose()?),
@@ -276,10 +287,18 @@ impl LocalCatalog {
                     input_id: Set(event.event.input_id.map(|value| value.as_i64())),
                     command_id: Set(event.event.command_id.map(|value| value.as_i64())),
                     record_json: Set(serde_json::to_string(&event)?),
-                })
-                .exec_without_returning(&db)
-                .await?;
+                });
                 events.push(event);
+                if event_rows.len() == EVENT_INSERT_BATCH_SIZE {
+                    agent_event::Entity::insert_many(event_rows.drain(..))
+                        .exec_without_returning(&db)
+                        .await?;
+                }
+            }
+            if !event_rows.is_empty() {
+                agent_event::Entity::insert_many(event_rows)
+                    .exec_without_returning(&db)
+                    .await?;
             }
             let detail_changed = !changes.inputs.is_empty()
                 || !changes.permissions.is_empty()

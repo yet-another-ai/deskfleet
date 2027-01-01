@@ -597,19 +597,24 @@ test("viewport read advancement: viewing older messages scrolled up does not cle
 })
 
 // 5. Unopened machine lightweight summary + unknown-not-zero state
-test("unopened machine in SA mode reports unknown until lightweight summary arrives and never loads full conversations", async () => {
+test("unopened machine in SA mode reports unknown until lightweight summary arrives and never dials WebRTC peers", async () => {
   activePinia = createPinia()
   setActivePinia(activePinia)
   useWorkspaceAgentMode().value = true
 
   let resolveSessions!: (value: unknown[]) => void
   const sessionsPromise = new Promise<unknown[]>(resolve => { resolveSessions = resolve })
-  const m2 = saMachineFixture("m-remote", "team-1", "Remote Box", true, false)
+  let resolveSummary!: (value: unknown) => void
+  const summaryPromise = new Promise<unknown>(resolve => { resolveSummary = resolve })
+  const m2 = saMachineFixture("m-remote", "team-1", "Remote Box", true, true)
   const { central } = fakeCentral({ machines: [m2] })
   const sessionsSpy = vi.fn(() => sessionsPromise)
+  const createPeerSpy = vi.fn(async () => { throw new Error("Unopened summary must never dial a WebRTC peer") })
+  const rpcSpy = vi.fn((_teamId: string, _machineId: string, method: string) =>
+    method === "_deskfleet/super-agent/summary" ? summaryPromise : Promise.resolve({}))
   const fullSessionSpy = vi.fn()
   const eventsSpy = vi.fn()
-  Object.assign(central, { sessions: sessionsSpy, session: fullSessionSpy, events: eventsSpy })
+  Object.assign(central, { sessions: sessionsSpy, createPeer: createPeerSpy, rpc: rpcSpy, session: fullSessionSpy, events: eventsSpy })
 
   const account = makeAccount({ machines: [m2], machineId: "m-local", central })
   const client: DeskfleetDesktopApi = { ...originalClient, platform: "darwin", remoteWorkspaceAgent: true }
@@ -645,7 +650,10 @@ test("unopened machine in SA mode reports unknown until lightweight summary arri
   wrappers.push(wrapper)
   await flushPromises()
 
-  // Before summary resolves: status is UNKNOWN, NOT zero!
+  // Before summary resolves: status is UNKNOWN, NOT zero, and ZERO WebRTC peers were dialed!
+  const summaryRpcs = () => rpcSpy.mock.calls.filter(call => call[2] === "_deskfleet/super-agent/summary")
+  expect(createPeerSpy).not.toHaveBeenCalled()
+  expect(summaryRpcs()).toEqual([["team-1", "m-remote", "_deskfleet/super-agent/summary", {}]])
   expect(sidebarFilter.hasUnknown.value).toBe(true)
   expect(wrapper.find('[data-machine-id="m-remote"][data-machine-summary="unknown"]').exists()).toBe(true)
   sidebarFilter.filter.value = "unread"
@@ -657,18 +665,44 @@ test("unopened machine in SA mode reports unknown until lightweight summary arri
   expect(fullSessionSpy).not.toHaveBeenCalled()
   expect(eventsSpy).not.toHaveBeenCalled()
 
-  // Resolve lightweight session metadata with 1 unread session
-  resolveSessions([{
-    session: { ...agentSnapshot().session, id: "s-remote-1", workspaceId: "ws-r", archiveState: "active", lastCompletedSeq: "9", lastReadSeq: "4" },
-    turns: [],
-    permissions: [],
-    elicitations: [],
-  }])
+  // Resolve lightweight session metadata while SA summary RPC is still pending -> remains unknown until SA summary settles
+  resolveSessions([
+    {
+      session: { ...agentSnapshot().session, id: "s-remote-1", workspaceId: "ws-r", archiveState: "active", lastCompletedSeq: "9", lastReadSeq: "4" },
+      turns: [],
+      permissions: [],
+      elicitations: [],
+    },
+    {
+      session: { ...agentSnapshot().session, id: "s-delegated", workspaceId: "ws-r", archiveState: "active", lastCompletedSeq: "12", lastReadSeq: "0" },
+      turns: [],
+      permissions: [],
+      elicitations: [],
+    },
+  ])
+  await flushPromises()
+  expect(sidebarFilter.hasUnknown.value).toBe(true)
+
+  // Resolve Central SA summary RPC (1 unread SA reply + delegated worker seq 12 already represented & read)
+  resolveSummary({
+    workspaces: [{
+      workspaceId: "ws-r",
+      latestVisible: { key: "reply-2", order: 2, messageId: "reply-2" },
+      lastRead: { key: "reply-1", order: 1, messageId: "reply-1" },
+      working: false,
+      saActive: false,
+      activeDelegatedSessionIds: [],
+      delegatedCompletedSeqs: { "s-delegated": "12" },
+    }],
+    generatedAt: "2026-12-30T00:00:00.000Z",
+  })
   await flushPromises()
 
   expect(sidebarFilter.hasUnknown.value).toBe(false)
-  expect(sidebarFilter.totalUnread.value).toBe(1)
+  expect(sidebarFilter.totalUnread.value).toBe(2)
   expect(wrapper.find('[data-machine-id="m-remote"] [data-session-unread]').exists()).toBe(true)
+  expect(createPeerSpy).not.toHaveBeenCalled()
+  expect(summaryRpcs()).toHaveLength(1)
   expect(fullSessionSpy).not.toHaveBeenCalled()
   expect(eventsSpy).not.toHaveBeenCalled()
 })

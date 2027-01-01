@@ -8,6 +8,7 @@ import { computed, defineComponent, h, ref } from "vue"
 import { platformClientKey } from "../../composables/usePlatformClient.ts"
 import { accountSessionKey } from "../../composables/account-session-context.ts"
 import { i18n } from "../../i18n/index.ts"
+import { useAgentSessionsStore } from "../../stores/agent-sessions.ts"
 import { useFleetStore } from "../../stores/fleet.ts"
 import { catalogFixture, sessionId } from "../../test/catalog.ts"
 import { createTestUiShell, type TestUiShellContext } from "../../test/ui-shell.ts"
@@ -93,11 +94,13 @@ async function setup(options: SetupOptions = {}) {
   }
 
   let fleet!: ReturnType<typeof useFleetStore>
+  let agents!: ReturnType<typeof useAgentSessionsStore>
   const urlRef = ref<string | null>(options.initialUrl ?? null)
   const navigationIdRef = ref<number | undefined>(undefined)
   const Host = defineComponent({
     setup() {
       fleet = useFleetStore(pinia)
+      agents = useAgentSessionsStore(pinia)
       fleet.catalog = { ...catalogFixture(), machineId }
       fleet.localDesktopTarget = { id: machineId, name: local ? "local-box" : "remote-box", online, desktop: true }
       return () => h(SessionWebPreviewPanel, {
@@ -121,6 +124,7 @@ async function setup(options: SetupOptions = {}) {
     },
     retireForward: (id: string) => activeForwards.delete(id),
     fleet,
+    agents,
     startMock,
     stopMock,
     openExternalMock,
@@ -141,25 +145,62 @@ test("desktop local connects directly in a sandboxed iframe, commits address edi
   expect(iframe.attributes("src")).toBe("http://localhost:5173/")
   expect(iframe.attributes("sandbox")).toBe("allow-scripts allow-same-origin allow-forms allow-modals allow-downloads")
   expect(iframe.attributes("title")).toBe("localhost:5173")
+  expect(wrapper.find("[data-web-preview-embed-hint]").exists()).toBe(true)
   expect(wrapper.find("[data-web-preview-go]").exists()).toBe(false)
 
-  await wrapper.get("[data-web-preview-address]").setValue("http://localhost:5173/docs?view=1")
+  await wrapper.get("[data-web-preview-address]").setValue("https://localhost:5173/docs?view=1")
   await flushPromises()
   await wrapper.get("[data-web-preview-go]").trigger("click")
   await flushPromises()
 
-  expect(wrapper.get("[data-web-preview-iframe]").attributes("src")).toBe("http://localhost:5173/docs?view=1")
-  expect(panel().emitted("change")?.at(-1)).toEqual(["http://localhost:5173/docs?view=1"])
+  expect(wrapper.get("[data-web-preview-iframe]").attributes("src")).toBe("https://localhost:5173/docs?view=1")
+  expect(panel().emitted("change")?.at(-1)).toEqual(["https://localhost:5173/docs?view=1"])
 
   await wrapper.get("[data-web-preview-external]").trigger("click")
-  expect(windowOpen).toHaveBeenCalledWith("http://localhost:5173/docs?view=1", "_blank", "noopener,noreferrer")
+  await flushPromises()
+  expect(windowOpen).toHaveBeenCalledWith("https://localhost:5173/docs?view=1", "_blank", "noopener,noreferrer")
 })
 
-test("desktop remote tunnels via ports.start, recovers retired forwards, and cleans up on change or unmount", async () => {
+test("desktop local [::1] tunnels through 127.0.0.1 for CSP frame-src, surfaces error offline, and opens [::1] directly in browser", async () => {
+  const windowOpen = vi.spyOn(window, "open").mockImplementation(() => null)
+  const { wrapper, fleet, startMock, stopMock } = await setup({
+    local: true,
+    online: false,
+    initialUrl: "https://[::1]:5173/v6",
+  })
+
+  // Offline local Desktop cannot run a Central-assisted port forward, so it shows an explicit error
+  // instead of mounting a silently CSP-blocked <iframe src="https://[::1]:5173/v6">, while keeping
+  // Open in browser active for direct OS-browser launch.
+  expect(startMock).not.toHaveBeenCalled()
+  expect(wrapper.find("[data-web-preview-iframe]").exists()).toBe(false)
+  expect(wrapper.find("[data-web-preview-error]").exists()).toBe(true)
+
+  await wrapper.get("[data-web-preview-external]").trigger("click")
+  expect(windowOpen).toHaveBeenCalledWith("https://[::1]:5173/v6", "_blank", "noopener,noreferrer")
+
+  // Once the local machine comes online, [::1] tunnels via 127.0.0.1:<localPort> so frame-src allows framing.
+  fleet.localDesktopTarget = { ...fleet.localDesktopTarget, online: true }
+  await flushPromises()
+  expect(startMock).toHaveBeenCalledExactlyOnceWith({
+    target: { teamId: "1", machineId: "9007199254740999" },
+    targetHost: "::1",
+    targetPort: 5173,
+  })
+  expect(wrapper.find("[data-web-preview-error]").exists()).toBe(false)
+  expect(wrapper.get("[data-web-preview-iframe]").attributes("src")).toBe("https://127.0.0.1:41234/v6")
+  expect((wrapper.get("[data-web-preview-address]").element as HTMLInputElement).value).toBe("https://[::1]:5173/v6")
+
+  wrapper.unmount()
+  await flushPromises()
+  expect(stopMock).toHaveBeenCalledWith("fwd-1")
+})
+
+test("desktop remote tunnels via ports.start preserving localhost and https:, recovers retired forwards, and cleans up on change or unmount", async () => {
   const { wrapper, panel, startMock, stopMock, retireForward } = await setup({
     local: false,
     online: true,
-    initialUrl: "http://localhost:5173",
+    initialUrl: "https://localhost:5173",
   })
 
   expect(startMock).toHaveBeenCalledWith({
@@ -168,21 +209,21 @@ test("desktop remote tunnels via ports.start, recovers retired forwards, and cle
     targetPort: 5173,
   })
 
-  expect(wrapper.get("[data-web-preview-iframe]").attributes("src")).toBe("http://127.0.0.1:41234/")
-  expect((wrapper.get("[data-web-preview-address]").element as HTMLInputElement).value).toBe("http://localhost:5173")
+  expect(wrapper.get("[data-web-preview-iframe]").attributes("src")).toBe("https://localhost:41234/")
+  expect((wrapper.get("[data-web-preview-address]").element as HTMLInputElement).value).toBe("https://localhost:5173")
 
-  await wrapper.get("[data-web-preview-address]").setValue("http://localhost:5173/docs")
+  await wrapper.get("[data-web-preview-address]").setValue("https://localhost:5173/docs")
   await wrapper.get("form").trigger("submit")
   await flushPromises()
   expect(startMock).toHaveBeenCalledTimes(1)
-  expect(wrapper.get("[data-web-preview-iframe]").attributes("src")).toBe("http://127.0.0.1:41234/docs")
-  expect(panel().emitted("change")?.at(-1)).toEqual(["http://localhost:5173/docs"])
+  expect(wrapper.get("[data-web-preview-iframe]").attributes("src")).toBe("https://localhost:41234/docs")
+  expect(panel().emitted("change")?.at(-1)).toEqual(["https://localhost:5173/docs"])
 
   expect(retireForward("fwd-1")).toBe(true)
   await wrapper.get("[data-web-preview-reload]").trigger("click")
   await flushPromises()
   expect(startMock).toHaveBeenCalledTimes(2)
-  expect(wrapper.get("[data-web-preview-iframe]").attributes("src")).toBe("http://127.0.0.1:41235/docs")
+  expect(wrapper.get("[data-web-preview-iframe]").attributes("src")).toBe("https://localhost:41235/docs")
 
   await wrapper.get("[data-web-preview-address]").setValue("http://127.0.0.1:3000/api")
   await wrapper.get("form").trigger("submit")
@@ -202,29 +243,102 @@ test("desktop remote tunnels via ports.start, recovers retired forwards, and cle
   expect(stopMock).toHaveBeenCalledWith("fwd-3")
 })
 
-test("mobile mode tunnels via ports.start and delegates external open to client.openExternal", async () => {
-  const { wrapper, startMock, openExternalMock } = await setup({
+test("Open in browser hands off the panel's single active forward without dialing a duplicate tunnel, surviving unmount and stopping on session archive", async () => {
+  const { wrapper, agents, startMock, stopMock, openExternalMock } = await setup({
     platform: "web",
     mobile: true,
     local: false,
     online: true,
   })
+  agents.sessions[sessionId] = {
+    id: sessionId,
+    title: "Active Session",
+    provider: "claude",
+    context: "directory",
+    lifecycle: "ready",
+    archiveState: "active",
+    lastEventSeq: "1",
+    createdAt: "2026-01-01T00:00:00Z",
+    updatedAt: "2026-01-01T00:00:00Z",
+  }
 
   expect(wrapper.find("[data-web-preview-empty]").exists()).toBe(true)
 
   await wrapper.get("[data-web-preview-quick-port='5173']").trigger("click")
   await flushPromises()
   expect(startMock).toHaveBeenCalledTimes(1)
-  expect(wrapper.get("[data-web-preview-iframe]").attributes("src")).toBe("http://127.0.0.1:41234/")
+  expect(wrapper.get("[data-web-preview-iframe]").attributes("src")).toBe("http://localhost:41234/")
 
-  await wrapper.get("[data-web-preview-external]").trigger("click")
-  expect(openExternalMock).toHaveBeenCalledWith("http://127.0.0.1:41234/")
+  // Clicking Open in browser hands off fwd-1 into the machine Pinia store instead of opening fwd-2.
+  await wrapper.get("[data-web-preview-hint-external]").trigger("click")
+  await flushPromises()
+  expect(startMock).toHaveBeenCalledTimes(1)
+  expect(openExternalMock).toHaveBeenCalledExactlyOnceWith("http://localhost:41234/")
+
+  // Closing the Web Preview tab keeps fwd-1 alive for the external browser.
+  wrapper.unmount()
+  await flushPromises()
+  expect(stopMock).not.toHaveBeenCalled()
+
+  // Archiving the session stops the handed-off forward.
+  agents.sessions[sessionId] = { ...agents.sessions[sessionId]!, archiveState: "archived" }
+  await flushPromises()
+  expect(stopMock).toHaveBeenCalledExactlyOnceWith("fwd-1")
+})
+
+test("keeps preview iframe mounted when openExternal rejects and re-establishes forward across archive and restore", async () => {
+  const { wrapper, agents, startMock, stopMock, openExternalMock } = await setup({
+    platform: "web",
+    mobile: true,
+    local: false,
+    online: true,
+    initialUrl: "http://localhost:5173",
+  })
+  agents.sessions[sessionId] = {
+    id: sessionId,
+    title: "Active Session",
+    provider: "claude",
+    context: "directory",
+    lifecycle: "ready",
+    archiveState: "active",
+    lastEventSeq: "1",
+    createdAt: "2026-01-01T00:00:00Z",
+    updatedAt: "2026-01-01T00:00:00Z",
+  }
+
+  expect(startMock).toHaveBeenCalledTimes(1)
+  expect(wrapper.get("[data-web-preview-iframe]").attributes("src")).toBe("http://localhost:41234/")
+
+  // Failing external browser launch keeps the live iframe mounted and rolls back handoff cleanly.
+  openExternalMock.mockRejectedValueOnce(new Error("Browser launch blocked"))
+  await wrapper.get("[data-web-preview-hint-external]").trigger("click")
+  await flushPromises()
+  expect(wrapper.find("[data-web-preview-iframe]").exists()).toBe(true)
+  expect(wrapper.get("[data-web-preview-address-error]").text()).toContain("Browser launch blocked")
+  expect(stopMock).not.toHaveBeenCalled()
+
+  // Succeeding external launch hands off fwd-1; archiving stops fwd-1; restoring starts a fresh live fwd-2.
+  await wrapper.get("[data-web-preview-hint-external]").trigger("click")
+  await flushPromises()
+  expect(startMock).toHaveBeenCalledTimes(1)
+
+  agents.sessions[sessionId] = { ...agents.sessions[sessionId]!, archiveState: "archived" }
+  await flushPromises()
+  expect(stopMock).toHaveBeenCalledWith("fwd-1")
+  expect(wrapper.find("[data-web-preview-archived]").exists()).toBe(true)
+  expect(wrapper.find("[data-web-preview-iframe]").exists()).toBe(false)
+
+  agents.sessions[sessionId] = { ...agents.sessions[sessionId]!, archiveState: "active" }
+  await flushPromises()
+  expect(startMock).toHaveBeenCalledTimes(2)
+  expect(wrapper.find("[data-web-preview-archived]").exists()).toBe(false)
+  expect(wrapper.get("[data-web-preview-iframe]").attributes("src")).toBe("http://localhost:41235/")
 })
 
 test("rejects invalid addresses and reconnects once offline remote machine returns online", async () => {
   const { wrapper, fleet, startMock } = await setup({ local: false, online: false })
 
-  for (const invalid of ["https://localhost:5173", "http://example.com:3000", "99999"]) {
+  for (const invalid of ["ftp://localhost:5173", "http://example.com:3000", "99999"]) {
     await wrapper.get("[data-web-preview-address]").setValue(invalid)
     await wrapper.get("form").trigger("submit")
     await flushPromises()
@@ -303,11 +417,11 @@ test("does not expose a Web Preview DevTools control that would open host Electr
   expect(mobile.wrapper.find("[data-web-preview-devtools]").exists()).toBe(false)
 })
 
-test("reused panel navigates same-origin paths without restarting tunnel and reloads on explicit repeat navigation", async () => {
+test("reused panel navigates same-origin paths without restarting tunnel, updates scheme on http->https, and reloads on explicit repeat navigation", async () => {
   const remote = await setup({ local: false, initialUrl: "http://localhost:5173/old" })
   expect(remote.startMock).toHaveBeenCalledTimes(1)
   const firstIframe = remote.wrapper.get("[data-web-preview-iframe]").element
-  expect(firstIframe.getAttribute("src")).toBe("http://127.0.0.1:41234/old")
+  expect(firstIframe.getAttribute("src")).toBe("http://localhost:41234/old")
 
   remote.navigateFromHost("http://localhost:5173/docs?tab=api", 1)
   await flushPromises()
@@ -315,14 +429,21 @@ test("reused panel navigates same-origin paths without restarting tunnel and rel
   expect(remote.stopMock).not.toHaveBeenCalled()
   const updatedIframe = remote.wrapper.get("[data-web-preview-iframe]").element
   expect(updatedIframe).toBe(firstIframe)
-  expect(updatedIframe.getAttribute("src")).toBe("http://127.0.0.1:41234/docs?tab=api")
+  expect(updatedIframe.getAttribute("src")).toBe("http://localhost:41234/docs?tab=api")
   expect((remote.wrapper.get("[data-web-preview-address]").element as HTMLInputElement).value).toBe("http://localhost:5173/docs?tab=api")
 
+  // Switching scheme (http -> https) on the same host:port is not ignored as same-origin.
+  remote.navigateFromHost("https://localhost:5173/docs?tab=api", 2)
+  await flushPromises()
+  expect(remote.wrapper.get("[data-web-preview-iframe]").attributes("src")).toBe("https://localhost:41234/docs?tab=api")
+  expect((remote.wrapper.get("[data-web-preview-address]").element as HTMLInputElement).value).toBe("https://localhost:5173/docs?tab=api")
+
   // Clicking the exact same link again increments navigationId and reloads the iframe in place.
-  remote.navigateFromHost("http://localhost:5173/docs?tab=api", 2)
+  const preReloadIframe = remote.wrapper.get("[data-web-preview-iframe]").element
+  remote.navigateFromHost("https://localhost:5173/docs?tab=api", 3)
   await flushPromises()
   expect(remote.startMock).toHaveBeenCalledTimes(1)
-  expect(remote.wrapper.get("[data-web-preview-iframe]").element).not.toBe(firstIframe)
+  expect(remote.wrapper.get("[data-web-preview-iframe]").element).not.toBe(preReloadIframe)
 })
 
 test("masks the iframe during splitter drags so sash pointer events are not swallowed", async () => {

@@ -27,9 +27,11 @@ open class MainActivity : BridgeActivity() {
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                     if (!request.isForMainFrame) {
                         val url = request.url
+                        val scheme = url.scheme?.lowercase()
                         val host = url.host?.lowercase()
                         if (
-                            url.scheme.equals("http", ignoreCase = true) &&
+                            (scheme == "http" || scheme == "https") &&
+                            url.userInfo.isNullOrEmpty() &&
                             (host == "127.0.0.1" || host == "localhost" || host == "::1" || host == "[::1]")
                         ) {
                             return false

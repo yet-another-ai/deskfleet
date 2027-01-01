@@ -89,10 +89,32 @@ async fn prompt_snippets_sync_per_account_and_validate_updates() {
         json!({"snippets": [], "revision": 0, "updatedAt": null})
     );
 
-    let snippets = json!({"snippets": [
-        {"id": "one", "command": "/review", "description": " Review a diff ", "content": "Review the change."},
-        {"id": "two", "command": "ship", "description": "", "content": "Prepare the release."}
-    ]});
+    let stale_initial = json!({
+        "snippets": [
+            {"id": "one", "command": "review", "description": "", "content": "Wrong base."}
+        ],
+        "expectedRevision": 1
+    });
+    let response = test::call_service(
+        &app,
+        bearer(
+            actix_web::http::Method::PUT,
+            "/api/me/prompt-snippets",
+            &owner_token,
+        )
+        .set_json(stale_initial)
+        .to_request(),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+
+    let snippets = json!({
+        "snippets": [
+            {"id": "one", "command": "/review", "description": " Review a diff ", "content": "Review the change."},
+            {"id": "two", "command": "ship", "description": "", "content": "Prepare the release."}
+        ],
+        "expectedRevision": 0
+    });
     let response = test::call_service(
         &app,
         bearer(
@@ -112,10 +134,11 @@ async fn prompt_snippets_sync_per_account_and_validate_updates() {
     assert!(saved["updatedAt"].is_string());
 
     for invalid in [
-        json!({"snippets": [{"id": "one", "command": "review", "description": "", "content": "One"}, {"id": "two", "command": "REVIEW", "description": "", "content": "Two"}]}),
-        json!({"snippets": [{"id": "one", "command": "i-have-adhd", "description": "", "content": "Reserved"}]}),
-        json!({"snippets": [{"id": "one", "command": "two words", "description": "", "content": "Invalid"}]}),
-        json!({"snippets": [{"id": "one", "command": "review", "description": "", "content": " "}]}),
+        json!({"expectedRevision": -1, "snippets": []}),
+        json!({"expectedRevision": 1, "snippets": [{"id": "one", "command": "review", "description": "", "content": "One"}, {"id": "two", "command": "REVIEW", "description": "", "content": "Two"}]}),
+        json!({"expectedRevision": 1, "snippets": [{"id": "one", "command": "i-have-adhd", "description": "", "content": "Reserved"}]}),
+        json!({"expectedRevision": 1, "snippets": [{"id": "one", "command": "two words", "description": "", "content": "Invalid"}]}),
+        json!({"expectedRevision": 1, "snippets": [{"id": "one", "command": "review", "description": "", "content": " "}]}),
     ] {
         let response = test::call_service(
             &app,
@@ -145,9 +168,31 @@ async fn prompt_snippets_sync_per_account_and_validate_updates() {
     assert_eq!(other_view["snippets"], json!([]));
     assert_eq!(other_view["revision"], 0);
 
-    let updated = json!({"snippets": [
-        {"id": "one", "command": "review", "description": "", "content": "Updated prompt."}
-    ]});
+    let stale_overwrite = json!({
+        "snippets": [
+            {"id": "one", "command": "review", "description": "", "content": "Stale overwrite."}
+        ],
+        "expectedRevision": 0
+    });
+    let response = test::call_service(
+        &app,
+        bearer(
+            actix_web::http::Method::PUT,
+            "/api/me/prompt-snippets",
+            &owner_token,
+        )
+        .set_json(stale_overwrite)
+        .to_request(),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+
+    let updated = json!({
+        "snippets": [
+            {"id": "one", "command": "review", "description": "", "content": "Updated prompt."}
+        ],
+        "expectedRevision": 1
+    });
     let response = test::call_service(
         &app,
         bearer(

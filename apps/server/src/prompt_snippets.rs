@@ -108,6 +108,7 @@ async fn read(req: HttpRequest, state: web::Data<AppState>) -> Result<HttpRespon
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Update {
     snippets: Vec<PromptSnippet>,
+    expected_revision: i64,
 }
 
 async fn update(
@@ -116,11 +117,20 @@ async fn update(
     body: web::Json<Update>,
 ) -> Result<HttpResponse> {
     let user = auth::user(&req, &state).await?;
-    let snippets = normalize_snippets(body.into_inner().snippets)?;
+    let body = body.into_inner();
+    if body.expected_revision < 0 {
+        return Err(ApiError::bad("expectedRevision must be non-negative"));
+    }
+    let snippets = normalize_snippets(body.snippets)?;
     let document = serde_json::to_value(&snippets).map_err(|_| ApiError::internal())?;
     let record = state
         .store
-        .save_cloud_sync(&user.user.id, CLOUD_SYNC_KIND, document)
+        .save_cloud_sync(
+            &user.user.id,
+            CLOUD_SYNC_KIND,
+            document,
+            body.expected_revision,
+        )
         .await?;
     Ok(HttpResponse::Ok()
         .insert_header(("Cache-Control", "no-store"))
@@ -146,17 +156,21 @@ mod tests {
 
     #[test]
     fn normalizes_commands_and_descriptions_while_rejecting_invalid_entries() {
-        let normalized = normalize_snippets(vec![snippet(
-            "one",
-            " /Review ",
-            " Review it ",
-            "Check the diff.",
-        )])
+        let emoji_desc = "🚀".repeat(81);
+        let cjk_near_limit = "测".repeat(33_333);
+        let normalized = normalize_snippets(vec![
+            snippet("one", " /Review ", " Review it ", "Check the diff."),
+            snippet("two", "emoji", &emoji_desc, &cjk_near_limit),
+        ])
         .unwrap();
         assert_eq!(
             normalized,
-            vec![snippet("one", "Review", "Review it", "Check the diff.")]
+            vec![
+                snippet("one", "Review", "Review it", "Check the diff."),
+                snippet("two", "emoji", &emoji_desc, &cjk_near_limit),
+            ]
         );
+        let over_utf8_limit = "测".repeat(33_334);
         for invalid in [
             vec![snippet("one", "", "", "Text")],
             vec![snippet("one", "two words", "", "Text")],
@@ -167,6 +181,7 @@ mod tests {
                 snippet("two", "REVIEW", "", "Other"),
             ],
             vec![snippet("one", "review", "", " ")],
+            vec![snippet("one", "review", "", &over_utf8_limit)],
             vec![
                 snippet("one", "review", "", "Text"),
                 snippet("one", "other", "", "Text"),
@@ -174,5 +189,31 @@ mod tests {
         ] {
             assert!(normalize_snippets(invalid).is_err());
         }
+    }
+
+    #[test]
+    fn update_payload_requires_expected_revision_and_rejects_unknown_fields() {
+        let valid: Update = serde_json::from_value(json!({
+            "snippets": [{"id": "one", "command": "review", "description": "", "content": "Text"}],
+            "expectedRevision": 2,
+        }))
+        .unwrap();
+        assert_eq!(valid.expected_revision, 2);
+        assert_eq!(valid.snippets.len(), 1);
+
+        assert!(
+            serde_json::from_value::<Update>(json!({
+                "snippets": [],
+            }))
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<Update>(json!({
+                "snippets": [],
+                "expectedRevision": 0,
+                "extra": true,
+            }))
+            .is_err()
+        );
     }
 }

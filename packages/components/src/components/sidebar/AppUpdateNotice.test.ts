@@ -152,14 +152,13 @@ test("new events win over an older initial snapshot and unsubscribe on unmount",
   expect(unsubscribe).toHaveBeenCalledTimes(1)
 })
 
-test("keeps the updater in the shell status strip when no machine is selected", async () => {
+test("keeps the updater in the account sidebar when no machine is selected", async () => {
   pinia = createPinia()
   const central = fakeCentral()
   const desktopHost = { ...host, updates: api, central: central.central }
   configureClient(desktopHost)
   await router.replace("/")
   wrapper = mount(AccountShell, { props: { host: desktopHost }, global: { plugins: [pinia, router, i18n] } })
-  await vi.waitFor(() => expect(wrapper!.find("[data-shell-status-strip] [data-app-update]").exists()).toBe(true))
-  expect(wrapper!.find("aside [data-app-update]").exists()).toBe(false)
+  await vi.waitFor(() => expect(wrapper!.find("aside [data-shell-status-strip] [data-app-update]").exists()).toBe(true))
   expect(install).not.toHaveBeenCalled()
 })

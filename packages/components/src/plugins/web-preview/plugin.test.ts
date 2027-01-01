@@ -128,37 +128,36 @@ test("view() scopes usePluginService inside Vue components to the plugin's isola
   wrapper.unmount()
 })
 
-test("keeps webPreviewUiPlugin quiescently pending on pure Web when portsApiKey is absent", async () => {
+test("activates conversationLink on pure Web via optional(portsApiKey) while keeping Web Preview panels unavailable", async () => {
   const api: DeskfleetDesktopApi = { ...getClient(), platform: "web", mobile: false }
   activeShell = await createTestUiShell({
     api,
     uiPlugins: [webPreviewUiPlugin],
   })
   activeShell.uiShell.state.activeWindowHosts.value = [
-    { id: Symbol("host"), context: computed(() => sampleSessionHostContext) },
+    { id: Symbol("host"), context: computed(() => ({ ...sampleSessionHostContext, platform: "web" })) },
   ]
 
-  const webPreviewContainer = activeShell.uiShell.pluginContainers[0]!
   const units = graph(activeShell.uiShell.container).units()
   const webPreviewUnit = units.find(unit => unit.owner.kind === "plugin" && unit.owner.pluginId === "web-preview")
-  expect(webPreviewUnit?.phase).toBe("pending")
-  expect(graph(webPreviewContainer).explain(webPreviewUnit!.key).blockers).toEqual([
-    expect.objectContaining({
-      kind: "missing-provider",
-      dependency: "ports",
-      key: portsApiKey.key,
-    }),
-  ])
+  expect(webPreviewUnit?.phase).toBe("running")
 
   const windowsResult = peek(activeShell.uiShell.container, windowsSdkKey)
   if (windowsResult.kind !== "resolved") throw new Error("Expected windowsSdkKey to resolve")
+  const windowsSdk = windowsResult.value
+
+  expect(windowsSdk.isAvailable("web-preview", { sessionId })).toBe(false)
   expect(
-    windowsResult.value.openWindow({
+    windowsSdk.openWindow({
       windowId: "web-preview",
       target: { sessionId },
       params: { url: "http://localhost:5173" },
     }),
   ).toBe(false)
+
+  const registered = activeShell.uiShell.state.customWindows.value.find(w => w.id === "web-preview")
+  expect(registered?.conversationLink?.canHandle("http://localhost:5173/app")).toBe(true)
+  expect(registered?.conversationLink?.canHandle("https://example.com")).toBe(false)
 })
 
 test("registers web-preview custom window for both Session and Machine control surfaces and unregisters on stop", async () => {
@@ -196,6 +195,19 @@ test("registers web-preview custom window for both Session and Machine control s
   expect(
     windowsSdk.openWindow({
       windowId: "web-preview",
+      target: { sessionId },
+      params: { url: "https://localhost:5173/secure" },
+    }),
+  ).toBe(true)
+  expect(windowsSdk.lastOpenRequest.value).toMatchObject({
+    windowId: "web-preview",
+    target: { sessionId },
+    title: "localhost:5173",
+    params: { url: "https://localhost:5173/secure" },
+  })
+  expect(
+    windowsSdk.openWindow({
+      windowId: "web-preview",
       target: { machineId: "machine-1" },
       title: "Vite Dev",
       params: { url: "5173" },
@@ -212,6 +224,7 @@ test("registers web-preview custom window for both Session and Machine control s
 
   const registered = activeShell.uiShell.state.customWindows.value.find(w => w.id === "web-preview")
   expect(registered?.conversationLink?.canHandle("http://localhost:5173/app")).toBe(true)
+  expect(registered?.conversationLink?.canHandle("https://localhost:8443/app")).toBe(true)
   expect(registered?.conversationLink?.canHandle("https://example.com")).toBe(false)
 
   await stop(activeShell.uiShell.pluginContainers[0]!)

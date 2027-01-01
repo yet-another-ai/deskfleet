@@ -7,6 +7,7 @@ export type GitLogScope = "head" | "all"
 export type GitCommitRefKind = "head" | "local" | "remote" | "tag"
 
 export const GIT_WORKSPACE_UNTRUSTED_CODE = "GIT_WORKSPACE_UNTRUSTED"
+export const GIT_CONFLICTS_UNRESOLVED_CODE = "GIT_CONFLICTS_UNRESOLVED"
 
 export interface GitFileChange {
   path: string
@@ -33,6 +34,8 @@ export interface GitRepositoryStatus {
   operationState?: GitOperationState | null
   /** Resolved base branch when inspecting in `base` mode; null when unavailable. */
   baseBranch?: string | null
+  /** Whether local Git hooks are trusted for this checkout root. */
+  hooksTrusted?: boolean
   changes: GitFileChange[]
   /** True when `changes` is empty or truncated due to a status failure or entry limit. */
   changesIncomplete?: boolean
@@ -138,6 +141,38 @@ export interface GitPushRequest extends GitWriteRequest {
 export interface GitPushResult {
   remote: string
   branch: string
+  output?: string
+}
+
+export interface GitFetchRequest extends GitWriteRequest {
+  remote?: string
+}
+
+export interface GitFetchResult {
+  remote: string
+  output?: string
+}
+
+export interface GitPullRequest extends GitWriteRequest {
+  remote?: string
+}
+
+export interface GitPullResult {
+  remote: string
+  branch: string
+  head: string
+  output?: string
+}
+
+export interface GitDiscardRequest extends GitWriteRequest {
+  path: string
+  kind: "unstaged" | "untracked"
+}
+
+export type GitAbortRequest = GitWriteRequest
+
+export interface GitAbortResult {
+  operation: GitOperationState
   output?: string
 }
 

@@ -11,6 +11,7 @@ import { LOCAL_INLINE_COMMENTS_STORAGE_KEY, useInlineCommentsStore } from "../..
 import { agentInput } from "../../test/agent.ts"
 import AgentUserMessage from "../session/AgentUserMessage.vue"
 import GitDiffView from "./GitDiffView.vue"
+import { buildGitDiffBundle, type GitDiffBundle, type GitDiffSource } from "./git-diff-bundle.ts"
 import { buildDiffThreadExtendData, buildDiffThreadInput, diffLineWidgetAnchor, findDiffThreadForSelection, formatDiffSelectionLabel, indexDiffLines, isCommentableDiffLine, normalizeDiffSelection, parseGitDiffLines, prepareGitDiff, selectedDiffThreadIndices } from "./git-diff-lines"
 
 const PATCH = [
@@ -448,4 +449,39 @@ test("renders built-in hunk context expansion controls when file content is avai
   await wrapper.setProps({ diff: makeDiff({ contextTruncated: true }) })
   await flushPromises()
   expect(wrapper.get("[data-git-context-truncated]").text()).toContain("too large to expand surrounding context lines")
+})
+
+test("bare GitDiffView folds lockfiles and >120-line patches by default and offloads rendering to a lazy worker", async () => {
+  class StubWorker {
+    static instances: StubWorker[] = []
+    onmessage!: (event: MessageEvent<GitDiffBundle | null>) => void
+    onerror!: () => void
+    terminate = vi.fn()
+    constructor() { StubWorker.instances.push(this) }
+    postMessage(source: GitDiffSource) {
+      this.onmessage(new MessageEvent("message", { data: structuredClone(buildGitDiffBundle(structuredClone(source))) }))
+    }
+  }
+  vi.stubGlobal("Worker", StubWorker)
+  try {
+    const { wrapper } = await mountDiff({
+      diff: makeDiff({ path: "pnpm-lock.yaml", patch: "@@ -1 +1 @@\n-lockfileVersion: '6.0'\n+lockfileVersion: '9.0'\n" }),
+    })
+    expect(wrapper.get("[data-git-diff-prompt]").text()).toContain("lockfile diff hidden")
+    expect(StubWorker.instances).toHaveLength(0)
+
+    await wrapper.get("[data-git-load-diff]").trigger("click")
+    await flushPromises()
+    expect(wrapper.find("[data-git-diff-prompt]").exists()).toBe(false)
+    expect(StubWorker.instances).toHaveLength(1)
+    expect(wrapper.text()).toContain("lockfileVersion: '9.0'")
+
+    // Switching to another file with >120 patch lines automatically re-folds without extra props.
+    const bigPatch = ["@@ -1,2 +1,140 @@", ...Array.from({ length: 140 }, (_, i) => `+export const v${i} = ${i}`)].join("\n")
+    await wrapper.setProps({ diff: makeDiff({ path: "src/huge.ts", patch: bigPatch }) })
+    await flushPromises()
+    expect(wrapper.get("[data-git-diff-prompt]").text()).toContain("Large diff hidden")
+  } finally {
+    vi.unstubAllGlobals()
+  }
 })

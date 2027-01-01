@@ -13,11 +13,13 @@ import { useOptionalMachineClient, usePlatformClient } from "../../composables/u
 import { useUiShell } from "../../core/container.ts"
 import { router } from "../../router/index.ts"
 import { agentResourceContextKey, downloadPreview, isFileResource, revealResourceLabel, type AgentResourceContext } from "../../services/agent-resources.ts"
+import type { CsvManualEncoding } from "../../services/csv-preview.ts"
 import { markdownBlockRanges } from "../../services/markdown-blocks.ts"
 import {
   conversationEntryIdKey,
+  decodeDataUrlBytes,
   decodeDataUrlText,
-  decodeUtf8Text,
+  decodePreviewText,
   previewDefaultTitle,
   registerPreviewActionsKey,
   resolveAvailableViews,
@@ -46,6 +48,7 @@ import { copyClipboardText, UiMenuItem, UiMenuSeparator } from "../common/ui-men
 import CodeSourcePreview from "./CodeSourcePreview.vue"
 import ColorPickerLoupe from "./ColorPickerLoupe.vue"
 import CsvPreview from "./CsvPreview.vue"
+import HtmlPreview from "./HtmlPreview.vue"
 import ImagePreview from "./ImagePreview.vue"
 import MarkdownPreview from "./MarkdownPreview.vue"
 import PreviewToolbar from "./PreviewToolbar.vue"
@@ -90,7 +93,7 @@ const props = withDefaults(defineProps<{
   locateAnchor: true,
 })
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const client = usePlatformClient()
 const uiShell = useUiShell()
 const filesApi = computed(() => props.api ?? client.files)
@@ -151,11 +154,20 @@ function dismissOpenMenus(): void {
   // and other window key handlers would treat that as a real dismiss.
   document.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true }))
 }
-let htmlPreviewSent = false
 let loadGeneration = 0
 let disposed = false
 
 provide(registerPreviewActionsKey, actions => { registeredActions.value = actions })
+
+const request = computed<FileResourceRequest | undefined>(() => {
+  if (props.resourceRequest) return { ...props.resourceRequest, target: { ...props.resourceRequest.target } }
+  return isLocalResource.value && resourceContext.value && props.content
+    ? { ...resourceContext.value, target: { ...resourceContext.value.target }, uri: props.content }
+    : undefined
+})
+const nonDataContent = computed(() =>
+  props.content && /^data:/iu.test(props.content) ? undefined : props.content,
+)
 
 const resolvedName = computed(() => loadedName.value ?? props.filename)
 const resolvedMime = computed(() => loadedMime.value ?? props.mimeType)
@@ -167,10 +179,20 @@ const kind = computed<PreviewKind | undefined>(() =>
   format.value ? (format.value.mediaKind ?? format.value.id) as PreviewKind : props.kind,
 )
 const activeBytes = computed(() => loadedBytes.value ?? props.data)
+const csvEncoding = ref<CsvManualEncoding>()
+const csvDataBytes = computed(() => {
+  if (format.value?.id !== "csv") return undefined
+  return activeBytes.value ?? (props.content?.startsWith("data:") ? decodeDataUrlBytes(props.content) : undefined)
+})
 const sourceText = computed(() => {
+  if (csvEncoding.value !== undefined && csvDataBytes.value) {
+    return decodePreviewText(csvDataBytes.value, format.value, { csvEncoding: csvEncoding.value, locale: locale.value })
+  }
   if (props.text !== undefined) return props.text
   if (!format.value?.views.includes("source") && format.value?.payload !== "text") return undefined
-  return activeBytes.value ? decodeUtf8Text(activeBytes.value) : (props.content ? decodeDataUrlText(props.content) : undefined)
+  return activeBytes.value
+    ? decodePreviewText(activeBytes.value, format.value, { locale: locale.value })
+    : (props.content ? decodeDataUrlText(props.content, format.value, locale.value) : undefined)
 })
 const availableViews = computed(() => resolveAvailableViews(format.value, sourceText.value !== undefined))
 const activeView = ref<PreviewView>(resolveInitialView(availableViews.value, Boolean(props.requestedLines)))
@@ -202,8 +224,21 @@ function ensureBlobUrl(): string | undefined {
   return generatedBlobUrl.value
 }
 
-watch([() => props.content, () => props.text, () => props.kind, () => props.filename, format], () => {
-  htmlPreviewSent = false
+watch([() => props.content, () => props.data], () => {
+  csvEncoding.value = undefined
+})
+watch([
+  nonDataContent,
+  () => props.basePath,
+  () => request.value?.uri,
+  () => props.kind,
+  () => props.filename,
+  () => props.source?.sessionId,
+  () => props.source?.entryId,
+  () => props.source?.itemId,
+  format,
+], () => {
+  csvEncoding.value = undefined
   requestedLayout.value = undefined
   pinnedLine.value = props.requestedLines?.start
   blockCommentRanges.value = []
@@ -213,7 +248,6 @@ watch(availableViews, views => {
   if (!views.includes(activeView.value)) activeView.value = resolveInitialView(views, Boolean(props.requestedLines))
 })
 watch(activeView, view => {
-  htmlPreviewSent = false
   if ((URL_VIEWS.has(view) || resolvePreviewContribution(view, uiShell)?.format.payload === "url") && !isLocalResource.value) ensureBlobUrl()
 }, { immediate: true })
 
@@ -261,12 +295,6 @@ async function toggleFullscreen(): Promise<void> {
   }
   fallbackFullscreen.value = true
 }
-const request = computed<FileResourceRequest | undefined>(() => {
-  if (props.resourceRequest) return { ...props.resourceRequest, target: { ...props.resourceRequest.target } }
-  return isLocalResource.value && resourceContext.value && props.content
-    ? { ...resourceContext.value, target: { ...resourceContext.value.target }, uri: props.content }
-    : undefined
-})
 const isLocalFile = computed(() => Boolean((loadedCanOpen.value ?? props.canOpen) && request.value))
 const canOpenResource = computed(() => Boolean(isLocalFile.value && filesApi.value?.openResource))
 const canRevealResource = computed(() => Boolean(isLocalFile.value && filesApi.value?.revealResource))
@@ -458,6 +486,7 @@ function clearLoadedUrl(): void {
 function loadResource(): void {
   const version = ++loadGeneration
   clearLoadedUrl()
+  csvEncoding.value = undefined
   loadError.value = undefined
   actionError.value = undefined
   if (!isLocalResource.value) return
@@ -569,14 +598,6 @@ async function runAction(task: () => Promise<void>): Promise<void> {
   catch (reason) { if (!disposed && version === loadGeneration) actionError.value = reason instanceof Error ? reason.message : String(reason) }
 }
 
-function sendHtmlPreview(event: Event): void {
-  if (htmlPreviewSent || sourceText.value === undefined) return
-  const frame = event.currentTarget instanceof HTMLIFrameElement ? event.currentTarget : undefined
-  if (!frame?.contentWindow) return
-  htmlPreviewSent = true
-  frame.contentWindow.postMessage({ html: sourceText.value }, "*")
-}
-
 onBeforeUnmount(() => {
   disposed = true
   ++loadGeneration
@@ -672,10 +693,7 @@ onBeforeUnmount(() => {
           </template>
           <template v-else>
             <CodeSourcePreview v-if="activeView === 'source' && sourceText !== undefined" :content="sourceText" :filename="filename" :requested-lines="requestedLines" :compact="compact" :comment-target="activeCommentTarget" :comment-ranges="blockCommentRanges" :block-ranges="sourceBlockRanges" />
-            <div v-else-if="activeView === 'html' && sourceText !== undefined" class="relative min-h-0" :class="compact ? 'h-[60vh]' : 'flex-1'">
-              <iframe data-html-preview src="./html-preview.html" sandbox="allow-scripts allow-forms" :title="title" class="h-full w-full bg-white" :class="[compact ? 'rounded border border-ui-border' : 'border-0', iframeMasked && 'pointer-events-none']" @load="sendHtmlPreview" @focus="dismissOpenMenus" />
-              <div v-if="iframeMasked" class="absolute inset-0 z-10" aria-hidden="true" />
-            </div>
+            <HtmlPreview v-else-if="activeView === 'html' && sourceText !== undefined" :html="sourceText" :title="title" :compact="compact" :masked="iframeMasked" @focus="dismissOpenMenus" />
             <MarkdownPreview v-else-if="activeView === 'markdown' && sourceText !== undefined" data-markdown-preview :text="sourceText" :api="filesApi" :base-path="basePath" :compact="compact" :comment-target="markdownCommentTarget" @scroll="onPaneScroll" />
             <component
               :is="activePluginContribution.viewer"
@@ -694,7 +712,7 @@ onBeforeUnmount(() => {
             <ImagePreview v-else-if="activeView === 'image' && url" :src="url" :alt="alt || title" :mode="mode" :fullscreen="isFullscreen" :svg-source="format?.id === 'svg' ? sourceText : undefined" :comment-target="activeCommentTarget" :comment-mode="commentMode" @focus="showFocused" />
             <ModelPreview v-else-if="activeView === 'model' && (url || activeBytes)" :src="url ?? ''" :data="activeBytes" :mime-type="resolvedMime" :filename="filename" :mode="mode" />
             <OfficePreview v-else-if="isOfficeView(activeView) && (url || activeBytes)" :kind="activeView" :src="url ?? ''" :data="activeBytes" :mode="mode" />
-            <CsvPreview v-else-if="activeView === 'csv' && (url || activeBytes)" :src="url ?? ''" :data="activeBytes" :mode="mode" :title="title" :local-actions="canOpenResource || canRevealResource" />
+            <CsvPreview v-else-if="activeView === 'csv' && (url || csvDataBytes)" v-model:encoding="csvEncoding" :src="url ?? ''" :data="csvDataBytes" :mode="mode" :title="title" :local-actions="canOpenResource || canRevealResource" />
             <div v-else-if="(activeView === 'audio' || activeView === 'video') && url" ref="mediaCanvas" data-preview-canvas class="relative flex flex-1 items-center justify-center overflow-hidden p-4" :class="isFullscreen || mode !== 'inline' ? 'min-h-0' : activeView === 'audio' ? 'min-h-20' : 'min-h-44'">
               <div data-preview-stage class="flex h-full min-h-0 w-full items-center justify-center" :style="videoRotatedBounds && mode === 'inline' && !isFullscreen ? { height: `${videoRotatedBounds.width}px` } : undefined">
                 <audio v-if="activeView === 'audio'" :src="url" controls preload="metadata" class="w-full max-w-md" />

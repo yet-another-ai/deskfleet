@@ -16,7 +16,11 @@ interface FeedbackListener {
 }
 
 /** Each authenticated machine channel has its own ACP handshake. Reconnects never replay mutations. */
-export function createWorkspaceAgentClient(signaling: AgentSignalingApi, available: () => boolean) {
+export function createWorkspaceAgentClient(
+  signaling: AgentSignalingApi,
+  available: () => boolean,
+  remoteSummary?: () => (() => Promise<SuperMachineSummary>) | undefined,
+) {
   let initialized: Promise<unknown> | undefined
   const feedbackListeners = new Map<string, FeedbackListener>()
   const client = new AgentClient(signaling, state => {
@@ -80,7 +84,11 @@ export function createWorkspaceAgentClient(signaling: AgentSignalingApi, availab
     followUpRuns: params => call<FollowUpRunsPage>("followUpRuns", params),
     subscribeFeedback,
     feedbackProcess: (params: SuperFeedbackProcessParams) => call<SuperFeedbackProcessResult>("feedbackProcess", params),
-    summary: () => call<SuperMachineSummary>("summary", {}),
+    summary: () => {
+      if (!available()) return Promise.reject(new Error(i18n.global.t("errors.workspaceAgentUnavailable")))
+      const viaCentral = !initialized ? remoteSummary?.() : undefined
+      return viaCentral ? viaCentral() : call<SuperMachineSummary>("summary", {})
+    },
     markRead: (params: SuperMarkReadParams) => call<SuperWorkspaceSummary>("markRead", params),
   }
   return { api, close: () => { feedbackListeners.clear(); client.close() } }

@@ -420,10 +420,13 @@ Text previews highlight the whole line for
 separators remain filename characters. Invalid or unavailable line numbers do
 not select another line.
 HTML `.html` and `.htm` files open in the syntax-highlighted source view first
-and offer a toggle into a sandboxed `<iframe src="./html-preview.html">` preview
-(`sandbox="allow-scripts allow-forms"`, without `allow-same-origin`) that replaces
-its location with an opaque-origin Blob document inside its own policy container,
-so inline scripts run without inheriting the host renderer's `script-src` policy.
+and offer a toggle into a sandboxed `<iframe :src="\`\${BASE_URL}html-preview.html\`">`
+preview (`sandbox="allow-scripts allow-forms"`, without `allow-same-origin`)
+emitted by the shared `htmlPreviewAsset()` Vite plugin. Updates render inside an
+inner sandboxed `#stage` iframe navigated to opaque-origin Blob documents in its
+own policy container, revoking each Blob URL immediately on load or replacement
+while allowing inline scripts to run without inheriting the host renderer's
+`script-src` policy.
 Other authorized files can be opened locally or downloaded from that tab or dialog.
 
 Markdown `.md` and `.markdown` files open in the rendered preview first and offer a
@@ -453,12 +456,17 @@ Markdown `resource_link` all use the same document card with the Source and
 Preview lenses, capped to the reading column. Other pasted text keeps its
 collapsible raw card, and non-Markdown links keep their link card.
 
-UTF-8 CSV previews display a read-only, scrollable table with the first record as
-the column headers. The preview shows up to 200 records and 50 columns and
+CSV previews decode UTF-8, UTF-16 (with BOM), and locale-hinted GB18030/GBK,
+Shift_JIS, or Windows-1252 files into a read-only, scrollable table with a
+one-click encoding switcher for raw byte sources, using the first record as
+column headers when multiple records exist and rendering single-record files as
+a data row. The preview shows up to 200 records and 50 columns and
 indicates when it shows part of the file.
 
 The PDF preview plugin registers with the Preview SDK and lazy-loads PDF.js
-to render one page at a time at the width of the preview.
+to render one page at a time at the width of the preview, with toolbar and
+debounced `Ctrl`/`Cmd`+wheel zoom controls and direct page-number jump
+navigation.
 Readers can move between pages, and screen readers can access text extracted
 from the current page. Password-protected files prompt the reader to open them
 in an external PDF reader. The worker, character maps, fallback fonts, color

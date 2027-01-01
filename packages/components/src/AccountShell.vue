@@ -42,6 +42,7 @@ import { createFollowUpMachineResolver } from "./services/workspace-agent-follow
 import { useAppearanceStore } from "./stores/appearance.ts"
 import { machineBatteriesKey, useMachineBatteriesStore } from "./stores/machine-batteries.ts"
 import { useOutlineAudioStore } from "./stores/outline-audio.ts"
+import { promptSnippetsStoreKey, usePromptSnippetsStore } from "./stores/prompt-snippets.ts"
 import { platformClientKey } from "./composables/usePlatformClient.ts"
 import { incomingShareApiKey, useOptionalPluginService } from "./sdk/index.ts"
 
@@ -94,7 +95,10 @@ provide(accountSessionKey, session)
 const batteries = useMachineBatteriesStore()
 batteries.attachAccount(session)
 provide(machineBatteriesKey, batteries)
-const runtimes = createMachineRuntimes(props.host, session, useAppearanceStore(), useOutlineAudioStore(), batteries)
+const promptSnippets = usePromptSnippetsStore()
+promptSnippets.attachAccount(session)
+provide(promptSnippetsStoreKey, promptSnippets)
+const runtimes = createMachineRuntimes(props.host, session, useAppearanceStore(), useOutlineAudioStore(), batteries, promptSnippets)
 provide(machineRuntimesKey, runtimes)
 if (runtimes.workspaceAgentSummary) provide(workspaceAgentSummaryKey, runtimes.workspaceAgentSummary)
 const stopBeforeSignOut = session.onBeforeSignOut?.(async ({ serverUrl, userId }) => {
@@ -246,7 +250,7 @@ const showShellStatusStrip = computed(() =>
         <p role="status" class="m-0 whitespace-pre-wrap break-words px-5 py-2 text-sm">{{ site.announcement }}</p>
       </UiScrollArea>
     </div>
-    <ShellStatusStrip v-if="showShellStatusStrip" />
+    <ShellStatusStrip v-if="showShellStatusStrip" placement="mobile-header" />
     <template v-if="ready && onboarding">
       <BrowserNotificationOnboarding v-if="browserNotificationPrompt" :site-name="site?.siteName ?? 'DeskFleet'" :show-demo="!account.user" @complete="browserNotificationOnboardingComplete = true" />
       <WelcomePage v-else-if="onboarding.step !== 'complete' || !account.user" :host="host" :state="onboarding" @change="onboarding = $event" />
@@ -262,6 +266,7 @@ const showShellStatusStrip = computed(() =>
           </nav>
           <div class="hidden md:block md:flex-1" />
           <div :class="route.name === 'super-agent' ? 'hidden md:contents' : 'contents'">
+            <ShellStatusStrip placement="sidebar" />
             <AccountFooter />
           </div>
         </aside>

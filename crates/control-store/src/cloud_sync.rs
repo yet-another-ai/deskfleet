@@ -52,36 +52,46 @@ impl ControlStore {
         })
     }
 
-    /// Replace a user's document and advance its revision. The row lock
-    /// serializes concurrent writers across API instances.
+    /// Replace a user's document when `expected_revision` matches the stored
+    /// revision, then advance its revision. The row lock serializes concurrent
+    /// writers across API instances.
     pub async fn save_cloud_sync(
         &self,
         user_id: &str,
         document_kind: &str,
         document: Value,
+        expected_revision: i64,
     ) -> Result<CloudSyncRecord> {
         let document_kind = kind(document_kind)?;
+        if expected_revision < 0 {
+            return Err(Error::Invalid("invalid cloud sync revision"));
+        }
         let tx = self.db.begin().await?;
         let now = now_ms();
-        sync::Entity::insert(sync::ActiveModel {
-            user_id: Set(user_id.to_owned()),
-            kind: Set(document_kind.to_owned()),
-            document: Set(json!([])),
-            revision: Set(0),
-            updated_at: Set(0),
-        })
-        .on_conflict(
-            OnConflict::columns([sync::Column::UserId, sync::Column::Kind])
-                .do_nothing()
-                .to_owned(),
-        )
-        .exec_without_returning(&tx)
-        .await?;
+        if expected_revision == 0 {
+            sync::Entity::insert(sync::ActiveModel {
+                user_id: Set(user_id.to_owned()),
+                kind: Set(document_kind.to_owned()),
+                document: Set(json!([])),
+                revision: Set(0),
+                updated_at: Set(0),
+            })
+            .on_conflict(
+                OnConflict::columns([sync::Column::UserId, sync::Column::Kind])
+                    .do_nothing()
+                    .to_owned(),
+            )
+            .exec_without_returning(&tx)
+            .await?;
+        }
         let row = sync::Entity::find_by_id((user_id.to_owned(), document_kind.to_owned()))
             .lock_exclusive()
             .one(&tx)
             .await?
-            .ok_or(Error::NotFound)?;
+            .ok_or(Error::Conflict("cloud sync revision mismatch"))?;
+        if row.revision != expected_revision {
+            return Err(Error::Conflict("cloud sync revision mismatch"));
+        }
         let revision = row
             .revision
             .checked_add(1)
