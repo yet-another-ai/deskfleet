@@ -17,7 +17,7 @@ patchedDependencies:
   '@xterm/addon-search@*': a3398047a9423d007abbb875aec542ed6f855cc861c4b69b46fd93b7c649c1a0
   '@xterm/addon-webgl@*': 1a508d3ac90a82a4554bc38cc74531bbfed499124186298d5562cb27968f875b
   pi-acp@0.0.34: a8b8b47c17af30401808cea156c2ba462fa4c55584e134f85cd2e4b29bd74d3a
-  stream-markdown-parser@*: b17d3bde61a388ffe07c14ae5f3c7b57c51fe18d1c210753892c871959e5fb83
+  stream-markdown-parser@*: 7f3e6e7f119fbc0ff267125077c28baf5c2f86503b22efb55ffe126dde8f800d
 
 importers:
 
@@ -21363,7 +21363,7 @@ snapshots:
       '@chenglou/pretext': 1.0.0
       '@floating-ui/dom': 1.8.1
       markstream-core: 2.0.44
-      stream-markdown-parser: 1.2.42(patch_hash=b17d3bde61a388ffe07c14ae5f3c7b57c51fe18d1c210753892c871959e5fb83)
+      stream-markdown-parser: 1.2.42(patch_hash=7f3e6e7f119fbc0ff267125077c28baf5c2f86503b22efb55ffe126dde8f800d)
       vue: 3.6.0-rc.21(@typescript/typescript6@6.0.2)
     optionalDependencies:
       katex: 0.19.5
@@ -22639,7 +22639,7 @@ snapshots:
 
   stream-buffers@2.2.0: {}
 
-  stream-markdown-parser@1.2.42(patch_hash=b17d3bde61a388ffe07c14ae5f3c7b57c51fe18d1c210753892c871959e5fb83):
+  stream-markdown-parser@1.2.42(patch_hash=7f3e6e7f119fbc0ff267125077c28baf5c2f86503b22efb55ffe126dde8f800d):
     dependencies:
       markdown-it-container: 4.0.0
       markdown-it-footnote: 4.1.0

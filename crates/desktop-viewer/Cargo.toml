@@ -43,7 +43,8 @@ serde_json.workspace = true
 cpal = "0.18.2"
 
 [target.'cfg(target_env = "ohos")'.dependencies]
-nsh-platform-harmonyos = { git = "https://github.com/huacnlee/nsh-platform-harmonyos", rev = "24f4735b2ca918184027b713cbd2afdd25d1fc66", default-features = false, features = ["js", "clipboard"] }
+# Path dep until upstream ships a 0.12-aligned release; see vendor/nsh-platform-harmonyos/README.deskfleet.md.
+nsh-platform-harmonyos = { path = "../../vendor/nsh-platform-harmonyos", default-features = false, features = ["js", "clipboard"] }
 napi-ohos = { version = "1.2", default-features = false, features = ["napi8", "serde-json", "tokio_rt"] }
 napi-derive-ohos = "1.2"
 
