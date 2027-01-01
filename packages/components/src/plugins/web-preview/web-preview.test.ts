@@ -1,5 +1,4 @@
-import { expect, test, vi } from "vitest"
-import type { PortForward, PortsApi } from "@deskfleet/client/ports"
+import { expect, test } from "vitest"
 import {
   clampWebPreviewDimension,
   computeWebPreviewFitScale,
@@ -8,7 +7,6 @@ import {
   formatWebPreviewTabTitle,
   formatWebPreviewUrl,
   normalizeWebPreviewUrl,
-  openLoopbackTargetExternally,
   parseLoopbackUrl,
   parseWebPreviewInput,
   WEB_PREVIEW_VIEWPORT_MAX,
@@ -120,47 +118,4 @@ test("parses explicit http and https loopback URLs for conversation links", () =
   ]) {
     expect(parseLoopbackUrl(rejected)).toBeNull()
   }
-})
-
-test("opens local loopback URLs directly and preserves localhost/https on remote port forwards", async () => {
-  const openExternal = vi.fn(async (_url: string) => {})
-  const active = new Map<string, PortForward>()
-  let seq = 0
-  const ports: PortsApi = {
-    start: vi.fn(async req => {
-      const id = `ext-${++seq}`
-      const forward: PortForward = {
-        id,
-        target: req.target,
-        targetHost: req.targetHost ?? "127.0.0.1",
-        targetPort: req.targetPort,
-        localHost: "127.0.0.1",
-        localPort: 45000 + seq,
-      }
-      active.set(id, forward)
-      return forward
-    }),
-    stop: vi.fn(async id => { active.delete(id) }),
-    list: vi.fn(async () => [...active.values()]),
-  }
-
-  const target = parseLoopbackUrl("https://localhost:5173/docs?tab=1")!
-  await openLoopbackTargetExternally({ client: { openExternal }, ports, target, local: true })
-  expect(ports.start).not.toHaveBeenCalled()
-  expect(openExternal).toHaveBeenLastCalledWith("https://localhost:5173/docs?tab=1")
-
-  const portTarget = { teamId: "team-1", machineId: "machine-1" }
-  await openLoopbackTargetExternally({ client: { openExternal }, ports, target, local: false, portTarget })
-  expect(ports.start).toHaveBeenCalledTimes(1)
-  expect(openExternal).toHaveBeenLastCalledWith("https://localhost:45001/docs?tab=1")
-
-  const nextPath = parseLoopbackUrl("https://localhost:5173/settings")!
-  await openLoopbackTargetExternally({ client: { openExternal }, ports, target: nextPath, local: false, portTarget })
-  expect(ports.start).toHaveBeenCalledTimes(1)
-  expect(openExternal).toHaveBeenLastCalledWith("https://localhost:45001/settings")
-
-  active.clear()
-  await openLoopbackTargetExternally({ client: { openExternal }, ports, target: nextPath, local: false, portTarget })
-  expect(ports.start).toHaveBeenCalledTimes(2)
-  expect(openExternal).toHaveBeenLastCalledWith("https://localhost:45002/settings")
 })

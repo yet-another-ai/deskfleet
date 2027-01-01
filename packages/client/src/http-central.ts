@@ -35,6 +35,11 @@ const PROBE_TIMEOUT_MS = 10_000
 /** Recovery roster reads use a short budget so focus/resume work cannot stall for 45s. */
 const RECOVERY_ROSTER_TIMEOUT_MS = 5_000
 const RECOVERY_ROSTER_TOTAL_TIMEOUT_MS = 10_000
+/** Sync watermark and change-page reads tolerate slower links and one full retry without stalling for 45s. */
+const SYNC_WATERMARKS_TIMEOUT_MS = 8_000
+const SYNC_WATERMARKS_TOTAL_TIMEOUT_MS = 18_000
+const SYNC_CHANGES_TIMEOUT_MS = 10_000
+const SYNC_CHANGES_TOTAL_TIMEOUT_MS = 22_000
 /** Renew an active login session once at least 24 hours of its 30-day idle window have elapsed. */
 const SESSION_RENEW_BEFORE_EXPIRY_MS = 29 * 24 * 60 * 60 * 1000
 /** Back off after a transient renewal failure instead of retrying on every request. */
@@ -541,7 +546,7 @@ export class HttpCentralClient implements CentralApi, SiteAdministrationApi {
   async machines(teamId: string) { return (await this.request<WireMachine[]>("GET", `${teamPath(teamId)}/machines`)).map(machineFromWire) }
   syncWatermarks(teamId: string) {
     return this.request<{ machines: MachineWatermark[] }>("GET", `${teamPath(teamId)}/sync/watermarks`,
-      undefined, undefined, { timeoutMs: 3_000, totalTimeoutMs: 4_000 })
+      undefined, undefined, { timeoutMs: SYNC_WATERMARKS_TIMEOUT_MS, totalTimeoutMs: SYNC_WATERMARKS_TOTAL_TIMEOUT_MS })
   }
   syncChanges(teamId: string, machineId: string, position?: SyncPosition) {
     const query = new URLSearchParams({ limit: "128" })
@@ -551,7 +556,7 @@ export class HttpCentralClient implements CentralApi, SiteAdministrationApi {
     }
     return this.request<ChangePage>("GET",
       `${machinePath(teamId, machineId)}/sync/changes?${query}`,
-      undefined, undefined, { timeoutMs: 4_000, totalTimeoutMs: 6_000 })
+      undefined, undefined, { timeoutMs: SYNC_CHANGES_TIMEOUT_MS, totalTimeoutMs: SYNC_CHANGES_TOTAL_TIMEOUT_MS })
   }
   async renameMachine(teamId: string, machineId: string, name: string) { return machineFromWire(await this.request<WireMachine>("PATCH", machinePath(teamId, machineId), { name })) }
   async removeMachine(teamId: string, machineId: string) { await this.request("DELETE", machinePath(teamId, machineId)) }

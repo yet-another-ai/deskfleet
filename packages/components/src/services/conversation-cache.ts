@@ -18,20 +18,21 @@ export const conversationCacheKey: InjectionKey<ConversationCache> = Symbol("con
 export const useConversationCache = () => hasInjectionContext() ? inject(conversationCacheKey, undefined) : undefined
 
 interface Row { key: string; owner: string; scope: string; id: string; touched: number; bytes: number; json: string }
-const maxSessions = 30
-const maxRows = 256
-// Each page is bounded by stagingBytes. Searches can outpace IndexedDB.
-// Reserve only four waiting page slots, leaving the tail and removals free.
-const pendingPages = new Set<string>()
-let database: Promise<IDBDatabase> | undefined
-let pending: Promise<unknown> = Promise.resolve()
+interface QueuedWrite {
+  rowKey: string; owner: string; scope: string; id: string; page: boolean
+  snapshot: string; events: readonly AgentEvent[]; cancelled: boolean; waiters: (() => void)[]
+}
+interface PendingDelete { predicate: (owner: string, scope: string, id: string) => boolean; run: () => Promise<void> }
+const maxSessions = 30, maxRows = 256, maxQueuedPages = 4
+const queuedWrites = new Map<string, QueuedWrite>()
+const pendingDeletes: PendingDelete[] = []
+let inFlight: QueuedWrite | undefined, draining = false, database: Promise<IDBDatabase> | undefined
 
-// Serialization may yield. Keep writes, reads, and removals ordered so a slow
-// save cannot recreate a cache entry after its Session or owner was removed.
-function enqueue<T>(operation: () => Promise<T>): Promise<T | undefined> {
-  const next = pending.then(operation).catch(() => undefined)
-  pending = next
-  return next
+const matchesPendingDelete = (owner: string, scope: string, id: string) => pendingDeletes.some(t => t.predicate(owner, scope, id))
+async function readCached<T>(owner: string, scope: string, id: string, run: () => Promise<T | undefined>): Promise<T | undefined> {
+  if (matchesPendingDelete(owner, scope, id)) return undefined
+  const value = await run()
+  return matchesPendingDelete(owner, scope, id) ? undefined : value
 }
 
 function open(): Promise<IDBDatabase> {
@@ -104,58 +105,93 @@ function coveringPages(keys: IDBValidKey[], session: string, after: bigint, thro
   return []
 }
 
-function removeMatching(matches: (owner: string, scope: string, id: string) => boolean) {
-  return enqueue(() => transaction(store => {
-    const request = store.openKeyCursor()
-    request.onsuccess = () => {
-      const cursor = request.result
-      if (!cursor) return
-      const [owner, scope, id] = JSON.parse(cursor.primaryKey as string)
-      if (matches(owner, scope, id)) store.delete(cursor.primaryKey)
-      cursor.continue()
+async function drain(): Promise<void> {
+  if (draining) return
+  draining = true
+  try {
+    while (pendingDeletes.length || queuedWrites.size) {
+      if (pendingDeletes.length) { await pendingDeletes[0]!.run(); continue }
+      const item = queuedWrites.values().next().value!
+      queuedWrites.delete(item.rowKey)
+      inFlight = item
+      try {
+        const stale = () => item.cancelled || queuedWrites.has(item.rowKey)
+        const json = await serializeConversation(item.snapshot, item.events)
+        if (!stale()) {
+          await transaction(store => {
+            if (stale()) return
+            if (json === undefined) { store.delete(item.rowKey); return }
+            const bytes = json.length * 2
+            let total = bytes, count = 1
+            const sessions = new Set([sessionKey(item.rowKey)])
+            // Index keys contain the LRU metadata. Never load old JSON payloads to evict them.
+            const request = store.index("recency").openKeyCursor(null, "prev")
+            request.onsuccess = () => {
+              if (stale()) return
+              const cursor = request.result
+              if (!cursor) {
+                store.put({ key: item.rowKey, owner: item.owner, scope: item.scope, id: item.id, touched: Date.now(), bytes, json } satisfies Row)
+                return
+              }
+              if (cursor.primaryKey !== item.rowKey) {
+                const entrySession = sessionKey(cursor.primaryKey as string)
+                const size = (cursor.key as [number, number])[1]
+                if ((!sessions.has(entrySession) && sessions.size >= maxSessions) || count >= maxRows || total + size > maxConversationCacheBytes) {
+                  store.delete(cursor.primaryKey)
+                } else { sessions.add(entrySession); total += size; count++ }
+              }
+              cursor.continue()
+            }
+          })
+        }
+      } catch { /* Disposable cache errors never reject callers or wedge the queue. */ }
+      finally { inFlight = undefined; for (const resolve of item.waiters) resolve() }
     }
-  }))
+  } finally { draining = false }
+}
+
+function enqueueWrite(input: Omit<QueuedWrite, "cancelled" | "waiters">): Promise<void> {
+  return new Promise<void>(resolve => {
+    const existing = queuedWrites.get(input.rowKey)
+    if (existing) queuedWrites.delete(input.rowKey)
+    if (inFlight?.rowKey === input.rowKey) inFlight.cancelled = true
+    queuedWrites.set(input.rowKey, { ...input, cancelled: false, waiters: existing ? [...existing.waiters, resolve] : [resolve] })
+    let sessions = 0, oldest: QueuedWrite | undefined
+    for (const entry of queuedWrites.values()) if (!entry.page) { oldest ??= entry; sessions++ }
+    if (sessions > maxSessions && oldest) { queuedWrites.delete(oldest.rowKey); for (const w of oldest.waiters) w() }
+    void drain()
+  })
+}
+
+function removeMatching(predicate: (owner: string, scope: string, id: string) => boolean): Promise<void> {
+  return new Promise<void>(resolve => {
+    for (const [rowKey, entry] of queuedWrites) {
+      if (predicate(entry.owner, entry.scope, entry.id)) { queuedWrites.delete(rowKey); for (const waiter of entry.waiters) waiter() }
+    }
+    if (inFlight && predicate(inFlight.owner, inFlight.scope, inFlight.id)) inFlight.cancelled = true
+    pendingDeletes.push({ predicate, async run() {
+      try {
+        await transaction(store => {
+          const request = store.openKeyCursor()
+          request.onsuccess = () => {
+            const cursor = request.result
+            if (!cursor) return
+            const [owner, scope, id] = JSON.parse(cursor.primaryKey as string)
+            if (predicate(owner, scope, id)) store.delete(cursor.primaryKey)
+            cursor.continue()
+          }
+        })
+      } finally { pendingDeletes.shift(); resolve() }
+    } })
+    void drain()
+  })
 }
 
 export function createConversationCache(owner: string, scope: string): ConversationCache {
   const key = (id: string, ...range: string[]) => JSON.stringify([owner, scope, id, ...range])
-  async function save(id: string, rowKey: string, snapshot: string, events: readonly AgentEvent[]) {
-    const captured = toRaw(events).slice()
-    await enqueue(async () => {
-      const json = await serializeConversation(snapshot, captured)
-      await transaction(store => {
-        if (json === undefined) { store.delete(rowKey); return }
-        const bytes = json.length * 2
-        let total = bytes
-        let count = 1
-        const sessions = new Set([key(id)])
-        // Index keys contain the LRU metadata. Never load old JSON payloads to evict them.
-        const request = store.index("recency").openKeyCursor(null, "prev")
-        request.onsuccess = () => {
-          const cursor = request.result
-          if (!cursor) {
-            store.put({ key: rowKey, owner, scope, id, touched: Date.now(), bytes, json } satisfies Row)
-            return
-          }
-          if (cursor.primaryKey !== rowKey) {
-            const session = sessionKey(cursor.primaryKey as string)
-            const size = (cursor.key as [number, number])[1]
-            if ((!sessions.has(session) && sessions.size >= maxSessions) || count >= maxRows || total + size > maxConversationCacheBytes) {
-              store.delete(cursor.primaryKey)
-            } else {
-              sessions.add(session)
-              total += size
-              count++
-            }
-          }
-          cursor.continue()
-        }
-      })
-    })
-  }
   return {
     async read(id) {
-      return enqueue(() => transaction<CachedConversation>((store, finish) => {
+      return readCached(owner, scope, id, () => transaction<CachedConversation>((store, finish) => {
         const request = store.get(key(id))
         request.onsuccess = () => {
           const row = request.result as Row | undefined
@@ -163,34 +199,36 @@ export function createConversationCache(owner: string, scope: string): Conversat
           try {
             const value = JSON.parse(row.json) as CachedConversation
             if (value.snapshot.session.id !== id || !Array.isArray(value.events)) return
-            store.put({ ...row, touched: Date.now() })
             finish(value)
-          } catch { store.delete(key(id)) }
+          } catch { return }
         }
-      }))
+      }, "readonly"))
     },
     async write(id, value) {
       // Capture the mutable snapshot now; only immutable journal events can be
-      // serialized later. Avoid walking Vue proxies while capturing it.
-      let snapshot: string
-      try { snapshot = JSON.stringify(toRaw(value.snapshot)) } catch { return }
-      await save(id, key(id), snapshot, value.events)
+      // serialized later. Unwrap element proxies so WeakMap encodings hit.
+      try {
+        const snapshot = JSON.stringify(toRaw(value.snapshot))
+        const events = Array.from(toRaw(value.events), event => toRaw(event))
+        await enqueueWrite({ rowKey: key(id), owner, scope, id, page: false, snapshot, events })
+      } catch { return }
     },
     async writePage(id, events) {
       if (!events.length) return
-      const page = key(id, events[0]!.seq, events.at(-1)!.seq)
-      if (pendingPages.size >= 4 || pendingPages.has(page)) return
-      pendingPages.add(page)
-      try { await save(id, page, "null", events) }
-      finally { pendingPages.delete(page) }
+      const raw = Array.from(toRaw(events), event => toRaw(event))
+      const page = key(id, raw[0]!.seq, raw.at(-1)!.seq)
+      const activeInFlight = inFlight && !inFlight.cancelled ? inFlight : undefined
+      let pages = activeInFlight?.page ? 1 : 0
+      for (const entry of queuedWrites.values()) if (entry.page) pages++
+      if (activeInFlight?.rowKey === page || queuedWrites.has(page) || pages >= maxQueuedPages) return
+      await enqueueWrite({ rowKey: page, owner, scope, id, page: true, snapshot: "null", events: raw })
     },
     async readPage(id, afterSeq, throughSeq) {
-      return enqueue(() => transaction<AgentEvent[]>((store, finish) => {
+      return readCached(owner, scope, id, () => transaction<AgentEvent[]>((store, finish) => {
         const keys = store.getAllKeys()
         keys.onsuccess = () => {
           const events: AgentEvent[] = []
-          let cursor = BigInt(afterSeq)
-          let bytes = 0
+          let cursor = BigInt(afterSeq), bytes = 0
           const end = BigInt(throughSeq)
           for (const page of coveringPages(keys.result, key(id), cursor, end)) {
             const request = store.get(page)
@@ -213,14 +251,9 @@ export function createConversationCache(owner: string, scope: string): Conversat
         }
       }, "readonly"))
     },
-    async retain(ids) {
-      const keep = new Set(ids)
-      await removeMatching((o, s, id) => o === owner && s === scope && !keep.has(id))
-    },
+    async retain(ids) { const keep = new Set(ids); await removeMatching((o, s, id) => o === owner && s === scope && !keep.has(id)) },
     async remove(id) { await removeMatching((o, s, entry) => o === owner && s === scope && entry === id) },
   }
 }
 
-export async function clearConversationOwner(owner: string): Promise<void> {
-  await removeMatching(o => o === owner)
-}
+export const clearConversationOwner = (owner: string): Promise<void> => removeMatching(o => o === owner)

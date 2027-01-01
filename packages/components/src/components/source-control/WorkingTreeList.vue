@@ -25,11 +25,13 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 
-const staged = computed(() => props.changes.filter(item => item.kind === "staged"))
-const unstaged = computed(() => props.changes.filter(item => item.kind === "unstaged"))
-const untracked = computed(() => props.changes.filter(item => item.kind === "untracked"))
+const conflicted = computed(() => props.changes.filter(item => item.status === "conflicted"))
+const staged = computed(() => props.changes.filter(item => item.kind === "staged" && item.status !== "conflicted"))
+const unstaged = computed(() => props.changes.filter(item => item.kind === "unstaged" && item.status !== "conflicted"))
+const untracked = computed(() => props.changes.filter(item => item.kind === "untracked" && item.status !== "conflicted"))
 
 const groups = computed(() => [
+  { kind: "conflicted" as const, title: t("sourceControl.mergeConflicts"), items: conflicted.value },
   { kind: "staged" as const, title: t("panel.changeKind.staged"), items: staged.value },
   { kind: "unstaged" as const, title: t("panel.changeKind.unstaged"), items: unstaged.value },
   { kind: "untracked" as const, title: t("panel.changeKind.untracked"), items: untracked.value },
@@ -67,7 +69,7 @@ function changePaths(change: GitFileChange): string[] {
 function stageGroup(items: readonly GitFileChange[]): void {
   emit("stage", [...new Set(items.flatMap(changePaths))])
 }
-function canDiscard(groupKind: "staged" | "unstaged" | "untracked", change: GitFileChange): boolean {
+function canDiscard(groupKind: "conflicted" | "staged" | "unstaged" | "untracked", change: GitFileChange): boolean {
   return (groupKind === "unstaged" || groupKind === "untracked")
     && change.status !== "conflicted"
     && !change.path.endsWith("/")
@@ -79,9 +81,16 @@ function canDiscard(groupKind: "staged" | "unstaged" | "untracked", change: GitF
     <p v-if="!groups.length" class="m-0 px-2 py-2 text-xs text-ui-text-faint" data-sc-clean>{{ t("panel.clean") }}</p>
     <section v-for="group in groups" :key="group.kind" class="mb-2.5 last:mb-0" :data-sc-group="group.kind">
       <div class="mb-0.5 flex items-center justify-between gap-1 px-1.5 py-0.5">
-        <h4 class="m-0 flex min-w-0 items-center gap-1.5 text-[11px] font-medium uppercase tracking-wide text-ui-text-muted">
+        <h4
+          class="m-0 flex min-w-0 items-center gap-1.5 text-[11px] font-medium uppercase tracking-wide"
+          :class="group.kind === 'conflicted' ? 'text-ui-danger' : 'text-ui-text-muted'"
+        >
           <span class="truncate">{{ group.title }}</span>
-          <span class="rounded-full bg-ui-hover px-1.5 py-px font-mono text-[10px] text-ui-text-muted" data-sc-group-count>{{ group.items.length }}</span>
+          <span
+            class="rounded-full px-1.5 py-px font-mono text-[10px]"
+            :class="group.kind === 'conflicted' ? 'bg-ui-danger/15 text-ui-danger' : 'bg-ui-hover text-ui-text-muted'"
+            data-sc-group-count
+          >{{ group.items.length }}</span>
         </h4>
         <UiButton
           v-if="group.kind === 'staged'"
@@ -96,7 +105,7 @@ function canDiscard(groupKind: "staged" | "unstaged" | "untracked", change: GitF
           <Minus :size="13" :stroke-width="2" aria-hidden="true" />
         </UiButton>
         <UiButton
-          v-else
+          v-else-if="group.kind !== 'conflicted'"
           variant="ghost"
           size="icon"
           class="!h-6 !w-6"
@@ -112,7 +121,7 @@ function canDiscard(groupKind: "staged" | "unstaged" | "untracked", change: GitF
       <ul role="list" class="m-0 list-none p-0">
         <li
           v-for="change in group.items"
-          :key="`${change.kind}:${change.path}`"
+          :key="`${group.kind}:${change.kind}:${change.path}`"
           class="group flex min-h-7 items-center gap-0.5 rounded-md pr-1 ui-motion"
           :class="selectedKey === rowKey(change) ? 'ui-nav-active' : 'hover:bg-ui-hover'"
           :data-sc-file="change.path"
@@ -168,7 +177,7 @@ function canDiscard(groupKind: "staged" | "unstaged" | "untracked", change: GitF
             variant="ghost"
             size="icon"
             class="!h-6 !w-6 shrink-0 opacity-75 transition-opacity group-hover:opacity-100 focus-visible:opacity-100"
-            :label="t('sourceControl.stageFile', { path: change.path })"
+            :label="t(group.kind === 'conflicted' ? 'sourceControl.stageResolvedFile' : 'sourceControl.stageFile', { path: change.path })"
             :disabled="disabled || busy"
             data-sc-stage-file
             @click.stop="emit('stage', changePaths(change))"

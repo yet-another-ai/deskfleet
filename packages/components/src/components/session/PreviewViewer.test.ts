@@ -242,3 +242,111 @@ test("shared html-preview.html shell rejects untrusted senders, navigates #stage
     hostContainer.remove()
   }
 })
+
+test("decodes non-UTF-8 CSVs cleanly, switches encoding in one click across Table and Source views, and renders single-row CSVs in tbody", async () => {
+  const prevLocale = i18n.global.locale.value
+  i18n.global.locale.value = "en-US"
+  try {
+    // Non-CSV base64 data URLs (e.g. inline images) must NOT eagerly atob-decode bytes on mount.
+    const atobSpy = vi.spyOn(globalThis, "atob")
+    const imgView = mount(PreviewViewer, {
+      attachTo: document.body,
+      props: {
+        content: "data:image/png;base64,iVBORw0KGgo=",
+        mimeType: "image/png",
+        mode: "inline",
+      },
+      global: { plugins: [createPinia(), router, i18n] },
+    })
+    await flushPromises()
+    expect(atobSpy).not.toHaveBeenCalled()
+    imgView.unmount()
+    atobSpy.mockRestore()
+
+    // GB18030 counterexample: "张吕,垺\r\n李明,北京" (under en-US defaults to Windows-1252 until switched to GB18030)
+    const gb18030 = new Uint8Array([
+      0xd5, 0xc5, 0xc2, 0xc0, 0x2c, 0x88, 0xa1, 0x0d, 0x0a,
+      0xc0, 0xee, 0xc3, 0xf7, 0x2c, 0xb1, 0xb1, 0xbe, 0xa9,
+    ])
+
+    const view = mount(PreviewViewer, {
+      attachTo: document.body,
+      props: {
+        filename: "metrics.csv",
+        mimeType: "text/csv",
+        data: gb18030,
+        mode: "tab",
+      },
+      global: { plugins: [createPinia(), router, i18n] },
+    })
+    await flushPromises()
+    expect(view.find('[role="alert"]').exists()).toBe(false)
+    expect(view.get('[data-csv-encoding="windows-1252"]').attributes("aria-pressed")).toBe("true")
+
+    // Clicking an incompatible encoding (UTF-8 on GB18030 bytes) renders replacement chars while keeping picker interactive.
+    await view.get('[data-csv-encoding="utf-8"]').trigger("click")
+    await flushPromises()
+    expect(view.find("[data-csv-encoding-picker]").exists()).toBe(true)
+    expect(view.get('[data-csv-encoding="utf-8"]').attributes("aria-pressed")).toBe("true")
+    expect(view.get("table").text()).toContain("\uFFFD")
+
+    // One-click switch back to GB18030 updates both the CSV table and the Source lens.
+    await view.get('[data-csv-encoding="gb18030"]').trigger("click")
+    await flushPromises()
+    expect(view.get('[data-csv-encoding="gb18030"]').attributes("aria-pressed")).toBe("true")
+    expect(view.findAll("thead th").map(th => th.text())).toEqual(["张吕", "垺"])
+    expect(view.findAll("tbody td").map(td => td.text())).toEqual(["李明", "北京"])
+
+    // Updating props.data in place to a new UTF-8 payload resets the manual GB18030 override back to UTF-8.
+    await view.setProps({ data: new TextEncoder().encode("id,status\n1,ok") })
+    await flushPromises()
+    expect(view.get('[data-csv-encoding="utf-8"]').attributes("aria-pressed")).toBe("true")
+    expect(view.findAll("thead th").map(th => th.text())).toEqual(["id", "status"])
+
+    // Active UI locale (zh-cmn-Hans-CN) defaults GB18030 bytes automatically across Table and Source views.
+    i18n.global.locale.value = "zh-cmn-Hans-CN"
+    await view.setProps({ data: new Uint8Array(gb18030) })
+    await flushPromises()
+    expect(view.get('[data-csv-encoding="gb18030"]').attributes("aria-pressed")).toBe("true")
+    await view.get('[data-preview-action="source"]').trigger("click")
+    await flushPromises()
+    expect(view.text()).toContain("张吕,垺")
+    expect(view.text()).toContain("李明,北京")
+    i18n.global.locale.value = "en-US"
+
+    // Shift_JIS counterexample via base64 data URL ("漾,A") + 1-click Shift_JIS selection
+    await view.setProps({
+      data: undefined,
+      content: "data:text/csv;base64,4EAsQQ==",
+    })
+    await view.get('[data-preview-action="preview-csv"]').trigger("click")
+    await flushPromises()
+    await view.get('[data-csv-encoding="shift_jis"]').trigger("click")
+    await flushPromises()
+    expect(view.find("thead").exists()).toBe(false)
+    expect(view.findAll("tbody tr")).toHaveLength(1)
+    expect(view.findAll("tbody td").map(td => td.text())).toEqual(["漾", "A"])
+
+    // Single-row UTF-8 CSV renders in tbody without thead.
+    await view.setProps({ content: undefined, data: new TextEncoder().encode("2026-Q4,Passed,99.98%") })
+    await flushPromises()
+    expect(view.get('[data-csv-encoding="utf-8"]').attributes("aria-pressed")).toBe("true")
+    expect(view.find("thead").exists()).toBe(false)
+    expect(view.findAll("tbody tr")).toHaveLength(1)
+    expect(view.findAll("tbody td").map(td => td.text())).toEqual(["2026-Q4", "Passed", "99.98%"])
+
+    // 0-byte empty CSV hides the encoding picker and shows the empty message.
+    await view.setProps({ data: new Uint8Array(0) })
+    await flushPromises()
+    expect(view.find("[data-csv-encoding-picker]").exists()).toBe(false)
+
+    // NUL-containing binary payload fails cleanly instead of rendering garbage.
+    await view.setProps({ data: Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x00, 0x01) })
+    await flushPromises()
+    expect(view.find("[data-csv-encoding-picker]").exists()).toBe(false)
+    expect(view.find('[role="alert"]').exists()).toBe(true)
+    view.unmount()
+  } finally {
+    i18n.global.locale.value = prevLocale
+  }
+})

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ArrowDown, ArrowUp, Check, ChevronDown, CloudDownload, CloudUpload, RefreshCw, ShieldAlert, Sparkles } from "@lucide/vue"
+import { AlertTriangle, ArrowDown, ArrowUp, Check, ChevronDown, CloudDownload, CloudUpload, RefreshCw, ShieldAlert, Sparkles } from "@lucide/vue"
 import { computed, useId } from "vue"
 import { useI18n } from "vue-i18n"
 import type { GitOperationState } from "@deskfleet/protocol/git"
@@ -16,9 +16,11 @@ const props = withDefaults(defineProps<{
   behind?: number
   stagedCount: number
   unstagedCount: number
+  conflictedCount?: number
   operationState?: GitOperationState | null
   agentWorking?: boolean
   workspaceTrusted?: boolean
+  hooksTrusted?: boolean
   hasWorkspace?: boolean
   committing?: boolean
   pushing?: boolean
@@ -32,6 +34,7 @@ const props = withDefaults(defineProps<{
   upstream: null,
   ahead: 0,
   behind: 0,
+  conflictedCount: 0,
   operationState: null,
   agentWorking: false,
   workspaceTrusted: false,
@@ -61,8 +64,26 @@ const amend = defineModel<boolean>("amend", { default: false })
 const textareaId = useId()
 
 const busy = computed(() => props.committing || props.pushing || props.fetching || props.pulling || props.aborting)
-const hasAnyChanges = computed(() => props.stagedCount > 0 || props.unstagedCount > 0)
-const canCommit = computed(() => !props.disabled && !busy.value && message.value.trim().length > 0 && (props.stagedCount > 0 || props.unstagedCount > 0 || amend.value))
+const effectiveHooksTrusted = computed(() => props.hooksTrusted ?? props.workspaceTrusted)
+const needsWorkspaceTrust = computed(() => props.hasWorkspace && !props.workspaceTrusted)
+const hasActiveOperation = computed(() => Boolean(props.operationState))
+const isMergeInProgress = computed(() => props.operationState === "merge")
+const effectiveAmend = computed(() => amend.value && !hasActiveOperation.value)
+const hasAnyChanges = computed(() => props.stagedCount > 0 || props.unstagedCount > 0 || props.conflictedCount > 0)
+const canStageAllOnCommit = computed(() => (
+  props.stagedCount === 0
+  && props.unstagedCount > 0
+  && props.conflictedCount === 0
+  && !effectiveAmend.value
+  && !isMergeInProgress.value
+))
+const canCommit = computed(() => (
+  !props.disabled
+  && !busy.value
+  && props.conflictedCount === 0
+  && message.value.trim().length > 0
+  && (props.stagedCount > 0 || canStageAllOnCommit.value || effectiveAmend.value || isMergeInProgress.value)
+))
 const canPush = computed(() => !props.disabled && !busy.value && Boolean(props.branch))
 const canFetch = computed(() => !props.disabled && !busy.value)
 const canPull = computed(() => (
@@ -73,8 +94,8 @@ const canPull = computed(() => (
 ))
 const canCommitAndPush = computed(() => canCommit.value && Boolean(props.branch))
 const commitButtonLabel = computed(() => {
-  if (amend.value) return t("sourceControl.amendCommit")
-  if (props.stagedCount === 0 && props.unstagedCount > 0) return t("sourceControl.stageAndCommit")
+  if (effectiveAmend.value) return t("sourceControl.amendCommit")
+  if (canStageAllOnCommit.value) return t("sourceControl.stageAndCommit")
   return t("sourceControl.commit")
 })
 const pushButtonLabel = computed(() => {
@@ -90,8 +111,8 @@ function submit(pushAfter: boolean): void {
   if (pushAfter ? !canCommitAndPush.value : !canCommit.value) return
   emit("commit", {
     message: message.value,
-    amend: amend.value,
-    stageAllIfEmpty: props.stagedCount === 0 && props.unstagedCount > 0 && !amend.value,
+    amend: effectiveAmend.value,
+    stageAllIfEmpty: canStageAllOnCommit.value,
     pushAfter,
   })
 }
@@ -106,12 +127,12 @@ function onKeydown(event: KeyboardEvent): void {
 
 <template>
   <div class="flex shrink-0 flex-col gap-2 border-b border-ui-border bg-ui-canvas px-3 py-2.5" data-sc-composer>
-    <div v-if="!workspaceTrusted" class="flex items-center justify-between gap-2 rounded-md border border-ui-warning/35 bg-ui-warning/8 px-2.5 py-1.5 text-xs text-ui-text" role="status" data-sc-untrusted-banner>
+    <div v-if="!effectiveHooksTrusted" class="flex items-center justify-between gap-2 rounded-md border border-ui-warning/35 bg-ui-warning/8 px-2.5 py-1.5 text-xs text-ui-text" role="status" data-sc-untrusted-banner>
       <div class="flex min-w-0 items-center gap-1.5">
         <ShieldAlert :size="14" :stroke-width="1.75" class="shrink-0 text-ui-warning" aria-hidden="true" />
-        <span class="min-w-0 leading-snug">{{ hasWorkspace ? t("sourceControl.untrustedWorkspaceHint") : t("sourceControl.noWorkspaceTrustHint") }}</span>
+        <span class="min-w-0 leading-snug">{{ needsWorkspaceTrust ? t("sourceControl.untrustedWorkspaceHint") : t("sourceControl.noWorkspaceTrustHint") }}</span>
       </div>
-      <UiButton v-if="hasWorkspace" size="sm" variant="default" class="shrink-0" :disabled="disabled || busy" data-sc-trust-button @click="emit('trustWorkspace')">
+      <UiButton v-if="needsWorkspaceTrust" size="sm" variant="default" class="shrink-0" :disabled="disabled || busy" data-sc-trust-button @click="emit('trustWorkspace')">
         {{ t("sourceControl.trustAction") }}
       </UiButton>
     </div>
@@ -130,6 +151,11 @@ function onKeydown(event: KeyboardEvent): void {
       >
         {{ t(`sourceControl.abortOperation.${operationState}`) }}
       </UiButton>
+    </div>
+
+    <div v-if="conflictedCount > 0" class="flex items-center gap-1.5 rounded-md border border-ui-danger/35 bg-ui-danger/8 px-2.5 py-1.5 text-xs text-ui-danger" role="status" data-sc-conflicts-banner>
+      <AlertTriangle :size="13" :stroke-width="1.75" class="shrink-0" aria-hidden="true" />
+      <span class="min-w-0 leading-snug">{{ t("sourceControl.unresolvedConflictsHint", { count: conflictedCount }) }}</span>
     </div>
 
     <div v-if="agentWorking" class="flex items-center gap-1.5 rounded-md bg-ui-hover/70 px-2.5 py-1.5 text-xs text-ui-text-muted" role="status" data-sc-agent-working>
@@ -152,7 +178,7 @@ function onKeydown(event: KeyboardEvent): void {
 
       <div class="flex flex-wrap items-center justify-between gap-2">
         <label class="inline-flex cursor-pointer select-none items-center gap-1.5 text-xs text-ui-text-muted">
-          <UiCheckbox v-model="amend" :disabled="disabled || busy" data-sc-amend-checkbox />
+          <UiCheckbox v-model="amend" :disabled="disabled || busy || hasActiveOperation" data-sc-amend-checkbox />
           <span>{{ t("sourceControl.amend") }}</span>
         </label>
         <div class="flex items-center gap-1.5" data-sc-sync-controls>
@@ -235,7 +261,7 @@ function onKeydown(event: KeyboardEvent): void {
       </div>
     </form>
 
-    <p v-if="!hasAnyChanges && !amend" class="m-0 text-[11px] text-ui-text-faint">{{ t("sourceControl.noChangesToCommit") }}</p>
+    <p v-if="!hasAnyChanges && !effectiveAmend && !isMergeInProgress" class="m-0 text-[11px] text-ui-text-faint">{{ t("sourceControl.noChangesToCommit") }}</p>
     <pre v-if="error" class="m-0 max-h-32 overflow-auto whitespace-pre-wrap break-words rounded-md border border-ui-danger/35 bg-ui-danger/8 px-2.5 py-1.5 font-mono text-[11px] text-ui-danger" role="alert" data-sc-error>{{ error }}</pre>
     <pre v-else-if="output" class="m-0 max-h-24 overflow-auto whitespace-pre-wrap break-words rounded-md border border-ui-border bg-ui-surface px-2.5 py-1.5 font-mono text-[11px] text-ui-text-muted" role="status" data-sc-output>{{ output }}</pre>
   </div>

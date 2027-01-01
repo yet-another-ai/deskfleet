@@ -124,6 +124,105 @@ test("foreground probes repair a lost capability update and suppress redundant r
   }
 })
 
+test("watermark probes back off after failures and recover immediately on online or foreground", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "setInterval", "clearInterval"] })
+  try {
+    const machine = machineFixture("one", "team-1", "One")
+    const fake = fakeCentral({ machines: [machine] })
+    const ok = { machines: [{ machineId: machine.id, name: machine.name, online: machine.online, epoch: "e", cursor: "0", rosterSeq: "0" }] }
+    let fail = true
+    const syncWatermarks = vi.fn(async () => {
+      if (fail) throw new Error("timeout")
+      return ok
+    })
+    session = createAccountSession(Object.assign(fake.central, { syncWatermarks, syncChanges: vi.fn() }))
+    await flushPromises()
+
+    // First scheduled probe at 3s fails -> backs off 6s (next attempt at 9s).
+    await vi.advanceTimersByTimeAsync(3_000)
+    expect(syncWatermarks).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(3_000)
+    expect(syncWatermarks).toHaveBeenCalledTimes(1)
+
+    // Second failure at 9s -> backs off 12s (skips 12s, 15s, 18s; next attempt at 21s).
+    await vi.advanceTimersByTimeAsync(3_000)
+    expect(syncWatermarks).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(9_000)
+    expect(syncWatermarks).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(3_000)
+    expect(syncWatermarks).toHaveBeenCalledTimes(3)
+
+    // Network recovery bypasses backoff immediately and restores the 3s cadence once healthy.
+    fail = false
+    window.dispatchEvent(new Event("online"))
+    await flushPromises()
+    expect(syncWatermarks).toHaveBeenCalledTimes(4)
+    await vi.advanceTimersByTimeAsync(3_000)
+    expect(syncWatermarks).toHaveBeenCalledTimes(5)
+  } finally {
+    session?.dispose()
+    session = undefined
+    vi.useRealTimers()
+  }
+})
+
+test("a roster refresh failure does not trigger watermark probe backoff", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "setInterval", "clearInterval"] })
+  try {
+    const machine = machineFixture("one", "team-1", "One")
+    const fake = fakeCentral({ machines: [machine] })
+    const syncWatermarks = vi.fn(async () => ({ machines: [{
+      machineId: machine.id, name: machine.name, online: machine.online, epoch: "e", cursor: "1", rosterSeq: "1",
+    }] }))
+    session = createAccountSession(Object.assign(fake.central, { syncWatermarks, syncChanges: vi.fn() }))
+    await flushPromises()
+
+    fake.central.machines.mockRejectedValueOnce(new Error("roster failed"))
+    await vi.advanceTimersByTimeAsync(3_000)
+    expect(syncWatermarks).toHaveBeenCalledTimes(1)
+
+    // Because syncWatermarks itself succeeded, the next scheduled probe still runs at 3s.
+    await vi.advanceTimersByTimeAsync(3_000)
+    expect(syncWatermarks).toHaveBeenCalledTimes(2)
+  } finally {
+    session?.dispose()
+    session = undefined
+    vi.useRealTimers()
+  }
+})
+
+test("a recovery signal arriving while a watermark probe is in flight retries immediately after it fails", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "setInterval", "clearInterval"] })
+  try {
+    const machine = machineFixture("one", "team-1", "One")
+    const fake = fakeCentral({ machines: [machine] })
+    const ok = { machines: [{ machineId: machine.id, name: machine.name, online: machine.online, epoch: "e", cursor: "0", rosterSeq: "0" }] }
+    const inflight = Promise.withResolvers<typeof ok>()
+    const syncWatermarks = vi.fn<() => Promise<typeof ok>>()
+      .mockReturnValueOnce(inflight.promise)
+      .mockResolvedValue(ok)
+    session = createAccountSession(Object.assign(fake.central, { syncWatermarks, syncChanges: vi.fn() }))
+    await flushPromises()
+
+    await vi.advanceTimersByTimeAsync(3_000)
+    expect(syncWatermarks).toHaveBeenCalledTimes(1)
+
+    // Recovery arrives before the stale in-flight request rejects.
+    window.dispatchEvent(new Event("online"))
+    inflight.reject(new Error("stale timeout"))
+    await flushPromises()
+    expect(syncWatermarks).toHaveBeenCalledTimes(2)
+
+    // Regular 3s cadence remains active afterwards.
+    await vi.advanceTimersByTimeAsync(3_000)
+    expect(syncWatermarks).toHaveBeenCalledTimes(3)
+  } finally {
+    session?.dispose()
+    session = undefined
+    vi.useRealTimers()
+  }
+})
+
 test("Super Agent availability fails closed and ignores a late response from the previous Team", async () => {
   const oldTeam = Promise.withResolvers<{ enabled: boolean }>()
   const fake = fakeCentral({ teams: [
