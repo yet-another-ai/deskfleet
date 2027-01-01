@@ -86,9 +86,18 @@ function validateControlParams<M extends ControlMethod>(method: M, value: unknow
     case "capabilities":
       if (params.preview !== undefined && typeof params.preview !== "boolean") throw new Error("Invalid desktop preview flag")
       break
+    case "shutdown":
+      if (params.autoContinue !== undefined && typeof params.autoContinue !== "boolean") {
+        throw new Error("Invalid shutdown autoContinue setting")
+      }
+      if (params.continuePrompt !== undefined) {
+        if (typeof params.continuePrompt !== "string" || !params.continuePrompt.trim() || Buffer.byteLength(params.continuePrompt) > 16 * 1024) {
+          throw new Error("Invalid shutdown continuePrompt setting")
+        }
+      }
+      break
     case "centralStatus":
     case "catalogList":
-    case "shutdown":
     case "desktopDisconnect":
       break
     default: {

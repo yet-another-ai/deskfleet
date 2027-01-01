@@ -243,3 +243,49 @@ test("partial resolve with unit.replace builds only the requested dependency sub
   await core.dispose()
   ipc.dispose()
 })
+
+test("external shutdown on the hosted daemon quits the desktop lifecycle without opening the exit prompt", async () => {
+  const userData = await mkdtemp(join(tmpdir(), "deskfleet-ext-shutdown-"))
+  roots.push(userData)
+  await writeFile(join(userData, "onboarding.json"), JSON.stringify({ flow: "machine-control", step: "complete" }))
+
+  const quit = vi.fn()
+  const openDialog = vi.fn()
+  const ipc = createDesktopIpc()
+  const lifecycle: BackgroundLifecycle = { quitting: false, quit, restart() {}, setInstallingUpdate() {} }
+  const { runDesktopShutdownCli } = await import("./shutdown-cli.ts")
+
+  const core = createDesktopCoreContainer({
+    lifecycle,
+    mainIpc: ipc.mainIpc,
+    userData,
+    platform: "darwin",
+    auvPath: "/tmp/auv",
+    powerSaveBlocker: { start: () => 1, stop: () => true },
+  })
+  const account = createDesktopAccountContainer({
+    core,
+    userData,
+    platform: "darwin",
+    exitPrompt: { openDialog },
+  })
+  await account.units.central.replace(() => ({
+    status: async () => ({ serverUrl: "https://fleet.example", siteAdmin: false }),
+    onEvent: () => () => {},
+    dispose: async () => {},
+  }) as unknown as HttpCentralClient)
+
+  try {
+    await core.start()
+    await account.start()
+
+    const exitCode = await runDesktopShutdownCli(["--user-data-dir", userData, "--auto-continue", "--wait", "--timeout", "10000"])
+    expect(exitCode).toBe(0)
+    await vi.waitFor(() => expect(quit).toHaveBeenCalledOnce())
+    expect(openDialog).not.toHaveBeenCalled()
+  } finally {
+    await core.stop()
+    await core.dispose()
+    ipc.dispose()
+  }
+})

@@ -5,7 +5,7 @@ import { DaemonClient } from "@deskfleet/daemon/control-client"
 import { daemonDiscoveryPath } from "@deskfleet/daemon/control-discovery"
 import type { LocalAgentRegistrations, LocalAgentRuntime } from "./local-agent-controller.ts"
 import type { DesktopPermissionsState } from "@deskfleet/client/local-agent"
-import type { ActiveDesktopController } from "@deskfleet/protocol/control"
+import type { ActiveDesktopController, ShutdownParams } from "@deskfleet/protocol/control"
 import { desktopCentralTransport } from "./central-transport.ts"
 
 export interface HostedDaemon {
@@ -19,22 +19,26 @@ export interface LocalAgentRuntimeOptions {
   directory: string
   workspaceDirectory?: string
   auvPath?: string
+  /** Invoked when an external control client requests `shutdown` on the hosted daemon. */
+  onExternalShutdown?: (params: ShutdownParams) => void
   /** Starts the daemon library in this process; tests inject a deterministic host. */
-  start?: (directory: string) => Promise<HostedDaemon>
+  start?: (directory: string, onShutdownRequested?: (params: ShutdownParams) => void) => Promise<HostedDaemon>
 }
 
 /** Hosts the daemon library in the app process: it outlives windows, not the app. */
 export function createLocalAgentRuntime(options: LocalAgentRuntimeOptions): LocalAgentRuntime {
   // The daemon preserves startup Portal authorization on Wayland; guided mode
   // applies to the macOS welcome flow.
-  const start = options.start ?? (directory => startDaemon(0, {
+  const start = options.start ?? ((directory, onShutdownRequested) => startDaemon(0, {
     controlDirectory: directory,
     permissionMode: "guided",
     centralTransport: desktopCentralTransport,
+    ...(onShutdownRequested ? { onShutdownRequested } : {}),
     ...(options.auvPath ? { auvPath: options.auvPath } : {}),
     ...(options.workspaceDirectory ? { workspaceDirectory: options.workspaceDirectory } : {}),
   }))
   let hosted: HostedDaemon | undefined
+  let internallyStoppedHosted: HostedDaemon | undefined
   return {
     get registrations() { return hosted?.registrations },
     async connect(onDisconnect, onPermissionsChanged, onDesktopControllersChanged = () => {}, onDesktopViewersChanged = () => {}) {
@@ -92,7 +96,16 @@ export function createLocalAgentRuntime(options: LocalAgentRuntimeOptions): Loca
           if (revision === permissionsRevision) permissions = result
           return permissions!
         },
-        shutdown: async () => { await client.call("shutdown", {}) },
+        shutdown: async () => {
+          const currentHosted = hosted
+          if (currentHosted) internallyStoppedHosted = currentHosted
+          try {
+            await client.call("shutdown", {})
+          } catch (error) {
+            if (internallyStoppedHosted === currentHosted) internallyStoppedHosted = undefined
+            throw error
+          }
+        },
         disconnectDesktop: () => client.call("desktopDisconnect", {}),
         close: () => {
           activeDesktopViewers = 0
@@ -102,10 +115,21 @@ export function createLocalAgentRuntime(options: LocalAgentRuntimeOptions): Loca
       }
     },
     async start() {
-      const daemon = await start(options.directory)
+      let startedDaemon: HostedDaemon | undefined
+      const onShutdownRequested = options.onExternalShutdown
+        ? (params: ShutdownParams) => {
+          if (startedDaemon && internallyStoppedHosted === startedDaemon) return
+          options.onExternalShutdown?.(params)
+        }
+        : undefined
+      const daemon = await (onShutdownRequested ? start(options.directory, onShutdownRequested) : start(options.directory))
+      startedDaemon = daemon
       hosted = daemon
       // A remote shutdown request also closes the hosted daemon.
-      void daemon.closed.catch(() => {}).finally(() => { if (hosted === daemon) hosted = undefined })
+      void daemon.closed.catch(() => {}).finally(() => {
+        if (hosted === daemon) hosted = undefined
+        if (internallyStoppedHosted === daemon) internallyStoppedHosted = undefined
+      })
     },
     async waitForShutdown() {
       if (hosted) { await hosted.closed; return }

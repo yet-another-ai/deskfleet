@@ -11,6 +11,7 @@
     "./terminal-askpass": "./src/terminals/askpass.ts",
     "./control-client": "./src/control/client.ts",
     "./control-discovery": "./src/control/discovery.ts",
+    "./shutdown-cli": "./src/control/shutdown-cli.ts",
     "./host-settings": "./src/machine/host-settings.ts",
     "./ports-peer": "./src/peers/ports-peer.ts",
     "./files-service": "./src/files/service.ts",
