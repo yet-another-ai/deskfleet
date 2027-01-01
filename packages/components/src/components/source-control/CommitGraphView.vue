@@ -1,11 +1,22 @@
 <script setup lang="ts">
+import { defaultRangeExtractor, useVirtualizer, type Range } from "@tanstack/vue-virtual"
 import { ChevronRight, GitCommitHorizontal, LoaderCircle, RefreshCw, Tag } from "@lucide/vue"
-import { computed } from "vue"
+import { computed, useTemplateRef } from "vue"
 import { useI18n } from "vue-i18n"
-import type { GitCommitDetail, GitCommitFileDiff, GitCommitNode, GitCommitRef, GitFileDiff, GitFileStatus, GitLogScope } from "@deskfleet/protocol/git"
+import type {
+  GitCommitDetail,
+  GitCommitFileDiff,
+  GitCommitNode,
+  GitCommitRef,
+  GitFileDiff,
+  GitFileStatus,
+  GitLogScope,
+} from "@deskfleet/protocol/git"
+import { panelMeasurements } from "../../composables/panel-viewport.ts"
 import UiButton from "../common/UiButton.vue"
 import UiScrollArea from "../common/UiScrollArea.vue"
 import GitDiffView from "../details/GitDiffView.vue"
+import { useGitDiffWorker } from "../details/useGitDiffWorker.ts"
 import { layoutCommitGraph, type CommitGraphSegment } from "./commit-graph-layout.ts"
 
 const props = withDefaults(defineProps<{
@@ -13,6 +24,7 @@ const props = withDefaults(defineProps<{
   repositoryId: string
   commits: readonly GitCommitNode[]
   scope: GitLogScope
+  prepare?: ReturnType<typeof useGitDiffWorker>
   loading?: boolean
   loadingMore?: boolean
   hasMore?: boolean
@@ -56,6 +68,7 @@ const ROW_HEIGHT = 28
 const MAX_LANE_WIDTH = 14
 const GRAPH_PADDING = 9
 const MAX_GRAPH_WIDTH = 112
+const VIRTUALIZE_THRESHOLD = 64
 const LANE_COLORS = [
   "var(--ui-accent)",
   "#10b981",
@@ -65,7 +78,55 @@ const LANE_COLORS = [
   "#06b6d4",
 ] as const
 
+const scrollArea = useTemplateRef<InstanceType<typeof UiScrollArea>>("scrollArea")
 const rows = computed(() => layoutCommitGraph(props.commits))
+const windowed = computed(() => rows.value.length > VIRTUALIZE_THRESHOLD)
+const selectedIndex = computed(() => props.selectedOid ? rows.value.findIndex(row => row.commit.oid === props.selectedOid) : -1)
+
+const virtualOptions = computed(() => {
+  const pinned = selectedIndex.value
+  return {
+    enabled: windowed.value,
+    count: rows.value.length,
+    getItemKey: (index: number) => rows.value[index]!.commit.oid,
+    getScrollElement: () => scrollArea.value?.viewportElement ?? null,
+    estimateSize: () => ROW_HEIGHT,
+    overscan: 6,
+    useAnimationFrameWithResizeObserver: true,
+    ...panelMeasurements("[data-index]"),
+    rangeExtractor(range: Range) {
+      const indices = defaultRangeExtractor(range)
+      if (pinned < 0 || indices.includes(pinned)) return indices
+      return [...indices, pinned].sort((a, b) => a - b)
+    },
+  }
+})
+const virtualizer = useVirtualizer<HTMLElement, HTMLElement>(virtualOptions)
+virtualizer.value.shouldAdjustScrollPositionOnItemSizeChange = (item, _, instance) =>
+  item.end <= (instance.scrollOffset ?? 0)
+
+const visibleRows = computed(() => {
+  const all = rows.value
+  const items = windowed.value ? virtualizer.value.getVirtualItems() : []
+  const indices = items.length
+    ? items.map(item => item.index)
+    : windowed.value
+      ? virtualOptions.value.rangeExtractor({ startIndex: 0, endIndex: 23, count: all.length, overscan: 0 })
+      : all.map((_, index) => index)
+  const positions = new Map(items.map(item => [item.index, { position: "absolute" as const, insetInline: "0", top: `${item.start}px` }]))
+  return {
+    height: items.length ? `${virtualizer.value.getTotalSize()}px` : undefined,
+    entries: indices.map(index => ({
+      index,
+      row: all[index]!,
+      attrs: { "data-index": index, style: positions.get(index) },
+    })),
+  }
+})
+
+function measure(element: unknown): void {
+  if (windowed.value) virtualizer.value.measureElement(element instanceof HTMLElement ? element : null)
+}
 const graphMaxLanes = computed(() => rows.value.reduce((max, row) => Math.max(max, row.maxLanes), 1))
 const laneSpacing = computed(() => graphMaxLanes.value <= 1
   ? MAX_LANE_WIDTH
@@ -148,6 +209,8 @@ const adaptedFileDiff = computed<GitFileDiff | null>(() => {
     truncated: diff.truncated,
   }
 })
+
+const prepareDiff = props.prepare ?? useGitDiffWorker()
 </script>
 
 <template>
@@ -185,9 +248,16 @@ const adaptedFileDiff = computed<GitFileDiff | null>(() => {
     </p>
     <p v-else-if="!rows.length" class="m-0 px-3 py-3 text-xs text-ui-text-faint" data-sc-no-commits>{{ t("panel.noCommits") }}</p>
 
-    <UiScrollArea v-else fade-size="sm" class="min-h-0 min-w-0 flex-1" viewport-class="px-2 pb-3 pt-1">
-      <ul class="m-0 list-none p-0">
-        <li v-for="row in rows" :key="row.commit.oid" class="min-w-0" :data-sc-commit="row.commit.oid">
+    <UiScrollArea v-else ref="scrollArea" fade-size="sm" class="min-h-0 min-w-0 flex-1" viewport-class="px-2 pb-3 pt-1">
+      <ul role="list" class="relative m-0 list-none p-0" :style="{ height: visibleRows.height }">
+        <li
+          v-for="{ row, attrs } in visibleRows.entries"
+          :key="row.commit.oid"
+          :ref="measure"
+          v-bind="attrs"
+          class="min-w-0"
+          :data-sc-commit="row.commit.oid"
+        >
           <button
             type="button"
             class="flex w-full cursor-pointer items-center gap-1.5 rounded-md pr-2 text-left ui-motion"
@@ -250,7 +320,7 @@ const adaptedFileDiff = computed<GitFileDiff | null>(() => {
             <p v-else-if="detailError" class="m-0 mt-1.5 text-ui-danger" role="alert">{{ detailError }}</p>
             <template v-else-if="detail && detail.oid === row.commit.oid">
               <pre v-if="detail.body" class="m-0 mt-1.5 whitespace-pre-wrap break-words font-sans text-[11.5px] leading-relaxed text-ui-text-muted">{{ detail.body }}</pre>
-              <ul v-if="detail.files.length" class="m-0 mt-2 list-none divide-y divide-ui-border/60 rounded border border-ui-border p-0">
+              <ul v-if="detail.files.length" role="list" class="m-0 mt-2 list-none divide-y divide-ui-border/60 rounded border border-ui-border p-0">
                 <li v-for="file in detail.files" :key="file.path">
                   <button
                     type="button"
@@ -268,6 +338,9 @@ const adaptedFileDiff = computed<GitFileDiff | null>(() => {
                   <div v-if="selectedFilePath === file.path" class="border-t border-ui-border bg-ui-canvas">
                     <GitDiffView
                       :diff="adaptedFileDiff"
+                      :change="file"
+                      :prepare="prepareDiff"
+                      :reset-key="`${row.commit.oid}\0${file.path}`"
                       :loading="fileDiffLoading"
                       :error="fileDiffError"
                       :connected="connected"

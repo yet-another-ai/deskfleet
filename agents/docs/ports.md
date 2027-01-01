@@ -121,8 +121,9 @@ channel inside `DesktopAccountContainer` and `portsEventaClientPlugin` provides
 `portsApiKey` in the renderer `ClientContainer`; on Capacitor iOS and Android,
 `createStaticPortsClientPlugin(createCapacitorPortsApi(central))` provides
 `portsApiKey`; on pure Web browsers, no plugin provides `portsApiKey`, so
-dependent plugins (including Remote Control's **Port forwarding** tool and
-`web-preview`) stay `pending` automatically. There is no
+hard-dependent plugins (such as Remote Control's **Port forwarding** tool) stay
+`pending` automatically while `web-preview` degrades gracefully via
+`optional(portsApiKey)`. There is no
 automatic discovery, persistent daemon-side forwarding, UDP, reverse forwarding,
 or remote LAN destination support.
 
@@ -202,39 +203,54 @@ DESKFLEET_SMOKE_RELAY_ONLY=1 mise -E development run backend:smoke
 
 `packages/components/src/plugins/web-preview` (`builtin: false`) is assembled
 purely as a user-level UI window plugin (`UI_CORE_PRIVATE_KEYS` and
-`UI_SYSTEM_SDK_KEYS` isolated) depending only on `{ windows: windowsSdkKey,
-ports: portsApiKey }`:
+`UI_SYSTEM_SDK_KEYS` isolated) depending on `{ windows: windowsSdkKey,
+ports: optional(portsApiKey) }`:
 
-- When `portsApiKey` is available (Electron Desktop and Capacitor iOS/Android),
-  `web-preview` registers its `CustomWindowContribution` (`id: "web-preview"`,
-  enabled whenever `ctx.surface` is `"session"` or `"machine"` with an active
+- When `portsApiKey` is available (Electron Desktop and Capacitor Mobile),
+  `web-preview` enables its `CustomWindowContribution` (`id: "web-preview"`,
+  active whenever `ctx.surface` is `"session"` or `"machine"` with an active
   `ctx.machine`) so both Session workspaces and Machine Remote Control views
   can open multiple interactive Web Preview windows right beside terminals or
   conversations from the Dockview `+` menu or the compact/mobile overview,
   along with its conversation loopback link interceptor and confirmation dialog.
 - On pure Web browsers where no plugin provides `portsApiKey` (because browsers
-  cannot bind or tunnel loopback ports safely), `injeca` keeps `web-preview`
-  quiescently `pending` with zero plugin code executed—omitting Web Preview
-  creation actions, ignoring persisted `web-preview:*` entries, and eliminating
-  ad-hoc `isWebPreviewSupported` platform checks from host views.
+  cannot bind or tunnel loopback ports safely), `web-preview` keeps Web Preview
+  window creation and programmatic `openWindow` disabled (`when` returns
+  `false`, eliminating ad-hoc `isWebPreviewSupported` platform checks from host
+  views) while still registering `conversationLink` so clicking a remote agent's
+  `http://` or `https://` loopback link opens `SessionLoopbackLinkDialog` with
+  an explanation, **Copy URL**, and **Open on this device** fallback instead of
+  silently hitting `ERR_CONNECTION_REFUSED` on the user's own browser.
 
-Preview inputs accept loopback port shorthands (`5173`, `:5173/docs`) or HTTP
-loopback URLs (`localhost`, `127.0.0.1`, `[::1]`) and reject credentials or
-non-`http:` schemes. Clicking or opening an `http://` loopback link inside a
-Session conversation pane prompts for confirmation before opening: the primary
-action opens (or reuses an existing matching `host:port` or blank) Web
-Preview tab/view, while a secondary action opens the target in the system
-browser—connecting directly on local Desktop machines or reusing/starting an
-app-owned `ports.start()` forward on remote machines and Capacitor mobile
-clients. Non-session views and terminal surfaces keep ordinary external link
-handling. The toolbar always shows the logical loopback URL while the
-underlying transport connects directly on local Desktop machines or opens an
-ephemeral `ports.start()` forward (`127.0.0.1:<localPort>`) on remote machines
-and Capacitor mobile clients.
+Preview inputs accept loopback port shorthands (`5173`, `:5173/docs`) or
+`http://` / `https://` loopback URLs (`localhost`, `127.0.0.1`, `[::1]`) and
+reject credentials or other schemes. Clicking or opening an `http://` or
+`https://` loopback link inside a Session or Workspace Agent conversation pane
+prompts for confirmation before opening: when Web Preview is available for that
+surface, the primary action opens (or reuses an existing matching
+`protocol://host:port` or blank) Web Preview tab/view, while a secondary action
+opens the target in the system browser—connecting directly on local Desktop
+machines or tracking the `ports.start()` forward in the per-machine Pinia store
+(`useExternalWebPreviewForwardsStore`) on remote machines and Capacitor mobile
+clients. Clicking **Open in browser** from an active Web Preview panel hands
+off its already-open forward into the store instead of dialing a second WebRTC
+tunnel; tracked external forwards survive dialog/tab closes and chat switches,
+and stop automatically when an active Session archives, any tracked Session is
+deleted, or the machine Pinia runtime is disposed. Non-session views and
+terminal surfaces keep ordinary external link handling. The toolbar always
+shows the logical loopback URL while the underlying transport connects directly
+on local Desktop machines for `localhost` and `127.0.0.1`, or tunnels via
+`localhost:<localPort>` (preserving `localhost` for TLS SNI, X.509 SANs, and
+dev-server host checks) or `127.0.0.1:<localPort>` (for remote `127.0.0.1` and
+both local and remote `[::1]` targets) with the target's `http:` / `https:`
+scheme preserved.
 
 Pages render inside a unified sandboxed `<iframe>` (`allow-scripts`,
 `allow-same-origin`, `allow-forms`, `allow-modals`, `allow-downloads`; omitting
-top-navigation and popups). Same-origin path updates navigate the live iframe in
+top-navigation and popups), with a compact inline **Open in browser** bar
+beneath the toolbar because cross-origin `X-Frame-Options` / `CSP
+frame-ancestors` blocks cannot be introspected from parent JavaScript without
+false positives. Same-origin path updates navigate the live iframe in
 place, a top progress bar reflects tunnel and page loading, and the toolbar
 adjusts viewport size without reloading the iframe. Web Preview does not expose
 a DevTools toggle: `application.devtools` opens Chromium DevTools for the host
@@ -243,17 +259,22 @@ would inspect DeskFleet itself. Guest-app inspection belongs in an isolated
 Electron `WebContentsView` (or the system browser via Open External) once that
 hosting path exists.
 
-- **Desktop (Electron)** keeps `webviewTag` disabled, restricts framed HTTP
-  origins in CSP `frame-src` to `localhost` and `127.0.0.1` (remote `[::1]`
-  targets tunnel through `127.0.0.1:<localPort>`), and denies subframe
+- **Desktop (Electron)** keeps `webviewTag` disabled, restricts framed HTTP and
+  HTTPS origins in CSP `frame-src` to `localhost` and `127.0.0.1` (Blink's CSP
+  parser rejects `[::1]` host literals, so both local and remote `[::1]`
+  previews tunnel through `127.0.0.1:<localPort>` while external browser opens
+  still launch `[::1]` directly on local Desktop), and denies subframe
   permission requests via `configureRendererPermissions`.
-- **Mobile (Capacitor iOS & Android)** binds local forwards through
+- **Mobile (Capacitor iOS, Android & HarmonyOS)** binds local forwards through
   `crates/desktop-viewer` JNI / C-FFI (`mobile_ports`), permits loopback-only
   HTTP cleartext (`NSAllowsLocalNetworking` on iOS, loopback
   `network_security_config.xml` and compatibility mixed-content mode on
-  Android), allows external browser handoff, and on Android runs a `dataSync`
-  foreground service (`PortForwardingService`) while forwards are active with
-  notification quick-open links to the forwarded loopback URLs.
+  Android, with `MainActivity` keeping loopback `http://` and `https://`
+  subframe navigations inside the WebView), routes loopback `http://` and
+  `https://` external opens through in-app `SFSafariViewController` on iOS,
+  background-keepalive handoff on HarmonyOS, and `PortForwardingService`
+  (`dataSync` foreground service) on Android with notification quick-open links
+  preserving scheme and host.
 
 Open targets persist per WindowManager scope (`deskfleet.window-layout-v4:<scope>`
 and `deskfleet.mobile-web-previews:<sessionId>` or

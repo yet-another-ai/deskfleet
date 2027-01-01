@@ -132,7 +132,7 @@ The `/api` scope mounts these handlers directly. The registration order below pr
 | GET | `/api/me` | [`me`](../../apps/server/src/auth.rs#L160) |
 | PUT | `/api/me/telemetry-consent` | [`update_telemetry_consent`](../../apps/server/src/auth.rs#L161) |
 | GET | `/api/me/prompt-snippets` | [`read`](../../apps/server/src/prompt_snippets.rs#L84) |
-| PUT | `/api/me/prompt-snippets` | [`update`](../../apps/server/src/prompt_snippets.rs#L109) |
+| PUT | `/api/me/prompt-snippets` | [`update`](../../apps/server/src/prompt_snippets.rs#L85) |
 
 ## Billing and Session admissions
 

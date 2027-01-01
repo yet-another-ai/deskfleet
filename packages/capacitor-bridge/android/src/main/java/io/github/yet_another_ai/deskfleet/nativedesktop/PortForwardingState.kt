@@ -112,14 +112,25 @@ internal class PortForwardingTracker {
     @Synchronized
     fun recordOpenedExternalUrl(rawUrl: String): Boolean {
         val uri = runCatching { URI(rawUrl.trim()) }.getOrNull() ?: return false
-        if (!uri.scheme.equals("http", ignoreCase = true)) return false
+        val scheme = uri.scheme?.lowercase() ?: return false
+        if (scheme != "http" && scheme != "https") return false
+        if (!uri.rawUserInfo.isNullOrEmpty()) return false
         val host = uri.host?.lowercase() ?: return false
         if (host != "127.0.0.1" && host != "localhost" && host != "::1" && host != "[::1]") return false
-        val port = uri.port
+        val defaultPort = if (scheme == "https") 443 else 80
+        val port = if (uri.port == -1) defaultPort else uri.port
         if (port !in 1..65535) return false
 
         val match = entries.values.lastOrNull { it.localPort == port } ?: return false
-        val normalizedUrl = buildLocalhostUrl(port, uri.rawPath, uri.rawQuery, uri.rawFragment)
+        val normalizedHost = if (host == "127.0.0.1" && match.targetHost != "localhost") "127.0.0.1" else "localhost"
+        val normalizedUrl = buildLoopbackOpenUrl(
+            scheme = scheme,
+            host = normalizedHost,
+            port = port,
+            rawPath = uri.rawPath,
+            rawQuery = uri.rawQuery,
+            rawFragment = uri.rawFragment,
+        )
         entries.remove(match.peerId)
         entries[match.peerId] = match.copy(openUrl = normalizedUrl)
         return true
@@ -165,10 +176,23 @@ internal fun buildServiceTimeoutEventJson(
         .put("error", error)
         .toString()
 
-internal fun buildLocalhostUrl(port: Int, rawPath: String?, rawQuery: String?, rawFragment: String?): String =
+internal fun buildLoopbackOpenUrl(
+    scheme: String,
+    host: String,
+    port: Int,
+    rawPath: String?,
+    rawQuery: String?,
+    rawFragment: String?,
+): String =
     buildString {
-        append("http://localhost:")
-        append(port)
+        append(scheme)
+        append("://")
+        append(host)
+        val defaultPort = if (scheme == "https") 443 else 80
+        if (port != defaultPort) {
+            append(':')
+            append(port)
+        }
         if (!rawPath.isNullOrEmpty()) {
             if (!rawPath.startsWith("/")) append('/')
             append(rawPath)

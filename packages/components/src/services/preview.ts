@@ -3,6 +3,7 @@ import { peek } from "injeca"
 import { type Component, type ComputedRef, type InjectionKey } from "vue"
 import { getActiveUiShell, type UiShellHandle } from "../core/container.ts"
 import { previewSdkKey, type PreviewContribution } from "../sdk/preview.ts"
+import { decodeCsvText, type CsvManualEncoding } from "./csv-preview.ts"
 
 export type OfficePreviewKind = "docx" | "xlsx" | "pptx"
 export type BuiltinPreviewView = "source" | "markdown" | "html" | "image" | "audio" | "video" | "model" | "csv" | OfficePreviewKind
@@ -287,16 +288,32 @@ export function decodeUtf8Text(data: Uint8Array): string | undefined {
   } catch { return undefined }
 }
 
-export function decodeDataUrlText(url: string): string | undefined {
+export function decodePreviewText(
+  data: Uint8Array,
+  format?: PreviewFormat,
+  options?: { csvEncoding?: CsvManualEncoding; locale?: string },
+): string | undefined {
+  return format?.id === "csv"
+    ? decodeCsvText(data, { encoding: options?.csvEncoding, locale: options?.locale })
+    : decodeUtf8Text(data)
+}
+
+export function decodeDataUrlBytes(url: string): Uint8Array | undefined {
   const comma = url.startsWith("data:") ? url.indexOf(",") : -1
   if (comma < 0) return undefined
   const body = url.slice(comma + 1)
   try {
     if (url.slice(5, comma).includes(";base64")) {
       const binary = atob(body)
-      return decodeUtf8Text(Uint8Array.from(binary, ch => ch.charCodeAt(0)))
+      const bytes = new Uint8Array(binary.length)
+      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
+      return bytes
     }
-    const text = decodeURIComponent(body)
-    return text.includes("\0") ? undefined : text
+    return new TextEncoder().encode(decodeURIComponent(body))
   } catch { return undefined }
+}
+
+export function decodeDataUrlText(url: string, format?: PreviewFormat, locale?: string): string | undefined {
+  const bytes = decodeDataUrlBytes(url)
+  return bytes ? decodePreviewText(bytes, format, { locale }) : undefined
 }

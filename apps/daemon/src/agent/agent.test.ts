@@ -481,3 +481,47 @@ test("ACP abort during initialization stops the child process", { timeout: 15_00
   await rejected
   assert.equal(readFileSync(exitFile, "utf8"), "0")
 })
+
+test("ACP applies stdout backpressure when onUpdate stalls and resumes cleanly", { timeout: 15_000 }, async context => {
+  const total = 240
+  let inFlight = 0
+  let maxInFlight = 0
+  let delivered = 0
+  const waiters: Array<() => void> = []
+  let stalledResolve!: () => void
+  const stalled = new Promise<void>(resolve => { stalledResolve = resolve })
+  const connection = await connectAcpProcess({
+    ...launch,
+    env: {
+      DESKFLEET_TEST_AGENT_MODE: "burst-updates",
+      DESKFLEET_TEST_BURST_COUNT: String(total),
+      DESKFLEET_TEST_BURST_BYTES: "4096",
+    },
+  }, {
+    async onUpdate() {
+      inFlight++
+      if (inFlight > maxInFlight) maxInFlight = inFlight
+      if (inFlight >= 64) stalledResolve()
+      await new Promise<void>(resolve => { waiters.push(resolve) })
+      inFlight--
+      delivered++
+    },
+  })
+  context.after(() => connection.close())
+  const created = await connection.newSession(session)
+  const promptDone = connection.prompt({ sessionId: created.sessionId, prompt })
+  await stalled
+  // Give the pipe a brief moment to confirm reads pause instead of absorbing all 240 updates.
+  await new Promise(resolve => setTimeout(resolve, 100))
+  assert.ok(maxInFlight < total, `expected backpressure to cap in-flight updates below ${total}, got ${maxInFlight}`)
+  // Drain waiters in batches so stdout resumes and completes the full burst.
+  while (delivered < total) {
+    const batch = waiters.splice(0, waiters.length)
+    for (const release of batch) release()
+    if (delivered < total) await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  const result = await promptDone
+  assert.equal(result.stopReason, "end_turn")
+  assert.equal(delivered, total)
+  assert.equal(inFlight, 0)
+})

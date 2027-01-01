@@ -1,5 +1,9 @@
+import type { LocalChannelEvent, LocalChannelsApi } from "@deskfleet/client/local-channels"
 import { getClient } from "@deskfleet/client/platform"
 import { remoteMachineClient } from "@deskfleet/client/remote"
+import { RegistrationSync } from "@deskfleet/client/registration-sync"
+import { reportingCentral } from "@deskfleet/client/reporting-central"
+import { CentralRequestError } from "@deskfleet/client/request-diagnostics"
 import type { SuperMachineSummary } from "@deskfleet/protocol/super-agent"
 import { flushPromises } from "@vue/test-utils"
 import { effectScope } from "vue"
@@ -348,4 +352,148 @@ test("changing Teams flushes the previous unread marker and preserves both ident
     scope.stop()
     localStorage.clear()
   }
+})
+
+test("unopened remote Super-Agent machines use Central RPC on mount and session state transitions without WebRTC dialing, 15s polling, or streaming storms", async () => {
+  vi.useFakeTimers()
+  const saMachines = [
+    { ...machineFixture("m-sa-1", "team-1", "Remote Linux", true), capabilities: { superAgent: true } },
+    { ...machineFixture("m-sa-2", "team-1", "Remote macOS", true), capabilities: { superAgent: true } },
+  ]
+  const { central } = fakeCentral({ machines: saMachines })
+  const createPeer = vi.fn(async () => { throw new Error("Unopened machines must never dial WebRTC peers") })
+  const rpcCalls: string[] = []
+  let failNextRpcFor: string | undefined = "m-sa-2"
+  const reportedTriggers: Array<string | undefined> = []
+  const sessionStates = new Map<string, { seq: string; completedSeq?: string; running: boolean }>([["30", { seq: "1", completedSeq: "1", running: false }]])
+  central.createPeer = createPeer
+  central.sessions = vi.fn(async (_team, _machine, sid) => {
+    const entries = sid ? (sessionStates.has(sid) ? [[sid, sessionStates.get(sid)!] as const] : []) : [...sessionStates.entries()]
+    return entries.map(([id, item]) => {
+      const snap = agentSnapshot()
+      snap.session = { ...snap.session, id, lastEventSeq: item.seq, lastCompletedSeq: item.completedSeq }
+      snap.turns = item.running ? [{ id: "t-1", state: "running", startedAt: "2026-12-30T00:00:00Z" }] as never : []
+      return snap
+    })
+  })
+  central.rpc = vi.fn(async (_teamId: string, machineId: string, method: string) => {
+    rpcCalls.push(`${machineId}:${method}`)
+    if (failNextRpcFor === machineId) {
+      failNextRpcFor = undefined
+      throw new CentralRequestError("Offline", {
+        method: "POST", route: "/api/teams/:id/machines/:id/rpc", rpcMethod: method,
+        elapsedMs: 5, causes: [], kind: "http", transport: "browser_fetch", phase: "fetch", status: 503,
+      })
+    }
+    return summary(`priv-${machineId}-${rpcCalls.length}`) as never
+  }) as typeof central.rpc
+
+  const cursors = new Map(saMachines.map(item => [item.id, "1"]))
+  let activeDeltaSessionId = "30"
+  const sync = new RegistrationSync(async (_team, machineId, position) => {
+    const cursor = cursors.get(machineId) ?? "1"
+    const changes = position ? Array.from({ length: Number(cursor) - Number(position.after) }, (_, i) => ({
+      seq: String(Number(position.after) + i + 1), sessionId: activeDeltaSessionId,
+    })) : []
+    return { epoch: "e-1", cursor, through: cursor, changes }
+  }, () => "account-scope")
+  cleanup.push(() => sync.dispose())
+
+  const session = createAccountSession(reportingCentral(central, error => { reportedTriggers.push(error.diagnostics.trigger) }))
+  session.sync = sync
+  await flushPromises()
+  useWorkspaceAgentMode().value = true
+  const host = { ...getClient(), platform: "darwin" as const, remoteWorkspaceAgent: true }
+  const scope = effectScope()
+  cleanup.push(() => scope.stop(), () => session.dispose())
+
+  const store = scope.run(() => createWorkspaceAgentSummary({ host, session, opened: new Map() }))!
+  for (const item of saMachines) scope.run(() => store.observeMachine(() => item.id, () => ({ online: true, unopened: true, machine: item })))
+  await vi.advanceTimersByTimeAsync(50)
+  await flushPromises()
+  expect(createPeer).not.toHaveBeenCalled()
+  expect(rpcCalls).toEqual(["m-sa-1:_deskfleet/super-agent/summary", "m-sa-2:_deskfleet/super-agent/summary"])
+  expect(reportedTriggers).toEqual(["background"])
+  expect(store.machineState("m-sa-2")?.status).toBe("error")
+
+  // Bounded 1s retry recovers transient mount RPC failure; 60s idle fires zero timer polls
+  await vi.advanceTimersByTimeAsync(1_000)
+  await flushPromises()
+  expect(rpcCalls.length).toBe(3)
+  expect(store.machineState("m-sa-2")?.status).toBe("ready")
+  await vi.advanceTimersByTimeAsync(60_000)
+  await flushPromises()
+  expect(rpcCalls.length).toBe(3)
+
+  const pushDelta = async (sid: string, seq: string, completedSeq: string | undefined, running: boolean) => {
+    activeDeltaSessionId = sid
+    sessionStates.set(sid, { seq, completedSeq, running })
+    cursors.set("m-sa-1", seq)
+    sync.hint("team-1", "m-sa-1")
+    await vi.advanceTimersByTimeAsync(20)
+    await flushPromises()
+  }
+
+  // Worker turn start -> refreshes summary; 4x/sec streaming chunks -> ZERO summary RPCs
+  await pushDelta("30", "2", "1", true)
+  expect(rpcCalls.length).toBe(4)
+  for (const seq of ["3", "4", "5"]) await pushDelta("30", seq, "1", true)
+  expect(rpcCalls.length).toBe(4)
+
+  // Worker turn completion and brand-new session appearance -> refresh summary immediately
+  await pushDelta("30", "6", "6", false)
+  expect(rpcCalls.length).toBe(5)
+  expect(store.machineState("m-sa-1")?.privateWorkspaceId).toBe("priv-m-sa-1-5")
+  await pushDelta("31", "7", undefined, true)
+  expect(rpcCalls.length).toBe(6)
+  expect(createPeer).not.toHaveBeenCalled()
+})
+
+test("unopened local desktop machine preserves in-process localChannels IPC without Central RPC or WebRTC dialing", async () => {
+  const localMachine = machineFixture("local-mac", "team-1", "This Mac", true)
+  const { central } = fakeCentral({
+    machines: [localMachine],
+    enrollment: {
+      configured: true, connected: true, revoked: false, machineName: "This Mac",
+      serverUrl: "https://fleet.example", teamId: "team-1", machineId: "local-mac",
+      identity: { originId: localMachine.originId, machineId: localMachine.localMachineId },
+    },
+  })
+  const createPeer = vi.fn(async () => { throw new Error("Local machine must never dial WebRTC") })
+  const centralRpc = vi.fn(async () => { throw new Error("Local machine with localChannels must not depend on Central HTTP/WS RPC") })
+  Object.assign(central, { createPeer, rpc: centralRpc, sessions: vi.fn(async () => []) })
+
+  const listeners = new Set<(event: LocalChannelEvent) => void>()
+  const localSummaryCalls: string[] = []
+  const localChannels: LocalChannelsApi = {
+    open: vi.fn(async () => {}),
+    close: vi.fn(async () => {}),
+    onEvent: listener => { listeners.add(listener); return () => { listeners.delete(listener) } },
+    send: vi.fn(async (connectionId, raw) => {
+      const text = typeof raw === "string" ? raw : new TextDecoder().decode(raw)
+      for (const line of text.split("\n").filter(Boolean)) {
+        const msg = JSON.parse(line) as { id?: unknown; method?: string }
+        if (msg.id === undefined) continue
+        if (msg.method === "_deskfleet/super-agent/summary") localSummaryCalls.push(connectionId)
+        const result = msg.method === "initialize" ? { protocolVersion: 1 } : summary("local-ipc-priv")
+        const frame = new TextEncoder().encode(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result }) + "\n")
+        queueMicrotask(() => {
+          for (const listener of listeners) listener({ connectionId, kind: "message", data: frame })
+        })
+      }
+    }),
+  }
+
+  const session = createAccountSession(central)
+  await flushPromises()
+  useWorkspaceAgentMode().value = true
+  const scope = effectScope()
+  cleanup.push(() => scope.stop(), () => session.dispose())
+  const store = scope.run(() => createWorkspaceAgentSummary({ host: { ...getClient(), platform: "darwin", localChannels }, session, opened: new Map() }))!
+  scope.run(() => store.observeMachine(() => localMachine.id, () => ({ online: true, unopened: true, machine: localMachine })))
+  await vi.waitFor(() => expect(store.machineState("local-mac")?.status).toBe("ready"))
+  expect(localSummaryCalls).toHaveLength(1)
+  expect(store.machineState("local-mac")?.privateWorkspaceId).toBe("local-ipc-priv")
+  expect(centralRpc).not.toHaveBeenCalled()
+  expect(createPeer).not.toHaveBeenCalled()
 })

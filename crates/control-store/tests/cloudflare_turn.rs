@@ -508,6 +508,7 @@ async fn crossing_month_boundaries_keeps_distinct_periods_and_migration_reverts(
     // Use the upcoming boundary itself as period_anchor. Subtracting one calendar
     // month and re-anchoring is not a round trip on month-end days (Dec 31 → Nov 30
     // advances to Dec 30), so prepare would only create the current period.
+    // Same approach as #1153 (`anchor = now + 10_000`).
     let boundary = now + 10_000;
     let (previous_start, period_end) = deskfleet_control_store::billing::period_at(boundary, now);
     assert_eq!(period_end, boundary);

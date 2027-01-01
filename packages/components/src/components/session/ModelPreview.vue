@@ -8,9 +8,59 @@ import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js"
 import { OBJLoader } from "three/addons/loaders/OBJLoader.js"
 import { STLLoader } from "three/addons/loaders/STLLoader.js"
 import { ThreeMFLoader } from "three/addons/loaders/3MFLoader.js"
-import { defineComponent, inject, onBeforeUnmount, ref, shallowRef, watch, watchEffect, type PropType } from "vue"
+import { defineComponent, inject, onBeforeUnmount, ref, shallowRef, unref, watch, watchEffect, type MaybeRef, type PropType } from "vue"
 import { useI18n } from "vue-i18n"
 import { registerPreviewActionsKey, type PreviewMode } from "../../services/preview.ts"
+
+const DEFAULT_CAMERA_POSITION = [0, 1.5, 3.5] as const
+const MIN_CAMERA_DISTANCE = 0.05
+const MAX_CAMERA_DISTANCE = 500
+
+interface OrbitControlsInstance {
+  object: Object3D
+  target: Vector3
+  target0: Vector3
+  position0: Vector3
+  enableDamping?: boolean
+  minDistance?: number
+  maxDistance?: number
+  update: () => boolean | void
+  reset: () => void
+}
+
+interface DisposableTexture {
+  isTexture?: boolean
+  dispose?: () => void
+  image?: unknown
+}
+
+function disposeMaterial(material: unknown, seenTextures: Set<DisposableTexture>): void {
+  if (!material || typeof material !== "object") return
+  const record = material as Record<string, unknown> & { dispose?: () => void }
+  for (const value of Object.values(record)) {
+    if (!value || typeof value !== "object") continue
+    const tex = value as DisposableTexture
+    if (tex.isTexture !== true || seenTextures.has(tex)) continue
+    seenTextures.add(tex)
+    tex.dispose?.()
+    const image = tex.image as { close?: () => void } | null | undefined
+    if (typeof image?.close === "function") image.close()
+  }
+  record.dispose?.()
+}
+
+export function disposeModelObject(root: Object3D | null): void {
+  if (!root) return
+  const seenTextures = new Set<DisposableTexture>()
+  root.traverse((node: Object3D & { geometry?: { dispose?: () => void }; material?: unknown }) => {
+    node.geometry?.dispose?.()
+    if (Array.isArray(node.material)) {
+      for (const mat of node.material) disposeMaterial(mat, seenTextures)
+    } else {
+      disposeMaterial(node.material, seenTextures)
+    }
+  })
+}
 
 // TresCanvas mounts its default slot through a custom VDOM renderer; keep this
 // SFC on standard <script> so global features.vapor leaves its slot in VDOM mode.
@@ -28,10 +78,12 @@ export default defineComponent({
     const { t } = useI18n()
     const registerActions = inject(registerPreviewActionsKey, undefined)
     const model = shallowRef<Object3D | null>(null)
+    const controlsRef = shallowRef<{ instance?: MaybeRef<OrbitControlsInstance | null | undefined> } | null>(null)
     const error = ref<string>()
-    const cameraPosition = ref<[number, number, number]>([0, 1.5, 3.5])
-    const controlsKey = ref(0)
     let loadVersion = 0
+    let activeAbort: AbortController | undefined
+
+    const getControls = (): OrbitControlsInstance | undefined => unref(controlsRef.value?.instance) ?? undefined
 
     function detectFormat(): string {
       const mime = props.mimeType?.toLowerCase() ?? ""
@@ -43,10 +95,11 @@ export default defineComponent({
       return (props.filename || props.src).split(/[?#]/)[0]?.split(".").pop()?.toLowerCase() ?? "gltf"
     }
 
-    async function resolveBuffer(): Promise<ArrayBuffer> {
+    async function resolveBuffer(signal: AbortSignal): Promise<ArrayBuffer> {
       if (props.data) return props.data.slice().buffer
       if (props.src.startsWith("data:")) {
         const comma = props.src.indexOf(",")
+        if (comma < 0) throw new Error("Invalid data URL")
         const meta = props.src.slice(0, comma)
         const body = props.src.slice(comma + 1)
         if (meta.includes(";base64")) {
@@ -57,29 +110,44 @@ export default defineComponent({
         }
         return new TextEncoder().encode(decodeURIComponent(body)).buffer
       }
-      return (await fetch(props.src)).arrayBuffer()
+      const response = await fetch(props.src, { signal })
+      if (!response.ok) throw new Error(`HTTP ${response.status}`)
+      return response.arrayBuffer()
     }
 
-    function disposeModel(root: Object3D | null): void {
-      if (!root) return
-      root.traverse((node: Object3D & { geometry?: { dispose?: () => void }; material?: { dispose?: () => void } | { dispose?: () => void }[] }) => {
-        node.geometry?.dispose?.()
-        if (Array.isArray(node.material)) node.material.forEach(m => m.dispose?.())
-        else node.material?.dispose?.()
-      })
+    function zoomBy(factor: number): void {
+      const controls = getControls()
+      if (!controls) return
+      const offset = controls.object.position.clone().sub(controls.target)
+      const currentDistance = offset.length()
+      const minDistance = Math.max(MIN_CAMERA_DISTANCE, controls.minDistance || 0)
+      const rawMax = controls.maxDistance
+      const maxDistance = Math.min(
+        MAX_CAMERA_DISTANCE,
+        typeof rawMax === "number" && Number.isFinite(rawMax) && rawMax > 0 ? rawMax : MAX_CAMERA_DISTANCE,
+      )
+      if (currentDistance <= 1e-6) {
+        offset.set(...DEFAULT_CAMERA_POSITION).setLength(minDistance)
+      } else {
+        const nextDistance = Math.min(maxDistance, Math.max(minDistance, currentDistance * factor))
+        offset.multiplyScalar(nextDistance / currentDistance)
+      }
+      controls.object.position.copy(controls.target).add(offset)
+      controls.update()
     }
 
-    const zoomIn = () => {
-      const [x, y, z] = cameraPosition.value
-      cameraPosition.value = [x * 0.8, y * 0.8, z * 0.8]
-    }
-    const zoomOut = () => {
-      const [x, y, z] = cameraPosition.value
-      cameraPosition.value = [x * 1.25, y * 1.25, z * 1.25]
-    }
+    const zoomIn = () => zoomBy(0.8)
+    const zoomOut = () => zoomBy(1.25)
     const resetView = () => {
-      cameraPosition.value = [0, 1.5, 3.5]
-      controlsKey.value++
+      const controls = getControls()
+      if (!controls) return
+      const wasDamping = Boolean(controls.enableDamping)
+      controls.enableDamping = false
+      controls.update()
+      controls.enableDamping = wasDamping
+      controls.target0.set(0, 0, 0)
+      controls.position0.set(...DEFAULT_CAMERA_POSITION)
+      controls.reset()
     }
 
     watchEffect(() => {
@@ -92,13 +160,17 @@ export default defineComponent({
 
     watch(() => [props.src, props.data, props.mimeType, props.filename] as const, async ([url]) => {
       const version = ++loadVersion
-      disposeModel(model.value)
+      activeAbort?.abort()
+      const abort = new AbortController()
+      activeAbort = abort
+      disposeModelObject(model.value)
       model.value = null
       error.value = undefined
       if (!url && !props.data) return
       try {
         const format = detectFormat()
-        const buffer = await resolveBuffer()
+        const buffer = await resolveBuffer(abort.signal)
+        if (version !== loadVersion) return
         let loaded: Object3D
         if (format === "stl") {
           const geometry = new STLLoader().parse(buffer)
@@ -114,7 +186,7 @@ export default defineComponent({
           loaded = (await new GLTFLoader().parseAsync(buffer, "")).scene
         }
         if (version !== loadVersion) {
-          disposeModel(loaded)
+          disposeModelObject(loaded)
           return
         }
         const box = new Box3().setFromObject(loaded)
@@ -123,23 +195,35 @@ export default defineComponent({
         const scale = 2 / (Math.max(size.x, size.y, size.z) || 1)
         loaded.position.sub(center.multiplyScalar(scale))
         loaded.scale.setScalar(scale)
+        resetView()
         model.value = loaded
       } catch (reason) {
-        if (version === loadVersion) error.value = reason instanceof Error ? reason.message : String(reason)
+        if (version === loadVersion && !abort.signal.aborted) {
+          error.value = reason instanceof Error ? reason.message : String(reason)
+        }
       }
     }, { immediate: true })
 
     onBeforeUnmount(() => {
       ++loadVersion
+      activeAbort?.abort()
       registerActions?.([])
-      disposeModel(model.value)
+      disposeModelObject(model.value)
     })
 
     function onWheel(event: WheelEvent): void {
       if (props.mode === "inline" && !event.ctrlKey && !event.metaKey) event.stopPropagation()
     }
 
-    return { model, error, cameraPosition, controlsKey, onWheel }
+    return {
+      model,
+      controlsRef,
+      error,
+      defaultCameraPosition: DEFAULT_CAMERA_POSITION,
+      minCameraDistance: MIN_CAMERA_DISTANCE,
+      maxCameraDistance: MAX_CAMERA_DISTANCE,
+      onWheel,
+    }
   },
 })
 </script>
@@ -153,8 +237,14 @@ export default defineComponent({
     <p v-if="error" class="p-4 text-sm text-ui-danger" role="alert">{{ error }}</p>
     <div v-else data-preview-stage class="absolute inset-0 h-full w-full" @wheel.capture="onWheel">
       <TresCanvas clear-color="#18181b" class="h-full w-full">
-        <TresPerspectiveCamera :position="cameraPosition" :look-at="[0, 0, 0]" />
-        <OrbitControls :key="controlsKey" make-default enable-damping />
+        <TresPerspectiveCamera :position="defaultCameraPosition" :look-at="[0, 0, 0]" />
+        <OrbitControls
+          ref="controlsRef"
+          make-default
+          enable-damping
+          :min-distance="minCameraDistance"
+          :max-distance="maxCameraDistance"
+        />
         <TresAmbientLight :intensity="1.2" />
         <TresDirectionalLight :position="[5, 8, 5]" :intensity="1.5" />
         <TresDirectionalLight :position="[-5, -4, -5]" :intensity="0.5" />

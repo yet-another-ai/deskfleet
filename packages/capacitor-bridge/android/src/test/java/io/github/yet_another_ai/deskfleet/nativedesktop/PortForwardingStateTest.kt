@@ -61,6 +61,7 @@ class PortForwardingStateTest {
 
         assertFalse(tracker.recordOpenedExternalUrl("https://example.com/docs"))
         assertFalse(tracker.recordOpenedExternalUrl("http://127.0.0.1:9999/other"))
+        assertFalse(tracker.recordOpenedExternalUrl("https://user:pass@localhost:54321/docs"))
 
         assertTrue(tracker.recordOpenedExternalUrl("http://127.0.0.1:54321/docs?tab=api#intro"))
         val content = buildPortNotificationContent(tracker.snapshot())
@@ -71,6 +72,17 @@ class PortForwardingStateTest {
         assertEquals(1, content.actions.size)
         assertEquals("Open localhost:54321", content.actions.single().label)
         assertEquals("http://localhost:54321/docs?tab=api#intro", content.actions.single().url)
+
+        // Preserves https:// scheme and localhost / 127.0.0.1 host on TLS forwards.
+        assertTrue(tracker.recordOpenedExternalUrl("https://localhost:54321/secure?tls=1"))
+        assertEquals("https://localhost:54321/secure?tls=1", buildPortNotificationContent(tracker.snapshot())!!.primaryUrl)
+
+        tracker.recordCreate(
+            """{"op":"create","peerId":"p-ip","targetHost":"127.0.0.1","targetPort":8443}""",
+            """{"result":{"localPort":54443}}""",
+        )
+        assertTrue(tracker.recordOpenedExternalUrl("https://127.0.0.1:54443/health"))
+        assertEquals("https://127.0.0.1:54443/health", buildPortNotificationContent(tracker.snapshot())!!.primaryUrl)
     }
 
     @Test

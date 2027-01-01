@@ -2716,9 +2716,11 @@
     "pdfPasswordRequired": "この PDF にはパスワードが必要です。PDF リーダーで開いてください。",
     "pdfPreviousPage": "前のページ",
     "pdfNextPage": "次のページ",
+    "pdfGoToPage": "ページ番号",
     "pdfPage": "{total} ページ中 {page} ページ",
     "csvEmpty": "この CSV ファイルは空です。",
     "csvPreviewLimit": "先頭の {rows} 行と {columns} 列を表示しています。",
+    "csvEncoding": "文字コード",
     "resourceUnavailable": "このリソースは利用できません。対象のマシンに接続して、もう一度お試しください。",
     "notImage": "このファイルは画像として表示できません。",
     "state": {
@@ -3222,13 +3224,21 @@
     "new": "新しい Web プレビュー",
     "reload": "再読み込み",
     "addressLabel": "プレビューのアドレスまたはポート",
-    "addressPlaceholder": "ポートまたは localhost URL を入力（例: 5173）",
+    "addressPlaceholder": "ポートまたは localhost URL を入力（例: 5173 または https://localhost:5173）",
     "open": "開く",
     "openInPreview": "プレビューで開く",
     "openExternal": "ブラウザーで開く",
+    "copyUrl": "URL をコピー",
+    "openOnThisDevice": "このデバイスで開く",
     "linkDialogTitle": "ループバックリンクを開きますか？",
     "linkDialogLocalDescription": "このローカルループバックアドレスをセッションの Web プレビューで開くか、システムブラウザーで開きます。",
+    "linkDialogLocalExternalOnlyDescription": "このローカルループバックアドレスをシステムブラウザーで開くか、アドレスをコピーします。",
     "linkDialogRemoteDescription": "{machine} のループバックポートを転送してセッション内でプレビューするか、システムブラウザーで開きます。",
+    "linkDialogExternalOnlyDescription": "{machine} のループバックポートを転送してシステムブラウザーで開くか、アドレスをコピーします。",
+    "linkDialogWebDescription": "Web ブラウザーからは {machine} のループバックポートを転送できません。このサーバーをプレビューするには DeskFleet のデスクトップ版またはモバイルアプリを使用するか、アドレスをコピーまたはこのデバイスで開いてください。",
+    "embedBlockedHint": "フレーム制限により表示されませんか？",
+    "archivedTitle": "セッションはアーカイブされています",
+    "archivedDescription": "Web プレビューを再開するには、このセッションを復元してください。",
     "loadingProgress": "ページの読み込み状況",
     "viewport": "ビューポートサイズ",
     "viewportResponsive": "レスポンシブ",
@@ -3243,7 +3253,7 @@
       "desktop": "デスクトップ"
     },
     "resizeViewport": "ビューポートサイズを調整します。矢印キーでも調整できます。",
-    "invalidAddress": "ループバックポートまたは HTTP URL（localhost、127.0.0.1、[::1]）を入力してください。",
+    "invalidAddress": "ループバックポートまたは HTTP/HTTPS URL（localhost、127.0.0.1、[::1]）を入力してください。",
     "emptyTitle": "ローカル Web サーバーをプレビュー",
     "emptyDescription": "このセッションのマシンの開発サーバーにポートまたはループバック URL で接続します。",
     "offlineTitle": "マシンがオフラインです",
@@ -3251,7 +3261,8 @@
     "connecting": "プレビュートンネルに接続中…",
     "connectErrorTitle": "プレビューに接続できませんでした",
     "retry": "再試行",
-    "unavailable": "このプラットフォームでは Web プレビューを利用できません。"
+    "unavailable": "このプラットフォームでは Web プレビューを利用できません。",
+    "ipv6TunnelUnavailable": "アプリ内で [::1] をプレビューするにはマシンがオンラインである必要があります。再接続するか、localhost または 127.0.0.1 を使用するか、システムブラウザーで開いてください。"
   },
   "androidPreview": {
     "title": "Android エミュレーター",
@@ -3382,17 +3393,33 @@
     "removeTitle": "/{command} を削除しますか？",
     "removeHint": "このスニペットはコンポーザーに表示されなくなります。既存の下書きは変更されません。",
     "errors": {
+      "limit": "プロンプトスニペットは最大 500 件まで保存できます。",
       "command": "コマンド名を入力してください。",
+      "commandTooLong": "コマンド名は 48 文字以内で入力してください。",
       "commandInvalid": "スペースやスラッシュを含まない 1 語で入力してください。",
       "commandReserved": "このコマンドは DeskFleet が予約しています。",
       "commandDuplicate": "別のプロンプトスニペットが同じコマンドを使用しています。",
-      "content": "プロンプト本文を入力してください。"
+      "descriptionTooLong": "説明は 160 文字以内で入力してください。",
+      "content": "プロンプト本文を入力してください。",
+      "contentTooLong": "プロンプト本文は 100 KB 以内にしてください。"
     },
     "sync": {
       "syncing": "DeskFleet アカウントと同期しています…",
       "synced": "DeskFleet アカウントと同期済みです。",
+      "conflict": "同期を完了するには、以下の競合する変更を解決してください。",
       "error": "DeskFleet アカウントと同期できませんでした。変更はこのデバイスに保存されています。",
       "retry": "再試行"
+    },
+    "conflicts": {
+      "title": "競合するプロンプトスニペットを解決",
+      "description": "これらのプロンプトスニペットは、同期前に別のデバイスでも変更されました。残すバージョンを選択してください。",
+      "thisDevice": "このデバイス",
+      "cloudAccount": "アカウント版",
+      "deleted": "削除済み",
+      "keepLocal": "このデバイスを残す",
+      "keepLocalNamed": "/{command} はこのデバイスを残す",
+      "useCloud": "アカウント版を使用",
+      "useCloudNamed": "/{command} はアカウント版を使用"
     }
   },
   "exitPrompt": {
@@ -3499,11 +3526,27 @@
     "push": "プッシュ",
     "pushAhead": "プッシュ ({count})",
     "publishBranch": "ブランチを公開",
+    "fetch": "フェッチ",
+    "pull": "プル",
+    "pullBehind": "プル ({count})",
     "noChangesToCommit": "コミットする変更はありません。",
     "commitSuccess": "{oid} をコミットしました",
     "pushSuccess": "{branch} を {remote} にプッシュしました",
+    "fetchSuccess": "{remote} からフェッチしました",
+    "pullSuccess": "{remote} から {branch} をプルしました",
+    "mergeConflicts": "マージ競合",
+    "unresolvedConflictsHint": "コミットする前に {count} 件の競合ファイルを解決してください。",
     "stageFile": "{path} をステージ",
+    "stageResolvedFile": "解決済みの {path} をステージ",
     "unstageFile": "{path} のステージを解除",
+    "discardFile": "{path} の変更を破棄",
+    "discardUntrackedFile": "未追跡の {path} を削除",
+    "discardAction": "変更を破棄",
+    "deleteFileAction": "ファイルを削除",
+    "discardDialogTitle": "ファイルの変更を破棄しますか？",
+    "discardDialogBody": "「{path}」の未ステージの変更は元に戻せなくなります。",
+    "discardUntrackedTitle": "未追跡ファイルを削除しますか？",
+    "discardUntrackedBody": "未追跡ファイル「{path}」をディスクから完全に削除します。",
     "stageGroup": "このセクションをすべてステージ",
     "unstageAll": "すべてのステージを解除",
     "commitTree": "コミットグラフ",
@@ -3518,7 +3561,7 @@
     "resizeCommitTree": "コミットグラフのサイズを変更",
     "agentWorkingNotice": "このセッションでエージェントが実行中です。コミット前にステージ済みファイルを確認してください。",
     "untrustedWorkspaceHint": "このワークスペースは未信頼です。コミットやプッシュ時にローカル Git hooks を実行するには信頼してください。",
-    "noWorkspaceTrustHint": "ワークスペースに紐づかないセッションではローカル Git hooks を実行できません。",
+    "noWorkspaceTrustHint": "信頼済みワークスペース外のリポジトリでは、ローカル Git hooks は無効になります。",
     "trustAction": "信頼する",
     "trustDialogTitle": "このワークスペースを信頼しますか？",
     "trustDialogBody": "DeskFleet からコミットまたはプッシュすると、「{name}」に設定されたローカル Git hooks がこのマシンで実行されます。信頼できるリポジトリのみ許可してください。",
@@ -3528,6 +3571,30 @@
       "rebase": "Git リベースが進行中です。",
       "cherry-pick": "Git チェリーピックが進行中です。",
       "revert": "Git リバートが進行中です。"
+    },
+    "abortOperation": {
+      "merge": "マージを中止",
+      "rebase": "リベースを中止",
+      "cherry-pick": "チェリーピックを中止",
+      "revert": "リバートを中止"
+    },
+    "abortDialogTitle": {
+      "merge": "Git マージを中止しますか？",
+      "rebase": "Git リベースを中止しますか？",
+      "cherry-pick": "Git チェリーピックを中止しますか？",
+      "revert": "Git リバートを中止しますか？"
+    },
+    "abortDialogBody": {
+      "merge": "進行中のマージを中止し、マージ前の HEAD の状態に戻します。",
+      "rebase": "進行中のリベースを中止し、元のブランチの状態に戻します。",
+      "cherry-pick": "進行中のチェリーピックを中止し、HEAD の状態に戻します。",
+      "revert": "進行中のリバートを中止し、HEAD の状態に戻します。"
+    },
+    "abortSuccess": {
+      "merge": "Git マージを中止しました。",
+      "rebase": "Git リベースを中止しました。",
+      "cherry-pick": "Git チェリーピックを中止しました。",
+      "revert": "Git リバートを中止しました。"
     }
   }
 }

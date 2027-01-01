@@ -885,3 +885,56 @@ async fn admission_deletion_requires_a_local_creation_and_deletion_receipt() {
     );
     local.close().await.unwrap();
 }
+
+#[tokio::test]
+async fn batched_event_commit_persists_all_events_in_order_across_insert_chunks() {
+    let local = LocalCatalog::open_in_memory("batch-host").await.unwrap();
+    let mut creation = command(&local, None).await;
+    creation.method = "_deskfleet/session/create".into();
+    let created = local
+        .agent_create_session(AgentCreateSession {
+            command: creation,
+            workspace_id: None,
+            provider: "codex".into(),
+            title: "Batch".into(),
+            context: SessionContext::Directory,
+            inherited_turn_count: 0,
+            admission_generation: None,
+            yolo: false,
+            yolo_actor: None,
+            super_agent: false,
+            origin: None,
+        })
+        .await
+        .unwrap();
+    let session = created.session;
+    let total = 300usize;
+    let mut commit = transaction(&session);
+    commit.events = (0..total)
+        .map(|index| {
+            event(
+                session.id,
+                EventKind::Acp,
+                serde_json::json!({
+                    "sessionId": "provider",
+                    "update": {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": { "type": "text", "text": format!("chunk-{index}") }
+                    }
+                }),
+            )
+        })
+        .collect();
+    let result = local.agent_commit(commit).await.unwrap();
+    assert_eq!(result.events.len(), total);
+    assert_eq!(result.events.first().unwrap().seq.as_i64(), 1);
+    assert_eq!(result.events.last().unwrap().seq.as_i64(), total as i64);
+    let stored = local
+        .agent_history(session.id, 0.into(), 500)
+        .await
+        .unwrap();
+    assert_eq!(stored.len(), total);
+    assert_eq!(stored[0].seq.as_i64(), 1);
+    assert_eq!(stored[total - 1].seq.as_i64(), total as i64);
+    local.close().await.unwrap();
+}
