@@ -23,6 +23,8 @@ import { i18n } from "../../i18n/index.ts"
 import { router } from "../../router/index.ts"
 import { agentSnapshot } from "../../test/agent.ts"
 import { deferred } from "../../test/desktop-media.ts"
+import { buildGitDiffBundle, type GitDiffBundle, type GitDiffSource } from "../details/git-diff-bundle.ts"
+import CommitGraphView from "./CommitGraphView.vue"
 import SourceControlPanel from "./SourceControlPanel.vue"
 
 const context = ref({
@@ -91,7 +93,7 @@ const service = reactive({
   sessions: { "30": agentSnapshot().session } as Record<string, ReturnType<typeof agentSnapshot>["session"]>,
   isWorking: vi.fn(() => false),
   gitStatus: vi.fn(async () => statusSnapshot.value),
-  gitDiff: vi.fn(async () => ({ sessionId: "30", repositoryId: "repo-1", path: "staged.ts", kind: "staged", patch: "", binary: false, truncated: false })),
+  gitDiff: vi.fn(async (_req?: GitDiffRequest): Promise<GitFileDiff> => ({ sessionId: "30", repositoryId: "repo-1", path: "staged.ts", kind: "staged", patch: "", binary: false, truncated: false })),
   gitStage: vi.fn(async () => null),
   gitUnstage: vi.fn(async () => null),
   gitCommit: vi.fn(async () => ({ oid: "2222222222222222222222222222222222222222", summary: "feat: test" })),
@@ -132,11 +134,28 @@ beforeEach(() => {
   context.value.session.id = "30"
   context.value.workspace = { ...defaultWorkspace }
   statusSnapshot.value = initialStatus
+  logResult.value = {
+    repositoryId: "repo-1",
+    scope: "head",
+    head: "1111111111111111111111111111111111111111",
+    commits: [{
+      oid: "1111111111111111111111111111111111111111",
+      parents: [],
+      authorName: "Alice",
+      authorEmail: "alice@example.invalid",
+      authoredAt: Math.floor(Date.now() / 1000) - 60,
+      subject: "initial commit",
+      refs: [{ kind: "head", name: "HEAD" }, { kind: "local", name: "main" }],
+    }],
+    hasMore: false,
+  }
   service.sessions["30"] = agentSnapshot().session
   vi.clearAllMocks()
 })
 
 afterEach(async () => {
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
   unmount?.()
   unmount = undefined
   if (pinia) disposePinia(pinia)
@@ -925,6 +944,181 @@ for (const { file, steps } of quintTraces<UiGitStep>("ui_git")) {
     }
   })
 }
+
+test("shares one diff worker across Source Control and Commit Graph, omits includeContext, folds large diffs, and virtualizes long commit graphs", async () => {
+  class StubDiffWorker {
+    static instances: StubDiffWorker[] = []
+    onmessage!: (event: MessageEvent<GitDiffBundle | null>) => void
+    onerror!: () => void
+    terminate = vi.fn()
+    constructor() {
+      StubDiffWorker.instances.push(this)
+    }
+    postMessage(source: GitDiffSource) {
+      const data = structuredClone(buildGitDiffBundle(structuredClone(source)))
+      this.onmessage(new MessageEvent("message", { data }))
+    }
+  }
+  vi.stubGlobal("Worker", StubDiffWorker)
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(280)
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(360)
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
+    return this.hasAttribute("data-index") ? 28 : 280
+  })
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+    const height = this.hasAttribute("data-index") ? 28 : 280
+    return new DOMRect(0, 0, 360, height)
+  })
+
+  statusSnapshot.value = {
+    ...statusSnapshot.value,
+    workspaceTrusted: true,
+    repositories: [{
+      ...statusSnapshot.value.repositories[0]!,
+      changes: [
+        { path: "small.ts", kind: "staged", status: "modified", additions: 1, deletions: 0 },
+        { path: "big.ts", kind: "staged", status: "modified", additions: 140, deletions: 10 },
+        { path: "big.ts", kind: "unstaged", status: "modified", additions: 150, deletions: 5 },
+        { path: "dist/logo.png", kind: "unstaged", status: "deleted", additions: null, deletions: null },
+      ],
+    }],
+  }
+  service.gitDiff.mockImplementation(async (req?: GitDiffRequest) => ({
+    sessionId: "30",
+    repositoryId: "repo-1",
+    path: req?.path ?? "small.ts",
+    kind: req?.kind ?? "staged",
+    patch: req?.path.endsWith(".png")
+      ? ""
+      : `diff --git a/${req?.path ?? "small.ts"} b/${req?.path ?? "small.ts"}\n--- /dev/null\n+++ b/${req?.path ?? "small.ts"}\n@@ -0,0 +1 @@\n+export const ok = true\n`,
+    binary: Boolean(req?.path.endsWith(".png")),
+    truncated: false,
+  }))
+  onTestFinished(() => {
+    service.gitDiff.mockImplementation(async () => ({ sessionId: "30", repositoryId: "repo-1", path: "staged.ts", kind: "staged", patch: "", binary: false, truncated: false }))
+  })
+  const manyCommits = Array.from({ length: 90 }, (_, index) => ({
+    oid: `${(index + 1).toString(16).padStart(40, "c")}`,
+    parents: index < 89 ? [`${(index + 2).toString(16).padStart(40, "c")}`] : [],
+    authorName: "Alice",
+    authorEmail: "alice@example.invalid",
+    authoredAt: 1_700_000_000 - index * 60,
+    subject: `commit ${index + 1}`,
+    refs: index === 0 ? [{ kind: "head" as const, name: "HEAD" }, { kind: "local" as const, name: "main" }] : [],
+  }))
+  logResult.value = {
+    repositoryId: "repo-1",
+    scope: "head",
+    head: manyCommits[0]!.oid,
+    commits: manyCommits,
+    hasMore: false,
+  }
+  service.gitCommitDetail.mockResolvedValueOnce({
+    ...detailResult,
+    oid: manyCommits[0]!.oid,
+    files: [
+      { path: "staged.ts", status: "added", additions: 1, deletions: 0 },
+      { path: "huge.ts", status: "modified", additions: 130, deletions: 20 },
+    ],
+  })
+
+  const wrapper = mount(SourceControlPanel, { attachTo: document.body, global: { plugins: [pinia!, i18n] } })
+  unmount = () => wrapper.unmount()
+  await flushPromises()
+
+  // Commit graph virtualizes 90 commits via @tanstack/vue-virtual with absolute row positioning.
+  const renderedCommits = wrapper.findAll("[data-sc-commit]")
+  expect(renderedCommits.length).toBeGreaterThan(0)
+  expect(renderedCommits.length).toBeLessThan(manyCommits.length)
+  expect(renderedCommits[0]!.attributes("style")).toContain("position: absolute")
+
+  // Selecting a large diff omits includeContext and folds behind Load diff until explicitly requested.
+  await wrapper.get('[data-sc-group="staged"] [data-sc-file="big.ts"] button').trigger("click")
+  await flushPromises()
+  expect(service.gitDiff).toHaveBeenCalledWith({
+    sessionId: "30",
+    repositoryId: "repo-1",
+    path: "big.ts",
+    kind: "staged",
+    mode: "uncommitted",
+  })
+  expect(wrapper.find("[data-sc-file-preview] [data-git-diff-prompt]").exists()).toBe(true)
+  expect(StubDiffWorker.instances).toHaveLength(0)
+  await wrapper.get("[data-sc-file-preview] [data-git-load-diff]").trigger("click")
+  await flushPromises()
+  expect(wrapper.find("[data-sc-file-preview] [data-git-diff-prompt]").exists()).toBe(false)
+  expect(StubDiffWorker.instances).toHaveLength(1)
+
+  // Switching from staged big.ts to unstaged big.ts resets forceLoad back to the collapse prompt.
+  await wrapper.get('[data-sc-group="unstaged"] [data-sc-file="big.ts"] button').trigger("click")
+  await flushPromises()
+  expect(wrapper.find("[data-sc-file-preview] [data-git-diff-prompt]").exists()).toBe(true)
+
+  // Binary deleted/generated files skip the Load diff prompt and render binary notice directly.
+  await wrapper.get('[data-sc-file="dist/logo.png"] button').trigger("click")
+  await flushPromises()
+  expect(wrapper.find("[data-sc-file-preview] [data-git-diff-prompt]").exists()).toBe(false)
+
+  // Opening a commit file diff in CommitGraphView reuses SourceControlPanel's single worker.
+  await wrapper.get(`[data-sc-commit="${manyCommits[0]!.oid}"] button`).trigger("click")
+  await flushPromises()
+  await wrapper.get('[data-sc-commit-file="huge.ts"]').trigger("click")
+  await flushPromises()
+  expect(wrapper.find(`[data-sc-commit="${manyCommits[0]!.oid}"] [data-git-diff-prompt]`).exists()).toBe(true)
+  await wrapper.get('[data-sc-commit-file="staged.ts"]').trigger("click")
+  await flushPromises()
+  expect(StubDiffWorker.instances).toHaveLength(1)
+
+  wrapper.unmount()
+  unmount = undefined
+  expect(StubDiffWorker.instances[0]!.terminate).toHaveBeenCalledOnce()
+
+  // Standalone CommitGraphView (without :prepare prop) falls back to its own diff worker,
+  // keeps an expanded commit mounted with position: absolute when scrolled off-screen,
+  // and immediately unpins/re-pins when selectedOid changes while scrolled.
+  const standalone = mount(CommitGraphView, {
+    attachTo: document.body,
+    props: {
+      sessionId: "30",
+      repositoryId: "repo-1",
+      commits: manyCommits,
+      scope: "head",
+      selectedOid: manyCommits[0]!.oid,
+      detail: { ...detailResult, oid: manyCommits[0]!.oid },
+      selectedFilePath: "staged.ts",
+      fileDiff: { ...fileDiffResult, oid: manyCommits[0]!.oid },
+    },
+    global: { plugins: [pinia!, i18n] },
+  })
+  unmount = () => standalone.unmount()
+  await flushPromises()
+  expect(StubDiffWorker.instances).toHaveLength(2)
+
+  const commitViewport = standalone.get<HTMLElement>("[data-reka-scroll-area-viewport]").element
+  commitViewport.scrollTop = 1400
+  commitViewport.dispatchEvent(new Event("scroll"))
+  await flushPromises()
+
+  // Commit 0 is far above the scrolled window (around index 50), yet stays mounted while selected.
+  const pinnedRow = standalone.find(`[data-sc-commit="${manyCommits[0]!.oid}"]`)
+  expect(pinnedRow.exists()).toBe(true)
+  expect(pinnedRow.attributes("style")).toContain("position: absolute")
+  expect(standalone.find(`[data-sc-commit="${manyCommits[50]!.oid}"]`).exists()).toBe(true)
+  expect(standalone.find(`[data-sc-commit="${manyCommits[85]!.oid}"]`).exists()).toBe(false)
+
+  // Switching selectedOid to another off-screen row while scrollTop/count/startIndex/endIndex
+  // stay unchanged invalidates rangeExtractor memoization: unpins row 0 and mounts row 85.
+  await standalone.setProps({
+    selectedOid: manyCommits[85]!.oid,
+    detail: { ...detailResult, oid: manyCommits[85]!.oid },
+    fileDiff: { ...fileDiffResult, oid: manyCommits[85]!.oid },
+  })
+  await flushPromises()
+  expect(standalone.find(`[data-sc-commit="${manyCommits[0]!.oid}"]`).exists()).toBe(false)
+  const repinnedRow = standalone.find(`[data-sc-commit="${manyCommits[85]!.oid}"]`)
+  expect(repinnedRow.exists()).toBe(true)
+  expect(repinnedRow.attributes("style")).toContain("position: absolute")
+})
 
 test("isolates merge conflicts, blocks Stage All & Commit while conflicts exist, and allows single-file conflict staging", async () => {
   statusSnapshot.value = {
