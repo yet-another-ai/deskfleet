@@ -61,7 +61,13 @@ async function fixture(t: { after(action: () => unknown): void }) {
     agents: {
       journal: {
         list: async () => [...snapshots.values()].map(value => structuredClone(value.session)),
-        read: async (id: string) => { const value = snapshots.get(id); if (!value) throw new Error("Unknown Session"); return structuredClone(value) },
+        // Yield so concurrent auto-archive re-entry after archive events can race like production I/O.
+        read: async (id: string) => {
+          await Promise.resolve()
+          const value = snapshots.get(id)
+          if (!value) throw new Error("Unknown Session")
+          return structuredClone(value)
+        },
         command: async (id: string) => commands.get(id),
       },
       onEvent: (listener: (event: AgentEvent) => void) => { listeners.add(listener); return () => { listeners.delete(listener) } },
@@ -102,6 +108,8 @@ async function fixture(t: { after(action: () => unknown): void }) {
         if (method === "_deskfleet/session/archive") {
           const value = snapshots.get(params.sessionId as string)!
           value.session = { ...value.session, archiveState: "archived", updatedAt: time.toISOString() }
+          // Match AgentSessions: archive commits a session event that can re-enter the scheduler.
+          for (const listener of listeners) listener({ sessionId: value.session.id, kind: "session" } as AgentEvent)
           return { session: structuredClone(value.session) }
         }
         assert.equal(method, "_deskfleet/input/submit")
@@ -1474,8 +1482,16 @@ test("auto-archive waits for later Session follow-up activity", async t => {
     return saved.tasks.find(item => item.id === task.id)?.runs.find(item => item.id === run.id)?.autoArchived === true
   })
 
+  const archivesBeforeRestore = f.calls.filter(call =>
+    call.method === "_deskfleet/session/archive" && call.params.sessionId === state.session.id).length
   state.session = { ...state.session, archiveState: "active" }
   f.emit(state.session.id)
-  await waitUntil(() => state.session.archiveState === "archived", 200)
+  // Give concurrent archive attempts time to misfire; they must not undo the restore.
+  await delay(250)
   assert.equal(state.session.archiveState, "active", "restore must not be undone by scheduled auto-archive")
+  assert.equal(
+    f.calls.filter(call => call.method === "_deskfleet/session/archive" && call.params.sessionId === state.session.id).length,
+    archivesBeforeRestore,
+    "restore must not start another scheduled auto-archive",
+  )
 })

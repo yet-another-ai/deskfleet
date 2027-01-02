@@ -88,6 +88,8 @@ export class ScheduledTasks {
   #tickPass: Promise<void> | undefined
   #directoryDeferRetryMs = 0
   #closed = false
+  /** Prevents concurrent auto-archive attempts from re-archiving a restored Session. */
+  readonly #autoArchiveInFlight = new Set<string>()
 
   constructor(directory: string, dependencies: Dependencies) {
     this.#directory = directory; this.#path = join(directory, "scheduled-tasks.json"); this.#dependencies = dependencies
@@ -1025,7 +1027,9 @@ export class ScheduledTasks {
       const task = tasks.find(task => task.id === taskId)
       const index = task?.runs.findIndex(value => value.id === run.id) ?? -1
       if (!task || index < 0) return
-      task.runs[index] = { ...run }
+      const previous = task.runs[index]!
+      // Callers may hold a pre-autoArchived run snapshot; never let an update clear the latch.
+      task.runs[index] = { ...run, ...(previous.autoArchived || run.autoArchived ? { autoArchived: true as const } : {}) }
       if (emitKind && this.#subscribed(task.id, run.ownerUserId ?? task.actor.userId)) pendingEvents.push(this.#runEvent(emitKind, task, run))
       await this.#save(tasks, this.#receipts, pendingEvents)
     })
@@ -1126,32 +1130,54 @@ export class ScheduledTasks {
     if (task.subscription) {
       if (!run.reportDelivery || run.reportDelivery === "pending") return
     }
-    let snapshot: AgentSnapshot
-    try { snapshot = await this.#dependencies.agents.journal.read(run.sessionId) }
-    catch { return }
-    if (snapshot.session.archiveState !== "active") {
-      // Session already archived (including by a prior auto-archive before this flag existed).
+    const key = `${taskId}\0${runId}`
+    // Single-threaded claim: concurrent callers that pass the sync checks above must not both archive.
+    if (this.#autoArchiveInFlight.has(key)) return
+    this.#autoArchiveInFlight.add(key)
+    try {
+      let snapshot: AgentSnapshot
+      try { snapshot = await this.#dependencies.agents.journal.read(run.sessionId) }
+      catch { return }
+      if (snapshot.session.archiveState !== "active") {
+        // Session already archived (including by a prior auto-archive before this flag existed).
+        await this.#markAutoArchived(taskId, runId)
+        return
+      }
+      if (!["ready", "provision_failed"].includes(snapshot.session.lifecycle)) return
+      // Any later follow-up on this Session must block archive, not only the scheduled turn.
+      if (snapshot.inputs.some(item => pendingInput(item.state))) return
+      if (snapshot.turns.some(item => activeTurn(item.state))) return
+      if (task.target.kind === "new" && task.target.context === "worktree") {
+        const preferences = await this.#dependencies.catalog.sessionWorktreePreferences(run.sessionId)
+        const inspection = await this.#dependencies.catalog.inspectSessionWorktreeCleanup(
+          run.sessionId, preferences.cleanup.keepLocalChanges)
+        if (!inspection?.hasCheckouts || inspection.protected) return
+      }
+      const actor = await this.#dependencies.authorize(task.actor)
+      if (this.#closed) return
+      // Recheck after awaits: a Super Agent subscriber may have attached, auto-archive may
+      // already have latched, or the user may have restored the Session.
+      const latestTask = this.#tasks.find(item => item.id === taskId)
+      const latestRun = latestTask?.runs.find(item => item.id === runId)
+      if (!latestTask || !latestRun || latestRun.autoArchived || !shouldArchiveCompleted(latestTask) || latestRun.state !== "completed") return
+      if (this.#subscribed(latestTask.id, latestRun.ownerUserId ?? latestTask.actor.userId)) return
+      let current: AgentSnapshot
+      try { current = await this.#dependencies.agents.journal.read(latestRun.sessionId!) }
+      catch { return }
+      if (current.session.archiveState !== "active") {
+        await this.#markAutoArchived(taskId, runId)
+        return
+      }
+      if (!["ready", "provision_failed"].includes(current.session.lifecycle)) return
+      if (current.inputs.some(item => pendingInput(item.state))) return
+      if (current.turns.some(item => activeTurn(item.state))) return
+      await this.#dependencies.agents.handle("_deskfleet/session/archive", {
+        sessionId: latestRun.sessionId, operationId: randomUUID(),
+      }, actor)
       await this.#markAutoArchived(taskId, runId)
-      return
+    } finally {
+      this.#autoArchiveInFlight.delete(key)
     }
-    if (!["ready", "provision_failed"].includes(snapshot.session.lifecycle)) return
-    // Any later follow-up on this Session must block archive, not only the scheduled turn.
-    if (snapshot.inputs.some(item => pendingInput(item.state))) return
-    if (snapshot.turns.some(item => activeTurn(item.state))) return
-    if (task.target.kind === "new" && task.target.context === "worktree") {
-      const preferences = await this.#dependencies.catalog.sessionWorktreePreferences(run.sessionId)
-      const inspection = await this.#dependencies.catalog.inspectSessionWorktreeCleanup(
-        run.sessionId, preferences.cleanup.keepLocalChanges)
-      if (!inspection?.hasCheckouts || inspection.protected) return
-    }
-    const actor = await this.#dependencies.authorize(task.actor)
-    if (this.#closed) return
-    // Recheck after awaits: a Super Agent subscriber may have attached meanwhile.
-    if (this.#subscribed(task.id, run.ownerUserId ?? task.actor.userId)) return
-    await this.#dependencies.agents.handle("_deskfleet/session/archive", {
-      sessionId: run.sessionId, operationId: randomUUID(),
-    }, actor)
-    await this.#markAutoArchived(taskId, runId)
   }
 
   #markAutoArchived(taskId: string, runId: string): Promise<void> {
