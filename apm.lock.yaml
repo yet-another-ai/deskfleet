@@ -460,8 +460,8 @@ dependencies:
   materialization_repo_url: LemonNekoGH/skills
   name: lemonneko-skills
   host: github.com
-  resolved_commit: cface3b0cf83041635ed5b642e7e6229a399ddae
-  resolved_ref: cface3b0cf83041635ed5b642e7e6229a399ddae
+  resolved_commit: cd058de2a9c24a8138559ba340feaac0403d16c0
+  resolved_ref: cd058de2a9c24a8138559ba340feaac0403d16c0
   version: 1.0.0
   package_type: apm_package
   deployed_files:
@@ -471,12 +471,14 @@ dependencies:
   - .agents/skills/pr
   - .agents/skills/pr/SKILL.md
   - .agents/skills/pr/agents/openai.yaml
+  - .agents/skills/pr/references/pr-body.md
   deployed_file_hashes:
-    .agents/skills/issue-swarm/SKILL.md: sha256:0988a8a44cfccc261951bee5ea2450dfcf1cb9a6b6b4ae5b0933c3f65a820acf
-    .agents/skills/issue-swarm/agents/openai.yaml: sha256:0f9aefd1de34eff94c9fbf59b06d2eb2ce07644285eae9f59de8dd08a49b24e2
-    .agents/skills/pr/SKILL.md: sha256:8978b440b385b00b61837b37930174cd34e17c3226123b69423aa1aed877742e
-    .agents/skills/pr/agents/openai.yaml: sha256:cdafeb9cb56413a3976af48a9bb357bffd82327483cf0df273c77f0416c1a621
-  content_hash: sha256:915e989fc9b2f04d803af850c961087531f2b4ec3bde7145ef6b31a737735620
+    .agents/skills/issue-swarm/SKILL.md: sha256:488f0f3673abd32bedb9a1f089b3d2b2118f022ddf7c2ff800fc02ad13251774
+    .agents/skills/issue-swarm/agents/openai.yaml: sha256:011da6586fec9519c36f615c57322b11c552d54ea332d17aed5443c10f686e29
+    .agents/skills/pr/SKILL.md: sha256:6fc1d5928f64ae0516582b869e140ebc887397ae3cdf38137a9e0b3d15b25f2b
+    .agents/skills/pr/agents/openai.yaml: sha256:0f528b51ebba2f1449d71f026b08f7ec20c4ba6f56af2026e170ca1b01fc7f7e
+    .agents/skills/pr/references/pr-body.md: sha256:618575005c938cdbe24ca133b5120f2cc9249d8089d12d9748ca2e8ead26f559
+  content_hash: sha256:4463ef3788b6a48ad6e3dc6fd159efe78293f0f6e97017a7d9e54242cae26a05
   skill_subset:
   - issue-swarm
   - pr
@@ -1707,7 +1709,7 @@ deployments:
   owners:
   - lemonnekogh/skills
   active_owner: lemonnekogh/skills
-  content_hash: sha256:0988a8a44cfccc261951bee5ea2450dfcf1cb9a6b6b4ae5b0933c3f65a820acf
+  content_hash: sha256:488f0f3673abd32bedb9a1f089b3d2b2118f022ddf7c2ff800fc02ad13251774
 - kind: project-relative
   target: agent-skills
   value: .agents/skills/issue-swarm/agents/openai.yaml
@@ -1716,7 +1718,7 @@ deployments:
   owners:
   - lemonnekogh/skills
   active_owner: lemonnekogh/skills
-  content_hash: sha256:0f9aefd1de34eff94c9fbf59b06d2eb2ce07644285eae9f59de8dd08a49b24e2
+  content_hash: sha256:011da6586fec9519c36f615c57322b11c552d54ea332d17aed5443c10f686e29
 - kind: project-relative
   target: agent-skills
   value: .agents/skills/modern-web-guidance
@@ -3642,7 +3644,7 @@ deployments:
   owners:
   - lemonnekogh/skills
   active_owner: lemonnekogh/skills
-  content_hash: sha256:8978b440b385b00b61837b37930174cd34e17c3226123b69423aa1aed877742e
+  content_hash: sha256:6fc1d5928f64ae0516582b869e140ebc887397ae3cdf38137a9e0b3d15b25f2b
 - kind: project-relative
   target: agent-skills
   value: .agents/skills/pr/agents/openai.yaml
@@ -3651,7 +3653,16 @@ deployments:
   owners:
   - lemonnekogh/skills
   active_owner: lemonnekogh/skills
-  content_hash: sha256:cdafeb9cb56413a3976af48a9bb357bffd82327483cf0df273c77f0416c1a621
+  content_hash: sha256:0f528b51ebba2f1449d71f026b08f7ec20c4ba6f56af2026e170ca1b01fc7f7e
+- kind: project-relative
+  target: agent-skills
+  value: .agents/skills/pr/references/pr-body.md
+  runtime: null
+  scope: project
+  owners:
+  - lemonnekogh/skills
+  active_owner: lemonnekogh/skills
+  content_hash: sha256:618575005c938cdbe24ca133b5120f2cc9249d8089d12d9748ca2e8ead26f559
 - kind: project-relative
   target: agent-skills
   value: .agents/skills/rust-skills

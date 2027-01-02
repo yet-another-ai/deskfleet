@@ -1,65 +1,61 @@
 ---
 name: pr
-description: Create, update, and cold-review concise, self-contained GitHub pull requests with gh CLI media attachments (--attach), verified Mermaid diagrams, non-CI-only verification notes, and hardware-aware commit signing. Supports both Author mode (clear PR packaging without biased code self-review) and Cold-Reader Review mode (auditing an existing PR's title, description, claims-vs-diff accuracy, Mermaid validity, and media readability from a zero-context perspective).
+description: Prepare, create, and cold-review concise, self-contained Draft pull requests with gh --attach media, repository-conformant titles, selective high-signal evidence sections, non-CI-only verification, matching table media widths, and verified Mermaid rendering. Use when opening, updating, or reviewing a GitHub PR.
 ---
 
-# Concise Pull Request Packaging & Description Review
+# Concise Pull Request With Selective Evidence
 
-Create, update, and review pull requests so a human maintainer—or an ordinary user who has never read the chat log or source code—can understand the change in seconds.
+Create a concise, self-contained **Draft PR** (`gh pr create --draft`) from the exact commits intended for publication, written in plain language that an ordinary user can understand without reading chat history or source code.
 
-## Mode 1: Authoring or updating a PR
+## Repository Rules First
 
-### 1. Title rules
+Repository instructions take priority over this skill. Before composing the PR:
 
-- **State the user-visible problem or outcome directly**: Avoid implementation jargon (`handle`, `reconcile`, internal class names, or obscure abbreviations).
-- **Keep it short** (`<= ~70` characters).
-- **Cut filler words, keep the core domain noun**:
-  - Drop redundant scope words when more specific targets are already named (for example, omit `mobile` when specific platforms like Android and HarmonyOS are listed).
-  - Drop low-signal adverbials that context already implies (for example, `in background`).
-  - Prefer commas over repeated `and`.
-  - Keep the core domain object so the title stays unambiguous (for example, keep `forwards` in port-forwarding fixes).
+1. Read `AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md`, and `.github/pull_request_template.md` when present.
+2. Inspect `git log --oneline -n 20` on the target base branch to match the repository's PR title format, scope names, branch format, and required checks—many repositories establish Conventional Commits (`type(scope): lowercase summary` or `type: lowercase summary`) through `main` commit history.
+3. If the repository provides its own screenshot, recording, or check harnesses (or `$e2e-acceptance` / `$screen-recording` applies), use them.
 
-### 2. Minimal-information body structure
+## Mode 1: Authoring or Updating a PR
 
-Include only the sections that add genuine new information for this PR—never pad with filler headings (`Motivation`, `File-by-file changes`, `Risks`, `Rollback`) just to look thorough:
+### Workflow
 
-- **`## Summary`** *(required)*: Plain, self-contained explanation of what was broken and what changed. Default to **English** in public/English repositories even if the chat is in another language.
-- **`## Visual evidence` / `## Before / After`** *(only for UI or visual changes)*: Attach screenshots or recordings. Do **not** write redundant prose repeating what the media already shows clearly.
-- **`## How it works`** *(only when multi-actor flow or architecture is non-obvious)*: Use a real fenced `mermaid` diagram—never ASCII box art—and verify it parses cleanly (use supported diagram types, quote labels containing parentheses or brackets like `id["Label (detail)"]`, and avoid HTML tags in labels).
-- **`## Verification`** *(only when there is verification CI does NOT cover, or untested gaps to disclose)*: Document real-device/VM runs, E2E recordings, manual checks, and explicitly state untested gaps. Do **not** list unit tests, typechecks, or linters that GitHub Actions CI already runs on the PR.
-- **Handling repository PR templates**: If the target repository ships `.github/pull_request_template.md`, keep any **required** checklists or machine-parsed metadata fields (such as issue links, CLA, or breaking-change checkboxes) and omit or condense optional zero-signal sections.
+1. **Verify exact `base...head` scope**: Compute `git merge-base <base> HEAD` and inspect `merge-base...HEAD`. When the branch is stacked on an unmerged parent PR or branch, name that parent in `## Summary` and describe only this PR's own changes.
+2. **Trace real boundaries**: Map changed files to their entry points, callers, state owners, persistence, and external boundaries, and run focused checks matching the changed surfaces.
+3. **Capture visual evidence when UI or visual output changes**: Capture identical scenarios, viewports, themes, and locales on the merge base (using a detached temporary worktree so active checkouts stay untouched) and on `HEAD`. Inspect every capture before uploading.
+4. **Select only high-signal sections from [the PR body menu](references/pr-body.md)**:
+   - Skip any section from the template menu that adds little or no information for this PR.
+   - Skip prose or diagram sections for behaviors that are best understood visually when your attached screenshots or recordings already show them clearly.
+5. **Match the repository's title format** (`<= ~70` characters):
+   - Preserve `type(scope): lowercase summary` (with the repository's existing scope vocabulary, e.g. `feat(daemon,desktop): add shutdown CLI with session auto-continue`) or `type: lowercase summary` in Conventional Commits repositories; use plain sentence case where `main` history uses sentence case.
+   - State the user-visible outcome in plain words, connect two-item pairs with `and` (`across desktop and mobile`) and 3+ items with commas, and keep the core domain noun (`forwards`, `sessions`).
+6. **Sign and publish**:
+   - Follow `$baton` when hardware/SSH commit signing is configured (using `--no-gpg-sign` with a brief note only on permitted timeout/offline fallback, while always honoring human denials).
+   - When an issue splits across sibling PRs, use `Relates to #N` on intermediate PRs, `Fixes #N` on the final PR, and cross-link siblings.
+   - Create a **Draft PR** via `gh` CLI with `--attach`:
+     - Images accept `#alt`: `gh pr create --draft --attach './shot.png#Short description'`
+     - Videos (`.mp4`) take a bare file path: `gh pr create --draft --attach './clip.mp4'` (`gh` supports `#alt` exclusively on images)
+7. **Verify rendered output on GitHub**:
+   - Open/read back the created PR to confirm the title, `base...head`, tables, uploaded media URLs, and **every `mermaid` diagram actually render cleanly** (valid Mermaid diagram type, quoted labels for text containing parentheses or brackets like `id["Label (detail)"]`, and clean formatting). Remove temporary worktrees after upload succeeds.
 
-### 3. Visual evidence and `gh --attach` hygiene
+### Key Writing & Formatting Rules
 
-- **Separate Issue vs. PR placement**:
-  - Put `Before` reproduction evidence on the **Issue** comment.
-  - Put `After` (or `Before` + `After`) evidence in the **PR** description—never clutter the Issue thread with After-fix videos.
-- **Consistent widths and readable aspect ratios**:
-  - When placing multiple images or videos in the same Markdown table row, match their display widths so comparisons align cleanly.
-  - Follow `$e2e-acceptance` and `$screen-recording`: for wide desktop/landscape captures, attach **two separate equal-dimension MP4s** (`before.mp4` and `after.mp4`) instead of one unreadable ultra-wide horizontal stitch (`> 2560 px` or `> 2.2:1`).
-- **`gh` CLI `--attach` syntax**:
-  - Upload local images and videos via `gh pr create --attach` / `gh pr edit --attach`.
-  - Images accept alt text via `--attach './shot.png#Short description'`.
-  - **Video files (`.mp4`) must NOT include `#alt text`** (`gh` rejects `#alt` on video attachments with `cannot set alt text on video`).
-
-### 4. Scope, splitting, and commit signing
-
-- **Default to Draft PR** (`gh pr create --draft`) until independent review and verification converge.
-- **Split diverging directions cleanly**: When an issue splits across incompatible platform strategies or independent sub-projects, create separate PRs, downgrade `Fixes #N` to `Relates to #N` on each split PR, and cross-link sibling PRs so merging one does not prematurely close the issue.
-- **Commit signing**: Follow `$baton` when hardware/SSH signing (such as Baton) is configured—attempt a normal signed commit first, only fall back to `--no-gpg-sign` on timeout/offline fallback when permitted or when the user explicitly requests skipping signing, and **never** override an explicit human denial.
-
-### 5. Author boundary
-
-When authoring a PR in the same session that wrote the code, do **not** run an over-engineering or architecture self-review on your own diff here. Authors carry the **curse of knowledge** and rationalize extra layers. Delegate code simplification and adversarial review to a zero-context reviewer (for example via `$issue-swarm`, `alint`, or a fresh review session).
+- **Plain, self-contained language**: Write for a normal user or cold maintainer—explain what went wrong or what capability changed and why, in English by default for public/English repositories.
+- **Selective sections (menu, not checklist)**:
+  - Always include **`## Summary`**.
+  - Include **`## Before / After`** (or **`## Visual evidence`**) when UI or visual output changes. **Whenever images or videos sit in the same Markdown table row, give every cell in that row matching explicit widths** (e.g. `<th width="50%">` / `<td width="50%">` or matching `width` attributes) for a clean reading experience; place wide desktop videos vertically on separate blank-line-separated lines when side-by-side would look cramped. Keep reproduction-only media on the Issue comment (titled as reproduction steps) and `Before / After` proof on the PR.
+  - Include **`## Change map`**, **`## Architecture and behavior`** (verified Mermaid), **`## Boundaries and risks`**, or **`## Rollout and follow-up`** from [references/pr-body.md](references/pr-body.md) *only* when multi-module ownership shifts, non-visual async/state flows, subtle concurrency/migration invariants, or staged rollouts genuinely benefit from them.
+  - Include **`## Verification`** *only* for verification **that GitHub Actions CI does not run** (such as real-device, isolated VM, live browser E2E, or manual runtime probes, plus any unverified runtime environments or gaps). When CI already covers all executed checks and no special runtime gap remains, skip `## Verification`.
+  - When `.github/pull_request_template.md` exists, preserve its required metadata fields and checkboxes while keeping optional sections concise.
+- **Fresh-eyes review boundary**: Hand off code simplification and PR description review to a zero-context reviewer (`$issue-swarm`, `alint`, or a fresh review session) rather than self-reviewing in the authoring session.
 
 ---
 
 ## Mode 2: Cold-Reader PR Description Review
 
-Because authors also suffer from the curse of knowledge when writing PR titles and descriptions—and because descriptions often drift after code slimming or PR splitting—a **fresh, zero-context agent** can invoke `$pr` to audit an existing PR's presentation against five checks:
+A **fresh, zero-context agent** can invoke `$pr` to review and tighten an existing PR's presentation:
 
-1. **5-second cold readability**: Reading *only* the title and body (without chat history or diff), can a normal user immediately understand what was broken and what changed? Flag and rewrite implementation jargon.
-2. **Claims-vs-diff accuracy**: Verify that every claimed fix, diagram, and `Fixes #N` / `Relates to #N` link still matches the current diff after any slimming or splitting, and that untested gaps are disclosed honestly.
-3. **Signal-to-noise**: Remove CI-redundant verification bullets, empty template leftovers, and prose that duplicates attached recordings.
-4. **Diagram and media integrity**: Confirm Mermaid diagrams are valid real Mermaid (no ASCII art, no broken syntax), table-row media have matching widths, wide desktop captures are separate readable MP4s (not ultra-wide strips), no `After` videos were left on the Issue, and no personal host desktop leaked into captures.
-5. **Title polish**: Tighten to `<= ~70` characters with plain wording, commas instead of repeated `and`, no filler scopes/adverbials, and the core domain noun intact.
+1. **Ordinary-user readability**: Read the title and body before reading the diff, and rewrite technical phrasing into self-contained plain language that a normal user understands in seconds.
+2. **Repository-conformant title**: Align the title with `AGENTS.md` and `git log --oneline` on the base branch (`type(scope): lowercase summary` in Conventional Commits repos), within `~70` characters in natural English (`and` for pairs, commas for 3+ items) with the core domain noun intact.
+3. **High-signal section selection**: Keep `## Summary` plus only sections from [references/pr-body.md](references/pr-body.md) that add real information beyond the diff, CI, and attached recordings; trim sections with low signal, sections redundant with visual recordings, and verification bullets that merely repeat CI checks.
+4. **Exact `base...head` & claims accuracy**: Confirm every claim, diagram, `Fixes #N` / `Relates to #N` link, stacked-parent note, and named unverified boundary matches the actual `base...head` diff.
+5. **Media alignment & Mermaid rendering**: Confirm same-row table images/videos have matching widths, wide desktop MP4s render at readable aspect ratios, Issue comments hold only reproduction media, captures come from isolated surfaces (`$e2e-acceptance`), and every `mermaid` fence parses and renders cleanly on GitHub.

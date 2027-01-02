@@ -1,4 +1,4 @@
 interface:
   display_name: "Concise PR"
-  short_description: "Create, update, and cold-review concise, self-contained GitHub PRs with gh --attach media, verified Mermaid, and non-CI-only verification."
-  default_prompt: "Use $pr to create, update, or cold-review a concise, self-contained GitHub PR with a plain jargon-free title, minimal-information body, non-CI-only verification notes, verified Mermaid if needed, and gh --attach media."
+  short_description: "Create, update, and cold-review self-contained Draft PRs matching repo git-log title conventions, selective evidence sections, matching media widths, verified Mermaid, and gh --attach."
+  default_prompt: "Use $pr to create, update, or cold-review a concise, self-contained Draft PR with gh --attach in plain language an ordinary user can understand: match the repository's AGENTS.md and git-log title format, pick only high-signal sections from the PR body menu (skipping low-signal or visually redundant sections), list only verification that CI does not run, match widths for same-row table media, and verify that any Mermaid diagrams render cleanly."

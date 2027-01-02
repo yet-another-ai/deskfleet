@@ -11,7 +11,7 @@ dependencies:
     - lennney/stop-that-shit/skills/stss#694bbd59e26b522cd63801a01590ccaa77c7fe84
     - ayghri/i-have-adhd/skills/i-have-adhd#1ecea1993b7fce257ffbd686c070948b5e07eda6
     - git: LemonNekoGH/skills
-      ref: cface3b0cf83041635ed5b642e7e6229a399ddae
+      ref: cd058de2a9c24a8138559ba340feaac0403d16c0
       skills:
         - issue-swarm
         - pr
