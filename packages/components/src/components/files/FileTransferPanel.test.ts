@@ -132,7 +132,7 @@ test("same-directory completions merge into one follow-up read and revalidate th
 test("only the task being cancelled waits for its cleanup", async () => {
   const held = deferred<void>()
   const cancel = vi.fn(async (id: string) => { if (id === task.id) await held.promise })
-  const other = { ...task, id: "second" }
+  const other: FileTransfer = { ...task, id: "second", state: "queued", transferredBytes: 0, totalBytes: null, bytesPerSecond: 0 }
   const { view, update } = setup({ cancel, transfers: async () => [task, other] })
   await flushPromises()
   await view.get('[data-transfer-id="transfer-1"] button').trigger("click")
@@ -141,9 +141,11 @@ test("only the task being cancelled waits for its cleanup", async () => {
   expect(view.get<HTMLButtonElement>('[data-transfer-id="transfer-1"] button').element.disabled).toBe(true)
   await view.get('[data-transfer-id="second"] button').trigger("click")
   expect(cancel.mock.calls).toEqual([[task.id], [other.id]])
+  update([{ ...task, state: "cancelled" }, { ...other, state: "cancelled" }])
   held.resolve()
   await flushPromises()
   expect(view.get<HTMLButtonElement>('[data-transfer-id="transfer-1"] button').element.disabled).toBe(false)
+  expect(view.get('[data-transfer-id="second"]').text()).toContain(i18n.global.t("files.state.cancelled"))
 })
 
 test("copies each selected folder as one task into the other pane's actual directory", async () => {

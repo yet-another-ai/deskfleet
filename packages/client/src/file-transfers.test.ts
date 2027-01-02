@@ -109,6 +109,46 @@ test("cancellation waits for the current write and removes receiver staging", as
   expect(await readdir(destination)).toEqual([])
 })
 
+test("a queued job can be cancelled while the active job drains its receiver before retry", async () => {
+  const writing = Promise.withResolvers<void>(), releaseWrite = Promise.withResolvers<void>()
+  const cleaning = Promise.withResolvers<void>(), releaseCleanup = Promise.withResolvers<void>()
+  const starts: string[] = []
+  let aborts = 0
+  const { source, destination, manager } = await fixture(endpoint => ({
+    close: () => endpoint.close(),
+    async call(method, params, data) {
+      if (method === "begin") starts.push((params as FileMethods["begin"]["params"]).name)
+      if (method === "write") { writing.resolve(); await releaseWrite.promise }
+      if (method === "abort") { aborts++; cleaning.resolve(); await releaseCleanup.promise }
+      return endpoint.call(method, params, data)
+    },
+  }))
+  const enqueue = async (name: string) => {
+    const path = join(source, name)
+    await writeFile(path, name)
+    return manager.enqueue({ source: { target: { kind: "local" }, path }, destination: { target: remote, path: destination } })
+  }
+  const a = await enqueue("a")
+  await writing.promise
+  const b = await enqueue("b")
+  const cancellation = manager.cancel(a)
+  await cleaning.promise
+  releaseWrite.resolve()
+  await manager.cancel(b)
+  const retry = manager.retry(a)
+  try {
+    await nextTurn()
+    expect((await manager.transfers()).map(job => job.state)).toEqual(["cancelled", "cancelled"])
+    expect(starts).toEqual(["a"])
+  } finally { releaseCleanup.resolve() }
+  await Promise.all([cancellation, retry])
+  await settled(manager, a, "completed")
+  expect(starts).toEqual(["a", "a"])
+  expect(aborts).toBe(1)
+  expect((await manager.transfers())[1]?.state).toBe("cancelled")
+  expect(await readdir(destination)).toEqual(["a"])
+})
+
 test.each(["cancelBeforeCommit", "cancel"] as const)("%s waits for a winning commit without emitting a cancelled state", async method => {
   const committing = Promise.withResolvers<void>(), release = Promise.withResolvers<void>()
   const { source, destination, manager } = await fixture(endpoint => ({
