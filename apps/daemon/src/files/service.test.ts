@@ -111,6 +111,27 @@ test("folder upload commits one complete root and preserves empty files and dire
   assert.deepEqual(await readdir(join(directory, "folder/empty")), [])
 })
 
+test("the upload limit counts only open files and duplicate finishes preserve the size", async context => {
+  const { directory, service } = await fixture(context)
+  const { transferId } = (await service.call("begin", { directory, name: "folder", kind: "directory", conflict: "ask" })).value
+  const write = (path: string, offset = 0) => service.call("write", { transferId, path, offset }, Buffer.from("x"))
+  const finish = (path: string, size: number) => service.call("finish", { transferId, path, size })
+  for (let i = 0; i < 64; i++) await write(String(i))
+  await assert.rejects(write("extra"), { code: "busy" })
+  await write("0", 1)
+  await assert.rejects(finish("0", 1), { code: "invalid" })
+  await assert.rejects(finish("extra", 0), { code: "busy" })
+  await finish("0", 2)
+  await write("extra")
+  await finish("0", 2)
+  await assert.rejects(finish("0", 1), { code: "invalid" })
+  await assert.rejects(write("0", 2), { code: "invalid" })
+  await assert.rejects(write("overflow"), { code: "busy" })
+  await assert.rejects(service.call("commit", { transferId }), { code: "invalid" })
+  await service.call("abort", { transferId })
+  assert.deepEqual(await readdir(directory), [])
+})
+
 test("staging rejects traversal, out-of-order writes and cleans cancellation", async context => {
   const { directory, service } = await fixture(context)
   const { transferId } = (await service.call("begin", { directory, name: "folder", kind: "directory", conflict: "ask" })).value

@@ -6,12 +6,13 @@ import { FILE_CHUNK_BYTES, type FileConflict, type FileKind, type FileMethods } 
 import { fileIdleLease, type FileIdleLease, type FileIdleOptions } from "./idle.ts"
 import { directoryPath, exists, fileError, text, uploadPath, whole } from "./paths.ts"
 
-interface UploadFile { handle?: FileHandle; bytes: number; finished: boolean }
+interface UploadFile { handle?: FileHandle; bytes: number }
 interface Upload {
   owner?: string
   stagingIdentity: BigIntStats
   directory: string; name: string; kind: FileKind; conflict: FileConflict
   staging: string; root: string; files: Map<string, UploadFile>; directories: Set<string>
+  openHandles: Set<FileHandle>
   idle: FileIdleLease
 }
 
@@ -109,7 +110,7 @@ export class FileUploads {
     const transferId = randomUUID()
     const upload: Upload = {
       owner, directory, name, kind: params.kind, conflict: params.conflict, staging, stagingIdentity, root,
-      files: new Map(), directories: new Set([""]),
+      files: new Map(), directories: new Set([""]), openHandles: new Set(),
       idle: fileIdleLease(this.#idle, () => this.abort({ transferId }, owner)),
     }
     this.#uploads.set(transferId, upload)
@@ -149,8 +150,10 @@ export class FileUploads {
     if (!upload.directories.has(parent)) throw fileError("Create the parent directory first", "invalid")
     let file = upload.files.get(key)
     if (!file) {
-      if ([...upload.files.values()].filter(value => value.handle).length >= 64) throw fileError("Finish open files before starting more", "busy")
-      file = { handle: await open(path, "wx", 0o600), bytes: 0, finished: false }
+      if (upload.openHandles.size >= 64) throw fileError("Finish open files before starting more", "busy")
+      const handle = await open(path, "wx", 0o600)
+      upload.openHandles.add(handle)
+      file = { handle, bytes: 0 }
       upload.files.set(key, file)
     }
     return file
@@ -161,7 +164,7 @@ export class FileUploads {
     const offset = whole(params.offset, "write offset")
     if (!data || data.byteLength > FILE_CHUNK_BYTES) throw fileError("Invalid file chunk size", "invalid")
     const file = await this.#file(upload, params.path)
-    if (file.finished || !file.handle) throw fileError("File has already finished", "invalid")
+    if (!file.handle) throw fileError("File has already finished", "invalid")
     if (offset !== file.bytes || !Number.isSafeInteger(offset + data.byteLength)) throw fileError("File chunk has an unexpected offset", "invalid")
     let written = 0
     while (written < data.byteLength) {
@@ -178,15 +181,16 @@ export class FileUploads {
     const upload = this.#get(params.transferId, owner)
     const file = await this.#file(upload, params.path)
     if (file.bytes !== size) throw fileError("File size does not match received data", "invalid")
-    await file.handle?.close()
+    if (!file.handle) return null
+    await file.handle.close()
+    upload.openHandles.delete(file.handle)
     file.handle = undefined
-    file.finished = true
     return null
   }
 
   async commit(params: FileMethods["commit"]["params"], owner?: string): Promise<FileMethods["commit"]["result"]> {
     const upload = this.#get(params.transferId, owner)
-    if ((upload.kind === "file" && !upload.files.has("")) || [...upload.files.values()].some(file => !file.finished)) {
+    if ((upload.kind === "file" && !upload.files.has("")) || upload.openHandles.size) {
       throw fileError("Finish all files before completing the transfer", "invalid")
     }
     let path = join(upload.directory, upload.name)
@@ -241,7 +245,7 @@ export class FileUploads {
     if (!upload || upload.owner !== owner) return null
     this.#uploads.delete(id)
     upload.idle.disarm()
-    await Promise.all([...upload.files.values()].map(file => file.handle?.close()))
+    await Promise.all(Array.from(upload.openHandles, handle => handle.close()))
     await rm(upload.staging, { recursive: true, force: true })
     return null
   }
