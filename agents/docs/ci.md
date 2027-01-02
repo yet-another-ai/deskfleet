@@ -208,33 +208,41 @@ DEB/RPM validation also runs after packaging builds in `ci.yml`.
   invariants, runs `cargo clippy --target aarch64-unknown-linux-ohos`, and
   verifies the Debug HAP build with Hvigor; `Build (ohos-arm64)` compiles the
   release viewer library and uploads the Release HAP as `deskfleet-ohos`.
+- `.github/actions/setup-apple-cross/action.yml` wraps pinned
+  `ShintoKosei/apple-cross-action` on Linux runners to stage Apple macOS and
+  synthesized iOS SDKs, Clang + `ld64.lld` cross-compilation wrappers, the
+  matching Linux Swift 6 toolchain with Darwin Swift SDK bundles, `lipo`, and
+  `rcodesign` without requiring hosted macOS runners or macOS Keychain access.
 
 The build matrix covers Linux x64/arm64, macOS arm64/x64, and Windows x64.
-Both macOS jobs run independently on Apple Silicon (`xcode-27`). The target
-comes from `DESKFLEET_BUILD_PLATFORM`, so each job keeps its own artifacts,
-source maps and updater metadata. The Intel job retains a 90-minute budget.
+Both macOS packaging jobs (`macos-arm64` and `macos-x64`) cross-compile and
+package on `ubuntu-24.04` using `.github/actions/setup-apple-cross`. The target
+comes from `DESKFLEET_BUILD_PLATFORM`, so each job keeps its own Cargo cache
+role, artifacts, source maps, and updater metadata.
 
-For `macos-x64`, the workspace install includes arm64 tooling and x64 optional
-dependencies. `mise run build:macos-x64` compiles the server, Node addon and
-native UI for `x86_64-apple-darwin`. The Rust build targets macOS 11 to match
-arm64 and avoid the older CoreMedia redirect to `@rpath/libswiftCoreMedia.dylib`.
-Without `DESKFLEET_BUILD_PLATFORM`, the task still builds just the server
-and daemon. Bun embeds the target addon, and Electron's main bundle includes
-the same file. The Intel job skips Web compilation because Linux x64 supplies
-the published Web bundle.
-
-Use a clean checkout for the Intel job. The first Electron install selects
-x64 for the pre-package DSH smoke test. Under Rosetta, DSH command probes
-allow 90 seconds each. ACP initialization and session creation share a
-300-second deadline (30 seconds on native hosts). After stdin closes, the
-smoke test allows 30 seconds for a clean exit under Rosetta and 10 seconds
-on native hosts. Both exceed DSH's own five-second disposal timer.
-The offline DSH deploy selects x64 prebuilds and restores the PTY helper's
-executable bit without running host install scripts. Both unsigned and
-signed packaging target x64 explicitly.
-Before upload, `lipo` checks the server, daemon, Electron executable, addon,
-AUV, native UI and Share Extension. Rosetta runs the server help, standalone
-daemon smoke test, packaged addon and packaged DSH checks.
+For `macos-arm64` and `macos-x64`, the workspace install includes host Linux
+tooling alongside Darwin `arm64`/`x64` optional dependencies. `mise run build:macos-arm64`
+and `mise run build:macos-x64` cross-compile the server, Node addon, and native
+UI for `aarch64-apple-darwin` and `x86_64-apple-darwin` (targeting macOS 11 so
+CoreMedia links directly instead of redirecting to `@rpath/libswiftCoreMedia.dylib`),
+then compile and ad-hoc sign the standalone Bun daemon (`--target=bun-darwin-arm64`
+or `--target=bun-darwin-x64-baseline`). Both cross-builds skip Web compilation
+because Linux x64 supplies the published Web bundle and Web source maps.
+Offline DSH deployment (`packages/dsh-runtime/stage.ts`) selects Darwin prebuilds
+(`--os=darwin --cpu=arm64` or `--cpu=x64 --ignore-scripts`), restores the PTY
+helper's executable bit, and verifies the staged Mach-O slices with `lipo`.
+`scripts/package-macos-desktop.ts` runs `electron-builder` in unpacked macOS
+directory mode (`afterPack` rewrites Electron's Mach-O `LC_UUID`s and stages the
+cross-compiled `DeskFleetShare.appex`), embeds inherited V8 JIT entitlements on
+Electron Helper bundles, signs all nested Mach-O slices bottom-up and builds the
+UDIF UDZO `.dmg` with `apple-cross package` (submitting to Apple Notary Service
+and stapling both the `.dmg` and `deskfleet.app` in production releases), packs
+the symlink-preserving updater/Nix `.zip`, generates `.blockmap` files and
+`latest-mac.yml`, and statically verifies every Mach-O slice, `@rpath` linkage,
+signature, and embedded entitlements slot (`deskfleet.app`, Electron helpers,
+and `DeskFleetShare.appex`). Runtime macOS unit tests remain in `Tests (macOS arm64)`
+(`test.yml`), and `nix.yml` verifies `codesign --verify --deep --strict` on macOS
+during tagged releases.
 
 Each server/daemon archive, such as
 `deskfleet-macos-x64.tar.gz`, contains `deskfleet-server` and `deskfleet-daemon`
@@ -337,7 +345,8 @@ Git tag, such as `deskfleet@v0.2.1`; no release variable needs configuring.
 Tagged builds generate hidden source maps and upload them after compilation,
 before packaging. The Web distribution is `web` and desktop uses the matrix platform.
 Upload validates the desktop main and renderer maps on every platform and the Web
-maps on every platform except Intel macOS. It waits for processing and fails the
+maps on native server/Web platforms (cross-built macOS targets upload desktop maps
+only, reusing Linux x64's Web maps). It waits for processing and fails the
 release if reporting is configured but credentials/maps are missing or delivery
 fails. Maps are removed from the public Web output. See [error reporting](error-reporting.md#source-maps).
 
@@ -374,10 +383,11 @@ without those credentials. The explicit `signed_ios` manual Build option binds
 only the iOS job to `production`. Windows installers are unsigned in this initial
 pipeline.
 
-Signed macOS builds use the desktop `package` script with the release overlay,
-so the native viewer is built and staged before electron-builder bundles and
-signs it. Keep this shared packaging entry point for both signed and unsigned
-installers.
+Signed and unsigned macOS builds share `scripts/package-macos-desktop.ts`, which
+stages `auv`, `deskfleet-native-ui`, and `DeskFleetShare.appex` through
+`package:dir`, signs (and notarizes/staples in production releases) via
+`apple-cross package` and `rcodesign`, and emits the `.dmg`, `.zip`, `.blockmap`,
+and `latest-mac.yml` artifacts.
 
 macOS packaging rewrites the main and helper executables' Mach-O build UUIDs
 before signing, giving each DeskFleet executable its own identity instead of
@@ -490,40 +500,50 @@ The server uses a separate [APNs token signing key](../../apps/server/README.md#
 for sending notifications. The App ID's APNs SSL certificate field can stay
 empty with this authentication method.
 
-The signing preparation step imports the P12 into a temporary keychain, then
-`scripts/prepare-ios-signing.ts` downloads the named profiles through read-only
-App Store Connect API calls. Before compiling, it validates the usable
-Distribution identity, certificate and profile expiry, Team, Bundle IDs,
-certificate binding, and App Group. Profile UUIDs and the signing certificate's
-fingerprint are derived from the validated materials. A Developer **Team** key
-can perform this preparation; the CI never creates or repairs certificates or
+The signing preparation step stages the P12 and App Store Connect API key in
+`$RUNNER_TEMP` without a macOS Keychain, then `scripts/prepare-ios-signing.ts`
+validates the PKCS#12 Apple Distribution certificate and matching private key
+with OpenSSL and `node:crypto` and downloads the named profiles through read-only
+App Store Connect API calls. Before compiling, it verifies each profile's CMS
+signature structure, certificate and profile expiry, Team, Bundle IDs,
+certificate binding, and App Group, exporting a normalized single-identity P12
+and the three validated `.mobileprovision` paths. A Developer **Team** key can
+perform this preparation; the CI never creates or repairs certificates or
 profiles. Renew the distribution certificate and regenerate its profiles when
 they expire, are revoked, or the required entitlements change.
 
-`scripts/package-ios-release.ts` explicitly uses manual distribution signing for
-both archive and export. Profiles apply only to their owning application targets,
-not SwiftPM libraries. Xcode receives no API credentials or permission to create
-signing assets. Local Debug signing remains automatic, while ordinary CI builds
-without signing. iOS simulator tests, device archives, and TestFlight uploads all
-select Xcode 27.2 on the `xcode-27` runner. The app and its broadcast extension
-build with the iOS 27.2 SDK and target iOS 16 or later.
-Credentials and the installed profiles are removed even when a step fails.
-Failed builds retain the archive result bundle and build/export logs in the
-`deskfleet-ios-diagnostics` artifact for seven days; private keys, keychains,
-downloaded profiles, and the archive itself are not uploaded there.
+`Tests (iOS)`, `Build (ios-arm64)`, and `Publish to TestFlight` all run on
+`ubuntu-24.04` Linux runners (matching the Ubuntu 24.04 Swift 6 toolchain
+staged by `setup-apple-cross`). `Tests (iOS)` and `Build (ios-arm64)` stage the
+synthesized `iPhoneOS.sdk` (targeting iOS 16 or later), Clang/`ld64.lld` iOS
+wrappers, Swift 6, and `rcodesign` via `.github/actions/setup-apple-cross`.
+`scripts/package-ios-release.ts` compiles `App.xcodeproj` (`App`,
+`BroadcastUpload`, `ShareExtension`, `CapApp-SPM`, and
+`DeskfleetDesktopViewerFFI.xcframework`) with `apple-cross build-xcodeproj`.
+For signed builds, it embeds each target's `.mobileprovision`, aligns each
+target's entitlements against its profile (upgrading `aps-environment` to
+`production` for the main app), signs bottom-up with `rcodesign` using scoped
+per-extension entitlements, verifies every bundle's Mach-O linkage, signature,
+and embedded `CSSLOT_ENTITLEMENTS` slot with `apple-cross verify`, and packs
+`App.ipa` + `release.json`. Local macOS builds retain the `xcodebuild` path when
+`DESKFLEET_APPLE_CROSS` is not set. Credentials and downloaded profiles are
+removed in an `always()` step even when a build fails; failed builds upload only
+`apps/web/ios/App/diagnostics/` as `deskfleet-ios-diagnostics` for seven days.
 
 The `deskfleet-ios` artifact contains `App.ipa` and `release.json`, which records
 the Bundle ID, marketing version, and build number. CI assigns the build number
-from its run number and attempt, using the same value in the app and extension.
+from its run number and attempt, using the same value in the app and extensions.
 The first tagged release with this numbering scheme must use a new marketing
 version; an already-uploaded version may have a higher legacy build number.
 An upload retry uses the artifact's existing version rather than allocating a
 new build number. `scripts/publish-ios-release.ts` checks Apple's upload records
 before sending the IPA: completed uploads are reused, processing uploads are
-polled, and failed uploads report Apple's error. Transmission errors also check
-the upload state before reporting failure. The job succeeds only after Apple
-finishes processing; a processing timeout can be retried without rebuilding.
-This publishes to TestFlight and does not submit the app for App Review.
+polled, and failed uploads report Apple's error. New deliveries delegate to
+`apple-cross upload-testflight` (`v1/buildUploads` over HTTPS, requiring no
+`xcrun altool` or macOS runner). Transmission errors also check the upload state
+before reporting failure. The job succeeds only after Apple finishes processing;
+a processing timeout can be retried without rebuilding. This publishes to
+TestFlight and does not submit the app for App Review.
 
 The main app's `apps/web/ios/App/App/Info.plist` sets
 `ITSAppUsesNonExemptEncryption` to Boolean `false`, declaring that the app uses
@@ -1013,24 +1033,25 @@ Local builds retain their normal target paths.
 | Role | Jobs | Saves |
 | --- | --- | --- |
 | `test` | Tests on each platform; Static checks and PostgreSQL restore Linux's entry | Tests only |
-| `release` | Native Build | Main Linux x64 smoke builds |
-| `release-intel` | Intel cross-build on Darwin arm64 | Scheduled Intel macOS builds |
+| `release` | Native Linux/Windows Build | Main Linux x64 smoke builds |
+| `release-macos-arm64` | Apple Silicon macOS cross-build on Linux x64 | Scheduled macOS arm64 builds |
+| `release-macos-x64` | Intel macOS cross-build on Linux x64 | Scheduled Intel macOS builds |
 
 The steady-state budget is 7 GiB. This leaves about 3 GiB for overlapping
-uploads. After removing superseded entries, cleanup evicts the scheduled
-Intel release cache first, then Linux release, then the least recently used
-platform tests. Other active tools count toward the budget. Budget eviction
-only targets DeskFleet Cargo entries. Concurrent uploads may temporarily
-exceed the budget.
+uploads. After removing superseded entries and retired Darwin release caches,
+cleanup evicts the scheduled `release-macos-x64` cache first, then other
+`release-*` caches, then the least recently used platform tests. Other active
+tools count toward the budget. Budget eviction only targets DeskFleet Cargo
+entries. Concurrent uploads may temporarily exceed the budget.
 
 Preflight and tagged production builds use fresh Cargo directories. The Rust
 cache action saves compiled dependencies after a failed test as well. Per-crate
 sccache entries previously filled the quota and evicted Cargo target caches.
 
-iOS CI sets `DESKFLEET_IOS_TARGETS` so `scripts/build-ios-viewer.ts` compiles
-only the slice required by each job (`aarch64-apple-ios-sim` in `Tests (iOS)`,
-`aarch64-apple-ios` in `Build (ios-arm64)` and `mise run ios:build`), while
-default local `cap sync ios` continues staging both slices.
+iOS CI sets `DESKFLEET_IOS_TARGETS=aarch64-apple-ios` in both `Tests (iOS)` and
+`Build (ios-arm64)` so `scripts/build-ios-viewer.ts` cross-compiles only the
+arm64 device slice linked by `apple-cross build-xcodeproj`, while default local
+`cap sync ios` on macOS continues staging both device and simulator slices.
 
 Each job installs its locked mise tools and workspace packages directly. In
 CI, mise can download the pinned Cargo Shear release binary. Cargo downloads

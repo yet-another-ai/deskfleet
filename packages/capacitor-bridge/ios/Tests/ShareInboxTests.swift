@@ -21,7 +21,8 @@ final class ShareInboxTests: XCTestCase {
         addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
         ShareInboxStore.appendShareTargetFiles([["uri": "file:///inbox/a/1", "name": "one.txt", "mimeType": "text/plain"]], to: defaults)
         ShareInboxStore.appendShareTargetFiles([["uri": "file:///inbox/b/2", "name": "two.pdf", "mimeType": "application/pdf"]], to: defaults)
-        let files = try XCTUnwrap(defaults.dictionary(forKey: ShareInboxStore.userDefaultsKey)?["files"] as? [[String: Any]])
+        let rawFiles = defaults.dictionary(forKey: ShareInboxStore.userDefaultsKey)?["files"]
+        let files = try XCTUnwrap((rawFiles as? [[String: Any]]) ?? (rawFiles as? [Any])?.compactMap { $0 as? [String: Any] })
         XCTAssertEqual(files.compactMap { $0["name"] as? String }, ["one.txt", "two.pdf"])
     }
 

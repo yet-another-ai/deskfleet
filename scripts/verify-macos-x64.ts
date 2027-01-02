@@ -1,26 +1,38 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { readFileSync } from "node:fs"
+import { existsSync, readFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 
 type Run = (file: string, args: string[], options: { encoding: "utf8"; env?: NodeJS.ProcessEnv; timeout?: number }) => string
 
-/** Check the shipped files, including native helpers staged independently of Electron. */
-export function verifyMacosX64(contents: string, version: string, run: Run = execFileSync): void {
-  const electron = join(contents, "MacOS/deskfleet")
-  const addon = join(contents, "Resources/app.asar.unpacked/out/main/deskfleet.node")
-  for (const file of [
-    electron,
-    addon,
+export function verifyMacosDesktopContents(
+  contents: string,
+  expectedSlice: "arm64" | "x86_64",
+  lipoArchs: (command: [string, ...string[]]) => string = cmd => execFileSync(cmd[0], cmd.slice(1), { encoding: "utf8" }).trim(),
+): void {
+  const cpu = expectedSlice === "x86_64" ? "x64" : "arm64"
+  const files = [
+    join(contents, "MacOS/deskfleet"),
+    join(contents, "Resources/app.asar.unpacked/out/main/deskfleet.node"),
     join(contents, "MacOS/auv"),
     join(contents, "Resources/native/deskfleet-native-ui"),
     join(contents, "PlugIns/DeskFleetShare.appex/Contents/MacOS/DeskFleetShare"),
-  ]) {
-    const archs = run("lipo", ["-archs", file], { encoding: "utf8" }).trim()
-    assert.ok(archs.split(/\s+/u).includes("x86_64"), `Missing x86_64 slice in ${file} (found ${archs})`)
+    ...[
+      join(contents, `Resources/dsh/node_modules/node-pty/prebuilds/darwin-${cpu}/pty.node`),
+      join(contents, `Resources/dsh/node_modules/node-pty/prebuilds/darwin-${cpu}/spawn-helper`),
+    ].filter(existsSync),
+  ]
+  for (const file of files) {
+    const archs = lipoArchs(["lipo", "-archs", file]).trim()
+    assert.ok(archs.split(/\s+/u).includes(expectedSlice), `Missing ${expectedSlice} slice in ${file} (found ${archs})`)
   }
+}
 
-  // Exercise the unpacked addon in the packaged x64 Electron process under Rosetta.
+/** Check the shipped files, including native helpers staged independently of Electron. */
+export function verifyMacosX64(contents: string, version: string, run: Run = execFileSync): void {
+  verifyMacosDesktopContents(contents, "x86_64", cmd => run(cmd[0], cmd.slice(1), { encoding: "utf8" }))
+  const electron = join(contents, "MacOS/deskfleet")
+  const addon = join(contents, "Resources/app.asar.unpacked/out/main/deskfleet.node")
   const info = run("arch", ["-x86_64", electron, "-e", `
     const addon = { exports: {} }
     process.dlopen(addon, process.argv[1])

@@ -1,21 +1,25 @@
-import { readFileSync } from "node:fs"
+import { existsSync, readFileSync } from "node:fs"
 import { readFile } from "node:fs/promises"
 import { resolve } from "node:path"
 import { defineConfig } from "vite"
 import { nodeBuiltins } from "./build/node-builtins.ts"
-import { macIntel } from "./build/target.ts"
+import { macArm64, macCross, macIntel } from "./build/target.ts"
 
 export default defineConfig({
   define: { __DESKFLEET_ADHD_SKILL__: JSON.stringify(readFileSync(resolve(import.meta.dirname, "../../.agents/skills/i-have-adhd/SKILL.md"), "utf8")) },
   plugins: [{
     name: "deskfleet-native-addon",
     async generateBundle() {
+      const arm64CrossAddon = resolve(import.meta.dirname, "../daemon/dist/macos-arm64/deskfleet.node")
+      const addonPath = macIntel
+        ? resolve(import.meta.dirname, "../daemon/dist/macos-x64/deskfleet.node")
+        : macArm64 && (macCross || existsSync(arm64CrossAddon))
+          ? arm64CrossAddon
+          : resolve(import.meta.dirname, "../../crates/node/deskfleet.node")
       this.emitFile({
         type: "asset",
         fileName: "deskfleet.node",
-        source: await readFile(resolve(import.meta.dirname, macIntel
-          ? "../daemon/dist/macos-x64/deskfleet.node"
-          : "../../crates/node/deskfleet.node")),
+        source: await readFile(addonPath),
       })
     },
   }],

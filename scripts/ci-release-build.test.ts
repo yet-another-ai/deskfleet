@@ -7,34 +7,57 @@ import test, { type TestContext } from "node:test"
 import { runInNewContext } from "node:vm"
 import { parse } from "yaml"
 
-test("both macOS targets build once on Apple Silicon and package the requested architecture", () => {
+test("both macOS targets cross-compile and package on Linux without running Linux container steps", () => {
   const workflow = parse(readFileSync(new URL("../.github/workflows/build.yml", import.meta.url), "utf8"))
   const job = workflow.jobs.package
-  type Step = { if?: string; run?: string; id?: string; with?: Record<string, string> }
+  type Step = { name?: string; if?: string; run?: string; id?: string; uses?: string; with?: Record<string, string> }
   const steps: Step[] = job.steps
-  for (const platform of ["macos-arm64", "macos-x64"]) {
-    const intel = platform === "macos-x64"
+  for (const platform of ["macos-arm64", "macos-x64"] as const) {
     for (const production_release of [false, true]) {
-      const context = { inputs: { production_release }, matrix: { platform }, runner: { os: "macOS" }, fromJSON: JSON.parse }
-      const expand = (value: string) => value.replace(/\$\{\{ (.+?) \}\}/gu, (_, expr) => runInNewContext(expr, context))
+      const context = {
+        inputs: { production_release, run_super_agent: true, smoke_build: false },
+        matrix: { platform },
+        runner: { os: "Linux" },
+        startsWith: (value: string, prefix: string) => String(value).startsWith(prefix),
+        failure: () => false,
+        always: () => true,
+        fromJSON: JSON.parse,
+      }
+      const expand = (value: string) => value.replace(/\$\{\{ (.+?) \}\}/gu, (_, expr) => String(runInNewContext(expr, context)))
+      const evalIf = (raw: string | undefined): boolean => {
+        if (!raw) return true
+        const trimmed = raw.trim()
+        const expr = trimmed.startsWith("${{") && trimmed.endsWith("}}")
+          ? trimmed.slice(3, -2).trim()
+          : trimmed.replace(/\$\{\{ (.+?) \}\}/gu, (_, inner) => `(${inner})`)
+        return Boolean(runInNewContext(expr, context))
+      }
+
+      assert.equal(expand(job["runs-on"]), "ubuntu-24.04")
+      assert.equal(expand(job.env.DESKFLEET_BUILD_PLATFORM), platform)
+
+      const appleCrossStep = steps.find(s => s.uses === "./.github/actions/setup-apple-cross")
+      assert.ok(appleCrossStep && evalIf(appleCrossStep.if))
+
+      const setupBuild = steps.find(s => s.id === "setup_build")!
+      assert.equal(expand(setupBuild.with!["rust-cache"]!), production_release ? "" : `release-${platform}`)
+      assert.equal(expand(setupBuild.with!["install-native-deps"]!), "false")
+
+      const activeNames = steps.filter(s => evalIf(s.if)).map(s => s.name).filter(Boolean)
+      assert.equal(activeNames.includes("Verify the Linux server and Web image"), false)
+      assert.equal(activeNames.includes("Build the Super Agent image with Nix"), false)
+      assert.equal(activeNames.includes("Verify the standalone daemon"), false)
+      assert.equal(activeNames.includes("Verify packaged DeepSeek Harness"), false)
+
       const commands = steps.flatMap(step => {
-        if (!step.run || !/mise run |mise exec -- pnpm |verify-macos-x64/u.test(step.run)) return []
-        if (step.if && !runInNewContext(expand(step.if), context)) return []
+        if (!step.run || !/mise run |mise exec -- pnpm |package-macos-desktop/u.test(step.run)) return []
+        if (!evalIf(step.if)) return []
         return [expand(step.run).trim()]
       })
-      assert.equal(expand(job["runs-on"]), "xcode-27")
-      assert.equal(expand(job.env.DESKFLEET_BUILD_PLATFORM), platform)
-      const cache = steps.find(s => s.id === "setup_build")!.with!["rust-cache"]
-      assert.equal(expand(cache), production_release ? "" : intel ? "release-intel" : "release")
-      const build = intel ? "build:macos-x64" : production_release ? "build" : "ci:build"
-      assert.match(commands[0], new RegExp(`mise run ${build}$`))
-      assert.deepEqual(commands.slice(1), [
-        ...(intel || production_release ? ["mise exec -- pnpm --filter @deskfleet/desktop build"] : []),
-        "mise exec -- pnpm --filter @deskfleet/desktop run package" +
-          (production_release ? " --config electron-builder.release.yml" : "") + (intel ? " --mac --x64" : ""),
-        "mise run daemon:smoke" + (intel ? " macos-x64" : ""),
-        ...(intel ? ["mise exec -- node scripts/verify-macos-x64.ts"] : []),
-        "mise run desktop:smoke-packaged-dsh",
+      assert.deepEqual(commands, [
+        `mise run build:${platform}`,
+        "mise exec -- pnpm --filter @deskfleet/desktop build",
+        `mise exec -- node scripts/package-macos-desktop.ts ${platform}${production_release ? " --release" : ""}`,
       ])
     }
   }

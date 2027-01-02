@@ -5,7 +5,14 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
-import { decodeProfile, selectProfile, validateProfile, type ProfileResource, type SigningProfile } from "./prepare-ios-signing.ts"
+import {
+  decodeProfile,
+  distributionIdentitiesFromP12,
+  selectProfile,
+  validateProfile,
+  type ProfileResource,
+  type SigningProfile,
+} from "./prepare-ios-signing.ts"
 
 const team = "TEAM123456"
 const bundle = "ai.yetanother.deskfleet"
@@ -59,13 +66,24 @@ test("profile selection requires one existing active App Store profile", () => {
   assert.throws(() => selectProfile([{ ...resource, attributes: { ...resource.attributes, profileType: "IOS_APP_DEVELOPMENT" } }], "release"), /found 0/)
 })
 
-test("macOS decodes CMS profile certificates, dates, and App Group entitlements", { skip: process.platform !== "darwin" }, context => {
+test("cross-platform OpenSSL decodes CMS profile certificates, dates, App Group entitlements, and PKCS#12 identities", context => {
   const directory = mkdtempSync(join(tmpdir(), "deskfleet-profile-test-"))
   context.after(() => rmSync(directory, { recursive: true, force: true }))
   const key = join(directory, "fixture.key")
   const certificate = join(directory, "fixture.pem")
+  const p12 = join(directory, "fixture.p12")
   execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", certificate, "-days", "1", "-subj", `/CN=Apple Distribution: Fixture/OU=${team}`], { stdio: "pipe" })
+  execFileSync("openssl", [
+    "pkcs12", "-export", "-in", certificate, "-inkey", key,
+    "-certpbe", "AES-256-CBC", "-keypbe", "AES-256-CBC", "-macalg", "SHA256",
+    "-passout", "pass:fixture-pass", "-out", p12,
+  ], { stdio: "pipe" })
   const cert = new X509Certificate(readFileSync(certificate))
+  const identity = cert.fingerprint.replaceAll(":", "")
+  const identities = distributionIdentitiesFromP12(p12, "fixture-pass", team)
+  assert.deepEqual([...identities], [identity])
+  assert.throws(() => distributionIdentitiesFromP12(p12, "fixture-pass", "WRONGTEAM"), /IOS_DIST_CERT_P12 must contain/)
+
   const plist = join(directory, "profile.plist")
   const cms = join(directory, "profile.mobileprovision")
   writeFileSync(plist, `<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>
@@ -79,7 +97,6 @@ test("macOS decodes CMS profile certificates, dates, and App Group entitlements"
 </dict></plist>`)
   execFileSync("openssl", ["smime", "-sign", "-in", plist, "-out", cms, "-signer", certificate, "-inkey", key, "-outform", "DER", "-nodetach"], { stdio: "pipe" })
   const decoded = decodeProfile(cms)
-  const identity = cert.fingerprint.replaceAll(":", "")
   assert.equal(decoded.certificateSHA1, identity)
-  assert.doesNotThrow(() => validateProfile(decoded, bundle, team, new Set([identity]), now))
+  assert.doesNotThrow(() => validateProfile(decoded, bundle, team, identities, now))
 })

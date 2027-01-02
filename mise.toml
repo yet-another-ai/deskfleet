@@ -24,8 +24,8 @@ _.file = ".config/build-env/{{ os() }}.toml"
 
 [tasks.install]
 description = "Install the locked TypeScript workspace dependencies"
-# The cross-build runs native arm64 tools and stages x64 optional packages offline.
-run = "pnpm install --frozen-lockfile{% if env.DESKFLEET_BUILD_PLATFORM | default(value='') == 'macos-x64' %} --cpu=arm64,x64{% endif %}"
+# Cross-builds run host tools and stage Darwin optional packages offline.
+run = "pnpm install --frozen-lockfile{% if env.DESKFLEET_BUILD_PLATFORM | default(value='') in ['macos-arm64', 'macos-x64'] %} --os={% if os() == 'linux' %}linux,{% endif %}darwin --cpu=arm64,x64{% endif %}"
 
 [tasks."skills:install"]
 description = "Restore the pinned, repository-local agent skills"
@@ -149,14 +149,25 @@ description = "Build the release server and standalone daemon"
 depends = ["rust:release", "web:build"]
 run = "node scripts/build-daemon.ts"
 
-[tasks."build:macos-x64"]
-description = "Cross-compile the Intel macOS server and standalone daemon on Apple Silicon"
-# Match the arm64 deployment floor. With rustc's Intel default (10.12), Xcode 27
-# redirects CoreMedia to @rpath/libswiftCoreMedia.dylib, which Bun cannot load.
+[tasks."build:macos-arm64"]
+description = "Cross-compile the Apple Silicon macOS server and standalone daemon"
 env = { MACOSX_DEPLOYMENT_TARGET = "11.0" }
 depends = ["install"]
 run = [
-  'test "$(uname -sm)" = "Darwin arm64"',
+  "rustup target add aarch64-apple-darwin",
+  "cargo build --release --locked --target aarch64-apple-darwin --target-dir target -p deskfleet-node -p deskfleet-server{% if env.DESKFLEET_BUILD_PLATFORM | default(value='') == 'macos-arm64' %} -p deskfleet-native-ui{% endif %}",
+  "mkdir -p apps/daemon/dist/macos-arm64",
+  "cp target/aarch64-apple-darwin/release/libdeskfleet_node.dylib apps/daemon/dist/macos-arm64/deskfleet.node",
+  "node scripts/build-daemon.ts macos-arm64",
+]
+
+[tasks."build:macos-x64"]
+description = "Cross-compile the Intel macOS server and standalone daemon"
+# Match the arm64 deployment floor. With rustc's Intel default (10.12), newer SDKs
+# redirect CoreMedia to @rpath/libswiftCoreMedia.dylib, which Bun cannot load.
+env = { MACOSX_DEPLOYMENT_TARGET = "11.0" }
+depends = ["install"]
+run = [
   "rustup target add x86_64-apple-darwin",
   # Headless-only builds do not require the desktop Metal toolchain.
   "cargo build --release --locked --target x86_64-apple-darwin --target-dir target -p deskfleet-node -p deskfleet-server{% if env.DESKFLEET_BUILD_PLATFORM | default(value='') == 'macos-x64' %} -p deskfleet-native-ui{% endif %}",
@@ -300,12 +311,12 @@ depends = ["web:build"]
 run = "pnpm --filter @deskfleet/web exec cap sync ios"
 
 [tasks."ios:test"]
-description = "Sync Capacitor iOS, test native iOS bridge helpers, and verify the iOS Simulator build"
+description = "Sync Capacitor iOS, test native iOS bridge helpers, and verify the iOS build"
 depends = ["ios:sync"]
 dir = "apps/web/ios/App"
 run = [
   "node ../../../../packages/capacitor-bridge/ios/Tests/run.ts",
-  "xcodebuild -project App.xcodeproj -scheme App -destination 'generic/platform=iOS Simulator' -configuration Debug ARCHS=arm64 ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO build",
+  "node ../../../../scripts/package-ios-release.ts --verify-debug",
 ]
 
 [tasks."ios:build"]

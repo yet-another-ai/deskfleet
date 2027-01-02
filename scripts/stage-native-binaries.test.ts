@@ -7,25 +7,29 @@ import test from "node:test"
 import { pathToFileURL } from "node:url"
 
 const stages = [
-  ...["linux", "darwin", "win32", "macos-x64"].map(target => ({
-    script: "stage-native-ui.ts", platform: target === "macos-x64" ? "darwin" : target, output: "native",
-    cross: target === "macos-x64",
+  ...["linux", "darwin", "win32", "macos-x64", "macos-arm64"].map(target => ({
+    script: "stage-native-ui.ts",
+    platform: target === "macos-x64" ? "darwin" : target === "macos-arm64" ? "linux" : target,
+    output: "native",
+    crossTarget: target === "macos-x64" ? "macos-x64" : target === "macos-arm64" ? "macos-arm64" : undefined,
+    rustTarget: target === "macos-x64" ? "x86_64-apple-darwin" : target === "macos-arm64" ? "aarch64-apple-darwin" : "fixture-target",
     binaries: [target === "win32" ? "deskfleet-native-ui.exe" : "deskfleet-native-ui"],
   })),
   {
-    script: "stage-windows-service.ts", platform: "win32", output: "windows", cross: false,
+    script: "stage-windows-service.ts", platform: "win32", output: "windows",
+    crossTarget: undefined, rustTarget: "fixture-target",
     binaries: ["deskfleet-desktop-service.exe", "deskfleet-maintenance-service.exe"],
   },
 ]
 
 for (const stage of stages) {
   for (const mode of ["local", "prebuilt", "missing"] as const) {
-    const cross = stage.cross ? "macos-x64" : undefined
+    const cross = stage.crossTarget
     test(`${stage.script} on ${cross ?? stage.platform}: ${mode}`, context => {
       const root = mkdtempSync(join(tmpdir(), "deskfleet-native-staging-"))
       context.after(() => rmSync(root, { recursive: true, force: true }))
       const scripts = join(root, "apps/desktop/scripts")
-      const release = join(root, "target", cross ? "x86_64-apple-darwin" : "fixture-target", "release")
+      const release = join(root, "target", stage.rustTarget, "release")
       mkdirSync(scripts, { recursive: true })
       mkdirSync(release, { recursive: true })
       mkdirSync(join(root, "apps/desktop/build"), { recursive: true })
@@ -75,7 +79,7 @@ for (const stage of stages) {
       assert.equal(existsSync(calls), mode === "local")
       if (cross && mode === "local") {
         const cargo = JSON.parse(readFileSync(calls, "utf8"))
-        assert.deepEqual(cargo.args.slice(-2), ["--target", "x86_64-apple-darwin"])
+        assert.deepEqual(cargo.args.slice(-2), ["--target", stage.rustTarget])
         assert.equal(cargo.minOS, "11.0")
       }
     })

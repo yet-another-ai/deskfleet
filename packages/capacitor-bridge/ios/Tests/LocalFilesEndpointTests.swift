@@ -137,7 +137,8 @@ final class LocalFilesEndpointTests: XCTestCase {
         _ = try call("abort", ["transferId": id])
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: readOnly.path), ["keep.txt"])
         XCTAssertEqual(try String(contentsOf: readOnly.appendingPathComponent("keep.txt"), encoding: .utf8), "original")
-        XCTAssertEqual((try FileManager.default.attributesOfItem(atPath: readOnly.path)[.posixPermissions] as? NSNumber)?.intValue, 0o555)
+        let perms = try FileManager.default.attributesOfItem(atPath: readOnly.path)[.posixPermissions]
+        XCTAssertEqual((perms as? Int) ?? (perms as? UInt).map { Int($0) } ?? (perms as? NSNumber)?.intValue, 0o555)
     }
 
     func testUnreadableSelectionPreservesCurrentFolder() throws {

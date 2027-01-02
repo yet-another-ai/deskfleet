@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { execFileSync } from "node:child_process"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -6,6 +7,7 @@ import test, { type TestContext } from "node:test"
 import { iosRelease, packageIosRelease, runLoggedCommand } from "./package-ios-release.ts"
 
 const signing = {
+  DESKFLEET_APPLE_CROSS: "0",
   APPLE_TEAM_ID: "TESTTEAM01",
   DESKFLEET_IOS_SIGNING_IDENTITY: "A".repeat(40),
   DESKFLEET_IOS_APP_PROFILE_UUID: "11111111-1111-1111-1111-111111111111",
@@ -18,7 +20,7 @@ function fixture(context: TestContext) {
   context.after(() => rmSync(root, { recursive: true, force: true }))
   const app = join(root, "apps/web/ios/App")
   mkdirSync(app, { recursive: true })
-  return { root, app, env: { IOS_VERSION_NAME: "0.16.0-rc.1", GITHUB_RUN_NUMBER: "1234", GITHUB_RUN_ATTEMPT: "2" } }
+  return { root, app, env: { DESKFLEET_APPLE_CROSS: "0", IOS_VERSION_NAME: "0.16.0-rc.1", GITHUB_RUN_NUMBER: "1234", GITHUB_RUN_ATTEMPT: "2" } }
 }
 
 test("iOS versions retain the marketing version and allocate a build once per workflow attempt", () => {
@@ -95,7 +97,7 @@ test("unsigned smoke archives need no signing settings and do not produce releas
 
 test("signed packaging rejects missing prepared settings before invoking Xcode", async context => {
   const { root, env } = fixture(context)
-  for (const name of Object.keys(signing)) {
+  for (const name of Object.keys(signing).filter(key => key !== "DESKFLEET_APPLE_CROSS")) {
     await assert.rejects(packageIosRelease(root, true, { ...env, ...signing, [name]: "" }, async () => {
       assert.fail("must reject before invoking Xcode")
     }), new RegExp(name))
@@ -161,4 +163,57 @@ test("only application Release targets bind manual profiles; Debug remains autom
     assert.doesNotMatch(debug, /PROVISIONING_PROFILE_SPECIFIER|DESKFLEET_IOS_SIGNING_IDENTITY/u)
   }
   assert.equal(project.match(/PROVISIONING_PROFILE_SPECIFIER/gu)?.length, 3)
+})
+
+test("Linux apple-cross packaging embeds all three profiles, upgrades aps-environment to production, and verifies entitlements", async context => {
+  const { root, app } = fixture(context)
+  for (const dir of ["App", "BroadcastUpload", "ShareExtension"]) mkdirSync(join(app, dir), { recursive: true })
+  for (const rel of ["App/App.entitlements", "BroadcastUpload/BroadcastUpload.entitlements", "ShareExtension/ShareExtension.entitlements"]) {
+    writeFileSync(join(app, rel), readFileSync(join(import.meta.dirname, "../apps/web/ios/App", rel)))
+  }
+  const p12Path = join(root, "fixture.p12")
+  writeFileSync(p12Path, "p12")
+  const makeProfile = (name: string, bundleId: string, push = false): string => {
+    const path = join(root, `${name}.mobileprovision`)
+    writeFileSync(path, `<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>
+<key>TeamIdentifier</key><array><string>TESTTEAM01</string></array>
+<key>Entitlements</key><dict>
+  <key>application-identifier</key><string>TESTTEAM01.${bundleId}</string>
+  <key>get-task-allow</key><false/>
+  ${push ? "<key>aps-environment</key><string>production</string>" : ""}
+  <key>com.apple.security.application-groups</key><array><string>group.ai.yetanother.deskfleet</string></array>
+</dict></dict></plist>`)
+    return path
+  }
+  const captured = new Map<string, Record<string, unknown>>()
+  await packageIosRelease(root, true, {
+    ...signing,
+    DESKFLEET_APPLE_CROSS: "1",
+    IOS_VERSION_NAME: "0.40.0",
+    DESKFLEET_IOS_SIGNING_P12_PATH: p12Path,
+    DESKFLEET_IOS_APP_PROFILE_PATH: makeProfile("app", "ai.yetanother.deskfleet", true),
+    DESKFLEET_IOS_BROADCAST_PROFILE_PATH: makeProfile("bcast", "ai.yetanother.deskfleet.BroadcastUpload"),
+    DESKFLEET_IOS_SHARE_PROFILE_PATH: makeProfile("share", "ai.yetanother.deskfleet.ShareExtension"),
+  }, async (command, args, _cwd, logPath) => {
+    writeFileSync(logPath, `${command}\n`)
+    if (command === "apple-cross" && args[0] === "build-xcodeproj") {
+      const outDir = args[args.indexOf("--output-dir") + 1]!
+      mkdirSync(join(outDir, "App.app/PlugIns/BroadcastUpload.appex"), { recursive: true })
+      mkdirSync(join(outDir, "App.app/PlugIns/ShareExtension.appex"), { recursive: true })
+      writeFileSync(join(outDir, "App.app/capacitor.config.json"), "{}")
+    } else if (command === "rcodesign" && args.includes("--entitlements-xml-file")) {
+      for (let i = 0; i < args.length; i++) {
+        if (args[i] !== "--entitlements-xml-file") continue
+        const spec = args[i + 1]!
+        const sep = spec.indexOf(".appex:")
+        const [scope, file] = sep !== -1 ? [spec.slice(0, sep + 6), spec.slice(sep + 7)] : ["main", spec]
+        captured.set(scope, JSON.parse(execFileSync("python3", ["-c", "import json,plistlib,sys;print(json.dumps(plistlib.loads(open(sys.argv[1],'rb').read())))", file], { encoding: "utf8" })))
+      }
+    } else if (command === "zip") {
+      writeFileSync(args[1]!, "ipa")
+    }
+  })
+  assert.equal(captured.get("main")?.["aps-environment"], "production")
+  assert.equal(captured.get("PlugIns/BroadcastUpload.appex")?.["application-identifier"], "TESTTEAM01.ai.yetanother.deskfleet.BroadcastUpload")
+  assert.equal(captured.get("PlugIns/ShareExtension.appex")?.["application-identifier"], "TESTTEAM01.ai.yetanother.deskfleet.ShareExtension")
 })

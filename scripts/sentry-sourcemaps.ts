@@ -29,8 +29,8 @@ export function uploadSourceMaps(root: string, platform: string, env: NodeJS.Pro
       if (!env[key]?.trim()) throw new Error(`Source-map upload requires ${key}`)
     }
     for (const group of groups) {
-      // Publish takes the Web bundle from Linux x64. Intel only needs its desktop maps.
-      if (platform === "macos-x64" && group.dist === "web") continue
+      // Publish takes the Web bundle from Linux x64. Cross-built macOS targets only need desktop maps.
+      if ((platform === "macos-x64" || (platform === "macos-arm64" && !group.maps.length)) && group.dist === "web") continue
       if (!group.maps.length) throw new Error(`No JavaScript source maps in ${group.directory}`)
       // v4 dropped --validate/--strict; upload already errors on empty pairs, and --wait
       // still waits for processing. Prefer the native `sourcemap` command (not the v3 alias).

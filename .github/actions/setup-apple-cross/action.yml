@@ -1,0 +1,166 @@
+name: Set up Apple cross-compilation toolchain
+description: Stage Apple macOS/iOS SDKs, Clang/ld64.lld wrappers, Swift 6, and rcodesign on Linux.
+
+inputs:
+  deployment-target:
+    description: MACOSX_DEPLOYMENT_TARGET version.
+    required: false
+    default: "12.0"
+  enable-ios:
+    description: Synthesize iPhoneOS.sdk and iPhoneSimulator.sdk and export iOS cross-compilers.
+    required: false
+    default: "false"
+  ios-deployment-target:
+    description: IPHONEOS_DEPLOYMENT_TARGET version when enable-ios is true.
+    required: false
+    default: "16.0"
+  install-swift:
+    description: Install the matching swift.org Linux toolchain and Darwin Swift SDK bundle.
+    required: false
+    default: "true"
+  install-codesign-shim:
+    description: Install a Linux codesign CLI shim backed by rcodesign.
+    required: false
+    default: "true"
+  skip-sdk:
+    description: Skip Apple SDK staging for sign/package/verify-only jobs.
+    required: false
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    - name: Reclaim unused Android SDK space on Linux
+      if: runner.os == 'Linux' && inputs.skip-sdk != 'true'
+      shell: bash
+      run: |
+        df -h /
+        avail_gb=$(df -BG --output=avail / | tail -n 1 | tr -dc '0-9')
+        if [[ -n "$avail_gb" && "$avail_gb" -lt 45 ]]; then
+          sudo rm -rf /usr/local/lib/android
+          df -h /
+        else
+          echo "Skipping Android SDK removal (${avail_gb}G free)."
+        fi
+
+    - name: Install LLVM 21 for iOS NEON intrinsics on Ubuntu 24.04
+      if: runner.os == 'Linux' && inputs.enable-ios == 'true' && inputs.skip-sdk != 'true'
+      shell: bash
+      run: |
+        if ! command -v clang-21 >/dev/null 2>&1 || ! command -v ld64.lld-21 >/dev/null 2>&1; then
+          codename="$(. /etc/os-release && echo "$VERSION_CODENAME")"
+          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo gpg --dearmor --yes -o /usr/share/keyrings/llvm-archive-keyring.gpg
+          echo "deb [signed-by=/usr/share/keyrings/llvm-archive-keyring.gpg] https://apt.llvm.org/${codename}/ llvm-toolchain-${codename}-21 main" \
+            | sudo tee /etc/apt/sources.list.d/llvm-21.list >/dev/null
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends clang-21 lld-21 llvm-21
+        fi
+
+    - name: Stage Apple cross-compilation toolchain
+      if: runner.os == 'Linux'
+      uses: ShintoKosei/apple-cross-action/actions/setup@8dc7267ac639d17511bde18bdb4cce6c8176b70f # v3.2.0
+      with:
+        accept-apple-sdk-license: "true"
+        skip-sdk: ${{ inputs.skip-sdk }}
+        deployment-target: ${{ inputs.deployment-target }}
+        enable-ios: ${{ inputs.enable-ios }}
+        ios-deployment-target: ${{ inputs.ios-deployment-target }}
+        install-swift: ${{ inputs.install-swift }}
+        install-codesign-shim: ${{ inputs.install-codesign-shim }}
+
+    - name: Expose apple-cross CLI and Darwin build-script shim
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        action_root="$(dirname "$RUNNER_TEMP")/_actions/ShintoKosei/apple-cross-action/8dc7267ac639d17511bde18bdb4cce6c8176b70f"
+        action_bin="$action_root/bin"
+        test -x "$action_bin/apple-cross"
+        echo "$action_bin" >> "$GITHUB_PATH"
+        python3 - "$action_root/src/xcodeproj_builder.py" <<'PY'
+        from pathlib import Path
+        import sys
+        xb = Path(sys.argv[1])
+        src = xb.read_text()
+        needle = "      if src_path.is_dir():\n        shutil.copytree(src_path, dst_item, dirs_exist_ok=True)"
+        repl = "      if src_path.is_dir():\n        if src_path.resolve() != dst_item.resolve():\n          shutil.copytree(src_path, dst_item, dirs_exist_ok=True)"
+        if repl not in src:
+            assert needle in src, "Expected stage_copy_files_build_phases copytree block"
+            xb.write_text(src.replace(needle, repl, 1))
+        PY
+        if [[ "${{ inputs.skip-sdk }}" != "true" ]]; then
+          wrapper="/tmp/deskfleet-apple-cross-rustc"
+          python3 - "$wrapper" <<'PY'
+        from pathlib import Path
+        import sys
+        p = Path(sys.argv[1])
+        p.write_text("""#!/usr/bin/env bash
+        set -euo pipefail
+        rustc="$1"
+        shift
+        gpui_rs=""
+        args=()
+        for arg in "$@"; do
+          case "$arg" in
+            */gpui-fast-apple-*/build.rs)
+              gpui_rs="$arg"
+              args+=("/tmp/deskfleet-gpui-build/delegate.rs")
+              ;;
+            *)
+              args+=("$arg")
+              ;;
+          esac
+        done
+        if [[ -n "$gpui_rs" ]]; then
+          python3 - "$rustc" "$gpui_rs" <<'INNER'
+        import os, shutil, subprocess, sys, tomllib
+        from pathlib import Path
+        rustc, gpui_rs = Path(sys.argv[1]), Path(sys.argv[2])
+        root = Path("/tmp/deskfleet-gpui-build")
+        helper = root / "target/debug/gpui-apple-build"
+        if not helper.is_file():
+            gpui_dir = gpui_rs.parent
+            toml_data = tomllib.loads((gpui_dir / "Cargo.toml").read_text())
+            cb_ver = next(
+                t["build-dependencies"]["cbindgen"]["version"]
+                for t in toml_data.get("target", {}).values()
+                if "cbindgen" in t.get("build-dependencies", {})
+            )
+            (root / "src/fast").mkdir(parents=True, exist_ok=True)
+            (root / "main.rs").write_text(
+                gpui_rs.read_text().replace('cfg(any(target_os = "macos", target_os = "ios"))', "cfg(all())")
+            )
+            shutil.copy2(gpui_dir / "src/fast/rounded_clip_shader.rs", root / "src/fast/rounded_clip_shader.rs")
+            (root / "Cargo.toml").write_text(
+                f'[package]\\nname = "gpui-apple-build"\\nversion = "0.0.0"\\nedition = "2024"\\n'
+                f'[[bin]]\\nname = "gpui-apple-build"\\npath = "main.rs"\\n'
+                f'[features]\\ndefault = ["runtime_shaders"]\\nruntime_shaders = []\\n'
+                f'[dependencies]\\ncbindgen = {{ version = "={cb_ver}", default-features = false }}\\n'
+            )
+            env = {
+                k: v for k, v in os.environ.items()
+                if k not in {"RUSTC_WRAPPER", "CARGO_BUILD_TARGET", "CARGO_TARGET_DIR", "RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS"}
+            }
+            env["CARGO_HOME"] = str(root / "cargo")
+            subprocess.run(
+                [str(rustc.parent / "cargo"), "build", "--quiet", "--manifest-path", str(root / "Cargo.toml"), "--target-dir", str(root / "target")],
+                env=env, check=True,
+            )
+            (root / "delegate.rs").write_text(
+                f'fn main() {{ let s = std::process::Command::new("{helper}").status().expect("gpui-apple-build"); std::process::exit(s.code().unwrap_or(1)); }}\\n'
+            )
+        INNER
+          exec "$rustc" "${args[@]}"
+        fi
+        exec "$rustc" "$@"
+        """)
+        p.chmod(0o755)
+        PY
+          ranlib_bin="$(command -v llvm-ranlib-21 || command -v llvm-ranlib-20 || command -v llvm-ranlib)"
+          {
+            echo "RUSTC_WRAPPER=$wrapper"
+            echo "CFLAGS_aarch64_apple_darwin="
+            echo "CFLAGS_x86_64_apple_darwin="
+            echo "RANLIB_aarch64_apple_darwin=$ranlib_bin"
+            echo "RANLIB_x86_64_apple_darwin=$ranlib_bin"
+          } >> "$GITHUB_ENV"
+        fi

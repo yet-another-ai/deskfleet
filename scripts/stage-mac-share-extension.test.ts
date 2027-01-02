@@ -89,7 +89,7 @@ test("adds temporary signing keychain to user search list and restores it on suc
   signMacShareExtension(fakeApp, {
     CSC_LINK: Buffer.from("fake-p12").toString("base64"),
     CSC_KEY_PASSWORD: "secret",
-  }, ok.runner)
+  }, ok.runner, "darwin")
 
   const createCall = ok.calls.find(c => c.file === "security" && c.args[0] === "create-keychain")
   assert.ok(createCall)
@@ -116,9 +116,37 @@ test("adds temporary signing keychain to user search list and restores it on suc
   assert.throws(() => signMacShareExtension(fakeApp, {
     CSC_LINK: Buffer.from("fake-p12").toString("base64"),
     CSC_KEY_PASSWORD: "secret",
-  }, failed.runner), /simulated codesign failure/u)
+  }, failed.runner, "darwin"), /simulated codesign failure/u)
   const failedListSets = failed.calls.filter(c => c.file === "security" && c.args[0] === "list-keychains" && c.args.includes("-s"))
   assert.equal(failedListSets.length, 2)
   assert.deepEqual(failedListSets[1]!.args, ["list-keychains", "-d", "user", "-s", existingKeychain])
   assert.ok(failed.calls.some(c => c.file === "security" && c.args[0] === "delete-keychain"))
+})
+
+test("signs DeskFleetShare.appex with rcodesign on Linux without touching macOS Keychain", async context => {
+  const work = await mkdtemp(join(tmpdir(), "deskfleet-mac-share-linux-test-"))
+  context.after(() => rm(work, { recursive: true, force: true }))
+  const fakeApp = join(work, "DeskFleet.app")
+  await mkdir(join(fakeApp, "Contents/PlugIns/DeskFleetShare.appex"), { recursive: true })
+
+  const calls: { file: string; args: readonly string[] }[] = []
+  const runner: MacShareCommandRunner = (file, args) => {
+    calls.push({ file, args: [...args] })
+    return ""
+  }
+
+  signMacShareExtension(fakeApp, {}, runner, "linux")
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0]!.file, "rcodesign")
+  assert.ok(calls[0]!.args.includes("--entitlements-xml-file"))
+
+  calls.length = 0
+  signMacShareExtension(fakeApp, {
+    CSC_LINK: Buffer.from("fixture-p12").toString("base64"),
+    CSC_KEY_PASSWORD: "secret",
+  }, runner, "linux")
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0]!.file, "rcodesign")
+  assert.ok(calls[0]!.args.includes("--p12-file"))
+  assert.ok(calls[0]!.args.includes("--p12-password-file"))
 })
