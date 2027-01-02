@@ -34,3 +34,31 @@ test("pruning removes development-only artifacts without touching runtime files"
     await rm(directory, { recursive: true, force: true })
   }
 })
+
+test("pruning keeps only target prebuilds and drops WASM LibreOffice when native engine exists", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "deskfleet-dsh-target-"))
+  try {
+    const modules = join(directory, "node_modules")
+    await mkdir(join(modules, "node-pty/prebuilds/win32-x64"), { recursive: true })
+    await mkdir(join(modules, "node-pty/prebuilds/darwin-arm64"), { recursive: true })
+    await mkdir(join(modules, "@deepseek-ai/libreoffice-kit/frame-forwarding/prebuilds/win32-x64"), { recursive: true })
+    await mkdir(join(modules, "@deepseek-ai/libreoffice-kit/frame-forwarding/prebuilds/win32-arm64"), { recursive: true })
+    await mkdir(join(modules, "@deepseek-ai/libreoffice-kit-win32-x64"), { recursive: true })
+    await mkdir(join(modules, "@deepseek-ai/libreoffice-kit-wasm"), { recursive: true })
+
+    await pruneDshArtifacts(directory, "win32-x64")
+
+    assert.equal(await exists(join(modules, "node-pty/prebuilds/win32-x64")), true)
+    assert.equal(await exists(join(modules, "node-pty/prebuilds/darwin-arm64")), false)
+    assert.equal(await exists(join(modules, "@deepseek-ai/libreoffice-kit/frame-forwarding/prebuilds/win32-x64")), true)
+    assert.equal(await exists(join(modules, "@deepseek-ai/libreoffice-kit/frame-forwarding/prebuilds/win32-arm64")), false)
+    assert.equal(await exists(join(modules, "@deepseek-ai/libreoffice-kit-win32-x64")), true)
+    assert.equal(await exists(join(modules, "@deepseek-ai/libreoffice-kit-wasm")), false)
+
+    await mkdir(join(modules, "@deepseek-ai/libreoffice-kit-wasm"), { recursive: true })
+    await pruneDshArtifacts(directory, "linux-x64")
+    assert.equal(await exists(join(modules, "@deepseek-ai/libreoffice-kit-wasm")), true)
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+})

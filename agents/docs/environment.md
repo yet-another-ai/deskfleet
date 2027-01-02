@@ -419,10 +419,12 @@ dependency tree with Electron in Node mode. Source and packaged headless daemons
 use the DeepSeek Harness CLI installed on the executing machine.
 
 Production Desktop builds prepare `out/dsh` and run the package smoke check
-with Electron before Vite bundles application code. This payload contains the
-upstream package tree without a second Node executable. Staging removes source
-maps, type declarations, and debug symbols from the deployed tree; they are
-development-only and otherwise add tens of thousands of files to every install.
+with Electron before Vite bundles application code. Packaging packs the
+JavaScript tree into `app.asar` and unpacks native binaries, without a second
+Node executable. Staging removes source maps, type declarations, debug symbols,
+foreign prebuilds, and redundant WASM LibreOffice assets when a native engine is
+present; they are not loaded by DSH and otherwise add tens of thousands of files
+to every install.
 Vite rebuilds do not deploy or validate the runtime. Staging uses the
 dedicated deploy lockfile and trusts the graph already validated by workspace
 installation, so offline builds do not need registry metadata to resolve it

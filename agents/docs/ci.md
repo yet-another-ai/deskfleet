@@ -253,9 +253,9 @@ static hosting for 14 days; it is not added to the GitHub Release archives.
 
 Headless agents use the DeepSeek Harness CLI installed on the executing machine.
 Desktop builds prepare the pinned package tree in `out/dsh` and smoke-test it
-with Electron before Vite runs. Packaging places that tree in resources, and
-Desktop launches dsh using Electron's Node mode. `packages/dsh-runtime` owns
-this deployment and its smoke checks.
+with Electron before Vite runs. Packaging packs that JavaScript tree into
+`app.asar`, unpacks native helpers, and Desktop launches dsh using Electron's
+Node mode. `packages/dsh-runtime` owns this deployment and its smoke checks.
 Staging uses an offline production deploy from the workspace lockfile and
 preserves upstream plugins, native modules, and subprocess helpers.
 After desktop packaging, `desktop:smoke-packaged-dsh` runs the installed
