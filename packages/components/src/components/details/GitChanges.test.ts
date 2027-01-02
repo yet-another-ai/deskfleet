@@ -68,7 +68,8 @@ async function inlineDiff(options: { diff?: GitFileDiff | null; loading?: boolea
   state.error.value = options.error ?? null
   if (options.connected !== undefined) connected.value = options.connected
   const view = panel()
-  await view.get(`[data-git-cards] button[data-git-path="${diff?.path ?? "src/app.ts"}"][data-git-kind="${diff?.kind ?? "unstaged"}"]`).trigger("click")
+  const button = view.get(`[data-git-cards] button[data-git-path="${diff?.path ?? "src/app.ts"}"][data-git-kind="${diff?.kind ?? "unstaged"}"]`)
+  if (button.attributes("aria-expanded") !== "true") await button.trigger("click")
   await flushPromises()
   return view
 }
@@ -108,11 +109,13 @@ test("lists each checkout once, separates staged and unstaged versions, and expa
   expect(view.text()).toContain("No changes")
   expect(view.text()).toContain("Not a Git checkout")
   expect(view.findAll("[data-git-cards] article")).toHaveLength(3)
-  expect(view.find("[data-git-diff]").exists()).toBe(false)
+  expect(view.findAll("[data-git-diff]")).toHaveLength(3)
+  expect(state.expand).not.toHaveBeenCalled()
+  await view.get('[data-kind="staged"]').get('button[aria-label="Hide diff for src/app.ts"]').trigger("click")
+  expect(state.collapse).toHaveBeenLastCalledWith("repo", "src/app.ts", "staged")
+  expect(view.get('[data-kind="staged"]').get("button").attributes("aria-expanded")).toBe("false")
   await view.get('[data-kind="staged"]').get('button[aria-label="Show diff for src/app.ts"]').trigger("click")
   expect(state.expand).toHaveBeenLastCalledWith("repo", staged)
-  await view.get('[data-kind="unstaged"]').get('button[aria-label="Show diff for src/app.ts"]').trigger("click")
-  expect(state.expand).toHaveBeenLastCalledWith("repo", unstaged)
   expect(view.get('[data-kind="staged"]').get("button").attributes("aria-expanded")).toBe("true")
   expect(view.get('[data-kind="unstaged"]').get("button").attributes("aria-expanded")).toBe("true")
 })
@@ -380,8 +383,7 @@ test("scroll spy highlights only the file currently in view instead of every exp
     const view = panel()
     await view.get('button[aria-label="Show file tree"]').trigger("click")
     const cards = view.get("[data-git-cards]")
-    await cards.get('article[data-git-path="src/a.ts"] button').trigger("click")
-    await cards.get('article[data-git-path="src/b.ts"] button').trigger("click")
+    expect(cards.findAll("article[data-git-diff]")).toHaveLength(2)
     await flushPromises()
     await nextTick()
     const tree = view.get('[aria-label="Changed files"]')
@@ -411,13 +413,14 @@ test("defaults to base branch mode without live-updating copy and toggles to unc
   expect(view.text()).toContain("vs origin/main")
   expect(view.get('[data-git-mode="base"]').attributes("aria-pressed")).toBe("true")
   expect(view.get('[data-git-mode="uncommitted"]').attributes("aria-pressed")).toBe("false")
-  await view.get('[data-kind="branch"] button[aria-label="Show diff for src/app.ts"]').trigger("click")
-  expect(state.expand).toHaveBeenLastCalledWith("repo", branchChange)
   expect(view.get('[data-kind="branch"] button').attributes("aria-expanded")).toBe("true")
+  await view.get('[data-kind="branch"] button[aria-label="Hide diff for src/app.ts"]').trigger("click")
+  expect(state.collapse).toHaveBeenLastCalledWith("repo", "src/app.ts", "branch")
+  expect(view.get('[data-kind="branch"] button').attributes("aria-expanded")).toBe("false")
   await view.get('[data-git-mode="uncommitted"]').trigger("click")
   expect(toValue(activeMode)).toBe("uncommitted")
   expect(view.get('[data-git-mode="uncommitted"]').attributes("aria-pressed")).toBe("true")
-  expect(view.get('[data-kind="branch"] button').attributes("aria-expanded")).toBe("false")
+  expect(view.get('[data-kind="branch"] button').attributes("aria-expanded")).toBe("true")
 })
 
 test("continues auto-expansion when a pending row remounts with its diff already ready", async () => {
@@ -533,9 +536,6 @@ test("card header opens Preview, auto-collapses when viewed, and resets Viewed a
   const view = panel()
   const cards = view.get("[data-git-cards]")
   const article = cards.get('article[data-git-path="src/app.ts"]')
-  await article.get('button[data-git-path="src/app.ts"]').trigger("click")
-  await flushPromises()
-  expect(state.expand).toHaveBeenCalledWith("repo", expect.objectContaining({ path: "src/app.ts" }))
   expect(article.attributes("data-git-diff")).toBe("unstaged")
   await article.get('[data-git-action="view-file"]').trigger("click")
   expect(openResourceFromAction).toHaveBeenCalledWith({
@@ -576,14 +576,14 @@ test("toolbar expands and collapses all visible cards and hides viewed files", a
   const view = panel()
   const toolbar = view.findComponent(GitChangesToolbar)
   expect(view.get("[data-git-files-count]").text()).toBe("2 changed files")
-  await view.get("[data-git-expand-all]").trigger("click")
-  await flushPromises()
-  expect(state.expand).toHaveBeenCalledTimes(2)
   expect(view.findAll("[data-git-cards] article[data-git-diff]")).toHaveLength(2)
   await view.get("[data-git-collapse-all]").trigger("click")
   await flushPromises()
   expect(state.collapse).toHaveBeenCalledTimes(2)
   expect(view.findAll("[data-git-cards] article[data-git-diff]")).toHaveLength(0)
+  await view.get("[data-git-expand-all]").trigger("click")
+  await flushPromises()
+  expect(view.findAll("[data-git-cards] article[data-git-diff]")).toHaveLength(2)
 
   const appCard = view.get('[data-git-cards] article[data-git-path="src/app.ts"]')
   await appCard.get("[data-git-viewed-checkbox]").trigger("click")
@@ -820,4 +820,64 @@ test("review submission failure shows an error and keeps pending threads", async
   const send = view.get("[data-git-submit-review]")
   expect(send.attributes("aria-disabled")).toBeUndefined()
   expect(send.attributes("aria-busy")).toBeUndefined()
+})
+
+test("collapse all marks every card collapsed so scrolling to unloaded cards does not load diffs", async () => {
+  const { observers, original, entry } = stubCardIntersections()
+  try {
+    const files = Array.from({ length: 6 }, (_, index) => change({ path: `src/file${index}.ts` }))
+    state.snapshot.value = {
+      sessionId: "11",
+      repositories: [{ id: "repo", root: "/code/repo", branch: "main", head: "abcdef123456", changes: files }],
+      directories: [],
+    }
+    const view = panel()
+    await view.get('button[aria-label="Show file tree"]').trigger("click")
+    await flushPromises()
+    await nextTick()
+    const intersect = (paths: string[]) => {
+      const callback = observers.findLast(observer => observer.rootMargin === "0px")!.callback
+      callback(
+        paths.map((path, index) => entry(view.get(`[data-git-cards] article[data-git-path="${path}"]`).element, true, index * 40)),
+        {} as IntersectionObserver,
+      )
+    }
+
+    // Small files start expanded, while lazy loading fetches only the top visible card first.
+    expect(view.findAll("[data-git-cards] article[data-git-diff]")).toHaveLength(6)
+    intersect(["src/file0.ts", "src/file1.ts"])
+    await flushPromises()
+    expect(state.expand).toHaveBeenCalledTimes(1)
+    expect(state.expand).toHaveBeenCalledWith("repo", expect.objectContaining({ path: "src/file0.ts" }))
+
+    // Collapse all marks every card collapsed, including cards whose diffs were never loaded.
+    await view.get("[data-git-collapse-all]").trigger("click")
+    await flushPromises()
+    expect(view.findAll("[data-git-cards] article[data-git-diff]")).toHaveLength(0)
+    state.expand.mockClear()
+
+    // Scrolling through previously unloaded cards updates scroll spy without loading or expanding diffs.
+    const callback = observers.findLast(observer => observer.rootMargin === "0px")!.callback
+    callback([
+      entry(view.get('[data-git-cards] article[data-git-path="src/file0.ts"]').element, false, -200),
+      entry(view.get('[data-git-cards] article[data-git-path="src/file1.ts"]').element, false, -160),
+      entry(view.get('[data-git-cards] article[data-git-path="src/file3.ts"]').element, true, 10),
+      entry(view.get('[data-git-cards] article[data-git-path="src/file4.ts"]').element, true, 50),
+    ], {} as IntersectionObserver)
+    await flushPromises()
+    expect(state.expand).not.toHaveBeenCalled()
+    expect(view.findAll("[data-git-cards] article[data-git-diff]")).toHaveLength(0)
+    expect(view.get('[aria-label="Changed files"] [aria-current="true"]').attributes("data-git-path")).toBe("src/file3.ts")
+
+    // Manually expanding a single card loads only that card while neighboring collapsed cards stay unloaded.
+    await view.get('[data-git-cards] article[data-git-path="src/file4.ts"] button[data-git-path="src/file4.ts"]').trigger("click")
+    storeCard(fileDiff({ path: "src/file4.ts" }))
+    await flushPromises()
+    intersect(["src/file4.ts", "src/file5.ts"])
+    await flushPromises()
+    expect(state.expand).toHaveBeenCalledExactlyOnceWith("repo", expect.objectContaining({ path: "src/file4.ts" }))
+    expect(view.findAll("[data-git-cards] article[data-git-diff]").map(card => card.attributes("data-git-path"))).toEqual(["src/file4.ts"])
+  } finally {
+    vi.stubGlobal("IntersectionObserver", original)
+  }
 })

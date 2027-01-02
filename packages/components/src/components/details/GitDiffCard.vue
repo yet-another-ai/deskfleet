@@ -64,11 +64,11 @@ defineExpose({ element })
       <UiButton variant="default" size="sm" :label="t('panel.loadDiff')" data-git-load-diff @click="emit('toggle')">{{ t("panel.loadDiff") }}</UiButton>
     </div>
     <GitDiffView
-      v-if="expanded"
+      v-if="expanded && (card || panelError || !connected)"
       :diff="card?.diff ?? null"
       :prepare="prepare"
       :collapsible="false"
-      :loading="!card || card.loading"
+      :loading="Boolean(card?.loading)"
       :error="card?.error || panelError"
       :connected="connected"
       :view-mode="viewMode"

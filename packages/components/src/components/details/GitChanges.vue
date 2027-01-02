@@ -41,9 +41,8 @@ const { snapshot, changes, loading, error, connected, cards, expand, collapse, r
 const groups: GitChangeKind[] = ["branch", "staged", "unstaged", "untracked"]
 const treeOpen = ref(false)
 const treeChosen = ref(false)
-const expanded = reactive<Record<string, true>>({})
+const collapsed = reactive<Record<string, boolean>>({})
 const viewed = reactive<Record<string, true>>({})
-const autoExpandAttempted = new Set<string>()
 const largePayloads = reactive(new Set<string>())
 const changeFingerprints = new Map<string, string>()
 const viewMode = ref<"unified" | "split">("unified")
@@ -57,9 +56,8 @@ function toggleTree(): void {
   treeOpen.value = !treeOpen.value
 }
 watch(mode, () => {
-  for (const key of Object.keys(expanded)) delete expanded[key]
+  for (const key of Object.keys(collapsed)) delete collapsed[key]
   for (const key of Object.keys(viewed)) delete viewed[key]
-  autoExpandAttempted.clear()
   largePayloads.clear()
   changeFingerprints.clear()
   activeCardKey.value = null
@@ -177,22 +175,15 @@ const viewedCount = computed(() => {
   for (const key of cardLookup.value.keys()) if (viewed[key]) count++
   return count
 })
-const expandedCount = computed(() => visibleEntries.value.filter(entry => expanded[entry.key]).length)
+const cardPrompt = (key: string, change: GitFileChange) => largePayloads.has(key) ? "large" as const : diffCollapseReason(change)
+const isExpanded = (key: string, change: GitFileChange) => collapsed[key] !== undefined ? !collapsed[key] : !cardPrompt(key, change)
+const expandedCount = computed(() => visibleEntries.value.filter(entry => isExpanded(entry.key, entry.change)).length)
 const allExpanded = computed(() => visibleEntries.value.length > 0 && expandedCount.value === visibleEntries.value.length)
 
 const fileTarget = useFileTarget(() => props.machineId)
 const { openResourceFromAction } = usePreviewActions()
 
-useIntersectionObserver(() => [...observedCards.value.values()], (entries) => {
-  for (const entry of entries) {
-    const key = cardKeyByElement.get(entry.target)
-    if (!key || cardElements.get(key) !== entry.target) continue
-    if (entry.isIntersecting) {
-      visibleCards.set(key, entry)
-    } else {
-      visibleCards.delete(key)
-    }
-  }
+function loadVisibleCard(): void {
   const ordered = [...visibleCards].sort((a, b) => a[1].boundingClientRect.top - b[1].boundingClientRect.top)
   if (revealed && !visibleCards.has(revealed)) revealed = undefined
   if (ordered.length) activeCardKey.value = revealed ?? ordered[0]![0]
@@ -201,22 +192,32 @@ useIntersectionObserver(() => [...observedCards.value.values()], (entries) => {
   if (opening && visibleCards.has(opening)) return
   opening = undefined
   if (!connected.value) return
-  // At the end of the list a jump can't align the target to the top. Opening
+  // At the end of the list a jump can't align the target to the top. Loading
   // a preceding file would push the requested diff right back off screen.
   const start = revealed ? ordered.findIndex(([key]) => key === revealed) + 1 : 0
   for (const [key] of ordered.slice(start)) {
-    if (viewed[key] || expanded[key] || autoExpandAttempted.has(key)) continue
     const target = cardLookup.value.get(key)
-    if (!target || diffCollapseReason(target.change)) continue
+    if (!target || !isExpanded(key, target.change) || cards.value.has(key)) continue
     opening = key
-    openCard(target.repositoryId, target.change)
+    expand(target.repositoryId, target.change)
     break
   }
+}
+
+useIntersectionObserver(() => [...observedCards.value.values()], (entries) => {
+  for (const entry of entries) {
+    const key = cardKeyByElement.get(entry.target)
+    if (!key || cardElements.get(key) !== entry.target) continue
+    if (entry.isIntersecting) visibleCards.set(key, entry)
+    else visibleCards.delete(key)
+  }
+  loadVisibleCard()
 }, {
   root: () => cardsArea.value?.viewportElement ?? null,
   rootMargin: "0px",
   threshold: 0,
 })
+watch(connected, value => { if (value) loadVisibleCard() })
 
 function rememberCard(key: string, instance: { element: HTMLElement | null } | null): void {
   const element = instance?.element
@@ -243,44 +244,43 @@ function cardReady(key: string): void {
   else triggerRef(observedCards)
 }
 function openCard(repositoryId: string, change: GitFileChange): void {
-  const key = cardKey(repositoryId, change)
-  autoExpandAttempted.add(key)
-  expanded[key] = true
+  collapsed[cardKey(repositoryId, change)] = false
   expand(repositoryId, change)
 }
 function collapseCard(repositoryId: string, change: GitFileChange): void {
   const key = cardKey(repositoryId, change)
   if (key === revealed) revealed = undefined
-  autoExpandAttempted.add(key)
-  delete expanded[key]
+  collapsed[key] = true
   collapse(repositoryId, change.path, change.kind)
   cardReady(key)
 }
 watch(cards, current => {
   const key = opening
-  if (!key || key === revealed) return
+  if (!key || key === revealed || collapsed[key] === false) return
   const diff = current.get(key)?.diff
   const target = cardLookup.value.get(key)
   if (!diff || !target || !largeDiffPayload(diff)) return
   largePayloads.add(key)
-  collapseCard(target.repositoryId, target.change)
+  collapse(target.repositoryId, target.change.path, target.change.kind)
+  cardReady(key)
 })
 function toggleCard(repositoryId: string, change: GitFileChange): void {
-  if (expanded[cardKey(repositoryId, change)]) collapseCard(repositoryId, change)
+  if (isExpanded(cardKey(repositoryId, change), change)) collapseCard(repositoryId, change)
   else openCard(repositoryId, change)
 }
 function expandAll(): void {
-  for (const entry of visibleEntries.value) if (!expanded[entry.key]) openCard(entry.repositoryId, entry.change)
+  for (const entry of visibleEntries.value) collapsed[entry.key] = false
+  loadVisibleCard()
 }
 function collapseAll(): void {
-  for (const entry of visibleEntries.value) if (expanded[entry.key]) collapseCard(entry.repositoryId, entry.change)
+  opening = undefined
+  for (const { repositoryId, change } of cardLookup.value.values()) collapseCard(repositoryId, change)
 }
 function setViewed(repositoryId: string, change: GitFileChange, next: boolean): void {
   const key = cardKey(repositoryId, change)
   if (next) {
-    autoExpandAttempted.add(key)
     viewed[key] = true
-    if (expanded[key]) collapseCard(repositoryId, change)
+    collapseCard(repositoryId, change)
   } else delete viewed[key]
 }
 function toggleViewed(repositoryId: string, change: GitFileChange): void {
@@ -334,8 +334,7 @@ watch(repositories, (next) => {
   for (const key of changeFingerprints.keys()) {
     if (nextFingerprints.has(key)) continue
     delete viewed[key]
-    delete expanded[key]
-    autoExpandAttempted.delete(key)
+    delete collapsed[key]
     largePayloads.delete(key)
   }
   changeFingerprints.clear()
@@ -429,7 +428,7 @@ watch(repositories, (next) => {
                         :ref="(instance) => rememberCard(key, instance as { element: HTMLElement | null } | null)"
                         :change="change"
                         :repository-id="repository.id"
-                        :expanded="!!expanded[key]"
+                        :expanded="isExpanded(key, change)"
                         :card="cards.get(key)"
                         :prepare="prepareDiff"
                         :connected="connected && enabled"
@@ -438,7 +437,7 @@ watch(repositories, (next) => {
                         :view-mode="viewMode"
                         :wrap="wrap"
                         :can-view-file="canViewFile(change)"
-                        :prompt="largePayloads.has(key) ? 'large' : diffCollapseReason(change)"
+                        :prompt="cardPrompt(key, change)"
                         @toggle="toggleCard(repository.id, change)"
                         @ready="cardReady(key)"
                         @update:viewed="setViewed(repository.id, change, $event)"
