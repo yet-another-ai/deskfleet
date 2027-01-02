@@ -99,6 +99,97 @@ test("preserves local resourceRequest (without window-scoped grantId) when poppi
   reopened.unmount()
 })
 
+const videoRequest: FileResourceRequest = {
+  target: { kind: "machine", teamId: "team", machineId: "machine" },
+  sessionId: "session", uri: "file:///work/demo.mp4",
+}
+const stream = (id: string) => ({ id, url: `/media/${id}`, name: "demo.mp4", mimeType: "video/mp4" })
+function videoPreview(api: Partial<FilesApi>) {
+  return mount(PreviewViewer, {
+    props: { content: videoRequest.uri, resourceRequest: videoRequest, mode: "focus", api: api as FilesApi },
+    global: { plugins: [createPinia(), router, i18n] },
+  })
+}
+
+test("a player error releases its stream and keeps retry and scoped download available", async () => {
+  const openMedia = vi.fn().mockResolvedValueOnce(stream("first")).mockRejectedValueOnce(new Error("Offline")).mockResolvedValueOnce(stream("retry"))
+  const releaseMedia = vi.fn().mockResolvedValue(undefined), readResource = vi.fn(), saveResource = vi.fn()
+  const view = videoPreview({ openMedia, releaseMedia, readResource, saveResource })
+  await flushPromises()
+  await view.get("video").trigger("error")
+  expect(releaseMedia).toHaveBeenCalledExactlyOnceWith("first")
+  await view.get('[data-preview-action="download"]').trigger("click")
+  expect(saveResource).toHaveBeenCalledExactlyOnceWith(videoRequest)
+  await view.get('[data-preview-action="retry"]').trigger("click")
+  await flushPromises()
+  expect(view.get('[role="alert"]').text()).toBe("Offline")
+  await view.get('[data-preview-action="retry"]').trigger("click")
+  await flushPromises()
+  expect(view.get("video").attributes("src")).toBe("/media/retry")
+  expect(readResource).not.toHaveBeenCalled()
+  view.unmount()
+  expect(releaseMedia.mock.calls).toEqual([["first"], ["retry"]])
+})
+
+test("a codec error keeps open and reveal available for a file on this machine", async () => {
+  const openResource = vi.fn(), revealResource = vi.fn(), releaseMedia = vi.fn().mockResolvedValue(undefined)
+  const view = videoPreview({
+    openMedia: vi.fn().mockResolvedValue({ ...stream("local"), canOpen: true }),
+    openResource, revealResource, releaseMedia,
+  })
+  await flushPromises()
+  await view.get("video").trigger("error")
+  expect(view.find('[data-preview-action="download"]').exists()).toBe(false)
+  await view.get('[data-preview-action="open"]').trigger("click")
+  await view.get('[data-preview-action="reveal"]').trigger("click")
+  expect(openResource).toHaveBeenCalledExactlyOnceWith(videoRequest)
+  expect(revealResource).toHaveBeenCalledExactlyOnceWith(videoRequest)
+  view.unmount()
+  expect(releaseMedia).toHaveBeenCalledExactlyOnceWith("local")
+})
+
+test("late stream completions release through their original file API without replacing current playback", async () => {
+  const pending = Promise.withResolvers<ReturnType<typeof stream>>()
+  const releaseOld = vi.fn().mockResolvedValue(undefined), releaseCurrent = vi.fn().mockResolvedValue(undefined)
+  const view = videoPreview({ openMedia: () => pending.promise, releaseMedia: releaseOld })
+  const openMedia = vi.fn().mockResolvedValue(stream("current"))
+  const resourceRequest = { ...videoRequest, target: { kind: "machine" as const, teamId: "other", machineId: "machine" } }
+  await view.setProps({ resourceRequest, api: { openMedia, releaseMedia: releaseCurrent } as unknown as FilesApi })
+  await flushPromises()
+  pending.resolve(stream("old"))
+  await flushPromises()
+  await view.setProps({ resourceRequest: { ...resourceRequest } })
+  expect(openMedia).toHaveBeenCalledExactlyOnceWith(resourceRequest)
+  expect(releaseOld).toHaveBeenCalledExactlyOnceWith("old")
+  expect(view.get("video").attributes("src")).toBe("/media/current")
+  view.unmount()
+  expect(releaseCurrent).toHaveBeenCalledExactlyOnceWith("current")
+})
+
+test("hosts without streaming and local targets keep the bounded preview and Blob download path", async () => {
+  const openMedia = vi.fn().mockResolvedValue(null), releaseMedia = vi.fn(), saveResource = vi.fn()
+  const readResource = vi.fn().mockResolvedValue({ name: "demo.mp4", mimeType: "video/mp4", data: Uint8Array.of(1) })
+  vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:demo")
+  const revoke = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {})
+  const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {})
+  const view = videoPreview({ openMedia, releaseMedia, saveResource, readResource })
+  await flushPromises()
+  expect(view.get("video").attributes("src")).toBe("blob:demo")
+  await view.get("video").trigger("error")
+  expect(view.find("video").exists()).toBe(false)
+  expect(revoke).not.toHaveBeenCalled()
+  await view.get('[data-preview-action="download"]').trigger("click")
+  expect(click).toHaveBeenCalledOnce()
+  expect(saveResource).not.toHaveBeenCalled()
+  await view.setProps({ resourceRequest: { ...videoRequest, target: { kind: "local" } } })
+  await flushPromises()
+  expect(openMedia).toHaveBeenCalledExactlyOnceWith(videoRequest)
+  expect(readResource).toHaveBeenCalledTimes(2)
+  view.unmount()
+  expect(revoke).toHaveBeenCalledTimes(2)
+  expect(releaseMedia).not.toHaveBeenCalled()
+})
+
 test("masks the HTML preview iframe during splitter drags", async () => {
   const pinia = createPinia()
   const view = mount(PreviewViewer, {

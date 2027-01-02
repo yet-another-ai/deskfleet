@@ -1,6 +1,8 @@
 import { afterEach, expect, test, vi } from "vitest"
+import { FILE_PREVIEW_BYTES } from "@deskfleet/protocol/files"
 import { BrowserFilesEndpoint, createBrowserFiles, type LocalFilesEndpoint } from "./browser-files.ts"
 import type { CentralApi, CentralEvent } from "./central.ts"
+import { FilesRpcClient } from "./files-rpc.ts"
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -34,6 +36,36 @@ test("unsupported browsers explain the directory-access requirement and cancella
   vi.stubGlobal("window", { showDirectoryPicker: async () => { throw new DOMException("Cancelled", "AbortError") } })
   expect(await endpoint.choose()).toBeNull()
   await endpoint.close()
+})
+
+test("browsers without a folder picker keep Blob downloads up to the preview limit and stream larger media", async () => {
+  const workers = Object.assign(new EventTarget(), {
+    controller: { scriptURL: "https://example.test/deskfleet-media.js" },
+    getRegistration: async () => undefined,
+    register: vi.fn(),
+  })
+  vi.stubGlobal("window", new EventTarget())
+  vi.stubGlobal("location", new URL("https://example.test/"))
+  vi.stubGlobal("navigator", { serviceWorker: workers })
+  vi.stubGlobal("isSecureContext", true)
+  const file = { kind: "file", path: "/clip.mp4", name: "clip.mp4", size: FILE_PREVIEW_BYTES, modifiedAt: 1 } as const
+  vi.spyOn(FilesRpcClient.prototype, "call")
+    .mockResolvedValueOnce({ value: file })
+    .mockResolvedValueOnce({ value: { ...file, size: FILE_PREVIEW_BYTES + 1 } })
+    .mockResolvedValueOnce({ value: file })
+  const files = createBrowserFiles({ onEvent: () => () => {} } as unknown as CentralApi, undefined, "/")
+  const request = { target: { kind: "machine", machineId: "machine", teamId: "team" }, sessionId: "session", uri: file.path } as const
+  try {
+    await expect(files.openMedia!(request)).resolves.toBeNull()
+    expect(workers.register).not.toHaveBeenCalled()
+    await expect(files.openMedia!(request)).resolves.toMatchObject({ name: file.name })
+    const picker = vi.fn()
+    Object.assign(window, { showDirectoryPicker: picker })
+    await expect(files.openMedia!(request)).resolves.toMatchObject({ name: file.name })
+    expect(picker).not.toHaveBeenCalled()
+  } finally {
+    await files.close()
+  }
 })
 
 test("browser read sessions retain the selected handle, bind its path, and validate changes before release", async () => {

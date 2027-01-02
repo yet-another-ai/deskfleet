@@ -15,6 +15,8 @@ export interface FileTransfer {
 export interface FileResourceRequest { target: FileTarget; sessionId: string; uri: string; basePath?: string }
 /** Native hosts may open a resolved resource on this physical machine. */
 export interface FileResource extends FileEntry { canOpen?: boolean }
+/** A revocable media URL belongs to the document that requested it. */
+export interface FileMediaResource { id: string; url: string; name: string; mimeType: string; canOpen?: boolean }
 export type FileAttachmentUploadRequest =
   | { target: FileTarget; sessionId?: string; draftId?: string; name: string; data: Uint8Array; source?: never }
   | { target: FileTarget; sessionId?: string; draftId?: string; name: string; source: FileLocation; data?: never }
@@ -27,6 +29,30 @@ export interface TransferMiniApi {
   setCollapsed(collapsed: boolean): Promise<void>
   close(): Promise<void>
   onChanged(listener: (transfers: FileTransfer[]) => void): () => void
+}
+
+const fileTypes: Record<string, string> = {
+  png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp",
+  avif: "image/avif", bmp: "image/bmp", ico: "image/vnd.microsoft.icon", svg: "image/svg+xml",
+  mp4: "video/mp4", m4v: "video/mp4", webm: "video/webm", mov: "video/quicktime", ogv: "video/ogg",
+  mp3: "audio/mpeg", m4a: "audio/mp4", aac: "audio/aac", flac: "audio/flac", oga: "audio/ogg",
+  ogg: "audio/ogg", opus: "audio/ogg", wav: "audio/wav", weba: "audio/webm",
+  glb: "model/gltf-binary", gltf: "model/gltf+json", stl: "model/stl", obj: "model/obj", fbx: "model/vnd.fbx", "3mf": "model/3mf",
+  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  html: "text/html", htm: "text/html",
+  pdf: "application/pdf", json: "application/json", txt: "text/plain", md: "text/plain", csv: "text/csv", ts: "text/plain", js: "text/plain", rs: "text/plain", py: "text/plain",
+}
+
+export function fileMimeType(name: string): string {
+  const extension = name.slice(name.lastIndexOf(".") + 1).toLowerCase()
+  return Object.hasOwn(fileTypes, extension) ? fileTypes[extension]! : "application/octet-stream"
+}
+
+export function isStreamableMedia(name: string): boolean {
+  const type = fileMimeType(name)
+  return type.startsWith("audio/") || type.startsWith("video/")
 }
 
 export function filePathToUri(path: string): string {
@@ -77,8 +103,11 @@ export interface FilesApi {
   retry(id: string, conflict?: FileConflict): Promise<void>
   onChanged(listener: (transfers: FileTransfer[]) => void): () => void
   resolveResource(request: FileResourceRequest): Promise<FileResource>
-  /** Remote previews are bounded; native hosts may allow larger local resources. */
+  /** Remote whole-file previews are bounded. Native hosts may allow larger local resources. */
   readResource(request: FileResourceRequest, options?: FileReadResourceOptions): Promise<{ data: Uint8Array; name: string; mimeType: string; canOpen?: boolean }>
+  /** Returns null when this host or resource needs the bounded readResource path. */
+  openMedia?(request: FileResourceRequest): Promise<FileMediaResource | null>
+  releaseMedia?(id: string): Promise<void>
   openResource?(request: FileResourceRequest): Promise<void>
   revealResource?(request: FileResourceRequest): Promise<void>
   saveResource(request: FileResourceRequest): Promise<string | null>

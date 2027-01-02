@@ -1,4 +1,4 @@
-import { BrowserWindow, dialog, shell } from "electron"
+import { BrowserWindow, dialog, session, shell, webContents } from "electron"
 import { toStreamHandler } from "@moeru/eventa"
 import type { FileAttachmentUploadRequest, FileConflict, FileLocation, FileResourceRequest, FileTarget, FileTransfer } from "@deskfleet/client/files"
 import { optional, provide, type Container } from "injeca"
@@ -7,6 +7,7 @@ import { centralApiSdkKey } from "../sdk/account.ts"
 import { DaemonClient } from "./daemon-client.ts"
 import { WindowFiles } from "./files-controller.ts"
 import { isLocalFileTarget } from "./files-local.ts"
+import { configureFileMediaProtocol } from "./files-media.ts"
 import { createNativeFileEndpoint } from "./files-peer.ts"
 import { DocumentScope, handleApi, handleStreamInvoke, senderOf, targetWebContents } from "./ipc.ts"
 import { attachTransferMiniRendererCoreKey, desktopPreferencesCoreKey, mainIpcCoreKey, transferMiniIpcCoreKey } from "./keys.ts"
@@ -68,7 +69,7 @@ export function provideFiles(container: Container) {
     },
     build({ dependsOn: { central, ctx, transferMiniIpc, attachTransferMiniRenderer, preferences }, on, effect }) {
       let mini: TransferMiniController | undefined
-      const scope = new DocumentScope<{ manager: WindowFiles; uploads: Set<AbortController> }>({
+      const scope = new DocumentScope<{ manager: WindowFiles; uploads: Set<AbortController>; mediaKey: string }>({
         create: contents => {
           const window = BrowserWindow.fromWebContents(contents)
           if (!window) throw new Error("File operation requires a window")
@@ -94,7 +95,7 @@ export function provideFiles(container: Container) {
               detail: path, buttons: ["Cancel", "Replace"], defaultId: 0, cancelId: 0, noLink: true,
             })).response === 1,
           })
-          const owner = { manager, uploads }
+          const owner = { manager, uploads, mediaKey: crypto.randomUUID() }
           manager.onChanged((transfers: FileTransfer[]) => {
             if (!scope.isCurrent(contents, owner)) return
             void ctx.emit(filesChangedEvent, transfers, targetWebContents(contents))
@@ -122,6 +123,7 @@ export function provideFiles(container: Container) {
         attachTransferMiniRenderer,
       })
       const mgr = () => scope.ensure(senderOf()).manager
+      effect(() => configureFileMediaProtocol(session.defaultSession, id => webContents.fromId(id), contents => scope.get(contents)))
       effect(() => central.onEvent(event => { if (event.type === "accountChanged") scope.retireAll() }))
       effect(() => handleApi(ctx, filesEvents, {
         list: (t, p) => mgr().list(target(t), p === undefined ? undefined : text(p)),
@@ -140,6 +142,11 @@ export function provideFiles(container: Container) {
         cancel: id => mgr().cancel(text(id)),
         retry: (id, c) => mgr().retry(text(id), conflict(c)),
         resolveResource: req => mgr().resolveResource(resource(req)),
+        openMedia: req => mgr().openMedia(resource(req)),
+        releaseMedia: async id => {
+          const mediaId = text(id)
+          await scope.get(senderOf())?.manager.releaseMedia(mediaId)
+        },
         saveResource: req => mgr().saveResource(resource(req)),
         openResource: req => {
           const manager = mgr()

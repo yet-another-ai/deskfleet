@@ -3,7 +3,7 @@ export const FILES_CHANNEL = "deskfleet-files"
 // Leave 1 KiB for framing/JSON so ordinary reads and writes fit two 64 KiB
 // DataChannel messages instead of producing a tiny third message.
 export const FILE_CHUNK_BYTES = 127 * 1024
-/** Maximum size of a single remote file preview. */
+/** Maximum size of a remote preview loaded into memory as one file. */
 export const FILE_PREVIEW_BYTES = 16 * 1024 * 1024
 /** File content being read, queued, or awaiting a write acknowledgement. */
 export const FILE_PIPELINE_BYTES = 64 * 1024 * 1024

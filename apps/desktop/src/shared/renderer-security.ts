@@ -3,6 +3,8 @@ import type { AppLocale } from "@deskfleet/client/i18n"
 
 export const RENDERER_SCHEME = "deskfleet-app"
 export const RENDERER_HOST = "bundle"
+export const FILE_MEDIA_SCHEME = "deskfleet-media"
+export const FILE_MEDIA_ORIGIN = `${FILE_MEDIA_SCHEME}://preview`
 export const DEVELOPMENT_RENDERER_URL = "http://127.0.0.1:5173/"
 export const BUNDLED_RENDERER_URL = `${RENDERER_SCHEME}://${RENDERER_HOST}/index.html`
 export const DEVELOPMENT_TRANSFER_MINI_URL = "http://127.0.0.1:5173/transfer-mini.html"

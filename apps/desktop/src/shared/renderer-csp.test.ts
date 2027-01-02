@@ -13,6 +13,12 @@ test("terminal image decoders and Office previews may compile WebAssembly withou
     .toBe("script-src 'self' 'wasm-unsafe-eval'")
 })
 
+test.each([true, false])("file streams are allowed only as media (production: %s)", production => {
+  const policy = injectRendererContentSecurityPolicy(CSP_PLACEHOLDER, production)
+  expect(policy.split("; ").filter(directive => directive.includes("deskfleet-media")))
+    .toEqual(["media-src 'self' blob: deskfleet-media://preview"])
+})
+
 test.each([true, false])("Office previews may start only app and Blob workers (production: %s)", production => {
   const policy = injectRendererContentSecurityPolicy(CSP_PLACEHOLDER, production)
   expect(policy.split("; ").find(directive => directive.startsWith("worker-src ")))

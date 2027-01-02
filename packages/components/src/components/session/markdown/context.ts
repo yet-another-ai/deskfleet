@@ -1,12 +1,13 @@
 import katex from "katex"
 import { LRUCache } from "lru-cache"
-import type { InjectionKey } from "vue"
-import type { FileResourceRequest } from "@deskfleet/client/files"
+import type { ComputedRef, InjectionKey } from "vue"
+import type { FileResourceRequest, FilesApi } from "@deskfleet/client/files"
 import type { MediaPreviewKind } from "../../../services/preview.ts"
 
 export interface LoadedImage {
   kind?: MediaPreviewKind
   url?: string
+  stream?: boolean
   data?: Uint8Array
   mimeType?: string
   canOpen?: boolean
@@ -16,6 +17,7 @@ export interface LoadedImage {
 }
 
 export interface MarkdownHostApi {
+  files: ComputedRef<FilesApi | undefined>
   useImage: (uri: string) => LoadedImage | undefined
   retainImage: (uri: string) => void
   releaseImage: (uri: string) => void

@@ -24,6 +24,7 @@ import { createAndroidUpdates } from "@deskfleet/capacitor-bridge/app-updates"
 import { setNativeTelemetrySink } from "@deskfleet/client/google-tag"
 import type { HttpCentralClient } from "@deskfleet/client/http-central"
 import { browserClient } from "@deskfleet/client/browser"
+import { createBrowserFiles } from "@deskfleet/client/browser-files"
 import { createClientContainer } from "@deskfleet/client/core/container"
 import { configureClient } from "@deskfleet/client/platform"
 import { createStaticIncomingShareClientPlugin, createStaticPortsClientPlugin } from "@deskfleet/client/plugins/index"
@@ -46,7 +47,9 @@ const nativePlatform = Capacitor.isNativePlatform() ? Capacitor.getPlatform() : 
 const hasNativeFilesBridge = nativePlatform === "ios" || nativePlatform === "android" || nativePlatform === "ohos"
 const adapter = await browserClient(configuredServerUrl, captureCentralRequestError, {
   ...capacitorClientOptions(configuredServerUrl),
-  ...(hasNativeFilesBridge ? { createFiles: createCapacitorFilesApi } : {}),
+  createFiles: hasNativeFilesBridge
+    ? createCapacitorFilesApi
+    : central => createBrowserFiles(central, undefined, import.meta.env.BASE_URL),
 })
 if (Capacitor.isNativePlatform()) {
   void listenForNativeResume((event, listener) => CapApp.addListener(event, listener))

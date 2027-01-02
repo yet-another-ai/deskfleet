@@ -2,7 +2,7 @@ import { desktopCapturer, net, protocol, session, type Protocol, type Session, t
 import { provide, type Container } from "injeca"
 import { isAbsolute, relative, resolve, sep } from "node:path"
 import { pathToFileURL } from "node:url"
-import { isMainRendererUrl, RENDERER_HOST, RENDERER_SCHEME } from "../../shared/renderer-security.ts"
+import { FILE_MEDIA_SCHEME, isMainRendererUrl, RENDERER_HOST, RENDERER_SCHEME } from "../../shared/renderer-security.ts"
 import { rendererDirectory } from "./paths.ts"
 
 interface RendererProtocolRequest {
@@ -24,6 +24,10 @@ export function registerRendererScheme(
     {
       scheme: RENDERER_SCHEME,
       privileges: { standard: true, secure: true, supportFetchAPI: true, codeCache: true },
+    },
+    {
+      scheme: FILE_MEDIA_SCHEME,
+      privileges: { standard: true, secure: true, stream: true },
     },
   ])
 }

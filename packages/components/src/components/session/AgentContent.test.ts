@@ -92,6 +92,20 @@ test("loads a linked Markdown file inline instead of showing only a resource lin
   expect(wrapper!.find("[data-resource-link]").exists()).toBe(false)
 })
 
+test("a video link with a display title releases a late stream after leaving the conversation", async () => {
+  const uri = "file:///work/demo.mp4"
+  const media = { id: "late", url: "/media/late", name: "demo.mp4", mimeType: "video/mp4" }
+  const pending = Promise.withResolvers<typeof media>()
+  const openMedia = vi.fn(() => pending.promise), releaseMedia = vi.fn().mockResolvedValue(undefined), readResource = vi.fn()
+  render([{ type: "resource_link", uri, name: "Demo recording" }], { openMedia, releaseMedia, readResource })
+  expect(openMedia).toHaveBeenCalledExactlyOnceWith({ target: { kind: "machine", machineId: "42", teamId: "7" }, sessionId: "12", uri })
+  await wrapper!.setProps({ content: [] })
+  pending.resolve(media)
+  await flushPromises()
+  expect(releaseMedia).toHaveBeenCalledExactlyOnceWith(media.id)
+  expect(readResource).not.toHaveBeenCalled()
+})
+
 test("keeps non-document resources in the pasted-text card", async () => {
   render([{ type: "resource", resource: { uri: "deskfleet://pasted-text/1.txt", mimeType: "text/plain", text: "plain log line" } }])
   await flushPromises()

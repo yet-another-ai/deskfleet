@@ -1,9 +1,20 @@
 import type { ComputedRef, InjectionKey } from "vue"
 import type { DeskfleetDesktopApi, HostApi } from "@deskfleet/client/desktop-api"
-import type { FileTarget } from "@deskfleet/client/files"
+import { isStreamableMedia, type FileResourceRequest, type FilesApi, type FileTarget } from "@deskfleet/client/files"
 
 export interface AgentResourceContext { target: FileTarget; sessionId: string }
 export const agentResourceContextKey: InjectionKey<ComputedRef<AgentResourceContext | undefined>> = Symbol("Agent resource context")
+
+/** The host verifies the resolved file. Inline links may carry a display title in place of its name. */
+export function canStreamResource(
+  api: FilesApi, request: FileResourceRequest, name?: string, kind?: string,
+): api is FilesApi & Required<Pick<FilesApi, "openMedia" | "releaseMedia">> {
+  if (request.target.kind !== "machine" || !api.openMedia || !api.releaseMedia) return false
+  if (kind === "audio" || kind === "video") return true
+  if (name) return isStreamableMedia(name)
+  const path = request.uri.split(/[?#]/u, 1)[0]!
+  try { return isStreamableMedia(decodeURIComponent(path)) } catch { return isStreamableMedia(path) }
+}
 
 export function revealResourceLabel(platform: DeskfleetDesktopApi["platform"], t: (key: string) => string): string {
   return t(platform === "darwin" ? "files.showInFinder" : platform === "win32" ? "files.showInExplorer" : "files.showInFileManager")
