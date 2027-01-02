@@ -231,7 +231,9 @@ The default conflict policy is `ask`: an existing destination stops the item for
 a user choice. `skip` leaves the existing item intact. `rename` selects an unused
 sibling name. `replace` explicitly replaces the complete root item, including an
 existing folder and all its previous children; it is not a directory merge or
-synchronization operation.
+synchronization operation. Each choice applies to one attempt. A plain retry
+returns to `ask`, including after a skip, an interrupted copy or a lost commit
+reply. The receiver rechecks the destination before copying.
 
 Native filesystem destinations stage the complete root beneath a private
 `.deskfleet-transfer-*` directory on the destination filesystem. Every file must

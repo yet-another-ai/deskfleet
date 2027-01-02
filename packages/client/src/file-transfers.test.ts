@@ -62,6 +62,32 @@ test("same-name conflicts leave the original intact and retry can keep both", as
   expect(await readFile(join(destination, copied), "utf8")).toBe("new")
 })
 
+test.each(["skip", "replace", "rename"] as const)("a plain retry asks again after a one-off %s choice", async choice => {
+  let failWrite = true
+  const { source, destination, manager } = await fixture(endpoint => ({
+    close: () => endpoint.close(),
+    async call(method, params, data) {
+      if (method === "write" && failWrite) throw new Error("interrupted before commit")
+      return endpoint.call(method, params, data)
+    },
+  }))
+  const path = join(source, "notes.txt")
+  const original = join(destination, "notes.txt")
+  await writeFile(path, "upload")
+  await writeFile(original, "original")
+  const id = await manager.enqueue({ source: { target: { kind: "local" }, path }, destination: { target: remote, path: destination } })
+  await settled(manager, id, "conflict")
+  await manager.retry(id, choice)
+  await settled(manager, id, choice === "skip" ? "cancelled" : "failed")
+
+  failWrite = false
+  await writeFile(original, "edited since the choice")
+  await manager.retry(id)
+  await settled(manager, id, "conflict")
+  expect(await readFile(original, "utf8")).toBe("edited since the choice")
+  expect(await readdir(destination)).toEqual(["notes.txt"])
+})
+
 test("cancellation waits for the current write and removes receiver staging", async () => {
   let wrote!: () => void, resume!: () => void
   const writing = new Promise<void>(resolve => { wrote = resolve })

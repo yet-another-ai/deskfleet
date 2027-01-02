@@ -136,7 +136,7 @@ export class FileTransferManager implements FilesApi {
     // arrived. Abort immediately instead of waiting for that copy to finish.
     await Promise.all([job.run, job.abort?.().catch(() => {})])
   }
-  async retry(id: string, conflict?: FileConflict): Promise<void> {
+  async retry(id: string, conflict: FileConflict = "ask"): Promise<void> {
     const job = this.#job(id)
     if (!["failed", "cancelled", "conflict"].includes(job.value.state)) throw new Error("This transfer is still active")
     const attempt = job.stop
@@ -146,7 +146,8 @@ export class FileTransferManager implements FilesApi {
     if (job.stop !== attempt || !["failed", "cancelled", "conflict"].includes(job.value.state)) return
     job.cancelled = false
     job.stop = new AbortController()
-    job.conflict = conflict ?? job.conflict
+    // A conflict choice applies to one attempt. The destination may have changed.
+    job.conflict = conflict
     Object.assign(job.value, { state: "queued", transferredBytes: 0, totalBytes: null, bytesPerSecond: 0, error: undefined })
     this.#emit()
     this.#drain()
@@ -294,9 +295,6 @@ export class FileTransferManager implements FilesApi {
       if (!committed.value.skipped) job.value.destinationPath = committed.value.path
       job.value.state = committed.value.skipped ? "cancelled" : "completed"
     } catch (error) {
-      // A lost commit reply can mean the file already exists. The next
-      // begin must recheck the destination before renaming or replacing.
-      if (job.committing) job.conflict = "ask"
       const code = error instanceof Error && "code" in error ? error.code : undefined
       if (job.cancelled || this.#closed) {
         job.value.state = "cancelled"
