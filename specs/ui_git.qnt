@@ -58,7 +58,7 @@ module ui_git {
       .with("writeEpoch", if (r.phase == "pull") r.writeEpoch else r.epoch)
     val staleOwner = r.phase != "pull" and r.owner != r.epoch
     val staleCheckout = r.expected != r.checkout
-    val blockedByOp = r.phase == "pull" and r.activeOp
+    val blockedByOp = Set("trust", "stage", "pull").contains(r.phase) and r.activeOp
     r' = if (staleOwner or staleCheckout or blockedByOp) r.with("op", "advance").with("phase", "stopped")
       else if (r.phase == "trust") sent.with("phase", "stage")
       else if (r.phase == "stage") sent.with("phase", "commit").with("committed", r.checkout + 1)
@@ -89,6 +89,10 @@ module ui_git {
   val inv_refresh = r.dirty == (r.diff >= 0 and r.diff < r.status)
   val inv_complete = (r.phase == "done") == (r.pushed >= 0)
 
+  run merge_during_trust = init.then(start).then(enterOp).then(advance)
+    .expect(r.phase == "stopped" and r.lastWrite == "")
+  run merge_after_stage = init.then(start).then(advance).then(enterOp).then(advance)
+    .expect(r.phase == "stopped" and r.committed == -1)
   run switch_during_trust = init.then(start).then(navigate).then(advance)
     .expect(r.phase == "stopped" and r.lastWrite == "")
   run switch_after_stage = init.then(start).then(advance).then(navigate).then(advance)

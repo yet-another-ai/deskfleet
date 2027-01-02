@@ -253,7 +253,8 @@ function requestWrite(write: Write): void {
   const repo = activeRepository.value
   if (!repo || !enabled.value || !connected.value || !sessionId.value || action.value.busy || pendingAction.value) return
   if (write.kind === "commit" && conflictedCount.value > 0) return
-  const expectedCheckout = { branch: repo.branch, head: repo.head }
+  const expectedCheckout: GitCheckout = { branch: repo.branch, head: repo.head }
+  if (write.kind === "commit") expectedCheckout.operationState = repo.operationState ?? null
   const request = { sessionId: sessionId.value, repositoryId: repo.id, expectedCheckout }
   const intent = { request, state: action.value, epoch, write }
   if (write.kind === "discard" || write.kind === "abort") {
@@ -303,6 +304,10 @@ async function executeWrite(intent: Intent): Promise<void> {
     if (write.kind === "commit") {
       if (conflictedCount.value > 0) throw new Error(t("sourceControl.unresolvedConflictsHint", { count: conflictedCount.value }))
       const { payload } = write
+      if (request.expectedCheckout.operationState !== (activeRepository.value?.operationState ?? null)
+        || (payload.stageAllIfEmpty && stagedCount.value > 0)) {
+        throw new Error(t("sourceControl.commitStateChanged"))
+      }
       if (payload.stageAllIfEmpty) {
         await agents.gitStage({ ...request, all: true })
         if (epoch !== intent.epoch) return

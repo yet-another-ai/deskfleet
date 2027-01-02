@@ -331,6 +331,27 @@ test("discard reverts unstaged edits, safely unlinks untracked entries, blocks s
   assert.equal(afterAbort.changes.some(c => c.status === "conflicted"), false)
 })
 
+test("a resolved merge on the same HEAD invalidates pending stage-all and commit requests", async context => {
+  const root = await fixture(context)
+  await initRepo(root)
+  const inspection = new GitInspection()
+  const ops = new GitOperations(inspection)
+  const repo = (await inspection.status("1", [root])).repositories[0]!
+  const request = {
+    sessionId: "1", repositoryId: repo.id,
+    expectedCheckout: { branch: repo.branch, head: repo.head, operationState: null },
+  }
+  await git(root, "switch", "-c", "incoming")
+  await git(root, "commit", "--allow-empty", "-m", "incoming")
+  await git(root, "switch", "main")
+  await git(root, "merge", "--no-ff", "--no-commit", "incoming")
+  await writeFile(join(root, "unrelated.txt"), "keep out of merge")
+  await assert.rejects(ops.stage({ ...request, all: true }, [root]), /checkout changed/u)
+  await assert.rejects(ops.commit({ ...request, message: "stale" }, [root], true), /checkout changed/u)
+  assert.equal(await git(root, "diff", "--cached", "--name-only"), "")
+  assert.equal(await git(root, "rev-parse", "HEAD"), repo.head)
+})
+
 test("blocks bulk-stage and commit on unresolved merge conflicts while allowing single-file resolution", async context => {
   const root = await fixture(context)
   await initRepo(root)

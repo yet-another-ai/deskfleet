@@ -3530,6 +3530,7 @@
     "pull": "プル",
     "pullBehind": "プル ({count})",
     "noChangesToCommit": "コミットする変更はありません。",
+    "commitStateChanged": "Git の状態が変わりました。変更内容を確認してから、もう一度コミットしてください。",
     "commitSuccess": "{oid} をコミットしました",
     "pushSuccess": "{branch} を {remote} にプッシュしました",
     "fetchSuccess": "{remote} からフェッチしました",

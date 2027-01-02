@@ -36,17 +36,17 @@ const statuses: Record<string, GitFileStatus> = { M: "modified", A: "added", D: 
 const diffOptions = ["--no-ext-diff", "--no-textconv", "--no-color", "--find-renames", "--ignore-submodules=none"]
 
 export async function detectOperationState(root: string): Promise<GitOperationState | null> {
-  try {
-    const { gitDirectory } = await inspectGitPolicy(root)
-    const exists = (name: string) => stat(join(gitDirectory, name)).then(() => true, () => false)
-    if (await exists("MERGE_HEAD")) return "merge"
-    if (await exists("rebase-merge") || await exists("rebase-apply")) return "rebase"
-    if (await exists("CHERRY_PICK_HEAD")) return "cherry-pick"
-    if (await exists("REVERT_HEAD")) return "revert"
-    return null
-  } catch {
-    return null
-  }
+  const { gitDirectory } = await inspectGitPolicy(root)
+  // A failed inspection cannot confirm the absence of a pending merge.
+  const exists = (name: string) => stat(join(gitDirectory, name)).then(() => true, (error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return false
+    throw error
+  })
+  if (await exists("MERGE_HEAD")) return "merge"
+  if (await exists("rebase-merge") || await exists("rebase-apply")) return "rebase"
+  if (await exists("CHERRY_PICK_HEAD")) return "cherry-pick"
+  if (await exists("REVERT_HEAD")) return "revert"
+  return null
 }
 
 function parseNameStatus(text: string, truncated = false): GitFileChange[] {

@@ -132,7 +132,12 @@ export function parseExpectedCheckout(value: unknown): GitCheckout | undefined {
   if (!value || typeof value !== "object" || !("branch" in value) || !("head" in value)
     || (value.branch !== null && typeof value.branch !== "string")
     || (value.head !== null && typeof value.head !== "string")) throw new Error("Invalid expected Git checkout")
-  return { branch: value.branch, head: value.head }
+  const operationState = "operationState" in value ? value.operationState : undefined
+  if (operationState !== undefined && operationState !== null && operationState !== "merge"
+    && operationState !== "rebase" && operationState !== "cherry-pick" && operationState !== "revert") {
+    throw new Error("Invalid expected Git operation")
+  }
+  return { branch: value.branch, head: value.head, operationState }
 }
 
 // Check inside the repository queue. An earlier write can change the tip
@@ -143,7 +148,8 @@ async function checkCheckout(root: string, expected?: GitCheckout): Promise<void
     optionalGitExit1(root, ["symbolic-ref", "--quiet", "HEAD"]),
     optionalGitExit1(root, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]),
   ])
-  if (ref !== (expected.branch === null ? undefined : `refs/heads/${expected.branch}`) || (head ?? null) !== expected.head) {
+  if (ref !== (expected.branch === null ? undefined : `refs/heads/${expected.branch}`) || (head ?? null) !== expected.head
+    || (expected.operationState !== undefined && await detectOperationState(root) !== expected.operationState)) {
     throw new Error("Git checkout changed. Review the current branch and changes before trying again.")
   }
 }

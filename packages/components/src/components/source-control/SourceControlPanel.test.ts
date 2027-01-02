@@ -315,6 +315,33 @@ test("commits only the staged part of a partially staged file and blocks duplica
   expect(push.element.disabled).toBe(false)
 })
 
+test("a merge starting during workspace trust stops implicit staging on the same HEAD", async () => {
+  const repo = { ...initialStatus.repositories[0]!, changes: [initialStatus.repositories[0]!.changes[1]!] }
+  statusSnapshot.value = { ...initialStatus, repositories: [repo] }
+  const trust = deferred<void>()
+  fleet.updateWorkspace.mockImplementationOnce(() => trust.promise)
+  const wrapper = mount(SourceControlPanel, { attachTo: document.body, global: { plugins: [pinia!, i18n] } })
+  unmount = () => wrapper.unmount()
+  await flushPromises()
+  const input = wrapper.get<HTMLTextAreaElement>("[data-sc-commit-input]")
+  await input.setValue("reviewed before merge")
+  await wrapper.get("form").trigger("submit")
+  await flushPromises()
+  document.body.querySelector<HTMLButtonElement>("[data-sc-confirm-trust]")!.click()
+  await flushPromises()
+  expect(fleet.updateWorkspace).toHaveBeenCalledOnce()
+
+  statusSnapshot.value = { ...initialStatus, workspaceTrusted: true, repositories: [{ ...repo, operationState: "merge" }] }
+  await wrapper.get('button[aria-label="Refresh Git changes"]').trigger("click")
+  await flushPromises()
+  trust.resolve()
+  await flushPromises()
+  expect(service.gitStage).not.toHaveBeenCalled()
+  expect(service.gitCommit).not.toHaveBeenCalled()
+  expect(input.element.value).toBe("reviewed before merge")
+  expect(wrapper.get("[data-sc-error]").text()).toMatch(/review/i)
+})
+
 test("prompts for workspace trust before committing and retries commit after trusting", async () => {
   const wrapper = mount(SourceControlPanel, { attachTo: document.body, global: { plugins: [pinia!, i18n] } })
   unmount = () => wrapper.unmount()
@@ -335,7 +362,7 @@ test("prompts for workspace trust before committing and retries commit after tru
   expect(service.gitCommit).toHaveBeenCalledWith({
     sessionId: "30",
     repositoryId: "repo-1",
-    expectedCheckout: { branch: "main", head: "1".repeat(40) },
+    expectedCheckout: { branch: "main", head: "1".repeat(40), operationState: null },
     message: "feat: add source control",
   })
 })
@@ -665,7 +692,8 @@ function installQuintHarness() {
 
   const assertExpectedCheckout = (expected?: GitCheckout) => {
     if (!expected) return
-    if (expected.branch !== "main" || expected.head !== headOid(daemon.checkout)) {
+    if (expected.branch !== "main" || expected.head !== headOid(daemon.checkout)
+      || (expected.operationState !== undefined && expected.operationState !== (daemon.activeOp ? "merge" : null))) {
       throw new Error("Git checkout changed. Review the current branch and changes before trying again.")
     }
   }
@@ -1226,7 +1254,7 @@ test("isolates merge conflicts, blocks Stage All & Commit while conflicts exist,
   expect(service.gitCommit).toHaveBeenCalledWith({
     sessionId: "30",
     repositoryId: "repo-1",
-    expectedCheckout: { branch: "main", head: "1".repeat(40) },
+    expectedCheckout: { branch: "main", head: "1".repeat(40), operationState: "merge" },
     message: "attempt conflicted commit",
   })
 })
@@ -1314,7 +1342,7 @@ test("trusted workspace session with external checkout and non-Git folder shows 
   expect(service.gitCommit).toHaveBeenCalledWith({
     sessionId: "30",
     repositoryId: "repo-ext",
-    expectedCheckout: { branch: "main", head: "1".repeat(40) },
+    expectedCheckout: { branch: "main", head: "1".repeat(40), operationState: null },
     message: "feat: external checkout commit",
   })
 

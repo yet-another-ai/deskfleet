@@ -1946,7 +1946,16 @@ test("Git write and log RPCs enforce user authentication and workspace trust", a
   const trustedStatus = await f.service.handle("_deskfleet/git/status", { sessionId: f.sessionId, force: true }, actor) as GitStatusSnapshot
   assert.equal(trustedStatus.workspaceTrusted, true)
 
-  const commit = await f.service.handle("_deskfleet/git/commit", { sessionId: f.sessionId, repositoryId, message: "feat: committed from session" }, actor) as { oid: string; summary: string }
+  const { branch, head } = trustedStatus.repositories[0]!
+  const commitRequest = { sessionId: f.sessionId, repositoryId, message: "feat: committed from session" }
+  for (const [operationState, error] of [["unknown", /Invalid expected Git operation/u], ["merge", /checkout changed/u]] as const) {
+    await assert.rejects(f.service.handle("_deskfleet/git/commit", {
+      ...commitRequest, expectedCheckout: { branch, head, operationState },
+    }, actor), error)
+  }
+  const commit = await f.service.handle("_deskfleet/git/commit", {
+    ...commitRequest, expectedCheckout: { branch, head, operationState: null },
+  }, actor) as { oid: string; summary: string }
   assert.equal(commit.summary, "feat: committed from session")
 
   const log = await f.service.handle("_deskfleet/git/log", { sessionId: f.sessionId, repositoryId, limit: 10 }, actor) as { commits: { oid: string; subject: string }[] }

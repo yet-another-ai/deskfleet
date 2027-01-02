@@ -3530,6 +3530,7 @@
     "pull": "Pull",
     "pullBehind": "Pull ({count})",
     "noChangesToCommit": "No changes to commit.",
+    "commitStateChanged": "Git state changed. Review your changes before committing again.",
     "commitSuccess": "Committed {oid}",
     "pushSuccess": "Pushed {branch} to {remote}",
     "fetchSuccess": "Fetched from {remote}",

@@ -24,6 +24,11 @@ filesystem paths.
 - Source Control captures `expectedCheckout` (`{ branch, head }`) and the
   panel's selection epoch when initiating any write or opening a destructive
   confirmation dialog (**Discard** or **Abort**).
+- Commit and its implicit **Stage All** also pin `operationState`. A merge
+  can start or finish without moving HEAD. Recheck the operation after trust
+  confirmation and inside the write queue. If files became staged while the
+  dialog was open, require a new review before staging everything. A resolved
+  merge commits the staged resolution without automatically adding other edits.
 - Switching repositories, Sessions, or branches invalidates pending dialogs so
   confirming a stale dialog cannot mutate a different checkout.
 - Every daemon write operation runs inside a per-repository queue and rechecks
