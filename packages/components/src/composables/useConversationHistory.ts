@@ -50,7 +50,13 @@ export function useConversationHistory(
   let generation = 0
   let pendingEdge: EdgeRequest | undefined
   const locating = ref(false)
-  let retry: (() => Promise<unknown>) | undefined
+  const retry = shallowRef<{ run: () => Promise<unknown>; error?: AgentSessionView["pageError"]; active?: () => boolean }>()
+  watch(() => retry.value?.active?.(), active => {
+    if (active !== false) return
+    const view = history()?.view
+    if (view && view.pageError === retry.value?.error) view.pageError = undefined
+    retry.value = undefined
+  }, { flush: "sync" })
   function cancelEdge() {
     if (pendingEdge) pendingEdge.cancelled = true
   }
@@ -66,7 +72,7 @@ export function useConversationHistory(
     generation++
     pendingEdge = undefined
     locating.value = false
-    retry = undefined
+    retry.value = undefined
   }
   watchImmediate(() => history()?.view, (view, previous, onCleanup) => {
     if (previous) reset()
@@ -178,7 +184,7 @@ export function useConversationHistory(
       if (pendingEdge === request) pendingEdge = undefined
     }
     if (!valid()) return false
-    if (!success && source.view.pageError && source.view.pageError !== previousError) retry = () => page(target)
+    if (!success && source.view.pageError && source.view.pageError !== previousError) retry.value = { run: () => page(target) }
     if (success && towardLive && root && !pendingEdge) followIfAtBottom(root)
     return success
   }
@@ -280,7 +286,7 @@ export function useConversationHistory(
       scan: (visit, active) => source.store.scanHistory(snapshot.session.id, visit, active),
     }
   }
-  async function reveal(row: string, seq?: string, retryRestore?: () => Promise<void>, active = () => true) {
+  async function reveal(row: string, seq?: string, active = () => true, retryReveal?: () => Promise<unknown>) {
     if (!active()) return false
     cancelEdge()
     const current = ++generation
@@ -288,16 +294,17 @@ export function useConversationHistory(
     try {
       if (!navigation.value?.rows.value.some(entry => entry.id === row) && seq) {
         if (!await page({ seq }, active)) {
-          // The retry button starts a new navigation. Never retain the token
-          // of the failed search for that explicit reader action.
-          if (current === generation && active() && history()?.view.pageError) retry = retryRestore ?? (() => reveal(row, seq))
+          const error = history()?.view.pageError
+          if (current === generation && active() && error) {
+            retry.value = retryReveal ? { run: retryReveal } : { error, active, run: () => reveal(row, seq, active) }
+          }
           return false
         }
         const target = findTranscriptTarget(navigation.value?.rows.value ?? [], row)
         row = target?.rowId ?? row
       }
       if (current !== generation || !active()) return false
-      if (navigation.value && !await navigation.value.reveal(row)) return false
+      if (navigation.value && !await navigation.value.reveal(row, active)) return false
       await nextTick()
       return current === generation && active()
     } finally {
@@ -305,17 +312,18 @@ export function useConversationHistory(
     }
   }
   function revealMatch(match: SessionSearchMatch, active: () => boolean) {
-    return reveal(match.rowId, match.seq, undefined, active)
+    // A reader retry starts a new search navigation after the failed search token expires.
+    return reveal(match.rowId, match.seq, active, () => reveal(match.rowId, match.seq))
   }
-  async function locate(entryId?: string, content?: string) {
+  async function locate(entryId?: string, content?: string, active = () => true) {
     const local = findTranscriptTarget(navigation.value?.rows.value ?? [], entryId, content)
-    if (local) return reveal(local.rowId)
+    if (local) return reveal(local.rowId, undefined, active)
     const source = searchHistory()
     if (!source) return false
     const seq = entryId?.startsWith("input-")
       ? source.snapshot.inputs.find(input => input.id === entryId.slice(6))?.acceptedSeq
       : entryId?.match(/^(?:message|plan|session-message|compaction)-(\d+)$/u)?.[1]
-    if (entryId && seq) return reveal(entryId, seq)
+    if (entryId && seq) return reveal(entryId, seq, active)
     // Opaque tool and nested provider IDs have no sequence embedded in them.
     const current = generation
     let hit: { rowId: string; seq: string } | undefined
@@ -325,17 +333,17 @@ export function useConversationHistory(
         const target = findTranscriptTarget(rows, entryId, content)
         if (target && events.length) hit = { rowId: target.rowId, seq: transcriptRowSequences(rows, events).get(target.rowId)! }
         return !hit
-      }, () => current === generation)
+      }, () => current === generation && active())
     } catch {
       return false
     }
-    return hit && current === generation ? reveal(hit.rowId, hit.seq) : false
+    return hit && current === generation ? reveal(hit.rowId, hit.seq, active) : false
   }
   async function restore(anchor: NonNullable<Anchor>) {
-    if (!await reveal(anchor.row, anchor.seq, () => restore(anchor))) return
+    if (!await reveal(anchor.row, anchor.seq, undefined, () => restore(anchor))) return
     const root = scroller.value
     const row = root?.querySelector<HTMLElement>(`[data-conversation-row="${CSS.escape(anchor.row)}"]`)
     if (root && row) root.scrollTop += row.getBoundingClientRect().top - root.getBoundingClientRect().top - anchor.offset
   }
-  return { capture, inputAt: (y: number) => navigation.value?.inputAt?.(y), restore, searchHistory, revealMatch, locate, discardVirtualTop, scrollDirection, edge, cancelEdge, measureEdge, page, retry: () => retry?.() }
+  return { capture, inputAt: (y: number) => navigation.value?.inputAt?.(y), restore, searchHistory, revealMatch, locate, discardVirtualTop, scrollDirection, edge, cancelEdge, measureEdge, page, retry: () => retry.value?.run() }
 }

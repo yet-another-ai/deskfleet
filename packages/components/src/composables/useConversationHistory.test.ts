@@ -32,6 +32,26 @@ async function setup() {
 
 afterEach(() => { vi.unstubAllGlobals() })
 
+test("a cancelled preview locate does not reveal a matching entry from an in-flight history scan", async () => {
+  const { wrapper, history, page, scan } = await setup()
+  try {
+    const read = deferred<void>()
+    scan.mockImplementationOnce(async (_session, visit) => {
+      await read.promise
+      visit([agentEvent(2, "input", agentInput({ id: "older-photo" }))])
+    })
+    let active = true
+    const located = history.locate("input-older-photo", undefined, () => active)
+    const stillScanning = scan.mock.calls[0]![2]!
+    expect(stillScanning()).toBe(true)
+    active = false
+    expect(stillScanning()).toBe(false)
+    read.resolve()
+    expect(await located).toBe(false)
+    expect(page).not.toHaveBeenCalled()
+  } finally { wrapper.unmount() }
+})
+
 test("Ctrl+P and Cmd+P leave native browser printing untouched without scanning or loading offscreen history", async () => {
   const { wrapper, view, page, scan } = await setup()
   try {
@@ -215,6 +235,34 @@ test.each(["earlier", "later"] as const)("a failed locate still allows paging %s
     Object.defineProperties(root, { clientHeight: { value: 600 }, scrollHeight: { value: 600 } })
     history.edge(direction, new WheelEvent("wheel", { deltaY: direction === "earlier" ? -70 : 70 }))
     expect(page.mock.calls.map(call => call[1])).toEqual([{ seq: "2" }, direction])
+  } finally { wrapper.unmount() }
+})
+
+test.each([true, false])("retrying a failed preview locate respects its current activity (%s)", async activeAtRetry => {
+  const { wrapper, view, history, page } = await setup()
+  try {
+    const active = ref(true)
+    page.mockImplementationOnce(async () => { view.pageError = { message: "offline" }; return false })
+    expect(await history.locate("message-2", undefined, () => active.value)).toBe(false)
+    expect(view.pageError?.message).toBe("offline")
+    active.value = activeAtRetry
+    expect(view.pageError?.message).toBe(activeAtRetry ? "offline" : undefined)
+    await history.retry()
+    expect(page.mock.calls.map(call => call[1])).toEqual(activeAtRetry ? [{ seq: "2" }, { seq: "2" }] : [{ seq: "2" }])
+  } finally { wrapper.unmount() }
+})
+
+test("a reader can retry a failed search result after the original search has ended", async () => {
+  const { wrapper, view, history, page } = await setup()
+  try {
+    const searching = ref(true)
+    const match = { rowId: "message-2", entryId: "message-2", seq: "2", index: 0, occurrenceInEntry: 0 }
+    page.mockImplementationOnce(async () => { view.pageError = { message: "offline" }; return false })
+    expect(await history.revealMatch(match, () => searching.value)).toBe(false)
+    searching.value = false
+    expect(view.pageError?.message).toBe("offline")
+    await history.retry()
+    expect(page.mock.calls.map(call => call[1])).toEqual([{ seq: "2" }, { seq: "2" }])
   } finally { wrapper.unmount() }
 })
 

@@ -45,7 +45,7 @@ export function capturePageOffset(root: HTMLElement, direction: "earlier" | "lat
 
 export interface TranscriptNavigation {
   rows: Readonly<Ref<TranscriptEntry[]>>
-  reveal: (id: string) => Promise<boolean>
+  reveal: (id: string, active?: () => boolean) => Promise<boolean>
   settlePage?: (offset?: () => number) => void
   rowAt?: (y: number) => HTMLElement | undefined
   inputAt?: (y: number) => string | undefined
@@ -214,14 +214,25 @@ export function useConversationViewport(
   watch(keys, () => {
     if (enabled.value) list.value?.querySelectorAll<HTMLLIElement>(":scope > li[data-index]").forEach(measure)
   }, { flush: "post" })
-  function revealIndex(index: number, onSettled?: (reached: boolean) => void) {
-    if (index < 0 || index >= rows.value.length) return onSettled?.(false)
-    if (virtual.value) virtualizer.value.scrollToIndex(index, { align: "start", onSettled })
-    else scrollToRow(index, onSettled)
+  let revealGeneration = 0
+  function revealIndex(index: number, onSettled?: (reached: boolean) => void, active?: () => boolean) {
+    if (index < 0 || index >= rows.value.length || active?.() === false) return onSettled?.(false)
+    const current = ++revealGeneration
+    if (!virtual.value) return scrollToRow(index, onSettled)
+    const instance = virtualizer.value
+    // scrollToIndex can retry on later frames after the list grows. A newer
+    // command already owns the virtualizer before the old onSettled runs.
+    const stop = active && watch(active, valid => {
+      if (!valid && current === revealGeneration) instance.cancelScroll()
+    }, { flush: "sync" })
+    instance.scrollToIndex(index, { align: "start", onSettled(reached) {
+      stop?.()
+      onSettled?.(reached)
+    } })
   }
-  function reveal(id: string) {
-    if (!virtual.value) return Promise.resolve(rows.value.some(entry => entry.id === id))
-    return new Promise<boolean>(resolve => revealIndex(rows.value.findIndex(entry => entry.id === id), resolve))
+  function reveal(id: string, active?: () => boolean) {
+    if (!virtual.value) return Promise.resolve(active?.() !== false && rows.value.some(entry => entry.id === id))
+    return new Promise<boolean>(resolve => revealIndex(rows.value.findIndex(entry => entry.id === id), resolve, active))
   }
   register({ rows, reveal, takeVirtualTop })
   return { visible, height, measure, focus, revealIndex }

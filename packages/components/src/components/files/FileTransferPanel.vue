@@ -100,7 +100,12 @@ onBeforeUnmount(() => { disposed = true; unsubscribe(); unsubscribeAccount?.() }
 <template>
   <div class="@container/files flex min-h-0 min-w-0 flex-1 flex-col">
     <div class="flex min-w-0 flex-1 flex-col @[36rem]/files:min-h-0">
-      <div class="grid flex-1 grid-cols-1 gap-3 @[36rem]/files:min-h-0 @[36rem]/files:grid-cols-[minmax(0,1fr)_2rem_minmax(0,1fr)]">
+      <!-- The outer page can scroll. Keep long listings out of its intrinsic height. -->
+      <div
+        class="grid grid-cols-1 grid-rows-[20rem_auto_20rem] gap-3
+          @[36rem]/files:min-h-80 @[36rem]/files:flex-1 @[36rem]/files:[contain:size]
+          @[36rem]/files:grid-cols-[minmax(0,1fr)_2rem_minmax(0,1fr)] @[36rem]/files:grid-rows-1"
+      >
         <FileBrowserPane ref="localPane" :api="api" :target="local" :name="t('files.local')" :reset-key="resetKey" :selection="selection.local" @selection="selection.local = $event" @location="paths.local = $event" />
         <div class="flex items-center justify-center gap-2 @[36rem]/files:flex-col">
           <UiButton variant="ghost" size="icon" :label="t('files.send')" :disabled="busy || !selection.local.length || !paths.remote" class="[transform:rotate(90deg)] @[36rem]/files:[transform:none]" @click="transfer('local')"><ArrowRight :size="16" :stroke-width="1.75" aria-hidden="true" /></UiButton>

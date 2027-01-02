@@ -3,7 +3,7 @@ import { getClient } from "@deskfleet/client/platform"
 import { flushPromises, mount } from "@vue/test-utils"
 import { createPinia } from "pinia"
 import { afterAll, beforeAll, expect, test, vi } from "vitest"
-import type { FilesApi, FileResourceRequest } from "@deskfleet/client/files"
+import type { FilesApi, FileResourceRequest, FileTransfer } from "@deskfleet/client/files"
 import { platformClientKey } from "../../composables/usePlatformClient.ts"
 import { i18n } from "../../i18n/index.ts"
 import { mermaidUiPlugin } from "../../plugins/mermaid/plugin.ts"
@@ -287,14 +287,24 @@ test("a mobile inline image downloads the data URL as a named image", async () =
   view.unmount()
 })
 
-test.each(["dialog", "tab"] as const)("keeps oversized files downloadable through the scoped transfer queue in %s mode", async mode => {
+test.each(["dialog", "tab"] as const)("resolves an oversized remote download's name conflict inside the %s preview", async mode => {
   const size = 17 * 1024 * 1024
   const selected = { ...request, uri: "/work/方案.pptx" }
   const resolveResource = vi.fn().mockResolvedValue({ name: "方案.pptx", path: selected.uri, kind: "file", size })
   const readResource = vi.fn().mockRejectedValue(new Error("This file is too large to preview. Download it instead."))
   const saveResource = vi.fn().mockResolvedValue("download-job")
+  const conflict: FileTransfer = {
+    id: "download-job", name: "方案.pptx", kind: "file",
+    source: { target: selected.target, path: selected.uri }, destination: { target: { kind: "local" }, path: "/Downloads" },
+    state: "conflict", error: "An item with this name already exists", totalBytes: size, transferredBytes: 0, bytesPerSecond: 0,
+  }
+  const snapshot = Promise.withResolvers<FileTransfer[]>()
+  const unsubscribe = vi.fn()
+  let publish!: (tasks: FileTransfer[]) => void
+  const onChanged: FilesApi["onChanged"] = listener => { publish = listener; return unsubscribe }
+  const retry = vi.fn<FilesApi["retry"]>().mockResolvedValue(undefined)
   const createUrl = vi.spyOn(URL, "createObjectURL")
-  const view = render({ resolveResource, readResource, saveResource }, selected, mode)
+  const view = render({ resolveResource, readResource, saveResource, transfers: () => snapshot.promise, onChanged, retry }, selected, mode)
   await flushPromises()
 
   expect(view.get('[role="alert"]').text()).toContain("too large to preview")
@@ -303,8 +313,26 @@ test.each(["dialog", "tab"] as const)("keeps oversized files downloadable throug
   await flushPromises()
   expect(saveResource).toHaveBeenCalledExactlyOnceWith(selected)
   expect(createUrl).not.toHaveBeenCalled()
-  expect(view.get('[role="alert"]').text()).toContain("too large to preview")
+  const tasks = [conflict, { ...conflict, id: "other-download" }]
+  if (mode === "dialog") snapshot.resolve(tasks) // Conflict occurred before the picker returned the job ID.
+  else {
+    publish(tasks)
+    snapshot.resolve([]) // Late snapshot must not hide a newer conflict.
+  }
+  await flushPromises()
+  const row = view.get('[data-transfer-id="download-job"]')
+  expect(view.find('[data-transfer-id="other-download"]').exists()).toBe(false)
+  expect(row.get('[role="alert"]').text()).toBe(conflict.error)
+  expect(row.findAll("button").map(button => button.text())).toEqual(["Keep both", "Skip", "Replace"])
+  expect(retry).not.toHaveBeenCalled()
+  await row.findAll("button").find(button => button.text() === "Replace")!.trigger("click")
+  expect(retry).toHaveBeenCalledExactlyOnceWith(conflict.id, "replace")
+  publish([{ ...conflict, state: "completed", error: undefined, transferredBytes: size }])
+  await flushPromises()
+  expect(row.text()).toContain("Complete")
+  expect(row.find("button").exists()).toBe(false)
   view.unmount()
+  expect(unsubscribe).toHaveBeenCalledOnce()
 })
 
 test("shows a download authorization failure after a file resolved without bypassing the file API", async () => {

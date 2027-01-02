@@ -2899,6 +2899,7 @@
     "locateRegionComment": "在输入框中定位选区 #{index}",
     "removeRegionComment": "移除选区 #{index}",
     "locateMessage": "定位到原始消息",
+    "backToConversation": "返回对话",
     "focus": "聚焦",
     "fullscreen": "全屏",
     "exitFullscreen": "退出全屏",

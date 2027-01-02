@@ -2,8 +2,9 @@ import { configureClient, getClient } from "@deskfleet/client/platform"
 import { flushPromises, mount, type VueWrapper } from "@vue/test-utils"
 import { peek } from "injeca"
 import { createPinia, disposePinia, setActivePinia } from "pinia"
-import { defineComponent, h } from "vue"
+import { defineComponent, h, ref } from "vue"
 import { afterAll, afterEach, beforeAll, expect, test, vi } from "vitest"
+import { platformClientKey } from "../../composables/usePlatformClient.ts"
 import { i18n } from "../../i18n/index.ts"
 import { previewUiPlugin } from "../../plugins/preview/plugin.ts"
 import { router } from "../../router/index.ts"
@@ -12,9 +13,11 @@ import * as mermaidService from "../../plugins/mermaid/mermaid.ts"
 import * as springScroll from "../../services/spring-scroll.ts"
 import { previewKindFromMime, previewKindFromUri, resolvePreviewKind } from "../../services/preview.ts"
 import { useLayoutStore } from "../../stores/layout.ts"
+import { locatePreviewInMainView } from "../../stores/previews.ts"
 import { createTestUiShell, type TestUiShellContext } from "../../test/ui-shell.ts"
 import ConversationEntry from "./ConversationEntry.vue"
 import PreviewViewer from "./PreviewViewer.vue"
+import SessionConversationPane from "./SessionConversationPane.vue"
 
 let wrapper: VueWrapper | undefined
 let uiShell: TestUiShellContext | undefined
@@ -93,6 +96,61 @@ test.each([
   expect(layout.detailsOpen).toBe(false)
   expect(wrapper.find('[data-preview-mode="tab"]').exists()).toBe(!compact)
   expect(otherLayout.detailsOpen).toBe(compact)
+})
+
+test.each(["button", "Escape"] as const)("returning from a focused desktop image via %s restores the original conversation", async dismiss => {
+  const pinia = createPinia()
+  stores.push(pinia)
+  await router.push("/sessions/30?entry=message-7")
+  const request = { target: { kind: "machine", teamId: "team", machineId: "remote" }, sessionId: "30", uri: "photo.png" } as const
+  const host = getClient()
+  const readResource = vi.fn(() => new Promise<never>(() => {}))
+  const client = { ...host, platform: "win32", files: { ...host.files, readResource } }
+  const olderMessageLoaded = ref(false)
+  wrapper = mount(SessionConversationPane, {
+    attachTo: document.body,
+    props: { readingId: "30", sessionId: "30", ready: true, showComposer: true, composerActive: true },
+    slots: {
+      default: () => [
+        olderMessageLoaded.value && h(ConversationEntry, { id: "older-message" }),
+        h(ConversationEntry, { id: "message-7" }, () => h(PreviewViewer, {
+          kind: "image", content: "data:image/png;base64,AA==", mode: "inline",
+          resourceRequest: dismiss === "button" ? request : undefined, source: { itemId: "photo" },
+        })),
+      ],
+      composer: () => h("textarea", { "aria-label": "Message" }),
+    },
+    global: { plugins: [pinia, i18n, router], provide: { ...uiShell!.provide, [platformClientKey as symbol]: client } },
+  })
+  const composer = wrapper.get("textarea")
+  await composer.setValue("Unsent draft")
+  expect(await locatePreviewInMainView("older.png", { sessionId: "30", entryId: "older-message" })).toBe(false)
+  await wrapper.get('[data-preview-mode="inline"] img').trigger("click")
+  await flushPromises()
+  const overlay = wrapper.get("[data-preview-focus-view]")
+  olderMessageLoaded.value = true
+  await flushPromises()
+  const olderMessage = wrapper.get('[data-conversation-entry="older-message"]')
+  const scroll = vi.spyOn(springScroll, "springScrollIntoView")
+  expect(composer.element.closest('[aria-hidden="true"]')).not.toBeNull()
+  const close = overlay.get('[data-preview-action="close-focus"]')
+  expect(close.text()).toBe("Back to conversation")
+  if (dismiss === "button") {
+    expect(readResource).toHaveBeenCalledWith(request)
+    expect(overlay.find("img").exists()).toBe(false)
+    await close.trigger("click")
+  } else {
+    expect(overlay.find("img").exists()).toBe(true)
+    await close.trigger("keydown", { key: "Escape" })
+  }
+  await expect.poll(() => wrapper!.find("[data-preview-focus-view]").exists()).toBe(false)
+  expect(scroll).not.toHaveBeenCalledWith(olderMessage.element)
+  expect(olderMessage.attributes("data-preview-located")).toBeUndefined()
+  expect(router.currentRoute.value.fullPath).toBe("/sessions/30?entry=message-7")
+  expect(composer.element.closest('[aria-hidden="true"]')).toBeNull()
+  expect(composer.element.value).toBe("Unsent draft")
+  composer.element.focus()
+  expect(document.activeElement).toBe(composer.element)
 })
 
 test("ImagePreview registers toolbar actions and handles zoom/reset gestures, while audio and 3D models resolve their preview kinds", async () => {

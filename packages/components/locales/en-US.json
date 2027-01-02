@@ -2899,6 +2899,7 @@
     "locateRegionComment": "Locate selected region #{index} in composer",
     "removeRegionComment": "Remove selected region #{index}",
     "locateMessage": "Locate original message",
+    "backToConversation": "Back to conversation",
     "focus": "Focus",
     "fullscreen": "Full screen",
     "exitFullscreen": "Exit full screen",

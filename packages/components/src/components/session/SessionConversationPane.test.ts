@@ -10,6 +10,7 @@ import { platformClientKey } from "../../composables/usePlatformClient.ts"
 import { i18n } from "../../i18n/index.ts"
 import { useConversationReadingStore } from "../../stores/conversation-reading.ts"
 import { useLayoutStore } from "../../stores/layout.ts"
+import { closeFocusedPreview, pendingPreviewLocate, performPreviewLocateDom } from "../../stores/previews.ts"
 import AgentMarkdown from "./AgentMarkdown.vue"
 import SessionConversationPane from "./SessionConversationPane.vue"
 
@@ -83,6 +84,61 @@ test("restores the saved history position when its transcript becomes available"
     disposePinia(pinia)
   }
 })
+
+test.each(["saved offset", "saved anchor", "following bottom", "located message", "reader scrolled"])(
+  "resolves deferred reading state when entering a conversation with a pending preview locate (%s)", async scenario => {
+    const pinia = createPinia()
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: "/", component: SessionConversationPane }] })
+    await router.push("/")
+    const bottom = scenario === "following bottom"
+    const anchor = scenario === "saved anchor" ? { row: "saved-row", offset: 24 } : undefined
+    useConversationReadingStore(pinia).session("30").scroll = { top: 1250, bottom, anchor }
+    pendingPreviewLocate.value = { id: 1, sessionId: "30", entryId: "old-message", content: "photo.png" }
+    const reveal = vi.fn(async () => true)
+    const Transcript = defineComponent({
+      setup() {
+        inject(transcriptNavigationKey)!.value = { rows: shallowRef([]), reveal, takeVirtualTop: () => undefined }
+        return () => h("div", { "data-conversation-row": "saved-row" })
+      },
+    })
+    const initialSession = anchor ? "previous" : "30"
+    const wrapper = mount(SessionConversationPane, {
+      attachTo: document.body,
+      props: { readingId: initialSession, sessionId: initialSession, loading: true },
+      slots: anchor ? { default: Transcript } : {},
+      global: { plugins: [pinia, router, i18n], stubs: { ReadingSpotlight: true } },
+    })
+    try {
+      const root = wrapper.get<HTMLElement>("[data-session-scroll-viewport]")
+      Object.defineProperties(root.element, { scrollHeight: { value: 2300 }, clientHeight: { value: 500 } })
+      const scroll = vi.spyOn(root.element, "scrollTo")
+      await wrapper.setProps({ readingId: "30", sessionId: "30", loading: false, ready: true })
+      expect(scroll).not.toHaveBeenCalled()
+      if (scenario === "located message") {
+        const target = document.createElement("div")
+        target.dataset.conversationEntry = "old-message"
+        root.element.appendChild(target)
+        expect(performPreviewLocateDom()).toBe(true)
+      } else {
+        if (scenario === "reader scrolled") {
+          root.element.scrollTop = 320
+          await root.trigger("scroll")
+        }
+        await closeFocusedPreview()
+      }
+      await flushPromises()
+      if (scenario === "saved offset" || bottom) {
+        expect(scroll).toHaveBeenCalledWith({ top: bottom ? 2300 : 1250 })
+      } else expect(scroll).not.toHaveBeenCalledWith({ top: 1250 })
+      if (anchor) expect(reveal).toHaveBeenCalledExactlyOnceWith(anchor.row, expect.any(Function))
+      expect(wrapper.find("[data-scroll-to-bottom]").exists()).toBe(!bottom)
+    } finally {
+      wrapper.unmount()
+      pendingPreviewLocate.value = null
+      disposePinia(pinia)
+    }
+  },
+)
 
 test.each([
   ["none", 0], ["none", 12],
