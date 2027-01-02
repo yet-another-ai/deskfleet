@@ -505,12 +505,19 @@ async fn crossing_month_boundaries_keeps_distinct_periods_and_migration_reverts(
         .await
         .unwrap();
     let now = now_ms();
-    let anchor = now + 10_000;
+    // Use the upcoming boundary itself as period_anchor. Subtracting one calendar
+    // month and re-anchoring is not a round trip on month-end days (Dec 31 → Nov 30
+    // advances to Dec 30), so prepare would only create the current period.
+    // Same approach as #1153 (`anchor = now + 10_000`).
+    let boundary = now + 10_000;
+    let (previous_start, period_end) = deskfleet_control_store::billing::period_at(boundary, now);
+    assert_eq!(period_end, boundary);
+    assert!(previous_start < now);
     f.store
         .database()
         .execute_raw(sql(
             "UPDATE cp_billing_profiles SET period_anchor=$2 WHERE team_id=$1",
-            vec![f.team.parse::<i64>().unwrap().into(), anchor.into()],
+            vec![f.team.parse::<i64>().unwrap().into(), boundary.into()],
         ))
         .await
         .unwrap();
@@ -525,6 +532,8 @@ async fn crossing_month_boundaries_keeps_distinct_periods_and_migration_reverts(
         .await
         .unwrap();
     assert_eq!(queries.len(), 2);
+    assert_eq!(queries[0].period_start, previous_start);
+    assert_eq!(queries[0].period_end, boundary);
     assert_eq!(queries[0].period_end, queries[1].period_start);
     assert!(
         f.store

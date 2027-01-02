@@ -76,4 +76,22 @@ mod tests {
             (ms("2027-02-28T00:00:00Z"), ms("2027-03-31T00:00:00Z"))
         );
     }
+
+    #[test]
+    fn upcoming_month_end_boundary_stays_when_used_as_anchor() {
+        // Calendar month subtraction is not a round trip on month-end days, so
+        // callers that need a period ending soon must use that boundary as the
+        // period_anchor rather than anchoring on boundary - 1 month.
+        let boundary = ms("2026-12-31T13:50:53Z");
+        let now = ms("2026-12-31T13:50:43Z");
+        assert_eq!(
+            period_at(boundary, now),
+            (ms("2026-11-30T13:50:53Z"), boundary)
+        );
+        let clamped = ms("2026-11-30T13:50:53Z");
+        assert_eq!(
+            period_at(clamped, now),
+            (ms("2026-12-30T13:50:53Z"), ms("2027-01-30T13:50:53Z"))
+        );
+    }
 }
