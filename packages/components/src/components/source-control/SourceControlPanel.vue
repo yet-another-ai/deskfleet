@@ -179,34 +179,38 @@ interface Intent {
 type ConfirmTarget =
   | { kind: "discard"; path: string; changeKind: "unstaged" | "untracked" }
   | { kind: "abort"; operation: GitOperationState }
-const trustDialog = useTemplateRef<InstanceType<typeof UiDialog>>("trustDialog")
 const confirmDialog = useTemplateRef<InstanceType<typeof UiDialog>>("confirmDialog")
 const confirmCancelButton = useTemplateRef<InstanceType<typeof UiButton>>("confirmCancelButton")
-const trustDialogOpen = ref(false)
+const pendingTrust = shallowRef<Intent>()
+const pendingConfirmation = shallowRef<Intent>()
 const confirmDialogOpen = ref(false)
 const confirmTarget = shallowRef<ConfirmTarget>()
 const trusting = ref(false)
 const trustError = ref<string | null>(null)
-const pendingAction = shallowRef<Intent>()
 let epoch = 0
 
 // A checkout can be selected again while an old trust, confirmation, stage or
 // commit response is pending. Only a continuation of the original intent may write.
 function invalidateIntent(): void {
   epoch++
-  trustDialogOpen.value = false
+  pendingTrust.value = undefined
+  pendingConfirmation.value = undefined
   confirmDialogOpen.value = false
   confirmTarget.value = undefined
-  pendingAction.value = undefined
   trusting.value = false
 }
 watch([scope, () => activeRepository.value?.id, () => activeRepository.value?.branch, enabled, connected], invalidateIntent, { flush: "sync" })
 onBeforeUnmount(() => { epoch++ })
 
 function promptWorkspaceTrust(intent: Intent): void {
-  pendingAction.value = intent
+  pendingTrust.value = intent
   trustError.value = null
-  trustDialogOpen.value = true
+}
+
+// A push can request trust while the previous dialog is still fading out.
+// Dismiss at the user's request so a delayed close cannot clear the retry.
+function onTrustOpenChange(open: boolean): void {
+  if (!open) pendingTrust.value = undefined
 }
 
 function focusSafeCancel(event: Event): void {
@@ -218,23 +222,22 @@ function focusSafeCancel(event: Event): void {
 }
 
 function confirmDestructiveIntent(): void {
-  const intent = pendingAction.value
+  const intent = pendingConfirmation.value
   if (!intent || intent.epoch !== epoch) return
-  pendingAction.value = undefined
+  pendingConfirmation.value = undefined
   confirmDialog.value?.close()
   void executeWrite(intent)
 }
 async function confirmWorkspaceTrust(): Promise<void> {
-  const intent = pendingAction.value
+  const intent = pendingTrust.value
   const ws = workspaceLocation.value?.workspace
   if (!ws || !intent || intent.epoch !== epoch || trusting.value) return
   trusting.value = true
   trustError.value = null
   try {
     await fleet.updateWorkspace(ws.id, ws.name, ws.directories.map(({ path }) => ({ path })), true)
-    if (pendingAction.value !== intent || intent.epoch !== epoch) return
-    pendingAction.value = undefined
-    trustDialog.value?.close()
+    if (pendingTrust.value !== intent || intent.epoch !== epoch) return
+    pendingTrust.value = undefined
     if (intent.write.kind === "trust-only") void refresh()
     else void executeWrite(intent)
   } catch (reason) {
@@ -251,14 +254,15 @@ function requestDiscard(change: GitFileChange): void {
 
 function requestWrite(write: Write): void {
   const repo = activeRepository.value
-  if (!repo || !enabled.value || !connected.value || !sessionId.value || action.value.busy || pendingAction.value) return
+  if (!repo || !enabled.value || !connected.value || !sessionId.value || action.value.busy
+    || pendingTrust.value || pendingConfirmation.value) return
   if (write.kind === "commit" && conflictedCount.value > 0) return
   const expectedCheckout: GitCheckout = { branch: repo.branch, head: repo.head }
   if (write.kind === "commit") expectedCheckout.operationState = repo.operationState ?? null
   const request = { sessionId: sessionId.value, repositoryId: repo.id, expectedCheckout }
   const intent = { request, state: action.value, epoch, write }
   if (write.kind === "discard" || write.kind === "abort") {
-    pendingAction.value = intent
+    pendingConfirmation.value = intent
     confirmTarget.value = write
     confirmDialogOpen.value = true
   } else if (write.kind === "trust-only" || ((write.kind === "commit" || write.kind === "push") && needsWorkspaceTrust.value)) {
@@ -628,12 +632,11 @@ function refreshAll(): void {
     </div>
 
     <UiDialog
-      v-if="trustDialogOpen"
-      ref="trustDialog"
       v-slot="{ close }"
+      :open="!!pendingTrust"
       class="w-[26rem]"
       :prevent-close="trusting"
-      @close="trustDialogOpen = false; pendingAction = undefined"
+      @update:open="onTrustOpenChange"
     >
       <div class="flex items-center gap-2">
         <ShieldCheck :size="18" :stroke-width="1.75" class="shrink-0 text-ui-accent" aria-hidden="true" />
@@ -657,7 +660,7 @@ function refreshAll(): void {
       v-slot="{ close }"
       class="w-[26rem]"
       @open-auto-focus="focusSafeCancel"
-      @close="confirmDialogOpen = false; confirmTarget = undefined; pendingAction = undefined"
+      @close="confirmDialogOpen = false; confirmTarget = undefined; pendingConfirmation = undefined"
     >
       <template v-if="confirmTarget">
         <div class="flex items-center gap-2">

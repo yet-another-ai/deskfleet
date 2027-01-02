@@ -33,6 +33,9 @@ filesystem paths.
   read the ID after a successful commit, the daemon returns a null `oid`.
   The panel clears the submitted draft and asks the user to review the
   local commit before pushing manually.
+- If trust is revoked after commit, the pending push owns the next trust
+  prompt, even during the previous prompt's exit animation. Approving it
+  retries only the push with the same branch and commit ID.
 - Switching repositories, Sessions, or branches invalidates pending dialogs so
   confirming a stale dialog cannot mutate a different checkout.
 - Every daemon write operation runs inside a per-repository queue and rechecks

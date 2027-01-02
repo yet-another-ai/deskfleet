@@ -360,6 +360,33 @@ test.each([true, false])("reports a local commit without a confirmed ID (pushAft
   else expect(wrapper.get("[data-sc-output]").text()).toMatch(/committed locally/i)
 })
 
+test("a push that loses trust during dialog exit reopens the prompt and retries only push", async () => {
+  service.gitPush.mockRejectedValueOnce(new Error("GIT_WORKSPACE_UNTRUSTED"))
+  const wrapper = mount(SourceControlPanel, { attachTo: document.body, global: { plugins: [pinia!, i18n] } })
+  unmount = () => wrapper.unmount()
+  await flushPromises()
+  const input = wrapper.get("[data-sc-commit-input]")
+  await input.setValue("commit once")
+  await input.trigger("keydown", { key: "Enter", ctrlKey: true, shiftKey: true })
+  const confirm = () => document.body.querySelector<HTMLButtonElement>("[data-sc-confirm-trust]")!
+  // Let the entrance advance so the first close has an exit animation to reverse.
+  await vi.waitFor(() => expect(Number(confirm().closest<HTMLElement>('[role="dialog"]')?.style.opacity)).toBeGreaterThan(0))
+  confirm().click()
+  await flushPromises()
+  expect(service.gitPush).toHaveBeenCalledOnce()
+  expect(confirm().closest("[inert]")).toBeNull()
+  expect(confirm().disabled).toBe(false)
+  confirm().click()
+  await flushPromises()
+  expect(fleet.updateWorkspace).toHaveBeenCalledTimes(2)
+  expect(service.gitStage).not.toHaveBeenCalled()
+  expect(service.gitCommit).toHaveBeenCalledOnce()
+  expect(service.gitPush).toHaveBeenCalledTimes(2)
+  const push = { sessionId: "30", repositoryId: "repo-1", expectedCheckout: { branch: "main", head: "2".repeat(40) } }
+  expect(service.gitPush).toHaveBeenNthCalledWith(1, push)
+  expect(service.gitPush).toHaveBeenNthCalledWith(2, push)
+})
+
 test("prompts for workspace trust before committing and retries commit after trusting", async () => {
   const wrapper = mount(SourceControlPanel, { attachTo: document.body, global: { plugins: [pinia!, i18n] } })
   unmount = () => wrapper.unmount()
