@@ -167,6 +167,20 @@ test("upload chunk activity renews the idle lease instead of aborting a live tra
   await assert.rejects(service.call("commit", { transferId }), { code: "not_found" })
 })
 
+test("a write ahead of queued expiry renews the upload before cleanup runs", async context => {
+  context.mock.timers.enable({ apis: ["setTimeout"] })
+  const { directory, service } = await fixture(context)
+  const { transferId } = (await service.call("begin", { directory, name: "live.bin", kind: "file", conflict: "ask" })).value
+  const writing = service.call("write", { transferId, path: "", offset: 0 }, Buffer.from("chunk"))
+  // Fire the old timer while the write is still waiting in the same queue.
+  context.mock.timers.tick(FILE_TRANSFER_IDLE_MS)
+  await writing
+  await service.call("finish", { transferId, path: "", size: 5 })
+  context.mock.timers.tick(FILE_TRANSFER_IDLE_MS)
+  await assert.rejects(service.call("commit", { transferId }), { code: "not_found" })
+  assert.deepEqual(await readdir(directory), [])
+})
+
 test("failed writes and idempotent mkdir still renew the upload idle lease", async context => {
   context.mock.timers.enable({ apis: ["setTimeout"] })
   const { directory, service } = await fixture(context, { idleMs: FILE_TRANSFER_IDLE_MS })

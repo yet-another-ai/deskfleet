@@ -3,7 +3,7 @@ import type { BigIntStats } from "node:fs"
 import { link, lstat, mkdir, mkdtemp, open, rename, rm, rmdir, type FileHandle } from "node:fs/promises"
 import { extname, join } from "node:path"
 import { FILE_CHUNK_BYTES, type FileConflict, type FileKind, type FileMethods } from "@deskfleet/protocol/files"
-import { FILE_TRANSFER_IDLE_MS, type FileIdleOptions } from "./idle.ts"
+import { fileIdleLease, type FileIdleLease, type FileIdleOptions } from "./idle.ts"
 import { directoryPath, exists, fileError, text, uploadPath, whole } from "./paths.ts"
 
 interface UploadFile { handle?: FileHandle; bytes: number; finished: boolean }
@@ -12,9 +12,7 @@ interface Upload {
   stagingIdentity: BigIntStats
   directory: string; name: string; kind: FileKind; conflict: FileConflict
   staging: string; root: string; files: Map<string, UploadFile>; directories: Set<string>
-  lastActivityAt: number
-  idleGeneration: number
-  idleTimer?: ReturnType<typeof setTimeout>
+  idle: FileIdleLease
 }
 
 const conflicting = (error: unknown) => ["EEXIST", "ENOTEMPTY"].includes((error as NodeJS.ErrnoException).code ?? "")
@@ -47,9 +45,7 @@ export class FileUploads {
   readonly #draftAttachmentDirectory?: (draftId: string) => Promise<string>
   readonly #uploads = new Map<string, Upload>()
   readonly #pendingCleanup = new Map<string, BigIntStats>()
-  readonly #idleMs: number
-  readonly #now: () => number
-  readonly #enqueue: (work: () => Promise<void>) => void
+  readonly #idle: FileIdleOptions
 
   constructor(
     sessionAttachmentDirectory?: (sessionId: string) => Promise<string>,
@@ -58,9 +54,7 @@ export class FileUploads {
   ) {
     this.#sessionAttachmentDirectory = sessionAttachmentDirectory
     this.#draftAttachmentDirectory = draftAttachmentDirectory
-    this.#idleMs = options.idleMs ?? FILE_TRANSFER_IDLE_MS
-    this.#now = options.now ?? Date.now
-    this.#enqueue = options.enqueue ?? (work => { void work() })
+    this.#idle = options
   }
 
   async #attachmentDirectory(sessionId: unknown): Promise<string> {
@@ -83,33 +77,8 @@ export class FileUploads {
     return typeof id === "string" && this.#uploads.get(id)?.owner === owner
   }
 
-  #touch(transferId: string, upload: Upload): void {
-    upload.lastActivityAt = this.#now()
-    upload.idleGeneration += 1
-    const generation = upload.idleGeneration
-    if (upload.idleTimer) clearTimeout(upload.idleTimer)
-    upload.idleTimer = setTimeout(() => {
-      this.#enqueue(async () => {
-        const current = this.#uploads.get(transferId)
-        if (!current || current.idleGeneration !== generation) return
-        await this.abort({ transferId }, current.owner).catch(() => {})
-      })
-    }, this.#idleMs)
-    upload.idleTimer.unref()
-  }
-
-  #clearTimer(upload: Upload): void {
-    if (!upload.idleTimer) return
-    clearTimeout(upload.idleTimer)
-    upload.idleTimer = undefined
-  }
-
-  /** Stop idle expiry without aborting transfers; call before draining shared file work. */
   disarmIdle(): void {
-    for (const upload of this.#uploads.values()) {
-      upload.idleGeneration += 1
-      this.#clearTimer(upload)
-    }
+    for (const upload of this.#uploads.values()) upload.idle.disarm()
   }
 
   async begin(params: FileMethods["begin"]["params"], owner?: string): Promise<FileMethods["begin"]["result"]> {
@@ -140,10 +109,10 @@ export class FileUploads {
     const transferId = randomUUID()
     const upload: Upload = {
       owner, directory, name, kind: params.kind, conflict: params.conflict, staging, stagingIdentity, root,
-      files: new Map(), directories: new Set([""]), lastActivityAt: this.#now(), idleGeneration: 0,
+      files: new Map(), directories: new Set([""]),
+      idle: fileIdleLease(this.#idle, () => this.abort({ transferId }, owner)),
     }
     this.#uploads.set(transferId, upload)
-    this.#touch(transferId, upload)
     return { transferId, skipped: false }
   }
 
@@ -152,7 +121,7 @@ export class FileUploads {
     const upload = this.#uploads.get(transferId)
     if (!upload || upload.owner !== owner) throw fileError("Transfer was not found", "not_found")
     // Renew on lookup so failed or no-op mutations still prove the caller is alive.
-    this.#touch(transferId, upload)
+    upload.idle.renew()
     return upload
   }
 
@@ -232,7 +201,7 @@ export class FileUploads {
           catch (restoreError) {
             // The previous user data is still here. Neither the caller's abort
             // nor peer shutdown may treat this directory as disposable staging.
-            this.#clearTimer(upload)
+            upload.idle.disarm()
             this.#uploads.delete(params.transferId)
             throw Object.assign(new Error(`Replacement failed and the original item could not be restored. Recover it from ${backup}`, {
               cause: new AggregateError([error, restoreError], "Replacement and rollback failed"),
@@ -255,7 +224,7 @@ export class FileUploads {
         }
       }
     }
-    this.#clearTimer(upload)
+    upload.idle.disarm()
     this.#uploads.delete(params.transferId)
     // The destination is already visible. A failed cleanup must not invite a second upload.
     try { await rm(upload.staging, { recursive: true, force: true }) }
@@ -271,7 +240,7 @@ export class FileUploads {
     const upload = this.#uploads.get(id)
     if (!upload || upload.owner !== owner) return null
     this.#uploads.delete(id)
-    this.#clearTimer(upload)
+    upload.idle.disarm()
     await Promise.all([...upload.files.values()].map(file => file.handle?.close()))
     await rm(upload.staging, { recursive: true, force: true })
     return null
