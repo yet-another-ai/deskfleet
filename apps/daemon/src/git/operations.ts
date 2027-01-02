@@ -253,9 +253,9 @@ export class GitOperations {
         literalPaths: false,
       })
       const info = await tryGitText(root, ["log", "-1", "--format=%H%x00%s"])
-      const [oid = "", summary = ""] = (info ?? "").split("\0")
+      const [oid, summary = ""] = info?.split("\0") ?? []
       const output = combinedOutput(result)
-      return { oid, summary, ...(output ? { output } : {}) }
+      return { oid: oid || null, summary, ...(output ? { output } : {}) }
     })
   }
 

@@ -8,6 +8,7 @@ import type {
   GitCommitDetail,
   GitCommitFileDiff,
   GitCommitRequest,
+  GitCommitResult,
   GitDiffRequest,
   GitDiscardRequest,
   GitFileDiff,
@@ -96,7 +97,7 @@ const service = reactive({
   gitDiff: vi.fn(async (_req?: GitDiffRequest): Promise<GitFileDiff> => ({ sessionId: "30", repositoryId: "repo-1", path: "staged.ts", kind: "staged", patch: "", binary: false, truncated: false })),
   gitStage: vi.fn(async () => null),
   gitUnstage: vi.fn(async () => null),
-  gitCommit: vi.fn(async () => ({ oid: "2222222222222222222222222222222222222222", summary: "feat: test" })),
+  gitCommit: vi.fn(async (): Promise<GitCommitResult> => ({ oid: "2".repeat(40), summary: "feat: test" })),
   gitPush: vi.fn(async () => ({ remote: "origin", branch: "main" })),
   gitFetch: vi.fn(async () => ({ remote: "origin" })),
   gitPull: vi.fn(async () => ({ remote: "origin", branch: "main", head: "3333333333333333333333333333333333333333" })),
@@ -340,6 +341,23 @@ test("a merge starting during workspace trust stops implicit staging on the same
   expect(service.gitCommit).not.toHaveBeenCalled()
   expect(input.element.value).toBe("reviewed before merge")
   expect(wrapper.get("[data-sc-error]").text()).toMatch(/review/i)
+})
+
+test.each([true, false])("reports a local commit without a confirmed ID (pushAfter=%s)", async pushAfter => {
+  statusSnapshot.value = { ...initialStatus, workspaceTrusted: true }
+  service.gitCommit.mockResolvedValueOnce({ oid: null, summary: "", output: pushAfter ? "commit output" : undefined })
+  const wrapper = mount(SourceControlPanel, { attachTo: document.body, global: { plugins: [pinia!, i18n] } })
+  unmount = () => wrapper.unmount()
+  await flushPromises()
+  const input = wrapper.get<HTMLTextAreaElement>("[data-sc-commit-input]")
+  await input.setValue("saved locally")
+  await input.trigger("keydown", { key: "Enter", ctrlKey: true, shiftKey: pushAfter })
+  await flushPromises()
+  expect(input.element.value).toBe("")
+  expect(service.gitCommit).toHaveBeenCalledOnce()
+  expect(service.gitPush).not.toHaveBeenCalled()
+  if (pushAfter) expect(wrapper.get("[data-sc-error]").text()).toMatch(/committed locally.*not pushed/i)
+  else expect(wrapper.get("[data-sc-output]").text()).toMatch(/committed locally/i)
 })
 
 test("prompts for workspace trust before committing and retries commit after trusting", async () => {

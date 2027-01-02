@@ -58,6 +58,7 @@ test("stage and unstage manage tracked and untracked files including unborn HEAD
 
   await ops.stage({ sessionId: "1", repositoryId: repoId, all: true }, [root])
   const committed = await ops.commit({ sessionId: "1", repositoryId: repoId, message: "feat: first commit" }, [root], true)
+  assert.ok(committed.oid)
   assert.match(committed.oid, /^[0-9a-f]{40,}$/u)
   assert.equal(committed.summary, "feat: first commit")
 
@@ -135,6 +136,24 @@ test("commit and push require a trusted workspace and execute local hooks when t
   const aheadStatus = await inspection.status("1", [root], true)
   assert.equal(aheadStatus.repositories[0]!.ahead, 1)
   assert.equal(aheadStatus.repositories[0]!.behind, 0)
+})
+
+test("a successful commit survives a failed HEAD lookup", async context => {
+  const root = await fixture(context)
+  await initRepo(root)
+  const inspection = new GitInspection()
+  const ops = new GitOperations(inspection)
+  const repo = (await inspection.status("1", [root])).repositories[0]!
+  const target = { sessionId: "1", repositoryId: repo.id }
+  // Make the post-commit log read fail without erasing the commit on main.
+  const hook = join(root, ".git", "hooks", "post-commit")
+  await writeFile(hook, "#!/bin/sh\ngit symbolic-ref HEAD refs/heads/unborn\n")
+  await chmod(hook, 0o755)
+  await writeFile(join(root, "source.txt"), "updated\n")
+  await ops.stage({ ...target, all: true }, [root])
+  const result = await ops.commit({ ...target, message: "saved locally" }, [root], true)
+  assert.equal(await git(root, "log", "main", "-1", "--format=%s"), "saved locally")
+  assert.equal(result.oid, null)
 })
 
 test("a failed commit refreshes cached hook edits and allows the next write", async context => {

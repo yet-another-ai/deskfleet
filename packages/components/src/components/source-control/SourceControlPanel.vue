@@ -315,10 +315,16 @@ async function executeWrite(intent: Intent): Promise<void> {
       }
       const result = await agents.gitCommit({ ...request, message: payload.message, ...(payload.amend ? { amend: true } : {}) })
       if (state.draft === payload.message) state.draft = ""
-      state.output = result.output ?? t("sourceControl.commitSuccess", { oid: result.oid.slice(0, 7) })
+      state.output = result.output ?? (result.oid
+        ? t("sourceControl.commitSuccess", { oid: result.oid.slice(0, 7) })
+        : t("sourceControl.committedLocally"))
       if (epoch !== intent.epoch) return
       clearSelectedFile()
-      if (!payload.pushAfter || !result.oid) return
+      if (!payload.pushAfter) return
+      if (!result.oid) {
+        state.error = t("sourceControl.commitIdUnavailable")
+        return
+      }
       // Trust may be revoked between writes. Retrying push must never replay the commit.
       next = {
         ...intent, write: { kind: "push" },

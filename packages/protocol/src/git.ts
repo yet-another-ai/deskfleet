@@ -127,7 +127,8 @@ export interface GitCommitRequest extends GitWriteRequest {
 }
 
 export interface GitCommitResult {
-  oid: string
+  /** Null if the commit succeeded but Git could not read back its ID. */
+  oid: string | null
   summary: string
   output?: string
 }

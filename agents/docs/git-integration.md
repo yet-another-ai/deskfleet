@@ -29,6 +29,10 @@ filesystem paths.
   confirmation and inside the write queue. If files became staged while the
   dialog was open, require a new review before staging everything. A resolved
   merge commits the staged resolution without automatically adding other edits.
+- **Commit & Push** pins the push to the returned commit ID. If Git cannot
+  read the ID after a successful commit, the daemon returns a null `oid`.
+  The panel clears the submitted draft and asks the user to review the
+  local commit before pushing manually.
 - Switching repositories, Sessions, or branches invalidates pending dialogs so
   confirming a stale dialog cannot mutate a different checkout.
 - Every daemon write operation runs inside a per-repository queue and rechecks
