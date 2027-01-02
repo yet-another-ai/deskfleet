@@ -124,10 +124,16 @@ defaults.
 number multi-step work, and restate state across turns. Invoke it as
 `/i-have-adhd`; it stays on until the reader says "stop adhd mode".
 
-`create-pr-with-evidence` prepares pull requests with verifiable change context,
-architecture evidence, and before/after visual evidence when UI changes. Invoke
-it as `/create-pr-with-evidence` when opening or preparing a PR. The installed
-directory is `.agents/skills/create-pr-with-evidence-skill/`.
+`pr` creates, updates, and cold-reviews concise, self-contained GitHub pull
+requests with `gh --attach` media, verified Mermaid diagrams, and non-CI-only
+verification notes. Invoke it as `/pr` when opening, preparing, or reviewing a
+PR description. The installed directory is `.agents/skills/pr/`.
+
+`issue-swarm` coordinates multi-agent issue reproduction, first-principles
+root-cause questioning, sudden Challenger drop-ins, parallel E2E/PR delivery
+plus zero-context `alint` code and PR-description review, and shared GraphQL CI
+shepherding. Invoke it as `/issue-swarm` when tackling multiple issues with a
+swarm. The installed directory is `.agents/skills/issue-swarm/`.
 
 `modern-web-guidance` provides modern web platform best practices for HTML,
 CSS, accessibility, forms, client-side JS, performance, and security. Invoke it
