@@ -18,7 +18,9 @@ vi.mock("electron", () => ({
   BrowserWindow: {}, desktopCapturer: {}, dialog: {}, globalShortcut: { register: vi.fn(), unregister: vi.fn() }, ipcMain: {}, Menu: {}, MenuItem: {},
   nativeImage: {}, nativeTheme: { themeSource: "system" }, net: {}, Notification: { isSupported: () => false },
   powerMonitor: { on: vi.fn(), removeListener: vi.fn() }, powerSaveBlocker: { start: () => 1, stop: () => {} },
-  protocol: {}, safeStorage: {}, session: {}, shell: {}, Tray: {}, WebContentsView: {},
+  protocol: {}, safeStorage: {}, session: { defaultSession: {
+    protocol: { handle: vi.fn(), unhandle: vi.fn() }, webRequest: { onBeforeSendHeaders: vi.fn() },
+  } }, shell: {}, Tray: {}, WebContentsView: {},
 }))
 vi.mock("@deskfleet/daemon/ports-peer", () => ({ openNativePortForward: vi.fn() }))
 import { portsDesktopMainPlugin, validatePortForwardRequest } from "./plugin.ts"
