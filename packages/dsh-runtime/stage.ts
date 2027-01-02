@@ -1,23 +1,51 @@
 import { execFileSync } from "node:child_process"
-import { chmod, copyFile, readdir, readFile, rm, unlink, writeFile } from "node:fs/promises"
+import { access, chmod, copyFile, readdir, readFile, rm, unlink, writeFile } from "node:fs/promises"
 import { stripTypeScriptTypes } from "node:module"
 import { join, resolve } from "node:path"
 
 const DEVELOPMENT_ARTIFACT = /\.(?:map|pdb)$/iu
 const TYPE_DECLARATION = /\.d\.(?:ts|mts|cts)$/iu
+const MULTI_TARGET_PREBUILDS = [
+  "node-pty/prebuilds",
+  "@deepseek-ai/libreoffice-kit/frame-forwarding/prebuilds",
+]
+
+async function exists(path: string): Promise<boolean> {
+  return access(path).then(() => true, () => false)
+}
 
 /**
- * Remove files that only serve development tooling. The deployed tree is a
- * runtime dependency graph; source maps, type declarations, and debug symbols
- * are not loaded by DSH and otherwise add tens of thousands of small files to
- * every install. TypeScript sources stay because the plugin loader resolves
- * them alongside emitted JavaScript.
+ * Remove files that only serve development tooling or other OS/CPU targets. The
+ * deployed tree is a runtime dependency graph; source maps, type declarations,
+ * debug symbols, foreign prebuilds, and the WASM fallback when a native
+ * LibreOffice engine is present are not loaded by DSH. TypeScript sources stay
+ * because the plugin loader resolves them alongside emitted JavaScript.
  */
-export async function pruneDshArtifacts(directory: string): Promise<void> {
+export async function pruneDshArtifacts(
+  directory: string,
+  platformArch = `${process.platform}-${process.arch}`,
+): Promise<void> {
+  const modules = join(directory, "node_modules")
+  for (const relative of MULTI_TARGET_PREBUILDS) {
+    const prebuilds = join(modules, relative)
+    if (!await exists(prebuilds)) continue
+    for (const entry of await readdir(prebuilds, { withFileTypes: true })) {
+      if (entry.name !== platformArch) {
+        await rm(join(prebuilds, entry.name), { recursive: true, force: true })
+      }
+    }
+  }
+  if (await exists(join(modules, "@deepseek-ai", `libreoffice-kit-${platformArch}`))) {
+    await rm(join(modules, "@deepseek-ai", "libreoffice-kit-wasm"), { recursive: true, force: true })
+  }
+  await pruneFiles(directory)
+}
+
+async function pruneFiles(directory: string): Promise<void> {
   for (const entry of await readdir(directory, { withFileTypes: true })) {
     const path = join(directory, entry.name)
     if (entry.isDirectory()) {
-      await pruneDshArtifacts(path)
+      await pruneFiles(path)
     } else if (entry.isFile() && (DEVELOPMENT_ARTIFACT.test(entry.name) || TYPE_DECLARATION.test(entry.name))) {
       await unlink(path)
     }
@@ -54,6 +82,6 @@ export async function stageDsh(destination: string, target?: "macos-x64"): Promi
     // Mirror dsh-subprocess-local's host-specific postinstall for the target PTY.
     await chmod(join(destination, "node_modules/node-pty/prebuilds/darwin-x64/spawn-helper"), 0o755)
   }
-  await pruneDshArtifacts(destination)
+  await pruneDshArtifacts(destination, target === "macos-x64" ? "darwin-x64" : `${process.platform}-${process.arch}`)
   await stageDshHelpers(destination)
 }

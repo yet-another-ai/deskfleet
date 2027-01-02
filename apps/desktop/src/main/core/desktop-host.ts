@@ -34,7 +34,7 @@ export function startDesktopHost(): void {
   })
   const dshHost = electronDshHost(process.execPath)
   configureDshRuntime(app.isPackaged
-    ? bundledDshRuntime(join(process.resourcesPath, "dsh"), dshHost)
+    ? bundledDshRuntime(join(app.getAppPath(), "out", "dsh"), dshHost)
     : sourceDshRuntime(join(app.getAppPath(), "package.json"), dshHost))
   registerRendererScheme()
 

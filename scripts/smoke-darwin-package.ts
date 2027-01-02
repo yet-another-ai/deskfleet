@@ -12,7 +12,7 @@ for (const path of [
   "Contents/Info.plist",
   "Contents/MacOS/deskfleet",
   "Contents/Resources/app.asar",
-  "Contents/Resources/dsh",
+  "Contents/Resources/app.asar.unpacked/out/dsh",
 ]) {
   assert.ok(existsSync(join(app, path)), `The package is missing ${path}`)
 }

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { execFileSync, spawn, type ChildProcessWithoutNullStreams } from "node:child_process"
 import type { EventEmitter } from "node:events"
-import { mkdtemp, readFile, rm } from "node:fs/promises"
+import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { Readable, Writable } from "node:stream"
@@ -23,11 +23,14 @@ export async function smokeDsh(runtime: DshRuntime): Promise<void> {
   }), ...Object.entries(runtime.env ?? {})].map(([key, value]) => [process.platform === "win32" ? key.toUpperCase() : key, value]))
   try {
     configureDshRuntime(runtime)
-    const manifest = JSON.parse(await readFile(join(dirname(runtime.entryPoint), "../package.json"), "utf8")) as { version: string }
+    const manifestVersion = execFileSync(runtime.command, [
+      ...runtime.args ?? [], "-p", "JSON.parse(require('node:fs').readFileSync(process.argv[1], 'utf8')).version",
+      join(dirname(runtime.entryPoint), "../package.json"),
+    ], { env, cwd: home, encoding: "utf8", timeout: probeTimeout, windowsHide: true }).trim()
     const version = execFileSync(runtime.command, [...runtime.args ?? [], runtime.entryPoint, "--version"], {
       env, cwd: home, encoding: "utf8", timeout: probeTimeout, windowsHide: true,
     }).trim()
-    assert.equal(version, manifest.version)
+    assert.equal(version, manifestVersion)
     const probe = dshAccountProcess("status", env)
     assert.deepEqual(JSON.parse(execFileSync(probe.command, probe.args ?? [], {
       env: { ...env, ...probe.env }, cwd: home, encoding: "utf8", timeout: probeTimeout, windowsHide: true,
@@ -68,7 +71,17 @@ function smokeNativeHelpers(runtime: DshRuntime, env: NodeJS.ProcessEnv, cwd: st
         assert.equal((await child.done).exitCode, 0);
         assert.match(child.collected.stdout.readFrom(0).text, /deskfleet-dsh-native/);
         assert.equal(await child.waitForExit(AbortSignal.timeout(3000)), true);
+        const rgEntry = createRequire(dshRequire.resolve('@deepseek-ai/dsh-tool-fs-search')).resolve('@deepseek-ai/dsh-util-ripgrep');
+        const { spawnRipgrep } = await import(pathToFileURL(rgEntry).href);
+        const rg = await spawnRipgrep(service, { argv: ['--version'], cwd: process.cwd(),
+          stdio: { stdin: 'ignore', stdout: { maxBytes: 4096 }, stderr: { maxBytes: 4096 } },
+          graceMs: 1000, signal: AbortSignal.timeout(15_000) });
+        assert.equal((await rg.done).exitCode, 0);
+        assert.match(rg.collected.stdout.readFrom(0).text, /ripgrep/);
       } finally { await ctx.fiber.dispose(); }
+      const lokEntry = createRequire(dshRequire.resolve('@deepseek-ai/dsh-base/package.json')).resolve('@deepseek-ai/libreoffice-kit');
+      const { discoverRuntime } = await import(pathToFileURL(lokEntry).href);
+      assert.equal((await discoverRuntime()).backend, process.platform === 'linux' ? 'wasm' : 'native');
       const terminal = dependency('node-pty').spawn(shell, args, { env: process.env });
       let output = '';
       terminal.onData(data => { output += data; });

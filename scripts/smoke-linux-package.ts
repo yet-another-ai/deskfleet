@@ -229,10 +229,10 @@ try {
   ]) {
     assert.equal(await node([entry, argument, "--version"]), `${prefix}${version}`)
   }
-  const dsh = join(resources, "dsh/node_modules/@deepseek-ai/dsh")
+  const dsh = join(resources, "app.asar/out/dsh/node_modules/@deepseek-ai/dsh")
   const dshEntry = join(dsh, "lib/bin.js")
-  const dshManifest = JSON.parse(await readFile(join(dsh, "package.json"), "utf8")) as { version: string }
-  assert.equal(await node(["--expose-internals", dshEntry, "--version"]), dshManifest.version)
+  const dshVersion = await node(["-p", "JSON.parse(require('node:fs').readFileSync(process.argv[1], 'utf8')).version", join(dsh, "package.json")])
+  assert.equal(await node(["--expose-internals", dshEntry, "--version"]), dshVersion)
   await node(["--expose-internals", "-e", `
     const assert = require('node:assert/strict');
     const { createRequire } = require('node:module');

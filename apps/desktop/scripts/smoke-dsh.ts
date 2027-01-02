@@ -11,10 +11,11 @@ if (process.argv[2] === "--packaged") {
   const arch = desktopArch === "x64" ? "" : `-${desktopArch}`
   const output = resolve(import.meta.dirname, "../release", `${platform}${arch}${platform === "mac" ? "" : "-unpacked"}`)
   const contents = platform === "mac" ? join(output, "deskfleet.app", "Contents") : output
-  const directory = join(contents, platform === "mac" ? "Resources" : "resources", "dsh")
+  const resources = join(contents, platform === "mac" ? "Resources" : "resources")
+  const directory = join(resources, "app.asar", "out", "dsh")
   const executable = platform === "mac" ? join(contents, "MacOS", "deskfleet")
     : join(contents, process.platform === "win32" ? "deskfleet.exe" : "deskfleet")
-  assert.equal(existsSync(join(directory, "bin", process.platform === "win32" ? "node.exe" : "node")), false)
+  assert.equal(existsSync(join(resources, "dsh")), false)
   await smokeDsh(bundledDshRuntime(directory, electronDshHost(executable)))
 } else {
   // Pass a runtime directory and executable to check a relocated packaged application.
