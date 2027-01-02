@@ -16,6 +16,7 @@ import UiButton from "../common/UiButton.vue"
 import UiDialog from "../common/UiDialog.vue"
 import UiScrollArea from "../common/UiScrollArea.vue"
 import FileBrowserPane from "../files/FileBrowserPane.vue"
+import PreviewDownloadQueue from "./PreviewDownloadQueue.vue"
 import PreviewToolbar from "./PreviewToolbar.vue"
 import PreviewViewer from "./PreviewViewer.vue"
 
@@ -47,6 +48,7 @@ const content = ref<string>()
 const previewMime = ref<string>()
 const previewBytes = shallowRef<Uint8Array>()
 const downloadUrl = ref<string>()
+const downloadIds = ref<string[]>([])
 const loadPercent = ref<number>()
 const loadError = ref<string>()
 const actionError = ref<string>()
@@ -112,7 +114,10 @@ async function fileAction(): Promise<void> {
   if (request && canOpenResource.value) return runAction(() => filesApi.value!.openResource!(request))
   const data = previewBytes.value
   if (!data) {
-    if (request) return runAction(() => filesApi.value!.saveResource(request))
+    if (request) return runAction(async () => {
+      const id = await filesApi.value!.saveResource(request)
+      if (id && !disposed) downloadIds.value.push(id)
+    })
     return
   }
   const { name } = entry.value
@@ -175,7 +180,7 @@ onBeforeUnmount(() => { disposed = true; if (downloadUrl.value) URL.revokeObject
         @open="fileAction"
         @download="fileAction"
       />
-      <div class="flex min-h-0 flex-1 flex-col overflow-hidden">
+      <div class="flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto">
         <div v-if="loading" class="flex flex-col gap-2 p-4 text-sm text-ui-text-muted" role="status">
           <div class="flex items-center justify-between gap-2">
             <span>{{ t('folderPicker.loading') }}</span>
@@ -195,6 +200,7 @@ onBeforeUnmount(() => { disposed = true; if (downloadUrl.value) URL.revokeObject
             <UiButton v-if="hasPrimaryAction" type="button" :data-preview-action="canOpenResource ? 'open' : 'download'" @click="fileAction"><component :is="canOpenResource ? ExternalLink : Download" :size="15" aria-hidden="true" />{{ primaryActionLabel }}</UiButton>
           </div>
         </div>
+        <PreviewDownloadQueue v-if="downloadIds.length && filesApi" :api="filesApi" :ids="downloadIds" />
       </div>
     </template>
   </div>
@@ -225,6 +231,7 @@ onBeforeUnmount(() => { disposed = true; if (downloadUrl.value) URL.revokeObject
       :can-open="entry?.canOpen"
     />
     <p v-if="error" class="break-words text-sm text-ui-danger" role="alert">{{ error }}</p>
+    <PreviewDownloadQueue v-if="downloadIds.length && filesApi" :api="filesApi" :ids="downloadIds" />
     <div class="mt-4 flex justify-end gap-2">
       <UiButton v-if="hasFileActions && canRevealResource" type="button" data-preview-action="reveal" @click="revealResource">{{ revealLabel }}</UiButton>
       <UiButton v-if="hasPrimaryAction" type="button" :data-preview-action="canOpenResource ? 'open' : 'download'" @click="fileAction">{{ primaryActionLabel }}</UiButton>

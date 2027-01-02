@@ -429,6 +429,11 @@ while allowing inline scripts to run without inheriting the host renderer's
 `script-src` policy.
 Other authorized files can be opened locally or downloaded from that tab or dialog.
 
+On desktop, clicking an inline image opens it over the conversation. **Back to
+conversation** or Escape closes the focused preview at the current reading
+position, including while the image is loading. **Locate original message**
+scrolls to the message containing the preview.
+
 Markdown `.md` and `.markdown` files open in the rendered preview first and offer a
 source toggle. Line locations (`#Lline`, `#Lstart-Lend`, and trailing
 `:line[:column]`) still open the highlighted source view. Switching lenses and
@@ -522,9 +527,10 @@ write. The WebView reads inline data and Blob URLs locally and hands direct
 HTTP(S) links to the system browser.
 
 If the file resolves but its preview cannot load, the action remains available
-and selects a local destination for a normal transfer queue item. That transfer
-rechecks file access through the same scoped file endpoint. Media loading
-failures retain a visible retry action.
+and selects a local destination for a normal transfer queue item. The preview
+shows that download's progress, errors, and choices to replace, keep both files,
+or skip an existing destination. The transfer rechecks file access through the
+same scoped file endpoint. Media loading failures retain a visible retry action.
 Inline, focused, tab, and separate-window previews retain the original resource
 request's Team, Machine, Session, and URI. Local directory grants belong to one
 renderer document and are not serialized into another window's URL.

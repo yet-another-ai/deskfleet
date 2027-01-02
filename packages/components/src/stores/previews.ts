@@ -1,5 +1,5 @@
 import { hasInjectionContext, nextTick, ref } from "vue"
-import type { RouteLocationNormalizedLoadedGeneric } from "vue-router"
+import type { LocationQuery, RouteLocationNormalizedLoadedGeneric } from "vue-router"
 import { useOptionalMachineClient } from "../composables/usePlatformClient.ts"
 import { getActivePreviewSdk, getActiveUiShell, type UiShellHandle } from "../core/container.ts"
 import { router } from "../router/index.ts"
@@ -43,13 +43,18 @@ function buildPreviewOpenTarget(
   }
 }
 
+function hasFocusedPreview(query: LocationQuery): boolean {
+  return query.preview !== undefined || query.previewText !== undefined
+}
+
 export async function focusPreview(item: PreviewDescriptor): Promise<void> {
   const layout = useLayoutStore()
   if (layout.compact && openPreviewFromAction(item)) return
-  layout.sidebarOpen = true
   const current = router.currentRoute.value
   await router.push({
     path: current.path,
+    hash: current.hash,
+    replace: hasFocusedPreview(current.query),
     query: {
       ...current.query,
       preview: item.content || undefined,
@@ -62,6 +67,42 @@ export async function focusPreview(item: PreviewDescriptor): Promise<void> {
       ...previewResourceRequestToQuery(item.resourceRequest),
     },
   })
+}
+
+let closingPreview: Promise<void> | undefined
+
+export async function closeFocusedPreview(): Promise<void> {
+  if (closingPreview) return closingPreview
+  const { path, query, hash } = router.currentRoute.value
+  if (!hasFocusedPreview(query)) return
+  const conversation = {
+    path, hash,
+    query: {
+      ...query,
+      preview: undefined,
+      previewText: undefined,
+      previewEntry: undefined,
+      previewItem: undefined,
+      previewKind: undefined,
+      previewTitle: undefined,
+      previewMime: undefined,
+      ...previewResourceRequestToQuery(),
+    },
+  }
+  // A deep link can have a different page behind it, even in the same Session.
+  if (router.options.history.state.back !== router.resolve(conversation).fullPath) {
+    await router.replace(conversation)
+    return
+  }
+  // back() is asynchronous. Share the navigation so repeated dismissals pop only once.
+  closingPreview = new Promise<void>((resolve, reject) => {
+    const stopAfter = router.afterEach(() => { cleanup(); resolve() })
+    const stopError = router.onError(error => { cleanup(); reject(error) })
+    function cleanup() { stopAfter(); stopError() }
+    router.back()
+  })
+  try { await closingPreview }
+  finally { closingPreview = undefined }
 }
 
 export function focusedPreviewFromRoute(
@@ -160,24 +201,10 @@ export async function locatePreviewInMainView(content: string, source?: PreviewS
   const request: PreviewLocateRequest = { id: nextLocateRequestId++, content, ...source }
   pendingPreviewLocate.value = request
   const current = router.currentRoute.value
-  const hasFocusedPreview = current.query.preview !== undefined || current.query.previewText !== undefined
-  if (source?.sessionId && (current.name !== "session" || current.params.sessionId !== source.sessionId || hasFocusedPreview)) {
+  if (source?.sessionId && (current.name !== "session" || current.params.sessionId !== source.sessionId)) {
     await router.push({ name: "session", params: { sessionId: source.sessionId }, query: {} })
-  } else if (hasFocusedPreview) {
-    await router.push({
-      path: current.path,
-      query: {
-        ...current.query,
-        preview: undefined,
-        previewText: undefined,
-        previewEntry: undefined,
-        previewItem: undefined,
-        previewKind: undefined,
-        previewTitle: undefined,
-        previewMime: undefined,
-        ...previewResourceRequestToQuery(),
-      },
-    })
+  } else {
+    await closeFocusedPreview()
   }
   await nextTick()
   return performPreviewLocateDom(request)

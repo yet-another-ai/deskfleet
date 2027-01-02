@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ArrowDown } from "@lucide/vue"
+import { ArrowDown, X } from "@lucide/vue"
 import { useElementSize, useEventListener, useResizeObserver, useScroll, useSwipe, useTimeoutFn, watchImmediate } from "@vueuse/core"
 import { computed, nextTick, onBeforeUnmount, onScopeDispose, provide, ref, useTemplateRef, watch } from "vue"
 import { useI18n } from "vue-i18n"
@@ -13,7 +13,7 @@ import { useUiShell } from "../../core/container.ts"
 import { conversationReadingKey, useConversationReadingStore } from "../../stores/conversation-reading.ts"
 import { useFleetStore } from "../../stores/fleet.ts"
 import { useLayoutStore } from "../../stores/layout.ts"
-import { focusedPreviewFromRoute, locatePreviewInMainView, pendingPreviewLocate, performPreviewLocateDom } from "../../stores/previews.ts"
+import { closeFocusedPreview, focusedPreviewFromRoute, pendingPreviewLocate, performPreviewLocateDom } from "../../stores/previews.ts"
 import { sessionConversationLinkKey } from "../../services/preview.ts"
 import { scrollSpring, type SpringScroll } from "../../services/spring-scroll.ts"
 import { findActiveComposer, isEditableTextTarget, quoteTextIntoComposer, readSelectionInsideContent } from "../../services/session-selection.ts"
@@ -103,11 +103,6 @@ const focusedPreview = computed(() => {
     : preview
 })
 const pendingLocate = computed(() => pendingPreviewLocate.value)
-function dismissFocusedPreview(): void {
-  const preview = focusedPreview.value
-  if (!preview) return
-  void locatePreviewInMainView(preview.content || preview.text || "", preview.source)
-}
 let locatedEntry: string | undefined
 let entryHighlightTimer: ReturnType<typeof setTimeout> | undefined
 let restoringScroll = false
@@ -466,8 +461,13 @@ defineExpose({
         </div>
       </div>
     </SessionPaneContextMenu>
-    <FocusOverlay :content="focusedPreview" data-preview-focus-view class="absolute inset-0 z-20 flex flex-col bg-ui-canvas" @after-leave="performPreviewLocateDom()" @dismiss="dismissFocusedPreview" v-slot="{ content }">
-      <div class="app-drag flex h-9 shrink-0 items-center pr-[var(--window-controls-width,0px)]" :class="toolbarLeftInset"><WindowToolbar :sidebar="sidebar" /></div>
+    <FocusOverlay :content="focusedPreview" data-preview-focus-view class="absolute inset-0 z-20 flex flex-col bg-ui-canvas" @after-leave="performPreviewLocateDom()" @dismiss="closeFocusedPreview()" v-slot="{ content }">
+      <div class="app-drag flex h-9 shrink-0 items-center pr-[var(--window-controls-width,0px)]" :class="toolbarLeftInset">
+        <WindowToolbar :sidebar="sidebar" />
+        <UiButton variant="ghost" size="sm" class="ml-auto mr-2" data-preview-action="close-focus" @click="closeFocusedPreview()">
+          <X :size="15" aria-hidden="true" />{{ t("mermaid.backToConversation") }}
+        </UiButton>
+      </div>
       <PreviewViewer :key="content.content ?? content.text" v-bind="content" mode="focus" class="min-h-0 flex-1 rounded-none border-0" />
     </FocusOverlay>
     <template v-for="win in uiShell.state.customWindows.value" :key="`win-overlay:${win.id}`">
