@@ -6,7 +6,7 @@ import { computed, inject, onBeforeUnmount, ref, shallowRef, useTemplateRef, wat
 import { useI18n } from "vue-i18n"
 import { routerKey } from "vue-router"
 import type { Machine } from "@deskfleet/client/central"
-import type { FileConflict, FileLocation, FileTransfer } from "@deskfleet/client/files"
+import type { FileLocation, FileTransfer } from "@deskfleet/client/files"
 import type { IncomingShare } from "@deskfleet/client/incoming-share"
 import BottomSheet from "../common/BottomSheet.vue"
 import ErrorNotice from "../common/ErrorNotice.vue"
@@ -17,6 +17,7 @@ import UiField from "../common/UiField.vue"
 import UiScrollArea from "../common/UiScrollArea.vue"
 import { UiMenuLabel, UiMenuRadioGroup, UiMenuRadioItem } from "../common/ui-menu.ts"
 import FileTransferRow from "../files/FileTransferRow.vue"
+import { useTransferActions } from "../files/useTransferActions.ts"
 import { useAccountSession } from "../../composables/useAccountSession.ts"
 import { usePlatformClient } from "../../composables/usePlatformClient.ts"
 import { router as appRouter } from "../../router/index.ts"
@@ -60,9 +61,8 @@ const sessionError = shallowRef<unknown>()
 const selectedTarget = ref<ShareSessionTarget | undefined>()
 const message = ref("")
 const pending = ref(false)
-const transferBusy = ref(false)
 const enqueueFailed = ref(false)
-const error = shallowRef<unknown>()
+const { pending: pendingTransfers, error, cancel, retry, reset } = useTransferActions(filesApi)
 const transfers = ref<FileTransfer[]>([])
 const jobIds = ref<string[]>([])
 const machineNameForTransfer = ref("")
@@ -225,6 +225,7 @@ function discardShare(): void {
 }
 
 function resetShare(): void {
+  reset()
   discardShare()
   dismiss()
 }
@@ -291,14 +292,6 @@ async function sendMachine(): Promise<void> {
   } finally {
     if (!disposed) pending.value = false
   }
-}
-
-async function runTransferAction(action: () => Promise<void>): Promise<void> {
-  if (transferBusy.value) return
-  transferBusy.value = true
-  error.value = undefined
-  try { await action() } catch (reason) { if (!disposed) error.value = reason }
-  finally { if (!disposed) transferBusy.value = false }
 }
 
 async function sendSession(): Promise<void> {
@@ -471,10 +464,10 @@ onBeforeUnmount(() => {
             v-for="task in activeTransfers"
             :key="task.id"
             :task="task"
-            :busy="pending || transferBusy"
+            :busy="pending || pendingTransfers.has(task.id)"
             :show-direction="false"
-            @cancel="runTransferAction(() => filesApi.cancel($event.id))"
-            @retry="(task, conflict?: FileConflict) => runTransferAction(() => filesApi.retry(task.id, conflict))"
+            @cancel="cancel"
+            @retry="retry"
           />
         </ul>
       </UiScrollArea>
@@ -482,7 +475,7 @@ onBeforeUnmount(() => {
       <p v-else-if="transferActive && !useDrawer" class="m-0 text-xs text-ui-text-muted">{{ t("share.backgroundHint") }}</p>
       <ErrorNotice v-if="error" :error="error" />
       <div v-if="!preventClose" class="ui-dialog-actions">
-        <UiButton variant="primary" type="button" class="w-full sm:w-auto" :disabled="pending || transferBusy" data-share-close @click="close">{{ t("common.close") }}</UiButton>
+        <UiButton variant="primary" type="button" class="w-full sm:w-auto" :disabled="pending || pendingTransfers.size > 0" data-share-close @click="close">{{ t("common.close") }}</UiButton>
       </div>
     </div>
   </DefineBody>

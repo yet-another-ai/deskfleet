@@ -357,7 +357,13 @@ The share picker is account-scoped and wired through the `incomingShareApiKey`
 splits into two features: **Send to machine** and **Attach to session**. Send to
 machine lets the user change Team and choose a machine, then enqueues one root
 file per shared attachment to that machine's default folder using the shared
-`FileTransferRow` progress and conflict controls. Attach to session shows the
+`FileTransferRow` progress and conflict controls. The batch keeps the Team,
+machine and folder selected when sending starts. A late folder lookup from a
+previous selection cannot change that destination. Cancelling one file leaves
+the other rows available. Resetting the account queue stops further enqueueing,
+closes the picker and releases the staged share.
+
+Attach to session shows the
 Team's active Sessions in a searchable, expandable machine tree keyed by
 `(machineId, sessionId)`; sending uploads each file via streamed
 `uploadAttachment` without clearing unrelated session drafts, submits a user

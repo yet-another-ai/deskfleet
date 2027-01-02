@@ -192,6 +192,31 @@ test("mobile stays closable when enqueue fails partway through", async () => {
   expect(document.querySelector("[data-share-close]")).toBeTruthy()
 })
 
+test("a mobile share can cancel a queued file while the first file is still cleaning up", async () => {
+  let id = 0
+  const { files, emitTransfers } = await setup({ mobile: true, share: twoFiles, enqueueImpl: async () => `task-${++id}` })
+  const cleanup = Promise.withResolvers<void>()
+  vi.mocked(files.cancel).mockReturnValueOnce(cleanup.promise)
+  document.querySelector<HTMLButtonElement>('[data-share-feature="machine"]')!.click()
+  await vi.waitFor(() => expect(document.querySelector("[data-share-path]")).toBeTruthy())
+  document.querySelector<HTMLButtonElement>("[data-share-send-mobile]")!.click()
+  await vi.waitFor(() => expect(files.transfers).toHaveBeenCalledOnce())
+  const queued = transfer("queued", { id: "task-2", name: "second.pdf", transferredBytes: 0, totalBytes: null })
+  const action = (id: number) => document.querySelector<HTMLButtonElement>(`[data-transfer-id="task-${id}"] button`)!
+  emitTransfers([transfer("transferring"), queued])
+  await flushPromises()
+  action(1).click()
+  emitTransfers([transfer("cancelled"), queued])
+  await flushPromises()
+  expect(action(1).disabled).toBe(true)
+  action(2).click()
+  expect(vi.mocked(files.cancel).mock.calls).toEqual([["task-1"], ["task-2"]])
+  cleanup.resolve()
+  await flushPromises()
+  action(1).click()
+  expect(files.retry).toHaveBeenCalledWith("task-1", undefined)
+})
+
 test("account reset dismisses a mobile share and does not enqueue the next file on the new account", async () => {
   const first = Promise.withResolvers<string>()
   const { fake, files, discard, emitTransfers } = await setup({
