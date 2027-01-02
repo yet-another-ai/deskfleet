@@ -1,11 +1,11 @@
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
-import { mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises"
+import { chmod, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test, { type TestContext } from "node:test"
 import { promisify } from "node:util"
-import { GitInspection } from "./inspection.ts"
+import { detectOperationState, GitInspection } from "./inspection.ts"
 import type { GitChangeKind, GitChangesMode, GitStatusSnapshot } from "@deskfleet/protocol/git"
 
 const execute = promisify(execFile)
@@ -512,6 +512,34 @@ test("base mode diffs merge-base to working tree, handles renames and untracked,
   const fallback = await inspection.status("1", [unborn], false, "base")
   assert.equal(fallback.repositories[0]!.baseBranch, null)
   assert.deepEqual(fallback.repositories[0]!.changes.map(file => [file.path, file.kind]), [["draft.txt", "untracked"]])
+})
+
+test("operation detection failures keep working-tree status and still fail closed for writes", async context => {
+  const root = await fixture(context)
+  await repository(root)
+  await writeFile(join(root, "source.txt"), "edited\n")
+
+  // Keep the inaccessible target outside the fixture so recursive cleanup can still delete the repo.
+  const blocked = await realpath(await mkdtemp(join(tmpdir(), "deskfleet-git-blocked-")))
+  await mkdir(join(blocked, "target"), { recursive: true })
+  await chmod(blocked, 0o000)
+  context.after(async () => {
+    await chmod(blocked, 0o700).catch(() => {})
+    await rm(blocked, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  })
+  await symlink(join(blocked, "target"), join(root, ".git", "MERGE_HEAD"))
+
+  await assert.rejects(detectOperationState(root), (error: NodeJS.ErrnoException) => error.code === "EACCES")
+
+  const checkout = (await inspection.status("1", [root], true)).repositories[0]!
+  assert.equal(checkout.branch, "main")
+  assert.equal(checkout.head, await git(root, "rev-parse", "HEAD"))
+  assert.equal(checkout.operationState, null)
+  assert.equal(checkout.changesIncomplete, false)
+  assert.match(checkout.error ?? "", /active Git operation/u)
+  assert.deepEqual(checkout.changes, [
+    { path: "source.txt", status: "modified", kind: "unstaged", additions: 1, deletions: 2 },
+  ])
 })
 
 test("reftable and SHA-256 repositories support status, diffs, and branch listing", async context => {

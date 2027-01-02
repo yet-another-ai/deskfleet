@@ -179,13 +179,28 @@ async function readDiffContext(
 async function inspect(root: string, mode: GitChangesMode = "uncommitted", baseBranch?: string): Promise<GitRepositoryStatus> {
   const result: GitRepositoryStatus = { id: repositoryId(root), root, branch: null, head: null, upstream: null, ahead: 0, behind: 0, operationState: null, changes: [] }
   try {
-    const [status, operationState] = await Promise.all([readStatus(root), detectOperationState(root)])
+    // Keep working-tree status even when merge/rebase detection fails. Write paths still
+    // call detectOperationState directly and fail closed when the operation is unknown.
+    const [statusResult, operationResult] = await Promise.all([
+      readStatus(root).then(
+        value => ({ ok: true as const, value }),
+        error => ({ ok: false as const, error }),
+      ),
+      detectOperationState(root).then(
+        value => ({ ok: true as const, value }),
+        error => ({ ok: false as const, error }),
+      ),
+    ])
+    if (!statusResult.ok) throw statusResult.error
+    const status = statusResult.value
     result.branch = status.branch
     result.head = status.head
     result.upstream = status.upstream
     result.ahead = status.ahead
     result.behind = status.behind
-    result.operationState = operationState
+    let operationWarning: string | undefined
+    if (operationResult.ok) result.operationState = operationResult.value
+    else operationWarning = `Could not determine the active Git operation: ${message(operationResult.error)}`
     const base = mode === "base" ? await resolveBaseRevision(root, status.head, baseBranch) : undefined
     if (mode === "base") result.baseBranch = base?.branch ?? null
 
@@ -218,6 +233,9 @@ async function inspect(root: string, mode: GitChangesMode = "uncommitted", baseB
     } else if (countsTruncated) {
       result.changesIncomplete = false
       result.error = "Some change counts are unavailable because this checkout has too many changes"
+    } else if (operationWarning) {
+      result.changesIncomplete = false
+      result.error = operationWarning
     }
     let untrackedCounts = 0
     for (const change of result.changes) {
