@@ -17,7 +17,7 @@ const mediaExtensions = new Map([
 function downloadName(name: string, mimeType?: string): string {
   // A Markdown title can contain path separators and characters Android providers rewrite.
   const clean = name.trim().replace(/[\\/:*?"<>|\p{Cc}]/gu, "_").replace(/[.\s]+$/u, "") || "download"
-  const suffix = clean.match(/\.[^.\s]{1,16}$/u)?.[0]
+  const suffix = clean.match(/\.[a-z0-9]*[a-z][a-z0-9]{0,15}$/iu)?.[0]
   const mime = mimeType?.split(";", 1)[0]?.trim().toLowerCase() ?? ""
   const extension = mediaExtensions.get(mime) ?? mime.match(/^(?:image|audio|video)\/([a-z0-9]{1,16})$/u)?.[1]
   const ending = suffix ?? (extension ? "." + extension : "")

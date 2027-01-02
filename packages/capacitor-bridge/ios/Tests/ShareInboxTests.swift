@@ -88,4 +88,49 @@ final class ShareInboxTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: oldDir.path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: freshDir.path))
     }
+
+    func testPrepareExportFilePersistsForOutOfProcessReadersAndSweepsExpiredExports() throws {
+        let workspace = try makeWorkspace()
+        let tempRoot = workspace.appendingPathComponent("tmp", isDirectory: true)
+        let legacyCaches = workspace.appendingPathComponent("Caches", isDirectory: true)
+        let staleLegacyDir = legacyCaches
+            .appendingPathComponent(ShareInboxStore.exportFolderName, isDirectory: true)
+            .appendingPathComponent("legacy-export", isDirectory: true)
+        try FileManager.default.createDirectory(at: staleLegacyDir, withIntermediateDirectories: true)
+        let now = Date()
+        try FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(-7200)], ofItemAtPath: staleLegacyDir.path)
+
+        let prepared = try ShareInboxStore.prepareExportFile(
+            name: "Demo: v1.2.mp4",
+            temporaryRoot: tempRoot,
+            legacyCachesRoot: legacyCaches,
+            maxAge: 3600,
+            now: now
+        )
+        XCTAssertFalse(FileManager.default.fileExists(atPath: staleLegacyDir.path))
+        XCTAssertEqual(prepared.sanitizedName, "Demo_ v1.2.mp4")
+
+        let payload = Data([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70])
+        let handle = try FileHandle(forWritingTo: prepared.fileURL)
+        try handle.write(contentsOf: payload)
+        try handle.close()
+
+        // File remains readable after share sheet dismissal until TTL expiration.
+        XCTAssertEqual(try Data(contentsOf: prepared.fileURL), payload)
+        ShareInboxStore.sweepShareExports(
+            temporaryRoot: tempRoot,
+            legacyCachesRoot: legacyCaches,
+            maxAge: 3600,
+            now: now.addingTimeInterval(120)
+        )
+        XCTAssertTrue(FileManager.default.fileExists(atPath: prepared.fileURL.path))
+
+        ShareInboxStore.sweepShareExports(
+            temporaryRoot: tempRoot,
+            legacyCachesRoot: legacyCaches,
+            maxAge: 3600,
+            now: now.addingTimeInterval(3601)
+        )
+        XCTAssertFalse(FileManager.default.fileExists(atPath: prepared.directory.path))
+    }
 }
