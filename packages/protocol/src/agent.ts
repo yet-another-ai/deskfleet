@@ -1,5 +1,7 @@
 import type { ContentBlock, CreateElicitationRequest, CreateElicitationResponse, RequestPermissionRequest, SessionNotification, Usage } from "@agentclientprotocol/sdk/unstable"
 import type {
+  GitAbortRequest,
+  GitAbortResult,
   GitBranchesSnapshot,
   GitChangesMode,
   GitCommitDetail,
@@ -9,11 +11,16 @@ import type {
   GitCommitRequest,
   GitCommitResult,
   GitDiffRequest,
+  GitDiscardRequest,
+  GitFetchRequest,
+  GitFetchResult,
   GitFileDiff,
   GitLogRequest,
   GitLogResult,
   GitPreparationResult,
   GitPreparedRevision,
+  GitPullRequest,
+  GitPullResult,
   GitPushRequest,
   GitPushResult,
   GitStageRequest,
@@ -324,6 +331,10 @@ export interface AgentMethods {
   "_deskfleet/git/unstage": { params: GitUnstageRequest; result: null }
   "_deskfleet/git/commit": { params: GitCommitRequest; result: GitCommitResult }
   "_deskfleet/git/push": { params: GitPushRequest; result: GitPushResult }
+  "_deskfleet/git/fetch": { params: GitFetchRequest; result: GitFetchResult }
+  "_deskfleet/git/pull": { params: GitPullRequest; result: GitPullResult }
+  "_deskfleet/git/discard": { params: GitDiscardRequest; result: null }
+  "_deskfleet/git/abort": { params: GitAbortRequest; result: GitAbortResult }
   "_deskfleet/git/log": { params: GitLogRequest; result: GitLogResult }
   "_deskfleet/git/commit-detail": { params: GitCommitDetailRequest; result: GitCommitDetail }
   "_deskfleet/git/commit-diff": { params: GitCommitFileDiffRequest; result: GitCommitFileDiff }

@@ -180,3 +180,40 @@ test("desktop controllers start from hello and follow daemon change events", asy
   expect(changed).toHaveBeenCalledExactlyOnceWith(next)
   expect(connection.desktopControllers).toEqual(next)
 })
+
+test("external shutdown invokes onExternalShutdown while internal connection.shutdown() does not", async () => {
+  const callbacks: Array<((params: { autoContinue?: boolean; continuePrompt?: string }) => void) | undefined> = []
+  const first = hosted()
+  const second = hosted()
+  const start = vi.fn(async (_directory: string, onShutdownRequested?: (params: { autoContinue?: boolean; continuePrompt?: string }) => void) => {
+    callbacks.push(onShutdownRequested)
+    return callbacks.length === 1 ? first : second
+  })
+  const client = {
+    closed: false,
+    info: { name: "machine", desktop: true, activeDesktopViewers: 0, fullDiskAccessPermission: { status: "not-required" }, screenCapturePermission: { status: "not-required" }, accessibilityPermission: { status: "not-required" } },
+    call: vi.fn().mockRejectedValueOnce(new Error("transient")).mockResolvedValue(null),
+    close: vi.fn(),
+  }
+  mocks.connect.mockResolvedValue(client)
+  const onExternalShutdown = vi.fn()
+
+  const runtime = createLocalAgentRuntime({ directory: "/daemon", start, onExternalShutdown })
+  await runtime.start()
+  const connection = await runtime.connect(vi.fn(), vi.fn())
+
+  // Failed internal shutdown does not suppress future callbacks; successful one does even if callback fires after resolve.
+  await expect(connection.shutdown()).rejects.toThrow("transient")
+  await connection.shutdown()
+  callbacks[0]?.({})
+  expect(onExternalShutdown).not.toHaveBeenCalled()
+  first.resolve()
+  await runtime.waitForShutdown()
+
+  // A subsequent external shutdown on the restarted daemon triggers onExternalShutdown.
+  await runtime.start()
+  callbacks[1]?.({ autoContinue: true, continuePrompt: "Resume after upgrade" })
+  expect(onExternalShutdown).toHaveBeenCalledExactlyOnceWith({ autoContinue: true, continuePrompt: "Resume after upgrade" })
+  second.resolve()
+  await runtime.close()
+})

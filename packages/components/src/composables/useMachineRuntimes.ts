@@ -6,6 +6,7 @@ import { computed, createApp, h, inject, nextTick, onScopeDispose, ref, shallowR
 import type { Machine } from "@deskfleet/client/central"
 import type { DeskfleetDesktopApi, HostApi } from "@deskfleet/client/desktop-api"
 import { remoteMachineClient } from "@deskfleet/client/remote"
+import { withCentralRequestTrigger } from "@deskfleet/client/reporting-central"
 import { accountSessionKey, type AccountSession } from "./useAccountSession.ts"
 import { platformClientKey } from "./usePlatformClient.ts"
 import { createHiddenWorkspaces, type HiddenWorkspaces } from "./useHiddenWorkspaces.ts"
@@ -22,6 +23,7 @@ import { useAgentSessionsStore } from "../stores/agent-sessions.ts"
 import { useFleetStore } from "../stores/fleet.ts"
 import { useTerminalsStore } from "../stores/terminals.ts"
 import { machineBatteriesKey, type MachineBatteriesStore } from "../stores/machine-batteries.ts"
+import { promptSnippetsStoreKey, type PromptSnippetsStore } from "../stores/prompt-snippets.ts"
 import { installErrorReporting } from "../services/error-reporting.ts"
 
 export interface MachineRuntime {
@@ -53,6 +55,7 @@ export function createMachineRuntimes(
   appearance: ReturnType<typeof useAppearanceStore>,
   outlineAudio: ReturnType<typeof useOutlineAudioStore>,
   batteries: MachineBatteriesStore,
+  promptSnippets?: PromptSnippetsStore,
 ): MachineRuntimes {
   const uiShell = getActiveUiShell()
   const canUseWorkspaceAgent = host.platform !== "web" || host.remoteWorkspaceAgent === true
@@ -122,11 +125,18 @@ export function createMachineRuntimes(
         managedSync: !!session.sync,
         local: isLocal(false), rosterReady: session.machineRosterVersion.value !== undefined, readSidebarSession: session.readSidebarSession,
       })
+      const background = withCentralRequestTrigger(session.central, "background")
       const supportsRemoteFrontDesk = ref(machine.capabilities?.superAgent === true)
       const hasFrontDesk = () => !disposed && canUseWorkspaceAgent && (remote.api.target?.local
         ? !!host.localChannels && isLocal(true)
         : supportsRemoteFrontDesk.value && !isLocal(false))
-      const frontDesk = createWorkspaceAgentClient(remote.api.agent, hasFrontDesk)
+      const frontDesk = createWorkspaceAgentClient(
+        remote.api.agent,
+        hasFrontDesk,
+        () => remote.api.target?.local
+          ? undefined
+          : () => background.rpc(machine.teamId, machine.id, "_deskfleet/super-agent/summary", {}),
+      )
       Object.defineProperty(remote.api, "superAgent", { get: () => hasFrontDesk() ? frontDesk.api : undefined })
       const cache = createConversationCache(owner.value, JSON.stringify([machine.teamId, machine.id]))
       const preview = createMachinePreview(owner.value, machine.teamId, machine.id)
@@ -143,6 +153,7 @@ export function createMachineRuntimes(
           .provide(machineRuntimesKey, runtimes)
           .provide(workspaceAgentSummaryKey, workspaceAgentSummary)
           .provide(machineBatteriesKey, batteries)
+        if (promptSnippets) app.provide(promptSnippetsStoreKey, promptSnippets)
         if (uiShell) provideUiShell(app, uiShell)
         return app
       }
@@ -219,11 +230,17 @@ export function createMachineRuntimes(
           app.mount(root)
           if (!mounted && session.sync) {
             const fleet = app.runWithContext(() => useFleetStore(state))
+            const agents = app.runWithContext(() => useAgentSessionsStore(state))
+            const stateKey = (id: string) => agents.sessions[id] && `${agents.isWorking(id)}:${agents.sessions[id].lastCompletedSeq ?? ""}`
             stopSync = session.sync.watch(machine.teamId, machine.id, async batch => {
               if (disposed || !batch.valid()) return
               remote.invalidateCatalog()
+              const prior = !batch.baseline && !batch.inventoryChanged && hasFrontDesk()
+                ? new Map(batch.sessionIds.map(id => [id, stateKey(id)]))
+                : undefined
               await fleet.syncRegistration(batch)
-              if (!disposed && batch.valid() && hasFrontDesk()) {
+              const changed = prior?.size && batch.sessionIds.some(id => prior.get(id) !== stateKey(id))
+              if (!disposed && batch.valid() && (batch.baseline || batch.inventoryChanged || changed) && hasFrontDesk()) {
                 void workspaceAgentSummary.refreshMachine(machine.id, { online: !!fleet.localDesktopTarget.online, unopened: false, api: frontDesk.api })
               }
             })

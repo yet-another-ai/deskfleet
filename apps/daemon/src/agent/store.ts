@@ -97,6 +97,23 @@ export function* sessionIdPages(ids: string[]) {
 
 const STREAM_COMMIT_MS = 5_000
 const HISTORY_READ_SIZE = 200
+const MAX_ACP_BATCH_EVENTS = 128
+
+export type JournalPriority = "high" | "normal"
+
+interface QueueEntry {
+  run: () => Promise<void>
+}
+interface SessionQueue {
+  running: boolean
+  high: QueueEntry[]
+  normal: QueueEntry[]
+}
+interface PendingAcpUpdate {
+  prepare: (current: AgentSessionRecord) => { events: AgentEventDraft[]; session?: AgentSessionRecord } | undefined
+  resolve: () => void
+  reject: (error: unknown) => void
+}
 interface PendingStream {
   preview: AgentPreview
   session: AgentSessionRecord
@@ -122,7 +139,8 @@ export class AgentSessionNotFoundError extends Error {
 export class AgentJournal {
   readonly live = new AgentLiveState()
   readonly native: AgentPersistence
-  readonly #queues = new Map<string, Promise<unknown>>()
+  readonly #queues = new Map<string, SessionQueue>()
+  readonly #acpBatches = new Map<string, PendingAcpUpdate[]>()
   readonly #listeners = new Set<(event: AgentEvent) => void>()
   readonly #receiptListeners = new Set<(sessionId: string) => void>()
   readonly #previewListeners = new Set<(preview: AgentPreview) => void>()
@@ -220,7 +238,7 @@ export class AgentJournal {
         command,
         ...(session ? { events: [this.event(sessionId, "command", command, { commandId: command.id })] } : {}),
       })
-    })
+    }, { priority: "high" })
   }
   /** Records a command's result once its effects are committed. */
   complete(command: AgentCommand, result: unknown): Promise<void> {
@@ -248,17 +266,89 @@ export class AgentJournal {
     }
     return events.map(compactCommandEvent)
   }
-  serial<T>(id: string, action: () => Promise<T>, options: { flushStreaming?: boolean } = {}): Promise<T> {
-    const running = (this.#queues.get(id) ?? Promise.resolve()).then(async () => {
+  serial<T>(id: string, action: () => Promise<T>, options: { flushStreaming?: boolean; priority?: JournalPriority } = {}): Promise<T> {
+    const priority = options.priority ?? "normal"
+    if (priority === "normal") this.#acpBatches.delete(id)
+    return this.#enqueue(id, priority, async () => {
       if (options.flushStreaming !== false) await this.#flushStream(id)
       return action()
     })
-    const settled = running.catch(() => {})
-    this.#queues.set(id, settled)
-    void settled.then(() => {
-      if (this.#queues.get(id) === settled) this.#queues.delete(id)
+  }
+  /** Coalesce consecutive background ACP updates (and any buffered text stream) into one transaction. */
+  appendAcp(
+    id: string,
+    prepare: (current: AgentSessionRecord) => { events: AgentEventDraft[]; session?: AgentSessionRecord } | undefined,
+  ): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      const open = this.#acpBatches.get(id)
+      if (open && open.length < MAX_ACP_BATCH_EVENTS) {
+        open.push({ prepare, resolve, reject })
+        return
+      }
+      const batch: PendingAcpUpdate[] = [{ prepare, resolve, reject }]
+      this.#acpBatches.set(id, batch)
+      void this.#enqueue(id, "normal", () => this.#commitAcpBatch(id, batch))
     })
-    return running
+  }
+  #enqueue<T>(id: string, priority: JournalPriority, action: () => Promise<T>): Promise<T> {
+    let queue = this.#queues.get(id)
+    if (!queue) {
+      queue = { running: false, high: [], normal: [] }
+      this.#queues.set(id, queue)
+    }
+    return new Promise<T>((resolve, reject) => {
+      const entry: QueueEntry = {
+        run: async () => {
+          try { resolve(await action()) }
+          catch (error) { reject(error) }
+        },
+      }
+      if (priority === "high") queue.high.push(entry)
+      else queue.normal.push(entry)
+      if (!queue.running) void this.#drainQueue(id, queue)
+    })
+  }
+  async #drainQueue(id: string, queue: SessionQueue): Promise<void> {
+    queue.running = true
+    try {
+      while (queue.high.length || queue.normal.length) {
+        const next = queue.high.shift() ?? queue.normal.shift()!
+        await next.run()
+      }
+    } finally {
+      queue.running = false
+      if (!queue.high.length && !queue.normal.length && this.#queues.get(id) === queue) {
+        this.#queues.delete(id)
+      }
+    }
+  }
+  async #commitAcpBatch(id: string, batch: PendingAcpUpdate[]): Promise<void> {
+    if (this.#acpBatches.get(id) === batch) this.#acpBatches.delete(id)
+    try {
+      const pendingStream = this.#streams.get(id)
+      const baseSession = pendingStream?.session ?? await this.session(id)
+      let currentSession = baseSession
+      let sessionChanged = false
+      const batchEvents: AgentEventDraft[] = []
+      for (const item of batch) {
+        const prepared = item.prepare(currentSession)
+        if (!prepared) continue
+        if (prepared.session) {
+          currentSession = prepared.session
+          sessionChanged = true
+        }
+        batchEvents.push(...prepared.events)
+      }
+      if (batchEvents.length > 0) {
+        if (pendingStream) clearTimeout(pendingStream.timer)
+        const events = pendingStream ? [...pendingStream.preview.events, ...batchEvents] : batchEvents
+        await this.commit(baseSession, { ...(sessionChanged ? { session: currentSession } : {}), events })
+        if (pendingStream) this.#streams.delete(id)
+      }
+      for (const item of batch) item.resolve()
+    } catch (error) {
+      for (const item of batch) item.reject(error)
+    }
   }
   onEvent(listener: (event: AgentEvent) => void): () => void {
     this.#listeners.add(listener)

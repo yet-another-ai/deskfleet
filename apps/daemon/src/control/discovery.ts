@@ -18,7 +18,13 @@ export async function readDaemonDiscovery(directory = daemonControlDirectory()):
     || !isLocalControlEndpoint(value.endpoint) || !/^[a-f0-9]{64}$/u.test(value.token)) {
     throw new Error("Invalid local daemon discovery file")
   }
-  return { endpoint: value.endpoint, token: value.token }
+  const rawPid = "pid" in value ? (value as { pid?: unknown }).pid : undefined
+  if (rawPid !== undefined && (typeof rawPid !== "number" || !Number.isSafeInteger(rawPid) || rawPid < 1)) {
+    throw new Error("Invalid local daemon discovery file")
+  }
+  return rawPid === undefined
+    ? { endpoint: value.endpoint, token: value.token }
+    : { endpoint: value.endpoint, token: value.token, pid: rawPid }
 }
 
 export function isLocalControlEndpoint(endpoint: string): boolean {

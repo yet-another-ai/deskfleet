@@ -38,6 +38,9 @@ let
       (source + "/crates/model/src")
       (source + "/crates/protocol/src")
       (source + "/vendor/portable-pty")
+      # Path dependency of deskfleet-desktop-viewer; Cargo resolves it for the
+      # workspace lock even though the server binary does not link it.
+      (source + "/vendor/nsh-platform-harmonyos")
     ];
   };
 

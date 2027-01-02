@@ -1,6 +1,6 @@
 {
   "name": "@deskfleet/dsh-runtime",
-  "version": "0.39.4",
+  "version": "0.40.0",
   "private": true,
   "type": "module",
   "license": "Apache-2.0",
@@ -14,7 +14,7 @@
     "@deepseek-ai/dsh": "0.2.2-rc.5"
   },
   "devDependencies": {
-    "@agentclientprotocol/sdk": "2.15.0"
+    "@agentclientprotocol/sdk": "2.16.1"
   },
   "files": [
     "package.json",

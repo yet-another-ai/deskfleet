@@ -1,6 +1,6 @@
 {
   "name": "@deskfleet/agent-antigravity",
-  "version": "0.39.4",
+  "version": "0.40.0",
   "private": true,
   "type": "module",
   "license": "Apache-2.0",
@@ -8,7 +8,7 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
-    "@agentclientprotocol/sdk": "2.15.0",
+    "@agentclientprotocol/sdk": "2.16.1",
     "@deskfleet/agent-core": "workspace:*"
   }
 }

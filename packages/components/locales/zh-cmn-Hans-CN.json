@@ -2716,9 +2716,11 @@
     "pdfPasswordRequired": "此 PDF 需要密码。请在 PDF 阅读器中打开。",
     "pdfPreviousPage": "上一页",
     "pdfNextPage": "下一页",
+    "pdfGoToPage": "页码",
     "pdfPage": "第 {page} 页，共 {total} 页",
     "csvEmpty": "此 CSV 文件为空。",
     "csvPreviewLimit": "显示前 {rows} 行和前 {columns} 列。",
+    "csvEncoding": "编码",
     "resourceUnavailable": "此资源暂不可用，请连接所属机器后重试。",
     "notImage": "此文件无法作为图片显示。",
     "state": {
@@ -3222,13 +3224,21 @@
     "new": "新建网页预览",
     "reload": "刷新",
     "addressLabel": "预览地址或端口",
-    "addressPlaceholder": "输入端口或 localhost 地址（如 5173）",
+    "addressPlaceholder": "输入端口或 localhost 地址（如 5173 或 https://localhost:5173）",
     "open": "打开",
     "openInPreview": "在网页预览中打开",
     "openExternal": "在系统浏览器中打开",
+    "copyUrl": "复制链接",
+    "openOnThisDevice": "在当前设备打开",
     "linkDialogTitle": "打开回环链接？",
     "linkDialogLocalDescription": "在当前会话的网页预览中打开此本地回环地址，或在系统浏览器中打开。",
+    "linkDialogLocalExternalOnlyDescription": "在系统浏览器中打开此本地回环地址，或复制该地址。",
     "linkDialogRemoteDescription": "将转发 {machine} 上的回环端口，以在当前会话内预览或在系统浏览器中打开。",
+    "linkDialogExternalOnlyDescription": "将转发 {machine} 上的回环端口以在系统浏览器中打开，或复制该地址。",
+    "linkDialogWebDescription": "网页浏览器无法直接转发 {machine} 上的回环端口。请使用 DeskFleet 桌面端或移动应用预览该服务，或复制地址、在当前设备打开。",
+    "embedBlockedHint": "因框架安全策略无法内嵌显示？",
+    "archivedTitle": "会话已归档",
+    "archivedDescription": "恢复此会话后即可继续加载实时网页预览。",
     "loadingProgress": "页面加载进度",
     "viewport": "视口尺寸",
     "viewportResponsive": "自适应",
@@ -3243,7 +3253,7 @@
       "desktop": "桌面端"
     },
     "resizeViewport": "调整视口尺寸，可使用方向键微调。",
-    "invalidAddress": "请输入回环端口或 HTTP 地址（localhost、127.0.0.1 或 [::1]）。",
+    "invalidAddress": "请输入回环端口或 HTTP/HTTPS 地址（localhost、127.0.0.1 或 [::1]）。",
     "emptyTitle": "预览本地 Web 服务",
     "emptyDescription": "通过端口号或回环地址连接此会话所在机器上运行的开发服务器。",
     "offlineTitle": "机器已离线",
@@ -3251,7 +3261,8 @@
     "connecting": "正在建立预览隧道…",
     "connectErrorTitle": "无法连接预览",
     "retry": "重试",
-    "unavailable": "当前平台不支持网页预览。"
+    "unavailable": "当前平台不支持网页预览。",
+    "ipv6TunnelUnavailable": "在应用内预览 [::1] 需要机器在线以建立本地隧道。请重新连接机器、改用 localhost 或 127.0.0.1，或在系统浏览器中打开。"
   },
   "androidPreview": {
     "title": "Android 模拟器",
@@ -3394,17 +3405,33 @@
     "removeTitle": "删除 /{command}？",
     "removeHint": "此片段将不再出现在输入框中。现有草稿不会改变。",
     "errors": {
+      "limit": "最多可保存 500 个提示词片段。",
       "command": "请输入命令名称。",
+      "commandTooLong": "命令名称请控制在 48 个字符以内。",
       "commandInvalid": "请使用不含空格或斜杠的单个词。",
       "commandReserved": "此命令由 DeskFleet 保留。",
       "commandDuplicate": "另一个提示词片段已使用此命令。",
-      "content": "请输入提示词内容。"
+      "descriptionTooLong": "说明请控制在 160 个字符以内。",
+      "content": "请输入提示词内容。",
+      "contentTooLong": "提示词内容大小不能超过 100 KB。"
     },
     "sync": {
       "syncing": "正在与 DeskFleet 账户同步…",
       "synced": "已与 DeskFleet 账户同步。",
+      "conflict": "请解决下方的冲突更改以完成同步。",
       "error": "无法与 DeskFleet 账户同步。更改已保存在此设备上。",
       "retry": "重试"
+    },
+    "conflicts": {
+      "title": "解决冲突的提示词片段",
+      "description": "这些提示词片段在此设备同步前已在其他设备上更改。请选择要保留的版本。",
+      "thisDevice": "此设备",
+      "cloudAccount": "云端版本",
+      "deleted": "已删除",
+      "keepLocal": "保留此设备版本",
+      "keepLocalNamed": "/{command} 保留此设备版本",
+      "useCloud": "使用云端版本",
+      "useCloudNamed": "/{command} 使用云端版本"
     }
   },
   "seasonalAppIcon": {
@@ -3499,11 +3526,27 @@
     "push": "推送",
     "pushAhead": "推送 ({count})",
     "publishBranch": "发布分支",
+    "fetch": "抓取",
+    "pull": "拉取",
+    "pullBehind": "拉取 ({count})",
     "noChangesToCommit": "当前没有可提交的更改。",
     "commitSuccess": "已提交 {oid}",
     "pushSuccess": "已推送 {branch} 到 {remote}",
+    "fetchSuccess": "已从 {remote} 抓取更新",
+    "pullSuccess": "已从 {remote} 拉取 {branch}",
+    "mergeConflicts": "合并冲突",
+    "unresolvedConflictsHint": "提交前请先解决 {count} 个冲突文件。",
     "stageFile": "暂存 {path}",
+    "stageResolvedFile": "暂存已解决的 {path}",
     "unstageFile": "取消暂存 {path}",
+    "discardFile": "放弃 {path} 的更改",
+    "discardUntrackedFile": "删除未跟踪的 {path}",
+    "discardAction": "放弃更改",
+    "deleteFileAction": "删除文件",
+    "discardDialogTitle": "放弃文件更改？",
+    "discardDialogBody": "“{path}”中未暂存的修改将被永久还原。",
+    "discardUntrackedTitle": "删除未跟踪文件？",
+    "discardUntrackedBody": "未跟踪文件“{path}”将从磁盘中永久删除。",
     "stageGroup": "暂存此分组全部文件",
     "unstageAll": "取消暂存全部文件",
     "commitTree": "提交图",
@@ -3518,7 +3561,7 @@
     "resizeCommitTree": "调整提交图高度",
     "agentWorkingNotice": "当前会话有 Agent 正在运行，提交前请确认暂存区文件。",
     "untrustedWorkspaceHint": "尚未信任此工作区。信任后才能在提交或推送时执行本地 Git hooks。",
-    "noWorkspaceTrustHint": "未关联工作区的会话无法运行本地 Git hooks。",
+    "noWorkspaceTrustHint": "对于受信任工作区之外的仓库，本地 Git hooks 已禁用。",
     "trustAction": "信任",
     "trustDialogTitle": "信任此工作区？",
     "trustDialogBody": "从 DeskFleet 提交或推送将会在此机器上运行“{name}”仓库中配置的本地 Git hooks。请仅信任你确认安全的仓库。",
@@ -3528,6 +3571,30 @@
       "rebase": "当前仓库正在进行 Git 变基（rebase）。",
       "cherry-pick": "当前仓库正在进行 Git 拣选（cherry-pick）。",
       "revert": "当前仓库正在进行 Git 回退（revert）。"
+    },
+    "abortOperation": {
+      "merge": "中止合并",
+      "rebase": "中止变基",
+      "cherry-pick": "中止拣选",
+      "revert": "中止回退"
+    },
+    "abortDialogTitle": {
+      "merge": "中止 Git 合并？",
+      "rebase": "中止 Git 变基？",
+      "cherry-pick": "中止 Git 拣选？",
+      "revert": "中止 Git 回退？"
+    },
+    "abortDialogBody": {
+      "merge": "这将中止正在进行的合并，并将仓库恢复到合并前的 HEAD 状态。",
+      "rebase": "这将中止正在进行的变基，并恢复原分支状态。",
+      "cherry-pick": "这将中止正在进行的拣选，并恢复 HEAD 状态。",
+      "revert": "这将中止正在进行的回退，并恢复 HEAD 状态。"
+    },
+    "abortSuccess": {
+      "merge": "已中止 Git 合并。",
+      "rebase": "已中止 Git 变基。",
+      "cherry-pick": "已中止 Git 拣选。",
+      "revert": "已中止 Git 回退。"
     }
   }
 }

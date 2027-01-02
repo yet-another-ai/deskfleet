@@ -1,5 +1,6 @@
 import { expect, test, vi } from "vitest"
 import { reactive } from "vue"
+import type { AgentEvent } from "@deskfleet/protocol/agent"
 import { agentEvent, agentInput, agentSnapshot } from "../test/agent.ts"
 import { catalogFixture } from "../test/catalog.ts"
 import { clearConversationOwner, createConversationCache } from "./conversation-cache.ts"
@@ -7,10 +8,12 @@ import { clearConversationOwner, createConversationCache } from "./conversation-
 // Only the asynchronous request boundary needed by the cache ordering tests.
 // Real IndexedDB upgrade, cursor, and eviction behavior is checked in Chromium.
 function storage() {
-  const rows = new Map<string, { key: string; json: string }>()
+  const rows = new Map<string, { key: string; bytes?: number; json: string }>()
   const changes: string[] = []
+  const modes: string[] = []
   const database = {
-    transaction() {
+    transaction(_name?: string, mode = "readwrite") {
+      modes.push(mode)
       let requests = 0
       const transaction = { oncomplete: undefined as (() => void) | undefined, objectStore: () => store }
       function request<T>(value: () => T) {
@@ -26,7 +29,7 @@ function storage() {
       const store = {
         getAllKeys: () => request(() => [...rows.keys()]),
         get: (key: string) => request(() => rows.get(key)),
-        put: (row: { key: string; json: string }) => request(() => { rows.set(row.key, row); changes.push(`put:${row.key}`) }),
+        put: (row: { key: string; bytes?: number; json: string }) => request(() => { rows.set(row.key, row); changes.push(`put:${row.key}`) }),
         delete: (key: string) => request(() => { rows.delete(key); changes.push(`delete:${key}`) }),
         index: () => ({ openKeyCursor: () => request(() => null) }),
         openKeyCursor() {
@@ -52,7 +55,7 @@ function storage() {
     queueMicrotask(() => request.onsuccess?.())
     return request
   } })
-  return { rows, changes }
+  return { rows, changes, modes }
 }
 
 test("a 100k Session inventory reads only 128 preview records and never touches bodies", async () => {
@@ -146,43 +149,174 @@ test("a frozen tab blocking an upgrade does not stall reads or queue additional 
   } finally { vi.unstubAllGlobals() }
 })
 
-test("queued saves capture snapshots immediately and cannot undo later removals", async () => {
+test("readonly read and readPage complete immediately while an unrelated write yields in serializeConversation", async () => {
+  vi.resetModules()
+  const { createConversationCache } = await import("./conversation-cache.ts")
+  const serializer = await import("./conversation-cache-serializer.ts")
+  const fake = storage()
+  try {
+    const cache = createConversationCache("owner", "machine")
+    const snap31 = agentSnapshot()
+    snap31.session.id = "31"
+    snap31.session.title = "Cached 31"
+    const pageEvents = [1, 2, 3].map(seq => ({ ...agentEvent(seq, "input", agentInput({ id: String(seq), sessionId: "31" })), sessionId: "31" }))
+    await cache.write("31", { snapshot: snap31, events: [] })
+    await cache.writePage!("31", pageEvents)
+
+    const gate = Promise.withResolvers<void>()
+    const realSerialize = serializer.serializeConversation
+    vi.spyOn(serializer, "serializeConversation").mockImplementation(async (snapshot, events) => {
+      await gate.promise
+      return realSerialize(snapshot, events)
+    })
+
+    const stalledWrite = cache.write("30", { snapshot: agentSnapshot(), events: [] })
+    await Promise.resolve()
+
+    fake.changes.length = 0
+    fake.modes.length = 0
+    const [preview, page] = await Promise.all([cache.read("31"), cache.readPage!("31", "0", "3")])
+    expect(preview?.snapshot.session.title).toBe("Cached 31")
+    expect(page).toEqual(pageEvents)
+    expect(fake.modes).toEqual(["readonly", "readonly"])
+    expect(fake.changes).toEqual([])
+
+    gate.resolve()
+    await stalledWrite
+  } finally { vi.unstubAllGlobals() }
+})
+
+test("burst writes coalesce to the latest snapshot, hit WeakMap memoization on reactive proxies, and delete oversized rows", async () => {
+  vi.resetModules()
+  const { createConversationCache } = await import("./conversation-cache.ts")
+  const serializer = await import("./conversation-cache-serializer.ts")
+  const fake = storage()
+  try {
+    const cache = createConversationCache("owner", "machine")
+    const gate = Promise.withResolvers<void>()
+    const realSerialize = serializer.serializeConversation
+    const serialize = vi.spyOn(serializer, "serializeConversation").mockImplementation(async (snapshot, events) => {
+      await gate.promise
+      return realSerialize(snapshot, events)
+    })
+
+    const rawEvent = agentEvent(1, "input", agentInput({ content: [{ type: "text", text: "shared immutable event" }] }))
+    const stringify = vi.spyOn(JSON, "stringify")
+    const writes: Promise<void>[] = []
+    for (let i = 0; i < 6; i++) {
+      const snap = agentSnapshot()
+      snap.session.title = `Version ${i}`
+      writes.push(cache.write("30", { snapshot: reactive(snap), events: reactive([rawEvent]) }))
+    }
+    await Promise.resolve()
+
+    gate.resolve()
+    await Promise.all(writes)
+    expect(serialize).toHaveBeenCalledTimes(2)
+    expect(fake.changes).toEqual(['put:["owner","machine","30"]'])
+    expect((await cache.read("30"))?.snapshot.session.title).toBe("Version 5")
+    expect(stringify.mock.calls.filter(([val]) => val === rawEvent)).toHaveLength(1)
+
+    // Oversized updates return undefined from serializeConversation and delete the stale row.
+    const oversized = agentSnapshot()
+    oversized.session.title = "x".repeat(1024 * 1024)
+    await cache.write("30", { snapshot: oversized, events: [] })
+    expect(fake.rows.size).toBe(0)
+    expect(fake.changes).toEqual(['put:["owner","machine","30"]', 'delete:["owner","machine","30"]'])
+
+    // Queue caps pending session entries in insertion order without hanging evicted waiters.
+    const hold = Promise.withResolvers<void>()
+    serialize.mockImplementation(async (snapshot, events) => {
+      await hold.promise
+      return realSerialize(snapshot, events)
+    })
+    const burst = Array.from({ length: 33 }, (_, i) => {
+      const snap = agentSnapshot()
+      snap.session.id = `s${i}`
+      return cache.write(`s${i}`, { snapshot: snap, events: [] })
+    })
+    await Promise.resolve()
+    hold.resolve()
+    await Promise.all(burst)
+    expect((await cache.read("s0"))?.snapshot.session.id).toBe("s0")
+    expect(await cache.read("s1")).toBeUndefined()
+    expect(await cache.read("s2")).toBeUndefined()
+    expect((await cache.read("s32"))?.snapshot.session.id).toBe("s32")
+  } finally { vi.unstubAllGlobals() }
+})
+
+test("remove, retain, and clearConversationOwner purge queued writes, cancel in-flight writes, and hide pending deletes from reads", async () => {
   vi.resetModules()
   const { createConversationCache, clearConversationOwner } = await import("./conversation-cache.ts")
-  const encoding = await import("./conversation-cache-serializer.ts")
-  const captured: string[] = []
-  const release = Promise.withResolvers<void>()
-  const serialize = vi.spyOn(encoding, "serializeConversation").mockImplementation(async snapshot => {
-    captured.push(snapshot)
-    await release.promise
-    return `{"snapshot":${snapshot},"events":[]}`
-  })
+  const serializer = await import("./conversation-cache-serializer.ts")
   const fake = storage()
   try {
     const first = createConversationCache("owner", "machine-a")
     const second = createConversationCache("owner", "machine-b")
+    const pageEvents = [1, 2].map(seq => agentEvent(seq, "input", agentInput({ id: String(seq) })))
+    await first.write("30", { snapshot: agentSnapshot(), events: [] })
+    await first.writePage!("30", pageEvents)
+    await second.write("30", { snapshot: agentSnapshot(), events: [] })
+    fake.changes.length = 0
+
+    const captured: string[] = []
+    const release = Promise.withResolvers<void>()
+    const serialize = vi.spyOn(serializer, "serializeConversation").mockImplementation(async snapshot => {
+      captured.push(snapshot)
+      if (captured.length === 1) await release.promise
+      return `{"snapshot":${snapshot},"events":[]}`
+    })
+
     const snapshot = reactive(agentSnapshot())
-    const save = first.write("30", { snapshot, events: [] })
+    const inFlightSave = first.write("30", { snapshot, events: [] })
     snapshot.session.title = "Changed after scheduling"
-    const removal = first.remove("30")
-    const otherSave = second.write("30", { snapshot, events: [] })
-    const clear = clearConversationOwner("owner")
     await Promise.resolve()
-    expect(fake.changes).toEqual([])
+
+    const removal = first.remove("30")
+    const queuedSave31 = second.write("31", { snapshot: { ...agentSnapshot(), session: { ...agentSnapshot().session, id: "31" } }, events: [] })
+    const retainOnly32 = second.retain(["32"])
+    const doomedOwnerSave = second.write("30", { snapshot, events: [] })
+    const clear = clearConversationOwner("owner")
+    const postClearSave = second.write("30", { snapshot, events: [] })
+
+    // Pending deletes hide pre-existing disk rows before the in-flight yield finishes.
+    await expect(first.read("30")).resolves.toBeUndefined()
+    await expect(first.readPage!("30", "0", "2")).resolves.toBeUndefined()
+    await expect(second.read("30")).resolves.toBeUndefined()
     expect(serialize).toHaveBeenCalledTimes(1)
+
     release.resolve()
-    await Promise.all([save, removal, otherSave, clear])
+    await Promise.all([inFlightSave, removal, queuedSave31, retainOnly32, doomedOwnerSave, clear, postClearSave])
+
     expect(JSON.parse(captured[0]!).session.title).toBe("Fix tests")
     expect(JSON.parse(captured[1]!).session.title).toBe("Changed after scheduling")
-    expect(fake.changes).toEqual([
-      'put:["owner","machine-a","30"]', 'delete:["owner","machine-a","30"]',
-      'put:["owner","machine-b","30"]', 'delete:["owner","machine-b","30"]',
-    ])
+    expect(serialize).toHaveBeenCalledTimes(2)
+    expect(await first.read("30")).toBeUndefined()
+    expect(await first.readPage!("30", "0", "2")).toBeUndefined()
+    expect(await second.read("31")).toBeUndefined()
+    expect((await second.read("30"))?.snapshot.session.title).toBe("Changed after scheduling")
+
+    // A cancelled in-flight writePage does not drop a post-remove writePage for the same range.
+    const pageRelease = Promise.withResolvers<void>()
+    let gatedPage = true
+    serialize.mockImplementation(async (snapshot, events) => {
+      if (gatedPage) { gatedPage = false; await pageRelease.promise }
+      return JSON.stringify({ snapshot: JSON.parse(snapshot), events })
+    })
+    const oldPageWrite = first.writePage!("30", pageEvents)
+    await Promise.resolve()
+    const removeBeforeReWrite = first.remove("30")
+    const postRemovePageWrite = first.writePage!("30", pageEvents)
+    pageRelease.resolve()
+    await Promise.all([oldPageWrite, removeBeforeReWrite, postRemovePageWrite])
+    await expect(first.readPage!("30", "0", "2")).resolves.toEqual(pageEvents)
+
+    await clearConversationOwner("owner")
     expect(fake.rows.size).toBe(0)
   } finally { vi.unstubAllGlobals() }
 })
 
-test("a failed queued serialization leaves subsequent cache operations usable", async () => {
+test("a failed or unserializable queued save leaves subsequent cache operations usable", async () => {
   vi.resetModules()
   const { createConversationCache } = await import("./conversation-cache.ts")
   const encoding = await import("./conversation-cache-serializer.ts")
@@ -190,24 +324,11 @@ test("a failed queued serialization leaves subsequent cache operations usable", 
   const fake = storage()
   try {
     const cache = createConversationCache("owner", "machine")
+    const unserializable = agentEvent(1, "acp", { bad: 1n } as unknown as AgentEvent["payload"])
     await expect(cache.write("30", { snapshot: agentSnapshot(), events: [] })).resolves.toBeUndefined()
+    await expect(cache.write("30", { snapshot: agentSnapshot(), events: [unserializable] })).resolves.toBeUndefined()
     await cache.write("30", { snapshot: agentSnapshot(), events: [] })
     await cache.retain([])
-    expect(fake.rows.size).toBe(0)
-    expect(fake.changes).toEqual(['put:["owner","machine","30"]', 'delete:["owner","machine","30"]'])
-  } finally { vi.unstubAllGlobals() }
-})
-
-test("a row beyond the read budget cannot displace readable pages", async () => {
-  vi.resetModules()
-  const { createConversationCache } = await import("./conversation-cache.ts")
-  const fake = storage()
-  try {
-    const cache = createConversationCache("owner", "machine")
-    const snapshot = agentSnapshot()
-    await cache.write("30", { snapshot, events: [] })
-    snapshot.session.title = "x".repeat(1024 * 1024)
-    await cache.write("30", { snapshot, events: [] })
     expect(fake.rows.size).toBe(0)
     expect(fake.changes).toEqual(['put:["owner","machine","30"]', 'delete:["owner","machine","30"]'])
   } finally { vi.unstubAllGlobals() }

@@ -1588,15 +1588,19 @@ and Session identity. The browser-origin cache retains at most 30 conversations,
 256 records and 32 MiB of estimated serialized content. Snapshot previews and
 historical ranges have separate keys. Eviction removes least recently used
 records. The version 3 upgrade discards disposable version 2 whole-history
-previews. Preview writes are batched once per second and exclude uncommitted
-streaming events. Storage failure falls back to memory and journal reads.
+previews. Preview writes are batched once per second, exclude uncommitted
+streaming events, and coalesce superseded per-key updates in a bounded
+background write queue. Preview and range reads run `readonly` transactions
+directly without waiting behind yielding serializations, while pending
+deletions cancel matching in-flight or queued writes and hide those keys from
+concurrent reads. Storage failure falls back to memory and journal reads.
 
 Disk history can supply a read-only preview while the viewer subscribes and
 loads the recent tail from the daemon. Only committed events from the daemon
 advance the live cursor or reconcile pending commands. On reconnect, an
 unchanged in-memory cursor on a capable connection needs no empty page.
 
-Committed history is append-only. Paging, search and print use the live
+Committed history is append-only. Paging and search use the live
 suffix for any overlap and can read older pages directly from IndexedDB.
 The cache checks the Session ID and contiguous sequence numbers. Missing,
 unreadable or incomplete ranges fall back to the daemon. Cached pages never
@@ -1699,12 +1703,9 @@ subscription.
 
 Search scans pages up to a fixed watermark and retains match locations. Selecting
 a match or outline item loads its turn if needed. Once all pages are present,
-search follows the loaded transcript directly. Ctrl/Cmd+P captures the streaming
-preview when the scan starts and temporarily loads all committed pages through
-that point. Printing shows all loaded rows, including those offscreen. Closing
-the dialog restores the previous range and joins any contiguous live updates.
-If the journal advanced beyond it, the reader can page forward across the gap.
-The browser's synchronous print event alone can only render pages already present.
+search follows the loaded transcript directly. Native browser printing renders
+only the currently mounted conversation rows without loading offscreen history
+or expanding paged text blocks.
 
 Remote Mux clients share a separate logical Agent stream for backfill with
 independent flow control on the same peer. Direct channels keep one stream.

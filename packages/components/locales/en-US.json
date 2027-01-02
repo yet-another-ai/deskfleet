@@ -2716,9 +2716,11 @@
     "pdfPasswordRequired": "This PDF requires a password. Open it in a PDF reader to continue.",
     "pdfPreviousPage": "Previous page",
     "pdfNextPage": "Next page",
+    "pdfGoToPage": "Page number",
     "pdfPage": "Page {page} of {total}",
     "csvEmpty": "This CSV file is empty.",
     "csvPreviewLimit": "Showing the first {rows} rows and {columns} columns.",
+    "csvEncoding": "Encoding",
     "resourceUnavailable": "This resource is unavailable. Connect to its machine and try again.",
     "notImage": "This file cannot be displayed as an image.",
     "state": {
@@ -3222,13 +3224,21 @@
     "new": "New web preview",
     "reload": "Reload",
     "addressLabel": "Preview address or port",
-    "addressPlaceholder": "Enter port or localhost URL (e.g. 5173)",
+    "addressPlaceholder": "Enter port or localhost URL (e.g. 5173 or https://localhost:5173)",
     "open": "Open",
     "openInPreview": "Open in preview",
     "openExternal": "Open in browser",
+    "copyUrl": "Copy URL",
+    "openOnThisDevice": "Open on this device",
     "linkDialogTitle": "Open loopback link?",
     "linkDialogLocalDescription": "Open this local loopback address in the session web preview, or launch it in your system browser.",
+    "linkDialogLocalExternalOnlyDescription": "Open this local loopback address in your system browser, or copy the address.",
     "linkDialogRemoteDescription": "Forward this loopback port from {machine} to preview it in the session, or open it in your system browser.",
+    "linkDialogExternalOnlyDescription": "Forward this loopback port from {machine} to open it in your system browser, or copy the address.",
+    "linkDialogWebDescription": "Web browsers cannot forward loopback ports from {machine}. Use the DeskFleet desktop or mobile app to preview this server, copy the address, or open it on this device.",
+    "embedBlockedHint": "Blocked by frame security policy?",
+    "archivedTitle": "Session is archived",
+    "archivedDescription": "Restore this session to resume its live web preview.",
     "loadingProgress": "Page loading progress",
     "viewport": "Viewport size",
     "viewportResponsive": "Responsive",
@@ -3243,7 +3253,7 @@
       "desktop": "Desktop"
     },
     "resizeViewport": "Resize viewport. Use arrow keys to adjust.",
-    "invalidAddress": "Enter a loopback port or HTTP URL (localhost, 127.0.0.1, or [::1]).",
+    "invalidAddress": "Enter a loopback port or HTTP/HTTPS URL (localhost, 127.0.0.1, or [::1]).",
     "emptyTitle": "Preview a local web server",
     "emptyDescription": "Connect to a development server running on this Session’s machine by port or loopback URL.",
     "offlineTitle": "Machine is offline",
@@ -3251,7 +3261,8 @@
     "connecting": "Connecting preview tunnel…",
     "connectErrorTitle": "Could not connect preview",
     "retry": "Retry",
-    "unavailable": "Web preview is unavailable on this platform."
+    "unavailable": "Web preview is unavailable on this platform.",
+    "ipv6TunnelUnavailable": "Previewing [::1] inside the app requires an online machine tunnel. Reconnect this machine, use localhost or 127.0.0.1, or open it in your system browser."
   },
   "androidPreview": {
     "title": "Android Emulator",
@@ -3394,17 +3405,33 @@
     "removeTitle": "Remove /{command}?",
     "removeHint": "The snippet will no longer appear in the composer. Existing drafts are unchanged.",
     "errors": {
+      "limit": "You can save up to 500 prompt snippets.",
       "command": "Enter a command name.",
+      "commandTooLong": "Use 48 characters or fewer for the command name.",
       "commandInvalid": "Use one word without spaces or slashes.",
       "commandReserved": "This command is reserved by DeskFleet.",
       "commandDuplicate": "Another prompt snippet already uses this command.",
-      "content": "Enter the prompt text."
+      "descriptionTooLong": "Use 160 characters or fewer for the description.",
+      "content": "Enter the prompt text.",
+      "contentTooLong": "Prompt text must be 100 KB or smaller."
     },
     "sync": {
       "syncing": "Syncing with your DeskFleet account…",
       "synced": "Synced with your DeskFleet account.",
+      "conflict": "Resolve conflicting changes below to finish syncing.",
       "error": "Could not sync with your DeskFleet account. Changes are saved on this device.",
       "retry": "Retry"
+    },
+    "conflicts": {
+      "title": "Resolve conflicting prompt snippets",
+      "description": "These prompt snippets were changed on another device before this device synced. Choose which version to keep.",
+      "thisDevice": "This device",
+      "cloudAccount": "Account copy",
+      "deleted": "Removed",
+      "keepLocal": "Keep mine",
+      "keepLocalNamed": "Keep mine for /{command}",
+      "useCloud": "Use account copy",
+      "useCloudNamed": "Use account copy for /{command}"
     }
   },
   "seasonalAppIcon": {
@@ -3499,11 +3526,27 @@
     "push": "Push",
     "pushAhead": "Push ({count})",
     "publishBranch": "Publish Branch",
+    "fetch": "Fetch",
+    "pull": "Pull",
+    "pullBehind": "Pull ({count})",
     "noChangesToCommit": "No changes to commit.",
     "commitSuccess": "Committed {oid}",
     "pushSuccess": "Pushed {branch} to {remote}",
+    "fetchSuccess": "Fetched from {remote}",
+    "pullSuccess": "Pulled {branch} from {remote}",
+    "mergeConflicts": "Merge Conflicts",
+    "unresolvedConflictsHint": "Resolve {count} conflicted file(s) before committing.",
     "stageFile": "Stage {path}",
+    "stageResolvedFile": "Stage resolved {path}",
     "unstageFile": "Unstage {path}",
+    "discardFile": "Discard changes in {path}",
+    "discardUntrackedFile": "Delete untracked {path}",
+    "discardAction": "Discard Changes",
+    "deleteFileAction": "Delete File",
+    "discardDialogTitle": "Discard file changes?",
+    "discardDialogBody": "Unstaged modifications in \"{path}\" will be permanently reverted.",
+    "discardUntrackedTitle": "Delete untracked file?",
+    "discardUntrackedBody": "Untracked file \"{path}\" will be permanently deleted from disk.",
     "stageGroup": "Stage all in section",
     "unstageAll": "Unstage all changes",
     "commitTree": "Commit Graph",
@@ -3518,7 +3561,7 @@
     "resizeCommitTree": "Resize commit graph",
     "agentWorkingNotice": "An agent is currently working in this session. Review staged files before committing.",
     "untrustedWorkspaceHint": "Workspace is not trusted yet. Trust it to run local Git hooks when committing or pushing.",
-    "noWorkspaceTrustHint": "Sessions without a workspace cannot run local Git hooks.",
+    "noWorkspaceTrustHint": "Local Git hooks are disabled for repositories outside a trusted workspace.",
     "trustAction": "Trust",
     "trustDialogTitle": "Trust this workspace?",
     "trustDialogBody": "Committing or pushing from DeskFleet will run repository-local Git hooks configured in \"{name}\" on this machine. Only trust repositories whose hooks you trust.",
@@ -3528,6 +3571,30 @@
       "rebase": "A Git rebase is in progress.",
       "cherry-pick": "A Git cherry-pick is in progress.",
       "revert": "A Git revert is in progress."
+    },
+    "abortOperation": {
+      "merge": "Abort Merge",
+      "rebase": "Abort Rebase",
+      "cherry-pick": "Abort Cherry-Pick",
+      "revert": "Abort Revert"
+    },
+    "abortDialogTitle": {
+      "merge": "Abort Git merge?",
+      "rebase": "Abort Git rebase?",
+      "cherry-pick": "Abort Git cherry-pick?",
+      "revert": "Abort Git revert?"
+    },
+    "abortDialogBody": {
+      "merge": "This will abort the in-progress merge and restore the repository to its pre-merge HEAD.",
+      "rebase": "This will abort the in-progress rebase and restore the original branch state.",
+      "cherry-pick": "This will abort the in-progress cherry-pick and restore HEAD.",
+      "revert": "This will abort the in-progress revert and restore HEAD."
+    },
+    "abortSuccess": {
+      "merge": "Aborted Git merge.",
+      "rebase": "Aborted Git rebase.",
+      "cherry-pick": "Aborted Git cherry-pick.",
+      "revert": "Aborted Git revert."
     }
   }
 }

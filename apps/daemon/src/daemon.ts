@@ -18,6 +18,7 @@ import { LinuxDesktopPermissions, type LinuxDesktopPermissionApi } from "./deskt
 import { DesktopPermissions } from "./desktop/permissions.ts"
 import type { DaemonCatalog } from "./machine/catalog.ts"
 import { PeerSessions } from "./peers/peer-sessions.ts"
+import type { ShutdownParams } from "@deskfleet/protocol/control"
 import type { routeSuperMessage } from "./super-agent/router.ts"
 
 export async function startDaemon(port = 0, options: {
@@ -44,6 +45,8 @@ export async function startDaemon(port = 0, options: {
   centralTransport?: CentralTransport
   /** Override spawned Android Emulator shutdown for deterministic tests. */
   stopAllAndroidEmulators?: () => Promise<number | void>
+  /** Invoked after a control client's `shutdown` RPC is acknowledged and daemon teardown begins. */
+  onShutdownRequested?: (params: ShutdownParams) => void
   logger?: Logger
 } = {}) {
   const logger = options.logger ?? createNoopLogger()
@@ -114,7 +117,10 @@ export async function startDaemon(port = 0, options: {
     dependsOn: { peers, permissions },
     async build({ dependsOn, on }) {
       const value = latestControl = await startControlServer(
-        dependsOn.peers, controlDirectory, undefined, undefined, () => { void close() },
+        dependsOn.peers, controlDirectory, undefined, undefined, params => {
+          void close()
+          options.onShutdownRequested?.(params)
+        },
         dependsOn.permissions, options.agentProvider,
         {
           parentContainer: hostContainer, openCatalog: options.openCatalog, agentQuotas: options.agentQuotas,

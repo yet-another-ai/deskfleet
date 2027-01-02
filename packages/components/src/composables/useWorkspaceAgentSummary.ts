@@ -1,10 +1,11 @@
-import { useDocumentVisibility, useIntervalFn, useTimeoutFn } from "@vueuse/core"
+import { useDocumentVisibility, useTimeoutFn } from "@vueuse/core"
 import { defineStore } from "pinia"
 import { inject, markRaw, onScopeDispose, shallowReactive, watch, type ComputedRef, type InjectionKey } from "vue"
 import type { Machine } from "@deskfleet/client/central"
 import type { HostApi, SuperAgentApi } from "@deskfleet/client/desktop-api"
 import { remoteMachineClient } from "@deskfleet/client/remote"
 import { applySessionChanges } from "@deskfleet/client/registration-sync"
+import { withCentralRequestTrigger } from "@deskfleet/client/reporting-central"
 import { createMachinePreview, previewSessionLimit, type MachinePreview } from "../services/machine-preview.ts"
 import {
   computeSaSummaryFromSnapshot,
@@ -36,7 +37,6 @@ import {
 } from "./workspaceAgentPersistence.ts"
 
 export { workspaceUnreadStorageKey }
-const SUMMARY_POLL_MS = 15_000
 
 function toViewState(
   ws: SuperWorkspaceSummary,
@@ -105,6 +105,7 @@ export function createWorkspaceAgentSummary(options: {
 } = {}): WorkspaceAgentSummaryStore {
   const workspaceMode = useWorkspaceAgentMode()
   const { unread, archives } = useWorkspacePersistence()
+  const background = options.session ? withCentralRequestTrigger(options.session.central, "background") : undefined
   const machines = shallowReactive(new Map<string, MachineSaSummaryRecord>())
   const refreshes = createRefreshQueue()
   const inventories = createRefreshQueue()
@@ -305,6 +306,26 @@ export function createWorkspaceAgentSummary(options: {
     }
   }
 
+  function isLocalMachine(machine: Machine): boolean {
+    const session = options.session
+    const host = options.host
+    return !!session && !!host && host.platform !== "web"
+      && session.localMachineId.value === machine.id
+      && session.enrollment.value?.teamId === machine.teamId
+  }
+
+  function canReadUnopenedSa(machine: Machine): boolean {
+    const session = options.session
+    const host = options.host
+    if (!session) return false
+    if (isLocalMachine(machine)) {
+      return !!host?.localChannels || (!!background && machine.capabilities.superAgent === true)
+    }
+    return !!background
+      && machine.capabilities.superAgent === true
+      && (!host || host.platform !== "web" || host.remoteWorkspaceAgent === true)
+  }
+
   async function refreshMachine(machineId: string, opts: ObserveMachineOptions, includeSessions = true, failed?: () => void): Promise<void> {
     const wantSa = workspaceMode.value
     if (disposed || (!wantSa && !opts.unopened)) return
@@ -336,15 +357,16 @@ export function createWorkspaceAgentSummary(options: {
     let summary: (() => Promise<SuperMachineSummary>) | undefined
     if (opts.unopened) {
       if (!session || !machine || machine.id !== machineId || machine.teamId !== identity.teamId) return
-      const isLocal = !!host && host.platform !== "web" && session.localMachineId.value === machine.id
-        && session.enrollment.value?.teamId === machine.teamId
-      if (wantSa && host && (isLocal ? !!host.localChannels :
-        machine.capabilities.superAgent === true && (host.platform !== "web" || host.remoteWorkspaceAgent === true))) {
-        summary = async () => {
-          const remote = remoteMachineClient(host, session.central, machine, { local: isLocal, rosterReady: true })
-          const frontDesk = createWorkspaceAgentClient(remote.api.agent, () => true)
-          try { return await frontDesk.api.summary({}) }
-          finally { frontDesk.close(); remote.dispose() }
+      if (wantSa && canReadUnopenedSa(machine)) {
+        if (isLocalMachine(machine) && host?.localChannels) {
+          summary = async () => {
+            const remote = remoteMachineClient(host, session.central, machine, { local: true, rosterReady: true })
+            const frontDesk = createWorkspaceAgentClient(remote.api.agent, () => true)
+            try { return await frontDesk.api.summary({}) }
+            finally { frontDesk.close(); remote.dispose() }
+          }
+        } else if (background) {
+          summary = () => background.rpc(machine.teamId, machine.id, "_deskfleet/super-agent/summary", {})
         }
       }
       // A slow or unreachable peer must not delay Central's independently
@@ -375,9 +397,12 @@ export function createWorkspaceAgentSummary(options: {
         if (!sameScope()) return
         try {
           const result = await read()
+          if (!result || !Array.isArray(result.workspaces)) throw new Error("Invalid workspace agent summary")
           if (owned() && sameScope()) applyMachineSummary(machineId, result, identity)
         } catch {
-          if (latest() && sameScope()) markSummaryError(machineId)
+          if (!latest() || !sameScope()) return
+          markSummaryError(machineId)
+          failed?.()
         }
       }))
     }
@@ -444,14 +469,22 @@ export function createWorkspaceAgentSummary(options: {
     const index = values.findIndex(item => item.id === sessionId)
     const newerInventory = (lastInventory.get(id) ?? 0) > read
     if (index < 0 && (known || newerInventory)) return
-    const priorSeq = BigInt(values[index]?.lastEventSeq ?? "0")
+    const prior = index >= 0 ? values[index] : undefined
+    const priorSeq = BigInt(prior?.lastEventSeq ?? "0")
     const incomingSeq = BigInt(row.session.lastEventSeq)
     if (priorSeq > incomingSeq || (newerInventory && priorSeq === incomingSeq)) return
     const summary = summarizeUnopenedCentralSession(row)
+    const stateChanged = prior
+      ? prior.working !== summary.working || prior.lastCompletedSeq !== summary.lastCompletedSeq
+      : lastInventory.has(id)
     void preview?.update({ ...row.session, working: summary.working === "archiving" ? false : summary.working })
     scopedReads.set(summary, read)
     values[index < 0 ? values.length : index] = summary
     machines.set(id, { ...state, unopenedSessions: values })
+    if (stateChanged && workspaceMode.value && !options.opened?.has(id)) {
+      const latestMachine = account.machines.value.find(item => item.id === id && item.teamId === teamId)
+      if (latestMachine) void refreshMachine(id, { online: latestMachine.online, unopened: true, machine: latestMachine }, false)
+    }
   }
 
   // The registration owns a single reader even when the sidebar is collapsed
@@ -481,8 +514,19 @@ export function createWorkspaceAgentSummary(options: {
         lastInventory.delete(id)
       }
       if (batch.baseline || batch.inventoryChanged) {
-        await readInventory(session, machine, workspaceMode.value, false, owned, preview)
-        if (owned()) loaded = true
+        const fresh = session.machines.value.find(value => value.id === id)
+        const wantSa = workspaceMode.value
+        const waitingForSa = wantSa && !!fresh?.online && canReadUnopenedSa(fresh)
+        await readInventory(session, fresh ?? machine, wantSa, waitingForSa, owned, preview)
+        if (!owned()) return
+        loaded = true
+        const latestMachine = session.machines.value.find(value => value.id === id)
+        const record = machines.get(id)
+        const coveredByMount = batch.baseline && !batch.reset && !batch.epochChanged
+          && (record?.saLoaded === true || record?.status === "error" || refreshes.pending(id))
+        if (latestMachine && workspaceMode.value && !coveredByMount) {
+          void refreshMachine(id, { online: latestMachine.online, unopened: true, machine: latestMachine }, false)
+        }
       } else {
         const missing = new Set<string>()
         await applySessionChanges(batch.sessionIds, async sid => {
@@ -502,8 +546,6 @@ export function createWorkspaceAgentSummary(options: {
           if (unresolved) throw new Error("Session summary is still missing from the registered inventory")
         }
       }
-      const fresh = session.machines.value.find(value => value.id === id)
-      if (owned() && fresh && workspaceMode.value) void refreshMachine(id, { online: fresh.online, unopened: true, machine: fresh }, false)
     })
     return () => {
       active = false
@@ -548,11 +590,6 @@ export function createWorkspaceAgentSummary(options: {
       retries.set(key, request)
       if (!retry.isPending.value) retry.start()
     }
-    const poll = useIntervalFn(() => {
-      // Only the peer's lightweight Workspace Agent summary needs a timer.
-      // Central inventories reconcile at start, on invalidation and on resume.
-      if (!refreshes.pending(machineId())) void refreshMachine(machineId(), getOpts(), false)
-    }, SUMMARY_POLL_MS, { immediate: false })
     const stopWatch = watch(
       // Compare the scalar visibility value. Watching the shallow ref directly
       // also fires for unchanged identities when the account roster reloads.
@@ -590,15 +627,12 @@ export function createWorkspaceAgentSummary(options: {
           const sessionId = event.type === "catalogChanged" && event.sessionId
           if (!unopened || !sessionId) { refresh(); return }
           readSession(event.teamId, sessionId)
-          if (enabled) void refreshMachine(id, getOpts(), false)
         })
-        if (enabled) poll.resume()
         resumeListeners.add(refresh)
         onCleanup(() => {
           resumeListeners.delete(refresh)
           retry.stop()
           retries.clear()
-          poll.pause()
           unsubscribe?.()
           scoped.clear()
           inventories.cancel(id)

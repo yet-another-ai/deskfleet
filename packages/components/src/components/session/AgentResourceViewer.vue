@@ -9,7 +9,7 @@ import type { FileResource, FileResourceRequest, FilesApi } from "@deskfleet/cli
 import { useUiShell } from "../../core/container.ts"
 import { usePlatformClient } from "../../composables/usePlatformClient.ts"
 import { agentResourceContextKey, downloadPreview, fileResourceLines, revealResourceLabel } from "../../services/agent-resources.ts"
-import { decodeUtf8Text, formatNeedsText, resolvePreviewFormat, type PreviewSource } from "../../services/preview.ts"
+import { decodePreviewText, formatNeedsText, resolvePreviewFormat, type PreviewSource } from "../../services/preview.ts"
 import { useLayoutStore } from "../../stores/layout.ts"
 import { locatePreviewInMainView } from "../../stores/previews.ts"
 import UiButton from "../common/UiButton.vue"
@@ -37,7 +37,7 @@ const uri = request?.uri ?? props.file?.name ?? ""
 provide(agentResourceContextKey, computed(() => request ? { target: { ...request.target }, sessionId: request.sessionId } : undefined))
 
 const emit = defineEmits<{ close: [] }>()
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const client = usePlatformClient()
 const uiShell = useUiShell()
 const filesApi = computed(() => props.file ? undefined : props.api ?? client.files)
@@ -88,7 +88,7 @@ async function open(): Promise<void> {
       previewBytes.value = file.data
       const format = resolvePreviewFormat(result.name, file.mimeType, undefined, uiShell)
       const needsText = formatNeedsText(format)
-      const decoded = needsText ? decodeUtf8Text(file.data) : undefined
+      const decoded = needsText ? decodePreviewText(file.data, format, { locale: locale.value }) : undefined
       if (decoded !== undefined) content.value = decoded
       if (!format && decoded === undefined) {
         loadError.value = t((canOpenResource.value || canRevealResource.value) ? "files.previewUnavailableLocal" : "files.previewUnavailable")

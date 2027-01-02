@@ -443,3 +443,19 @@ test("Git expands tilde local remotes before inspecting and fetching them", asyn
     assert.match((await executeGit(["-C", root, "ls-remote", "--", "origin", "HEAD"])).stdout, new RegExp(head))
   }
 })
+
+test("Git diff, show, and log disable external diff and textconv drivers", async t => {
+  const { root, marker } = await fixture(t)
+  const markerPath = marker.replace(/\\/gu, "/")
+  await writeFile(join(root, ".git", "info", "attributes"), "*.txt diff=probe\n")
+  await git(root, "config", "diff.probe.textconv", `sh -c 'echo textconv > "${markerPath}"'`)
+  await git(root, "config", "diff.external", `sh -c 'echo extdiff > "${markerPath}"'`)
+
+  await executeGit(["-C", root, "show", "--format=", "--numstat", "HEAD"])
+  await executeGit(["-C", root, "show", "HEAD:file.txt"])
+  await executeGit(["-C", root, "log", "-p", "-1"])
+  await writeFile(join(root, "file.txt"), "modified\n")
+  await executeGit(["-C", root, "diff", "--", "file.txt"])
+
+  await assert.rejects(readFile(marker, "utf8"), { code: "ENOENT" })
+})

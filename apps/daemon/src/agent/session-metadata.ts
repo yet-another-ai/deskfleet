@@ -22,7 +22,7 @@ function updateRecord(journal: AgentJournal, command: AgentCommand, closed: () =
       ...(changed ? { events: [journal.event(sessionId, "session", changed, { commandId: command.id })] } : {}),
     })
     return result
-  })
+  }, { priority: "high" })
 }
 
 export function renameSession(journal: AgentJournal, command: AgentCommand, closed: () => boolean): Promise<AgentSessionUpdate> {

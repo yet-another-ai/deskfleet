@@ -32,6 +32,21 @@ const systemCommand = async (journal: AgentJournal, sessionId: string, inputId: 
   status: "accepted", receivedAt: timestamp(),
 })
 
+/** Sums ACP token_usage updates for one turn. Agents must not repeat the same tokens across updates. */
+function mergeTurnUsage(a?: acp.Usage, b?: acp.Usage | null): acp.Usage | undefined {
+  if (!a) return b ?? undefined
+  if (!b) return a
+  const add = (x?: number | null, y?: number | null) => (x != null || y != null ? (x ?? 0) + (y ?? 0) : undefined)
+  return {
+    totalTokens: a.totalTokens + b.totalTokens,
+    inputTokens: add(a.inputTokens, b.inputTokens),
+    outputTokens: add(a.outputTokens, b.outputTokens),
+    thoughtTokens: add(a.thoughtTokens, b.thoughtTokens),
+    cachedReadTokens: add(a.cachedReadTokens, b.cachedReadTokens),
+    cachedWriteTokens: add(a.cachedWriteTokens, b.cachedWriteTokens),
+  }
+}
+
 /** One provider process, independent of all viewers of the durable Session. */
 export class AgentRuntime {
   readonly journal: AgentJournal
@@ -516,6 +531,10 @@ export class AgentRuntime {
       return
     }
     const child = this.#subagents.has(params.sessionId)
+    // Accumulate before any await so prompt completion can read the turn totals.
+    if (params.update.sessionUpdate === "token_usage" && !child && this.#active) {
+      this.#active.turn.usage = mergeTurnUsage(this.#active.turn.usage, params.update.usage)
+    }
     if ((params.update.sessionUpdate === "agent_message_chunk" || params.update.sessionUpdate === "agent_thought_chunk")
       && params.update.content.type === "text") {
       const connection = this.#connection
@@ -528,11 +547,13 @@ export class AgentRuntime {
       return
     }
     if (child) {
-      await this.journal.serial(this.sessionId, async () => {
-        if (this.#run?.generation !== generation || this.#stopping) return
-        await this.journal.commit(await this.journal.session(this.sessionId), { events: [
-          this.journal.event(this.sessionId, "acp", subagentNotification(params), { runGeneration: generation, turnId: this.#active?.turn.id }),
-        ] })
+      await this.journal.appendAcp(this.sessionId, () => {
+        if (this.#run?.generation !== generation || this.#stopping) return undefined
+        return {
+          events: [
+            this.journal.event(this.sessionId, "acp", subagentNotification(params), { runGeneration: generation, turnId: this.#active?.turn.id }),
+          ],
+        }
       })
       return
     }
@@ -549,25 +570,34 @@ export class AgentRuntime {
       // finished. Its confirmed response must win over an earlier notification.
       if (this.#run.state !== "running" || this.#configuring) return
     }
-    await this.journal.serial(this.sessionId, async () => {
-      if (params.update.sessionUpdate === "available_commands_update") {
-        if (this.#run?.generation !== generation || this.#stopping) return
-        this.#commands?.update(params.update.availableCommands)
-      }
-      if (params.update.sessionUpdate === "config_option_update") {
-        if (this.#run?.generation !== generation || this.#run.state !== "running" || this.#stopping
-          || this.#configuring || configurationEpoch !== this.#configurationEpoch) return
-        this.#configuration = params.update.configOptions
-        this.#availableConfiguration = params.update.configOptions
-        observeModels?.(params.update.configOptions)
-      }
-      const current = await this.journal.session(this.sessionId)
+    if (params.update.sessionUpdate === "available_commands_update" || params.update.sessionUpdate === "config_option_update") {
+      await this.journal.serial(this.sessionId, async () => {
+        if (params.update.sessionUpdate === "available_commands_update") {
+          if (this.#run?.generation !== generation || this.#stopping) return
+          this.#commands?.update(params.update.availableCommands)
+        }
+        if (params.update.sessionUpdate === "config_option_update") {
+          if (this.#run?.generation !== generation || this.#run.state !== "running" || this.#stopping
+            || this.#configuring || configurationEpoch !== this.#configurationEpoch) return
+          this.#configuration = params.update.configOptions
+          this.#availableConfiguration = params.update.configOptions
+          observeModels?.(params.update.configOptions)
+        }
+        const current = await this.journal.session(this.sessionId)
+        const turnId = this.#active?.turn.id
+        const events = [this.journal.event(this.sessionId, "acp", params, { runGeneration: generation, turnId })]
+        await this.journal.commit(current, { events })
+      })
+      return
+    }
+    await this.journal.appendAcp(this.sessionId, current => {
+      if (this.#run?.generation !== generation || this.#stopping) return undefined
       const turnId = this.#active?.turn.id
       const session = params.update.sessionUpdate === "session_info_update" && params.update.title && !current.titleCustomized
         ? { ...current, title: truncateGeneratedTitle(params.update.title), updatedAt: timestamp() } : undefined
       const events = [this.journal.event(this.sessionId, "acp", params, { runGeneration: generation, turnId })]
       if (session) events.push(this.journal.event(this.sessionId, "session", session))
-      await this.journal.commit(current, { session, events })
+      return { session, events }
     })
   }
 
@@ -699,7 +729,7 @@ export class AgentRuntime {
         this.journal.event(this.sessionId, "input", input), this.journal.event(this.sessionId, "command", rejected),
       ] })
       return true
-    })
+    }, { priority: "high" })
     // Keep rejected command steering outside the delivery-error path: the
     // durable input is still valid and must remain in the shared backlog.
     if (queuedCommand) throw new Error("Commands must start a new turn; this input remains queued")
@@ -719,7 +749,7 @@ export class AgentRuntime {
         const input = this.#claim(snapshot, inputId, command, true)
         await this.journal.commit(snapshot, { inputs: [input], command, events: [this.journal.event(this.sessionId, "input", input)] })
         return workerReplyPrompt(input.content, (await this.journal.promptContext(this.sessionId)).adhd)
-      })
+      }, { priority: "high" })
       if (!styledContent) {
         // A stop was committed before this steer could join. Use the normal inactive-turn fallback.
         await active.completion
@@ -860,7 +890,7 @@ export class AgentRuntime {
       const finished: AgentTurn = {
         ...current, state: interrupted ? "interrupted" : result?.stopReason === "cancelled" ? "cancelled" : "completed",
         endedAt: timestamp(), stopReason: interrupted ? undefined : result?.stopReason, error: error ? errorMessage(error) : undefined,
-        usage: result?.usage ?? undefined,
+        usage: turn.usage,
       }
       await this.journal.commit(snapshot, { turns: [finished], events: [this.journal.event(this.sessionId, "turn", finished)] })
     })

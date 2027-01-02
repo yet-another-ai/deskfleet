@@ -42,7 +42,7 @@ test("equal Session IDs highlight only their owning Machine and navigate with ma
   expect(syncRouteOwner).toHaveBeenCalledTimes(1)
 })
 
-test("action slots hide on touchscreens and do not block pointer events while hidden", async () => {
+test("action slots hide on touchscreens, cross-fade with trailing indicators, and do not block pointer events while hidden", async () => {
   const router = createRouter({ history: createMemoryHistory(), routes: [{ path: "/sessions/:sessionId", name: "session", component: { render: () => null } }] })
   await router.push("/sessions/1")
   view = mount(TreeLink, {
@@ -53,7 +53,10 @@ test("action slots hide on touchscreens and do not block pointer events while hi
   const trailingWrapper = view.get("[data-trailing]").element.parentElement!
   const actionsWrapper = view.get("[data-action]").element.parentElement!
   const link = view.get("a")
-  expect(trailingWrapper.className).not.toContain("group-hover:op-0")
+  expect(trailingWrapper.className).toContain("group-hover:op-0")
+  expect(trailingWrapper.className).toContain("can-hover:group-has-[:focus-visible]:op-0")
+  expect(link.attributes("class")).toContain("rounded-[inherit]")
+  expect(link.attributes("class")).toContain("self-stretch")
   expect(link.attributes("class")).toContain("pr-2.5")
   expect(link.attributes("class")).not.toContain("group-hover:pr-1")
   expect(actionsWrapper.className).toContain("absolute")
@@ -61,4 +64,14 @@ test("action slots hide on touchscreens and do not block pointer events while hi
   expect(actionsWrapper.className).toContain("can-hover:flex")
   expect(actionsWrapper.className).toContain("pointer-events-none")
   expect(actionsWrapper.className).toContain("group-hover:pointer-events-auto")
+
+  view.unmount()
+  view = mount(TreeLink, {
+    props: { to: { name: "session", params: { sessionId: "2" } }, label: "Chat", depth: 0 },
+    slots: { trailing: () => h("span", { "data-trailing": "" }) },
+    global: { plugins: [router] },
+  })
+  const staticTrailing = view.get("[data-trailing]").element.parentElement!
+  expect(staticTrailing.className).not.toContain("group-hover:op-0")
+  expect(staticTrailing.className).not.toContain("can-hover:group-has-[:focus-visible]:op-0")
 })

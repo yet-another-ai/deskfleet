@@ -1,14 +1,19 @@
 import { TestAgentQuotas } from "../fixtures/agent-quotas.ts"
 import assert from "node:assert/strict"
+import { randomUUID } from "node:crypto"
 import { once } from "node:events"
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { connect, type Socket } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { setTimeout as delay } from "node:timers/promises"
 import test from "node:test"
+import type * as acp from "@agentclientprotocol/sdk/unstable"
 import { createPeer, openInMemoryCatalog } from "@deskfleet/native"
 import { daemonDiscoveryPath, readDaemonDiscovery } from "./discovery.ts"
-import { isDesktopErrorReason, type ControlMessage, type ControlMethod, type ControlMethods, type DaemonEvent } from "@deskfleet/protocol/control"
+import { DEFAULT_SHUTDOWN_CONTINUE_PROMPT, isDesktopErrorReason, type ControlMessage, type ControlMethod, type ControlMethods, type DaemonEvent, type ShutdownParams } from "@deskfleet/protocol/control"
+import type { AgentSnapshot } from "@deskfleet/protocol/agent"
+import type { AgentClient, AgentConfig, AgentConnection, AgentProvider } from "../acp/connection.ts"
 import { parseControlRequest, validateRelayedDesktopStart } from "./request.ts"
 import { startControlServer as createControlServer, type ControlPeers } from "./server.ts"
 import { startDaemon } from "../daemon.ts"
@@ -323,4 +328,117 @@ test("invalid framing and request IDs still disconnect, as do unauthenticated va
   const closed = once(unauthenticated.socket, "close", { signal: context.signal })
   await assert.rejects(unauthenticated.request("hello", { token: null }), /Missing authentication token/u)
   await closed
+})
+
+test("shutdown validation, discovery pid, and autoContinue system backlog", { timeout: 30_000 }, async context => {
+  for (const ok of [{}, { autoContinue: false }, { autoContinue: true }, { autoContinue: true, continuePrompt: "Resume" }]) {
+    assert.deepEqual(parseControlRequest({ id: 1, method: "shutdown", params: ok }), { id: 1, method: "shutdown", params: ok })
+  }
+  for (const bad of [{ autoContinue: "true" }, { autoContinue: null }, { autoContinue: true, continuePrompt: " " }, { autoContinue: true, continuePrompt: 1 }]) {
+    assert.throws(() => parseControlRequest({ id: 1, method: "shutdown", params: bad }), /Invalid shutdown/u)
+  }
+
+  const pidDir = await mkdtemp(join(tmpdir(), "df-discovery-pid-"))
+  context.after(() => rm(pidDir, { recursive: true, force: true }))
+  const endpoint = process.platform === "win32" ? "\\\\.\\pipe\\deskfleet-pid-test" : join(pidDir, "c.sock")
+  const token = "b".repeat(64)
+  await writeFile(daemonDiscoveryPath(pidDir), JSON.stringify({ endpoint, token }))
+  assert.deepEqual(await readDaemonDiscovery(pidDir), { endpoint, token })
+  await writeFile(daemonDiscoveryPath(pidDir), JSON.stringify({ endpoint, token, pid: 12345 }))
+  assert.deepEqual(await readDaemonDiscovery(pidDir), { endpoint, token, pid: 12345 })
+  await writeFile(daemonDiscoveryPath(pidDir), JSON.stringify({ endpoint, token, pid: 0 }))
+  await assert.rejects(readDaemonDiscovery(pidDir), /Invalid local daemon discovery file/u)
+
+  for (const scenario of [
+    { name: "default prompt", params: { autoContinue: true } as ShutdownParams, expected: DEFAULT_SHUTDOWN_CONTINUE_PROMPT },
+    { name: "custom prompt", params: { autoContinue: true, continuePrompt: "Resume after upgrade" } as ShutdownParams, expected: "Resume after upgrade" },
+    { name: "legacy empty", params: {} as ShutdownParams, expected: undefined },
+  ]) {
+    await context.test(scenario.name, async sub => {
+      const directory = await mkdtemp(join(tmpdir(), "df-control-shutdown-ac-"))
+      const workspaceDir = join(directory, "workspace")
+      await mkdir(workspaceDir, { recursive: true })
+      let expectedOriginId = ""
+      let expectedLocalMachineId = ""
+      let prompted = false
+      const provider: AgentProvider = {
+        id: "fixture",
+        async connect(_config: AgentConfig, client: AgentClient): Promise<AgentConnection> {
+          let active: ((result: acp.PromptResponse) => void) | undefined
+          return {
+            initialization: { protocolVersion: 1, agentCapabilities: { sessionCapabilities: { resume: {} } } },
+            newSession: async () => ({ sessionId: "provider-session-1" }),
+            resume: async () => ({}),
+            setConfigOption: async () => ({ configOptions: [] }),
+            steer: async () => ({ outcome: "inactive" }),
+            prompt: async params => {
+              prompted = true
+              await client.onUpdate({ sessionId: params.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "working\n" } } })
+              return await new Promise<acp.PromptResponse>(resolve => { active = resolve })
+            },
+            cancel: async () => { active?.({ stopReason: "cancelled" }); active = undefined },
+            close: async () => { active?.({ stopReason: "cancelled" }); active = undefined },
+          }
+        },
+      }
+      const received: ShutdownParams[] = []
+      const server = await startControlServer(
+        unusedPeers(), directory, capabilities, undefined, params => received.push(params), undefined, provider,
+        {
+          centralTransport: {
+            fetch: async () => new Response(JSON.stringify({
+              serverId: "server-1",
+              machine: { id: "machine-1", teamId: "team-1", originId: expectedOriginId, localMachineId: expectedLocalMachineId },
+            }), { status: 200, headers: { "content-type": "application/json" } }),
+            socket: () => ({ readyState: 0, send() {}, close() {}, onopen: null, onmessage: null, onerror: null, onclose: null, addEventListener() {} }),
+          },
+        },
+      )
+      sub.after(async () => { await server.close(); await rm(directory, { recursive: true, force: true }) })
+
+      const discovery = await readDaemonDiscovery(directory)
+      assert.equal(discovery.pid, process.pid)
+      const client = new Client(discovery.endpoint)
+      sub.after(() => client.close())
+      await client.call("hello", { token: discovery.token })
+
+      const prepared = await client.call("centralPrepareEnrollment", { serverUrl: "http://127.0.0.1:9", teamId: "team-1" })
+      expectedOriginId = prepared.identity.originId
+      expectedLocalMachineId = prepared.identity.machineId
+      await client.call("centralEnroll", { serverUrl: "http://127.0.0.1:9", teamId: "team-1", machineId: "machine-1", originId: expectedOriginId, token: "tok" })
+
+      const machine = server.registrations.forTeam({ serverUrl: "http://127.0.0.1:9", teamId: "team-1" })
+      const createdProvider = await machine.providers.create({ template: "codex", name: "Fixture", inheritShellEnvironment: false, env: {} })
+      const workspace = await machineCaller(machine.operations)("workspaceCreate", { name: "Work", directories: [{ path: workspaceDir }] })
+      const actor = { kind: "user" as const, userId: "u-1", deviceId: "d-1" }
+      const { session: { id: sessionId } } = await machine.agents.handle("_deskfleet/session/create", {
+        workspaceId: workspace.id, provider: createdProvider.id, operationId: randomUUID(), context: "directory",
+      }, actor) as AgentSnapshot
+      await machine.agents.handle("_deskfleet/input/submit", {
+        sessionId, operationId: randomUUID(), content: [{ type: "text", text: "work" }], delivery: "backlog",
+      }, actor)
+      const deadline = Date.now() + 10_000
+      while (!(prompted && (await machine.agents.journal.read(sessionId)).turns[0]?.state === "running")) {
+        if (Date.now() >= deadline) throw new Error("Timed out waiting for running turn")
+        await delay(20)
+      }
+
+      assert.equal(await client.call("shutdown", scenario.params), null)
+      const afterAck = await machine.agents.journal.read(sessionId)
+      while (!received.length) {
+        if (Date.now() >= deadline) throw new Error("Timed out waiting for shutdown callback")
+        await delay(10)
+      }
+      assert.deepEqual(received, [scenario.params])
+      if (scenario.expected) {
+        assert.equal(afterAck.turns[0]?.state, "interrupted")
+        assert.equal(afterAck.inputs.at(-1)?.author.kind, "system")
+        assert.equal(afterAck.inputs.at(-1)?.state, "pending")
+        assert.deepEqual(afterAck.inputs.at(-1)?.content, [{ type: "text", text: scenario.expected }])
+      } else {
+        assert.equal(afterAck.turns[0]?.state, "running")
+        assert.equal(afterAck.inputs.some(input => input.author.kind === "system"), false)
+      }
+    })
+  }
 })

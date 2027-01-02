@@ -52,9 +52,29 @@ function forceKillProcess(child: ChildProcess): void {
   child.kill("SIGKILL")
 }
 
+const MAX_INFLIGHT_UPDATES = 64
+const RESUME_INFLIGHT_UPDATES = 16
+
 export async function connectAcpProcess(launch: AgentProcess, client: AgentClient, options: AcpConnectOptions = {}): Promise<AgentConnection> {
   client.signal?.throwIfAborted()
   let replayingHistory = false
+  let inFlightUpdates = 0
+  let stdoutClosed = false
+  let resumeStdoutReads: (() => void) | undefined
+  const releaseStdoutBackpressure = () => {
+    const wake = resumeStdoutReads
+    resumeStdoutReads = undefined
+    wake?.()
+  }
+  const deliverUpdate = async (notification: acp.SessionNotification): Promise<void> => {
+    inFlightUpdates++
+    try {
+      await client.onUpdate(notification)
+    } finally {
+      inFlightUpdates--
+      if (inFlightUpdates <= RESUME_INFLIGHT_UPDATES) releaseStdoutBackpressure()
+    }
+  }
   const extensions = options.extensions ?? []
   const sessionConfigMetaKeys = extensions.flatMap(extension => extension.sessionConfigMetaKeys ?? [])
   const sessionModes = new AcpSessionModes()
@@ -118,15 +138,15 @@ export async function connectAcpProcess(launch: AgentProcess, client: AgentClien
           if (params.update.recipientSessionId) sessionScope.require(params.update.recipientSessionId)
         }
         if (!sessionScope.isRoot(params.sessionId)) {
-          await client.onUpdate(params)
+          await deliverUpdate(params)
           return
         }
         const notified = sessionModes.notification(params)
         if (notified.update.sessionUpdate !== "config_option_update") {
-          await client.onUpdate(notified)
+          await deliverUpdate(notified)
         } else {
           const projected = reasoning.project({ configOptions: notified.update.configOptions })
-          await client.onUpdate(projected.configOptions === notified.update.configOptions ? notified : {
+          await deliverUpdate(projected.configOptions === notified.update.configOptions ? notified : {
             ...notified,
             update: { sessionUpdate: "config_option_update", configOptions: projected.configOptions ?? [] },
           })
@@ -187,7 +207,7 @@ export async function connectAcpProcess(launch: AgentProcess, client: AgentClien
     getSessionId: () => providerSessionId,
     cwd: client.terminals?.cwd ?? launch.cwd,
     capabilities: client.capabilities,
-    onUpdate: notification => client.onUpdate(notification),
+    onUpdate: notification => deliverUpdate(notification),
     ...(scopedRequestElicitation ? { requestElicitation: scopedRequestElicitation } : {}),
     close: error => connection.close(error),
   }
@@ -233,9 +253,34 @@ export async function connectAcpProcess(launch: AgentProcess, client: AgentClien
       }
     }
   }
+  const rawStdout = Readable.toWeb(child.stdout!) as ReadableStream<Uint8Array>
+  const stdoutReader = rawStdout.getReader()
+  const gatedStdout = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      if (inFlightUpdates >= MAX_INFLIGHT_UPDATES && !stdoutClosed) {
+        await new Promise<void>(resolve => { resumeStdoutReads = resolve })
+      }
+      if (stdoutClosed) {
+        controller.close()
+        return
+      }
+      const { value, done } = await stdoutReader.read()
+      if (done) {
+        stdoutClosed = true
+        controller.close()
+        return
+      }
+      if (value) controller.enqueue(value)
+    },
+    cancel(reason) {
+      stdoutClosed = true
+      releaseStdoutBackpressure()
+      return stdoutReader.cancel(reason)
+    },
+  }, { highWaterMark: 1 })
   const connection = clientApp.connect(acp.ndJsonStream(
     Writable.toWeb(child.stdin!),
-    Readable.toWeb(child.stdout!) as ReadableStream<Uint8Array>,
+    gatedStdout,
   ))
 
   child.once("error", error => {
@@ -268,6 +313,8 @@ export async function connectAcpProcess(launch: AgentProcess, client: AgentClien
         }
       }
       client.signal?.removeEventListener("abort", abort)
+      stdoutClosed = true
+      releaseStdoutBackpressure()
       child.stdin!.end()
       connection.close()
       sessionScope.clear()
@@ -302,13 +349,15 @@ export async function connectAcpProcess(launch: AgentProcess, client: AgentClien
   try {
     const initialization = await connection.agent.request(acp.methods.agent.initialize, {
       protocolVersion: acp.PROTOCOL_VERSION,
-      clientInfo: { name: "deskfleet", title: "DeskFleet", version: "0.39.4" },
+      clientInfo: { name: "deskfleet", title: "DeskFleet", version: "0.40.0" },
       clientCapabilities: {
         ...(client.inferenceOnly ? { _meta: options.clientCapabilities?._meta } : options.clientCapabilities),
         session: {
           ...(client.capabilities?.configOptions ? { configOptions: { boolean: {} } } : {}),
           ...(client.capabilities?.compaction ? { compaction: {} } : {}),
           ...(client.capabilities?.notices ? { notices: {} } : {}),
+          // ACP 2.16 reports turn tokens via session/update `token_usage`.
+          tokenUsage: {},
         },
         ...(client.capabilities?.plans ? { plan: {} } : {}),
         ...(client.capabilities?.subagents ? { subagents: {} } : {}),

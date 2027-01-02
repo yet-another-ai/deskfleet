@@ -238,3 +238,99 @@ test("failed timed persistence retains the preview without publishing durable ev
   assert.equal(f.events.length, 1)
   assert.equal(f.journal.preview(f.session.id), undefined)
 })
+
+test("high-priority commands preempt queued background ACP commits while preserving contiguous sequences", async t => {
+  const f = await fixture(t)
+  await f.stream("buffered-before-command")
+  let markBlocked!: () => void
+  const blocked = new Promise<void>(resolve => { markBlocked = resolve })
+  let releaseGate!: () => void
+  const gate = new Promise<void>(resolve => { releaseGate = resolve })
+  const order: string[] = []
+  const blocker = f.journal.serial(f.session.id, async () => {
+    order.push("blocker")
+    markBlocked()
+    await gate
+  }, { flushStreaming: false })
+  await blocked
+  const background = Array.from({ length: 5 }, (_, index) =>
+    f.journal.appendAcp(f.session.id, () => {
+      order.push(`acp-${index}`)
+      return {
+        events: [f.journal.event(f.session.id, "acp", {
+          sessionId: "provider", update: { sessionUpdate: "tool_call_update", toolCallId: `tool-${index}`, status: "in_progress" },
+        })],
+      }
+    }))
+  const interactive = f.journal.serial(f.session.id, async () => {
+    order.push("interactive")
+    const current = await f.journal.session(f.session.id)
+    const command: AgentCommand = {
+      id: await f.journal.id(), operationId: randomUUID(), sessionId: f.session.id,
+      actor: f.journal.actor(), method: "_deskfleet/input/withdraw", params: {},
+      isCanonical: true, status: "completed", receivedAt: timestamp(), completedAt: timestamp(),
+    }
+    await f.journal.commit(current, {
+      command,
+      events: [f.journal.event(f.session.id, "command", command, { commandId: command.id })],
+    })
+  }, { priority: "high" })
+  releaseGate()
+  await Promise.all([blocker, interactive, ...background])
+  assert.equal(order[0], "blocker")
+  assert.equal(order[1], "interactive")
+  assert.deepEqual(order.slice(2), ["acp-0", "acp-1", "acp-2", "acp-3", "acp-4"])
+  const history = await f.journal.history(f.session.id, f.session.lastEventSeq, 50)
+  assert.equal(history.length, 7)
+  assert.equal(history[0]!.kind, "acp")
+  assert.equal(history[1]!.kind, "command")
+  assert.deepEqual(history.map(event => event.seq), ["1", "2", "3", "4", "5", "6", "7"])
+})
+
+test("consecutive appendAcp updates coalesce with buffered text into one commit and preserve interleaved order", async t => {
+  const f = await fixture(t)
+  await f.stream("text-1")
+  let releaseGate!: () => void
+  const gate = new Promise<void>(resolve => { releaseGate = resolve })
+  const blocker = f.journal.serial(f.session.id, () => gate, { flushStreaming: false })
+  const firstBatch = [
+    f.journal.appendAcp(f.session.id, () => ({
+      events: [f.journal.event(f.session.id, "acp", {
+        sessionId: "provider", update: { sessionUpdate: "tool_call_update", toolCallId: "t1", status: "in_progress" },
+      })],
+    })),
+    f.journal.appendAcp(f.session.id, () => ({
+      events: [f.journal.event(f.session.id, "acp", {
+        sessionId: "provider", update: { sessionUpdate: "tool_call_update", toolCallId: "t2", status: "completed" },
+      })],
+    })),
+  ]
+  const interleavedText = f.stream("text-2")
+  const secondBatch = [
+    f.journal.appendAcp(f.session.id, () => ({
+      events: [f.journal.event(f.session.id, "acp", {
+        sessionId: "provider", update: { sessionUpdate: "tool_call_update", toolCallId: "t3", status: "completed" },
+      })],
+    })),
+    f.journal.appendAcp(f.session.id, () => ({
+      events: [f.journal.event(f.session.id, "acp", {
+        sessionId: "provider", update: { sessionUpdate: "tool_call_update", toolCallId: "t4", status: "completed" },
+      })],
+    })),
+  ]
+  releaseGate()
+  await Promise.all([blocker, ...firstBatch, interleavedText, ...secondBatch])
+  // text-1 + t1 + t2 commit together (1 write), then text-2 + t3 + t4 commit together (2 writes total).
+  assert.equal(f.writes(), 2)
+  const history = await f.journal.history(f.session.id, f.session.lastEventSeq, 20)
+  assert.deepEqual(
+    history.map(event => {
+      if (event.kind !== "acp" || !("update" in event.payload)) return event.kind
+      const update = event.payload.update
+      return update.sessionUpdate === "tool_call_update" ? update.toolCallId
+        : update.sessionUpdate === "agent_thought_chunk" && update.content.type === "text" ? update.content.text
+        : update.sessionUpdate
+    }),
+    ["text-1", "t1", "t2", "text-2", "t3", "t4"],
+  )
+})

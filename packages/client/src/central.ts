@@ -147,7 +147,7 @@ export interface CentralApi {
   githubPullRequest(query: GithubPullRequestQuery): Promise<{ pullRequest: GithubPullRequest | null }>
   githubRepositoryItems(query: GithubRepositoryItemsQuery): Promise<GithubRepositoryItemsPage>
   promptSnippets(): Promise<PromptSnippetsSnapshot>
-  updatePromptSnippets(snippets: PromptSnippet[]): Promise<PromptSnippetsSnapshot>
+  updatePromptSnippets(snippets: PromptSnippet[], expectedRevision: number): Promise<PromptSnippetsSnapshot>
   billing(teamId: string): Promise<TeamBilling>
   checkout(teamId: string, request: CheckoutRequest): Promise<void>
   billingPortal(teamId: string): Promise<void>

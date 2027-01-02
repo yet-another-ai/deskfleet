@@ -15,19 +15,19 @@ path = "src/main.rs"
 [dependencies]
 async-channel = "2"
 deskfleet-desktop-viewer.workspace = true
-gpui = { package = "gpui-fast", version = "=0.1.24", default-features = false, features = ["font-kit", "wayland", "x11"] }
-gpui_platform = { package = "gpui-fast-platform", version = "=0.1.24", default-features = false, features = ["font-kit", "wayland", "x11"] }
-nsh-base = { version = "=0.10.1", default-features = false }
-nsh-engine = { version = "=0.10.1", default-features = false, features = ["js-core"] }
-nsh-platform-gpui = { version = "=0.10.1", default-features = false, features = ["js", "svg"] }
+gpui = { package = "gpui-fast", version = "=0.1.25", default-features = false, features = ["font-kit", "wayland", "x11"] }
+gpui_platform = { package = "gpui-fast-platform", version = "=0.1.25", default-features = false, features = ["font-kit", "wayland", "x11"] }
+nsh-base = { version = "=0.12.0", default-features = false }
+nsh-engine = { version = "=0.12.0", default-features = false, features = ["js-core"] }
+nsh-platform-gpui = { version = "=0.12.0", default-features = false, features = ["js", "svg"] }
 serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [build-dependencies]
-nsh-base = { version = "=0.10.1", default-features = false }
-nsh-bundler = "=0.10.1"
+nsh-base = { version = "=0.12.0", default-features = false }
+nsh-bundler = "=0.12.0"
 
 [lints]
 workspace = true

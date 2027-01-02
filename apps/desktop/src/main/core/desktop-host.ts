@@ -102,6 +102,7 @@ export function startDesktopHost(): void {
       workspaceDirectory,
       auvPath,
       configureRendererSecurity: true,
+      onExternalShutdown: abortQuitUpdate,
       application: {
         requestRestart: async () => { if (await (exitPrompt?.confirmOrPrompt("restart") ?? true)) await lifecycle.restart() },
       },
@@ -142,6 +143,7 @@ export function startDesktopHost(): void {
         return
       }
       updates?.close()
+      destroyTray()
       void closeServices().then(
         () => { ipc.dispose(); app.exit(0) },
         (error: unknown) => { console.error(error); app.exit(1) },

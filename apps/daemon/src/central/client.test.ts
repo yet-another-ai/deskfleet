@@ -174,9 +174,19 @@ test("read and signaling RPCs do not republish catalogs; resource events still s
     providers: { metadata: () => ({}), onChanged: (listener: () => void) => { providersChanged = listener; return () => {} } },
     terminals: { onChange: (listener: () => void) => { terminalsChanged = listener; return () => {} } },
     schedules: { snapshot: () => [], onChanged: (listener: () => void) => { schedulesChanged = listener; return () => {} } },
-    handle: async () => [],
+    handle: async (method: string) => {
+      if (method.startsWith("_deskfleet/super-agent/")) throw new Error(`Unexpected MachineOperations dispatch for ${method}`)
+      return []
+    },
   } as unknown as MachineOperations
-  const central = new CentralClient(directory, operations, {} as ControlPeers)
+  const superAgentCalls: { method: string; userId?: string }[] = []
+  const central = new CentralClient(
+    directory, operations, {} as ControlPeers, undefined, undefined, undefined,
+    async (method, _params, actor) => {
+      superAgentCalls.push({ method, userId: actor.userId })
+      return { workspaces: [], generatedAt: "2026-12-30T00:00:00.000Z" }
+    },
+  )
   context.after(() => central.close())
   await central.init()
   const flush = async (path?: string) => {
@@ -195,10 +205,33 @@ test("read and signaling RPCs do not republish catalogs; resource events still s
   for (const method of ["terminalList", "systemStatus", "peer.close"]) {
     socket.receive({ type: "request", id: method, method, params: { peerId: "closed-peer" } })
   }
+  socket.receive({
+    type: "request",
+    id: "sa-summary",
+    method: "_deskfleet/super-agent/summary",
+    params: {},
+    actor: { kind: "user", userId: "user-1", deviceId: "device-1" },
+  })
+  socket.receive({
+    type: "request",
+    id: "sa-summary-anon",
+    method: "_deskfleet/super-agent/summary",
+    params: {},
+  })
   await setImmediate()
   await flush()
-  assert.deepEqual(new Map(replies.map(({ id, error }) => [id, error])), new Map([["terminalList", undefined], ["systemStatus", undefined], ["peer.close", undefined]]))
-  assert.equal(catalogs(), 1, "Reading terminal lists and system status must not start a catalogChanged feedback loop")
+  assert.deepEqual(
+    new Map(replies.map(({ id, error }) => [id, error ? (error as { message?: string }).message : undefined])),
+    new Map([
+      ["terminalList", undefined],
+      ["systemStatus", undefined],
+      ["peer.close", undefined],
+      ["sa-summary", undefined],
+      ["sa-summary-anon", "A verified user and login session are required"],
+    ]),
+  )
+  assert.deepEqual(superAgentCalls, [{ method: "_deskfleet/super-agent/summary", userId: "user-1" }])
+  assert.equal(catalogs(), 1, "Reading terminal lists, system status, and SA summary must not start a catalogChanged feedback loop")
   terminalsChanged(); terminalsChanged(); terminalsChanged()
   await flush("/api/daemon/terminals-changed")
   assert.equal(posts.filter(url => url.endsWith("/terminals-changed")).length, 1)

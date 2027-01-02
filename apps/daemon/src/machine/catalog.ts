@@ -4,6 +4,7 @@ import { isAbsolute, join, relative, resolve } from "node:path"
 import { openCatalog, type NativeCatalog } from "@deskfleet/native"
 import type { AgentSessionContext, AgentSessionRecord } from "@deskfleet/protocol/agent"
 import type { CatalogDirectory, CatalogEvent, CatalogMethods, CatalogRequest, CatalogSnapshot } from "@deskfleet/protocol/catalog"
+import { resolveCheckoutRoot } from "../git/client.ts"
 import { checkoutGithubBranches, GitHubBranches } from "../git/github-branches.ts"
 import type { GitPreparedRevision } from "@deskfleet/protocol/git"
 import { SessionAttachments } from "../agent/attachments.ts"
@@ -70,13 +71,59 @@ export class DaemonCatalog {
       ?? snapshot.sessions.find(worktree => worktree.sessionId === sessionId)
   }
 
-  /** Whether the owning Workspace trusts local Git hooks on this machine. */
-  async isSessionWorkspaceTrusted(sessionId: string): Promise<boolean> {
+  /**
+   * Resolve Git trust and hook policy for a Session (or one specific target checkout).
+   *
+   * - Untrusted Workspace-owned Sessions (`worktree.workspaceId !== undefined` and
+   *   `!owningWorkspace.trusted`) return `workspaceTrusted: false, allowWrite: false`
+   *   so commits/pushes prompt for Workspace trust.
+   * - Trusted Workspace-owned Sessions always keep `workspaceTrusted: true` and
+   *   `allowWrite: true` (even when paired with non-Git directories or external `cwd`s),
+   *   while evaluating `allowHooks` per checkout root.
+   * - Local hooks and project config (`allowHooks`) are trusted ONLY for Git checkouts
+   *   whose canonical `resolveCheckoutRoot(...)` equals a generated Session worktree
+   *   of that trusted Workspace or a configured main directory's checkout root in a
+   *   `trusted: true` Workspace on this registration. Nested repositories inside a
+   *   trusted directory and prepended external `cwd` checkouts stay hookless
+   *   (`allowWrite: true, allowHooks: false`).
+   */
+  async resolveSessionGitTrust(
+    sessionId: string,
+    targetDirectory?: string,
+  ): Promise<{ workspaceTrusted: boolean; allowWrite: boolean; allowHooks: boolean }> {
     const snapshot = await this.native.snapshot()
-    const worktree = snapshot.workspaces.flatMap(workspace => workspace.worktrees).find(entry => entry.sessionId === sessionId)
-    if (!worktree?.workspaceId) return false
-    const workspace = snapshot.workspaces.find(entry => entry.id === worktree.workspaceId)
-    return Boolean(workspace?.trusted)
+    const ownedWorktree = snapshot.workspaces.flatMap(workspace => workspace.worktrees).find(entry => entry.sessionId === sessionId)
+    const owningWorkspace = ownedWorktree?.workspaceId
+      ? snapshot.workspaces.find(entry => entry.id === ownedWorktree.workspaceId)
+      : undefined
+    if (ownedWorktree?.workspaceId && !owningWorkspace?.trusted) {
+      return { workspaceTrusted: false, allowWrite: false, allowHooks: false }
+    }
+
+    const trustedRoots = await collectTrustedCheckoutRoots(
+      snapshot.workspaces,
+      owningWorkspace?.trusted && this.#sessions ? await this.#sessions.generatedWorktreePaths(sessionId) : [],
+    )
+    const isTrustedCheckout = async (directoryPath: string): Promise<boolean> => {
+      if (!trustedRoots.size) return false
+      const root = await resolveCheckoutRoot(directoryPath).catch(() => null)
+      return Boolean(root && trustedRoots.has(normalizeCheckoutKey(root)))
+    }
+
+    if (targetDirectory !== undefined) {
+      const hooksTrusted = await isTrustedCheckout(targetDirectory)
+      return { workspaceTrusted: owningWorkspace ? true : hooksTrusted, allowWrite: true, allowHooks: hooksTrusted }
+    }
+
+    const sessionWorktree = ownedWorktree ?? snapshot.sessions.find(entry => entry.sessionId === sessionId)
+    const directories = sessionWorktree?.directories ?? []
+    const allHooksTrusted = directories.length > 0 && (await Promise.all(directories.map(dir => isTrustedCheckout(dir.path)))).every(Boolean)
+    return { workspaceTrusted: owningWorkspace ? true : allHooksTrusted, allowWrite: true, allowHooks: allHooksTrusted }
+  }
+
+  /** Whether the Session (or a specific checkout directory in it) trusts local Git hooks and project config. */
+  async isSessionWorkspaceTrusted(sessionId: string, targetDirectory?: string): Promise<boolean> {
+    return (await this.resolveSessionGitTrust(sessionId, targetDirectory)).allowHooks
   }
 
   /** A Session-owned Worktree by its catalog ID, including machine-scoped Sessions without a Workspace. */
@@ -140,8 +187,9 @@ export class DaemonCatalog {
 
   async sessionWorktreePreferences(sessionId: string) {
     const worktree = await this.sessionWorktree(sessionId)
-    const workspaceTrusted = await this.isSessionWorkspaceTrusted(sessionId)
-    return this.getWorktreePreferences(worktree?.directories[0]?.path, { workspaceTrusted })
+    const primary = worktree?.directories[0]?.path
+    const workspaceTrusted = await this.isSessionWorkspaceTrusted(sessionId, primary)
+    return this.getWorktreePreferences(primary, { workspaceTrusted })
   }
 
   async inspectSessionWorktreeCleanup(sessionId: string, protection: LocalChangesProtection) {
@@ -162,7 +210,6 @@ export class DaemonCatalog {
   /** Release generated files while retaining the Session's catalog and history. */
   async archiveSessionWorktree(sessionId: string): Promise<void> {
     if (!this.#sessions) throw new Error("Local catalog is not available")
-    const workspaceTrusted = await this.isSessionWorkspaceTrusted(sessionId)
     const { cleanup } = await this.sessionWorktreePreferences(sessionId)
     if (cleanup.archived) {
       await this.#sessions.prepareArchive(sessionId)
@@ -171,6 +218,7 @@ export class DaemonCatalog {
     await this.#sessions.retainArchive(sessionId)
     if (cleanup.archived) {
       const results = await this.#sessions.cleanupRemovableArtifacts(sessionId, async worktreePath => {
+        const workspaceTrusted = await this.isSessionWorkspaceTrusted(sessionId, worktreePath)
         const effective = await this.getWorktreePreferences(worktreePath, { workspaceTrusted })
         return effective.cleanup.archived ? effective.cleanup.removableArtifacts : []
       })
@@ -236,6 +284,28 @@ export class DaemonCatalog {
     this.#releasing.clear()
     await catalog?.close()
   }
+}
+
+function normalizeCheckoutKey(path: string): string {
+  return process.platform === "win32" ? path.replaceAll("\\", "/").toLowerCase() : path
+}
+
+async function collectTrustedCheckoutRoots(
+  workspaces: readonly { trusted?: boolean; worktrees: readonly { sessionId?: string; directories: readonly CatalogDirectory[] }[] }[],
+  generatedSessionWorktrees: readonly string[],
+): Promise<Set<string>> {
+  const candidates: string[] = [...generatedSessionWorktrees]
+  for (const workspace of workspaces) {
+    if (!workspace.trusted) continue
+    const main = workspace.worktrees.find(worktree => worktree.sessionId === undefined)
+    for (const dir of main?.directories ?? []) candidates.push(dir.path)
+  }
+  const roots = new Set<string>()
+  for (const candidate of candidates) {
+    const root = await resolveCheckoutRoot(candidate).catch(() => null)
+    if (root) roots.add(normalizeCheckoutKey(root))
+  }
+  return roots
 }
 
 async function checkDirectories(directories: CatalogDirectory[]): Promise<void> {

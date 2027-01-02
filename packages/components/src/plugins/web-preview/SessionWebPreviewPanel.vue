@@ -10,10 +10,13 @@ import UiButton from "../../components/common/UiButton.vue"
 import { useAccountSession } from "../../composables/useAccountSession.ts"
 import { usePlatformClient } from "../../composables/usePlatformClient.ts"
 import { portsApiKey, useOptionalPluginService, type WindowMachineTarget } from "../../sdk/index.ts"
+import { useAgentSessionsStore } from "../../stores/agent-sessions.ts"
 import { useFleetStore } from "../../stores/fleet.ts"
+import { useExternalWebPreviewForwardsStore } from "./external-forwards.ts"
 import {
   clampWebPreviewDimension,
   computeWebPreviewFitScale,
+  formatForwardedLoopbackUrl,
   formatWebPreviewTabTitle,
   formatWebPreviewUrl,
   parseWebPreviewInput,
@@ -36,7 +39,9 @@ const emit = defineEmits<{ change: [url: string] }>()
 
 const { t } = useI18n()
 const client = usePlatformClient()
+const agents = useAgentSessionsStore()
 const fleet = useFleetStore()
+const externalForwards = useExternalWebPreviewForwardsStore()
 const injectedPorts = useOptionalPluginService(portsApiKey)
 
 const committedTarget = ref<WebPreviewTarget | null>(props.initialUrl ? parseWebPreviewInput(props.initialUrl) : null)
@@ -44,7 +49,10 @@ const addressInput = ref(committedTarget.value ? formatWebPreviewUrl(committedTa
 const addressError = ref<string | null>(null)
 const connectError = ref<string | null>(null)
 const connecting = ref(false)
+const openingExternal = ref(false)
 const forward = ref<PortForward | null>(null)
+let releaseCurrentForwardOwnership: ((id: string) => boolean) | undefined
+let restoreCurrentForwardOwnership: ((id: string) => boolean) | undefined
 const retryNonce = ref(0)
 const iframeKey = ref(0)
 
@@ -81,12 +89,20 @@ const account = useAccountSession()
 const machine = computed(() =>
   props.hostMachine
     ?? (props.sessionId
-      ? fleet.findSession(props.sessionId)?.machine
+      ? (fleet.findSession(props.sessionId)?.machine ?? fleet.machines[0])
       : props.machineId
         ? fleet.findMachine(props.machineId)
         : undefined),
 )
-const useDirectLocal = computed(() => Boolean(machine.value?.local && client.platform !== "web"))
+const isLocalDesktop = computed(() => Boolean(machine.value?.local && client.platform !== "web"))
+const sessionArchived = computed(() => {
+  if (!props.sessionId) return false
+  const state = agents.sessions[props.sessionId]?.archiveState ?? agents.views[props.sessionId]?.snapshot?.session.archiveState
+  return state === "archiving" || state === "archived"
+})
+// Chromium's CSP3 parser rejects bracketed IPv6 host literals ([::1]) in frame-src, so local
+// Desktop [::1] previews tunnel through 127.0.0.1:<localPort> rather than framing [::1] directly.
+const useDirectLocal = computed(() => isLocalDesktop.value && committedTarget.value?.host !== "::1")
 const teamId = computed(() =>
   props.hostMachine?.teamId
   ?? account?.machines.value.find(item => item.id === machine.value?.id)?.teamId
@@ -96,9 +112,15 @@ const machineOffline = computed(() => Boolean(committedTarget.value && machine.v
 
 const actualUrl = computed(() => {
   const target = committedTarget.value
-  if (!target || !machine.value || machineOffline.value) return undefined
+  if (!target || !machine.value || machineOffline.value || sessionArchived.value) return undefined
   if (useDirectLocal.value) return formatWebPreviewUrl(target, true)
-  return forward.value ? `http://127.0.0.1:${forward.value.localPort}${target.path}` : undefined
+  return forward.value ? formatForwardedLoopbackUrl(target, forward.value.localPort, true) : undefined
+})
+const externalUrl = computed(() => {
+  if (sessionArchived.value) return undefined
+  const target = committedTarget.value
+  if (isLocalDesktop.value && target && machine.value) return formatWebPreviewUrl(target, true)
+  return actualUrl.value
 })
 const title = computed(() => formatWebPreviewTabTitle(committedTarget.value, t("webPreview.title")))
 const committedLogicalUrl = computed(() => (committedTarget.value ? formatWebPreviewUrl(committedTarget.value) : ""))
@@ -130,14 +152,15 @@ watch([actualUrl, iframeKey], ([url]) => {
 watchImmediate(
   [
     () => machine.value?.id,
-    () => Boolean(machine.value?.local || machine.value?.online),
+    () => Boolean(machine.value?.online && !sessionArchived.value),
+    isLocalDesktop,
     useDirectLocal,
     teamId,
     () => committedTarget.value?.host,
     () => committedTarget.value?.port,
     retryNonce,
   ],
-  ([machineId, reachable, direct, resolvedTeamId, host, port], _previous, onCleanup) => {
+  ([machineId, online, localDesktop, direct, resolvedTeamId, host, port], _previous, onCleanup) => {
     let cancelled = false
     let startedId: string | undefined
 
@@ -145,18 +168,32 @@ watchImmediate(
     connectError.value = null
 
     const portsApi = props.ports ?? injectedPorts
+    releaseCurrentForwardOwnership = id => {
+      if (cancelled || startedId !== id) return false
+      startedId = undefined
+      return true
+    }
+    restoreCurrentForwardOwnership = id => {
+      if (cancelled || forward.value?.id !== id) return false
+      startedId = id
+      return true
+    }
 
     onCleanup(() => {
       cancelled = true
       if (startedId) void portsApi?.stop(startedId).catch(() => {})
     })
 
-    if (direct || !machineId || !reachable || !resolvedTeamId || !host || !port) {
+    if (direct || !machineId || !host || !port) {
       connecting.value = false
       return
     }
-    if (!portsApi) {
-      connectError.value = t("webPreview.unavailable")
+    if (!online || !resolvedTeamId || !portsApi) {
+      if (localDesktop && !sessionArchived.value) {
+        connectError.value = t(!portsApi ? "webPreview.unavailable" : "webPreview.ipv6TunnelUnavailable")
+      } else if (online && resolvedTeamId && !portsApi) {
+        connectError.value = t("webPreview.unavailable")
+      }
       connecting.value = false
       return
     }
@@ -215,6 +252,10 @@ async function ensureForwardAlive(): Promise<boolean> {
   return true
 }
 
+function isSameOrigin(previous: WebPreviewTarget | null, next: WebPreviewTarget): boolean {
+  return previous?.protocol === next.protocol && previous?.host === next.host && previous?.port === next.port
+}
+
 async function applyTarget(raw: string): Promise<void> {
   const parsed = parseWebPreviewInput(raw)
   if (!parsed) {
@@ -222,7 +263,7 @@ async function applyTarget(raw: string): Promise<void> {
     return
   }
   const previous = committedTarget.value
-  const sameOrigin = previous?.host === parsed.host && previous?.port === parsed.port
+  const sameOrigin = isSameOrigin(previous, parsed)
   const samePath = previous?.path === parsed.path
   const logicalUrl = formatWebPreviewUrl(parsed)
   committedTarget.value = parsed
@@ -239,7 +280,7 @@ watch(
     const parsed = nextUrl ? parseWebPreviewInput(nextUrl) : null
     if (!parsed) return
     const previous = committedTarget.value
-    const sameOrigin = previous?.host === parsed.host && previous?.port === parsed.port
+    const sameOrigin = isSameOrigin(previous, parsed)
     const samePath = previous?.path === parsed.path
     const explicitNavigation = nextNavId !== undefined && nextNavId !== prevNavId
     if (sameOrigin && samePath && !explicitNavigation) return
@@ -262,11 +303,34 @@ async function reload(): Promise<void> {
   if (await ensureForwardAlive()) iframeKey.value++
 }
 
-function openExternal(): void {
-  const url = actualUrl.value
-  if (!url) return
-  if (client.openExternal) void client.openExternal(url)
-  else window.open(url, "_blank", "noopener,noreferrer")
+async function openExternal(): Promise<void> {
+  const target = committedTarget.value
+  if (!target || openingExternal.value || !externalUrl.value) return
+  openingExternal.value = true
+  addressError.value = null
+  const currentForward = forward.value
+  try {
+    await externalForwards.openExternal({
+      client,
+      ports: props.ports ?? injectedPorts,
+      target,
+      local: isLocalDesktop.value,
+      sessionId: props.sessionId,
+      portTarget: teamId.value && machine.value?.id ? { teamId: teamId.value, machineId: machine.value.id } : undefined,
+      handoff: currentForward
+        ? {
+            forward: currentForward,
+            releasePanelOwnership: () => Boolean(releaseCurrentForwardOwnership?.(currentForward.id)),
+            restorePanelOwnership: () => Boolean(restoreCurrentForwardOwnership?.(currentForward.id)),
+          }
+        : undefined,
+      unavailableMessage: t("webPreview.unavailable"),
+    })
+  } catch (reason) {
+    addressError.value = reason instanceof Error ? reason.message : String(reason)
+  } finally {
+    openingExternal.value = false
+  }
 }
 
 function startCornerResize(event: PointerEvent): void {
@@ -298,7 +362,7 @@ function onCornerKeydown(event: KeyboardEvent): void {
         <UiButton v-if="addressDirty && addressInput.trim()" type="submit" size="sm" variant="primary" data-web-preview-go class="h-8 shrink-0 px-2.5 text-xs">{{ t('webPreview.open') }}</UiButton>
       </form>
       <WebPreviewViewportMenu :viewport="viewport" :fit-to-stage="fitToStage" :scale="fixedScale" :disabled="!actualUrl" @update:viewport="viewport = $event" @update:fit-to-stage="fitToStage = $event" />
-      <UiButton variant="ghost" size="icon" :label="t('webPreview.openExternal')" :disabled="!actualUrl" data-web-preview-external @click="openExternal">
+      <UiButton variant="ghost" size="icon" :label="t('webPreview.openExternal')" :disabled="!externalUrl || openingExternal" data-web-preview-external @click="openExternal">
         <ExternalLink :size="15" :stroke-width="1.75" aria-hidden="true" />
       </UiButton>
     </header>
@@ -310,6 +374,10 @@ function onCornerKeydown(event: KeyboardEvent): void {
     </div>
 
     <p v-if="addressError" role="alert" data-web-preview-address-error class="m-0 border-b border-ui-danger/25 bg-ui-danger/5 px-3 py-1.5 text-xs text-ui-danger">{{ addressError }}</p>
+    <div v-if="actualUrl" data-web-preview-embed-hint class="flex shrink-0 items-center justify-between gap-2 border-b border-ui-border bg-ui-canvas/60 px-3 py-0.5 text-[11px] text-ui-text-muted">
+      <span class="min-w-0 truncate">{{ t('webPreview.embedBlockedHint') }}</span>
+      <button type="button" data-web-preview-hint-external :disabled="openingExternal" class="inline-flex min-h-6 min-w-6 shrink-0 cursor-pointer items-center border-0 bg-transparent px-1.5 text-[11px] font-medium text-ui-accent hover:underline disabled:opacity-50" @click="openExternal">{{ t('webPreview.openExternal') }}</button>
+    </div>
 
     <div v-if="!committedTarget" class="ui-empty flex-1 px-4" data-web-preview-empty>
       <Globe :size="28" class="mb-2 text-ui-text-muted" aria-hidden="true" />
@@ -318,6 +386,12 @@ function onCornerKeydown(event: KeyboardEvent): void {
       <div class="mt-3 flex flex-wrap items-center justify-center gap-1.5">
         <button v-for="port in QUICK_PORTS" :key="port" type="button" :data-web-preview-quick-port="port" class="cursor-pointer rounded-md border border-ui-border px-2 py-1 text-xs text-ui-text-muted ui-motion hover:bg-ui-hover hover:text-ui-text" @click="applyTarget(String(port))">:{{ port }}</button>
       </div>
+    </div>
+
+    <div v-else-if="sessionArchived" class="ui-empty flex-1 px-4" data-web-preview-archived>
+      <Globe :size="28" class="mb-2 text-ui-text-muted" aria-hidden="true" />
+      <p class="m-0 text-sm font-medium">{{ t('webPreview.archivedTitle') }}</p>
+      <p class="m-0 mt-1 max-w-sm text-center text-[13px] leading-5 text-ui-text-muted">{{ t('webPreview.archivedDescription') }}</p>
     </div>
 
     <div v-else-if="machineOffline" class="ui-empty flex-1 px-4" data-web-preview-offline>

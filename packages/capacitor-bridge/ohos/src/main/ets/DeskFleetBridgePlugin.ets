@@ -118,15 +118,21 @@ function parsePortErrorPeerId(rawJson: string): string | null {
   }
 }
 
-function isLoopbackHttpUrl(rawUrl: string): boolean {
+function isLoopbackWebUrl(rawUrl: string): boolean {
   try {
     const parsed = url.URL.parseURL(rawUrl.trim());
-    if (parsed.protocol !== 'http:') {
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return false;
+    }
+    if (parsed.username !== '' || parsed.password !== '') {
       return false;
     }
     const host = parsed.hostname.toLowerCase();
     if (host !== '127.0.0.1' && host !== 'localhost' && host !== '[::1]' && host !== '::1') {
       return false;
+    }
+    if (parsed.port === '') {
+      return true;
     }
     const port = Number(parsed.port);
     return Number.isInteger(port) && port >= 1 && port <= 65535;
@@ -884,7 +890,7 @@ export class DeskFleetBridgePlugin extends CapacitorPlugin implements ShareRecei
       return;
     }
     portsHostContext = host.getContext();
-    if (isLoopbackHttpUrl(targetUrl) && activePortPeers.size > 0) {
+    if (isLoopbackWebUrl(targetUrl) && activePortPeers.size > 0) {
       syncPortsContinuousKeepalive();
       requestPortsSuspendDelay();
     }

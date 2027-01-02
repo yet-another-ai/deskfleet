@@ -4,13 +4,14 @@ import { useElementSize, useEventListener, useResizeObserver, useScroll, useSwip
 import { computed, nextTick, onBeforeUnmount, onScopeDispose, provide, ref, useTemplateRef, watch } from "vue"
 import { useI18n } from "vue-i18n"
 import { useRoute } from "vue-router"
-import { usePlatformClient } from "../../composables/usePlatformClient.ts"
+import { useOptionalMachineClient, usePlatformClient } from "../../composables/usePlatformClient.ts"
 import { useNativeSelectionMenu } from "../../composables/useNativeSelectionMenu.ts"
 import { useScrollFade } from "../../composables/useScrollFade.ts"
 import { useConversationHistory, type ConversationHistory } from "../../composables/useConversationHistory.ts"
 import { useSessionSearch } from "../../composables/useSessionSearch.ts"
 import { useUiShell } from "../../core/container.ts"
 import { conversationReadingKey, useConversationReadingStore } from "../../stores/conversation-reading.ts"
+import { useFleetStore } from "../../stores/fleet.ts"
 import { useLayoutStore } from "../../stores/layout.ts"
 import { focusedPreviewFromRoute, locatePreviewInMainView, pendingPreviewLocate, performPreviewLocateDom } from "../../stores/previews.ts"
 import { sessionConversationLinkKey } from "../../services/preview.ts"
@@ -47,14 +48,28 @@ const { t } = useI18n()
 const route = useRoute()
 const platformClient = usePlatformClient()
 const { platform } = platformClient
+const machineClient = useOptionalMachineClient()
 const uiShell = useUiShell()
+const fleet = machineClient ? useFleetStore() : undefined
 const layout = useLayoutStore()
+const conversationLinkScope = computed(() => {
+  if (!fleet) return undefined
+  const localScope =
+    route.name === "session"
+      ? props.sessionId
+      : route.name === "workspace-agent"
+        ? (props.sessionId ?? (props.readingId || undefined))
+        : undefined
+  if (!localScope) return undefined
+  return JSON.stringify([fleet.catalog?.teamId ?? "", fleet.targetId, String(route.name), localScope])
+})
 provide(sessionConversationLinkKey, (rawUrl: string): boolean => {
-  if (!props.sessionId || (route.name !== "session" && route.name !== "workspace-agent")) return false
+  const scopeKey = conversationLinkScope.value
+  if (!scopeKey) return false
   const sessionId = props.sessionId
   return uiShell.state.customWindows.value.some(win => {
     const handler = win.conversationLink
-    return Boolean(handler && handler.canHandle(rawUrl) && handler.onIntercept({ href: rawUrl, sessionId }))
+    return Boolean(handler && handler.canHandle(rawUrl) && handler.onIntercept({ href: rawUrl, scopeKey, sessionId }))
   })
 })
 const toolbarLeftInset = computed(() => platform === "darwin" && !layout.sidebarOpen ? "pl-20" : "pl-2")
@@ -272,7 +287,7 @@ watchImmediate(() => props.readingId, (id, previous) => {
   if (saved && !focusedEntry.value && !pendingLocate.value) followBottom.value = saved.bottom
   void nextTick(() => { if (props.readingId === id) restoreReading() })
 })
-// Reconnecting or finishing print can leave a gap after the displayed
+// Reconnecting across a trim can leave a gap after the displayed
 // range without firing a scroll event. Make the jump to latest available.
 watch(() => !!props.history?.view.hasLater, hasLater => {
   if (!hasLater || !followBottom.value) return
@@ -456,7 +471,7 @@ defineExpose({
       <PreviewViewer :key="content.content ?? content.text" v-bind="content" mode="focus" class="min-h-0 flex-1 rounded-none border-0" />
     </FocusOverlay>
     <template v-for="win in uiShell.state.customWindows.value" :key="`win-overlay:${win.id}`">
-      <component :is="win.conversationLink.overlayComponent" v-if="win.conversationLink?.overlayComponent && sessionId" :session-id="sessionId" />
+      <component :is="win.conversationLink.overlayComponent" v-if="win.conversationLink?.overlayComponent && conversationLinkScope" :scope-key="conversationLinkScope" :session-id="sessionId" />
     </template>
   </div>
 </template>

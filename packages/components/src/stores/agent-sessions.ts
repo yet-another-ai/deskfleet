@@ -58,7 +58,7 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
       const current = views.value[id]
       if (current?.snapshot && !cold.has(id) && !retainedDisplays.has(id)
         && current.historySeq === current.snapshotSeq && current.historySeq === journalTail(id)) {
-        if (current.readers || current.hasLater || current.printing) {
+        if (current.readers || current.hasLater) {
           void cache?.write(id, { snapshot: current.snapshot, events: historyJournal.ordered(id) })
           continue
         }
@@ -406,7 +406,7 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
       },
     }
   }
-  const { pageHistory, finishPrint, cancelPages, scanHistory, setHistoryAnchor } = useAgentHistoryWindow({
+  const { pageHistory, cancelPages, scanHistory, setHistoryAnchor } = useAgentHistoryWindow({
     views, journal: historyJournal, cache, anchors, range: historyRange,
     repairTail: (id, missingCheckpoint) => missingCheckpoint && !inactive(id) && !subscribing.has(view(id))
       ? readHistory(id, undefined, "page") : reads.get(id),
@@ -788,7 +788,7 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
     applyArchiveState, reconcileArchiveStates, reconcileSessionList, preparingDrafts, optimisticInputs,
     elicitationDrafts, clearWorkerRequest, respond, respondToElicitation,
     agentUsage, cachedAgentUsage, state, error, relayDeniedReason, operations, sessionPresence,
-    refresh, open, releaseHistory, pageHistory, finishPrint, scanHistory, setHistoryAnchor,
+    refresh, open, releaseHistory, pageHistory, scanHistory, setHistoryAnchor,
     liveEvents, readPreview, readConversationPreview, readHistoryPart, attend, leave,
     composerReferences, resolveComposerReferences, closeTransport,
   }

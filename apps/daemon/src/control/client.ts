@@ -61,11 +61,12 @@ export class DaemonClient {
     onEvent: (event: DaemonEvent) => void,
     onDisconnect: (error: Error) => void,
     directory?: string,
+    options?: { timeoutMs?: number },
   ): Promise<DaemonClient> {
     const discovery = await readDaemonDiscovery(directory)
     const client = new DaemonClient(discovery, onEvent, onDisconnect)
     try {
-      client.info = await client.call("hello", { token: discovery.token })
+      client.info = await client.call("hello", { token: discovery.token }, options)
       return client
     } catch (error) {
       client.close()
@@ -80,6 +81,7 @@ export class DaemonClient {
   call<M extends ControlMethod>(
     method: M,
     params: ControlMethods[M]["params"],
+    options?: { timeoutMs?: number },
   ): Promise<ControlMethods[M]["result"]> {
     if (this.#closed) return Promise.reject(new Error("The local daemon disconnected"))
     const id = ++this.#nextId
@@ -96,10 +98,11 @@ export class DaemonClient {
     if (method === "localSend" && (this.#pending.size >= 128 || this.#socket.writableLength + Buffer.byteLength(line) > MAX_CONTROL_MESSAGE_BYTES * 4)) {
       return Promise.reject(new Error("Local channel backpressure: send buffer is full"))
     }
+    const timeoutMs = options?.timeoutMs ?? 15_000
     return new Promise((resolve, reject) => {
       const timeout = method === "localSend" ? undefined : setTimeout(() => {
         this.#end(new Error(`Daemon ${method} request timed out`))
-      }, 15_000)
+      }, timeoutMs)
       this.#pending.set(id, {
         resolve: (value) => resolve(value as ControlMethods[M]["result"]),
         reject,
