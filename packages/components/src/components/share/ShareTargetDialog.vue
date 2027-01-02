@@ -1,12 +1,12 @@
 <script setup lang="ts">
-import { createReusableTemplate, useMediaQuery } from "@vueuse/core"
+import { createReusableTemplate, useAsyncState, useMediaQuery } from "@vueuse/core"
 import { ArrowLeft, Check, ChevronRight, Files, HardDrive, MessageSquare, Monitor, Unplug } from "@lucide/vue"
 import { DialogTitle } from "reka-ui"
 import { computed, inject, onBeforeUnmount, ref, shallowRef, useTemplateRef, watch } from "vue"
 import { useI18n } from "vue-i18n"
 import { routerKey } from "vue-router"
 import type { Machine } from "@deskfleet/client/central"
-import type { FileConflict, FileTarget, FileTransfer } from "@deskfleet/client/files"
+import type { FileConflict, FileLocation, FileTransfer } from "@deskfleet/client/files"
 import type { IncomingShare } from "@deskfleet/client/incoming-share"
 import BottomSheet from "../common/BottomSheet.vue"
 import ErrorNotice from "../common/ErrorNotice.vue"
@@ -59,9 +59,6 @@ const sessionsLoading = ref(false)
 const sessionError = shallowRef<unknown>()
 const selectedTarget = ref<ShareSessionTarget | undefined>()
 const message = ref("")
-const destinationPath = ref("")
-const pathLoading = ref(false)
-const pathError = shallowRef<unknown>()
 const pending = ref(false)
 const transferBusy = ref(false)
 const enqueueFailed = ref(false)
@@ -78,7 +75,15 @@ let sessionsLoadedTeam: string | undefined
 let sessionsLoadId = 0
 
 const machine = computed(() => machines.value.find(item => item.id === machineId.value))
-const target = computed<FileTarget | undefined>(() => machine.value ? { kind: "machine", machineId: machine.value.id, teamId: machine.value.teamId } : undefined)
+const { state: folder, isLoading: pathLoading, error: pathError, executeImmediate: loadFolder } = useAsyncState(
+  async (selected?: Machine): Promise<FileLocation | undefined> => {
+    if (!selected?.online) return
+    const target = { kind: "machine", machineId: selected.id, teamId: selected.teamId } as const
+    const { path } = await filesApi.list(target)
+    return { target, path }
+  },
+  undefined, { immediate: false, onError: () => {} },
+)
 const selectedSession = computed(() => {
   const chosen = selectedTarget.value
   if (!chosen) return undefined
@@ -115,7 +120,7 @@ const allCompleted = computed(() =>
 const transferActive = computed(() => screen.value === "sending" && !allTerminal.value)
 const canSend = computed(() => {
   if (pending.value) return false
-  if (screen.value === "machine") return !!machine.value?.online && !!destinationPath.value && !pathLoading.value && !pathError.value
+  if (screen.value === "machine") return !!folder.value?.path
   if (screen.value === "session") return !!selectedSession.value?.online && !sessionsLoading.value && !sessionError.value
   return false
 })
@@ -149,8 +154,6 @@ watch(teamId, async (current) => {
   sessionsLoadedTeam = undefined
   sessionsLoadId++
   sessionsLoading.value = false
-  destinationPath.value = ""
-  pathError.value = undefined
   if (!current) return
   machinesLoading.value = true
   try {
@@ -167,33 +170,12 @@ watch(teamId, async (current) => {
   if (!disposed && current === teamId.value && screen.value === "session") void loadSessionGroups()
 }, { immediate: true })
 
-watch(machineId, () => {
-  destinationPath.value = ""
-  pathError.value = undefined
-  if (screen.value === "machine" && machine.value?.online) void loadDefaultPath()
-})
+watch(() => screen.value === "machine" ? machine.value : undefined, selected => { void loadFolder(selected) })
 
 watch(screen, (next) => {
   error.value = undefined
-  if (next === "machine" && machine.value?.online && !destinationPath.value && !pathLoading.value) void loadDefaultPath()
   if (next === "session") void loadSessionGroups()
 })
-
-async function loadDefaultPath(): Promise<void> {
-  const currentTarget = target.value
-  const currentMachineId = machineId.value
-  if (!currentTarget || !machine.value?.online) return
-  pathLoading.value = true
-  pathError.value = undefined
-  try {
-    const listing = await filesApi.list({ ...currentTarget })
-    if (!disposed && machineId.value === currentMachineId) destinationPath.value = listing.path
-  } catch (reason) {
-    if (!disposed && machineId.value === currentMachineId) pathError.value = reason
-  } finally {
-    if (!disposed && machineId.value === currentMachineId) pathLoading.value = false
-  }
-}
 
 async function loadSessionGroups(): Promise<void> {
   const currentTeam = teamId.value
@@ -279,8 +261,8 @@ async function syncTransfersSnapshot(): Promise<void> {
 }
 
 async function sendMachine(): Promise<void> {
-  const currentTarget = target.value
-  if (settled || !currentTarget || !canSend.value) return
+  const destination = folder.value
+  if (settled || !destination || !canSend.value) return
   pending.value = true
   enqueueFailed.value = false
   error.value = undefined
@@ -293,7 +275,7 @@ async function sendMachine(): Promise<void> {
     for (const file of props.share.files) {
       const id = await filesApi.enqueue({
         source: { target: { kind: "local" }, path: file.path },
-        destination: { target: { ...currentTarget }, path: destinationPath.value },
+        destination,
         kind: "file",
       })
       if (settled) return
@@ -465,7 +447,7 @@ onBeforeUnmount(() => {
         <div v-if="!machine || machine.online" class="flex flex-col gap-1.5">
           <p class="m-0 text-[13px] text-ui-text-muted">{{ t("share.defaultFolderHint") }}</p>
           <p v-if="pathLoading" role="status" class="m-0 text-xs text-ui-text-faint">{{ t("share.loadingFolder") }}</p>
-          <code v-else-if="destinationPath" class="block truncate rounded-lg border border-ui-border bg-ui-canvas px-2.5 py-1.5 text-xs text-ui-text-muted" :title="destinationPath" data-share-path>{{ destinationPath }}</code>
+          <code v-else-if="folder" class="block truncate rounded-lg border border-ui-border bg-ui-canvas px-2.5 py-1.5 text-xs text-ui-text-muted" :title="folder.path" data-share-path>{{ folder.path }}</code>
           <ErrorNotice v-if="pathError" :error="pathError" />
         </div>
       </template>

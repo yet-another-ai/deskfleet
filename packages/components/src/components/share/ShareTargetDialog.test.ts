@@ -240,3 +240,30 @@ test("switching teams reloads machines and default folder", async () => {
   await vi.waitFor(() => expect(document.querySelector("[data-share-path]")?.textContent).toBe("/srv/research"))
   expect(fake.central.machines).toHaveBeenLastCalledWith("team-2")
 })
+
+test.each(["success", "failure"])("a late folder %s for the same machine in another Team cannot change a share", async outcome => {
+  const { files } = await setup({
+    share: twoFiles,
+    teams: [{ id: "team-1", name: "Engineering", role: "owner" }, { id: "team-2", name: "Research", role: "member" }],
+    machines: [machineFixture("m1", "team-1", "Studio"), machineFixture("m1", "team-2", "Studio")],
+  })
+  const first = Promise.withResolvers<Awaited<ReturnType<FilesApi["list"]>>>()
+  vi.mocked(files.list).mockImplementation(async target => target.kind === "machine" && target.teamId === "team-1"
+    ? first.promise
+    : { path: "/srv/research", parentPath: null, homePath: "/", roots: [], entries: [] })
+  document.querySelector<HTMLButtonElement>('[data-share-feature="machine"]')!.click()
+  await vi.waitFor(() => expect(files.list).toHaveBeenCalledWith({ kind: "machine", teamId: "team-1", machineId: "m1" }))
+  document.querySelector<HTMLButtonElement>('button[aria-label="Change team"]')!.click()
+  await vi.waitFor(() => expect(document.querySelector('[data-share-team-id="team-2"]')).toBeTruthy())
+  document.querySelector<HTMLButtonElement>('[data-share-team-id="team-2"]')!.click()
+  await vi.waitFor(() => expect(document.querySelector("[data-share-path]")?.textContent).toBe("/srv/research"))
+  if (outcome === "success") first.resolve({ path: "/srv/engineering", parentPath: null, homePath: "/", roots: [], entries: [] })
+  else first.reject(new Error("Old registration unavailable"))
+  await flushPromises()
+  expect(document.querySelector("[data-share-path]")?.textContent).toBe("/srv/research")
+  expect(document.body.textContent).not.toContain("Old registration unavailable")
+  document.querySelector<HTMLButtonElement>("[data-share-send]")!.click()
+  await flushPromises()
+  const destination = { target: { kind: "machine", machineId: "m1", teamId: "team-2" }, path: "/srv/research" }
+  expect(vi.mocked(files.enqueue).mock.calls.map(([job]) => job.destination)).toEqual([destination, destination])
+})
