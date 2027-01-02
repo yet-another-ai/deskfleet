@@ -327,12 +327,12 @@ watch([focusedEntry, () => props.readingId, awaitingHistory, () => props.revisio
 watch([pendingLocate, awaitingHistory, () => props.revision, focusedPreview], async ([target, loading, , preview]) => {
   if (!target || loading || preview) return
   if (target.sessionId && target.sessionId !== props.sessionId) return
+  const active = () => pendingLocate.value === target && !focusedPreview.value
   followBottom.value = false
   await nextTick()
-  if (!performPreviewLocateDom(target)) {
-    await navigation.locate(target.entryId, target.content.startsWith("blob:") && target.itemId ? target.itemId : target.content)
-    if (pendingLocate.value === target) performPreviewLocateDom(target)
-  }
+  if (!active() || performPreviewLocateDom(target)) return
+  await navigation.locate(target.entryId, target.content.startsWith("blob:") && target.itemId ? target.itemId : target.content, active)
+  if (active()) performPreviewLocateDom(target)
 }, { flush: "post" })
 let searchReturnFocus: HTMLElement | undefined
 const search = useSessionSearch({

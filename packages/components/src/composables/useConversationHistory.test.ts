@@ -32,6 +32,26 @@ async function setup() {
 
 afterEach(() => { vi.unstubAllGlobals() })
 
+test("a cancelled preview locate does not reveal a matching entry from an in-flight history scan", async () => {
+  const { wrapper, history, page, scan } = await setup()
+  try {
+    const read = deferred<void>()
+    scan.mockImplementationOnce(async (_session, visit) => {
+      await read.promise
+      visit([agentEvent(2, "input", agentInput({ id: "older-photo" }))])
+    })
+    let active = true
+    const located = history.locate("input-older-photo", undefined, () => active)
+    const stillScanning = scan.mock.calls[0]![2]!
+    expect(stillScanning()).toBe(true)
+    active = false
+    expect(stillScanning()).toBe(false)
+    read.resolve()
+    expect(await located).toBe(false)
+    expect(page).not.toHaveBeenCalled()
+  } finally { wrapper.unmount() }
+})
+
 test("Ctrl+P and Cmd+P leave native browser printing untouched without scanning or loading offscreen history", async () => {
   const { wrapper, view, page, scan } = await setup()
   try {

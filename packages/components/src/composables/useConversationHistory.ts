@@ -280,7 +280,7 @@ export function useConversationHistory(
       scan: (visit, active) => source.store.scanHistory(snapshot.session.id, visit, active),
     }
   }
-  async function reveal(row: string, seq?: string, retryRestore?: () => Promise<void>, active = () => true) {
+  async function reveal(row: string, seq?: string, active = () => true, retryRestore?: () => Promise<void>) {
     if (!active()) return false
     cancelEdge()
     const current = ++generation
@@ -305,17 +305,17 @@ export function useConversationHistory(
     }
   }
   function revealMatch(match: SessionSearchMatch, active: () => boolean) {
-    return reveal(match.rowId, match.seq, undefined, active)
+    return reveal(match.rowId, match.seq, active)
   }
-  async function locate(entryId?: string, content?: string) {
+  async function locate(entryId?: string, content?: string, active = () => true) {
     const local = findTranscriptTarget(navigation.value?.rows.value ?? [], entryId, content)
-    if (local) return reveal(local.rowId)
+    if (local) return reveal(local.rowId, undefined, active)
     const source = searchHistory()
     if (!source) return false
     const seq = entryId?.startsWith("input-")
       ? source.snapshot.inputs.find(input => input.id === entryId.slice(6))?.acceptedSeq
       : entryId?.match(/^(?:message|plan|session-message|compaction)-(\d+)$/u)?.[1]
-    if (entryId && seq) return reveal(entryId, seq)
+    if (entryId && seq) return reveal(entryId, seq, active)
     // Opaque tool and nested provider IDs have no sequence embedded in them.
     const current = generation
     let hit: { rowId: string; seq: string } | undefined
@@ -325,14 +325,14 @@ export function useConversationHistory(
         const target = findTranscriptTarget(rows, entryId, content)
         if (target && events.length) hit = { rowId: target.rowId, seq: transcriptRowSequences(rows, events).get(target.rowId)! }
         return !hit
-      }, () => current === generation)
+      }, () => current === generation && active())
     } catch {
       return false
     }
-    return hit && current === generation ? reveal(hit.rowId, hit.seq) : false
+    return hit && current === generation ? reveal(hit.rowId, hit.seq, active) : false
   }
   async function restore(anchor: NonNullable<Anchor>) {
-    if (!await reveal(anchor.row, anchor.seq, () => restore(anchor))) return
+    if (!await reveal(anchor.row, anchor.seq, undefined, () => restore(anchor))) return
     const root = scroller.value
     const row = root?.querySelector<HTMLElement>(`[data-conversation-row="${CSS.escape(anchor.row)}"]`)
     if (root && row) root.scrollTop += row.getBoundingClientRect().top - root.getBoundingClientRect().top - anchor.offset

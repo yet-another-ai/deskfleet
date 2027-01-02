@@ -116,3 +116,19 @@ test("locating the original message keeps the current Session context or navigat
   expect(router.currentRoute.value.fullPath).toBe("/sessions/origin")
   expect(pendingPreviewLocate.value?.entryId).toBe("20")
 })
+
+test("dismissal cancels an explicit locate that is still navigating back to the conversation", async () => {
+  const conversation = router.currentRoute.value.fullPath
+  await focusPreview(item)
+  router.options.history.replace(router.currentRoute.value.fullPath, { back: conversation })
+  const entry = document.createElement("div")
+  entry.dataset.conversationEntry = "previous-message"
+  document.body.append(entry)
+  try {
+    const locate = locatePreviewInMainView("older.png", { sessionId: "current", entryId: "previous-message" })
+    await closeFocusedPreview()
+    expect(await locate).toBe(false)
+    expect(entry.dataset.previewLocated).toBeUndefined()
+    expect(router.currentRoute.value.fullPath).toBe(conversation)
+  } finally { entry.remove() }
+})

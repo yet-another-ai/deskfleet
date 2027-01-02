@@ -50,6 +50,7 @@ function hasFocusedPreview(query: LocationQuery): boolean {
 export async function focusPreview(item: PreviewDescriptor): Promise<void> {
   const layout = useLayoutStore()
   if (layout.compact && openPreviewFromAction(item)) return
+  pendingPreviewLocate.value = null
   const current = router.currentRoute.value
   await router.push({
     path: current.path,
@@ -71,7 +72,12 @@ export async function focusPreview(item: PreviewDescriptor): Promise<void> {
 
 let closingPreview: Promise<void> | undefined
 
-export async function closeFocusedPreview(): Promise<void> {
+export function closeFocusedPreview(): Promise<void> {
+  pendingPreviewLocate.value = null
+  return leaveFocusedPreviewRoute()
+}
+
+async function leaveFocusedPreviewRoute(): Promise<void> {
   if (closingPreview) return closingPreview
   const { path, query, hash } = router.currentRoute.value
   if (!hasFocusedPreview(query)) return
@@ -204,8 +210,8 @@ export async function locatePreviewInMainView(content: string, source?: PreviewS
   if (source?.sessionId && (current.name !== "session" || current.params.sessionId !== source.sessionId)) {
     await router.push({ name: "session", params: { sessionId: source.sessionId }, query: {} })
   } else {
-    await closeFocusedPreview()
+    await leaveFocusedPreviewRoute()
   }
   await nextTick()
-  return performPreviewLocateDom(request)
+  return pendingPreviewLocate.value?.id === request.id && performPreviewLocateDom(request)
 }
