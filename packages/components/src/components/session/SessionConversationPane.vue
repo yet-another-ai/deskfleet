@@ -102,10 +102,14 @@ const focusedPreview = computed(() => {
     ? { ...preview, source: { ...preview.source, sessionId: preview.source?.sessionId ?? props.sessionId } }
     : preview
 })
-const pendingLocate = computed(() => pendingPreviewLocate.value)
+const pendingLocate = computed(() => {
+  const target = pendingPreviewLocate.value
+  return target?.sessionId && target.sessionId !== props.sessionId ? null : target
+})
 let locatedEntry: string | undefined
 let entryHighlightTimer: ReturnType<typeof setTimeout> | undefined
 let restoringScroll = false
+let readingDeferredForLocate = false
 let followTop: number | undefined
 let followHeight = 0
 let followingSpring: SpringScroll | undefined
@@ -115,7 +119,7 @@ onScopeDispose(() => {
 })
 
 function saveReading(id: string): void {
-  if (scroller.value?.isConnected && !restoringScroll && !props.pauseFollow) {
+  if (scroller.value?.isConnected && !restoringScroll && !readingDeferredForLocate && !props.pauseFollow) {
     const anchor = followBottom.value ? undefined : id === props.readingId ? navigation.capture() : reading.session(id).scroll?.anchor
     reading.session(id).scroll = { top: scroller.value.scrollTop, bottom: followBottom.value, anchor }
   }
@@ -137,7 +141,10 @@ const { arrivedState, directions } = useScroll(scroller, {
       // resize callback. They must not detach a reader following the tail.
       if (direction === "layout") {
         if (!arrivedState.bottom) followLatest()
-      } else followBottom.value = arrivedState.bottom && !props.history?.view.hasLater
+      } else {
+        readingDeferredForLocate = false
+        followBottom.value = arrivedState.bottom && !props.history?.view.hasLater
+      }
       saveReading(props.readingId)
       if (direction === "earlier" && !followBottom.value) navigation.edge("earlier")
       if (direction === "later") navigation.edge("later")
@@ -277,11 +284,23 @@ watchImmediate(() => props.readingId, (id, previous) => {
   followTop = undefined
   activeEntry.value = undefined
   locatedEntry = undefined
-  followBottom.value = !focusedEntry.value && (!pendingLocate.value || (!!pendingLocate.value.sessionId && pendingLocate.value.sessionId !== props.sessionId))
+  readingDeferredForLocate = !focusedEntry.value && !!pendingLocate.value
+  followBottom.value = !focusedEntry.value && !pendingLocate.value
   const saved = reading.session(id).scroll
   if (saved && !focusedEntry.value && !pendingLocate.value) followBottom.value = saved.bottom
   void nextTick(() => { if (props.readingId === id) restoreReading() })
 })
+watch(pendingLocate, (target, previous) => {
+  if (target && restoringScroll && !focusedEntry.value) readingDeferredForLocate = true
+  if (target || !readingDeferredForLocate) return
+  readingDeferredForLocate = false
+  // A successful locate owns the scroll. Cancellation resumes the initial reading restore.
+  restoringScroll = !previous?.located && !focusedEntry.value
+  if (restoringScroll) {
+    followBottom.value = reading.session(props.readingId).scroll?.bottom ?? true
+    restoreReading()
+  }
+}, { flush: "sync" })
 // Reconnecting across a trim can leave a gap after the displayed
 // range without firing a scroll event. Make the jump to latest available.
 watch(() => !!props.history?.view.hasLater, hasLater => {
@@ -326,7 +345,6 @@ watch([focusedEntry, () => props.readingId, awaitingHistory, () => props.revisio
 }, { immediate: true, flush: "post" })
 watch([pendingLocate, awaitingHistory, () => props.revision, focusedPreview], async ([target, loading, , preview]) => {
   if (!target || loading || preview) return
-  if (target.sessionId && target.sessionId !== props.sessionId) return
   const active = () => pendingLocate.value === target && !focusedPreview.value
   followBottom.value = false
   await nextTick()

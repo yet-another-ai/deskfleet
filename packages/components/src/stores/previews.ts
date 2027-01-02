@@ -20,6 +20,7 @@ export type { ResourceWindowItem } from "../sdk/preview.ts"
 export interface PreviewLocateRequest extends PreviewSource {
   id: number
   content: string
+  located?: boolean
 }
 
 export const pendingPreviewLocate = ref<PreviewLocateRequest | null>(null)
@@ -194,7 +195,10 @@ export function performPreviewLocateDom(request: PreviewLocateRequest | null = p
     || resourceLinks.find(element => element.dataset.resourceLink === request.content)
     || entryEl
   if (!target) return false
-  if (pendingPreviewLocate.value?.id === request.id) pendingPreviewLocate.value = null
+  if (pendingPreviewLocate.value?.id === request.id) {
+    pendingPreviewLocate.value.located = true
+    pendingPreviewLocate.value = null
+  }
   clearTimeout(locatedTimer)
   for (const previous of document.querySelectorAll<HTMLElement>("[data-preview-located]")) delete previous.dataset.previewLocated
   target.dataset.previewLocated = "true"
@@ -213,5 +217,5 @@ export async function locatePreviewInMainView(content: string, source?: PreviewS
     await leaveFocusedPreviewRoute()
   }
   await nextTick()
-  return pendingPreviewLocate.value?.id === request.id && performPreviewLocateDom(request)
+  return request.located === true || (pendingPreviewLocate.value?.id === request.id && performPreviewLocateDom(request))
 }

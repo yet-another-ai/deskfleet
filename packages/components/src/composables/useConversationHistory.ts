@@ -50,7 +50,13 @@ export function useConversationHistory(
   let generation = 0
   let pendingEdge: EdgeRequest | undefined
   const locating = ref(false)
-  let retry: (() => Promise<unknown>) | undefined
+  const retry = shallowRef<{ run: () => Promise<unknown>; error?: AgentSessionView["pageError"]; active?: () => boolean }>()
+  watch(() => retry.value?.active?.(), active => {
+    if (active !== false) return
+    const view = history()?.view
+    if (view && view.pageError === retry.value?.error) view.pageError = undefined
+    retry.value = undefined
+  }, { flush: "sync" })
   function cancelEdge() {
     if (pendingEdge) pendingEdge.cancelled = true
   }
@@ -66,7 +72,7 @@ export function useConversationHistory(
     generation++
     pendingEdge = undefined
     locating.value = false
-    retry = undefined
+    retry.value = undefined
   }
   watchImmediate(() => history()?.view, (view, previous, onCleanup) => {
     if (previous) reset()
@@ -178,7 +184,7 @@ export function useConversationHistory(
       if (pendingEdge === request) pendingEdge = undefined
     }
     if (!valid()) return false
-    if (!success && source.view.pageError && source.view.pageError !== previousError) retry = () => page(target)
+    if (!success && source.view.pageError && source.view.pageError !== previousError) retry.value = { run: () => page(target) }
     if (success && towardLive && root && !pendingEdge) followIfAtBottom(root)
     return success
   }
@@ -280,7 +286,7 @@ export function useConversationHistory(
       scan: (visit, active) => source.store.scanHistory(snapshot.session.id, visit, active),
     }
   }
-  async function reveal(row: string, seq?: string, active = () => true, retryRestore?: () => Promise<void>) {
+  async function reveal(row: string, seq?: string, active = () => true, retryReveal?: () => Promise<unknown>) {
     if (!active()) return false
     cancelEdge()
     const current = ++generation
@@ -288,16 +294,17 @@ export function useConversationHistory(
     try {
       if (!navigation.value?.rows.value.some(entry => entry.id === row) && seq) {
         if (!await page({ seq }, active)) {
-          // The retry button starts a new navigation. Never retain the token
-          // of the failed search for that explicit reader action.
-          if (current === generation && active() && history()?.view.pageError) retry = retryRestore ?? (() => reveal(row, seq))
+          const error = history()?.view.pageError
+          if (current === generation && active() && error) {
+            retry.value = retryReveal ? { run: retryReveal } : { error, active, run: () => reveal(row, seq, active) }
+          }
           return false
         }
         const target = findTranscriptTarget(navigation.value?.rows.value ?? [], row)
         row = target?.rowId ?? row
       }
       if (current !== generation || !active()) return false
-      if (navigation.value && !await navigation.value.reveal(row)) return false
+      if (navigation.value && !await navigation.value.reveal(row, active)) return false
       await nextTick()
       return current === generation && active()
     } finally {
@@ -305,7 +312,8 @@ export function useConversationHistory(
     }
   }
   function revealMatch(match: SessionSearchMatch, active: () => boolean) {
-    return reveal(match.rowId, match.seq, active)
+    // A reader retry starts a new search navigation after the failed search token expires.
+    return reveal(match.rowId, match.seq, active, () => reveal(match.rowId, match.seq))
   }
   async function locate(entryId?: string, content?: string, active = () => true) {
     const local = findTranscriptTarget(navigation.value?.rows.value ?? [], entryId, content)
@@ -337,5 +345,5 @@ export function useConversationHistory(
     const row = root?.querySelector<HTMLElement>(`[data-conversation-row="${CSS.escape(anchor.row)}"]`)
     if (root && row) root.scrollTop += row.getBoundingClientRect().top - root.getBoundingClientRect().top - anchor.offset
   }
-  return { capture, inputAt: (y: number) => navigation.value?.inputAt?.(y), restore, searchHistory, revealMatch, locate, discardVirtualTop, scrollDirection, edge, cancelEdge, measureEdge, page, retry: () => retry?.() }
+  return { capture, inputAt: (y: number) => navigation.value?.inputAt?.(y), restore, searchHistory, revealMatch, locate, discardVirtualTop, scrollDirection, edge, cancelEdge, measureEdge, page, retry: () => retry.value?.run() }
 }

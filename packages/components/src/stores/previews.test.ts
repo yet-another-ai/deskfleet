@@ -5,7 +5,7 @@ import { previewUiPlugin } from "../plugins/preview/plugin.ts"
 import { router } from "../router/index.ts"
 import { previewResourceRequestToQuery, type PreviewDescriptor } from "../services/preview.ts"
 import { createTestUiShell, type TestUiShellContext } from "../test/ui-shell.ts"
-import { closeFocusedPreview, focusPreview, focusedPreviewFromRoute, locatePreviewInMainView, pendingPreviewLocate } from "./previews.ts"
+import { closeFocusedPreview, focusPreview, focusedPreviewFromRoute, locatePreviewInMainView, pendingPreviewLocate, performPreviewLocateDom } from "./previews.ts"
 
 vi.mock("../router/index.ts", async () => {
   const { createMemoryHistory, createRouter } = await import("vue-router")
@@ -130,5 +130,16 @@ test("dismissal cancels an explicit locate that is still navigating back to the 
     expect(await locate).toBe(false)
     expect(entry.dataset.previewLocated).toBeUndefined()
     expect(router.currentRoute.value.fullPath).toBe(conversation)
+  } finally { entry.remove() }
+})
+
+test("an explicit locate succeeds when the conversation pane already found its target", async () => {
+  const entry = document.createElement("div")
+  entry.dataset.conversationEntry = "loaded-message"
+  document.body.append(entry)
+  try {
+    const locate = locatePreviewInMainView("photo.png", { sessionId: "current", entryId: "loaded-message" })
+    expect(performPreviewLocateDom()).toBe(true)
+    expect(await locate).toBe(true)
   } finally { entry.remove() }
 })

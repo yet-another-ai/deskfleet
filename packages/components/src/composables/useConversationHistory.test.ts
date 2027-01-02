@@ -238,6 +238,34 @@ test.each(["earlier", "later"] as const)("a failed locate still allows paging %s
   } finally { wrapper.unmount() }
 })
 
+test.each([true, false])("retrying a failed preview locate respects its current activity (%s)", async activeAtRetry => {
+  const { wrapper, view, history, page } = await setup()
+  try {
+    const active = ref(true)
+    page.mockImplementationOnce(async () => { view.pageError = { message: "offline" }; return false })
+    expect(await history.locate("message-2", undefined, () => active.value)).toBe(false)
+    expect(view.pageError?.message).toBe("offline")
+    active.value = activeAtRetry
+    expect(view.pageError?.message).toBe(activeAtRetry ? "offline" : undefined)
+    await history.retry()
+    expect(page.mock.calls.map(call => call[1])).toEqual(activeAtRetry ? [{ seq: "2" }, { seq: "2" }] : [{ seq: "2" }])
+  } finally { wrapper.unmount() }
+})
+
+test("a reader can retry a failed search result after the original search has ended", async () => {
+  const { wrapper, view, history, page } = await setup()
+  try {
+    const searching = ref(true)
+    const match = { rowId: "message-2", entryId: "message-2", seq: "2", index: 0, occurrenceInEntry: 0 }
+    page.mockImplementationOnce(async () => { view.pageError = { message: "offline" }; return false })
+    expect(await history.revealMatch(match, () => searching.value)).toBe(false)
+    searching.value = false
+    expect(view.pageError?.message).toBe("offline")
+    await history.retry()
+    expect(page.mock.calls.map(call => call[1])).toEqual([{ seq: "2" }, { seq: "2" }])
+  } finally { wrapper.unmount() }
+})
+
 test("a late restore cannot replace the next Session's retry action", async () => {
   const { wrapper, view, source, history, page } = await setup()
   try {

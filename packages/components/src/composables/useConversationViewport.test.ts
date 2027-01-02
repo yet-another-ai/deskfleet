@@ -1,5 +1,9 @@
-import { expect, test } from "vitest"
-import { capturePageOffset } from "./useConversationViewport.ts"
+import { mount } from "@vue/test-utils"
+import { h, nextTick, ref, shallowRef } from "vue"
+import { expect, test, vi } from "vitest"
+import { createConversationReading } from "../stores/conversation-reading.ts"
+import { agentInput } from "../test/agent.ts"
+import { capturePageOffset, transcriptNavigationKey, useConversationViewport, type TranscriptNavigation } from "./useConversationViewport.ts"
 
 function box(parent: HTMLElement, data: Record<string, string>, top: number, height: number) {
   const element = document.createElement("div")
@@ -49,4 +53,46 @@ test("a surviving nested tool takes precedence over its group with the same ID",
   const open = box(next, { activityGroup: "tool-1" }, 10, 460)
   box(open, { conversationEntry: "tool-1" }, 90, 380)
   expect(restore()).toBe(370)
+})
+
+test.each([false, true])("cancelling a virtual reveal stops its pending scroll writes (superseded=%s)", async superseded => {
+  vi.useFakeTimers()
+  const navigation = shallowRef<TranscriptNavigation>()
+  const rows = shallowRef(Array.from({ length: 80 }, (_, index) => ({ id: String(index), kind: "input" as const, input: agentInput() })))
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400)
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(600)
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(80)
+  const wrapper = mount({
+    setup() {
+      useConversationViewport(rows, shallowRef(createConversationReading()), row => row.id, () => undefined)
+      return () => h("div", { "data-session-scroll-viewport": "" }, [h("ol", { ref: "transcript" })])
+    },
+  }, { attachTo: document.body, global: { provide: { [transcriptNavigationKey as symbol]: navigation } } })
+  try {
+    await nextTick()
+    const viewport = wrapper.element as HTMLElement
+    let scrollHeight = 400
+    Object.defineProperty(viewport, "scrollHeight", { get: () => scrollHeight })
+    const active = ref(true)
+    // The sizer has not committed yet. TanStack must retry a target beyond
+    // the current range on a later animation frame.
+    const first = navigation.value!.reveal("65", () => active.value)
+    const newer = superseded ? navigation.value!.reveal("40") : undefined
+    active.value = false
+    scrollHeight = 12_000
+    await vi.advanceTimersByTimeAsync(160)
+    if (newer) {
+      expect(viewport.scrollTop).toBeGreaterThan(0)
+      viewport.dispatchEvent(new Event("scroll"))
+      await vi.advanceTimersByTimeAsync(160)
+      expect(await newer).toBe(true)
+    } else {
+      expect(viewport.scrollTop).toBe(0)
+    }
+    expect(await first).toBe(false)
+  } finally {
+    wrapper.unmount()
+    vi.restoreAllMocks()
+    vi.useRealTimers()
+  }
 })
