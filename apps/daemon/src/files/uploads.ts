@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto"
-import { link, mkdir, mkdtemp, open, rename, rm, rmdir, type FileHandle } from "node:fs/promises"
+import type { BigIntStats } from "node:fs"
+import { link, lstat, mkdir, mkdtemp, open, rename, rm, rmdir, type FileHandle } from "node:fs/promises"
 import { extname, join } from "node:path"
 import { FILE_CHUNK_BYTES, type FileConflict, type FileKind, type FileMethods } from "@deskfleet/protocol/files"
 import { FILE_TRANSFER_IDLE_MS, type FileIdleOptions } from "./idle.ts"
@@ -8,6 +9,7 @@ import { directoryPath, exists, fileError, text, uploadPath, whole } from "./pat
 interface UploadFile { handle?: FileHandle; bytes: number; finished: boolean }
 interface Upload {
   owner?: string
+  stagingIdentity: BigIntStats
   directory: string; name: string; kind: FileKind; conflict: FileConflict
   staging: string; root: string; files: Map<string, UploadFile>; directories: Set<string>
   lastActivityAt: number
@@ -39,11 +41,12 @@ async function publish(upload: Upload, path: string): Promise<void> {
   }
 }
 
-/** Staging belongs to one endpoint; close and abort remove only its unfinished work. */
+/** Staging belongs to one endpoint. Only a successful publication retires its backup. */
 export class FileUploads {
   readonly #sessionAttachmentDirectory?: (sessionId: string) => Promise<string>
   readonly #draftAttachmentDirectory?: (draftId: string) => Promise<string>
   readonly #uploads = new Map<string, Upload>()
+  readonly #pendingCleanup = new Map<string, BigIntStats>()
   readonly #idleMs: number
   readonly #now: () => number
   readonly #enqueue: (work: () => Promise<void>) => void
@@ -129,11 +132,14 @@ export class FileUploads {
     }
     const staging = await mkdtemp(join(directory, ".deskfleet-transfer-"))
     const root = join(staging, "content")
-    try { if (params.kind === "directory") await mkdir(root) }
-    catch (error) { await rm(staging, { recursive: true, force: true }); throw error }
+    let stagingIdentity: BigIntStats
+    try {
+      stagingIdentity = await lstat(staging, { bigint: true })
+      if (params.kind === "directory") await mkdir(root)
+    } catch (error) { await rm(staging, { recursive: true, force: true }); throw error }
     const transferId = randomUUID()
     const upload: Upload = {
-      owner, directory, name, kind: params.kind, conflict: params.conflict, staging, root,
+      owner, directory, name, kind: params.kind, conflict: params.conflict, staging, stagingIdentity, root,
       files: new Map(), directories: new Set([""]), lastActivityAt: this.#now(), idleGeneration: 0,
     }
     this.#uploads.set(transferId, upload)
@@ -251,7 +257,12 @@ export class FileUploads {
     }
     this.#clearTimer(upload)
     this.#uploads.delete(params.transferId)
-    await rm(upload.staging, { recursive: true, force: true })
+    // The destination is already visible. A failed cleanup must not invite a second upload.
+    try { await rm(upload.staging, { recursive: true, force: true }) }
+    catch (error) {
+      this.#pendingCleanup.set(upload.staging, upload.stagingIdentity)
+      console.warn("Could not remove staging after publishing an upload", error)
+    }
     return { path }
   }
 
@@ -266,5 +277,18 @@ export class FileUploads {
     return null
   }
 
-  async close(): Promise<void> { await Promise.all([...this.#uploads].map(([transferId, upload]) => this.abort({ transferId }, upload.owner))) }
+  async close(): Promise<void> {
+    const aborts = Array.from(this.#uploads, ([transferId, upload]) => this.abort({ transferId }, upload.owner))
+    const retries = Array.from(this.#pendingCleanup, async ([staging, previous]) => {
+      // The same path may now belong to someone else.
+      const current = await lstat(staging, { bigint: true }).catch(error => {
+        if (error.code !== "ENOENT") throw error
+      })
+      if (current?.isDirectory() && current.dev === previous.dev && current.ino === previous.ino) {
+        await rm(staging, { recursive: true, force: true })
+      }
+      this.#pendingCleanup.delete(staging)
+    })
+    await Promise.all([...aborts, ...retries])
+  }
 }

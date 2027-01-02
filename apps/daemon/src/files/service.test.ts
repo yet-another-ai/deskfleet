@@ -263,6 +263,48 @@ test("stat and list canonicalize ancestor aliases while preserving a file link's
   assert.equal(link.path, join(original, "actual.txt"))
 })
 
+test("published replacement succeeds when staging cleanup needs a retry on close", async context => {
+  const { directory, service } = await fixture(context)
+  const path = join(directory, "result.txt")
+  await writeFile(path, "old")
+  const { transferId } = (await service.call("begin", { directory, name: "result.txt", kind: "file", conflict: "replace" })).value
+  await service.call("write", { transferId, path: "", offset: 0 }, Buffer.from("new"))
+  await service.call("finish", { transferId, path: "", size: 3 })
+  const staging = join(directory, (await readdir(directory)).find(name => name.startsWith(".deskfleet-transfer-"))!)
+  const warn = context.mock.method(console, "warn", () => {})
+  context.mock.method(fs.promises, "rm", async () => { throw new Error("Staging directory is busy") })
+  syncBuiltinESMExports()
+  try {
+    assert.deepEqual((await service.call("commit", { transferId })).value, { path })
+    assert.equal(warn.mock.callCount(), 1)
+  } finally { context.mock.restoreAll(); syncBuiltinESMExports() }
+  await service.call("abort", { transferId })
+  assert.equal(await readFile(join(staging, "previous"), "utf8"), "old")
+  assert.equal(await readFile(path, "utf8"), "new")
+  await service.close()
+  assert.deepEqual(await readdir(directory), ["result.txt"])
+  assert.equal(await readFile(path, "utf8"), "new")
+})
+
+test("delayed cleanup never removes another directory that took the staging path", async context => {
+  const { directory, service } = await fixture(context)
+  const { transferId } = (await service.call("begin", { directory, name: "folder", kind: "directory", conflict: "ask" })).value
+  const staging = join(directory, (await readdir(directory))[0]!)
+  context.mock.method(console, "warn", () => {})
+  context.mock.method(fs.promises, "rm", async () => {
+    // The path changes owners before the failed cleanup even returns.
+    await fs.promises.rename(staging, join(directory, "moved"))
+    await mkdir(staging)
+    await writeFile(join(staging, "unrelated"), "keep")
+    throw new Error("Staging directory is busy")
+  })
+  syncBuiltinESMExports()
+  try { await service.call("commit", { transferId }) }
+  finally { context.mock.restoreAll(); syncBuiltinESMExports() }
+  await service.close()
+  assert.equal(await readFile(join(staging, "unrelated"), "utf8"), "keep")
+})
+
 test("failed replacement rollback retains the original even after abort and peer closure", async context => {
   const { directory, service } = await fixture(context)
   const destination = join(directory, "folder")
