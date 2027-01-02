@@ -287,6 +287,43 @@ test("a mobile inline image downloads the data URL as a named image", async () =
   view.unmount()
 })
 
+test.each(["dialog", "tab"] as const)("streams the resolved video and queues its original file for download in %s mode", async mode => {
+  const media = { id: "media-1", name: "recording.MP4", mimeType: "video/mp4", url: "deskfleet-media://preview/media-1" }
+  const resolveResource = vi.fn().mockResolvedValue({ name: media.name, path: "/work/recording.MP4", kind: "file", size: 2 ** 33 })
+  const openMedia = vi.fn().mockResolvedValue(media)
+  const releaseMedia = vi.fn().mockResolvedValue(undefined)
+  const readResource = vi.fn(), saveResource = vi.fn().mockResolvedValue("job")
+  const createUrl = vi.spyOn(URL, "createObjectURL")
+  const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {})
+  // The Session link itself has no extension.
+  const job: FileTransfer = {
+    id: "job", name: media.name, kind: "file",
+    source: { target: request.target, path: "/work/recording.MP4" }, destination: { target: { kind: "local" }, path: "/Downloads" },
+    state: "conflict", error: "An item with this name already exists", totalBytes: 2 ** 33, transferredBytes: 0, bytesPerSecond: 0,
+  }
+  const retry = vi.fn<FilesApi["retry"]>().mockResolvedValue(undefined)
+  const view = render({
+    resolveResource, openMedia, releaseMedia, readResource, saveResource,
+    transfers: async () => [job], onChanged: () => () => {}, retry,
+  }, request, mode)
+  await flushPromises()
+  expect(openMedia).toHaveBeenCalledExactlyOnceWith(request)
+  expect(view.get("video").attributes()).toMatchObject({ src: media.url, preload: "metadata" })
+  expect(view.get("video").attributes("loading")).toBeUndefined()
+  await view.get('[data-preview-action="download"]').trigger("click")
+  await flushPromises()
+  expect(saveResource).toHaveBeenCalledExactlyOnceWith(request)
+  const row = view.get('[data-transfer-id="job"]')
+  await row.findAll("button").find(button => button.text() === "Keep both")!.trigger("click")
+  expect(retry).toHaveBeenCalledExactlyOnceWith(job.id, "rename")
+  expect(openMedia).toHaveBeenCalledOnce()
+  expect(click).not.toHaveBeenCalled()
+  expect(readResource).not.toHaveBeenCalled()
+  expect(createUrl).not.toHaveBeenCalled()
+  view.unmount()
+  expect(releaseMedia).toHaveBeenCalledExactlyOnceWith(media.id)
+})
+
 test.each(["dialog", "tab"] as const)("resolves an oversized remote download's name conflict inside the %s preview", async mode => {
   const size = 17 * 1024 * 1024
   const selected = { ...request, uri: "/work/方案.pptx" }
@@ -333,6 +370,21 @@ test.each(["dialog", "tab"] as const)("resolves an oversized remote download's n
   expect(row.find("button").exists()).toBe(false)
   view.unmount()
   expect(unsubscribe).toHaveBeenCalledOnce()
+})
+
+test("a dialog downloads the displayed bytes when the host falls back to a small file", async () => {
+  const resolveResource = vi.fn().mockResolvedValue({ name: "clip.mp4", path: "/work/clip.mp4", kind: "file" })
+  const readResource = vi.fn().mockResolvedValue({ name: "clip.mp4", data: Uint8Array.of(1), mimeType: "video/mp4" })
+  const openMedia = vi.fn().mockResolvedValue(null), saveResource = vi.fn()
+  vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:clip")
+  const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {})
+  const view = render({ resolveResource, openMedia, releaseMedia: vi.fn(), readResource, saveResource })
+  await flushPromises()
+  expect(view.get("video").attributes("src")).toBe("blob:clip")
+  await view.get('[data-preview-action="download"]').trigger("click")
+  expect(click).toHaveBeenCalledOnce()
+  expect(saveResource).not.toHaveBeenCalled()
+  view.unmount()
 })
 
 test("shows a download authorization failure after a file resolved without bypassing the file API", async () => {

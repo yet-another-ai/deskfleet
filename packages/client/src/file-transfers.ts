@@ -1,6 +1,12 @@
 import { FILE_CHUNK_BYTES, FILE_PREVIEW_BYTES, type FileEndpoint, type FileEntry, type FileMethods } from "@deskfleet/protocol/files"
-import { filePathToUri, type FileAttachmentUploadOptions, type FileAttachmentUploadRequest, type FileAttachmentUploadResult, type FileConflict, type FileListing, type FileReadResourceOptions, type FileResourceRequest, type FilesApi, type FileTarget, type FileTransfer, type FileTransferRequest } from "./files.ts"
+import {
+  fileMimeType, filePathToUri, isStreamableMedia,
+  type FileAttachmentUploadOptions, type FileAttachmentUploadRequest, type FileAttachmentUploadResult,
+  type FileConflict, type FileListing, type FileMediaResource, type FileReadResourceOptions,
+  type FileResourceRequest, type FilesApi, type FileTarget, type FileTransfer, type FileTransferRequest,
+} from "./files.ts"
 import { copyFileChunks, createChunkLimiter, writeBufferChunks } from "./file-pipeline.ts"
+import { mediaResponse, type FileMediaSource } from "./file-media.ts"
 
 const FOLDER_DIRECTORY_CONCURRENCY = 16
 const FOLDER_FILE_CONCURRENCY = 8
@@ -9,6 +15,7 @@ const targetKey = (target: FileTarget) => target.kind === "local" ? `local/${tar
 const reasonOf = (error: unknown) => error instanceof Error ? error.message : String(error)
 interface Job { value: FileTransfer; conflict: FileConflict; cancelled: boolean; committing?: boolean; stop: AbortController; run?: Promise<void>; abort?: () => Promise<void> }
 interface ManifestEntry { file: FileEntry; relative: string }
+type MediaUrl = (id: string, size: number) => string | null | Promise<string | null>
 
 function immutableLocation({ path, target }: FileTransfer["source"]): FileTransfer["source"] {
   return Object.freeze({ path, target: Object.freeze({ ...target }) })
@@ -27,23 +34,14 @@ async function runBounded<T>(items: readonly T[], concurrency: number, worker: (
   if (failure) throw failure.error
 }
 
-function mimeType(name: string): string {
-  const extension = name.slice(name.lastIndexOf(".") + 1).toLowerCase()
-  return ({
-    png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", avif: "image/avif", bmp: "image/bmp", ico: "image/vnd.microsoft.icon", svg: "image/svg+xml", mp4: "video/mp4", m4v: "video/mp4", webm: "video/webm", mov: "video/quicktime", ogv: "video/ogg", mp3: "audio/mpeg", m4a: "audio/mp4", aac: "audio/aac", flac: "audio/flac", oga: "audio/ogg", ogg: "audio/ogg", opus: "audio/ogg", wav: "audio/wav", weba: "audio/webm", glb: "model/gltf-binary", gltf: "model/gltf+json", stl: "model/stl", obj: "model/obj", fbx: "model/vnd.fbx", "3mf": "model/3mf",
-    docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-    xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-    html: "text/html", htm: "text/html",
-    pdf: "application/pdf", json: "application/json", txt: "text/plain", md: "text/plain", csv: "text/csv", ts: "text/plain", js: "text/plain", rs: "text/plain", py: "text/plain",
-  } as Record<string, string>)[extension] ?? "application/octet-stream"
-}
-
 /** The app/account owns this queue; closing a view never interrupts a transfer. */
 export class FileTransferManager implements FilesApi {
   readonly #factory: (target: FileTarget) => Promise<FileEndpoint>
   readonly #choose: (purpose?: "download") => Promise<FileListing | null>
   readonly #unlimitedPreview?: (target: FileTarget) => Promise<boolean>
+  readonly #mediaUrl?: MediaUrl
+  readonly #media = new Map<string, FileMediaSource>()
+  readonly #mediaReads = createChunkLimiter(PREVIEW_PIPELINE_CHUNKS)
   readonly #endpoints = new Map<string, Promise<FileEndpoint>>()
   readonly #jobs: Job[] = []
   readonly #listeners = new Set<(transfers: FileTransfer[]) => void>()
@@ -55,10 +53,13 @@ export class FileTransferManager implements FilesApi {
     chooseLocalDirectory(purpose?: "download"): Promise<FileListing | null>
     /** Host-owned policy; callers cannot raise the preview limit through FilesApi. */
     unlimitedPreview?(target: FileTarget): Promise<boolean>
+    /** The host provides an opaque URL routed back to this document's manager. */
+    mediaUrl?: MediaUrl
   }) {
     this.#factory = options.endpoint
     this.#choose = options.chooseLocalDirectory
     this.#unlimitedPreview = options.unlimitedPreview
+    this.#mediaUrl = options.mediaUrl
   }
 
   async #endpoint(target: FileTarget): Promise<FileEndpoint> {
@@ -329,6 +330,30 @@ export class FileTransferManager implements FilesApi {
   async resolveResource(request: FileResourceRequest): Promise<FileEntry> {
     return (await (await this.#endpoint(request.target)).call("resolve", this.#resolveParams(request))).value
   }
+  async openMedia(request: FileResourceRequest): Promise<FileMediaResource | null> {
+    if (!this.#mediaUrl || request.target.kind !== "machine" || !globalThis.crypto?.randomUUID) return null
+    const endpoint = await this.#endpoint(request.target)
+    const file = (await endpoint.call("resolve", this.#resolveParams(request))).value
+    if (file.kind !== "file" || !isStreamableMedia(file.name)) return null
+    if (!Number.isSafeInteger(file.size) || file.size < 0 || !Number.isFinite(file.modifiedAt)) throw new Error("Invalid media metadata")
+    const id = crypto.randomUUID()
+    const url = await this.#mediaUrl(id, file.size)
+    if (this.#closed) throw new Error("File transfers are closed")
+    if (!url) return null
+    const mimeType = fileMimeType(file.name)
+    this.#media.set(id, { file, endpoint, mimeType, lifetime: new AbortController() })
+    return { id, url, name: file.name, mimeType }
+  }
+  async mediaResponse(id: string, request: Request): Promise<Response> {
+    const source = this.#media.get(id)
+    if (!source) return new Response(null, { status: 404 })
+    return mediaResponse(source, request, this.#mediaReads)
+  }
+  async releaseMedia(id: string): Promise<void> {
+    const source = this.#media.get(id)
+    this.#media.delete(id)
+    source?.lifetime.abort()
+  }
   async readResource(request: FileResourceRequest, options?: FileReadResourceOptions): Promise<{ data: Uint8Array; name: string; mimeType: string }> {
     const endpoint = await this.#endpoint(request.target)
     const file = (await endpoint.call("resolve", this.#resolveParams(request))).value
@@ -355,7 +380,7 @@ export class FileTransferManager implements FilesApi {
       try { await endpoint.call("closeRead", { readId }) }
       catch (error) { if (readCompleted) throw error }
     }
-    return { data, name: file.name, mimeType: mimeType(file.name) }
+    return { data, name: file.name, mimeType: fileMimeType(file.name) }
   }
   async #downloadDestination() {
     // Browser directory pickers require the user gesture to precede network reads.
@@ -449,6 +474,9 @@ export class FileTransferManager implements FilesApi {
   async close(): Promise<void> {
     if (this.#closed) return
     this.#closed = true
+    for (const source of this.#media.values()) source.lifetime.abort()
+    this.#media.clear()
+    this.#mediaReads.abort()
     for (const job of this.#jobs) if (["queued", "preparing", "transferring"].includes(job.value.state)) { job.cancelled = true; job.stop.abort(); job.value.state = "cancelled" }
     this.#emit()
     await Promise.allSettled([...this.#endpoints.values()].map(async endpoint => (await endpoint).close()))

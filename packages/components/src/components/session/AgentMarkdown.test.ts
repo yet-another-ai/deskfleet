@@ -221,6 +221,39 @@ test.each([
   expect(revoke).toHaveBeenCalledExactlyOnceWith("blob:recording")
 })
 
+test("inline remote audio keeps its scoped request across focus, tabs and new windows", async () => {
+  const uri = "./voice.mp3"
+  const request = { ...context().value, uri, basePath: "/work/notes.md" }
+  const media = { id: "scoped-secret", url: "/media/scoped-secret", name: "voice.mp3", mimeType: "audio/mpeg" }
+  const openMedia = vi.fn().mockResolvedValue(media), releaseMedia = vi.fn().mockResolvedValue(undefined)
+  const readResource = vi.fn(), saveResource = vi.fn()
+  const openWindow = vi.spyOn(window, "open").mockReturnValue(null)
+  const sdk = peek(uiShell!.uiShell.container, previewSdkKey)
+  if (sdk.kind !== "resolved") throw new Error("Expected previewSdkKey")
+  const openTab = vi.spyOn(sdk.value, "openPreview")
+  const view = render({}, "No clip")
+  await view.setProps({ api: { openMedia, releaseMedia, readResource, saveResource } as unknown as FilesApi, basePath: request.basePath, text: `![Audio](${uri})` })
+  await flushPromises()
+  expect(openMedia).toHaveBeenCalledExactlyOnceWith(request)
+  expect(view.get("audio").attributes()).toMatchObject({ src: media.url, preload: "metadata", loading: "lazy" })
+  await view.get('[data-preview-action="download"]').trigger("click")
+  expect(saveResource).toHaveBeenCalledExactlyOnceWith(request)
+  await view.get('[data-preview-action="focus"]').trigger("click")
+  await flushPromises()
+  expect(router.currentRoute.value.query.preview).toBe(uri)
+  expect(router.currentRoute.value.fullPath).not.toContain(media.id)
+  await view.get('[data-preview-action="show-in-right-tab"]').trigger("click")
+  await view.get('[data-preview-action="show-in-new-window"]').trigger("click")
+  const popout = parseRendererWindowHash(new URL(String(openWindow.mock.calls[0]![0])).hash)
+  for (const descriptor of [openTab.mock.calls[0]![0], JSON.parse(popout!.panelState!).request.item]) {
+    expect(descriptor).toMatchObject({ kind: "audio", content: uri, resourceRequest: request })
+    expect(JSON.stringify(descriptor)).not.toContain(media.id)
+  }
+  await view.setProps({ text: "Audio removed" })
+  expect(releaseMedia).toHaveBeenCalledExactlyOnceWith(media.id)
+  expect(readResource).not.toHaveBeenCalled()
+})
+
 test("local Markdown video retries denied reads and rejects non-media responses", async () => {
   const readResource = vi.fn()
     .mockRejectedValueOnce(new Error("Outside authorized roots"))

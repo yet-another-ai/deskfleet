@@ -3,12 +3,12 @@ import { vSpring } from "../../directives/spring.ts"
 import { Download, ExternalLink, FolderOpen } from "@lucide/vue"
 import { getActivePinia } from "pinia"
 import { DialogTitle } from "reka-ui"
-import { computed, onBeforeUnmount, provide, ref, shallowRef } from "vue"
+import { computed, onBeforeUnmount, provide, ref, shallowRef, useTemplateRef } from "vue"
 import { useI18n } from "vue-i18n"
 import type { FileResource, FileResourceRequest, FilesApi } from "@deskfleet/client/files"
 import { useUiShell } from "../../core/container.ts"
 import { usePlatformClient } from "../../composables/usePlatformClient.ts"
-import { agentResourceContextKey, downloadPreview, fileResourceLines, revealResourceLabel } from "../../services/agent-resources.ts"
+import { agentResourceContextKey, canStreamResource, downloadPreview, fileResourceLines, revealResourceLabel } from "../../services/agent-resources.ts"
 import { decodePreviewText, formatNeedsText, resolvePreviewFormat, type PreviewSource } from "../../services/preview.ts"
 import { useLayoutStore } from "../../stores/layout.ts"
 import { locatePreviewInMainView } from "../../stores/previews.ts"
@@ -47,6 +47,7 @@ const entry = ref<FileResource>()
 const content = ref<string>()
 const previewMime = ref<string>()
 const previewBytes = shallowRef<Uint8Array>()
+const dialogPreview = useTemplateRef<InstanceType<typeof PreviewViewer>>("dialogPreview")
 const downloadUrl = ref<string>()
 const downloadIds = ref<string[]>([])
 const loadPercent = ref<number>()
@@ -79,6 +80,8 @@ async function open(): Promise<void> {
     if (disposed) return
     entry.value = result
     if (result.kind === "file") {
+      // PreviewViewer owns the player URL and any retries for the lifetime of this view.
+      if (api && request && canStreamResource(api, request, result.name)) return
       if (typeof result.size === "number") loadPercent.value = 0
       const file = props.file ?? await api!.readResource(request!, {
         onProgress: ({ transferredBytes, totalBytes }) => {
@@ -114,6 +117,8 @@ async function fileAction(): Promise<void> {
   if (request && canOpenResource.value) return runAction(() => filesApi.value!.openResource!(request))
   const data = previewBytes.value
   if (!data) {
+    // The player may have fallen back to a small Blob on this host.
+    if (dialogPreview.value) return dialogPreview.value.download()
     if (request) return runAction(async () => {
       const id = await filesApi.value!.saveResource(request)
       if (id && !disposed) downloadIds.value.push(id)
@@ -218,6 +223,7 @@ onBeforeUnmount(() => { disposed = true; if (downloadUrl.value) URL.revokeObject
     <FileBrowserPane v-else-if="entry?.kind === 'directory' && filesApi && request" :api="filesApi" :target="request.target" :name="entry.name" :initial-path="entry.path" :revision="0" :reset-key="0" :selection="[]" :selectable="false" />
     <PreviewViewer
       v-else-if="fileReady"
+      ref="dialogPreview"
       mode="dialog"
       :title="displayTitle"
       :data="previewBytes"

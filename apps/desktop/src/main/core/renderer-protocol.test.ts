@@ -2,12 +2,21 @@ import { EventEmitter } from "node:events"
 import { join, resolve } from "node:path"
 import type { Session, WebContents } from "electron"
 import { expect, test, vi } from "vitest"
-import { configureRendererDownloadGuard, configureRendererPermissions, handleRendererProtocolRequest, resolveRendererResourcePath } from "./renderer-protocol.ts"
+import { configureRendererDownloadGuard, configureRendererPermissions, handleRendererProtocolRequest, registerRendererScheme, resolveRendererResourcePath } from "./renderer-protocol.ts"
 
 // Outside Electron the package resolves to its executable path, not the API.
 vi.mock("electron", () => ({ net: {}, protocol: {}, session: {} }))
 
 const directory = resolve("/app/out/renderer")
+
+test("the separate media scheme enables streaming without fetch, CORS or a CSP bypass", () => {
+  const registerSchemesAsPrivileged = vi.fn()
+  registerRendererScheme({ registerSchemesAsPrivileged })
+  expect(registerSchemesAsPrivileged).toHaveBeenCalledExactlyOnceWith([
+    expect.objectContaining({ scheme: "deskfleet-app" }),
+    { scheme: "deskfleet-media", privileges: { standard: true, secure: true, stream: true } },
+  ])
+})
 
 test("renderer URLs map to files inside the bundle", () => {
   expect(resolveRendererResourcePath("deskfleet-app://bundle/index.html", directory)).toBe(

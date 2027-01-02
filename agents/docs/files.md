@@ -160,7 +160,7 @@ Bulk file copies pipeline up to 516 chunks across source
 reads and destination writes. Folder transfers scan up to 16 directories in
 parallel while preserving deterministic manifest order, create destination
 directories by depth (up to 16 per level), and copy up to 8 files concurrently
-within that shared 516-chunk (64 MiB) payload budget; remote previews pipeline
+within that shared 516-chunk (64 MiB) payload budget. Whole-file previews pipeline
 up to 16 read chunks per file. Writes enter the channel in offset order without
 waiting for each preceding acknowledgement, so network round trips overlap with
 disk work. The slot count is derived from a fixed 64 MiB file-content budget, so
@@ -497,17 +497,45 @@ different Team, Machine, or Session. Code examples and escaped markers stay
 literal, and incomplete streamed markers become links only after they close.
 
 Markdown embeds such as `![Clip](./clip.mp4)` use the shared previewer for
-supported image, audio, video, 3D model, CSV, PDF, and Office MIME types. The renderer
-fetches files through the same authenticated file endpoint and creates typed Blob URLs, which are
-released when their content or Session context leaves the view. The file client
-assigns media MIME types from filename extensions; playback also requires browser
-codec support. Raw HTML `<video>` tags remain escaped.
+supported image, audio, video, 3D model, CSV, PDF, and Office MIME types. The file
+client assigns media MIME types from filename extensions. Playback also requires
+browser codec support. Raw HTML `<video>` tags remain escaped.
 BMP uses `image/bmp`; ICO uses `image/vnd.microsoft.icon`, with the legacy
 `image/x-icon` type also accepted for previews.
-Remote preview reads are capped at 16 MiB; larger files use the streaming transfer queue.
+
+For machine audio and video, the viewer requests a temporary URL from
+`FilesApi.openMedia`. The file manager resolves the original Session request
+on its Team and Machine endpoint and keeps the path, size and modification time
+behind an opaque ID. The player can request metadata and seek without waiting
+for a complete download. The same ID serves `HEAD`, sequential `GET`, and
+single byte ranges with `206` and `Content-Range`. Unsatisfiable ranges return
+`416`. Responses use `no-store`. The player decides which ranges to fetch and
+can still read sequentially, depending on the file's index and browser
+buffering. Long open-ended ranges start with two individual 64 KiB reads
+to limit overfetch during metadata probes. Sustained playback pipelines up
+to four 127 KiB chunks per response, with at most 16 media reads outstanding
+across a document's manager.
+Each read uses the existing authenticated file RPC with the original timestamp
+and a temporary read handle, so a paused player holds no open file. Cancelling
+a response stops further reads and discards unsent requests. Closing or
+replacing the viewer revokes the URL and cancels its streams.
+
+Electron main serves `deskfleet-media` only for media requests from the owning
+renderer document. The Web app registers a service worker on demand in secure
+contexts. It routes virtual media requests to the requesting tab and receives
+a transferable response stream. Account changes and document teardown revoke
+the manager's URLs. A separate window resolves its own URL from the original
+file request. Neither adapter needs a network file server.
+
+Whole-file previews use `readResource` and typed Blob URLs released when the
+view changes or closes. This includes the fallback for browsers without service
+workers or transferable streams. Remote whole-file reads are capped at 16 MiB.
+Browsers without a directory picker use whole-file previews up to that limit
+so users can still download the buffered file. They can stream larger media
+when supported, but saving it requires directory access.
 Electron removes this size cap for this computer's files. Main determines locality
-from the active server and the configured, non-revoked Team/Machine registration;
-a machine-scoped request retains its existing authenticated endpoint. The renderer
+from the active server and the configured, non-revoked Team/Machine registration.
+A machine-scoped request retains its existing authenticated endpoint. The renderer
 cannot opt out of the remote limit.
 
 For authorized local files, the actions are **Open** and **Show in Finder**
@@ -517,8 +545,10 @@ is still local, and opens the canonical file path in the default application or
 reveals it in the system file manager. Both remain available when the format
 cannot be previewed, and neither copies the file or enqueues a transfer.
 
-**Download** saves the bytes already loaded for the preview, including attachments
-and unsupported file formats. Web browsers and Electron use a download link.
+**Download** on a streamed player queues a normal file transfer from the
+original resource request. For whole-file previews it saves the bytes already
+loaded, including attachments and unsupported file formats. Web browsers and
+Electron use a download link for those bytes.
 On iOS and Android, the native folder picker selects the destination. HarmonyOS
 uses the app's Documents folder. The mobile file endpoint stages and commits the
 bytes in bounded chunks, keeping both files on a name conflict. A successful
@@ -526,8 +556,9 @@ save triggers haptic feedback where supported. Cancelling the picker skips the
 write. The WebView reads inline data and Blob URLs locally and hands direct
 HTTP(S) links to the system browser.
 
-If the file resolves but its preview cannot load, the action remains available
-and selects a local destination for a normal transfer queue item. The preview
+If the file resolves but playback fails, local actions and buffered downloads
+remain available. When there are no buffered bytes, **Download** selects a
+local destination for a normal transfer queue item. The preview
 shows that download's progress, errors, and choices to replace, keep both files,
 or skip an existing destination. The transfer rechecks file access through the
 same scoped file endpoint. Media loading failures retain a visible retry action.
@@ -549,6 +580,10 @@ snapshot policy is introduced.
   binds the wire protocol to authorized peer access.
 - `packages/client/src/files-rpc.ts` and `files-signaling.ts` own common remote
   requests and peer lifetime; `file-transfers.ts` owns queue behavior.
+- `packages/client/src/file-media.ts` maps player ranges to file reads.
+  `apps/desktop/src/main/core/files-media.ts` scopes the Electron protocol.
+  `packages/client/src/browser-media.ts` and `apps/web/src/deskfleet-media-worker.ts`
+  bridge the Web player to its owning page.
 - `apps/desktop/src/main/core/files.ts`, `files-controller.ts`, and `files-grants.ts` own
   the Electron host, window/account lifetime, and local capability checks, while
   `packages/client/src/browser-files.ts` owns browser directory handles and OPFS.

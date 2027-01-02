@@ -98,10 +98,10 @@ export const settingsChangedEvent = defineEventa<LocalAgentState>("deskfleet:set
 
 export const filesEvents = defineApiEvents<FilesApi, [
   "list", "chooseLocalDirectory", "enqueue", "openTransferMiniWindow", "transfers", "cancel", "retry",
-  "resolveResource", "saveResource", "openResource", "revealResource",
+  "resolveResource", "saveResource", "openResource", "revealResource", "openMedia", "releaseMedia",
 ]>("deskfleet:files", [
   "list", "chooseLocalDirectory", "enqueue", "openTransferMiniWindow", "transfers", "cancel", "retry",
-  "resolveResource", "saveResource", "openResource", "revealResource",
+  "resolveResource", "saveResource", "openResource", "revealResource", "openMedia", "releaseMedia",
 ])
 export const filesReadResourceEvent = defineInvokeEventa<FileStreamChunk<Awaited<ReturnType<FilesApi["readResource"]>>>, FileResourceRequest>("deskfleet:files:readResource")
 export const filesUploadAttachmentEvent = defineInvokeEventa<FileStreamChunk<FileAttachmentUploadResult>, FileAttachmentUploadRequest>("deskfleet:files:uploadAttachment")

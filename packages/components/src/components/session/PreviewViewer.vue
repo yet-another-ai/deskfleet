@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { AppWindow, Copy, Download, ExternalLink, Eye, FileCode, FolderOpen, LocateFixed, Maximize2, MessageSquare, MessageSquarePlus, PanelRight, Pipette, RotateCcwSquare, RotateCwSquare, SquareCode } from "@lucide/vue"
+import { AppWindow, Copy, Download, ExternalLink, Eye, FileCode, FolderOpen, LocateFixed, Maximize2, MessageSquare, MessageSquarePlus, PanelRight, Pipette, SquareCode } from "@lucide/vue"
 import { onKeyStroke, useEventListener, useResizeObserver, watchImmediate } from "@vueuse/core"
 import { getActivePinia } from "pinia"
 import { computed, defineAsyncComponent, inject, nextTick, onBeforeUnmount, provide, ref, shallowRef, useTemplateRef, watch } from "vue"
@@ -12,7 +12,7 @@ import { useOpenInNewWindow } from "../../composables/useOpenInNewWindow.ts"
 import { useOptionalMachineClient, usePlatformClient } from "../../composables/usePlatformClient.ts"
 import { useUiShell } from "../../core/container.ts"
 import { router } from "../../router/index.ts"
-import { agentResourceContextKey, downloadPreview, isFileResource, revealResourceLabel, type AgentResourceContext } from "../../services/agent-resources.ts"
+import { agentResourceContextKey, canStreamResource, downloadPreview, isFileResource, revealResourceLabel, type AgentResourceContext } from "../../services/agent-resources.ts"
 import type { CsvManualEncoding } from "../../services/csv-preview.ts"
 import { markdownBlockRanges } from "../../services/markdown-blocks.ts"
 import {
@@ -51,6 +51,8 @@ import CsvPreview from "./CsvPreview.vue"
 import HtmlPreview from "./HtmlPreview.vue"
 import ImagePreview from "./ImagePreview.vue"
 import MarkdownPreview from "./MarkdownPreview.vue"
+import MediaPreview from "./MediaPreview.vue"
+import PreviewDownloadQueue from "./PreviewDownloadQueue.vue"
 import PreviewToolbar from "./PreviewToolbar.vue"
 
 const ModelPreview = defineAsyncComponent(() => import("./ModelPreview.vue"))
@@ -103,7 +105,6 @@ const machine = pinia && useOptionalMachineClient()
 const { openPreviewFromAction } = usePreviewActions()
 const root = useTemplateRef<HTMLElement>("root")
 const surface = useTemplateRef<HTMLElement>("surface")
-const mediaCanvas = useTemplateRef<HTMLElement>("mediaCanvas")
 const markdownPane = useTemplateRef<PreviewPaneHandle>("markdownPane")
 const sourcePane = useTemplateRef<PreviewPaneHandle>("sourcePane")
 const injectedEntryId = inject(conversationEntryIdKey, computed(() => undefined))
@@ -125,20 +126,19 @@ const resourceContext = computed<AgentResourceContext | undefined>(() =>
 )
 
 const isDirectUrl = computed(() => Boolean(props.content && /^(?:data:|blob:|https?:\/\/)/iu.test(props.content)))
-const isLocalResource = computed(() => !props.data && props.text === undefined && Boolean(props.content) && !isDirectUrl.value && isFileResource(props.content!))
-const loadedUrl = ref<string>()
+const isLocalResource = computed(() => !props.data && props.text === undefined && (
+  props.content ? !isDirectUrl.value && isFileResource(props.content) : Boolean(props.resourceRequest)
+))
+const loaded = shallowRef<{
+  name: string; mimeType: string; canOpen?: boolean; url?: string; data?: Uint8Array; release?(): void
+}>()
 const generatedBlobUrl = ref<string>()
-const loadedBytes = shallowRef<Uint8Array>()
-const loadedMime = ref<string>()
-const loadedName = ref<string>()
-const loadedCanOpen = ref<boolean>()
 const loadError = ref<string>()
 const actionError = ref<string>()
+const downloadIds = ref<string[]>([])
 const registeredActions = shallowRef<PreviewToolbarAction[]>([])
 const pickingColor = ref(false)
 const commentMode = ref(false)
-const videoRotation = ref<0 | 90 | 180 | 270>(0)
-const mediaCanvasSize = ref({ width: 0, height: 0 })
 const nativeFullscreen = ref(false)
 const fallbackFullscreen = ref(false)
 const isFullscreen = computed(() => nativeFullscreen.value || fallbackFullscreen.value)
@@ -169,16 +169,17 @@ const nonDataContent = computed(() =>
   props.content && /^data:/iu.test(props.content) ? undefined : props.content,
 )
 
-const resolvedName = computed(() => loadedName.value ?? props.filename)
-const resolvedMime = computed(() => loadedMime.value ?? props.mimeType)
+const resolvedName = computed(() => loaded.value?.name ?? props.filename)
+const resolvedMime = computed(() => loaded.value?.mimeType ?? props.mimeType)
+const streaming = computed(() => Boolean(loaded.value && !loaded.value.data))
 const format = computed(() =>
-  resolvePreviewFormat(resolvedName.value ?? props.content ?? props.title ?? "", resolvedMime.value, props.kind, uiShell)
+  resolvePreviewFormat(resolvedName.value ?? props.content ?? props.title ?? "", resolvedMime.value, streaming.value ? undefined : props.kind, uiShell)
   ?? (isDirectUrl.value ? resolvePreviewFormat("", undefined, "image", uiShell) : undefined),
 )
 const kind = computed<PreviewKind | undefined>(() =>
   format.value ? (format.value.mediaKind ?? format.value.id) as PreviewKind : props.kind,
 )
-const activeBytes = computed(() => loadedBytes.value ?? props.data)
+const activeBytes = computed(() => loaded.value?.data ?? props.data)
 const csvEncoding = ref<CsvManualEncoding>()
 const csvDataBytes = computed(() => {
   if (format.value?.id !== "csv") return undefined
@@ -211,10 +212,6 @@ const sourceBlockRanges = computed(() =>
 const pinnedLine = ref<number | undefined>(props.requestedLines?.start)
 const blockCommentRanges = ref<{ start: number; end: number }[]>([])
 useResizeObserver(root, entries => { measuredWidth.value = entries[0]?.contentRect.width ?? 0 })
-useResizeObserver(mediaCanvas, entries => {
-  const rect = entries[0]?.contentRect
-  mediaCanvasSize.value = { width: rect?.width ?? 0, height: rect?.height ?? 0 }
-})
 
 function ensureBlobUrl(): string | undefined {
   if (props.content) return props.content
@@ -251,21 +248,10 @@ watch(activeView, view => {
   if ((URL_VIEWS.has(view) || resolvePreviewContribution(view, uiShell)?.format.payload === "url") && !isLocalResource.value) ensureBlobUrl()
 }, { immediate: true })
 
-const url = computed(() => isLocalResource.value ? loadedUrl.value : (props.content || generatedBlobUrl.value))
-const ready = computed(() => Boolean(url.value) || sourceText.value !== undefined || activeBytes.value !== undefined)
+const url = computed(() => isLocalResource.value ? loaded.value?.url : (props.content || generatedBlobUrl.value))
+const ready = computed(() => !loadError.value && (Boolean(url.value) || sourceText.value !== undefined || activeBytes.value !== undefined))
 const canPickColor = computed(() => Boolean(ready.value && (client.application?.capturePage || client.application?.pickScreenColor) && activeView.value !== "audio"))
 const canFullscreen = computed(() => Boolean((ready.value && (activeView.value === "image" || activeView.value === "video")) || isFullscreen.value))
-const videoRotatedBounds = computed(() => {
-  if (videoRotation.value % 180 === 0 || mediaCanvasSize.value.width <= 0) return null
-  const height = props.mode === "inline" && !isFullscreen.value ? 384 : mediaCanvasSize.value.height
-  return height > 0 ? { width: height, height: mediaCanvasSize.value.width } : null
-})
-const videoStyle = computed(() => ({
-  ...(videoRotatedBounds.value ? { width: `${videoRotatedBounds.value.width}px`, height: `${videoRotatedBounds.value.height}px` } : {}),
-  ...(videoRotation.value ? { transform: `rotate(${videoRotation.value}deg)` } : {}),
-}))
-const rotateVideo = (delta: 90 | -90) => { videoRotation.value = (((videoRotation.value + delta) % 360) + 360) % 360 as 0 | 90 | 180 | 270 }
-watch([url, () => activeView.value === "video"], () => { videoRotation.value = 0 })
 
 useEventListener(document, "fullscreenchange", () => {
   nativeFullscreen.value = Boolean(root.value && document.fullscreenElement === root.value)
@@ -295,7 +281,7 @@ async function toggleFullscreen(): Promise<void> {
   }
   fallbackFullscreen.value = true
 }
-const isLocalFile = computed(() => Boolean((loadedCanOpen.value ?? props.canOpen) && request.value))
+const isLocalFile = computed(() => Boolean((loaded.value?.canOpen ?? props.canOpen) && request.value))
 const canOpenResource = computed(() => Boolean(isLocalFile.value && filesApi.value?.openResource))
 const canRevealResource = computed(() => Boolean(isLocalFile.value && filesApi.value?.revealResource))
 const newWindow = useOpenInNewWindow()
@@ -305,7 +291,7 @@ const canShowInNewWindow = computed(() => Boolean(
   && ready.value
   && (format.value?.mediaKind || (kind.value && !request.value)),
 ))
-const canDownload = computed(() => Boolean(url.value || activeBytes.value))
+const canDownload = computed(() => Boolean(url.value || activeBytes.value || (loadError.value && request.value && filesApi.value)))
 const canInspect = computed(() => Boolean(client.application?.devtools?.inspect))
 const revealLabel = computed(() => revealResourceLabel(client.platform, t))
 const previewContext = shallowRef<{ selectedText: string; point: { x: number; y: number } }>({ selectedText: "", point: { x: 0, y: 0 } })
@@ -372,12 +358,6 @@ const commentKind = computed(() => (commentsAvailable.value ? resolvePreviewComm
 const canToggleRegionComment = computed(() => Boolean(ready.value && activeCommentTarget.value && commentKind.value === "region"))
 const toolbarActions = computed<PreviewToolbarAction[]>(() => [
   ...registeredActions.value,
-  ...(activeView.value === "video"
-    ? [
-        { id: "rotate-left", icon: RotateCcwSquare, label: t("mermaid.rotateLeft"), onClick: () => rotateVideo(-90) },
-        { id: "rotate-right", icon: RotateCwSquare, label: t("mermaid.rotateRight"), onClick: () => rotateVideo(90) },
-      ]
-    : []),
   ...(canPickColor.value
     ? [{
         id: "color-picker",
@@ -475,36 +455,55 @@ function restorePinnedLine(): void {
 }
 
 function clearLoadedUrl(): void {
-  if (loadedUrl.value) URL.revokeObjectURL(loadedUrl.value)
-  loadedUrl.value = undefined
-  loadedBytes.value = undefined
-  loadedMime.value = undefined
-  loadedName.value = undefined
-  loadedCanOpen.value = undefined
+  loaded.value?.release?.()
+  loaded.value = undefined
 }
 
-function loadResource(): void {
+async function loadResource(): Promise<void> {
   const version = ++loadGeneration
   clearLoadedUrl()
   csvEncoding.value = undefined
   loadError.value = undefined
   actionError.value = undefined
   if (!isLocalResource.value) return
-  if (!filesApi.value || !request.value) { loadError.value = t("files.resourceUnavailable"); return }
-  void filesApi.value.readResource(request.value).then(result => {
+  const api = filesApi.value, resource = request.value
+  if (!api || !resource) { loadError.value = t("files.resourceUnavailable"); return }
+  try {
+    if (canStreamResource(api, resource, props.filename, kind.value)) {
+      const media = await api.openMedia(resource)
+      if (media) {
+        // The opener still owns late results after a Session or account switch.
+        const release = () => { void api.releaseMedia(media.id).catch(() => {}) }
+        if (disposed || version !== loadGeneration) return release()
+        loaded.value = { ...media, release }
+        return
+      }
+      if (disposed || version !== loadGeneration) return
+    }
+    const result = await api.readResource(resource)
     if (disposed || version !== loadGeneration) return
-    if (!resolvePreviewFormat(result.name, result.mimeType, undefined, uiShell)) throw new Error(t("files.previewUnavailable"))
-    loadedName.value = result.name
-    loadedCanOpen.value = result.canOpen
-    loadedMime.value = result.mimeType
-    loadedBytes.value = result.data
-    loadedUrl.value = URL.createObjectURL(new Blob([new Uint8Array(result.data)], { type: result.mimeType }))
-  }).catch(reason => {
+    const format = resolvePreviewFormat(result.name, result.mimeType, undefined, uiShell)
+    if (!format || (props.mode === "inline" && !props.content && !format.mediaKind)) throw new Error(t("files.previewUnavailable"))
+    const url = URL.createObjectURL(new Blob([new Uint8Array(result.data)], { type: result.mimeType }))
+    loaded.value = { ...result, url, release: () => URL.revokeObjectURL(url) }
+  } catch (reason) {
     if (!disposed && version === loadGeneration) loadError.value = reason instanceof Error ? reason.message : String(reason)
-  })
+  }
 }
-// Session activity can rebuild the same file target. Keep the current read and blob URL in that case.
-watchImmediate([() => props.content, () => props.kind, () => JSON.stringify(request.value), filesApi], loadResource)
+function playbackFailed(src: string): void {
+  const file = loaded.value
+  if (disposed || file?.url !== src) return
+  // Revoke the stream but keep local file actions and any buffered Blob available.
+  if (!file.data) {
+    file.release?.()
+    loaded.value = { name: file.name, mimeType: file.mimeType, canOpen: file.canOpen }
+  }
+  loadError.value = t(canOpenResource.value || canRevealResource.value ? "files.previewUnavailableLocal" : "files.previewUnavailable")
+}
+// Rebuilding the same target during Session activity must not restart playback.
+const resourceKey = computed(() => JSON.stringify(request.value))
+watch([resourceKey, filesApi], () => { downloadIds.value = [] })
+watchImmediate([isLocalResource, () => props.content, () => props.kind, () => props.filename, () => props.mimeType, resourceKey, filesApi], loadResource)
 
 function resolvedSource(): PreviewSource {
   return {
@@ -577,6 +576,14 @@ async function locateOriginal(): Promise<void> {
 }
 
 function download(): Promise<void> {
+  const api = filesApi.value, resource = request.value
+  if (!activeBytes.value && api && resource && isLocalResource.value) {
+    const ids = downloadIds.value
+    return runAction(async () => {
+      const id = await api.saveResource(resource)
+      if (id && !disposed) ids.push(id)
+    })
+  }
   return runAction(() => downloadPreview(client, {
     name: resolvedName.value ?? title.value,
     data: activeBytes.value,
@@ -584,6 +591,7 @@ function download(): Promise<void> {
     url: () => url.value || ensureBlobUrl(),
   }, t("files.resourceUnavailable")))
 }
+defineExpose({ download })
 
 async function runResourceAction(method: "openResource" | "revealResource"): Promise<void> {
   const handler = filesApi.value?.[method]
@@ -636,8 +644,8 @@ onBeforeUnmount(() => {
       :fullscreen="isFullscreen"
       :portal-to="isFullscreen ? (root ?? undefined) : undefined"
       :can-download="canDownload"
-      :can-open="Boolean(ready && canOpenResource)"
-      :can-reveal="Boolean(ready && canRevealResource)"
+      :can-open="canOpenResource"
+      :can-reveal="canRevealResource"
       :can-show-in-right-tab="ready"
       :can-show-in-new-window="canShowInNewWindow"
       :can-locate-message="ready"
@@ -713,22 +721,16 @@ onBeforeUnmount(() => {
             <ModelPreview v-else-if="activeView === 'model' && (url || activeBytes)" :src="url ?? ''" :data="activeBytes" :mime-type="resolvedMime" :filename="filename" :mode="mode" />
             <OfficePreview v-else-if="isOfficeView(activeView) && (url || activeBytes)" :kind="activeView" :src="url ?? ''" :data="activeBytes" :mode="mode" />
             <CsvPreview v-else-if="activeView === 'csv' && (url || csvDataBytes)" v-model:encoding="csvEncoding" :src="url ?? ''" :data="csvDataBytes" :mode="mode" :title="title" :local-actions="canOpenResource || canRevealResource" />
-            <div v-else-if="(activeView === 'audio' || activeView === 'video') && url" ref="mediaCanvas" data-preview-canvas class="relative flex flex-1 items-center justify-center overflow-hidden p-4" :class="isFullscreen || mode !== 'inline' ? 'min-h-0' : activeView === 'audio' ? 'min-h-20' : 'min-h-44'">
-              <div data-preview-stage class="flex h-full min-h-0 w-full items-center justify-center" :style="videoRotatedBounds && mode === 'inline' && !isFullscreen ? { height: `${videoRotatedBounds.width}px` } : undefined">
-                <audio v-if="activeView === 'audio'" :src="url" controls preload="metadata" class="w-full max-w-md" />
-                <video
-                  v-else
-                  :src="url"
-                  controls
-                  preload="metadata"
-                  playsinline
-                  :data-media-rotation="videoRotation"
-                  class="block rounded object-contain"
-                  :class="videoRotatedBounds ? 'max-h-none max-w-none shrink-0' : ['w-full', mode === 'inline' && !isFullscreen ? 'max-h-96' : 'h-full max-h-full']"
-                  :style="videoStyle"
-                />
-              </div>
-            </div>
+            <MediaPreview
+              v-else-if="(activeView === 'audio' || activeView === 'video') && url"
+              :key="url"
+              :src="url"
+              :audio="activeView === 'audio'"
+              :mode="mode"
+              :fullscreen="isFullscreen"
+              :streaming="streaming"
+              @failed="playbackFailed"
+            />
           </template>
           </div>
           <InlineCommentRail
@@ -769,8 +771,12 @@ onBeforeUnmount(() => {
       </template>
     </UiContextMenu>
     <div v-else class="flex items-center gap-2 p-3 text-sm text-ui-text-muted">
-      <button v-if="loadError" type="button" class="ui-button" :title="`${loadError} — ${t('files.retry')}`" @click="loadResource">{{ alt || title || loadError }}</button>
+      <template v-if="loadError">
+        <span role="alert" class="text-ui-danger">{{ actionError || loadError }}</span>
+        <button type="button" class="ui-button" data-preview-action="retry" :title="`${loadError} — ${t('files.retry')}`" @click="loadResource">{{ t("files.retry") }}</button>
+      </template>
       <span v-else>{{ t("files.loadingResource") }}</span>
     </div>
+    <PreviewDownloadQueue v-if="downloadIds.length && filesApi" :api="filesApi" :ids="downloadIds" />
   </div>
 </template>

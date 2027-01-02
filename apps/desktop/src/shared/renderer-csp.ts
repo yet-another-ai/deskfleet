@@ -1,5 +1,6 @@
 import { STATSIG_CONNECT_ORIGINS } from "@deskfleet/client/analytics-config"
 import { parseSentryDsn } from "@deskfleet/client/sentry-config"
+import { FILE_MEDIA_ORIGIN } from "./renderer-security.ts"
 
 export const CSP_PLACEHOLDER = "__DESKFLEET_CONTENT_SECURITY_POLICY__"
 
@@ -37,7 +38,7 @@ export function rendererContentSecurityPolicy(
     // User avatars come from Gravatar.
     `img-src ${imgSources.join(" ")}`,
     "font-src 'self' data:",
-    "media-src 'self' blob:",
+    `media-src 'self' blob: ${FILE_MEDIA_ORIGIN}`,
     // Fetch bundled WASM and in-memory previews; API traffic stays in main.
     `connect-src ${connectSources.join(" ")}`,
     "object-src 'none'",

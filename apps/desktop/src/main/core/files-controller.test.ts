@@ -220,6 +220,16 @@ test("only verified local machine previews bypass the remote size limit", async 
   await expect(controller.readResource(request)).rejects.toThrow("too large to preview")
 })
 
+test("a registered local machine streams from the scoped endpoint and preserves native file actions", async () => {
+  const f = await fixture(), controller = f.create()
+  const request = { target: { kind: "machine", machineId: "this-machine", teamId: "team" } as const, sessionId: "session", uri: "demo.mp4" }
+  f.isLocalTarget.mockResolvedValue(true)
+  await writeFile(join(f.source, "demo.mp4"), "media")
+  expect(await controller.openMedia(request)).toMatchObject({ canOpen: true, name: "demo.mp4", mimeType: "video/mp4" })
+  expect(f.remoteEndpoint).toHaveBeenCalledWith(request.target)
+  expect(f.sessionDirectory).not.toHaveBeenCalled()
+})
+
 test("native open and reveal reject directories and expired local grants and report launcher failures", async () => {
   const f = await fixture(), controller = f.create()
   const request = { target: { kind: "local" } as const, sessionId: "session", uri: "hello.txt" }
@@ -233,7 +243,7 @@ test("native open and reveal reject directories and expired local grants and rep
   await expect(controller.openResource(request)).rejects.toThrow("No application")
 })
 
-test.each(["openResource", "revealResource"] as const)("native %s cannot outlive its window or account while locality is pending", async method => {
+test.each(["openResource", "revealResource", "openMedia"] as const)("native %s cannot outlive its window or account while locality is pending", async method => {
   const f = await fixture(), controller = f.create(), local = deferred<boolean>()
   const request = { target: { kind: "machine", machineId: "this-machine", teamId: "team" } as const, sessionId: "session", uri: "hello.txt" }
   f.isLocalTarget.mockReturnValue(local.promise)

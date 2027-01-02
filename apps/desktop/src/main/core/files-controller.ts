@@ -1,6 +1,7 @@
 import type { FileEndpoint } from "@deskfleet/protocol/files"
 import { FileTransferManager } from "@deskfleet/client/file-transfers"
-import type { FileAttachmentUploadOptions, FileAttachmentUploadRequest, FileAttachmentUploadResult, FileConflict, FileListing, FileReadResourceOptions, FileResource, FileResourceRequest, FilesApi, FileTarget, FileTransfer, FileTransferRequest } from "@deskfleet/client/files"
+import type { FileAttachmentUploadOptions, FileAttachmentUploadRequest, FileAttachmentUploadResult, FileConflict, FileListing, FileMediaResource, FileReadResourceOptions, FileResource, FileResourceRequest, FilesApi, FileTarget, FileTransfer, FileTransferRequest } from "@deskfleet/client/files"
+import { FILE_MEDIA_ORIGIN } from "../../shared/renderer-security.ts"
 import { FileGrants } from "./files-grants.ts"
 
 interface FileDialogs {
@@ -46,6 +47,7 @@ export class WindowFiles implements FilesApi {
       endpoint: async target => target.kind === "local" ? this.#grants.endpoint(target) : options.remoteEndpoint(target),
       chooseLocalDirectory: () => this.chooseLocalDirectory(),
       unlimitedPreview: target => this.#live(() => this.#isLocalTarget(target)),
+      mediaUrl: id => `${FILE_MEDIA_ORIGIN}/${id}`,
     })
   }
 
@@ -128,6 +130,19 @@ export class WindowFiles implements FilesApi {
       const file = await this.#manager.readResource(request, options)
       return { ...file, canOpen: await this.#isLocalTarget(request.target) }
     })
+  }
+  openMedia(request: FileResourceRequest): Promise<FileMediaResource | null> {
+    return this.#live(async () => {
+      if (request.target.kind !== "machine") return null
+      const canOpen = await this.#isLocalTarget(request.target)
+      this.#check()
+      const media = await this.#manager.openMedia(request)
+      return media && { ...media, canOpen }
+    })
+  }
+  releaseMedia(id: string): Promise<void> { return this.#manager.releaseMedia(id) }
+  mediaResponse(id: string, request: Request): Promise<Response> {
+    return this.#manager.mediaResponse(id, request)
   }
   async #localFilePath(request: FileResourceRequest, action: "open" | "reveal"): Promise<string> {
     request = await this.#resource(request)

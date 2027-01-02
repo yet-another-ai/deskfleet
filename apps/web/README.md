@@ -50,11 +50,14 @@ local development. Use the browser's Install app command, or Add to Home Screen
 on iOS. Availability and wording depend on the browser. See the
 [browser installation requirements](https://developer.mozilla.org/en-US/docs/Web/Progressive_web_apps/Guides/Making_PWAs_installable).
 
-This configuration does not register a service worker. Login, synchronized
-history, and live operations retain their existing network requirements;
-installation adds neither offline access nor notifications after the app closes.
-New frontend builds load on normal navigation or reload without a service-worker
-cache or a forced refresh of active sessions.
+When a remote audio or video preview opens, supported browsers register
+`deskfleet-media.js` at the Web app base. Serve it as JavaScript alongside
+`index.html`. The service worker forwards requests for virtual media URLs only
+to the tab that issued them, so the browser can seek over that tab's WebRTC
+file connection. It caches no media or application assets. Login, synchronized
+history, and live operations retain their existing network requirements.
+When service workers or transferable streams are unavailable, the usual bounded
+file preview and download actions remain available.
 
 The 192px and 512px installation icons, the existing Apple touch icon, and the
 Capacitor iOS and Android app icons come from the shared brand artwork. Regenerate

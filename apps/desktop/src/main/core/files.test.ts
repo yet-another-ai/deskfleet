@@ -3,15 +3,26 @@ import { EventEmitter } from "node:events"
 import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import type { BrowserWindow } from "electron"
+import type { BeforeSendResponse, BrowserWindow, OnBeforeSendHeadersListenerDetails, Protocol, WebContents } from "electron"
 import type { CentralApi, CentralEvent } from "@deskfleet/client/central"
 import type { FileTarget, FileTransfer } from "@deskfleet/client/files"
 import { FilesService } from "@deskfleet/daemon/files-service"
 import { BUNDLED_RENDERER_URL } from "../../shared/renderer-security.ts"
 import { createDesktopRendererClient } from "../../renderer/src/desktop-api.ts"
 
-const { ipcMain } = await vi.hoisted(async () => ({ ipcMain: new (await import("node:events")).EventEmitter() }))
-vi.mock("electron", () => ({ app: { getPath: vi.fn() }, BrowserWindow: { fromWebContents: vi.fn() }, dialog: { showOpenDialog: vi.fn(), showMessageBox: vi.fn() }, ipcMain, shell: { openPath: vi.fn(), showItemInFolder: vi.fn() } }))
+type HeaderListener = (details: OnBeforeSendHeadersListenerDetails, callback: (response: BeforeSendResponse) => void) => void
+const { ipcMain, defaultSession, contents } = await vi.hoisted(async () => {
+  const contents = new Map<number, WebContents>()
+  const defaultSession = {
+    protocol: { handle: vi.fn<Protocol["handle"]>(), unhandle: vi.fn() },
+    webRequest: { onBeforeSendHeaders: vi.fn<(filter: unknown, listener: HeaderListener) => void>() },
+  }
+  return { ipcMain: new (await import("node:events")).EventEmitter(), defaultSession, contents }
+})
+vi.mock("electron", () => ({
+  app: { getPath: vi.fn() }, BrowserWindow: { fromWebContents: vi.fn() }, dialog: { showOpenDialog: vi.fn(), showMessageBox: vi.fn() }, ipcMain,
+  shell: { openPath: vi.fn(), showItemInFolder: vi.fn() }, session: { defaultSession }, webContents: { fromId: (id: number) => contents.get(id) },
+}))
 vi.mock("./files-peer.ts", () => ({ createNativeFileEndpoint: vi.fn() }))
 vi.mock("./daemon-client.ts", () => ({ DaemonClient: { connect: vi.fn() } }))
 import { BrowserWindow as ElectronWindow, dialog, shell } from "electron"
@@ -28,12 +39,14 @@ afterEach(async () => {
   await Promise.all(closers.splice(0).map(fn => fn()))
   await Promise.all(fileRoots.splice(0).map(root => rm(root, { recursive: true, force: true })))
   resetDesktopIpc(); ipcMain.removeAllListeners(); vi.unstubAllEnvs()
+  contents.clear()
 })
 
 function connect() {
-  const mainFrame = { url: BUNDLED_RENDERER_URL }
+  const mainFrame = { url: BUNDLED_RENDERER_URL, origin: "deskfleet-app://bundle" }
   const ee = new EventEmitter()
-  const sender = Object.assign(ee, { mainFrame, destroyed: false, isDestroyed() { return this.destroyed }, send(ch: string, p: unknown) { ee.emit("ipc-send", ch, p) } })
+  const sender = Object.assign(ee, { id: contents.size + 1, mainFrame, destroyed: false, isDestroyed() { return this.destroyed }, send(ch: string, p: unknown) { ee.emit("ipc-send", ch, p) } })
+  contents.set(sender.id, sender as unknown as WebContents)
   attachMainRenderer({ webContents: sender } as unknown as BrowserWindow)
   const client = createDesktopRendererClient({
     platform: "linux", locale: "en-US", includeCentral: false,
@@ -54,13 +67,13 @@ async function hostFixture() {
     status: vi.fn(async () => ({ serverUrl: "https://fleet.example", user: { id: "user" }, siteAdmin: false })),
     onEvent: vi.fn((listener: (event: CentralEvent) => void) => { accountEvent = listener; return vi.fn() }),
   } as unknown as CentralApi
-  const { container, resolve } = createTestMainContainer({ ctx: getMainIpc(), provide: [[centralApiSdkKey, central]] })
+  const { container, resolve, stop } = createTestMainContainer({ ctx: getMainIpc(), provide: [[centralApiSdkKey, central]] })
   await resolve({ ipc: provideFiles(container) })
   vi.mocked(ElectronWindow.fromWebContents).mockImplementation(contents => ({ webContents: contents }) as unknown as BrowserWindow)
   vi.mocked(dialog.showOpenDialog).mockResolvedValue({ canceled: false, filePaths: [root] })
   vi.mocked(dialog.showMessageBox).mockResolvedValue({ response: 1, checkboxChecked: false })
   const choose = async (w: ReturnType<typeof connect>): Promise<FileTarget> => ({ kind: "local", grantId: (await w.api.chooseLocalDirectory())!.grantId })
-  return { root, choose, accountChanged: () => accountEvent({ type: "accountChanged" }) }
+  return { root, choose, stop, accountChanged: () => accountEvent({ type: "accountChanged" }) }
 }
 
 test("files IPC validates write, grant, and resource requests", async () => {
@@ -72,10 +85,11 @@ test("files IPC validates write, grant, and resource requests", async () => {
   await expect(w.api.list({ kind: "local", grantId: {} as never }, "/selected")).rejects.toThrow("identifier")
   await expect(w.api.list({ kind: "local", grantId: "bad\0token" }, "/selected")).rejects.toThrow("identifier")
   const resource = { target: { kind: "machine" as const, teamId: "team", machineId: "machine" }, sessionId: "session", uri: "file:///work/report.docx", basePath: "/work/docs/README.md" }
-  for (const method of ["openResource", "revealResource"] as const) {
+  for (const method of ["openResource", "revealResource", "openMedia"] as const) {
     await expect(w.api[method]!({ ...resource, uri: "bad\0path" })).rejects.toThrow("path")
     await expect(w.api[method]!({ ...resource, basePath: "bad\0path" })).rejects.toThrow("path")
   }
+  await expect(w.api.releaseMedia!("bad\0token")).rejects.toThrow("identifier")
 })
 
 test("IPC grants and transfer events stay with the requesting window", async () => {
@@ -87,6 +101,92 @@ test("IPC grants and transfer events stay with the requesting window", async () 
   expect(second.changed).not.toHaveBeenCalled()
   await expect(second.api.cancel(id)).rejects.toThrow("Unknown file transfer")
   await expect(second.api.retry(id)).rejects.toThrow("Unknown file transfer")
+})
+
+async function mediaFixture() {
+  const host = await hostFixture()
+  const window = connect()
+  await writeFile(join(host.root, "clip.webm"), "0123456789")
+  vi.mocked(createNativeFileEndpoint).mockImplementation(() => new FilesService(async () => host.root) as unknown as ReturnType<typeof createNativeFileEndpoint>)
+  vi.mocked(DaemonClient.connect).mockRejectedValue(new Error("No local registration"))
+  const request = { target: { kind: "machine" as const, teamId: "team", machineId: "machine" }, sessionId: "session", uri: "clip.webm" }
+  const media = (await window.api.openMedia!(request))!
+  const [scheme, handle] = defaultSession.protocol.handle.mock.calls.at(-1)!
+  const [filter, before] = defaultSession.webRequest.onBeforeSendHeaders.mock.calls.at(-1)!
+  expect(scheme).toBe("deskfleet-media")
+  expect(filter).toEqual({ urls: ["deskfleet-media://*/*"] })
+  const route = (w = window, overrides = {}) => {
+    const callback = vi.fn<(response: BeforeSendResponse) => void>()
+    before({
+      webContents: w.sender, frame: w.sender.mainFrame, initiatorOrigin: w.sender.mainFrame.origin,
+      resourceType: "media", url: media.url, method: "GET", requestHeaders: { Range: "bytes=6-8" }, ...overrides,
+    } as unknown as OnBeforeSendHeadersListenerDetails, callback)
+    return callback.mock.calls[0]![0]
+  }
+  const serve = (route: BeforeSendResponse, url = media.url, initiatorOrigin = window.sender.mainFrame.origin) =>
+    handle(Object.assign(new Request(url, { headers: route.requestHeaders as Record<string, string> }), { initiatorOrigin }))
+  return { ...host, window, request, media, route, serve }
+}
+
+test("media IPC routes player requests only to the issuing document, and a release revokes the URL", async () => {
+  const { window, request, media, route, serve } = await mediaFixture()
+  expect(media).toEqual({ name: "clip.webm", mimeType: "video/webm", canOpen: false, id: expect.any(String), url: `deskfleet-media://preview/${media.id}` })
+  expect(await window.api.openMedia!({ ...request, target: { kind: "local" } })).toBeNull()
+  expect(await window.api.openMedia!({ ...request, uri: "visible.txt" })).toBeNull()
+  const other = connect()
+  await other.api.transfers()
+  expect((await serve(route(other))).status).toBe(404)
+  await other.api.releaseMedia!(media.id)
+  const response = await serve(route())
+  expect(response.status).toBe(206)
+  expect(response.headers.get("Content-Range")).toBe("bytes 6-8/10")
+  expect(await response.text()).toBe("678")
+  await window.api.releaseMedia!(media.id)
+  expect((await serve(route())).status).toBe(404)
+})
+
+test("media URLs reject navigation, sibling frames, non-media loads, and untrusted origins", async () => {
+  const { window, media, route, serve } = await mediaFixture()
+  for (const overrides of [
+    { resourceType: "mainFrame" }, { resourceType: "subFrame" }, { resourceType: "xhr" }, { resourceType: "image" },
+    { frame: { ...window.sender.mainFrame } }, { frame: null }, { webContents: undefined },
+    { initiatorOrigin: "https://other.test" }, { initiatorOrigin: "null" }, { initiatorOrigin: undefined },
+  ]) expect(route(window, overrides)).toEqual({ cancel: true })
+  expect((await serve({})).status).toBe(403)
+  expect((await serve(route(), media.url, "https://other.test")).status).toBe(403)
+  expect((await serve(route(), media.url.replace("preview/", "other/"))).status).toBe(404)
+  expect((await serve(route(), media.url + "?other")).status).toBe(404)
+  window.sender.mainFrame.url = "deskfleet-app://bundle/transfer-mini.html"
+  expect(route()).toEqual({ cancel: true })
+})
+
+test.each(["navigation", "account", "crash", "destroy"])("media access and requests already dispatched are revoked on %s", async cause => {
+  const { window, media, route, serve, accountChanged } = await mediaFixture()
+  const pending = route()
+  const response = await serve(pending)
+  expect(response.status).toBe(206)
+  if (cause === "navigation") window.sender.emit("did-start-navigation", {}, BUNDLED_RENDERER_URL, false, true)
+  else if (cause === "account") accountChanged()
+  else if (cause === "crash") window.sender.emit("render-process-gone", {})
+  else window.sender.emit("destroyed")
+  await expect(response.text()).rejects.toThrow()
+  expect(route()).toEqual({ cancel: true })
+  if (cause !== "destroy") {
+    await window.api.releaseMedia!(media.id)
+    expect(route()).toEqual({ cancel: true })
+    await window.api.transfers()
+    expect((await serve(route(), media.url)).status).toBe(404)
+  }
+  expect((await serve(pending)).status).toBe(403)
+})
+
+test("disposing the account unregisters the streaming protocol and its request filter", async () => {
+  const { stop, serve, route } = await mediaFixture()
+  const pending = route()
+  await stop()
+  expect(defaultSession.protocol.unhandle).toHaveBeenLastCalledWith("deskfleet-media")
+  expect(defaultSession.webRequest.onBeforeSendHeaders).toHaveBeenLastCalledWith(null)
+  expect((await serve(pending)).status).toBe(403)
 })
 
 test("hash routing and hiding preserve grants, full document navigation revokes them", async () => {

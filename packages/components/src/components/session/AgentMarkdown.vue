@@ -36,7 +36,7 @@ import { watchImmediate } from "@vueuse/core"
 import { MarkdownRender } from "markstream-vue"
 import { computed, inject, onBeforeUnmount, provide, reactive, ref, useId } from "vue"
 import { useI18n } from "vue-i18n"
-import { agentResourceContextKey, type AgentResourceContext } from "../../services/agent-resources.ts"
+import { agentResourceContextKey, canStreamResource, type AgentResourceContext } from "../../services/agent-resources.ts"
 import { conversationEntryIdKey, previewKindFromMime, previewKindFromUri, sessionConversationLinkKey } from "../../services/preview.ts"
 import { usePreviewActions } from "../../stores/previews.ts"
 import { markdownHostKey, type LoadedImage } from "./markdown/context.ts"
@@ -123,6 +123,10 @@ function load(uri: string, refCount = 1): void {
   }
   const request = resourceRequest(current, uri)
   value.request = request
+  if (canStreamResource(api, request)) {
+    value.stream = true
+    return
+  }
   void api.readResource(request).then(result => {
     if (disposed || images.get(uri) !== value) return
     const mime = result.mimeType?.split(";", 1)[0]?.trim().toLowerCase()
@@ -156,6 +160,7 @@ watchImmediate([context, files, () => props.basePath], ([current, currentFiles, 
 })
 
 provide(markdownHostKey, {
+  files,
   useImage: (uri: string) => images.get(uri),
   retainImage: (uri: string) => {
     const existing = images.get(uri)

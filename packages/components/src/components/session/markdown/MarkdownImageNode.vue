@@ -50,9 +50,10 @@ onBeforeUnmount(() => {
     mode="inline"
   />
   <!-- Keep a URI-based locate target throughout loading, retries and blob URL replacement. -->
-  <span v-else :data-preview="uri" :data-preview-content="uri" class="ui-remote-image" :class="{ block: state?.url }">
+  <span v-else :data-preview="uri" :data-preview-content="uri" class="ui-remote-image" :class="{ block: state?.url || state?.stream }">
     <PreviewViewer
-      v-if="state?.url"
+      v-if="state?.url || state?.stream"
+      :api="host?.files.value"
       :source="{ itemId: uri }"
       :locate-anchor="false"
       :kind="state.kind"

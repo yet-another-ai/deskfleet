@@ -1,10 +1,12 @@
 import type { CentralApi } from "./central.ts"
 import { FileTransferManager } from "./file-transfers.ts"
+import { createBrowserMedia } from "./browser-media.ts"
 import { createBrowserFileEndpoint } from "./files-peer.ts"
 import type { DroppedFileTransfer, FilesApi, FileTransfer } from "./files.ts"
-import { FILE_CHUNK_BYTES, FILE_MAX_OPEN_READS, type FileConflict, type FileEndpoint, type FileEntry, type FileKind, type FileListing, type FileMethod, type FileMethods, type FileReply } from "@deskfleet/protocol/files"
+import { FILE_CHUNK_BYTES, FILE_MAX_OPEN_READS, FILE_PREVIEW_BYTES, type FileConflict, type FileEndpoint, type FileEntry, type FileKind, type FileListing, type FileMethod, type FileMethods, type FileReply } from "@deskfleet/protocol/files"
 
 type DirectoryHandle = FileSystemDirectoryHandle
+const getDirectoryPicker = () => (window as Window & { showDirectoryPicker?: (options: { mode: "readwrite" }) => Promise<DirectoryHandle> }).showDirectoryPicker
 export interface LocalFilesEndpoint extends FileEndpoint {
   choose(purpose?: "download"): Promise<FileListing | null>
   stageDropped?(dataTransfer: DroppedFileTransfer): Promise<string[]>
@@ -37,7 +39,7 @@ export class BrowserFilesEndpoint implements LocalFilesEndpoint {
 
   async choose(): Promise<FileListing | null> {
     if (this.#closed) throw new Error("Local file access is closed")
-    const picker = (window as Window & { showDirectoryPicker?: (options: { mode: "readwrite" }) => Promise<DirectoryHandle> }).showDirectoryPicker
+    const picker = getDirectoryPicker()
     if (!picker) throw new Error("This browser cannot browse and write local folders. Use a browser with directory access support or the desktop app.")
     let handle: DirectoryHandle
     try { handle = await picker.call(window, { mode: "readwrite" }) }
@@ -338,13 +340,21 @@ export class BrowserFilesEndpoint implements LocalFilesEndpoint {
 export function createBrowserFiles(
   central: CentralApi,
   createLocal: () => LocalFilesEndpoint = () => new BrowserFilesEndpoint(),
+  mediaBase?: string,
 ): FilesApi & { close(): Promise<void> } {
   const listeners = new Set<(transfers: FileTransfer[]) => void>()
+  const media = mediaBase === undefined ? undefined
+    : createBrowserMedia(mediaBase, (id, request): Promise<Response> => current.manager.mediaResponse(id, request))
   const create = () => {
     const local = createLocal()
     let closing: Promise<void> | undefined
     const endpoint: FileEndpoint = { call: local.call.bind(local), close: () => closing ??= local.close() }
     const manager = new FileTransferManager({
+      mediaUrl: media && ((id, size) => {
+        // Stream downloads need a folder picker. Keep Blob downloads where the whole file fits.
+        if (size <= FILE_PREVIEW_BYTES && !getDirectoryPicker()) return null
+        return media.mediaUrl(id)
+      }),
       endpoint: async target => target.kind === "local" ? endpoint : createBrowserFileEndpoint(central, target),
       chooseLocalDirectory: purpose => local.choose(purpose),
     })
@@ -373,6 +383,7 @@ export function createBrowserFiles(
   let closed: Promise<void> | undefined
   const close = () => closed ??= (async () => {
     unsubscribe(); unpublish(); window.removeEventListener("pagehide", pagehide)
+    media?.close()
     await Promise.all([current.close(), ...closing]); listeners.clear()
   })()
   // Back/forward-cache pages can return with the same JS objects. Cancel access
@@ -398,6 +409,10 @@ export function createBrowserFiles(
     cancel: id => current.manager.cancel(id), retry: (id, conflict) => current.manager.retry(id, conflict),
     resolveResource: request => current.manager.resolveResource(request),
     readResource: (request, options) => current.manager.readResource(request, options),
+    ...(media ? {
+      openMedia: request => current.manager.openMedia(request),
+      releaseMedia: id => current.manager.releaseMedia(id),
+    } : {}),
     saveResource: request => current.manager.saveResource(request),
     saveBytes: (name, data) => current.manager.saveBytes(name, data),
     uploadAttachment: (request, options) => current.manager.uploadAttachment(request, options),
