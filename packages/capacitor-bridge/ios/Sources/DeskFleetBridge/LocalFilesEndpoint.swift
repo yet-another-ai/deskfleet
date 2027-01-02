@@ -46,9 +46,36 @@ final class LocalFilesEndpoint: @unchecked Sendable {
         }
     }
 
+    #if canImport(Darwin)
+    private static func defaultStartAccess(_ url: URL) -> Bool { url.startAccessingSecurityScopedResource() }
+    private static func defaultStopAccess(_ url: URL) { url.stopAccessingSecurityScopedResource() }
+    #else
+    private static func defaultStartAccess(_ url: URL) -> Bool { false }
+    private static func defaultStopAccess(_ url: URL) {}
+    #endif
+
+    private static func doubleValue(_ raw: Any?) -> Double? {
+        if raw is Bool { return nil }
+        #if canImport(Darwin)
+        if let number = raw as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() { return nil }
+        #endif
+        if let int = raw as? Int { return Double(int) }
+        if let uint = raw as? UInt64 { return Double(uint) }
+        if let uint = raw as? UInt { return Double(uint) }
+        if let double = raw as? Double { return double }
+        return (raw as? NSNumber)?.doubleValue
+    }
+
+    private static func uint64Attr(_ attributes: [FileAttributeKey: Any], _ key: FileAttributeKey) -> UInt64 {
+        if let uint = attributes[key] as? UInt64 { return uint }
+        if let uint = attributes[key] as? UInt { return UInt64(uint) }
+        if let int = attributes[key] as? Int, int >= 0 { return UInt64(int) }
+        return (attributes[key] as? NSNumber)?.uint64Value ?? 0
+    }
+
     init(documents: URL, cache: URL, sharedRoot: URL? = nil,
-         startAccess: @escaping (URL) -> Bool = { $0.startAccessingSecurityScopedResource() },
-         stopAccess: @escaping (URL) -> Void = { $0.stopAccessingSecurityScopedResource() }) throws {
+         startAccess: @escaping (URL) -> Bool = LocalFilesEndpoint.defaultStartAccess,
+         stopAccess: @escaping (URL) -> Void = LocalFilesEndpoint.defaultStopAccess) throws {
         self.startAccess = startAccess; self.stopAccess = stopAccess
         roots = ["/Documents": documents.standardizedFileURL.resolvingSymlinksInPath()]
         if let sharedRoot {
@@ -149,6 +176,7 @@ final class LocalFilesEndpoint: @unchecked Sendable {
     }
 
     private func coordinated<T>(_ url: URL, write: Bool = false, _ operation: (URL) throws -> T) throws -> T {
+        #if canImport(Darwin)
         var coordinationError: NSError?
         var result: Result<T, Error>?
         let accessor: (URL) -> Void = { value in result = Result { try operation(value) } }
@@ -158,6 +186,9 @@ final class LocalFilesEndpoint: @unchecked Sendable {
         if let coordinationError { throw coordinationError }
         guard let result else { throw LocalFilesError(message: "File coordination did not complete") }
         return try result.get()
+        #else
+        return try operation(url)
+        #endif
     }
 
     private func kind(_ url: URL) throws -> String {
@@ -172,7 +203,7 @@ final class LocalFilesEndpoint: @unchecked Sendable {
     private func entry(_ url: URL, path: String) throws -> [String: Any] {
         let attributes = try fm.attributesOfItem(atPath: url.path)
         return ["path": path, "name": url.lastPathComponent, "kind": try kind(url),
-                "size": (attributes[.size] as? NSNumber)?.uint64Value ?? 0,
+                "size": Self.uint64Attr(attributes, .size),
                 "modifiedAt": ((attributes[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0) * 1000]
     }
 
@@ -201,11 +232,11 @@ final class LocalFilesEndpoint: @unchecked Sendable {
     }
 
     private func number(_ params: [String: Any], _ key: String, max: UInt64 = 9_007_199_254_740_991) throws -> UInt64 {
-        guard let value = params[key] as? NSNumber, CFGetTypeID(value) != CFBooleanGetTypeID(), value.doubleValue >= 0,
-              value.doubleValue <= Double(max), value.doubleValue.rounded(.towardZero) == value.doubleValue else {
+        guard let value = Self.doubleValue(params[key]), value >= 0,
+              value <= Double(max), value.rounded(.towardZero) == value else {
             throw LocalFilesError(message: "Invalid \(key)")
         }
-        return value.uint64Value
+        return UInt64(value)
     }
 
     private func openRead(_ params: [String: Any]) throws -> Read {
@@ -214,18 +245,18 @@ final class LocalFilesEndpoint: @unchecked Sendable {
             guard try kind(file) == "file" else { throw LocalFilesError(message: "A file is required") }
             let attributes = try fm.attributesOfItem(atPath: file.path)
             let modified = ((attributes[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0) * 1000
-            if let expected = params["modifiedAt"] as? NSNumber, expected.doubleValue != modified {
+            if let expected = params["modifiedAt"], Self.doubleValue(expected) != modified {
                 throw LocalFilesError(message: "File changed during transfer")
             }
-            return Read(path: path, handle: try FileHandle(forReadingFrom: file), size: (attributes[.size] as? NSNumber)?.uint64Value ?? 0,
-                        modified: modified, identity: (attributes[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0)
+            return Read(path: path, handle: try FileHandle(forReadingFrom: file), size: Self.uint64Attr(attributes, .size),
+                        modified: modified, identity: Self.uint64Attr(attributes, .systemFileNumber))
         }
     }
 
     private func validate(_ read: Read, at file: URL) throws {
         let attributes = try fm.attributesOfItem(atPath: file.path)
-        guard (attributes[.size] as? NSNumber)?.uint64Value == read.size,
-              (attributes[.systemFileNumber] as? NSNumber)?.uint64Value == read.identity,
+        guard Self.uint64Attr(attributes, .size) == read.size,
+              Self.uint64Attr(attributes, .systemFileNumber) == read.identity,
               ((attributes[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0) * 1000 == read.modified else {
             throw LocalFilesError(message: "File changed during transfer")
         }
@@ -307,7 +338,7 @@ final class LocalFilesEndpoint: @unchecked Sendable {
             } else { read = try openRead(params) }
             defer { if params["readId"] == nil { try? read.handle.close() } }
             guard try string(params, "path") == read.path else { throw LocalFilesError(message: "File read path does not match its session") }
-            if let modified = params["modifiedAt"] as? NSNumber, modified.doubleValue != read.modified { throw LocalFilesError(message: "File changed during transfer") }
+            if let modified = params["modifiedAt"], Self.doubleValue(modified) != read.modified { throw LocalFilesError(message: "File changed during transfer") }
             let bytes = try coordinated(url(read.path, allowShared: true)) { file in
                 try validate(read, at: file)
                 try read.handle.seek(toOffset: offset)

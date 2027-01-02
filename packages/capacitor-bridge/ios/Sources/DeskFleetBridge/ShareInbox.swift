@@ -42,12 +42,16 @@ enum ShareInboxStore {
     }
 
     static func inboxRoot(bundle: Bundle = .main, fileManager: FileManager = .default) throws -> URL {
+        #if canImport(Darwin)
         guard let container = fileManager.containerURL(forSecurityApplicationGroupIdentifier: appGroupIdentifier(bundle: bundle)) else {
             throw ShareInboxError.unavailable("DeskFleet App Group is unavailable")
         }
         let root = container.appendingPathComponent(inboxFolderName, isDirectory: true)
         try fileManager.createDirectory(at: root, withIntermediateDirectories: true)
         return root
+        #else
+        throw ShareInboxError.unavailable("DeskFleet App Group is unavailable")
+        #endif
     }
 
     static func validIdentifier(_ value: String?) -> String? {
@@ -65,7 +69,7 @@ enum ShareInboxStore {
 
     static func unusedFileName(_ requested: String, used: inout Set<String>) -> String {
         var candidate = requested
-        let ns = requested as NSString
+        let ns = NSString(string: requested)
         let ext = ns.pathExtension
         let stem = ext.isEmpty ? requested : ns.deletingPathExtension
         var index = 1
@@ -79,7 +83,10 @@ enum ShareInboxStore {
     /// Appends shared file entries into `@capgo/capacitor-share-target`'s App Group
     /// UserDefaults payload so back-to-back shares before opening the app do not overwrite each other.
     static func appendShareTargetFiles(_ files: [[String: String]], to userDefaults: UserDefaults) {
-        let previous = (userDefaults.dictionary(forKey: userDefaultsKey)?["files"] as? [[String: Any]]) ?? []
+        let rawPrevious = userDefaults.dictionary(forKey: userDefaultsKey)?["files"]
+        let previous = (rawPrevious as? [[String: Any]])
+            ?? (rawPrevious as? [Any])?.compactMap { $0 as? [String: Any] }
+            ?? []
         userDefaults.set([
             "title": "",
             "texts": [String](),
@@ -128,7 +135,7 @@ enum ShareInboxStore {
                 usedNames.insert(finalName)
             }
 
-            let size = (attrs[.size] as? NSNumber)?.intValue ?? 0
+            let size = (attrs[.size] as? Int) ?? (attrs[.size] as? UInt64).map { Int($0) } ?? (attrs[.size] as? NSNumber)?.intValue ?? 0
             let mimeType = input.mimeType?.trimmingCharacters(in: .whitespacesAndNewlines)
             files.append(ImportedShareFile(
                 id: UUID().uuidString.lowercased(),

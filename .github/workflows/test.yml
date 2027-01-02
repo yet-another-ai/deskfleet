@@ -224,14 +224,18 @@ jobs:
       ${{ inputs.run_ios && !inputs.specs_only && !inputs.draft_pr && !(inputs.docs_only &&
           (github.event_name == 'pull_request' ||
           (github.event_name == 'push' && github.ref == 'refs/heads/main'))) }}
-    runs-on: xcode-27
-    timeout-minutes: 30
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+
+      - name: Set up Apple cross-compilation toolchain
+        uses: ./.github/actions/setup-apple-cross
+        with:
+          enable-ios: "true"
+          install-swift: "true"
 
       - name: Set up build environment
         uses: ./.github/actions/setup-build
@@ -240,9 +244,9 @@ jobs:
           tools: node pnpm rust cmake
           install-native-deps: "false"
 
-      - name: Build and verify iOS Simulator app
+      - name: Test iOS bridge helpers and verify Debug iOS app build
         env:
-          DESKFLEET_IOS_TARGETS: aarch64-apple-ios-sim
+          DESKFLEET_IOS_TARGETS: aarch64-apple-ios
         run: mise run ios:test
 
       - *failed-job

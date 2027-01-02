@@ -102,7 +102,9 @@ test("packaging, Nix server, Super Agent, and mobile detectors route to their ow
     "apps/desktop/scripts/stage-windows-service.ts",
     "apps/desktop/scripts/stage-auv.ts",
     "scripts/stage-native-binaries.ts",
+    "scripts/package-macos-desktop.ts",
     "scripts/windows-service-signing.ts",
+    ".github/actions/setup-apple-cross/action.yml",
     "scripts/smoke-super-agent-image.ts",
     "scripts/smoke-server-image.ts",
     "scripts/fixtures/image-smoke.ts",
@@ -230,6 +232,7 @@ test("packaging, Nix server, Super Agent, and mobile detectors route to their ow
     "scripts/app-store-connect.ts",
     "scripts/prepare-ios-signing.ts",
     "scripts/publish-ios-release.ts",
+    ".github/actions/setup-apple-cross/action.yml",
     "Cargo.lock",
   ]) assert.equal(isIosPath(file), true, `ios:${file}`)
   for (const file of [
@@ -853,6 +856,9 @@ test("Android CI test and build jobs configure the Gradle Maven Central mirror",
     const ohosJob = yaml.match(/^  ohos:[\s\S]*?(?=^  [a-z]|(?![\s\S]))/m)?.[0]
     assert.ok(ohosJob, `Missing ohos job in ${workflow}`)
     assert.match(ohosJob, /uses:\s*\.\/\.github\/actions\/setup-ohos-sdk\b/)
+    const iosJob = yaml.match(/^  ios:[\s\S]*?(?=^  [a-z]|(?![\s\S]))/m)?.[0]
+    assert.ok(iosJob, `Missing ios job in ${workflow}`)
+    assert.match(iosJob, /uses:\s*\.\/\.github\/actions\/setup-apple-cross\b/)
   }
 })
 

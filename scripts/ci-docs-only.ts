@@ -33,8 +33,9 @@ export function isDocumentationDiff(raw: string): boolean {
 export function isPackagingPath(path: string): boolean {
   return /^(?:packaging|nix)\//u.test(path) ||
     path === "scripts/ci-apt-install.sh" ||
+    path.startsWith(".github/actions/setup-apple-cross/") ||
     /^(?:flake\.nix|flake\.lock)$/u.test(path) ||
-    /^scripts\/(?:package-(?:aur|linux|nix)-release|check-(?:aur|linux-release)|smoke-linux-package|stage-native-binaries|windows-service-signing)\.ts$/u.test(path) ||
+    /^scripts\/(?:package-(?:aur|linux|nix)-release|package-macos-desktop|check-(?:aur|linux-release)|smoke-linux-package|stage-native-binaries|windows-service-signing)\.ts$/u.test(path) ||
     /^\.github\/workflows\/(?:build|publish|nix|aur|aur-publish|linux-packages)\.yml$/u.test(path) ||
     path === "apps/desktop/package.json" ||
     path === "apps/server/Dockerfile" ||
@@ -108,6 +109,7 @@ export function isIosPath(path: string): boolean {
     path.startsWith("crates/viewer-controls/") ||
     path.startsWith("vendor/webrtc/") ||
     /^scripts\/(?:build-ios-viewer|package-ios-release|app-store-connect|prepare-ios-signing|publish-ios-release)\.ts$/u.test(path) ||
+    path.startsWith(".github/actions/setup-apple-cross/") ||
     path.startsWith(".github/actions/setup-build/") ||
     path.startsWith(".github/actions/setup-mise/") ||
     /^\.github\/workflows\/(?:build|test|publish)\.yml$/u.test(path) ||

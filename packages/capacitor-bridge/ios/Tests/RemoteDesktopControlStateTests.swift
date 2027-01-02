@@ -1,7 +1,12 @@
+import Foundation
 import XCTest
 @testable import DeskFleetLocalFiles
 
 final class RemoteDesktopControlStateTests: XCTestCase {
+    private func doubles(_ raw: Any?) -> [Double]? {
+        (raw as? [Double]) ?? (raw as? [Any])?.compactMap { ($0 as? Double) ?? ($0 as? Int).map { Double($0) } ?? ($0 as? NSNumber)?.doubleValue }
+    }
+
     func testInitialSnapshotHasEveryControlFlagBeforeLayout() throws {
         let data = try JSONSerialization.data(withJSONObject: RemoteDesktopControlState().snapshot)
         let snapshot = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
@@ -17,7 +22,7 @@ final class RemoteDesktopControlStateTests: XCTestCase {
             XCTAssertEqual(snapshot[flag] as? Bool, true, flag)
         }
         XCTAssertEqual(snapshot["modifiers"] as? [Bool], [false, false, false, false])
-        XCTAssertEqual(snapshot["insets"] as? [Double], [0, 0, 0, 0])
+        XCTAssertEqual(doubles(snapshot["insets"]), [0, 0, 0, 0])
     }
 
     func testSnapshotUsesCurrentSessionAndFlagsWithoutALayoutPass() throws {
@@ -53,7 +58,7 @@ final class RemoteDesktopControlStateTests: XCTestCase {
             XCTAssertEqual(snapshot[flag] as? Bool, false, flag)
         }
         XCTAssertEqual(snapshot["modifiers"] as? [Bool], [true, true, false, true])
-        XCTAssertEqual(snapshot["insets"] as? [Double], [0, 14, 0, 0])
+        XCTAssertEqual(doubles(snapshot["insets"]), [0, 14, 0, 0])
         XCTAssertEqual((previous["ui"] as? [String: Any])?["inputReady"] as? Bool, true)
         XCTAssertEqual(previous["paused"] as? Bool, false)
     }

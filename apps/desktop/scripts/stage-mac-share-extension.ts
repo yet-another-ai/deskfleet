@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto"
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
-import { desktopArch } from "../build/target.ts"
+import { desktopArch, macCross } from "../build/target.ts"
 
 export const MAC_SHARE_EXTENSION_BUNDLE_ID = "io.github.yet-another-ai.deskfleet.ShareExtension"
 
@@ -53,8 +53,10 @@ export function stageMacShareExtension(options: {
   desktopDirectory?: string
   arch?: string
   platform?: NodeJS.Platform
+  crossMac?: boolean
 } = {}): string | undefined {
-  if ((options.platform ?? process.platform) !== "darwin") return undefined
+  const hostPlatform = options.platform ?? process.platform
+  if (hostPlatform !== "darwin" && !options.crossMac) return undefined
   const desktop = options.desktopDirectory ?? resolve(import.meta.dirname, "..")
   const outputRoot = join(desktop, "out/mac-share")
   const appex = join(outputRoot, "DeskFleetShare.appex")
@@ -62,10 +64,16 @@ export function stageMacShareExtension(options: {
   rmSync(outputRoot, { recursive: true, force: true })
   mkdirSync(join(appex, "Contents/MacOS"), { recursive: true })
   const sdk = execFileSync("xcrun", ["--sdk", "macosx", "--show-sdk-path"], { encoding: "utf8" }).trim()
-  execFileSync("swiftc", [
+  const swiftCompiler = hostPlatform === "darwin"
+    ? "swiftc"
+    : options.arch === "x64" || options.arch === "x86_64"
+      ? "macos-x64-swiftc"
+      : "macos-arm64-swiftc"
+  execFileSync(swiftCompiler, [
     "-O",
     "-module-name", "DeskFleetShare",
     "-target", macShareTarget(options.arch),
+    "-runtime-compatibility-version", "none",
     "-sdk", sdk,
     "-framework", "Cocoa",
     "-framework", "UniformTypeIdentifiers",
@@ -115,11 +123,39 @@ export function signMacShareExtension(
   appPath: string,
   env: NodeJS.ProcessEnv = process.env,
   runCommand: MacShareCommandRunner = defaultCommandRunner,
+  hostPlatform: NodeJS.Platform = process.platform,
 ): void {
   const appex = join(appPath, "Contents/PlugIns/DeskFleetShare.appex")
   if (!existsSync(appex)) return
   const entitlements = join(import.meta.dirname, "../native/macos-share/ShareExtension.entitlements")
   const link = env.CSC_LINK?.trim()
+
+  if (hostPlatform !== "darwin") {
+    if (!link) {
+      runCommand("rcodesign", [
+        "sign", "--code-signature-flags", "runtime", "--entitlements-xml-file", entitlements, appex,
+      ], { stdio: "pipe" })
+      return
+    }
+    const temporary = realpathSync(mkdtempSync(join(tmpdir(), "deskfleet-mac-share-sign-")))
+    try {
+      const certificate = cscLinkToFile(link, temporary)
+      const passwordFile = join(temporary, "certificate.pass")
+      writeFileSync(passwordFile, env.CSC_KEY_PASSWORD ?? "", { mode: 0o600 })
+      runCommand("rcodesign", [
+        "sign",
+        "--p12-file", certificate,
+        "--p12-password-file", passwordFile,
+        "--code-signature-flags", "runtime",
+        "--entitlements-xml-file", entitlements,
+        appex,
+      ], { stdio: "pipe" })
+    } finally {
+      rmSync(temporary, { recursive: true, force: true })
+    }
+    return
+  }
+
   if (!link) {
     runCommand("codesign", ["--force", "--sign", "-", "--options", "runtime", "--entitlements", entitlements, appex], { stdio: "pipe" })
     return
@@ -168,6 +204,6 @@ export function signMacShareExtension(
 }
 
 if (import.meta.main) {
-  const appex = stageMacShareExtension({ arch: desktopArch })
+  const appex = stageMacShareExtension({ arch: desktopArch, crossMac: macCross })
   if (appex) console.log(`Staged ${appex}`)
 }

@@ -19,7 +19,7 @@ export interface Cache {
 const mainRef = "refs/heads/main"
 // Leave about 3 GiB for uploads that overlap before old entries can be removed.
 const budgetBytes = 7 * 1024 ** 3
-const retiredCache = /^(?:cargo-downloads-|electron-|mise-v1-|pnpm-store-|v0-rust-static-|v0-rust-release-Darwin-x64-)/u
+const retiredCache = /^(?:cargo-downloads-|electron-|mise-v1-|pnpm-store-|v0-rust-static-|v0-rust-release-(?:intel-)?Darwin-(?:x64|arm64)-)/u
 const cargoCache = /^v0-rust-(?:test|release)-/u
 
 /** The cache key without the segments that change with its inputs. */
@@ -30,11 +30,11 @@ export function cacheFamily(key: string): string {
   return family.startsWith("v0-rust-") ? family.replace(/-[0-9a-f]{8}$/u, "") : family
 }
 
-// Discard the scheduled Intel release cache first, then other release builds.
+// Discard the scheduled Intel cross-build release cache first, then other release builds.
 // Keep frequently used platform tests ahead of less recently restored tests.
 function priority(cache: Cache): number {
   const family = cacheFamily(cache.key)
-  if (family === "v0-rust-release-intel-Darwin-arm64") return 0
+  if (family === "v0-rust-release-macos-x64-Linux-x64") return 0
   if (family.startsWith("v0-rust-release-")) return 1
   return 2
 }

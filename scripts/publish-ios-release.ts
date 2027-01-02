@@ -1,6 +1,5 @@
 import { execFileSync } from "node:child_process"
-import { chmodSync, copyFileSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs"
-import { tmpdir } from "node:os"
+import { readFileSync, statSync } from "node:fs"
 import { basename, join, resolve } from "node:path"
 import { setTimeout } from "node:timers/promises"
 import { AppStoreConnect } from "./app-store-connect.ts"
@@ -52,18 +51,17 @@ async function uploadIpa(ipa: string, env: NodeJS.ProcessEnv): Promise<void> {
   for (const name of ["APPLE_API_KEY_PATH", "APPLE_API_KEY_ID", "APPLE_API_ISSUER"]) {
     if (!env[name]) throw new Error(`${name} is required to upload an iOS release`)
   }
-  const keyDirectory = mkdtempSync(join(tmpdir(), "deskfleet-ios-upload-"))
-  try {
-    const keyPath = join(keyDirectory, `AuthKey_${env.APPLE_API_KEY_ID}.p8`)
-    copyFileSync(env.APPLE_API_KEY_PATH!, keyPath)
-    chmodSync(keyPath, 0o600)
-    execFileSync("xcrun", [
-      "altool", "--upload-app", "-f", ipa, "-t", "ios",
-      "--api-key", env.APPLE_API_KEY_ID!, "--api-issuer", env.APPLE_API_ISSUER!,
-    ], { stdio: "inherit", env: { ...env, API_PRIVATE_KEYS_DIR: keyDirectory } })
-  } finally {
-    rmSync(keyDirectory, { recursive: true, force: true })
-  }
+  execFileSync("apple-cross", ["upload-testflight"], {
+    stdio: "inherit",
+    env: {
+      ...env,
+      INPUT_ARTIFACT_PATH: ipa,
+      INPUT_APP_STORE_CONNECT_KEY_ID: env.APPLE_API_KEY_ID!,
+      INPUT_APP_STORE_CONNECT_ISSUER_ID: env.APPLE_API_ISSUER!,
+      INPUT_APP_STORE_CONNECT_PRIVATE_KEY: env.APPLE_API_KEY_PATH!,
+      INPUT_WAIT_FOR_PROCESSING: "false",
+    },
+  })
 }
 
 function selectUpload(uploads: BuildUpload[]): BuildUpload | undefined {

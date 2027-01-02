@@ -42,6 +42,14 @@ export function iosViewerTargets(
   return selected
 }
 
+function findOnPath(executable: string, env: NodeJS.ProcessEnv): string | undefined {
+  try {
+    return execFileSync("which", [executable], { encoding: "utf8", env, stdio: ["ignore", "pipe", "ignore"] }).trim() || undefined
+  } catch {
+    return undefined
+  }
+}
+
 if (import.meta.main) {
   if (process.env.CAPACITOR_PLATFORM_NAME && process.env.CAPACITOR_PLATFORM_NAME !== "ios") {
     process.exit(0)
@@ -69,9 +77,19 @@ if (import.meta.main) {
   }
 
   for (const target of targets) {
-    const sdk = target.endsWith("-sim") ? "iphonesimulator" : "iphoneos"
+    const isSim = target.endsWith("-sim")
+    const sdk = isSim ? "iphonesimulator" : "iphoneos"
     const sdkRoot = execFileSync("xcrun", ["--sdk", sdk, "--show-sdk-path"], { encoding: "utf8" }).trim()
-    const clang = execFileSync("xcrun", ["--sdk", sdk, "--find", "clang"], { encoding: "utf8" }).trim()
+    // On Linux with apple-cross, use the sysroot-configured iOS wrapper drivers;
+    // on macOS, xcrun resolves Xcode's native Apple Clang.
+    const crossClang = process.platform !== "darwin"
+      ? findOnPath(isSim ? "ios-sim-arm64-clang" : "ios-arm64-clang", process.env)
+      : undefined
+    const crossClangxx = process.platform !== "darwin"
+      ? findOnPath(isSim ? "ios-sim-arm64-clang++" : "ios-arm64-clang++", process.env)
+      : undefined
+    const clang = crossClang ?? execFileSync("xcrun", ["--sdk", sdk, "--find", "clang"], { encoding: "utf8" }).trim()
+    const clangxx = crossClangxx ?? execFileSync("xcrun", ["--sdk", sdk, "--find", "clang++"], { encoding: "utf8" }).trim()
     const targetEnv = target.replaceAll("-", "_")
     execFileSync(
       "cargo",
@@ -93,6 +111,7 @@ if (import.meta.main) {
           SDKROOT: sdkRoot,
           [`CARGO_TARGET_${targetEnv.toUpperCase()}_LINKER`]: clang,
           [`CC_${targetEnv}`]: clang,
+          [`CXX_${targetEnv}`]: clangxx,
           IPHONEOS_DEPLOYMENT_TARGET: "16.0",
           ...(release
             ? {
