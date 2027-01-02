@@ -27,6 +27,7 @@ import { useGitDiffWorker } from "../details/useGitDiffWorker.ts"
 import CommitComposer from "./CommitComposer.vue"
 import CommitGraphView from "./CommitGraphView.vue"
 import WorkingTreeList from "./WorkingTreeList.vue"
+import { groupWorkingTreeChanges, type GitWriteActivity } from "./working-tree.ts"
 
 const props = withDefaults(defineProps<{ windowed?: boolean; standalone?: boolean; active?: boolean }>(), { active: true })
 
@@ -81,14 +82,15 @@ const activeRepository = computed(() => repositories.value.find(repo => repo.id 
 const workspaceTrusted = computed(() => Boolean(snapshot.value?.workspaceTrusted ?? workspaceLocation.value?.workspace.trusted))
 const activeHooksTrusted = computed(() => Boolean(activeRepository.value?.hooksTrusted ?? workspaceTrusted.value))
 const needsWorkspaceTrust = computed(() => Boolean(workspaceLocation.value && !workspaceTrusted.value))
-const conflictedCount = computed(() => activeRepository.value?.changes.filter(item => item.status === "conflicted").length ?? 0)
-const stagedCount = computed(() => activeRepository.value?.changes.filter(item => item.kind === "staged" && item.status !== "conflicted").length ?? 0)
-const unstagedCount = computed(() => activeRepository.value?.changes.filter(item => (item.kind === "unstaged" || item.kind === "untracked") && item.status !== "conflicted").length ?? 0)
+const changeGroups = computed(() => groupWorkingTreeChanges(activeRepository.value?.changes ?? []))
+const conflictedCount = computed(() => changeGroups.value.conflicted.length)
+const stagedCount = computed(() => changeGroups.value.staged.length)
+const unstagedCount = computed(() => changeGroups.value.unstaged.length + changeGroups.value.untracked.length)
 
 interface RepositoryAction {
   draft: string
   amend: boolean
-  busy?: "stage" | "commit" | "push" | "fetch" | "pull" | "discard" | "abort"
+  busy?: GitWriteActivity
   error?: string
   output?: string
 }
@@ -177,34 +179,38 @@ interface Intent {
 type ConfirmTarget =
   | { kind: "discard"; path: string; changeKind: "unstaged" | "untracked" }
   | { kind: "abort"; operation: GitOperationState }
-const trustDialog = useTemplateRef<InstanceType<typeof UiDialog>>("trustDialog")
 const confirmDialog = useTemplateRef<InstanceType<typeof UiDialog>>("confirmDialog")
 const confirmCancelButton = useTemplateRef<InstanceType<typeof UiButton>>("confirmCancelButton")
-const trustDialogOpen = ref(false)
+const pendingTrust = shallowRef<Intent>()
+const pendingConfirmation = shallowRef<Intent>()
 const confirmDialogOpen = ref(false)
 const confirmTarget = shallowRef<ConfirmTarget>()
 const trusting = ref(false)
 const trustError = ref<string | null>(null)
-const pendingAction = shallowRef<Intent>()
 let epoch = 0
 
 // A checkout can be selected again while an old trust, confirmation, stage or
 // commit response is pending. Only a continuation of the original intent may write.
 function invalidateIntent(): void {
   epoch++
-  trustDialogOpen.value = false
+  pendingTrust.value = undefined
+  pendingConfirmation.value = undefined
   confirmDialogOpen.value = false
   confirmTarget.value = undefined
-  pendingAction.value = undefined
   trusting.value = false
 }
 watch([scope, () => activeRepository.value?.id, () => activeRepository.value?.branch, enabled, connected], invalidateIntent, { flush: "sync" })
 onBeforeUnmount(() => { epoch++ })
 
 function promptWorkspaceTrust(intent: Intent): void {
-  pendingAction.value = intent
+  pendingTrust.value = intent
   trustError.value = null
-  trustDialogOpen.value = true
+}
+
+// A push can request trust while the previous dialog is still fading out.
+// Dismiss at the user's request so a delayed close cannot clear the retry.
+function onTrustOpenChange(open: boolean): void {
+  if (!open) pendingTrust.value = undefined
 }
 
 function focusSafeCancel(event: Event): void {
@@ -216,23 +222,22 @@ function focusSafeCancel(event: Event): void {
 }
 
 function confirmDestructiveIntent(): void {
-  const intent = pendingAction.value
+  const intent = pendingConfirmation.value
   if (!intent || intent.epoch !== epoch) return
-  pendingAction.value = undefined
+  pendingConfirmation.value = undefined
   confirmDialog.value?.close()
   void executeWrite(intent)
 }
 async function confirmWorkspaceTrust(): Promise<void> {
-  const intent = pendingAction.value
+  const intent = pendingTrust.value
   const ws = workspaceLocation.value?.workspace
   if (!ws || !intent || intent.epoch !== epoch || trusting.value) return
   trusting.value = true
   trustError.value = null
   try {
     await fleet.updateWorkspace(ws.id, ws.name, ws.directories.map(({ path }) => ({ path })), true)
-    if (pendingAction.value !== intent || intent.epoch !== epoch) return
-    pendingAction.value = undefined
-    trustDialog.value?.close()
+    if (pendingTrust.value !== intent || intent.epoch !== epoch) return
+    pendingTrust.value = undefined
     if (intent.write.kind === "trust-only") void refresh()
     else void executeWrite(intent)
   } catch (reason) {
@@ -249,13 +254,15 @@ function requestDiscard(change: GitFileChange): void {
 
 function requestWrite(write: Write): void {
   const repo = activeRepository.value
-  if (!repo || !enabled.value || !connected.value || !sessionId.value || action.value.busy || pendingAction.value) return
+  if (!repo || !enabled.value || !connected.value || !sessionId.value || action.value.busy
+    || pendingTrust.value || pendingConfirmation.value) return
   if (write.kind === "commit" && conflictedCount.value > 0) return
-  const expectedCheckout = { branch: repo.branch, head: repo.head }
+  const expectedCheckout: GitCheckout = { branch: repo.branch, head: repo.head }
+  if (write.kind === "commit") expectedCheckout.operationState = repo.operationState ?? null
   const request = { sessionId: sessionId.value, repositoryId: repo.id, expectedCheckout }
   const intent = { request, state: action.value, epoch, write }
   if (write.kind === "discard" || write.kind === "abort") {
-    pendingAction.value = intent
+    pendingConfirmation.value = intent
     confirmTarget.value = write
     confirmDialogOpen.value = true
   } else if (write.kind === "trust-only" || ((write.kind === "commit" || write.kind === "push") && needsWorkspaceTrust.value)) {
@@ -301,6 +308,10 @@ async function executeWrite(intent: Intent): Promise<void> {
     if (write.kind === "commit") {
       if (conflictedCount.value > 0) throw new Error(t("sourceControl.unresolvedConflictsHint", { count: conflictedCount.value }))
       const { payload } = write
+      if (request.expectedCheckout.operationState !== (activeRepository.value?.operationState ?? null)
+        || (payload.stageAllIfEmpty && stagedCount.value > 0)) {
+        throw new Error(t("sourceControl.commitStateChanged"))
+      }
       if (payload.stageAllIfEmpty) {
         await agents.gitStage({ ...request, all: true })
         if (epoch !== intent.epoch) return
@@ -308,10 +319,16 @@ async function executeWrite(intent: Intent): Promise<void> {
       }
       const result = await agents.gitCommit({ ...request, message: payload.message, ...(payload.amend ? { amend: true } : {}) })
       if (state.draft === payload.message) state.draft = ""
-      state.output = result.output ?? t("sourceControl.commitSuccess", { oid: result.oid.slice(0, 7) })
+      state.output = result.output ?? (result.oid
+        ? t("sourceControl.commitSuccess", { oid: result.oid.slice(0, 7) })
+        : t("sourceControl.committedLocally"))
       if (epoch !== intent.epoch) return
       clearSelectedFile()
-      if (!payload.pushAfter || !result.oid) return
+      if (!payload.pushAfter) return
+      if (!result.oid) {
+        state.error = t("sourceControl.commitIdUnavailable")
+        return
+      }
       // Trust may be revoked between writes. Retrying push must never replay the commit.
       next = {
         ...intent, write: { kind: "push" },
@@ -530,12 +547,8 @@ function refreshAll(): void {
             :workspace-trusted="workspaceTrusted"
             :hooks-trusted="activeHooksTrusted"
             :has-workspace="Boolean(workspaceLocation)"
-            :committing="action.busy === 'commit'"
-            :pushing="action.busy === 'push'"
-            :fetching="action.busy === 'fetch'"
-            :pulling="action.busy === 'pull'"
-            :aborting="action.busy === 'abort'"
-            :disabled="!connected || action.busy === 'stage' || action.busy === 'discard'"
+            :busy="action.busy"
+            :disabled="!connected"
             :error="action.error ?? activeRepository.error ?? error"
             :output="action.output"
             @commit="payload => requestWrite({ kind: 'commit', payload })"
@@ -548,7 +561,7 @@ function refreshAll(): void {
 
           <WorkingTreeList
             :repository-id="activeRepository.id"
-            :changes="activeRepository.changes"
+            :changes="changeGroups"
             :selected-key="selectedFileKey"
             :busy="!!action.busy"
             :disabled="!connected"
@@ -619,12 +632,11 @@ function refreshAll(): void {
     </div>
 
     <UiDialog
-      v-if="trustDialogOpen"
-      ref="trustDialog"
       v-slot="{ close }"
+      :open="!!pendingTrust"
       class="w-[26rem]"
       :prevent-close="trusting"
-      @close="trustDialogOpen = false; pendingAction = undefined"
+      @update:open="onTrustOpenChange"
     >
       <div class="flex items-center gap-2">
         <ShieldCheck :size="18" :stroke-width="1.75" class="shrink-0 text-ui-accent" aria-hidden="true" />
@@ -648,7 +660,7 @@ function refreshAll(): void {
       v-slot="{ close }"
       class="w-[26rem]"
       @open-auto-focus="focusSafeCancel"
-      @close="confirmDialogOpen = false; confirmTarget = undefined; pendingAction = undefined"
+      @close="confirmDialogOpen = false; confirmTarget = undefined; pendingConfirmation = undefined"
     >
       <template v-if="confirmTarget">
         <div class="flex items-center gap-2">

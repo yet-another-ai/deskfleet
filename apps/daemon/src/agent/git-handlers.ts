@@ -7,24 +7,7 @@ import type { DaemonCatalog } from "../machine/catalog.ts"
 import { recordId, requiredString } from "./params.ts"
 import type { AgentJournal } from "./store.ts"
 
-export type AgentGitMethod =
-  | "_deskfleet/git/branches"
-  | "_deskfleet/git/prepare"
-  | "_deskfleet/git/status"
-  | "_deskfleet/git/diff"
-  | "_deskfleet/git/stage"
-  | "_deskfleet/git/unstage"
-  | "_deskfleet/git/commit"
-  | "_deskfleet/git/push"
-  | "_deskfleet/git/fetch"
-  | "_deskfleet/git/pull"
-  | "_deskfleet/git/discard"
-  | "_deskfleet/git/abort"
-  | "_deskfleet/git/log"
-  | "_deskfleet/git/commit-detail"
-  | "_deskfleet/git/commit-diff"
-
-const GIT_METHODS = new Set<AgentMethod>([
+export const AGENT_GIT_METHODS = [
   "_deskfleet/git/branches",
   "_deskfleet/git/prepare",
   "_deskfleet/git/status",
@@ -40,10 +23,13 @@ const GIT_METHODS = new Set<AgentMethod>([
   "_deskfleet/git/log",
   "_deskfleet/git/commit-detail",
   "_deskfleet/git/commit-diff",
-])
+] as const satisfies readonly AgentMethod[]
+
+export type AgentGitMethod = typeof AGENT_GIT_METHODS[number]
+const GIT_METHOD_SET = new Set<AgentMethod>(AGENT_GIT_METHODS)
 
 export function isAgentGitMethod(method: AgentMethod): method is AgentGitMethod {
-  return GIT_METHODS.has(method)
+  return GIT_METHOD_SET.has(method)
 }
 
 export interface AgentGitHandlerDeps {
@@ -199,12 +185,9 @@ export async function handleAgentGitQuery(
   const baseBranch = effectiveMode === "base" ? await sessionBaseBranch(deps.journal, sessionId) : undefined
   if (method === "_deskfleet/git/status") {
     if (params.force !== undefined && typeof params.force !== "boolean") throw new Error("Invalid Git refresh flag")
-    const { workspaceTrusted } = await deps.catalog.resolveSessionGitTrust(sessionId)
+    const { workspaceTrusted, trustsCheckoutRoot } = await deps.catalog.resolveSessionGitTrust(sessionId)
     const snapshot = await deps.git.status(sessionId, directories, params.force === true, effectiveMode, baseBranch, workspaceTrusted)
-    const repositories = await Promise.all(snapshot.repositories.map(async repo => {
-      const { allowHooks } = await deps.catalog.resolveSessionGitTrust(sessionId, repo.root)
-      return { ...repo, hooksTrusted: allowHooks }
-    }))
+    const repositories = snapshot.repositories.map(repo => ({ ...repo, hooksTrusted: trustsCheckoutRoot(repo.root) }))
     return { ...snapshot, repositories }
   }
   const kind = params.kind

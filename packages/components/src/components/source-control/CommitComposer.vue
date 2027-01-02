@@ -8,6 +8,7 @@ import UiButton from "../common/UiButton.vue"
 import UiCheckbox from "../common/UiCheckbox.vue"
 import UiDropdownMenu from "../common/UiDropdownMenu.vue"
 import { UiMenuItem } from "../common/ui-menu.ts"
+import type { GitWriteActivity } from "./working-tree.ts"
 
 const props = withDefaults(defineProps<{
   branch: string | null
@@ -22,11 +23,7 @@ const props = withDefaults(defineProps<{
   workspaceTrusted?: boolean
   hooksTrusted?: boolean
   hasWorkspace?: boolean
-  committing?: boolean
-  pushing?: boolean
-  fetching?: boolean
-  pulling?: boolean
-  aborting?: boolean
+  busy?: GitWriteActivity
   disabled?: boolean
   error?: string | null
   output?: string | null
@@ -39,11 +36,6 @@ const props = withDefaults(defineProps<{
   agentWorking: false,
   workspaceTrusted: false,
   hasWorkspace: false,
-  committing: false,
-  pushing: false,
-  fetching: false,
-  pulling: false,
-  aborting: false,
   disabled: false,
   error: null,
   output: null,
@@ -63,7 +55,7 @@ const message = defineModel<string>("message", { default: "" })
 const amend = defineModel<boolean>("amend", { default: false })
 const textareaId = useId()
 
-const busy = computed(() => props.committing || props.pushing || props.fetching || props.pulling || props.aborting)
+const available = computed(() => !props.disabled && !props.busy)
 const effectiveHooksTrusted = computed(() => props.hooksTrusted ?? props.workspaceTrusted)
 const needsWorkspaceTrust = computed(() => props.hasWorkspace && !props.workspaceTrusted)
 const hasActiveOperation = computed(() => Boolean(props.operationState))
@@ -78,17 +70,14 @@ const canStageAllOnCommit = computed(() => (
   && !isMergeInProgress.value
 ))
 const canCommit = computed(() => (
-  !props.disabled
-  && !busy.value
+  available.value
   && props.conflictedCount === 0
   && message.value.trim().length > 0
   && (props.stagedCount > 0 || canStageAllOnCommit.value || effectiveAmend.value || isMergeInProgress.value)
 ))
-const canPush = computed(() => !props.disabled && !busy.value && Boolean(props.branch))
-const canFetch = computed(() => !props.disabled && !busy.value)
+const canPush = computed(() => available.value && Boolean(props.branch))
 const canPull = computed(() => (
-  !props.disabled
-  && !busy.value
+  available.value
   && Boolean(props.branch && props.upstream)
   && !props.operationState
 ))
@@ -132,7 +121,7 @@ function onKeydown(event: KeyboardEvent): void {
         <ShieldAlert :size="14" :stroke-width="1.75" class="shrink-0 text-ui-warning" aria-hidden="true" />
         <span class="min-w-0 leading-snug">{{ needsWorkspaceTrust ? t("sourceControl.untrustedWorkspaceHint") : t("sourceControl.noWorkspaceTrustHint") }}</span>
       </div>
-      <UiButton v-if="needsWorkspaceTrust" size="sm" variant="default" class="shrink-0" :disabled="disabled || busy" data-sc-trust-button @click="emit('trustWorkspace')">
+      <UiButton v-if="needsWorkspaceTrust" size="sm" variant="default" class="shrink-0" :disabled="!available" data-sc-trust-button @click="emit('trustWorkspace')">
         {{ t("sourceControl.trustAction") }}
       </UiButton>
     </div>
@@ -144,8 +133,8 @@ function onKeydown(event: KeyboardEvent): void {
         size="sm"
         variant="default"
         class="shrink-0"
-        :loading="aborting"
-        :disabled="disabled || busy"
+        :loading="busy === 'abort'"
+        :disabled="!available"
         data-sc-abort-operation
         @click="emit('abortOperation')"
       >
@@ -171,14 +160,14 @@ function onKeydown(event: KeyboardEvent): void {
         class="ui-input h-auto w-full resize-none font-mono text-xs leading-relaxed"
         style="field-sizing: content; min-block-size: 3lh; max-block-size: 8lh;"
         :placeholder="t('sourceControl.commitPlaceholder')"
-        :disabled="disabled || busy"
+        :disabled="!available"
         data-sc-commit-input
         @keydown="onKeydown"
       />
 
       <div class="flex flex-wrap items-center justify-between gap-2">
         <label class="inline-flex cursor-pointer select-none items-center gap-1.5 text-xs text-ui-text-muted">
-          <UiCheckbox v-model="amend" :disabled="disabled || busy || hasActiveOperation" data-sc-amend-checkbox />
+          <UiCheckbox v-model="amend" :disabled="!available || hasActiveOperation" data-sc-amend-checkbox />
           <span>{{ t("sourceControl.amend") }}</span>
         </label>
         <div class="flex items-center gap-1.5" data-sc-sync-controls>
@@ -191,12 +180,12 @@ function onKeydown(event: KeyboardEvent): void {
             variant="ghost"
             size="sm"
             class="!h-6 !px-1.5 text-[11px]"
-            :loading="fetching"
-            :disabled="!canFetch"
+            :loading="busy === 'fetch'"
+            :disabled="!available"
             data-sc-fetch-button
             @click="emit('fetch')"
           >
-            <RefreshCw v-if="!fetching" :size="11.5" :stroke-width="1.75" aria-hidden="true" />
+            <RefreshCw v-if="busy !== 'fetch'" :size="11.5" :stroke-width="1.75" aria-hidden="true" />
             <span>{{ t("sourceControl.fetch") }}</span>
           </UiButton>
           <UiButton
@@ -205,12 +194,12 @@ function onKeydown(event: KeyboardEvent): void {
             :variant="behind > 0 ? 'default' : 'ghost'"
             size="sm"
             class="!h-6 gap-1 !px-1.5 text-[11px]"
-            :loading="pulling"
+            :loading="busy === 'pull'"
             :disabled="!canPull"
             data-sc-pull-button
             @click="emit('pull')"
           >
-            <CloudDownload v-if="!pulling" :size="12" :stroke-width="1.75" aria-hidden="true" />
+            <CloudDownload v-if="busy !== 'pull'" :size="12" :stroke-width="1.75" aria-hidden="true" />
             <span>{{ pullButtonLabel }}</span>
           </UiButton>
         </div>
@@ -223,24 +212,24 @@ function onKeydown(event: KeyboardEvent): void {
             variant="primary"
             size="sm"
             class="min-w-0 flex-1 justify-center rounded-r-none"
-            :loading="committing"
+            :loading="busy === 'commit'"
             :disabled="!canCommit"
             data-sc-commit-submit
           >
-            <Check v-if="!committing" :size="14" :stroke-width="2" aria-hidden="true" />
+            <Check v-if="busy !== 'commit'" :size="14" :stroke-width="2" aria-hidden="true" />
             <span class="truncate">{{ commitButtonLabel }}</span>
           </UiButton>
           <UiDropdownMenu
             :label="t('sourceControl.moreCommitActions')"
             trigger-variant="button"
             trigger-class="!h-7 !rounded-l-none !border-l-0 !px-1.5"
-            :disabled="!canCommit && !canPush && !canFetch && !canPull"
+            :disabled="!available"
             menu-class="min-w-44"
           >
             <template #trigger><ChevronDown :size="13" :stroke-width="2" aria-hidden="true" /></template>
             <UiMenuItem :icon="Check" :disabled="!canCommit" data-sc-menu-commit @select="submit(false)">{{ commitButtonLabel }}</UiMenuItem>
-            <UiMenuItem :icon="CloudUpload" :disabled="!canCommit || !branch" data-sc-menu-commit-push @select="submit(true)">{{ t("sourceControl.commitAndPush") }}</UiMenuItem>
-            <UiMenuItem :icon="RefreshCw" :disabled="!canFetch" data-sc-menu-fetch @select="emit('fetch')">{{ t("sourceControl.fetch") }}</UiMenuItem>
+            <UiMenuItem :icon="CloudUpload" :disabled="!canCommitAndPush" data-sc-menu-commit-push @select="submit(true)">{{ t("sourceControl.commitAndPush") }}</UiMenuItem>
+            <UiMenuItem :icon="RefreshCw" :disabled="!available" data-sc-menu-fetch @select="emit('fetch')">{{ t("sourceControl.fetch") }}</UiMenuItem>
             <UiMenuItem :icon="CloudDownload" :disabled="!canPull" data-sc-menu-pull @select="emit('pull')">{{ pullButtonLabel }}</UiMenuItem>
           </UiDropdownMenu>
         </div>
@@ -250,12 +239,12 @@ function onKeydown(event: KeyboardEvent): void {
           variant="default"
           size="sm"
           class="shrink-0 gap-1"
-          :loading="pushing"
+          :loading="busy === 'push'"
           :disabled="!canPush"
           data-sc-push-button
           @click="emit('push')"
         >
-          <CloudUpload v-if="!pushing" :size="14" :stroke-width="1.75" aria-hidden="true" />
+          <CloudUpload v-if="busy !== 'push'" :size="14" :stroke-width="1.75" aria-hidden="true" />
           <span>{{ pushButtonLabel }}</span>
         </UiButton>
       </div>

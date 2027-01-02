@@ -8,6 +8,7 @@ import { promisify } from "node:util"
 import { GIT_CONFLICTS_UNRESOLVED_CODE, GIT_WORKSPACE_UNTRUSTED_CODE } from "@deskfleet/protocol/git"
 import { GitInspection } from "./inspection.ts"
 import { GitOperations } from "./operations.ts"
+import { GitWatch } from "./watch.ts"
 
 const execute = promisify(execFile)
 const git = async (root: string, ...args: string[]) => (await execute("git", ["-C", root, ...args], { encoding: "utf8" })).stdout.trimEnd()
@@ -57,6 +58,7 @@ test("stage and unstage manage tracked and untracked files including unborn HEAD
 
   await ops.stage({ sessionId: "1", repositoryId: repoId, all: true }, [root])
   const committed = await ops.commit({ sessionId: "1", repositoryId: repoId, message: "feat: first commit" }, [root], true)
+  assert.ok(committed.oid)
   assert.match(committed.oid, /^[0-9a-f]{40,}$/u)
   assert.equal(committed.summary, "feat: first commit")
 
@@ -134,6 +136,47 @@ test("commit and push require a trusted workspace and execute local hooks when t
   const aheadStatus = await inspection.status("1", [root], true)
   assert.equal(aheadStatus.repositories[0]!.ahead, 1)
   assert.equal(aheadStatus.repositories[0]!.behind, 0)
+})
+
+test("a successful commit survives a failed HEAD lookup", async context => {
+  const root = await fixture(context)
+  await initRepo(root)
+  const inspection = new GitInspection()
+  const ops = new GitOperations(inspection)
+  const repo = (await inspection.status("1", [root])).repositories[0]!
+  const target = { sessionId: "1", repositoryId: repo.id }
+  // Make the post-commit log read fail without erasing the commit on main.
+  const hook = join(root, ".git", "hooks", "post-commit")
+  await writeFile(hook, "#!/bin/sh\ngit symbolic-ref HEAD refs/heads/unborn\n")
+  await chmod(hook, 0o755)
+  await writeFile(join(root, "source.txt"), "updated\n")
+  await ops.stage({ ...target, all: true }, [root])
+  const result = await ops.commit({ ...target, message: "saved locally" }, [root], true)
+  assert.equal(await git(root, "log", "main", "-1", "--format=%s"), "saved locally")
+  assert.equal(result.oid, null)
+})
+
+test("a failed commit refreshes cached hook edits and allows the next write", async context => {
+  const root = await fixture(context)
+  await initRepo(root)
+  await writeFile(join(root, "source.txt"), "changed\n")
+  await git(root, "add", "source.txt")
+  const hook = join(root, ".git", "hooks", "pre-commit")
+  await writeFile(hook, "#!/bin/sh\necho edit > hook.txt\necho rejected >&2\nexit 1\n")
+  await chmod(hook, 0o755)
+
+  // Keep the status cache active without OS events masking a missed invalidation.
+  context.mock.method(GitWatch.prototype, "start", async () => {})
+  const inspection = new GitInspection()
+  const ops = new GitOperations(inspection)
+  context.after(await inspection.watch([root], () => {}))
+  const status = async () => (await inspection.status("1", [root])).repositories[0]!
+  const target = { sessionId: "1", repositoryId: (await status()).id }
+
+  await assert.rejects(ops.commit({ ...target, message: "blocked" }, [root], true), /rejected/u)
+  assert.equal((await status()).changes.find(file => file.path === "hook.txt")?.kind, "untracked")
+  await ops.stage({ ...target, paths: ["hook.txt"] }, [root])
+  assert.equal((await status()).changes.find(file => file.path === "hook.txt")?.kind, "staged")
 })
 
 test("write preconditions reject a branch switch and a moved tip inside the repository queue", async context => {
@@ -305,6 +348,27 @@ test("discard reverts unstaged edits, safely unlinks untracked entries, blocks s
   const afterAbort = (await inspection.status("1", [root], true)).repositories[0]!
   assert.equal(afterAbort.operationState, null)
   assert.equal(afterAbort.changes.some(c => c.status === "conflicted"), false)
+})
+
+test("a resolved merge on the same HEAD invalidates pending stage-all and commit requests", async context => {
+  const root = await fixture(context)
+  await initRepo(root)
+  const inspection = new GitInspection()
+  const ops = new GitOperations(inspection)
+  const repo = (await inspection.status("1", [root])).repositories[0]!
+  const request = {
+    sessionId: "1", repositoryId: repo.id,
+    expectedCheckout: { branch: repo.branch, head: repo.head, operationState: null },
+  }
+  await git(root, "switch", "-c", "incoming")
+  await git(root, "commit", "--allow-empty", "-m", "incoming")
+  await git(root, "switch", "main")
+  await git(root, "merge", "--no-ff", "--no-commit", "incoming")
+  await writeFile(join(root, "unrelated.txt"), "keep out of merge")
+  await assert.rejects(ops.stage({ ...request, all: true }, [root]), /checkout changed/u)
+  await assert.rejects(ops.commit({ ...request, message: "stale" }, [root], true), /checkout changed/u)
+  assert.equal(await git(root, "diff", "--cached", "--name-only"), "")
+  assert.equal(await git(root, "rev-parse", "HEAD"), repo.head)
 })
 
 test("blocks bulk-stage and commit on unresolved merge conflicts while allowing single-file resolution", async context => {

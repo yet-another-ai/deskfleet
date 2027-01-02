@@ -8,6 +8,7 @@ import type {
   GitCommitDetail,
   GitCommitFileDiff,
   GitCommitRequest,
+  GitCommitResult,
   GitDiffRequest,
   GitDiscardRequest,
   GitFileDiff,
@@ -96,7 +97,7 @@ const service = reactive({
   gitDiff: vi.fn(async (_req?: GitDiffRequest): Promise<GitFileDiff> => ({ sessionId: "30", repositoryId: "repo-1", path: "staged.ts", kind: "staged", patch: "", binary: false, truncated: false })),
   gitStage: vi.fn(async () => null),
   gitUnstage: vi.fn(async () => null),
-  gitCommit: vi.fn(async () => ({ oid: "2222222222222222222222222222222222222222", summary: "feat: test" })),
+  gitCommit: vi.fn(async (): Promise<GitCommitResult> => ({ oid: "2".repeat(40), summary: "feat: test" })),
   gitPush: vi.fn(async () => ({ remote: "origin", branch: "main" })),
   gitFetch: vi.fn(async () => ({ remote: "origin" })),
   gitPull: vi.fn(async () => ({ remote: "origin", branch: "main", head: "3333333333333333333333333333333333333333" })),
@@ -279,6 +280,113 @@ test("stages and unstages individual files and renders the commit graph", async 
   expect(wrapper.text()).toContain("Detailed body")
 })
 
+test("commits only the staged part of a partially staged file and blocks duplicate submissions", async () => {
+  const repo = initialStatus.repositories[0]!
+  statusSnapshot.value = {
+    ...initialStatus, workspaceTrusted: true,
+    repositories: [{ ...repo, changes: [
+      { path: "partial.ts", kind: "staged", status: "modified", additions: 1, deletions: 0 },
+      { path: "partial.ts", kind: "unstaged", status: "modified", additions: 2, deletions: 0 },
+      { path: "new.ts", kind: "untracked", status: "untracked", additions: 3, deletions: 0 },
+    ] }],
+  }
+  const gate = deferred<void>()
+  service.gitCommit.mockImplementationOnce(async () => {
+    await gate.promise
+    return { oid: "2".repeat(40), summary: "partial" }
+  })
+  const wrapper = mount(SourceControlPanel, { global: { plugins: [pinia!, i18n] } })
+  unmount = () => wrapper.unmount()
+  await flushPromises()
+
+  for (const kind of ["staged", "unstaged"]) {
+    expect(wrapper.find(`[data-sc-group="${kind}"] [data-sc-file="partial.ts"]`).exists()).toBe(true)
+  }
+  await wrapper.get("[data-sc-commit-input]").setValue("partial")
+  await wrapper.get("form").trigger("submit")
+  await wrapper.get("form").trigger("submit")
+  expect(service.gitStage).not.toHaveBeenCalled()
+  expect(service.gitCommit).toHaveBeenCalledOnce()
+  expect(wrapper.get("[data-sc-commit-submit]").attributes("aria-busy")).toBe("true")
+  const push = wrapper.get<HTMLButtonElement>("[data-sc-push-button]")
+  expect(push.element.disabled).toBe(true)
+  expect(push.attributes("aria-busy")).toBeUndefined()
+  gate.resolve()
+  await flushPromises()
+  expect(push.element.disabled).toBe(false)
+})
+
+test("a merge starting during workspace trust stops implicit staging on the same HEAD", async () => {
+  const repo = { ...initialStatus.repositories[0]!, changes: [initialStatus.repositories[0]!.changes[1]!] }
+  statusSnapshot.value = { ...initialStatus, repositories: [repo] }
+  const trust = deferred<void>()
+  fleet.updateWorkspace.mockImplementationOnce(() => trust.promise)
+  const wrapper = mount(SourceControlPanel, { attachTo: document.body, global: { plugins: [pinia!, i18n] } })
+  unmount = () => wrapper.unmount()
+  await flushPromises()
+  const input = wrapper.get<HTMLTextAreaElement>("[data-sc-commit-input]")
+  await input.setValue("reviewed before merge")
+  await wrapper.get("form").trigger("submit")
+  await flushPromises()
+  document.body.querySelector<HTMLButtonElement>("[data-sc-confirm-trust]")!.click()
+  await flushPromises()
+  expect(fleet.updateWorkspace).toHaveBeenCalledOnce()
+
+  statusSnapshot.value = { ...initialStatus, workspaceTrusted: true, repositories: [{ ...repo, operationState: "merge" }] }
+  await wrapper.get('button[aria-label="Refresh Git changes"]').trigger("click")
+  await flushPromises()
+  trust.resolve()
+  await flushPromises()
+  expect(service.gitStage).not.toHaveBeenCalled()
+  expect(service.gitCommit).not.toHaveBeenCalled()
+  expect(input.element.value).toBe("reviewed before merge")
+  expect(wrapper.get("[data-sc-error]").text()).toMatch(/review/i)
+})
+
+test.each([true, false])("reports a local commit without a confirmed ID (pushAfter=%s)", async pushAfter => {
+  statusSnapshot.value = { ...initialStatus, workspaceTrusted: true }
+  service.gitCommit.mockResolvedValueOnce({ oid: null, summary: "", output: pushAfter ? "commit output" : undefined })
+  const wrapper = mount(SourceControlPanel, { attachTo: document.body, global: { plugins: [pinia!, i18n] } })
+  unmount = () => wrapper.unmount()
+  await flushPromises()
+  const input = wrapper.get<HTMLTextAreaElement>("[data-sc-commit-input]")
+  await input.setValue("saved locally")
+  await input.trigger("keydown", { key: "Enter", ctrlKey: true, shiftKey: pushAfter })
+  await flushPromises()
+  expect(input.element.value).toBe("")
+  expect(service.gitCommit).toHaveBeenCalledOnce()
+  expect(service.gitPush).not.toHaveBeenCalled()
+  if (pushAfter) expect(wrapper.get("[data-sc-error]").text()).toMatch(/committed locally.*not pushed/i)
+  else expect(wrapper.get("[data-sc-output]").text()).toMatch(/committed locally/i)
+})
+
+test("a push that loses trust during dialog exit reopens the prompt and retries only push", async () => {
+  service.gitPush.mockRejectedValueOnce(new Error("GIT_WORKSPACE_UNTRUSTED"))
+  const wrapper = mount(SourceControlPanel, { attachTo: document.body, global: { plugins: [pinia!, i18n] } })
+  unmount = () => wrapper.unmount()
+  await flushPromises()
+  const input = wrapper.get("[data-sc-commit-input]")
+  await input.setValue("commit once")
+  await input.trigger("keydown", { key: "Enter", ctrlKey: true, shiftKey: true })
+  const confirm = () => document.body.querySelector<HTMLButtonElement>("[data-sc-confirm-trust]")!
+  // Let the entrance advance so the first close has an exit animation to reverse.
+  await vi.waitFor(() => expect(Number(confirm().closest<HTMLElement>('[role="dialog"]')?.style.opacity)).toBeGreaterThan(0))
+  confirm().click()
+  await flushPromises()
+  expect(service.gitPush).toHaveBeenCalledOnce()
+  expect(confirm().closest("[inert]")).toBeNull()
+  expect(confirm().disabled).toBe(false)
+  confirm().click()
+  await flushPromises()
+  expect(fleet.updateWorkspace).toHaveBeenCalledTimes(2)
+  expect(service.gitStage).not.toHaveBeenCalled()
+  expect(service.gitCommit).toHaveBeenCalledOnce()
+  expect(service.gitPush).toHaveBeenCalledTimes(2)
+  const push = { sessionId: "30", repositoryId: "repo-1", expectedCheckout: { branch: "main", head: "2".repeat(40) } }
+  expect(service.gitPush).toHaveBeenNthCalledWith(1, push)
+  expect(service.gitPush).toHaveBeenNthCalledWith(2, push)
+})
+
 test("prompts for workspace trust before committing and retries commit after trusting", async () => {
   const wrapper = mount(SourceControlPanel, { attachTo: document.body, global: { plugins: [pinia!, i18n] } })
   unmount = () => wrapper.unmount()
@@ -299,7 +407,7 @@ test("prompts for workspace trust before committing and retries commit after tru
   expect(service.gitCommit).toHaveBeenCalledWith({
     sessionId: "30",
     repositoryId: "repo-1",
-    expectedCheckout: { branch: "main", head: "1".repeat(40) },
+    expectedCheckout: { branch: "main", head: "1".repeat(40), operationState: null },
     message: "feat: add source control",
   })
 })
@@ -629,7 +737,8 @@ function installQuintHarness() {
 
   const assertExpectedCheckout = (expected?: GitCheckout) => {
     if (!expected) return
-    if (expected.branch !== "main" || expected.head !== headOid(daemon.checkout)) {
+    if (expected.branch !== "main" || expected.head !== headOid(daemon.checkout)
+      || (expected.operationState !== undefined && expected.operationState !== (daemon.activeOp ? "merge" : null))) {
       throw new Error("Git checkout changed. Review the current branch and changes before trying again.")
     }
   }
@@ -1190,7 +1299,7 @@ test("isolates merge conflicts, blocks Stage All & Commit while conflicts exist,
   expect(service.gitCommit).toHaveBeenCalledWith({
     sessionId: "30",
     repositoryId: "repo-1",
-    expectedCheckout: { branch: "main", head: "1".repeat(40) },
+    expectedCheckout: { branch: "main", head: "1".repeat(40), operationState: "merge" },
     message: "attempt conflicted commit",
   })
 })
@@ -1278,7 +1387,7 @@ test("trusted workspace session with external checkout and non-Git folder shows 
   expect(service.gitCommit).toHaveBeenCalledWith({
     sessionId: "30",
     repositoryId: "repo-ext",
-    expectedCheckout: { branch: "main", head: "1".repeat(40) },
+    expectedCheckout: { branch: "main", head: "1".repeat(40), operationState: null },
     message: "feat: external checkout commit",
   })
 

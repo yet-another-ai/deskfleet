@@ -132,7 +132,12 @@ export function parseExpectedCheckout(value: unknown): GitCheckout | undefined {
   if (!value || typeof value !== "object" || !("branch" in value) || !("head" in value)
     || (value.branch !== null && typeof value.branch !== "string")
     || (value.head !== null && typeof value.head !== "string")) throw new Error("Invalid expected Git checkout")
-  return { branch: value.branch, head: value.head }
+  const operationState = "operationState" in value ? value.operationState : undefined
+  if (operationState !== undefined && operationState !== null && operationState !== "merge"
+    && operationState !== "rebase" && operationState !== "cherry-pick" && operationState !== "revert") {
+    throw new Error("Invalid expected Git operation")
+  }
+  return { branch: value.branch, head: value.head, operationState }
 }
 
 // Check inside the repository queue. An earlier write can change the tip
@@ -143,7 +148,8 @@ async function checkCheckout(root: string, expected?: GitCheckout): Promise<void
     optionalGitExit1(root, ["symbolic-ref", "--quiet", "HEAD"]),
     optionalGitExit1(root, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]),
   ])
-  if (ref !== (expected.branch === null ? undefined : `refs/heads/${expected.branch}`) || (head ?? null) !== expected.head) {
+  if (ref !== (expected.branch === null ? undefined : `refs/heads/${expected.branch}`) || (head ?? null) !== expected.head
+    || (expected.operationState !== undefined && await detectOperationState(root) !== expected.operationState)) {
     throw new Error("Git checkout changed. Review the current branch and changes before trying again.")
   }
 }
@@ -159,11 +165,11 @@ export class GitOperations {
 
   #serialize<T>(root: string, work: () => Promise<T>): Promise<T> {
     const previous = this.#queues.get(root) ?? Promise.resolve()
-    const next = previous.catch(() => {}).then(work)
-    this.#queues.set(root, next)
-    void next.finally(() => {
+    const next = previous.catch(() => {}).then(work).finally(() => {
       if (this.#queues.get(root) === next) this.#queues.delete(root)
-    }).catch(() => {})
+      this.#inspection.invalidate(root)
+    })
+    this.#queues.set(root, next)
     return next
   }
 
@@ -194,20 +200,16 @@ export class GitOperations {
     if (!request.all && !request.paths?.length) throw new Error("Specify paths or set all=true to stage changes")
     const files = request.all ? undefined : validatePaths(root, request.paths!)
     return this.#serialize(root, async () => {
-      try {
-        await checkCheckout(root, request.expectedCheckout)
-        if (request.all) {
-          await assertNoUnmergedConflicts(root, "staging all changes")
-          await runWrite(root, ["add", "-A"])
-        } else {
-          for (let offset = 0; offset < files!.length; offset += PATH_CHUNK_SIZE) {
-            await runWrite(root, ["add", "--", ...files!.slice(offset, offset + PATH_CHUNK_SIZE)])
-          }
+      await checkCheckout(root, request.expectedCheckout)
+      if (request.all) {
+        await assertNoUnmergedConflicts(root, "staging all changes")
+        await runWrite(root, ["add", "-A"])
+      } else {
+        for (let offset = 0; offset < files!.length; offset += PATH_CHUNK_SIZE) {
+          await runWrite(root, ["add", "--", ...files!.slice(offset, offset + PATH_CHUNK_SIZE)])
         }
-        return null
-      } finally {
-        this.#inspection.invalidate(root)
       }
+      return null
     })
   }
 
@@ -216,23 +218,19 @@ export class GitOperations {
     if (!request.all && !request.paths?.length) throw new Error("Specify paths or set all=true to unstage changes")
     const files = request.all ? undefined : validatePaths(root, request.paths!)
     return this.#serialize(root, async () => {
-      try {
-        await checkCheckout(root, request.expectedCheckout)
-        const hasHead = request.expectedCheckout ? !!request.expectedCheckout.head : Boolean(await resolveCommitRevision(root, "HEAD"))
-        if (request.all) {
-          if (hasHead) await runWrite(root, ["reset", "--"])
-          else await runWrite(root, ["rm", "--cached", "-r", "--ignore-unmatch", "--", "."])
-        } else {
-          for (let offset = 0; offset < files!.length; offset += PATH_CHUNK_SIZE) {
-            const chunk = files!.slice(offset, offset + PATH_CHUNK_SIZE)
-            if (hasHead) await runWrite(root, ["restore", "--staged", "--", ...chunk])
-            else await runWrite(root, ["rm", "--cached", "--ignore-unmatch", "--", ...chunk])
-          }
+      await checkCheckout(root, request.expectedCheckout)
+      const hasHead = request.expectedCheckout ? !!request.expectedCheckout.head : Boolean(await resolveCommitRevision(root, "HEAD"))
+      if (request.all) {
+        if (hasHead) await runWrite(root, ["reset", "--"])
+        else await runWrite(root, ["rm", "--cached", "-r", "--ignore-unmatch", "--", "."])
+      } else {
+        for (let offset = 0; offset < files!.length; offset += PATH_CHUNK_SIZE) {
+          const chunk = files!.slice(offset, offset + PATH_CHUNK_SIZE)
+          if (hasHead) await runWrite(root, ["restore", "--staged", "--", ...chunk])
+          else await runWrite(root, ["rm", "--cached", "--ignore-unmatch", "--", ...chunk])
         }
-        return null
-      } finally {
-        this.#inspection.invalidate(root)
       }
+      return null
     })
   }
 
@@ -245,23 +243,19 @@ export class GitOperations {
     if (!message.trim()) throw new Error("Commit message cannot be empty")
     const root = await this.#resolveRoot(request.repositoryId, sessionDirectories)
     return this.#serialize(root, async () => {
-      try {
-        await checkCheckout(root, request.expectedCheckout)
-        await assertNoUnmergedConflicts(root, "committing")
-        const args = ["commit", ...(request.amend ? ["--amend"] : []), "-F", "-"]
-        const result = await runWrite(root, args, {
-          input: message,
-          allowHooks: policy.allowHooks,
-          timeout: HOOK_TIMEOUT_MS,
-          literalPaths: false,
-        })
-        const info = await tryGitText(root, ["log", "-1", "--format=%H%x00%s"])
-        const [oid = "", summary = ""] = (info ?? "").split("\0")
-        const output = combinedOutput(result)
-        return { oid, summary, ...(output ? { output } : {}) }
-      } finally {
-        this.#inspection.invalidate(root)
-      }
+      await checkCheckout(root, request.expectedCheckout)
+      await assertNoUnmergedConflicts(root, "committing")
+      const args = ["commit", ...(request.amend ? ["--amend"] : []), "-F", "-"]
+      const result = await runWrite(root, args, {
+        input: message,
+        allowHooks: policy.allowHooks,
+        timeout: HOOK_TIMEOUT_MS,
+        literalPaths: false,
+      })
+      const info = await tryGitText(root, ["log", "-1", "--format=%H%x00%s"])
+      const [oid, summary = ""] = info?.split("\0") ?? []
+      const output = combinedOutput(result)
+      return { oid: oid || null, summary, ...(output ? { output } : {}) }
     })
   }
 
@@ -272,93 +266,81 @@ export class GitOperations {
     }
     const root = await this.#resolveRoot(request.repositoryId, sessionDirectories)
     return this.#serialize(root, async () => {
-      try {
-        const branch = request.branch ?? request.expectedCheckout?.branch ?? await tryGitText(root, ["symbolic-ref", "--quiet", "--short", "HEAD"])
-        if (!branch) throw new Error("Cannot push from detached HEAD")
-        if (request.expectedCheckout && branch !== request.expectedCheckout.branch) throw new Error("Push branch differs from expected checkout")
-        if (!isValidBranchName(branch)) throw new Error(`Invalid branch name: ${branch}`)
+      const branch = request.branch ?? request.expectedCheckout?.branch ?? await tryGitText(root, ["symbolic-ref", "--quiet", "--short", "HEAD"])
+      if (!branch) throw new Error("Cannot push from detached HEAD")
+      if (request.expectedCheckout && branch !== request.expectedCheckout.branch) throw new Error("Push branch differs from expected checkout")
+      if (!isValidBranchName(branch)) throw new Error(`Invalid branch name: ${branch}`)
 
-        const { remote, branchConfig } = await this.#resolveRemote(root, branch, request.remote, true)
-        const hasUpstream = Boolean(branchConfig?.remote && branchConfig?.merge)
-        const setUpstream = request.setUpstream ?? !hasUpstream
-        const upstreamTarget = branchConfig?.remote === remote && branchConfig.merge?.startsWith("refs/heads/")
-          ? branchConfig.merge
-          : `refs/heads/${branch}`
-        const refspec = `refs/heads/${branch}:${upstreamTarget}`
-        const args = ["push", ...(setUpstream ? ["-u"] : []), "--", remote, refspec]
-        await checkCheckout(root, request.expectedCheckout)
-        const result = await runWrite(root, args, {
-          allowHooks: policy.allowHooks,
-          timeout: HOOK_TIMEOUT_MS,
-          literalPaths: false,
-        })
-        const output = combinedOutput(result)
-        return { remote, branch, ...(output ? { output } : {}) }
-      } finally {
-        this.#inspection.invalidate(root)
-      }
+      const { remote, branchConfig } = await this.#resolveRemote(root, branch, request.remote, true)
+      const hasUpstream = Boolean(branchConfig?.remote && branchConfig?.merge)
+      const setUpstream = request.setUpstream ?? !hasUpstream
+      const upstreamTarget = branchConfig?.remote === remote && branchConfig.merge?.startsWith("refs/heads/")
+        ? branchConfig.merge
+        : `refs/heads/${branch}`
+      const refspec = `refs/heads/${branch}:${upstreamTarget}`
+      const args = ["push", ...(setUpstream ? ["-u"] : []), "--", remote, refspec]
+      await checkCheckout(root, request.expectedCheckout)
+      const result = await runWrite(root, args, {
+        allowHooks: policy.allowHooks,
+        timeout: HOOK_TIMEOUT_MS,
+        literalPaths: false,
+      })
+      const output = combinedOutput(result)
+      return { remote, branch, ...(output ? { output } : {}) }
     })
   }
 
   async fetch(request: GitFetchRequest, sessionDirectories: string[]): Promise<GitFetchResult> {
     const root = await this.#resolveRoot(request.repositoryId, sessionDirectories)
     return this.#serialize(root, async () => {
-      try {
-        await checkCheckout(root, request.expectedCheckout)
-        const branch = request.expectedCheckout?.branch ?? await tryGitText(root, ["symbolic-ref", "--quiet", "--short", "HEAD"]) ?? null
-        const { remote } = await this.#resolveRemote(root, branch, request.remote, false)
-        const result = await runWrite(root, ["fetch", "--prune", "--", remote], {
-          allowHooks: false,
-          timeout: HOOK_TIMEOUT_MS,
-          literalPaths: false,
-        })
-        const output = combinedOutput(result)
-        return { remote, ...(output ? { output } : {}) }
-      } finally {
-        this.#inspection.invalidate(root)
-      }
+      await checkCheckout(root, request.expectedCheckout)
+      const branch = request.expectedCheckout?.branch ?? await tryGitText(root, ["symbolic-ref", "--quiet", "--short", "HEAD"]) ?? null
+      const { remote } = await this.#resolveRemote(root, branch, request.remote, false)
+      const result = await runWrite(root, ["fetch", "--prune", "--", remote], {
+        allowHooks: false,
+        timeout: HOOK_TIMEOUT_MS,
+        literalPaths: false,
+      })
+      const output = combinedOutput(result)
+      return { remote, ...(output ? { output } : {}) }
     })
   }
 
   async pull(request: GitPullRequest, sessionDirectories: string[]): Promise<GitPullResult> {
     const root = await this.#resolveRoot(request.repositoryId, sessionDirectories)
     return this.#serialize(root, async () => {
-      try {
-        await checkCheckout(root, request.expectedCheckout)
-        const branch = request.expectedCheckout?.branch ?? await tryGitText(root, ["symbolic-ref", "--quiet", "--short", "HEAD"])
-        if (!branch) throw new Error("Cannot pull on detached HEAD")
-        if (!isValidBranchName(branch)) throw new Error(`Invalid branch name: ${branch}`)
-        const activeOperation = await detectOperationState(root)
-        if (activeOperation) throw new Error(`Finish or abort the active Git ${activeOperation} before pulling.`)
+      await checkCheckout(root, request.expectedCheckout)
+      const branch = request.expectedCheckout?.branch ?? await tryGitText(root, ["symbolic-ref", "--quiet", "--short", "HEAD"])
+      if (!branch) throw new Error("Cannot pull on detached HEAD")
+      if (!isValidBranchName(branch)) throw new Error(`Invalid branch name: ${branch}`)
+      const activeOperation = await detectOperationState(root)
+      if (activeOperation) throw new Error(`Finish or abort the active Git ${activeOperation} before pulling.`)
 
-        const { remote, branchConfig } = await this.#resolveRemote(root, branch, request.remote, false)
-        const upstreamBranch = branchConfig?.remote === remote && branchConfig.merge?.startsWith("refs/heads/")
-          ? branchConfig.merge.slice("refs/heads/".length)
-          : request.remote ? branch : undefined
-        if (!upstreamBranch || !isValidBranchName(upstreamBranch)) {
-          throw new Error(`Branch "${branch}" has no upstream tracking branch configured.`)
-        }
-
-        // Run fetch and fast-forward merge as two explicit steps so executeGit
-        // enforces local-remote policy preflight and --no-recurse-submodules.
-        const remoteRef = `refs/remotes/${remote}/${upstreamBranch}`
-        const fetchResult = await runWrite(root, ["fetch", "--", remote, `+refs/heads/${upstreamBranch}:${remoteRef}`], {
-          allowHooks: false,
-          timeout: HOOK_TIMEOUT_MS,
-          literalPaths: false,
-        })
-        await checkCheckout(root, request.expectedCheckout)
-        const mergeResult = await runWrite(root, ["merge", "--ff-only", "--no-overwrite-ignore", remoteRef], {
-          allowHooks: false,
-          timeout: WRITE_TIMEOUT_MS,
-          literalPaths: false,
-        })
-        const head = (await resolveCommitRevision(root, "HEAD")) ?? ""
-        const output = [combinedOutput(fetchResult), combinedOutput(mergeResult)].filter(Boolean).join("\n") || undefined
-        return { remote, branch, head, ...(output ? { output } : {}) }
-      } finally {
-        this.#inspection.invalidate(root)
+      const { remote, branchConfig } = await this.#resolveRemote(root, branch, request.remote, false)
+      const upstreamBranch = branchConfig?.remote === remote && branchConfig.merge?.startsWith("refs/heads/")
+        ? branchConfig.merge.slice("refs/heads/".length)
+        : request.remote ? branch : undefined
+      if (!upstreamBranch || !isValidBranchName(upstreamBranch)) {
+        throw new Error(`Branch "${branch}" has no upstream tracking branch configured.`)
       }
+
+      // Run fetch and fast-forward merge as two explicit steps so executeGit
+      // enforces local-remote policy preflight and --no-recurse-submodules.
+      const remoteRef = `refs/remotes/${remote}/${upstreamBranch}`
+      const fetchResult = await runWrite(root, ["fetch", "--", remote, `+refs/heads/${upstreamBranch}:${remoteRef}`], {
+        allowHooks: false,
+        timeout: HOOK_TIMEOUT_MS,
+        literalPaths: false,
+      })
+      await checkCheckout(root, request.expectedCheckout)
+      const mergeResult = await runWrite(root, ["merge", "--ff-only", "--no-overwrite-ignore", remoteRef], {
+        allowHooks: false,
+        timeout: WRITE_TIMEOUT_MS,
+        literalPaths: false,
+      })
+      const head = (await resolveCommitRevision(root, "HEAD")) ?? ""
+      const output = [combinedOutput(fetchResult), combinedOutput(mergeResult)].filter(Boolean).join("\n") || undefined
+      return { remote, branch, head, ...(output ? { output } : {}) }
     })
   }
 
@@ -370,63 +352,55 @@ export class GitOperations {
       throw new Error("Invalid Git file path")
     }
     return this.#serialize(root, async () => {
-      try {
-        await checkCheckout(root, request.expectedCheckout)
-        const canonicalRoot = await realpath(root)
-        const statusOutput = await executeGit(
-          ["-C", root, "status", "--porcelain=v2", "-z", "--untracked-files=all", "--ignore-submodules=none", "--", filePath],
-          { optionalLocks: false, literalPaths: true, timeout: WRITE_TIMEOUT_MS },
-        )
-        if (isSubmodulePorcelainEntry(statusOutput.stdout, filePath)) {
-          throw new Error("Cannot discard changes in a Git submodule from Source Control.")
-        }
-        const liveFiles = parsePorcelainV2Status(statusOutput.stdout).files
-
-        if (request.kind === "untracked") {
-          const { absolute } = await cleanupEntry(canonicalRoot, filePath)
-          if (!liveFiles.some(item => item.path === filePath && item.kind === "untracked")) {
-            throw new Error("Untracked file changed; refresh the changes list before discarding.")
-          }
-          await unlink(absolute)
-          return null
-        }
-
-        const match = liveFiles.find(item => item.path === filePath && item.kind === "unstaged")
-        if (!match) throw new Error("Unstaged change is no longer present; refresh the changes list.")
-        if (match.status === "conflicted") throw new Error("Cannot discard an unresolved merge conflict.")
-        if (match.status === "added") {
-          const cleaned = await cleanupEntry(canonicalRoot, filePath).catch((error: NodeJS.ErrnoException) => {
-            if (error?.code === "ENOENT") return null
-            throw error
-          })
-          if (cleaned) await unlink(cleaned.absolute)
-          await runWrite(root, ["rm", "--cached", "--ignore-unmatch", "--", filePath], { allowHooks: false })
-          return null
-        }
-        await runWrite(root, ["restore", "--worktree", "--", filePath], { allowHooks: false })
-        return null
-      } finally {
-        this.#inspection.invalidate(root)
+      await checkCheckout(root, request.expectedCheckout)
+      const canonicalRoot = await realpath(root)
+      const statusOutput = await executeGit(
+        ["-C", root, "status", "--porcelain=v2", "-z", "--untracked-files=all", "--ignore-submodules=none", "--", filePath],
+        { optionalLocks: false, literalPaths: true, timeout: WRITE_TIMEOUT_MS },
+      )
+      if (isSubmodulePorcelainEntry(statusOutput.stdout, filePath)) {
+        throw new Error("Cannot discard changes in a Git submodule from Source Control.")
       }
+      const liveFiles = parsePorcelainV2Status(statusOutput.stdout).files
+
+      if (request.kind === "untracked") {
+        const { absolute } = await cleanupEntry(canonicalRoot, filePath)
+        if (!liveFiles.some(item => item.path === filePath && item.kind === "untracked")) {
+          throw new Error("Untracked file changed; refresh the changes list before discarding.")
+        }
+        await unlink(absolute)
+        return null
+      }
+
+      const match = liveFiles.find(item => item.path === filePath && item.kind === "unstaged")
+      if (!match) throw new Error("Unstaged change is no longer present; refresh the changes list.")
+      if (match.status === "conflicted") throw new Error("Cannot discard an unresolved merge conflict.")
+      if (match.status === "added") {
+        const cleaned = await cleanupEntry(canonicalRoot, filePath).catch((error: NodeJS.ErrnoException) => {
+          if (error?.code === "ENOENT") return null
+          throw error
+        })
+        if (cleaned) await unlink(cleaned.absolute)
+        await runWrite(root, ["rm", "--cached", "--ignore-unmatch", "--", filePath], { allowHooks: false })
+        return null
+      }
+      await runWrite(root, ["restore", "--worktree", "--", filePath], { allowHooks: false })
+      return null
     })
   }
 
   async abort(request: GitAbortRequest, sessionDirectories: string[]): Promise<GitAbortResult> {
     const root = await this.#resolveRoot(request.repositoryId, sessionDirectories)
     return this.#serialize(root, async () => {
-      try {
-        await checkCheckout(root, request.expectedCheckout)
-        const operation = await detectOperationState(root)
-        if (!operation) throw new Error("No Git merge, rebase, cherry-pick, or revert is currently in progress.")
-        const result = await runWrite(root, [operation, "--abort"], {
-          allowHooks: false,
-          literalPaths: false,
-        })
-        const output = combinedOutput(result)
-        return { operation, ...(output ? { output } : {}) }
-      } finally {
-        this.#inspection.invalidate(root)
-      }
+      await checkCheckout(root, request.expectedCheckout)
+      const operation = await detectOperationState(root)
+      if (!operation) throw new Error("No Git merge, rebase, cherry-pick, or revert is currently in progress.")
+      const result = await runWrite(root, [operation, "--abort"], {
+        allowHooks: false,
+        literalPaths: false,
+      })
+      const output = combinedOutput(result)
+      return { operation, ...(output ? { output } : {}) }
     })
   }
 }

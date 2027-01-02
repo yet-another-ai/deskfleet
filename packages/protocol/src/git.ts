@@ -105,8 +105,8 @@ export interface GitFileDiff extends GitDiffRequest {
   contextTruncated?: boolean
 }
 
-/** The checkout the user reviewed. Null denotes detached HEAD or an unborn branch. */
-export type GitCheckout = Pick<GitRepositoryStatus, "branch" | "head">
+/** Commit intents also pin the operation, which can change without moving HEAD. */
+export type GitCheckout = Pick<GitRepositoryStatus, "branch" | "head" | "operationState">
 
 interface GitWriteRequest {
   sessionId: string
@@ -127,7 +127,8 @@ export interface GitCommitRequest extends GitWriteRequest {
 }
 
 export interface GitCommitResult {
-  oid: string
+  /** Null if the commit succeeded but Git could not read back its ID. */
+  oid: string | null
   summary: string
   output?: string
 }

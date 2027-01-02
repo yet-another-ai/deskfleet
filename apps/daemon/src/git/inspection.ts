@@ -35,18 +35,25 @@ export const within = (root: string, path: string) => { const rel = relative(roo
 const statuses: Record<string, GitFileStatus> = { M: "modified", A: "added", D: "deleted", R: "renamed", C: "copied", T: "typeChanged", U: "conflicted" }
 const diffOptions = ["--no-ext-diff", "--no-textconv", "--no-color", "--find-renames", "--ignore-submodules=none"]
 
+async function readOperationState(root: string): Promise<GitOperationState | null> {
+  const { gitDirectory } = await inspectGitPolicy(root)
+  // A failed inspection cannot confirm the absence of a pending merge.
+  const exists = (name: string) => stat(join(gitDirectory, name)).then(() => true, (error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return false
+    throw error
+  })
+  if (await exists("MERGE_HEAD")) return "merge"
+  if (await exists("rebase-merge") || await exists("rebase-apply")) return "rebase"
+  if (await exists("CHERRY_PICK_HEAD")) return "cherry-pick"
+  if (await exists("REVERT_HEAD")) return "revert"
+  return null
+}
+
+/** Mutable detector so tests can simulate policy/filesystem failures portably. */
+export const operationStateDetector = { detect: readOperationState }
+
 export async function detectOperationState(root: string): Promise<GitOperationState | null> {
-  try {
-    const { gitDirectory } = await inspectGitPolicy(root)
-    const exists = (name: string) => stat(join(gitDirectory, name)).then(() => true, () => false)
-    if (await exists("MERGE_HEAD")) return "merge"
-    if (await exists("rebase-merge") || await exists("rebase-apply")) return "rebase"
-    if (await exists("CHERRY_PICK_HEAD")) return "cherry-pick"
-    if (await exists("REVERT_HEAD")) return "revert"
-    return null
-  } catch {
-    return null
-  }
+  return operationStateDetector.detect(root)
 }
 
 function parseNameStatus(text: string, truncated = false): GitFileChange[] {
@@ -179,13 +186,28 @@ async function readDiffContext(
 async function inspect(root: string, mode: GitChangesMode = "uncommitted", baseBranch?: string): Promise<GitRepositoryStatus> {
   const result: GitRepositoryStatus = { id: repositoryId(root), root, branch: null, head: null, upstream: null, ahead: 0, behind: 0, operationState: null, changes: [] }
   try {
-    const [status, operationState] = await Promise.all([readStatus(root), detectOperationState(root)])
+    // Keep working-tree status even when merge/rebase detection fails. Write paths still
+    // call detectOperationState directly and fail closed when the operation is unknown.
+    const [statusResult, operationResult] = await Promise.all([
+      readStatus(root).then(
+        value => ({ ok: true as const, value }),
+        error => ({ ok: false as const, error }),
+      ),
+      detectOperationState(root).then(
+        value => ({ ok: true as const, value }),
+        error => ({ ok: false as const, error }),
+      ),
+    ])
+    if (!statusResult.ok) throw statusResult.error
+    const status = statusResult.value
     result.branch = status.branch
     result.head = status.head
     result.upstream = status.upstream
     result.ahead = status.ahead
     result.behind = status.behind
-    result.operationState = operationState
+    let operationWarning: string | undefined
+    if (operationResult.ok) result.operationState = operationResult.value
+    else operationWarning = `Could not determine the active Git operation: ${message(operationResult.error)}`
     const base = mode === "base" ? await resolveBaseRevision(root, status.head, baseBranch) : undefined
     if (mode === "base") result.baseBranch = base?.branch ?? null
 
@@ -218,6 +240,9 @@ async function inspect(root: string, mode: GitChangesMode = "uncommitted", baseB
     } else if (countsTruncated) {
       result.changesIncomplete = false
       result.error = "Some change counts are unavailable because this checkout has too many changes"
+    } else if (operationWarning) {
+      result.changesIncomplete = false
+      result.error = operationWarning
     }
     let untrackedCounts = 0
     for (const change of result.changes) {

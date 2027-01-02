@@ -19,6 +19,7 @@ import { HistorySync } from "../central/history-sync.ts"
 import { canonicalJson } from "./params.ts"
 import { AgentProviders } from "../providers/providers.ts"
 import { DaemonCatalog } from "../machine/catalog.ts"
+import { GitInspection } from "../git/inspection.ts"
 import { GitWatch } from "../git/watch.ts"
 import { AgentChannel } from "./channel.ts"
 import { AgentSessions } from "./sessions.ts"
@@ -1885,6 +1886,30 @@ test("Git reads use the captured Session checkout after Workspace edits and do n
   assert.deepEqual(await f.service.journal.history(f.sessionId, before.session.lastEventSeq), [])
 })
 
+test("Git status uses one trust decision even if Workspace trust changes during inspection", async t => {
+  const f = await setup(t)
+  const actor = { ...f.actor, deviceId: "browser" }
+  const params = { sessionId: f.sessionId }
+  const setTrust = (trusted: boolean) => f.catalog.native.updateWorkspace(f.create.workspaceId, "Fixture", [{ path: f.repository }], trusted)
+  await setTrust(true)
+  const status = GitInspection.prototype.status
+  t.mock.method(GitInspection.prototype, "status", async function (this: GitInspection, ...args: Parameters<typeof status>) {
+    const result = await status.apply(this, args)
+    await setTrust(false)
+    return result
+  }, { times: 1 })
+
+  const before = await f.service.handle("_deskfleet/git/status", params, actor) as GitStatusSnapshot
+  assert.equal(before.workspaceTrusted, true)
+  assert.equal(before.repositories[0]!.hooksTrusted, true)
+  await assert.rejects(f.service.handle("_deskfleet/git/commit", {
+    ...params, repositoryId: before.repositories[0]!.id, message: "blocked",
+  }, actor), /GIT_WORKSPACE_UNTRUSTED/u)
+  const after = await f.service.handle("_deskfleet/git/status", params, actor) as GitStatusSnapshot
+  assert.equal(after.workspaceTrusted, false)
+  assert.equal(after.repositories[0]!.hooksTrusted, false)
+})
+
 test("Git write and log RPCs enforce user authentication and workspace trust", async t => {
   const f = await setup(t)
   const actor: AgentActor = { ...f.actor, deviceId: "browser" }
@@ -1921,7 +1946,16 @@ test("Git write and log RPCs enforce user authentication and workspace trust", a
   const trustedStatus = await f.service.handle("_deskfleet/git/status", { sessionId: f.sessionId, force: true }, actor) as GitStatusSnapshot
   assert.equal(trustedStatus.workspaceTrusted, true)
 
-  const commit = await f.service.handle("_deskfleet/git/commit", { sessionId: f.sessionId, repositoryId, message: "feat: committed from session" }, actor) as { oid: string; summary: string }
+  const { branch, head } = trustedStatus.repositories[0]!
+  const commitRequest = { sessionId: f.sessionId, repositoryId, message: "feat: committed from session" }
+  for (const [operationState, error] of [["unknown", /Invalid expected Git operation/u], ["merge", /checkout changed/u]] as const) {
+    await assert.rejects(f.service.handle("_deskfleet/git/commit", {
+      ...commitRequest, expectedCheckout: { branch, head, operationState },
+    }, actor), error)
+  }
+  const commit = await f.service.handle("_deskfleet/git/commit", {
+    ...commitRequest, expectedCheckout: { branch, head, operationState: null },
+  }, actor) as { oid: string; summary: string }
   assert.equal(commit.summary, "feat: committed from session")
 
   const log = await f.service.handle("_deskfleet/git/log", { sessionId: f.sessionId, repositoryId, limit: 10 }, actor) as { commits: { oid: string; subject: string }[] }
