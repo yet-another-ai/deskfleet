@@ -242,6 +242,14 @@ function discardShare(): void {
   void incomingShare?.discard(props.share.id).catch(() => {})
 }
 
+function resetShare(): void {
+  discardShare()
+  dismiss()
+}
+const stopAccount = account.central.onEvent(event => {
+  if (event.type === "accountChanged") resetShare()
+})
+
 function settle(): void {
   unsubscribeTransfers?.()
   if (settled) return
@@ -267,19 +275,20 @@ function applyTransfers(next: FileTransfer[]): void {
 async function syncTransfersSnapshot(): Promise<void> {
   const seq = transferSeq
   const snapshot = await filesApi.transfers()
-  if (!disposed && seq === transferSeq) applyTransfers(snapshot)
+  if (!settled && seq === transferSeq) applyTransfers(snapshot)
 }
 
 async function sendMachine(): Promise<void> {
   const currentTarget = target.value
-  if (!currentTarget || !canSend.value) return
+  if (settled || !currentTarget || !canSend.value) return
   pending.value = true
   enqueueFailed.value = false
   error.value = undefined
   machineNameForTransfer.value = machine.value?.name ?? ""
   screen.value = "sending"
   unsubscribeTransfers?.()
-  unsubscribeTransfers = filesApi.onChanged(applyTransfers)
+  // The queue retains even failed and cancelled jobs until its owner resets.
+  unsubscribeTransfers = filesApi.onChanged(next => next.length ? applyTransfers(next) : resetShare())
   try {
     for (const file of props.share.files) {
       const id = await filesApi.enqueue({
@@ -287,13 +296,13 @@ async function sendMachine(): Promise<void> {
         destination: { target: { ...currentTarget }, path: destinationPath.value },
         kind: "file",
       })
-      if (disposed) return
+      if (settled) return
       jobIds.value = [...jobIds.value, id]
     }
     await syncTransfersSnapshot()
   } catch (reason) {
     enqueueFailed.value = true
-    if (!disposed) {
+    if (!settled) {
       error.value = reason
       try { await syncTransfersSnapshot() } catch { /* Best-effort snapshot after partial enqueue */ }
     }
@@ -312,11 +321,12 @@ async function runTransferAction(action: () => Promise<void>): Promise<void> {
 
 async function sendSession(): Promise<void> {
   const selected = selectedSession.value
-  if (!selected || !canSend.value) return
+  if (settled || !selected || !canSend.value) return
   pending.value = true
   error.value = undefined
   try {
     if (account.teamId.value !== teamId.value) await account.selectTeam(teamId.value)
+    if (settled) return
     if (account.teamId.value !== teamId.value || !account.machines.value.some(item => item.id === selected.machineId && item.teamId === teamId.value)) {
       throw new Error(account.notice.value || t("share.unavailable"))
     }
@@ -356,6 +366,7 @@ function closed(): void {
 }
 
 onBeforeUnmount(() => {
+  stopAccount()
   settle()
   disposed = true
 })

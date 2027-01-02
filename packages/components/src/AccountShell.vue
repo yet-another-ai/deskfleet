@@ -209,29 +209,41 @@ if (props.host.onboarding) void loadOnboarding()
 const incomingShare = useOptionalPluginService(incomingShareApiKey)
 const activeIncomingShare = ref<IncomingShare | undefined>()
 let readingIncomingShare = false
-let shellDisposed = false
-onBeforeUnmount(() => { shellDisposed = true })
+let shareOwner: { serverUrl: string; userId: string } | undefined
 async function pullIncomingShare(): Promise<void> {
-  if (!incomingShare || shellDisposed || readingIncomingShare || activeIncomingShare.value || !ready.value || !account.value.user || onboarding.value?.step !== "complete") return
+  const owner = shareOwner
+  if (!incomingShare || !owner || readingIncomingShare || activeIncomingShare.value || !ready.value || onboarding.value?.step !== "complete") return
   readingIncomingShare = true
   try {
     const share = await incomingShare.takePending()
     if (!share) return
-    if (shellDisposed) {
+    if (owner !== shareOwner) {
       await incomingShare.discard(share.id).catch(() => {})
       return
     }
-    if (!activeIncomingShare.value) activeIncomingShare.value = share
+    activeIncomingShare.value = share
   } catch (reason) {
     console.error("Could not read incoming share", reason)
   } finally {
     readingIncomingShare = false
+    if (owner !== shareOwner) void pullIncomingShare()
   }
 }
 if (incomingShare) {
+  // Invalidate an outstanding take immediately, even if the same user signs back in.
+  const stopAccount = session.central.onEvent(event => {
+    if (event.type === "accountChanged") shareOwner = undefined
+  })
   const stopIncomingShare = incomingShare.onPending(() => { void pullIncomingShare() })
-  onBeforeUnmount(stopIncomingShare)
-  watch([ready, account, onboarding], () => { void pullIncomingShare() }, { immediate: true })
+  onBeforeUnmount(() => { shareOwner = undefined; stopAccount(); stopIncomingShare() })
+  watch(account, ({ serverUrl, user }) => {
+    if (!user) shareOwner = undefined
+    else if (shareOwner?.serverUrl !== serverUrl || shareOwner.userId !== user.id) {
+      shareOwner = { serverUrl, userId: user.id }
+    }
+    void pullIncomingShare()
+  }, { immediate: true, flush: "sync" })
+  watch([ready, onboarding], () => { void pullIncomingShare() })
 }
 function closeIncomingShare(): void {
   activeIncomingShare.value = undefined

@@ -22,6 +22,10 @@ const share: IncomingShare = {
   createdAt: "2026-12-17T10:00:00.000Z",
   files: [{ id: "file-1", name: "report.pdf", size: 12, mimeType: "application/pdf", path: "/@shared/share-1/report.pdf" }],
 }
+const twoFiles: IncomingShare = {
+  ...share,
+  files: [...share.files, { id: "file-2", name: "second.pdf", size: 8, mimeType: "application/pdf", path: "/@shared/share-1/second.pdf" }],
+}
 
 let session: AccountSession | undefined
 let wrapper: ReturnType<typeof mount> | undefined
@@ -178,7 +182,7 @@ test("mobile stays closable when enqueue fails partway through", async () => {
   let count = 0
   await setup({
     mobile: true,
-    share: { ...share, files: [share.files[0]!, { id: "file-2", name: "second.pdf", size: 8, mimeType: "application/pdf", path: "/@shared/share-1/second.pdf" }] },
+    share: twoFiles,
     enqueueImpl: async () => { if (++count === 1) return "task-1"; throw new Error("Queue rejected") },
   })
   document.querySelector<HTMLButtonElement>('[data-share-feature="machine"]')!.click()
@@ -186,6 +190,40 @@ test("mobile stays closable when enqueue fails partway through", async () => {
   document.querySelector<HTMLButtonElement>("[data-share-send-mobile]")!.click()
   await vi.waitFor(() => expect(document.body.textContent).toContain("Queue rejected"))
   expect(document.querySelector("[data-share-close]")).toBeTruthy()
+})
+
+test("account reset dismisses a mobile share and does not enqueue the next file on the new account", async () => {
+  const first = Promise.withResolvers<string>()
+  const { fake, files, discard, emitTransfers } = await setup({
+    mobile: true, share: twoFiles, enqueueImpl: () => first.promise,
+  })
+  document.querySelector<HTMLButtonElement>('[data-share-feature="machine"]')!.click()
+  await vi.waitFor(() => expect(document.querySelector("[data-share-path]")).toBeTruthy())
+  document.querySelector<HTMLButtonElement>("[data-share-send-mobile]")!.click()
+  await vi.waitFor(() => expect(files.enqueue).toHaveBeenCalledOnce())
+  emitTransfers([transfer("transferring")])
+  fake.emit({ type: "accountChanged" })
+  first.resolve("task-1")
+  await flushPromises()
+  expect(files.enqueue).toHaveBeenCalledOnce()
+  await vi.waitFor(() => expect(wrapper?.emitted("close")).toHaveLength(1))
+  wrapper?.unmount()
+  wrapper = undefined
+  expect(discard).toHaveBeenCalledExactlyOnceWith(share.id)
+})
+
+test("resetting the queue after enqueue releases a mobile share even if the sheet cannot be closed manually", async () => {
+  const { files, discard, emitTransfers } = await setup({ mobile: true })
+  document.querySelector<HTMLButtonElement>('[data-share-feature="machine"]')!.click()
+  await vi.waitFor(() => expect(document.querySelector("[data-share-path]")).toBeTruthy())
+  document.querySelector<HTMLButtonElement>("[data-share-send-mobile]")!.click()
+  await vi.waitFor(() => expect(files.transfers).toHaveBeenCalledOnce())
+  emitTransfers([transfer("transferring")])
+  await vi.waitFor(() => expect(document.querySelector("[data-transfer-id]")).toBeTruthy())
+  expect(document.querySelector("[data-share-close]")).toBeNull()
+  emitTransfers([])
+  await vi.waitFor(() => expect(wrapper?.emitted("close")).toHaveLength(1))
+  expect(discard).toHaveBeenCalledExactlyOnceWith(share.id)
 })
 
 test("switching teams reloads machines and default folder", async () => {
