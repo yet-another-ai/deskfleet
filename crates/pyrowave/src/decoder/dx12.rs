@@ -40,10 +40,13 @@ impl PyroWaveDecoder {
             ));
         }
         // SAFETY: the guard is used only to retain the DX12 device.
-        let raw = unsafe { device.as_hal::<Dx12>() }
-            .ok_or(PyroWaveError::ExternalHandle("renderer requires DX12"))?
-            .raw_device()
-            .clone();
+        let raw = {
+            let hal = unsafe { device.as_hal::<Dx12>() }
+                .ok_or(PyroWaveError::ExternalHandle("renderer requires DX12"))?;
+            // SAFETY: wgpu-hal 31's ID3D12Device is the same COM object as
+            // `windows` 0.101; only the crate version differs.
+            unsafe { crate::device::renderer::com_from_hal(hal.raw_device()) }
+        };
         let luid = crate::device::renderer::dx12_luid(&raw);
         let (cw, ch) = match self.config.chroma {
             ChromaSubsampling::Yuv420 => (width / 2, height / 2),
@@ -85,11 +88,13 @@ impl PyroWaveDecoder {
                 // SAFETY: dedicated 2D R8 resource on the given device. The producer
                 // released it to COMMON and waited for all writes. On DX12 the PRESENT
                 // state maps to COMMON. wgpu owns the COM reference through rendering.
+                // `com_into_hal` retargets the same ID3D12Resource IUnknown* to
+                // wgpu-hal's `windows` 0.62 wrapper.
                 unsafe {
                     // wgpu 31+: optional drop callback notifies when wgpu releases the
                     // shared COM ref; the producer already waited on GENERAL → COMMON.
                     let texture = hal::dx12::Device::texture_from_raw(
-                        resource,
+                        crate::device::renderer::com_into_hal(resource),
                         desc.format,
                         desc.dimension,
                         desc.size,

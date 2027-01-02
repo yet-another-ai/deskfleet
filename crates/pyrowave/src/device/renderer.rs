@@ -25,7 +25,10 @@ impl Device {
             #[cfg(windows)]
             // SAFETY: read only the LUID of the retained renderer adapter.
             if let Some(hal) = unsafe { renderer.as_hal::<wgpu::hal::api::Dx12>() } {
-                let luid = dx12_luid(hal.raw_device());
+                // SAFETY: wgpu-hal 31's DX12 device is the same ID3D12Device COM
+                // object as `windows` 0.101; only the crate version differs.
+                let device = unsafe { com_from_hal(hal.raw_device()) };
+                let luid = dx12_luid(&device);
                 return Self::vulkan_device(None, None, Some(pyrowave_sys::pyrowave_luid { luid }));
             }
             // SAFETY: read the renderer adapter's immutable physical identifiers.
@@ -78,4 +81,59 @@ pub(crate) fn dx12_luid(device: &windows::Win32::Graphics::Direct3D12::ID3D12Dev
     luid[..4].copy_from_slice(&id.LowPart.to_le_bytes());
     luid[4..].copy_from_slice(&id.HighPart.to_le_bytes());
     luid
+}
+
+/// Clone a wgpu-hal (`windows` 0.62) COM wrapper as this crate's `windows` 0.101 type.
+///
+/// # Safety
+/// `hal` must be a `#[repr(transparent)]` COM wrapper over an `IUnknown*` for the
+/// same interface as `To`. Both wrappers must `Drop` by calling `Release`.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+pub(crate) unsafe fn com_from_hal<From, To>(hal: &From) -> To
+where
+    To: windows::core::Interface,
+{
+    use std::ffi::c_void;
+    use std::mem::{align_of, size_of};
+    use windows::core::Interface;
+
+    const {
+        assert!(size_of::<From>() == size_of::<*mut c_void>());
+        assert!(align_of::<From>() == align_of::<*mut c_void>());
+    }
+    // SAFETY: `From` is a pointer-sized COM wrapper; this reads the `IUnknown*`.
+    let raw = unsafe { std::ptr::from_ref(hal).cast::<*mut c_void>().read() };
+    // SAFETY: `raw` is the live COM pointer stored in `hal`. `clone` AddRefs so
+    // the returned wrapper owns an independent reference.
+    unsafe {
+        To::from_raw_borrowed(&raw)
+            .expect("wgpu-hal DX12 COM pointer is non-null")
+            .clone()
+    }
+}
+
+/// Move a `windows` 0.101 COM wrapper into wgpu-hal's `windows` 0.62 type.
+///
+/// # Safety
+/// `To` must be a `#[repr(transparent)]` COM wrapper over the same `IUnknown*`
+/// interface as `From`, and must `Drop` by calling `Release`.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+pub(crate) unsafe fn com_into_hal<From, To>(from: From) -> To
+where
+    From: windows::core::Interface,
+{
+    use std::ffi::c_void;
+    use std::mem::{align_of, size_of};
+    use windows::core::Interface;
+
+    const {
+        assert!(size_of::<To>() == size_of::<*mut c_void>());
+        assert!(align_of::<To>() == align_of::<*mut c_void>());
+    }
+    let raw = from.into_raw();
+    // SAFETY: `To` is a transparent COM pointer wrapper; `from` transferred
+    // ownership of `raw` without `Release`.
+    unsafe { std::ptr::from_ref(&raw).cast::<To>().read() }
 }
