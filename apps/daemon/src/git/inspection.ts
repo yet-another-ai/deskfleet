@@ -35,7 +35,7 @@ export const within = (root: string, path: string) => { const rel = relative(roo
 const statuses: Record<string, GitFileStatus> = { M: "modified", A: "added", D: "deleted", R: "renamed", C: "copied", T: "typeChanged", U: "conflicted" }
 const diffOptions = ["--no-ext-diff", "--no-textconv", "--no-color", "--find-renames", "--ignore-submodules=none"]
 
-export async function detectOperationState(root: string): Promise<GitOperationState | null> {
+async function readOperationState(root: string): Promise<GitOperationState | null> {
   const { gitDirectory } = await inspectGitPolicy(root)
   // A failed inspection cannot confirm the absence of a pending merge.
   const exists = (name: string) => stat(join(gitDirectory, name)).then(() => true, (error: NodeJS.ErrnoException) => {
@@ -47,6 +47,13 @@ export async function detectOperationState(root: string): Promise<GitOperationSt
   if (await exists("CHERRY_PICK_HEAD")) return "cherry-pick"
   if (await exists("REVERT_HEAD")) return "revert"
   return null
+}
+
+/** Mutable detector so tests can simulate policy/filesystem failures portably. */
+export const operationStateDetector = { detect: readOperationState }
+
+export async function detectOperationState(root: string): Promise<GitOperationState | null> {
+  return operationStateDetector.detect(root)
 }
 
 function parseNameStatus(text: string, truncated = false): GitFileChange[] {

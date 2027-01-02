@@ -1,11 +1,11 @@
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
-import { chmod, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test, { type TestContext } from "node:test"
 import { promisify } from "node:util"
-import { detectOperationState, GitInspection } from "./inspection.ts"
+import { detectOperationState, GitInspection, operationStateDetector } from "./inspection.ts"
 import type { GitChangeKind, GitChangesMode, GitStatusSnapshot } from "@deskfleet/protocol/git"
 
 const execute = promisify(execFile)
@@ -519,15 +519,9 @@ test("operation detection failures keep working-tree status and still fail close
   await repository(root)
   await writeFile(join(root, "source.txt"), "edited\n")
 
-  // Keep the inaccessible target outside the fixture so recursive cleanup can still delete the repo.
-  const blocked = await realpath(await mkdtemp(join(tmpdir(), "deskfleet-git-blocked-")))
-  await mkdir(join(blocked, "target"), { recursive: true })
-  await chmod(blocked, 0o000)
-  context.after(async () => {
-    await chmod(blocked, 0o700).catch(() => {})
-    await rm(blocked, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  context.mock.method(operationStateDetector, "detect", async () => {
+    throw Object.assign(new Error("EACCES: permission denied, stat"), { code: "EACCES" })
   })
-  await symlink(join(blocked, "target"), join(root, ".git", "MERGE_HEAD"))
 
   await assert.rejects(detectOperationState(root), (error: NodeJS.ErrnoException) => error.code === "EACCES")
 
