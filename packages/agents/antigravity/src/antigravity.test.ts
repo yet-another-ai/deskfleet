@@ -20,7 +20,7 @@ function stubConnection(
   }
 }
 
-test("wrapAntigravityConnection bridges active-turn steering, merges usage, and reports inactive when idle", async () => {
+test("wrapAntigravityConnection bridges active-turn steering and reports inactive when idle", async () => {
   const sessionId = "session-steer"
   const msg = (text: string): PromptRequest => ({ sessionId, prompt: [{ type: "text", text }] })
   const received: string[] = []
@@ -45,48 +45,16 @@ test("wrapAntigravityConnection bridges active-turn steering, merges usage, and 
   }
 
   assert.deepEqual(await conn.steer(msg("second"), "d1"), { outcome: "injected" })
-  resolvers.shift()!({
-    stopReason: "cancelled",
-    usage: {
-      inputTokens: 10,
-      outputTokens: 5,
-      totalTokens: 15,
-      cachedReadTokens: 4,
-    },
-  })
+  resolvers.shift()!({ stopReason: "cancelled" })
   await delay(5)
 
   assert.deepEqual(await conn.steer(msg("third"), "d2"), { outcome: "injected" })
-  resolvers.shift()!({
-    stopReason: "cancelled",
-    usage: {
-      inputTokens: 8,
-      outputTokens: 2,
-      totalTokens: 10,
-      thoughtTokens: 3,
-    },
-  })
-  resolvers.shift()!({
-    stopReason: "end_turn",
-    usage: {
-      inputTokens: 12,
-      outputTokens: 3,
-      totalTokens: 15,
-      cachedReadTokens: 6,
-      thoughtTokens: 7,
-    },
-  })
+  resolvers.shift()!({ stopReason: "cancelled" })
+  resolvers.shift()!({ stopReason: "end_turn" })
 
   const res = await turn
   assert.equal(res.stopReason, "end_turn")
-  assert.deepEqual(res.usage, {
-    inputTokens: 30,
-    outputTokens: 10,
-    totalTokens: 40,
-    cachedReadTokens: 10,
-    cachedWriteTokens: undefined,
-    thoughtTokens: 10,
-  })
+  assert.equal("usage" in res, false)
   assert.deepEqual(await conn.steer(msg("late"), "d3"), { outcome: "inactive" })
   assert.deepEqual(received, ["first", "second", "third"])
 })

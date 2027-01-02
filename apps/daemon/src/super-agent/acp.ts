@@ -74,11 +74,15 @@ export function acpCoordinatorModel(instance: Instance): SuperDecisionModel {
     let output = ""
     let bytes = 0
     let usage: SuperCoordinatorUsage | undefined
+    let tokenTotal = 0
     const seenSemanticIds = new Set<string>()
     return withRoutingSession(instance, signal, ({ sessionId, update }) => {
       if (sessionId !== root) return
       if (update.sessionUpdate === "usage_update" && update.used > 0) {
         usage = { used: update.used, ...(update.size > 0 && { size: update.size }) }
+      }
+      if (update.sessionUpdate === "token_usage" && update.usage.totalTokens > 0) {
+        tokenTotal += update.usage.totalTokens
       }
       if (update.sessionUpdate !== "agent_message_chunk" || update.content.type !== "text") return
       const text = update.content.text
@@ -129,7 +133,7 @@ export function acpCoordinatorModel(instance: Instance): SuperDecisionModel {
       let decision: unknown
       try { decision = JSON.parse(json) }
       catch { throw new Error("The selected routing agent did not return a JSON decision") }
-      settings?.onUsage?.(usage ?? (turn.usage && turn.usage.totalTokens > 0 ? { used: turn.usage.totalTokens } : undefined))
+      settings?.onUsage?.(usage ?? (tokenTotal > 0 ? { used: tokenTotal } : undefined))
       return decision
     })
   }

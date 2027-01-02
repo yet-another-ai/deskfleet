@@ -176,6 +176,15 @@ export type DaemonEvent =
   | { kind: "localChannelMessage"; peerId: string; sequence: number; data: string; isString: boolean }
   | { kind: "localChannelClosed"; peerId: string; error?: string }
 
+export const DEFAULT_SHUTDOWN_CONTINUE_PROMPT = "The previous turn was interrupted because DeskFleet exited. Please continue."
+
+export interface ShutdownParams {
+  /** Interrupt running agent sessions and queue a system backlog input so they resume on next start. */
+  autoContinue?: boolean
+  /** Custom continuation prompt written to the system backlog when `autoContinue` is true. */
+  continuePrompt?: string
+}
+
 /** Host setup and authenticated local channel claims. Team resources require a registration. */
 export interface ControlMethods {
   permissionsRefresh: { params: Record<string, never>; result: DesktopPermissionsState }
@@ -194,7 +203,7 @@ export interface ControlMethods {
   localAck: { params: { peerId: string; sequence: number }; result: null }
   localClose: { params: { peerId: string }; result: null }
   hello: { params: { token: string }; result: LocalDaemonInfo }
-  shutdown: { params: Record<string, never>; result: null }
+  shutdown: { params: ShutdownParams; result: null }
   /** Emergency stop: close every active remote desktop peer and return the stopped count. */
   desktopDisconnect: { params: Record<string, never>; result: number }
   capabilities: { params: { preview?: boolean }; result: DesktopCapabilities }
@@ -225,6 +234,8 @@ export type ControlMessage =
 export interface DaemonDiscovery {
   endpoint: string
   token: string
+  /** Process ID of the daemon host (standalone daemon or embedding desktop process). */
+  pid?: number
 }
 
 /** Maximum serialized discovery request size, including framing. */

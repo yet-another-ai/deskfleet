@@ -4,6 +4,7 @@ import { mountPlugin, startPluginContainers, type PluginBoundary, type PluginDef
 import { TaskNotificationMonitor } from "@deskfleet/client/task-notification-monitor"
 import type { UpdateState } from "@deskfleet/client/updates"
 import { setKeepAwake as nativeSetKeepAwake } from "@deskfleet/native"
+import type { ShutdownParams } from "@deskfleet/protocol/control"
 import { app, nativeTheme, powerSaveBlocker, type BrowserWindow, type PowerSaveBlocker } from "electron"
 import {
   createContainer, createNoopLogger, dispose, peek, provide, resolve, start, stop,
@@ -85,6 +86,7 @@ export interface DesktopCoreContainerOptions {
   readonly privacyScreenHost?: PrivacyScreenHost
   readonly auvPath?: string | Promise<string>
   readonly localAgentRuntime?: LocalAgentRuntime
+  readonly onExternalShutdown?: (params: ShutdownParams) => void
   readonly plugins?: readonly PluginDefinition[]
   readonly logger?: Logger
 }
@@ -170,7 +172,12 @@ export function createDesktopCoreContainer(options: DesktopCoreContainerOptions)
     build({ dependsOn, on }) {
       const ctrl = new LocalAgentController(
         dependsOn.preferences,
-        options.localAgentRuntime ?? createLocalAgentRuntime({ directory: daemonDirectory, workspaceDirectory, auvPath: dependsOn.auvBinary }),
+        options.localAgentRuntime ?? createLocalAgentRuntime({
+          directory: daemonDirectory,
+          workspaceDirectory,
+          auvPath: dependsOn.auvBinary,
+          onExternalShutdown: options.onExternalShutdown ?? (() => options.lifecycle.quit()),
+        }),
         state => publishLocalAgentState(state, dependsOn.mainIpc),
         active => dependsOn.privacyScreen.setRemoteDesktopActive(active > 0),
       )

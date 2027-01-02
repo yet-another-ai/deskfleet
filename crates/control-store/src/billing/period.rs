@@ -78,16 +78,20 @@ mod tests {
     }
 
     #[test]
-    fn month_end_future_anchor_keeps_period_end_on_that_day() {
-        // Dec 31 and Mar 31 do not round-trip through sub-month then add-month.
-        // Anchoring on the upcoming boundary itself still ends the open period there.
+    fn upcoming_month_end_boundary_stays_when_used_as_anchor() {
+        // Calendar month subtraction is not a round trip on month-end days, so
+        // callers that need a period ending soon must use that boundary as the
+        // period_anchor rather than anchoring on boundary - 1 month.
+        let boundary = ms("2026-12-31T13:50:53Z");
+        let now = ms("2026-12-31T13:50:43Z");
         assert_eq!(
-            period_at(ms("2026-12-31T07:00:10Z"), ms("2026-12-31T07:00:00Z")),
-            (ms("2026-11-30T07:00:10Z"), ms("2026-12-31T07:00:10Z"))
+            period_at(boundary, now),
+            (ms("2026-11-30T13:50:53Z"), boundary)
         );
+        let clamped = ms("2026-11-30T13:50:53Z");
         assert_eq!(
-            period_at(ms("2027-03-31T12:00:10Z"), ms("2027-03-31T12:00:00Z")),
-            (ms("2027-02-28T12:00:10Z"), ms("2027-03-31T12:00:10Z"))
+            period_at(clamped, now),
+            (ms("2026-12-30T13:50:53Z"), ms("2027-01-30T13:50:53Z"))
         );
     }
 }

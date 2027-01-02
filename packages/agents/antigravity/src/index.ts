@@ -1,25 +1,12 @@
 import { mkdir, writeFile } from "node:fs/promises"
 import { basename, join } from "node:path"
-import type { ForkSessionRequest, InitializeResponse, NewSessionRequest, PromptResponse, ResumeSessionRequest, Usage } from "@agentclientprotocol/sdk/unstable"
+import type { ForkSessionRequest, InitializeResponse, NewSessionRequest, PromptResponse, ResumeSessionRequest } from "@agentclientprotocol/sdk/unstable"
 import {
   clampQuota, connectAcpProcess, jsonVersionParser, cliLogin, launchProviderCommand, resolveBashScriptInstaller,
   resolvePowerShellScriptInstaller, runUsageJsonCommand, supportsAutoInstallPlatform,
   UNSUPPORTED_INSTALL_PLATFORM_MESSAGE,
   type AgentConnection, type AgentProvider, type AgentProviderPlugin, type AgentQuotaItem,
 } from "@deskfleet/agent-core"
-
-function mergeUsage(a?: Usage | null, b?: Usage | null): Usage | undefined {
-  if (!a || !b) return a ?? b ?? undefined
-  const add = (x?: number | null, y?: number | null) => (x != null || y != null ? (x ?? 0) + (y ?? 0) : undefined)
-  return {
-    inputTokens: a.inputTokens + b.inputTokens,
-    outputTokens: a.outputTokens + b.outputTokens,
-    totalTokens: a.totalTokens + b.totalTokens,
-    cachedReadTokens: add(a.cachedReadTokens, b.cachedReadTokens),
-    cachedWriteTokens: add(a.cachedWriteTokens, b.cachedWriteTokens),
-    thoughtTokens: add(a.thoughtTokens, b.thoughtTokens),
-  }
-}
 
 interface Turn {
   steered: Promise<PromptResponse>[]
@@ -59,9 +46,10 @@ function withAntigravitySystemPrompt<T extends NewSessionRequest | ResumeSession
 }
 
 /**
- * Bridges turn steering for `agy acp` by chaining active `session/prompt` legs
- * and merging usage, and maps appended system prompts to Antigravity's `_meta`
- * extension when supported.
+ * Bridges turn steering for `agy acp` by chaining active `session/prompt` legs,
+ * and maps appended system prompts to Antigravity's `_meta` extension when
+ * supported. Token counts arrive as `session/update` `token_usage` on the
+ * underlying connection; PromptResponse no longer carries usage.
  */
 export function wrapAntigravityConnection(
   connection: AgentConnection,
@@ -113,12 +101,10 @@ export function wrapAntigravityConnection(
       }
 
       let stopReason: PromptResponse["stopReason"] = "end_turn"
-      let usage: Usage | undefined
       try {
         let next: Promise<PromptResponse> | undefined = connection.prompt(params)
         while (next) {
           const res = await next
-          usage = mergeUsage(usage, res.usage)
           stopReason = res.stopReason
           next = turn.steered.shift()
         }
@@ -131,7 +117,6 @@ export function wrapAntigravityConnection(
 
       return {
         stopReason: turn.cancelled ? "cancelled" : stopReason,
-        ...(usage ? { usage } : {}),
       }
     },
     async steer(params) {

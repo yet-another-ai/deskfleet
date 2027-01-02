@@ -71,7 +71,7 @@ test("loads the exact off-window hit, returns to the tail, then updates live mat
     view.events = view.hasLater ? earlier : latest
     return true
   })
-  const pane = await mountPane([], "30", { view, store: { pageHistory, scanHistory, finishPrint: vi.fn() } })
+  const pane = await mountPane([], "30", { view, store: { pageHistory, scanHistory } })
   ctrlF(); await flushPromises()
   const bar = pane.get("[data-session-search-bar]")
   const input = bar.get("input")
@@ -114,7 +114,7 @@ test.each(["close", "reverse", "retry"])("search page navigation respects reader
     return true
   })
   const pane = await mountPane([], "30", { view, store: {
-    pageHistory, finishPrint: vi.fn(), scanHistory: async (_, visit) => { visit([agentEvent(1, "input", hit)]) },
+    pageHistory, scanHistory: async (_, visit) => { visit([agentEvent(1, "input", hit)]) },
   } })
   ctrlF(); await flushPromises()
   const input = pane.get("[data-session-search-bar] input")
@@ -154,7 +154,7 @@ test("a cached preview waits for the authoritative suffix before restoring the r
     bottom: false, top: 230, anchor: { row: "input-40", seq: "2", offset: -17 },
   }
   await mountPane([], "30", { view, store: {
-    pageHistory, finishPrint: vi.fn(), scanHistory: vi.fn(),
+    pageHistory, scanHistory: vi.fn(),
   } })
   expect(pageHistory).not.toHaveBeenCalled()
   view.historySeq = "40"
@@ -174,7 +174,7 @@ async function shortHistory() {
     historySeq: "3", snapshotSeq: "3", hasEarlier: true, hasLater: true, paging: false,
   })
   const pageHistory = vi.fn<ConversationHistory["store"]["pageHistory"]>().mockResolvedValue(true)
-  const pane = await mountPane([], "30", { view, store: { pageHistory, finishPrint: vi.fn(), scanHistory: vi.fn() } })
+  const pane = await mountPane([], "30", { view, store: { pageHistory, scanHistory: vi.fn() } })
   const root = pane.get<HTMLElement>("[data-session-scroll-viewport]")
   return { view, pane, root, pageHistory }
 }
@@ -419,7 +419,7 @@ test("a checkpoint gap at the live bottom exposes the latest action without movi
   await root.trigger("scroll")
   expect(pane.find("[data-scroll-to-bottom]").exists()).toBe(false)
 
-  // A reconnect or printing across a trim leaves the same rows in place.
+  // A reconnect across a trim leaves the same rows in place.
   view.hasLater = true
   await flushPromises()
   expect(pageHistory).not.toHaveBeenCalled()
@@ -504,7 +504,7 @@ test("jumping to the attached live end supersedes an unresolved saved position",
   const reading = useConversationReadingStore().session("30")
   reading.scroll = { bottom: false, top: 230, anchor: { row: "input-40", seq: "2", offset: -17 } }
   const pane = await mountPane([], "30", { view, store: {
-    pageHistory, finishPrint: vi.fn(), scanHistory: vi.fn(),
+    pageHistory, scanHistory: vi.fn(),
   } })
   expect(view.paging).toBe(true)
   await pane.get("[data-scroll-to-bottom]").trigger("click")
@@ -618,7 +618,7 @@ test.each([700, 680])("a prepend does not page back when the first scroll event 
     view.hasLater = true
     return true
   })
-  const pane = await mountPane([], "30", { view, store: { pageHistory, finishPrint: vi.fn(), scanHistory: vi.fn() } })
+  const pane = await mountPane([], "30", { view, store: { pageHistory, scanHistory: vi.fn() } })
   const root = pane.get<HTMLElement>("[data-session-scroll-viewport]")
   Object.defineProperties(root.element, { clientHeight: { value: 600 }, scrollHeight: { value: 1300 } })
   root.element.scrollTop = 100

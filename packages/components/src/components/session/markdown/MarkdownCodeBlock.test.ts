@@ -2,7 +2,7 @@ import { flushPromises, mount } from "@vue/test-utils"
 import { computed, reactive, ref } from "vue"
 import { expect, test } from "vitest"
 import { textPageSize } from "../../../composables/useConversationText.ts"
-import { printingConversationKey } from "../../../composables/useConversationViewport.ts"
+import { conversationContextKey } from "../../../composables/useConversationViewport.ts"
 import { sessionSearchKey } from "../../../composables/useSessionSearch.ts"
 import { i18n } from "../../../i18n/index.ts"
 import { conversationEntryIdKey } from "../../../services/preview.ts"
@@ -50,12 +50,11 @@ test("Show more restores highlighting only for revealed code and Collapse return
   const line = "// " + "x".repeat(1020) + "\n"
   let code = "const start = 1;\n" + line.repeat(66) + "const end = 2;"
   const reading = reactive(createConversationReading())
-  const printing = ref(false)
   const activeMatch = ref<{ entryId: string }>()
   const render = () => mount(MarkdownCodeBlock, {
     props: { node: { language: "typescript", code } },
     global: { plugins: [i18n], provide: {
-      [printingConversationKey as symbol]: printing,
+      [conversationContextKey as symbol]: true,
       [sessionSearchKey as symbol]: { activeMatch },
       [conversationEntryIdKey as symbol]: computed(() => "answer"),
       [conversationReadingKey as symbol]: () => reading,
@@ -98,10 +97,6 @@ test("Show more restores highlighting only for revealed code and Collapse return
     expectPage(3)
     await toggle()
     expectPage(1)
-    printing.value = true
-    await flushPromises()
-    expect(view.get("pre code").element.textContent).toBe(code)
-    expect(view.findComponent(MarkdownCodeTokens).exists()).toBe(false)
   } finally { view.unmount() }
 })
 

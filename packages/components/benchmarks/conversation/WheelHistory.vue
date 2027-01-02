@@ -71,7 +71,7 @@ if (!continuous) watch(() => view.events, () => {
 const store = useAgentHistoryWindow({
   online: () => true, views: shallowRef({ "30": view }), anchors: new Map(), repairTail: () => undefined,
   journal: {
-    ordered: () => tail, journalTail: () => end, previewAfter: () => [],
+    ordered: () => tail, journalTail: () => end,
     showTail(_, next = tail) {
       view.events = next
       view.hasEarlier = next[0]!.seq !== "1"

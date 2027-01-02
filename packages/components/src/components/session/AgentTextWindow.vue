@@ -16,7 +16,7 @@ const local = ref(textPageSize)
 const limit = computed(() => reading?.().textLimits?.get(key.value) ?? local.value)
 const paged = computed(() => conversation && !expanded.value && props.text.length > textPageSize)
 const visible = computed(() => paged.value ? textPrefix(props.text, limit.value) : props.text)
-// Search and print can expose more text than the reader requested. Keep
+// Search can expose more text than the reader requested. Keep
 // that automatic expansion out of the syntax highlighter.
 const manuallyExpanded = computed(() => limit.value > textPageSize && visible.value.length <= limit.value)
 const complete = computed(() => visible.value.length === props.text.length)
@@ -47,7 +47,7 @@ async function copyFullText() {
   <div v-if="format === 'plain'" v-bind="$attrs" :id="id">{{ visible }}</div>
   <pre v-else-if="format === 'code'" v-bind="$attrs" :id="id"><slot v-if="manuallyExpanded && $slots.code" name="code" :visible="visible" /><code v-else>{{ visible }}</code></pre>
   <pre v-else v-bind="$attrs" :id="id">{{ visible }}</pre>
-  <div v-if="paged" class="flex flex-wrap gap-2 px-1 text-xs text-ui-accent" data-message-actions>
+  <div v-if="paged" class="flex flex-wrap gap-2 px-1 text-xs text-ui-accent print:hidden" data-message-actions>
     <button type="button" class="min-h-7 cursor-pointer px-1 hover:underline" :aria-controls="id" @click="reveal">{{ t(complete ? "agent.collapseText" : "agent.showMoreText") }}</button>
     <button v-if="format !== 'code'" type="button" class="min-h-7 cursor-pointer px-1 hover:underline" aria-live="polite" @click="copyFullText">{{ t(copied ? "common.copied" : "agent.copyFullText") }}</button>
     <span v-if="failed" role="alert" class="text-ui-danger">{{ t("agent.copyFailed") }}</span>

@@ -1133,7 +1133,10 @@ test("A12: every_run vs exceptions_only delivery, per-schedule & global disable,
   assert.equal(h.followUp.isConsumerEnabled(), false)
   assert.ok(rollback.cursors.length >= 2)
   const afterRollbackRun = await h.operations.handle("scheduleRun", { scheduleId: patrol.id }, userA) as ScheduleRun
-  assert.equal(afterRollbackRun.state, "running")
+  // scheduleRun reconciles before returning; an auto-reply backend can finish
+  // the turn first, so require a durable completed run rather than catching
+  // the transient running snapshot.
+  await eventually(() => h.operations.handle("scheduleList", {}, userA) as Promise<ScheduledTask[]>, list => Boolean(list.find(x => x.id === patrol.id)?.runs.some(r => r.id === afterRollbackRun.id && r.state === "completed")))
 })
 
 // Bonus: Router schema/validation check for schedule actions

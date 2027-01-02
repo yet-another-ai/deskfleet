@@ -27,7 +27,7 @@ members = [
     "crates/windows-desktop",
     "crates/x11",
 ]
-exclude = [".agents/skills/rust-skills/checks", "vendor/portable-pty", "vendor/webrtc"]
+exclude = [".agents/skills/rust-skills/checks", "vendor/portable-pty", "vendor/nsh-platform-harmonyos", "vendor/webrtc"]
 resolver = "3"
 
 # The native viewer smoke and desktop development builds use this profile.

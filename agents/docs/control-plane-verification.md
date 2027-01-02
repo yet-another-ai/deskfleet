@@ -273,8 +273,11 @@ Two Actix processes share PostgreSQL. A registered daemon persists to SQLite
 and two authenticated clients apply WebSocket hints through RegistrationSync.
 The gate measures response bytes across the native binding and HTTP entity
 bodies, excluding fixture probes. Restart must upload no unchanged history.
-Rename, unread, turn updates and archive each have a 16 KiB limit per boundary
-with a 5 MiB delivered input. A burst of 100 copies of each hint for one
+Rename, unread, turn updates and archive each have a 20 KiB limit per boundary
+with a 5 MiB delivered input. Archive is two-phase and the heaviest FFI sum:
+it copies `AgentSessionRecord` through session reads, session events inside
+`HistoryCapture`, commit results, and `agentPendingRequests`, without pulling
+the 5 MiB input (header-only capture via `baseSeq`). A burst of 100 copies of each hint for one
 Session permits two reads when the client resumes and no full Session RPC.
 
 S11 adds 25 ms each way on HTTP while a separate Session uploads 12,000
