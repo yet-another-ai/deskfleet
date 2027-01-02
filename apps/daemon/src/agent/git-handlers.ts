@@ -199,12 +199,9 @@ export async function handleAgentGitQuery(
   const baseBranch = effectiveMode === "base" ? await sessionBaseBranch(deps.journal, sessionId) : undefined
   if (method === "_deskfleet/git/status") {
     if (params.force !== undefined && typeof params.force !== "boolean") throw new Error("Invalid Git refresh flag")
-    const { workspaceTrusted } = await deps.catalog.resolveSessionGitTrust(sessionId)
+    const { workspaceTrusted, trustsCheckoutRoot } = await deps.catalog.resolveSessionGitTrust(sessionId)
     const snapshot = await deps.git.status(sessionId, directories, params.force === true, effectiveMode, baseBranch, workspaceTrusted)
-    const repositories = await Promise.all(snapshot.repositories.map(async repo => {
-      const { allowHooks } = await deps.catalog.resolveSessionGitTrust(sessionId, repo.root)
-      return { ...repo, hooksTrusted: allowHooks }
-    }))
+    const repositories = snapshot.repositories.map(repo => ({ ...repo, hooksTrusted: trustsCheckoutRoot(repo.root) }))
     return { ...snapshot, repositories }
   }
   const kind = params.kind

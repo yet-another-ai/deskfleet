@@ -87,38 +87,32 @@ export class DaemonCatalog {
    *   trusted directory and prepended external `cwd` checkouts stay hookless
    *   (`allowWrite: true, allowHooks: false`).
    */
-  async resolveSessionGitTrust(
-    sessionId: string,
-    targetDirectory?: string,
-  ): Promise<{ workspaceTrusted: boolean; allowWrite: boolean; allowHooks: boolean }> {
+  async resolveSessionGitTrust(sessionId: string, targetDirectory?: string) {
     const snapshot = await this.native.snapshot()
     const ownedWorktree = snapshot.workspaces.flatMap(workspace => workspace.worktrees).find(entry => entry.sessionId === sessionId)
     const owningWorkspace = ownedWorktree?.workspaceId
       ? snapshot.workspaces.find(entry => entry.id === ownedWorktree.workspaceId)
       : undefined
     if (ownedWorktree?.workspaceId && !owningWorkspace?.trusted) {
-      return { workspaceTrusted: false, allowWrite: false, allowHooks: false }
+      return { workspaceTrusted: false, allowWrite: false, allowHooks: false, trustsCheckoutRoot: () => false }
     }
 
     const trustedRoots = await collectTrustedCheckoutRoots(
       snapshot.workspaces,
       owningWorkspace?.trusted && this.#sessions ? await this.#sessions.generatedWorktreePaths(sessionId) : [],
     )
-    const isTrustedCheckout = async (directoryPath: string): Promise<boolean> => {
+    // GitInspection already returns canonical roots. Use the same trust snapshot
+    // for every repository in this response. Writes resolve trust again.
+    const trustsCheckoutRoot = (root: string) => trustedRoots.has(normalizeCheckoutKey(root))
+    const isTrustedDirectory = async ({ path }: CatalogDirectory) => {
       if (!trustedRoots.size) return false
-      const root = await resolveCheckoutRoot(directoryPath).catch(() => null)
-      return Boolean(root && trustedRoots.has(normalizeCheckoutKey(root)))
+      const root = await resolveCheckoutRoot(path).catch(() => null)
+      return Boolean(root && trustsCheckoutRoot(root))
     }
-
-    if (targetDirectory !== undefined) {
-      const hooksTrusted = await isTrustedCheckout(targetDirectory)
-      return { workspaceTrusted: owningWorkspace ? true : hooksTrusted, allowWrite: true, allowHooks: hooksTrusted }
-    }
-
     const sessionWorktree = ownedWorktree ?? snapshot.sessions.find(entry => entry.sessionId === sessionId)
-    const directories = sessionWorktree?.directories ?? []
-    const allHooksTrusted = directories.length > 0 && (await Promise.all(directories.map(dir => isTrustedCheckout(dir.path)))).every(Boolean)
-    return { workspaceTrusted: owningWorkspace ? true : allHooksTrusted, allowWrite: true, allowHooks: allHooksTrusted }
+    const directories = targetDirectory === undefined ? sessionWorktree?.directories ?? [] : [{ path: targetDirectory }]
+    const allowHooks = directories.length > 0 && (await Promise.all(directories.map(isTrustedDirectory))).every(Boolean)
+    return { workspaceTrusted: Boolean(owningWorkspace) || allowHooks, allowWrite: true, allowHooks, trustsCheckoutRoot }
   }
 
   /** Whether the Session (or a specific checkout directory in it) trusts local Git hooks and project config. */
