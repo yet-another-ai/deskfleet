@@ -112,6 +112,31 @@ test.each(["cancelBeforeCommit", "cancel"] as const)("%s waits for a winning com
   expect(await readFile(join(destination, "artifact.bin"), "utf8")).toBe("result")
 })
 
+test("cancelling a replacement before its failure reply preserves the original's recovery path", async () => {
+  const committing = Promise.withResolvers<void>()
+  const reply = Promise.withResolvers<never>()
+  const { source, destination, manager } = await fixture(endpoint => ({
+    close: () => endpoint.close(),
+    async call(method, params, data) {
+      if (method === "commit") { committing.resolve(); return reply.promise }
+      return endpoint.call(method, params, data)
+    },
+  }))
+  const path = join(source, "report.txt")
+  await writeFile(path, "replacement")
+  const id = await manager.enqueue({
+    source: { target: { kind: "local" }, path },
+    destination: { target: remote, path: destination },
+    conflict: "replace",
+  })
+  await committing.promise
+  const cancellation = manager.cancel(id)
+  const message = "Recover it from /remote/.deskfleet-transfer-abc/previous"
+  reply.reject(Object.assign(new Error(message), { code: "recovery_required" }))
+  await cancellation
+  expect((await manager.transfers())[0]).toMatchObject({ state: "cancelled", error: message })
+})
+
 test("cancelling during a rejected commit's cleanup cannot strand the job in progress", async () => {
   const aborting = Promise.withResolvers<void>(), release = Promise.withResolvers<void>()
   const { source, destination, manager } = await fixture(endpoint => ({

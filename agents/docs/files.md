@@ -242,7 +242,9 @@ publication uses platform-specific rename/reservation behavior so
 Explicit replacement retains the old root in staging until publication succeeds
 and restores it if publication fails. If restoration also fails, that recovery
 directory is retained outside automatic cleanup and its path is reported in the
-transfer error. Normal cancellation and endpoint closure
+transfer error. Cancelling while publication is in flight preserves that
+recovery path or a browser's partial-copy warning in the transfer row.
+Normal cancellation and endpoint closure
 remove only staging owned by that endpoint. Cleanup never recursively deletes an
 uncommitted public destination reservation.
 

@@ -297,12 +297,13 @@ export class FileTransferManager implements FilesApi {
       // A lost commit reply can mean the file already exists. The next
       // begin must recheck the destination before renaming or replacing.
       if (job.committing) job.conflict = "ask"
+      const code = error instanceof Error && "code" in error ? error.code : undefined
       if (job.cancelled || this.#closed) {
         job.value.state = "cancelled"
-        if (error instanceof Error && "code" in error && error.code === "partial_copy") job.value.error = reasonOf(error)
-      }
-      else {
-        failedState = error instanceof Error && "code" in error && error.code === "conflict" ? "conflict" : "failed"
+        // A late reply can still tell the user where their files were left.
+        if (code === "partial_copy" || code === "recovery_required") job.value.error = reasonOf(error)
+      } else {
+        failedState = code === "conflict" ? "conflict" : "failed"
         job.value.error = reasonOf(error)
       }
     } finally {
