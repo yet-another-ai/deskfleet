@@ -32,6 +32,8 @@ enum ShareInboxError: LocalizedError {
 /// so shared files stream without a second copy.
 enum ShareInboxStore {
     static let inboxFolderName = "DeskFleetShareInbox"
+    static let exportFolderName = "DeskFleetShareExport"
+    static let exportMaxAge: TimeInterval = 3600
     static let sharedVirtualRoot = "/@shared"
     static let userDefaultsKey = "share-target-data"
 
@@ -167,6 +169,58 @@ enum ShareInboxStore {
                 try? fileManager.removeItem(at: entry)
             }
         }
+    }
+
+    static func sweepShareExports(
+        temporaryRoot: URL = FileManager.default.temporaryDirectory,
+        legacyCachesRoot: URL? = try? FileManager.default.url(for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: false),
+        maxAge: TimeInterval = exportMaxAge,
+        now: Date = Date(),
+        fileManager: FileManager = .default
+    ) {
+        sweepStaleDirectories(
+            in: temporaryRoot.appendingPathComponent(exportFolderName, isDirectory: true),
+            maxAge: maxAge,
+            now: now,
+            fileManager: fileManager
+        )
+        if let legacyCachesRoot {
+            sweepStaleDirectories(
+                in: legacyCachesRoot.appendingPathComponent(exportFolderName, isDirectory: true),
+                maxAge: maxAge,
+                now: now,
+                fileManager: fileManager
+            )
+        }
+    }
+
+    /// Creates a uniquely scoped export file under `tmp/DeskFleetShareExport` without deleting it
+    /// on share-sheet dismissal so out-of-process consumers ("Save to Files", Photos video import) finish reading.
+    static func prepareExportFile(
+        name: String,
+        temporaryRoot: URL = FileManager.default.temporaryDirectory,
+        legacyCachesRoot: URL? = try? FileManager.default.url(for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: false),
+        maxAge: TimeInterval = exportMaxAge,
+        now: Date = Date(),
+        fileManager: FileManager = .default
+    ) throws -> (directory: URL, fileURL: URL, sanitizedName: String) {
+        sweepShareExports(
+            temporaryRoot: temporaryRoot,
+            legacyCachesRoot: legacyCachesRoot,
+            maxAge: maxAge,
+            now: now,
+            fileManager: fileManager
+        )
+        let sanitized = sanitizeFileName(name)
+        let root = temporaryRoot.appendingPathComponent(exportFolderName, isDirectory: true)
+        let exportDir = root.appendingPathComponent(UUID().uuidString.lowercased(), isDirectory: true)
+        try fileManager.createDirectory(at: exportDir, withIntermediateDirectories: true)
+        let fileURL = exportDir.appendingPathComponent(sanitized)
+        guard fileManager.createFile(atPath: fileURL.path, contents: nil) else {
+            try? fileManager.removeItem(at: exportDir)
+            throw ShareInboxError.unavailable("Failed to create temporary share export file")
+        }
+        return (exportDir, fileURL, sanitized)
     }
 
     private static func resolveInboxFileURL(_ rawURI: String, canonicalInbox: URL) -> URL? {

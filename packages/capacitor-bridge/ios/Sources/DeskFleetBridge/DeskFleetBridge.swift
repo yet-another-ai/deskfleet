@@ -146,6 +146,7 @@ public class DeskFleetBridge: CAPPlugin, CAPBridgedPlugin, ASWebAuthenticationPr
     private let shareExportLock = NSLock()
     private var shareExports: [String: ShareExportSession] = [:]
     private var shareExportsDisposed = false
+    private var activeShareSheet: UIActivityViewController?
 
     private struct ShareExportSession {
         let directory: URL
@@ -187,6 +188,9 @@ public class DeskFleetBridge: CAPPlugin, CAPBridgedPlugin, ASWebAuthenticationPr
         super.load()
         Self.portsQueue.async { [weak self] in
             if let self { Self.liveBridges.add(self) }
+        }
+        shareExportQueue.async {
+            ShareInboxStore.sweepShareExports()
         }
         DispatchQueue.main.async { [weak self] in
             guard let self, let webView = self.bridge?.webView else { return }
@@ -286,25 +290,36 @@ public class DeskFleetBridge: CAPPlugin, CAPBridgedPlugin, ASWebAuthenticationPr
     @objc func shareImport(_ call: CAPPluginCall) { shareInbox.importFiles(call) }
     @objc func shareDiscard(_ call: CAPPluginCall) { shareInbox.discard(call) }
 
+    private func shareSheetPresenter() -> UIViewController? {
+        guard let bridgeVC = bridge?.viewController else { return nil }
+        var presenter = bridgeVC.viewIfLoaded?.window?.rootViewController ?? bridgeVC
+        while let next = presenter.presentedViewController, !next.isBeingDismissed {
+            presenter = next
+        }
+        if presenter.presentedViewController != nil || presenter.viewIfLoaded?.window == nil {
+            return nil
+        }
+        return presenter
+    }
+
     @objc func shareFileBegin(_ call: CAPPluginCall) {
-        let name = ShareInboxStore.sanitizeFileName(call.getString("name") ?? "File")
+        let rawName = call.getString("name") ?? "File"
         shareExportQueue.async { [weak self] in
             guard let self else { return call.reject("Share export is unavailable") }
             let fm = FileManager.default
             do {
-                let cacheDir = try fm.url(for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
-                let root = cacheDir.appendingPathComponent("DeskFleetShareExport", isDirectory: true)
-                ShareInboxStore.sweepStaleDirectories(in: root, maxAge: 3600, fileManager: fm)
-                let exportDir = root.appendingPathComponent(UUID().uuidString.lowercased(), isDirectory: true)
-                try fm.createDirectory(at: exportDir, withIntermediateDirectories: true)
-                let fileURL = exportDir.appendingPathComponent(name)
-                fm.createFile(atPath: fileURL.path, contents: nil)
-                let handle = try FileHandle(forWritingTo: fileURL)
+                let prepared = try ShareInboxStore.prepareExportFile(name: rawName, fileManager: fm)
+                let handle = try FileHandle(forWritingTo: prepared.fileURL)
                 let exportId = UUID().uuidString.lowercased()
-                let session = ShareExportSession(directory: exportDir, fileURL: fileURL, handle: handle, name: name)
+                let session = ShareExportSession(
+                    directory: prepared.directory,
+                    fileURL: prepared.fileURL,
+                    handle: handle,
+                    name: prepared.sanitizedName
+                )
                 guard self.storeShareExport(exportId, session) else {
                     try? handle.close()
-                    try? fm.removeItem(at: exportDir)
+                    try? fm.removeItem(at: prepared.directory)
                     return call.reject("Share export is unavailable")
                 }
                 call.resolve(["exportId": exportId])
@@ -349,12 +364,7 @@ public class DeskFleetBridge: CAPPlugin, CAPBridgedPlugin, ASWebAuthenticationPr
             let exportDir = session.directory
             let fm = FileManager.default
             DispatchQueue.main.async { [weak self] in
-                guard var presenter = self?.bridge?.viewController else {
-                    try? fm.removeItem(at: exportDir)
-                    return call.reject("Share sheet is unavailable")
-                }
-                while let next = presenter.presentedViewController, !next.isBeingDismissed { presenter = next }
-                if presenter.presentedViewController != nil || presenter.viewIfLoaded?.window == nil {
+                guard let self, let presenter = self.shareSheetPresenter() else {
                     try? fm.removeItem(at: exportDir)
                     return call.reject("Share sheet is unavailable")
                 }
@@ -364,9 +374,20 @@ public class DeskFleetBridge: CAPPlugin, CAPBridgedPlugin, ASWebAuthenticationPr
                     popover.sourceRect = CGRect(x: presenter.view.bounds.midX, y: presenter.view.bounds.midY, width: 1, height: 1)
                     popover.permittedArrowDirections = []
                 }
+                self.activeShareSheet = sheet
                 var settled = false
-                let settle: (Bool) -> Void = { success in
-                    try? fm.removeItem(at: exportDir)
+                let settle: (Bool) -> Void = { [weak self, weak presenter, weak sheet] success in
+                    // Do not delete exportDir on normal sheet dismissal (success == true):
+                    // out-of-process activities such as "Save to Files" (DOCExportViewController)
+                    // and Photos video import continue reading fileURL after UIActivityViewController dismisses.
+                    if !success {
+                        try? fm.removeItem(at: exportDir)
+                    }
+                    DispatchQueue.main.async {
+                        if let self, let sheet, self.activeShareSheet === sheet, presenter?.presentedViewController == nil {
+                            self.activeShareSheet = nil
+                        }
+                    }
                     guard !settled else { return }
                     settled = true
                     if success { call.resolve() } else { call.reject("Share sheet is unavailable") }

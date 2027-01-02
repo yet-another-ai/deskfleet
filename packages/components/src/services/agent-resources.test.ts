@@ -38,6 +38,16 @@ test("mobile downloads prefer client.application.shareFile when available", asyn
   }, "Unavailable")
   expect(shareFile).toHaveBeenCalledExactlyOnceWith({ name: "Image.png", data, mimeType: "image/png" })
   expect(saveBytes).not.toHaveBeenCalled()
+
+  shareFile.mockClear()
+  await downloadPreview({
+    ...client,
+    mobile: true,
+    application: { restart: async () => {}, shareFile },
+  }, {
+    name: "Demo v1.2", data, mimeType: "video/mp4", url: vi.fn(),
+  }, "Unavailable")
+  expect(shareFile).toHaveBeenCalledExactlyOnceWith({ name: "Demo v1.2.mp4", data, mimeType: "video/mp4" })
 })
 
 test("mobile downloads keep a long filename's extension and acknowledge only committed files", async () => {
