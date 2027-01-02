@@ -9,7 +9,7 @@ import { join } from "node:path"
 import type { NativePeer, PeerConfig } from "@deskfleet/native"
 import { desktopCapabilities, supportsDesktop } from "../desktop/capabilities.ts"
 import { daemonDiscoveryPath, readDaemonDiscovery } from "./discovery.ts"
-import { MAX_CONTROL_MESSAGE_BYTES, desktopErrorReason, type ActiveDesktopController, type ControlMessage, type ControlRequest, type DaemonDiscovery, type DesktopCapabilities } from "@deskfleet/protocol/control"
+import { DEFAULT_SHUTDOWN_CONTINUE_PROMPT, MAX_CONTROL_MESSAGE_BYTES, desktopErrorReason, type ActiveDesktopController, type ControlMessage, type ControlRequest, type DaemonDiscovery, type DesktopCapabilities, type ShutdownParams } from "@deskfleet/protocol/control"
 import { parseControlRequest, readControlEnvelope } from "./request.ts"
 import { endControlSocket } from "./socket.ts"
 import { LocalChannelWriter } from "./local-channel-writer.ts"
@@ -40,7 +40,8 @@ class ControlConnection {
   readonly #token: string
   readonly #capabilities: Capabilities
   readonly #permissions: DesktopPermissions
-  readonly #onShutdownRequested?: () => void
+  readonly #prepareShutdown: (params: ShutdownParams) => Promise<void>
+  readonly #onShutdownRequested?: (params: ShutdownParams) => void
   readonly #machine: MachineRuntime
   readonly #localPeers = new Map<string, CentralClient>()
   readonly #localWriter: LocalChannelWriter
@@ -49,12 +50,21 @@ class ControlConnection {
   #authenticated = false
   #closing: Promise<void> | undefined
 
-  constructor(socket: Socket, token: string, capabilities: Capabilities, permissions: DesktopPermissions, machine: MachineRuntime, onShutdownRequested?: () => void) {
+  constructor(
+    socket: Socket,
+    token: string,
+    capabilities: Capabilities,
+    permissions: DesktopPermissions,
+    machine: MachineRuntime,
+    prepareShutdown: (params: ShutdownParams) => Promise<void>,
+    onShutdownRequested?: (params: ShutdownParams) => void,
+  ) {
     this.#socket = socket
     this.#localWriter = new LocalChannelWriter(socket)
     this.#token = token
     this.#capabilities = capabilities
     this.#permissions = permissions
+    this.#prepareShutdown = prepareShutdown
     this.#onShutdownRequested = onShutdownRequested
     this.#machine = machine
     this.#unsubscribe = permissions.onChange(permissions => {
@@ -95,7 +105,7 @@ class ControlConnection {
             if (request.method === "shutdown") {
               // Flush the acknowledgement before shutdown closes client sockets.
               await endControlSocket(this.#socket, JSON.stringify({ id: request.id, result }) + "\n")
-              this.#onShutdownRequested?.()
+              this.#onShutdownRequested?.(request.params)
               return
             }
             if (request.method !== "localAck") this.#send({ id: request.id, result })
@@ -178,6 +188,7 @@ class ControlConnection {
       }
       case "shutdown":
         if (!this.#onShutdownRequested) throw new Error("Daemon shutdown is unavailable")
+        await this.#prepareShutdown(request.params)
         return null
       case "desktopDisconnect":
         return this.#machine.disconnectDesktop()
@@ -225,15 +236,25 @@ async function publishDiscovery(directory: string, discovery: DaemonDiscovery): 
   }
 }
 
-export async function startControlServer(peers: ControlPeers, directory: string, capabilities: Capabilities = discoverDesktop, terminalFactory?: TerminalFactory, onShutdownRequested?: () => void, permissions = new DesktopPermissions(), agentProvider?: AgentProvider, options: { superRoute?: typeof routeSuperMessage; agentQuotas?: AgentQuotaAuthority; auvPath?: string; workspaceDirectory?: string; openCatalog?: Parameters<DaemonCatalog["init"]>[0]; centralTransport?: CentralTransport; parentContainer?: Container } = {}) {
+export async function startControlServer(peers: ControlPeers, directory: string, capabilities: Capabilities = discoverDesktop, terminalFactory?: TerminalFactory, onShutdownRequested?: (params: ShutdownParams) => void, permissions = new DesktopPermissions(), agentProvider?: AgentProvider, options: { superRoute?: typeof routeSuperMessage; agentQuotas?: AgentQuotaAuthority; auvPath?: string; workspaceDirectory?: string; openCatalog?: Parameters<DaemonCatalog["init"]>[0]; centralTransport?: CentralTransport; parentContainer?: Container } = {}) {
   const machine = new MachineRuntime(directory, { peers, capabilities, desktopPermissions: permissions, agentProvider, terminalFactory, ...options })
   await mkdir(directory, { recursive: true, mode: 0o700 })
   if (process.platform !== "win32") await chmod(directory, 0o700)
   const temporary = await mkdtemp(join(tmpdir(), "df-ipc-"))
   const endpoint = process.platform === "win32" ? `\\\\.\\pipe\\deskfleet-${randomUUID()}` : join(temporary, "c.sock")
-  const discovery: DaemonDiscovery = { endpoint, token: randomBytes(32).toString("hex") }
+  const discovery: DaemonDiscovery = { endpoint, token: randomBytes(32).toString("hex"), pid: process.pid }
   const connections = new Set<ControlConnection>()
   const running = new Set<Promise<void>>()
+  let preparingShutdown: Promise<void> | undefined
+  const prepareShutdown = (params: ShutdownParams): Promise<void> => {
+    if (!params.autoContinue) return preparingShutdown ?? Promise.resolve()
+    const prompt = params.continuePrompt?.trim() || DEFAULT_SHUTDOWN_CONTINUE_PROMPT
+    preparingShutdown ??= machine.interruptRunningSessions(() => true, prompt).catch(error => {
+      preparingShutdown = undefined
+      throw error
+    })
+    return preparingShutdown
+  }
   const unsubscribeControllers = machine.onDesktopControllersChanged(() => {
     const controllers = machine.activeDesktopControllers()
     for (const connection of connections) connection.notifyDesktopControllers(controllers)
@@ -248,7 +269,7 @@ export async function startControlServer(peers: ControlPeers, directory: string,
     let connection: ControlConnection | undefined
     const operation = initialized.then(() => {
       if (stopping || socket.destroyed) { socket.destroy(); return }
-      connection = new ControlConnection(socket, discovery.token, capabilities, permissions, machine, onShutdownRequested)
+      connection = new ControlConnection(socket, discovery.token, capabilities, permissions, machine, prepareShutdown, onShutdownRequested)
       connections.add(connection)
       return connection.run()
     }).catch(error => {

@@ -25,6 +25,11 @@ async function main(runtime: DaemonCliRuntime, args: string[]) {
     process.exitCode = await runAskpass(process.argv.slice(3), { output: process.stdout, error: process.stderr })
     return
   }
+  if (process.argv[2] === "shutdown") {
+    const { runShutdownCli } = await import("./control/shutdown-cli.ts")
+    await runShutdownCli(process.argv.slice(3))
+    return
+  }
   const { bundledAdapter, configureAdapterHost } = await import("./acp/adapters.ts")
   const { configureExternalDeepSeekHarness } = await import("@deskfleet/agent-deepseek-harness")
   configureAdapterHost({ command: process.execPath, args })
@@ -75,6 +80,7 @@ async function main(runtime: DaemonCliRuntime, args: string[]) {
     console.log("       deskfleet-daemon login [--server-url <https://backend>]")
     console.log("       deskfleet-daemon logout")
     console.log("       deskfleet-daemon settings [list | get | set | reset | create | remove] --help")
+    console.log("       deskfleet-daemon shutdown [--auto-continue] [--continue-prompt <text>] [--wait] [--timeout <ms>] [--if-running] [--directory <path>]")
     return
   }
   if (values.info) {
