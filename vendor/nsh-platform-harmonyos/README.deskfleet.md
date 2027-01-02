@@ -15,6 +15,11 @@ workspace after the NSH `0.12.0` upgrade. Without that bump, Cargo cannot lock
 `nsh-platform-harmonyos` `0.11.x` next to `nsh-js` `0.12.0` because both pin
 incompatible exact `quickjs-jit` patch versions within the same `0.15` series.
 
+Source adaptations for NSH `0.12` APIs (until upstream ships a matching Ohos
+crate): `ViewProps::context_menu` / `TabAfter`, `FileDropAt.modifiers`,
+`GradientSize::Radii` via `GradientSize::radii`, ignore `MountItem::FrameFrom`,
+and exhaust `Command` with `EndPresses` / `_`.
+
 When upstream publishes `nsh-platform-harmonyos` `0.12.0` (or a git revision
 that already depends on NSH `0.12`), switch `crates/desktop-viewer` back to that
 release, remove the root `[patch]` entry and this directory, and keep the Ohos

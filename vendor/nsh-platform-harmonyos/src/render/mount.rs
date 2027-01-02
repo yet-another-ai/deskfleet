@@ -4164,7 +4164,10 @@ impl Mounter {
                                 *request,
                             )?;
                         }
+                        Command::EndPresses => {}
+                        _ => {}
                     },
+                    MountItem::FrameFrom { .. } => {}
                     // Appearance and direction also reach native controls and SDK subtrees.
                     MountItem::Appearance { appearance } => {
                         self.appearance.set(appearance);
@@ -4215,6 +4218,7 @@ impl Mounter {
                             node.restore_style()?;
                         }
                     }
+                    _ => {}
                 }
                 Ok(())
             })();

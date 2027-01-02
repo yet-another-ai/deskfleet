@@ -1031,28 +1031,13 @@ pub(crate) fn gradient(g: &Gradient, size: Size) -> Brush {
 }
 
 fn radii(circle: bool, size: GradientSize, cx: f32, cy: f32, w: f32, h: f32) -> (f32, f32) {
-    let near = (cx.abs().min((w - cx).abs()), cy.abs().min((h - cy).abs()));
-    let far = (cx.abs().max((w - cx).abs()), cy.abs().max((h - cy).abs()));
-    if circle {
-        let r = match size {
-            GradientSize::ClosestSide => near.0.min(near.1),
-            GradientSize::FarthestSide => far.0.max(far.1),
-            GradientSize::ClosestCorner => near.0.hypot(near.1),
-            GradientSize::FarthestCorner => far.0.hypot(far.1),
-        };
-        (r, r)
-    } else {
-        match size {
-            GradientSize::ClosestSide => near,
-            GradientSize::FarthestSide => far,
-            GradientSize::ClosestCorner => (
-                near.0 * std::f32::consts::SQRT_2,
-                near.1 * std::f32::consts::SQRT_2,
-            ),
-            GradientSize::FarthestCorner => (
-                far.0 * std::f32::consts::SQRT_2,
-                far.1 * std::f32::consts::SQRT_2,
-            ),
-        }
-    }
+    let resolved = size.radii(
+        circle,
+        nsh_core::Point::new(
+            nsh_core::geometry::Percentage(if w == 0.0 { 0.0 } else { cx / w }),
+            nsh_core::geometry::Percentage(if h == 0.0 { 0.0 } else { cy / h }),
+        ),
+        CoreSize::new(Points(w), Points(h)),
+    );
+    (resolved.width.0, resolved.height.0)
 }

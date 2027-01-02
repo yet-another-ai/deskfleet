@@ -117,7 +117,11 @@ impl Interaction {
         self.props.borrow().selectable_view
     }
     pub(crate) fn selection_menu(&self) -> Arc<[nsh_core::desktop::MenuItem]> {
-        self.props.borrow().selection_menu.clone()
+        self.props
+            .borrow()
+            .context_menu
+            .clone()
+            .unwrap_or_default()
     }
     pub(crate) fn window_drag(&self) -> Option<bool> {
         self.props.borrow().window_drag
@@ -270,7 +274,7 @@ impl Interaction {
     pub(crate) fn key_content(&self) -> Option<nsh_core::NodeId> {
         self.props.borrow().key_content
     }
-    pub(crate) fn tab_after(&self) -> Option<nsh_core::NodeId> {
+    pub(crate) fn tab_after(&self) -> Option<nsh_core::TabAfter> {
         self.props.borrow().tab_after
     }
     pub(crate) fn is_focus_stop(&self) -> bool {
@@ -839,6 +843,7 @@ impl Interaction {
                                         EventPayload::FileDropAt {
                                             uris,
                                             page_position,
+                                            modifiers: nsh_core::keymap::Modifiers::default(),
                                         }
                                     } else {
                                         EventPayload::FileContents(Box::new(

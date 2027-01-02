@@ -864,6 +864,7 @@ impl Mounter {
             nsh_core::EventPayload::FileDropAt {
                 uris: file_uris,
                 page_position,
+                modifiers: nsh_core::keymap::Modifiers::default(),
             }
         } else {
             nsh_core::EventPayload::FileContents(Box::new(
