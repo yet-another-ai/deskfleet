@@ -1,8 +1,25 @@
 import { afterEach, expect, test, vi } from "vitest"
-import { pendingSessionShare, setPendingSessionShare, takePendingSessionShare } from "./incoming-share.ts"
+import type { FileTransfer } from "@deskfleet/client/files"
+import { pendingSessionShare, setPendingSessionShare, takePendingSessionShare, trackIncomingShareTransfers } from "./incoming-share.ts"
 
 afterEach(() => {
   setPendingSessionShare(undefined)
+})
+
+test("a dismissed share releases staging when the queue resets before its first snapshot", async () => {
+  const snapshot = Promise.withResolvers<FileTransfer[]>()
+  let publish!: (rows: FileTransfer[]) => void
+  const unsubscribe = vi.fn()
+  const discard = vi.fn(async () => {})
+  trackIncomingShareTransfers({
+    filesApi: { transfers: () => snapshot.promise, onChanged(listener) { publish = listener; return unsubscribe } },
+    shareId: "share-1", jobIds: ["task-1"], discard,
+  })
+  publish([])
+  snapshot.resolve([])
+  await snapshot.promise
+  expect(unsubscribe).toHaveBeenCalledOnce()
+  expect(discard).toHaveBeenCalledExactlyOnceWith("share-1")
 })
 
 test("setPendingSessionShare discards a previously queued share with a different id", () => {

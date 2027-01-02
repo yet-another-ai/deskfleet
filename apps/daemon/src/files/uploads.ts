@@ -1,18 +1,19 @@
 import { randomUUID } from "node:crypto"
-import { link, mkdir, mkdtemp, open, rename, rm, rmdir, type FileHandle } from "node:fs/promises"
+import type { BigIntStats } from "node:fs"
+import { link, lstat, mkdir, mkdtemp, open, rename, rm, rmdir, type FileHandle } from "node:fs/promises"
 import { extname, join } from "node:path"
 import { FILE_CHUNK_BYTES, type FileConflict, type FileKind, type FileMethods } from "@deskfleet/protocol/files"
-import { FILE_TRANSFER_IDLE_MS, type FileIdleOptions } from "./idle.ts"
+import { fileIdleLease, type FileIdleLease, type FileIdleOptions } from "./idle.ts"
 import { directoryPath, exists, fileError, text, uploadPath, whole } from "./paths.ts"
 
-interface UploadFile { handle?: FileHandle; bytes: number; finished: boolean }
+interface UploadFile { handle?: FileHandle; bytes: number }
 interface Upload {
   owner?: string
+  stagingIdentity: BigIntStats
   directory: string; name: string; kind: FileKind; conflict: FileConflict
   staging: string; root: string; files: Map<string, UploadFile>; directories: Set<string>
-  lastActivityAt: number
-  idleGeneration: number
-  idleTimer?: ReturnType<typeof setTimeout>
+  openHandles: Set<FileHandle>
+  idle: FileIdleLease
 }
 
 const conflicting = (error: unknown) => ["EEXIST", "ENOTEMPTY"].includes((error as NodeJS.ErrnoException).code ?? "")
@@ -39,14 +40,13 @@ async function publish(upload: Upload, path: string): Promise<void> {
   }
 }
 
-/** Staging belongs to one endpoint; close and abort remove only its unfinished work. */
+/** Staging belongs to one endpoint. Only a successful publication retires its backup. */
 export class FileUploads {
   readonly #sessionAttachmentDirectory?: (sessionId: string) => Promise<string>
   readonly #draftAttachmentDirectory?: (draftId: string) => Promise<string>
   readonly #uploads = new Map<string, Upload>()
-  readonly #idleMs: number
-  readonly #now: () => number
-  readonly #enqueue: (work: () => Promise<void>) => void
+  readonly #pendingCleanup = new Map<string, BigIntStats>()
+  readonly #idle: FileIdleOptions
 
   constructor(
     sessionAttachmentDirectory?: (sessionId: string) => Promise<string>,
@@ -55,9 +55,7 @@ export class FileUploads {
   ) {
     this.#sessionAttachmentDirectory = sessionAttachmentDirectory
     this.#draftAttachmentDirectory = draftAttachmentDirectory
-    this.#idleMs = options.idleMs ?? FILE_TRANSFER_IDLE_MS
-    this.#now = options.now ?? Date.now
-    this.#enqueue = options.enqueue ?? (work => { void work() })
+    this.#idle = options
   }
 
   async #attachmentDirectory(sessionId: unknown): Promise<string> {
@@ -80,33 +78,8 @@ export class FileUploads {
     return typeof id === "string" && this.#uploads.get(id)?.owner === owner
   }
 
-  #touch(transferId: string, upload: Upload): void {
-    upload.lastActivityAt = this.#now()
-    upload.idleGeneration += 1
-    const generation = upload.idleGeneration
-    if (upload.idleTimer) clearTimeout(upload.idleTimer)
-    upload.idleTimer = setTimeout(() => {
-      this.#enqueue(async () => {
-        const current = this.#uploads.get(transferId)
-        if (!current || current.idleGeneration !== generation) return
-        await this.abort({ transferId }, current.owner).catch(() => {})
-      })
-    }, this.#idleMs)
-    upload.idleTimer.unref()
-  }
-
-  #clearTimer(upload: Upload): void {
-    if (!upload.idleTimer) return
-    clearTimeout(upload.idleTimer)
-    upload.idleTimer = undefined
-  }
-
-  /** Stop idle expiry without aborting transfers; call before draining shared file work. */
   disarmIdle(): void {
-    for (const upload of this.#uploads.values()) {
-      upload.idleGeneration += 1
-      this.#clearTimer(upload)
-    }
+    for (const upload of this.#uploads.values()) upload.idle.disarm()
   }
 
   async begin(params: FileMethods["begin"]["params"], owner?: string): Promise<FileMethods["begin"]["result"]> {
@@ -129,15 +102,18 @@ export class FileUploads {
     }
     const staging = await mkdtemp(join(directory, ".deskfleet-transfer-"))
     const root = join(staging, "content")
-    try { if (params.kind === "directory") await mkdir(root) }
-    catch (error) { await rm(staging, { recursive: true, force: true }); throw error }
+    let stagingIdentity: BigIntStats
+    try {
+      stagingIdentity = await lstat(staging, { bigint: true })
+      if (params.kind === "directory") await mkdir(root)
+    } catch (error) { await rm(staging, { recursive: true, force: true }); throw error }
     const transferId = randomUUID()
     const upload: Upload = {
-      owner, directory, name, kind: params.kind, conflict: params.conflict, staging, root,
-      files: new Map(), directories: new Set([""]), lastActivityAt: this.#now(), idleGeneration: 0,
+      owner, directory, name, kind: params.kind, conflict: params.conflict, staging, stagingIdentity, root,
+      files: new Map(), directories: new Set([""]), openHandles: new Set(),
+      idle: fileIdleLease(this.#idle, () => this.abort({ transferId }, owner)),
     }
     this.#uploads.set(transferId, upload)
-    this.#touch(transferId, upload)
     return { transferId, skipped: false }
   }
 
@@ -146,7 +122,7 @@ export class FileUploads {
     const upload = this.#uploads.get(transferId)
     if (!upload || upload.owner !== owner) throw fileError("Transfer was not found", "not_found")
     // Renew on lookup so failed or no-op mutations still prove the caller is alive.
-    this.#touch(transferId, upload)
+    upload.idle.renew()
     return upload
   }
 
@@ -174,8 +150,10 @@ export class FileUploads {
     if (!upload.directories.has(parent)) throw fileError("Create the parent directory first", "invalid")
     let file = upload.files.get(key)
     if (!file) {
-      if ([...upload.files.values()].filter(value => value.handle).length >= 64) throw fileError("Finish open files before starting more", "busy")
-      file = { handle: await open(path, "wx", 0o600), bytes: 0, finished: false }
+      if (upload.openHandles.size >= 64) throw fileError("Finish open files before starting more", "busy")
+      const handle = await open(path, "wx", 0o600)
+      upload.openHandles.add(handle)
+      file = { handle, bytes: 0 }
       upload.files.set(key, file)
     }
     return file
@@ -186,7 +164,7 @@ export class FileUploads {
     const offset = whole(params.offset, "write offset")
     if (!data || data.byteLength > FILE_CHUNK_BYTES) throw fileError("Invalid file chunk size", "invalid")
     const file = await this.#file(upload, params.path)
-    if (file.finished || !file.handle) throw fileError("File has already finished", "invalid")
+    if (!file.handle) throw fileError("File has already finished", "invalid")
     if (offset !== file.bytes || !Number.isSafeInteger(offset + data.byteLength)) throw fileError("File chunk has an unexpected offset", "invalid")
     let written = 0
     while (written < data.byteLength) {
@@ -203,15 +181,16 @@ export class FileUploads {
     const upload = this.#get(params.transferId, owner)
     const file = await this.#file(upload, params.path)
     if (file.bytes !== size) throw fileError("File size does not match received data", "invalid")
-    await file.handle?.close()
+    if (!file.handle) return null
+    await file.handle.close()
+    upload.openHandles.delete(file.handle)
     file.handle = undefined
-    file.finished = true
     return null
   }
 
   async commit(params: FileMethods["commit"]["params"], owner?: string): Promise<FileMethods["commit"]["result"]> {
     const upload = this.#get(params.transferId, owner)
-    if ((upload.kind === "file" && !upload.files.has("")) || [...upload.files.values()].some(file => !file.finished)) {
+    if ((upload.kind === "file" && !upload.files.has("")) || upload.openHandles.size) {
       throw fileError("Finish all files before completing the transfer", "invalid")
     }
     let path = join(upload.directory, upload.name)
@@ -226,7 +205,7 @@ export class FileUploads {
           catch (restoreError) {
             // The previous user data is still here. Neither the caller's abort
             // nor peer shutdown may treat this directory as disposable staging.
-            this.#clearTimer(upload)
+            upload.idle.disarm()
             this.#uploads.delete(params.transferId)
             throw Object.assign(new Error(`Replacement failed and the original item could not be restored. Recover it from ${backup}`, {
               cause: new AggregateError([error, restoreError], "Replacement and rollback failed"),
@@ -249,9 +228,14 @@ export class FileUploads {
         }
       }
     }
-    this.#clearTimer(upload)
+    upload.idle.disarm()
     this.#uploads.delete(params.transferId)
-    await rm(upload.staging, { recursive: true, force: true })
+    // The destination is already visible. A failed cleanup must not invite a second upload.
+    try { await rm(upload.staging, { recursive: true, force: true }) }
+    catch (error) {
+      this.#pendingCleanup.set(upload.staging, upload.stagingIdentity)
+      console.warn("Could not remove staging after publishing an upload", error)
+    }
     return { path }
   }
 
@@ -260,11 +244,24 @@ export class FileUploads {
     const upload = this.#uploads.get(id)
     if (!upload || upload.owner !== owner) return null
     this.#uploads.delete(id)
-    this.#clearTimer(upload)
-    await Promise.all([...upload.files.values()].map(file => file.handle?.close()))
+    upload.idle.disarm()
+    await Promise.all(Array.from(upload.openHandles, handle => handle.close()))
     await rm(upload.staging, { recursive: true, force: true })
     return null
   }
 
-  async close(): Promise<void> { await Promise.all([...this.#uploads].map(([transferId, upload]) => this.abort({ transferId }, upload.owner))) }
+  async close(): Promise<void> {
+    const aborts = Array.from(this.#uploads, ([transferId, upload]) => this.abort({ transferId }, upload.owner))
+    const retries = Array.from(this.#pendingCleanup, async ([staging, previous]) => {
+      // The same path may now belong to someone else.
+      const current = await lstat(staging, { bigint: true }).catch(error => {
+        if (error.code !== "ENOENT") throw error
+      })
+      if (current?.isDirectory() && current.dev === previous.dev && current.ino === previous.ino) {
+        await rm(staging, { recursive: true, force: true })
+      }
+      this.#pendingCleanup.delete(staging)
+    })
+    await Promise.all([...aborts, ...retries])
+  }
 }

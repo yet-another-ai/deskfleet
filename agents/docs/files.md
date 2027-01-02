@@ -231,7 +231,9 @@ The default conflict policy is `ask`: an existing destination stops the item for
 a user choice. `skip` leaves the existing item intact. `rename` selects an unused
 sibling name. `replace` explicitly replaces the complete root item, including an
 existing folder and all its previous children; it is not a directory merge or
-synchronization operation.
+synchronization operation. Each choice applies to one attempt. A plain retry
+returns to `ask`, including after a skip, an interrupted copy or a lost commit
+reply. The receiver rechecks the destination before copying.
 
 Native filesystem destinations stage the complete root beneath a private
 `.deskfleet-transfer-*` directory on the destination filesystem. Every file must
@@ -242,9 +244,13 @@ publication uses platform-specific rename/reservation behavior so
 Explicit replacement retains the old root in staging until publication succeeds
 and restores it if publication fails. If restoration also fails, that recovery
 directory is retained outside automatic cleanup and its path is reported in the
-transfer error. Normal cancellation and endpoint closure
-remove only staging owned by that endpoint. Cleanup never recursively deletes an
-uncommitted public destination reservation.
+transfer error. Cancelling while publication is in flight preserves that
+recovery path or a browser's partial-copy warning in the transfer row.
+After publication, failure to remove private staging is logged and the transfer
+still succeeds. The endpoint retries cleanup on close only if the directory
+still has the same device and inode. Normal cancellation and endpoint closure
+remove only staging owned by that endpoint. Cleanup never recursively deletes
+an uncommitted public destination reservation.
 
 Transfers copy regular file contents and directory structure. They do not retain
 source modification times, executable bits, ownership, or extended metadata.
@@ -351,7 +357,13 @@ The share picker is account-scoped and wired through the `incomingShareApiKey`
 splits into two features: **Send to machine** and **Attach to session**. Send to
 machine lets the user change Team and choose a machine, then enqueues one root
 file per shared attachment to that machine's default folder using the shared
-`FileTransferRow` progress and conflict controls. Attach to session shows the
+`FileTransferRow` progress and conflict controls. The batch keeps the Team,
+machine and folder selected when sending starts. A late folder lookup from a
+previous selection cannot change that destination. Cancelling one file leaves
+the other rows available. Resetting the account queue stops further enqueueing,
+closes the picker and releases the staged share.
+
+Attach to session shows the
 Team's active Sessions in a searchable, expandable machine tree keyed by
 `(machineId, sessionId)`; sending uploads each file via streamed
 `uploadAttachment` without clearing unrelated session drafts, submits a user

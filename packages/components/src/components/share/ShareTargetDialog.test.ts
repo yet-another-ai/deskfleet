@@ -22,6 +22,10 @@ const share: IncomingShare = {
   createdAt: "2026-12-17T10:00:00.000Z",
   files: [{ id: "file-1", name: "report.pdf", size: 12, mimeType: "application/pdf", path: "/@shared/share-1/report.pdf" }],
 }
+const twoFiles: IncomingShare = {
+  ...share,
+  files: [...share.files, { id: "file-2", name: "second.pdf", size: 8, mimeType: "application/pdf", path: "/@shared/share-1/second.pdf" }],
+}
 
 let session: AccountSession | undefined
 let wrapper: ReturnType<typeof mount> | undefined
@@ -178,7 +182,7 @@ test("mobile stays closable when enqueue fails partway through", async () => {
   let count = 0
   await setup({
     mobile: true,
-    share: { ...share, files: [share.files[0]!, { id: "file-2", name: "second.pdf", size: 8, mimeType: "application/pdf", path: "/@shared/share-1/second.pdf" }] },
+    share: twoFiles,
     enqueueImpl: async () => { if (++count === 1) return "task-1"; throw new Error("Queue rejected") },
   })
   document.querySelector<HTMLButtonElement>('[data-share-feature="machine"]')!.click()
@@ -186,6 +190,65 @@ test("mobile stays closable when enqueue fails partway through", async () => {
   document.querySelector<HTMLButtonElement>("[data-share-send-mobile]")!.click()
   await vi.waitFor(() => expect(document.body.textContent).toContain("Queue rejected"))
   expect(document.querySelector("[data-share-close]")).toBeTruthy()
+})
+
+test("a mobile share can cancel a queued file while the first file is still cleaning up", async () => {
+  let id = 0
+  const { files, emitTransfers } = await setup({ mobile: true, share: twoFiles, enqueueImpl: async () => `task-${++id}` })
+  const cleanup = Promise.withResolvers<void>()
+  vi.mocked(files.cancel).mockReturnValueOnce(cleanup.promise)
+  document.querySelector<HTMLButtonElement>('[data-share-feature="machine"]')!.click()
+  await vi.waitFor(() => expect(document.querySelector("[data-share-path]")).toBeTruthy())
+  document.querySelector<HTMLButtonElement>("[data-share-send-mobile]")!.click()
+  await vi.waitFor(() => expect(files.transfers).toHaveBeenCalledOnce())
+  const queued = transfer("queued", { id: "task-2", name: "second.pdf", transferredBytes: 0, totalBytes: null })
+  const action = (id: number) => document.querySelector<HTMLButtonElement>(`[data-transfer-id="task-${id}"] button`)!
+  emitTransfers([transfer("transferring"), queued])
+  await flushPromises()
+  action(1).click()
+  emitTransfers([transfer("cancelled"), queued])
+  await flushPromises()
+  expect(action(1).disabled).toBe(true)
+  action(2).click()
+  expect(vi.mocked(files.cancel).mock.calls).toEqual([["task-1"], ["task-2"]])
+  cleanup.resolve()
+  await flushPromises()
+  action(1).click()
+  expect(files.retry).toHaveBeenCalledWith("task-1", undefined)
+})
+
+test("account reset dismisses a mobile share and does not enqueue the next file on the new account", async () => {
+  const first = Promise.withResolvers<string>()
+  const { fake, files, discard, emitTransfers } = await setup({
+    mobile: true, share: twoFiles, enqueueImpl: () => first.promise,
+  })
+  document.querySelector<HTMLButtonElement>('[data-share-feature="machine"]')!.click()
+  await vi.waitFor(() => expect(document.querySelector("[data-share-path]")).toBeTruthy())
+  document.querySelector<HTMLButtonElement>("[data-share-send-mobile]")!.click()
+  await vi.waitFor(() => expect(files.enqueue).toHaveBeenCalledOnce())
+  emitTransfers([transfer("transferring")])
+  fake.emit({ type: "accountChanged" })
+  first.resolve("task-1")
+  await flushPromises()
+  expect(files.enqueue).toHaveBeenCalledOnce()
+  await vi.waitFor(() => expect(wrapper?.emitted("close")).toHaveLength(1))
+  wrapper?.unmount()
+  wrapper = undefined
+  expect(discard).toHaveBeenCalledExactlyOnceWith(share.id)
+})
+
+test("resetting the queue after enqueue releases a mobile share even if the sheet cannot be closed manually", async () => {
+  const { files, discard, emitTransfers } = await setup({ mobile: true })
+  document.querySelector<HTMLButtonElement>('[data-share-feature="machine"]')!.click()
+  await vi.waitFor(() => expect(document.querySelector("[data-share-path]")).toBeTruthy())
+  document.querySelector<HTMLButtonElement>("[data-share-send-mobile]")!.click()
+  await vi.waitFor(() => expect(files.transfers).toHaveBeenCalledOnce())
+  emitTransfers([transfer("transferring")])
+  await vi.waitFor(() => expect(document.querySelector("[data-transfer-id]")).toBeTruthy())
+  expect(document.querySelector("[data-share-close]")).toBeNull()
+  emitTransfers([])
+  await vi.waitFor(() => expect(wrapper?.emitted("close")).toHaveLength(1))
+  expect(discard).toHaveBeenCalledExactlyOnceWith(share.id)
 })
 
 test("switching teams reloads machines and default folder", async () => {
@@ -201,4 +264,31 @@ test("switching teams reloads machines and default folder", async () => {
   document.querySelector<HTMLButtonElement>('[data-share-team-id="team-2"]')!.click()
   await vi.waitFor(() => expect(document.querySelector("[data-share-path]")?.textContent).toBe("/srv/research"))
   expect(fake.central.machines).toHaveBeenLastCalledWith("team-2")
+})
+
+test.each(["success", "failure"])("a late folder %s for the same machine in another Team cannot change a share", async outcome => {
+  const { files } = await setup({
+    share: twoFiles,
+    teams: [{ id: "team-1", name: "Engineering", role: "owner" }, { id: "team-2", name: "Research", role: "member" }],
+    machines: [machineFixture("m1", "team-1", "Studio"), machineFixture("m1", "team-2", "Studio")],
+  })
+  const first = Promise.withResolvers<Awaited<ReturnType<FilesApi["list"]>>>()
+  vi.mocked(files.list).mockImplementation(async target => target.kind === "machine" && target.teamId === "team-1"
+    ? first.promise
+    : { path: "/srv/research", parentPath: null, homePath: "/", roots: [], entries: [] })
+  document.querySelector<HTMLButtonElement>('[data-share-feature="machine"]')!.click()
+  await vi.waitFor(() => expect(files.list).toHaveBeenCalledWith({ kind: "machine", teamId: "team-1", machineId: "m1" }))
+  document.querySelector<HTMLButtonElement>('button[aria-label="Change team"]')!.click()
+  await vi.waitFor(() => expect(document.querySelector('[data-share-team-id="team-2"]')).toBeTruthy())
+  document.querySelector<HTMLButtonElement>('[data-share-team-id="team-2"]')!.click()
+  await vi.waitFor(() => expect(document.querySelector("[data-share-path]")?.textContent).toBe("/srv/research"))
+  if (outcome === "success") first.resolve({ path: "/srv/engineering", parentPath: null, homePath: "/", roots: [], entries: [] })
+  else first.reject(new Error("Old registration unavailable"))
+  await flushPromises()
+  expect(document.querySelector("[data-share-path]")?.textContent).toBe("/srv/research")
+  expect(document.body.textContent).not.toContain("Old registration unavailable")
+  document.querySelector<HTMLButtonElement>("[data-share-send]")!.click()
+  await flushPromises()
+  const destination = { target: { kind: "machine", machineId: "m1", teamId: "team-2" }, path: "/srv/research" }
+  expect(vi.mocked(files.enqueue).mock.calls.map(([job]) => job.destination)).toEqual([destination, destination])
 })

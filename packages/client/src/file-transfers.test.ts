@@ -62,6 +62,32 @@ test("same-name conflicts leave the original intact and retry can keep both", as
   expect(await readFile(join(destination, copied), "utf8")).toBe("new")
 })
 
+test.each(["skip", "replace", "rename"] as const)("a plain retry asks again after a one-off %s choice", async choice => {
+  let failWrite = true
+  const { source, destination, manager } = await fixture(endpoint => ({
+    close: () => endpoint.close(),
+    async call(method, params, data) {
+      if (method === "write" && failWrite) throw new Error("interrupted before commit")
+      return endpoint.call(method, params, data)
+    },
+  }))
+  const path = join(source, "notes.txt")
+  const original = join(destination, "notes.txt")
+  await writeFile(path, "upload")
+  await writeFile(original, "original")
+  const id = await manager.enqueue({ source: { target: { kind: "local" }, path }, destination: { target: remote, path: destination } })
+  await settled(manager, id, "conflict")
+  await manager.retry(id, choice)
+  await settled(manager, id, choice === "skip" ? "cancelled" : "failed")
+
+  failWrite = false
+  await writeFile(original, "edited since the choice")
+  await manager.retry(id)
+  await settled(manager, id, "conflict")
+  expect(await readFile(original, "utf8")).toBe("edited since the choice")
+  expect(await readdir(destination)).toEqual(["notes.txt"])
+})
+
 test("cancellation waits for the current write and removes receiver staging", async () => {
   let wrote!: () => void, resume!: () => void
   const writing = new Promise<void>(resolve => { wrote = resolve })
@@ -81,6 +107,46 @@ test("cancellation waits for the current write and removes receiver staging", as
   resume(); await cancellation
   await settled(manager, id, "cancelled")
   expect(await readdir(destination)).toEqual([])
+})
+
+test("a queued job can be cancelled while the active job drains its receiver before retry", async () => {
+  const writing = Promise.withResolvers<void>(), releaseWrite = Promise.withResolvers<void>()
+  const cleaning = Promise.withResolvers<void>(), releaseCleanup = Promise.withResolvers<void>()
+  const starts: string[] = []
+  let aborts = 0
+  const { source, destination, manager } = await fixture(endpoint => ({
+    close: () => endpoint.close(),
+    async call(method, params, data) {
+      if (method === "begin") starts.push((params as FileMethods["begin"]["params"]).name)
+      if (method === "write") { writing.resolve(); await releaseWrite.promise }
+      if (method === "abort") { aborts++; cleaning.resolve(); await releaseCleanup.promise }
+      return endpoint.call(method, params, data)
+    },
+  }))
+  const enqueue = async (name: string) => {
+    const path = join(source, name)
+    await writeFile(path, name)
+    return manager.enqueue({ source: { target: { kind: "local" }, path }, destination: { target: remote, path: destination } })
+  }
+  const a = await enqueue("a")
+  await writing.promise
+  const b = await enqueue("b")
+  const cancellation = manager.cancel(a)
+  await cleaning.promise
+  releaseWrite.resolve()
+  await manager.cancel(b)
+  const retry = manager.retry(a)
+  try {
+    await nextTurn()
+    expect((await manager.transfers()).map(job => job.state)).toEqual(["cancelled", "cancelled"])
+    expect(starts).toEqual(["a"])
+  } finally { releaseCleanup.resolve() }
+  await Promise.all([cancellation, retry])
+  await settled(manager, a, "completed")
+  expect(starts).toEqual(["a", "a"])
+  expect(aborts).toBe(1)
+  expect((await manager.transfers())[1]?.state).toBe("cancelled")
+  expect(await readdir(destination)).toEqual(["a"])
 })
 
 test.each(["cancelBeforeCommit", "cancel"] as const)("%s waits for a winning commit without emitting a cancelled state", async method => {
@@ -110,6 +176,31 @@ test.each(["cancelBeforeCommit", "cancel"] as const)("%s waits for a winning com
   expect(states.at(-1)).toBe("completed")
   expect(states).not.toContain("cancelled")
   expect(await readFile(join(destination, "artifact.bin"), "utf8")).toBe("result")
+})
+
+test("cancelling a replacement before its failure reply preserves the original's recovery path", async () => {
+  const committing = Promise.withResolvers<void>()
+  const reply = Promise.withResolvers<never>()
+  const { source, destination, manager } = await fixture(endpoint => ({
+    close: () => endpoint.close(),
+    async call(method, params, data) {
+      if (method === "commit") { committing.resolve(); return reply.promise }
+      return endpoint.call(method, params, data)
+    },
+  }))
+  const path = join(source, "report.txt")
+  await writeFile(path, "replacement")
+  const id = await manager.enqueue({
+    source: { target: { kind: "local" }, path },
+    destination: { target: remote, path: destination },
+    conflict: "replace",
+  })
+  await committing.promise
+  const cancellation = manager.cancel(id)
+  const message = "Recover it from /remote/.deskfleet-transfer-abc/previous"
+  reply.reject(Object.assign(new Error(message), { code: "recovery_required" }))
+  await cancellation
+  expect((await manager.transfers())[0]).toMatchObject({ state: "cancelled", error: message })
 })
 
 test("cancelling during a rejected commit's cleanup cannot strand the job in progress", async () => {

@@ -73,7 +73,6 @@ export function trackIncomingShareTransfers(options: {
   const ids = new Set(options.jobIds)
   if (!ids.size) return () => {}
   let stopped = false
-  let seen = false
   let unsubscribe = () => {}
   const done = () => {
     if (stopped) return
@@ -84,8 +83,8 @@ export function trackIncomingShareTransfers(options: {
   const check = (transfers: readonly FileTransfer[]) => {
     if (stopped) return
     const tracked = transfers.filter(task => ids.has(task.id))
-    if (tracked.length > 0) seen = true
-    if ((seen && tracked.length === 0) || (tracked.length === ids.size && tracked.every(task => task.state === "completed"))) done()
+    // Only successful enqueue calls supply IDs. Missing jobs have already left the queue.
+    if (!tracked.length || (tracked.length === ids.size && tracked.every(task => task.state === "completed"))) done()
   }
   unsubscribe = options.filesApi.onChanged(check)
   void options.filesApi.transfers().then(check).catch(() => {})

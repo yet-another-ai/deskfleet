@@ -28,7 +28,6 @@ export class FilesService implements FileEndpoint {
     this.#sessionDirectory = sessionDirectory
     const idle: FileIdleOptions = {
       idleMs: options.idleMs,
-      now: options.now,
       enqueue: work => {
         if (this.#closed) return
         this.#running = this.#running.then(work).catch(() => {})

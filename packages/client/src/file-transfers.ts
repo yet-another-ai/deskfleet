@@ -7,7 +7,7 @@ const FOLDER_FILE_CONCURRENCY = 8
 const PREVIEW_PIPELINE_CHUNKS = 16
 const targetKey = (target: FileTarget) => target.kind === "local" ? `local/${target.grantId ?? ""}` : `${target.teamId}/${target.machineId}`
 const reasonOf = (error: unknown) => error instanceof Error ? error.message : String(error)
-interface Job { value: FileTransfer; conflict: FileConflict; cancelled: boolean; committing?: boolean; stop: AbortController; run?: Promise<void>; abort?: () => Promise<void> }
+interface Job { value: FileTransfer; conflict: FileConflict; committing?: boolean; stop: AbortController; run?: Promise<void>; abort?: () => Promise<void> }
 interface ManifestEntry { file: FileEntry; relative: string }
 
 function immutableLocation({ path, target }: FileTransfer["source"]): FileTransfer["source"] {
@@ -96,7 +96,7 @@ export class FileTransferManager implements FilesApi {
     const name = request.source.path.split(/[\\/]/u).filter(Boolean).at(-1) ?? request.source.path
     const job: Job = {
       value: { id: crypto.randomUUID(), name, kind: request.kind ?? "file", source: immutableLocation(request.source), destination: immutableLocation(request.destination), state: "queued", transferredBytes: 0, totalBytes: null, bytesPerSecond: 0 },
-      conflict: request.conflict ?? "ask", cancelled: false, stop: new AbortController(),
+      conflict: request.conflict ?? "ask", stop: new AbortController(),
     }
     this.#jobs.push(job)
     this.#emit()
@@ -122,8 +122,7 @@ export class FileTransferManager implements FilesApi {
   }
   async cancel(id: string): Promise<void> {
     const job = this.#job(id)
-    if (job.cancelled || ["completed", "cancelled"].includes(job.value.state)) return job.run
-    job.cancelled = true
+    if (job.stop.signal.aborted || ["completed", "cancelled"].includes(job.value.state)) return job.run
     job.stop.abort()
     // A commit already in flight may still win. Keep the row active until
     // the destination confirms publication or the abort takes effect.
@@ -136,7 +135,7 @@ export class FileTransferManager implements FilesApi {
     // arrived. Abort immediately instead of waiting for that copy to finish.
     await Promise.all([job.run, job.abort?.().catch(() => {})])
   }
-  async retry(id: string, conflict?: FileConflict): Promise<void> {
+  async retry(id: string, conflict: FileConflict = "ask"): Promise<void> {
     const job = this.#job(id)
     if (!["failed", "cancelled", "conflict"].includes(job.value.state)) throw new Error("This transfer is still active")
     const attempt = job.stop
@@ -144,9 +143,9 @@ export class FileTransferManager implements FilesApi {
     if (this.#closed) throw new Error("File transfers are closed")
     // Two windows may have retried the same attempt during cleanup.
     if (job.stop !== attempt || !["failed", "cancelled", "conflict"].includes(job.value.state)) return
-    job.cancelled = false
     job.stop = new AbortController()
-    job.conflict = conflict ?? job.conflict
+    // A conflict choice applies to one attempt. The destination may have changed.
+    job.conflict = conflict
     Object.assign(job.value, { state: "queued", transferredBytes: 0, totalBytes: null, bytesPerSecond: 0, error: undefined })
     this.#emit()
     this.#drain()
@@ -163,7 +162,7 @@ export class FileTransferManager implements FilesApi {
       }
     })().finally(() => { this.#draining = undefined; if (!this.#closed && this.#jobs.some(job => job.value.state === "queued")) this.#drain() })
   }
-  #check(job: Job): void { if (job.cancelled || this.#closed) throw new Error("Transfer cancelled") }
+  #check(job: Job): void { if (job.stop.signal.aborted || this.#closed) throw new Error("Transfer cancelled") }
 
   async #scan(endpoint: FileEndpoint, root: FileEntry, job: Job): Promise<ManifestEntry[]> {
     this.#check(job)
@@ -294,15 +293,13 @@ export class FileTransferManager implements FilesApi {
       if (!committed.value.skipped) job.value.destinationPath = committed.value.path
       job.value.state = committed.value.skipped ? "cancelled" : "completed"
     } catch (error) {
-      // A lost commit reply can mean the file already exists. The next
-      // begin must recheck the destination before renaming or replacing.
-      if (job.committing) job.conflict = "ask"
-      if (job.cancelled || this.#closed) {
+      const code = error instanceof Error && "code" in error ? error.code : undefined
+      if (job.stop.signal.aborted || this.#closed) {
         job.value.state = "cancelled"
-        if (error instanceof Error && "code" in error && error.code === "partial_copy") job.value.error = reasonOf(error)
-      }
-      else {
-        failedState = error instanceof Error && "code" in error && error.code === "conflict" ? "conflict" : "failed"
+        // A late reply can still tell the user where their files were left.
+        if (code === "partial_copy" || code === "recovery_required") job.value.error = reasonOf(error)
+      } else {
+        failedState = code === "conflict" ? "conflict" : "failed"
         job.value.error = reasonOf(error)
       }
     } finally {
@@ -315,7 +312,7 @@ export class FileTransferManager implements FilesApi {
       job.value.bytesPerSecond = 0
       // A terminal failure observed through transfers() also means receiver
       // cleanup has settled, including any cleanup error reported above.
-      if (failedState) job.value.state = job.cancelled || this.#closed ? "cancelled" : failedState
+      if (failedState) job.value.state = job.stop.signal.aborted || this.#closed ? "cancelled" : failedState
       if (job.value.state === "completed") Object.freeze(job.value)
       this.#emit()
     }
@@ -449,7 +446,10 @@ export class FileTransferManager implements FilesApi {
   async close(): Promise<void> {
     if (this.#closed) return
     this.#closed = true
-    for (const job of this.#jobs) if (["queued", "preparing", "transferring"].includes(job.value.state)) { job.cancelled = true; job.stop.abort(); job.value.state = "cancelled" }
+    for (const job of this.#jobs) if (["queued", "preparing", "transferring"].includes(job.value.state)) {
+      job.stop.abort()
+      job.value.state = "cancelled"
+    }
     this.#emit()
     await Promise.allSettled([...this.#endpoints.values()].map(async endpoint => (await endpoint).close()))
     await this.#draining

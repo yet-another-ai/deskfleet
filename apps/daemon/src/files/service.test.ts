@@ -111,6 +111,27 @@ test("folder upload commits one complete root and preserves empty files and dire
   assert.deepEqual(await readdir(join(directory, "folder/empty")), [])
 })
 
+test("the upload limit counts only open files and duplicate finishes preserve the size", async context => {
+  const { directory, service } = await fixture(context)
+  const { transferId } = (await service.call("begin", { directory, name: "folder", kind: "directory", conflict: "ask" })).value
+  const write = (path: string, offset = 0) => service.call("write", { transferId, path, offset }, Buffer.from("x"))
+  const finish = (path: string, size: number) => service.call("finish", { transferId, path, size })
+  for (let i = 0; i < 64; i++) await write(String(i))
+  await assert.rejects(write("extra"), { code: "busy" })
+  await write("0", 1)
+  await assert.rejects(finish("0", 1), { code: "invalid" })
+  await assert.rejects(finish("extra", 0), { code: "busy" })
+  await finish("0", 2)
+  await write("extra")
+  await finish("0", 2)
+  await assert.rejects(finish("0", 1), { code: "invalid" })
+  await assert.rejects(write("0", 2), { code: "invalid" })
+  await assert.rejects(write("overflow"), { code: "busy" })
+  await assert.rejects(service.call("commit", { transferId }), { code: "invalid" })
+  await service.call("abort", { transferId })
+  assert.deepEqual(await readdir(directory), [])
+})
+
 test("staging rejects traversal, out-of-order writes and cleans cancellation", async context => {
   const { directory, service } = await fixture(context)
   const { transferId } = (await service.call("begin", { directory, name: "folder", kind: "directory", conflict: "ask" })).value
@@ -165,6 +186,20 @@ test("upload chunk activity renews the idle lease instead of aborting a live tra
   await service.call("list", { path: directory })
   assert.deepEqual(await readdir(directory), [])
   await assert.rejects(service.call("commit", { transferId }), { code: "not_found" })
+})
+
+test("a write ahead of queued expiry renews the upload before cleanup runs", async context => {
+  context.mock.timers.enable({ apis: ["setTimeout"] })
+  const { directory, service } = await fixture(context)
+  const { transferId } = (await service.call("begin", { directory, name: "live.bin", kind: "file", conflict: "ask" })).value
+  const writing = service.call("write", { transferId, path: "", offset: 0 }, Buffer.from("chunk"))
+  // Fire the old timer while the write is still waiting in the same queue.
+  context.mock.timers.tick(FILE_TRANSFER_IDLE_MS)
+  await writing
+  await service.call("finish", { transferId, path: "", size: 5 })
+  context.mock.timers.tick(FILE_TRANSFER_IDLE_MS)
+  await assert.rejects(service.call("commit", { transferId }), { code: "not_found" })
+  assert.deepEqual(await readdir(directory), [])
 })
 
 test("failed writes and idempotent mkdir still renew the upload idle lease", async context => {
@@ -261,6 +296,48 @@ test("stat and list canonicalize ancestor aliases while preserving a file link's
   const link = (await service.call("stat", { path: join(directory, "named-link.txt") })).value
   assert.equal(link.name, "named-link.txt")
   assert.equal(link.path, join(original, "actual.txt"))
+})
+
+test("published replacement succeeds when staging cleanup needs a retry on close", async context => {
+  const { directory, service } = await fixture(context)
+  const path = join(directory, "result.txt")
+  await writeFile(path, "old")
+  const { transferId } = (await service.call("begin", { directory, name: "result.txt", kind: "file", conflict: "replace" })).value
+  await service.call("write", { transferId, path: "", offset: 0 }, Buffer.from("new"))
+  await service.call("finish", { transferId, path: "", size: 3 })
+  const staging = join(directory, (await readdir(directory)).find(name => name.startsWith(".deskfleet-transfer-"))!)
+  const warn = context.mock.method(console, "warn", () => {})
+  context.mock.method(fs.promises, "rm", async () => { throw new Error("Staging directory is busy") })
+  syncBuiltinESMExports()
+  try {
+    assert.deepEqual((await service.call("commit", { transferId })).value, { path })
+    assert.equal(warn.mock.callCount(), 1)
+  } finally { context.mock.restoreAll(); syncBuiltinESMExports() }
+  await service.call("abort", { transferId })
+  assert.equal(await readFile(join(staging, "previous"), "utf8"), "old")
+  assert.equal(await readFile(path, "utf8"), "new")
+  await service.close()
+  assert.deepEqual(await readdir(directory), ["result.txt"])
+  assert.equal(await readFile(path, "utf8"), "new")
+})
+
+test("delayed cleanup never removes another directory that took the staging path", async context => {
+  const { directory, service } = await fixture(context)
+  const { transferId } = (await service.call("begin", { directory, name: "folder", kind: "directory", conflict: "ask" })).value
+  const staging = join(directory, (await readdir(directory))[0]!)
+  context.mock.method(console, "warn", () => {})
+  context.mock.method(fs.promises, "rm", async () => {
+    // The path changes owners before the failed cleanup even returns.
+    await fs.promises.rename(staging, join(directory, "moved"))
+    await mkdir(staging)
+    await writeFile(join(staging, "unrelated"), "keep")
+    throw new Error("Staging directory is busy")
+  })
+  syncBuiltinESMExports()
+  try { await service.call("commit", { transferId }) }
+  finally { context.mock.restoreAll(); syncBuiltinESMExports() }
+  await service.close()
+  assert.equal(await readFile(join(staging, "unrelated"), "utf8"), "keep")
 })
 
 test("failed replacement rollback retains the original even after abort and peer closure", async context => {

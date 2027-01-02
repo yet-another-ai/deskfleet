@@ -111,7 +111,7 @@ identical.
 | `specs/client_session_dependencies.qnt` | 1 contiguous reader, a lost command response, an older page and a pending save | 6 steps |
 | `specs/ui_session_intent.qnt` | 2 routes, a quota decision, confirmation, configuration and last-active writes | 6 steps |
 | `specs/ui_git.qnt` | 2 repositories, a checkout, commit, push, status and diff | 6 steps |
-| `specs/ui_transfer.qnt` | 2 directories and 2 independent transfers | 6 steps |
+| `specs/ui_transfer.qnt` | 2 directories and 2 serial transfers with independent cancellation, publication and retry | 6 steps |
 | `specs/ui_catalog.qnt` | Inventory and summary reads, a draft and independent archive rows | 6 steps |
 | `specs/ui_batch.qnt` | Provider refresh and bounded import or close jobs | 6 steps |
 | `specs/ui_renderer.qnt` | A query, delayed page and replaceable virtual row | 6 steps |

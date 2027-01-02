@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto"
 import type { BigIntStats } from "node:fs"
 import { open, stat, type FileHandle } from "node:fs/promises"
 import { FILE_CHUNK_BYTES, FILE_MAX_OPEN_READS, type FileMethods, type FileReply } from "@deskfleet/protocol/files"
-import { FILE_TRANSFER_IDLE_MS, type FileIdleOptions } from "./idle.ts"
+import { fileIdleLease, type FileIdleLease, type FileIdleOptions } from "./idle.ts"
 import { absolutePath, fileError, text, whole } from "./paths.ts"
 
 interface ReadSession {
@@ -12,55 +12,24 @@ interface ReadSession {
   initial: BigIntStats
   size: number
   modifiedAt: number
-  lastActivityAt: number
-  idleGeneration: number
-  idleTimer?: ReturnType<typeof setTimeout>
+  idle: FileIdleLease
 }
 
 /** A source handle belongs to an explicit read session on one file endpoint. */
 export class FileReads {
   readonly #sessions = new Map<string, ReadSession>()
-  readonly #idleMs: number
-  readonly #now: () => number
-  readonly #enqueue: (work: () => Promise<void>) => void
+  readonly #idle: FileIdleOptions
 
   constructor(options: FileIdleOptions = {}) {
-    this.#idleMs = options.idleMs ?? FILE_TRANSFER_IDLE_MS
-    this.#now = options.now ?? Date.now
-    this.#enqueue = options.enqueue ?? (work => { void work() })
+    this.#idle = options
   }
 
   owns(id: unknown, owner: string): boolean {
     return typeof id === "string" && this.#sessions.get(id)?.owner === owner
   }
 
-  #touch(readId: string, session: ReadSession): void {
-    session.lastActivityAt = this.#now()
-    session.idleGeneration += 1
-    const generation = session.idleGeneration
-    if (session.idleTimer) clearTimeout(session.idleTimer)
-    session.idleTimer = setTimeout(() => {
-      this.#enqueue(async () => {
-        const current = this.#sessions.get(readId)
-        if (!current || current.idleGeneration !== generation) return
-        await this.release({ readId }, current.owner).catch(() => {})
-      })
-    }, this.#idleMs)
-    session.idleTimer.unref()
-  }
-
-  #clearTimer(session: ReadSession): void {
-    if (!session.idleTimer) return
-    clearTimeout(session.idleTimer)
-    session.idleTimer = undefined
-  }
-
-  /** Stop idle expiry without releasing handles; call before draining shared file work. */
   disarmIdle(): void {
-    for (const session of this.#sessions.values()) {
-      session.idleGeneration += 1
-      this.#clearTimer(session)
-    }
+    for (const session of this.#sessions.values()) session.idle.disarm()
   }
 
   async open(params: FileMethods["openRead"]["params"], owner?: string): Promise<{ readId: string }> {
@@ -77,10 +46,10 @@ export class FileReads {
       if (params.modifiedAt !== undefined && params.modifiedAt !== modifiedAt) throw fileError("Source file changed during transfer", "changed")
       const readId = randomUUID()
       const session: ReadSession = {
-        owner, path, handle, initial, size, modifiedAt, lastActivityAt: this.#now(), idleGeneration: 0,
+        owner, path, handle, initial, size, modifiedAt,
+        idle: fileIdleLease(this.#idle, () => this.release({ readId }, owner)),
       }
       this.#sessions.set(readId, session)
-      this.#touch(readId, session)
       return { readId }
     } catch (error) { await handle.close(); throw error }
   }
@@ -102,7 +71,7 @@ export class FileReads {
     if (!session || session.owner !== owner) throw fileError("File read was not found", "not_found")
     // Renew before work so a queued attempt still defeats an idle expiry that
     // fired while this call waited on the shared file queue.
-    this.#touch(readId, session)
+    session.idle.renew()
     try {
       if (absolutePath(params.path) !== session.path) throw fileError("File read path does not match its session", "invalid")
       if (params.modifiedAt !== undefined && params.modifiedAt !== session.modifiedAt) throw fileError("Source file changed during transfer", "changed")
@@ -121,7 +90,7 @@ export class FileReads {
     const session = this.#sessions.get(readId)
     if (!session || session.owner !== owner) return null
     this.#sessions.delete(readId)
-    this.#clearTimer(session)
+    session.idle.disarm()
     try { await this.#validate(session) }
     finally { await session.handle.close() }
     return null
@@ -130,7 +99,7 @@ export class FileReads {
   async close(): Promise<void> {
     const sessions = [...this.#sessions.values()]
     this.#sessions.clear()
-    for (const session of sessions) this.#clearTimer(session)
+    for (const session of sessions) session.idle.disarm()
     await Promise.all(sessions.map(session => session.handle.close()))
   }
 }

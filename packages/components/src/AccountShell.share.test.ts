@@ -27,13 +27,12 @@ const share: IncomingShare = {
   files: [{ id: "file-1", name: "notes.txt", size: 5, mimeType: "text/plain", path: "/@shared/share-1/notes.txt" }],
 }
 
-test("AccountShell presents pending shares via incomingShareApiKey and discards on cancel", async () => {
+async function setup(takePending: IncomingShareApi["takePending"]) {
   const fake = fakeCentral({ machines: [machineFixture("m1", "team-1", "Studio")] })
-  const pending: IncomingShare[] = [share]
   const discard = vi.fn(async () => {})
   let notify: (() => void) | undefined
   const incomingShare: IncomingShareApi = {
-    takePending: vi.fn(async () => pending.shift()),
+    takePending,
     discard,
     onPending: listener => { notify = listener; return () => { notify = undefined } },
   }
@@ -45,13 +44,38 @@ test("AccountShell presents pending shares via incomingShareApiKey and discards 
     global: { plugins: [pinia, router, i18n], provide: { [pluginContainerInjectionKey as symbol]: container } },
     attachTo: document.body,
   })
+  return { fake, discard, notify: () => notify?.() }
+}
+
+test("AccountShell presents pending shares via incomingShareApiKey and discards on cancel", async () => {
+  const pending: IncomingShare[] = [share]
+  const { discard, notify } = await setup(async () => pending.shift())
   await vi.waitFor(() => expect(document.body.textContent).toContain("Share to DeskFleet"))
   Array.from(document.querySelectorAll("button")).find(b => b.textContent?.trim() === "Cancel")!.click()
   await vi.waitFor(() => expect(discard).toHaveBeenCalledExactlyOnceWith("share-1"))
   await vi.waitFor(() => expect(document.body.textContent).not.toContain("Share to DeskFleet"))
 
   pending.push({ ...share, id: "share-2" })
-  notify?.()
+  notify()
   await flushPromises()
   await vi.waitFor(() => expect(document.body.textContent).toContain("Share to DeskFleet"))
+})
+
+test("a share taken across sign-out is discarded before the next account opens its picker", async () => {
+  const first = Promise.withResolvers<IncomingShare>()
+  const takePending = vi.fn<IncomingShareApi["takePending"]>()
+    .mockReturnValueOnce(first.promise)
+    .mockResolvedValueOnce({ ...share, id: "share-2", files: [{ ...share.files[0]!, name: "next.txt" }] })
+  const { fake, discard } = await setup(takePending)
+  await vi.waitFor(() => expect(takePending).toHaveBeenCalledOnce())
+  fake.state.signedIn = false
+  fake.emit({ type: "accountChanged" })
+  await flushPromises()
+  fake.state.signedIn = true
+  fake.emit({ type: "accountChanged" })
+  await flushPromises()
+  first.resolve(share)
+  await vi.waitFor(() => expect(discard).toHaveBeenCalledExactlyOnceWith(share.id))
+  await vi.waitFor(() => expect(document.body.textContent).toContain("next.txt"))
+  expect(document.body.textContent).not.toContain("notes.txt")
 })
