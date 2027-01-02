@@ -126,7 +126,11 @@ test("structured capabilities are advertised only when their consumer opts in", 
       configOptions: enabled, notices: enabled, compaction: enabled, plans: enabled, subagents: enabled,
     } })
     const caps = connection.initialization._meta?.clientCapabilities as acp.ClientCapabilities
-    assert.deepEqual(caps.session, enabled ? { configOptions: { boolean: {} }, notices: {}, compaction: {} } : {})
+    // ACP 2.16 always advertises tokenUsage; optional session capabilities stay opt-in.
+    assert.deepEqual(caps.session, {
+      tokenUsage: {},
+      ...(enabled ? { configOptions: { boolean: {} }, notices: {}, compaction: {} } : {}),
+    })
     assert.deepEqual(caps.plan, enabled ? {} : undefined)
     assert.deepEqual(caps.subagents, enabled ? {} : undefined)
   }

@@ -32,6 +32,21 @@ const systemCommand = async (journal: AgentJournal, sessionId: string, inputId: 
   status: "accepted", receivedAt: timestamp(),
 })
 
+/** Sums ACP token_usage updates for one turn. Agents must not repeat the same tokens across updates. */
+function mergeTurnUsage(a?: acp.Usage, b?: acp.Usage | null): acp.Usage | undefined {
+  if (!a) return b ?? undefined
+  if (!b) return a
+  const add = (x?: number | null, y?: number | null) => (x != null || y != null ? (x ?? 0) + (y ?? 0) : undefined)
+  return {
+    totalTokens: a.totalTokens + b.totalTokens,
+    inputTokens: add(a.inputTokens, b.inputTokens),
+    outputTokens: add(a.outputTokens, b.outputTokens),
+    thoughtTokens: add(a.thoughtTokens, b.thoughtTokens),
+    cachedReadTokens: add(a.cachedReadTokens, b.cachedReadTokens),
+    cachedWriteTokens: add(a.cachedWriteTokens, b.cachedWriteTokens),
+  }
+}
+
 /** One provider process, independent of all viewers of the durable Session. */
 export class AgentRuntime {
   readonly journal: AgentJournal
@@ -516,6 +531,10 @@ export class AgentRuntime {
       return
     }
     const child = this.#subagents.has(params.sessionId)
+    // Accumulate before any await so prompt completion can read the turn totals.
+    if (params.update.sessionUpdate === "token_usage" && !child && this.#active) {
+      this.#active.turn.usage = mergeTurnUsage(this.#active.turn.usage, params.update.usage)
+    }
     if ((params.update.sessionUpdate === "agent_message_chunk" || params.update.sessionUpdate === "agent_thought_chunk")
       && params.update.content.type === "text") {
       const connection = this.#connection
@@ -871,7 +890,7 @@ export class AgentRuntime {
       const finished: AgentTurn = {
         ...current, state: interrupted ? "interrupted" : result?.stopReason === "cancelled" ? "cancelled" : "completed",
         endedAt: timestamp(), stopReason: interrupted ? undefined : result?.stopReason, error: error ? errorMessage(error) : undefined,
-        usage: result?.usage ?? undefined,
+        usage: turn.usage,
       }
       await this.journal.commit(snapshot, { turns: [finished], events: [this.journal.event(this.sessionId, "turn", finished)] })
     })

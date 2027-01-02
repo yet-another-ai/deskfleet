@@ -112,7 +112,20 @@ class Provider implements AgentProvider {
     }
   }
   finish(stopReason: acp.PromptResponse["stopReason"] = "end_turn", usage?: acp.Usage | null): void {
-    const active = this.active; this.active = undefined; active?.resolve({ stopReason, usage })
+    const active = this.active
+    this.active = undefined
+    if (!active) return
+    if (usage != null) {
+      void Promise.resolve(this.client.onUpdate({
+        sessionId: "provider-conversation",
+        update: { sessionUpdate: "token_usage", usage },
+      })).then(
+        () => active.resolve({ stopReason }),
+        () => active.resolve({ stopReason }),
+      )
+      return
+    }
+    active.resolve({ stopReason })
   }
   askPermission(signal = new AbortController().signal, client = this.client): Promise<acp.RequestPermissionResponse> {
     return client.requestPermission!({
@@ -657,7 +670,7 @@ test("a person can mark the latest completed result unread again", async t => {
 
 test("prompt token usage is persisted per turn and replayed independently from context usage", async t => {
   const f = await setup(t)
-  const responses: acp.PromptResponse[] = [
+  const responses: { stopReason: acp.PromptResponse["stopReason"]; usage?: acp.Usage | null }[] = [
     { stopReason: "end_turn", usage: { totalTokens: 140, inputTokens: 100, outputTokens: 40,
       thoughtTokens: 10, cachedReadTokens: 60, cachedWriteTokens: 0, _meta: { provider: { model: "fixture" } } } },
     { stopReason: "cancelled", usage: { totalTokens: 37, inputTokens: 25, outputTokens: 12, thoughtTokens: null } },

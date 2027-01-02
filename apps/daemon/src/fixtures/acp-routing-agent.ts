@@ -66,7 +66,11 @@ const connection = acp.agent({ name: "routing-fixture" })
     for (const chunk of [text.slice(0, 10), text.slice(10)]) await client.notify(acp.methods.client.session.update, {
       sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: chunk } },
     })
-    return { stopReason: "end_turn", usage: { totalTokens: 25, inputTokens: 20, outputTokens: 5 } }
+    await client.notify(acp.methods.client.session.update, {
+      sessionId,
+      update: { sessionUpdate: "token_usage", usage: { totalTokens: 25, inputTokens: 20, outputTokens: 5 } },
+    })
+    return { stopReason: "end_turn" }
   })
   .connect(acp.ndJsonStream(Writable.toWeb(process.stdout), Readable.toWeb(process.stdin) as ReadableStream<Uint8Array>))
 await connection.closed

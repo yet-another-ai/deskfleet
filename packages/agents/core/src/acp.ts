@@ -356,6 +356,8 @@ export async function connectAcpProcess(launch: AgentProcess, client: AgentClien
           ...(client.capabilities?.configOptions ? { configOptions: { boolean: {} } } : {}),
           ...(client.capabilities?.compaction ? { compaction: {} } : {}),
           ...(client.capabilities?.notices ? { notices: {} } : {}),
+          // ACP 2.16 reports turn tokens via session/update `token_usage`.
+          tokenUsage: {},
         },
         ...(client.capabilities?.plans ? { plan: {} } : {}),
         ...(client.capabilities?.subagents ? { subagents: {} } : {}),

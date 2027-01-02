@@ -4,7 +4,7 @@ name: deskfleet-dev
 
 services:
   postgres:
-    image: postgres:19.0@sha256:f8f9045d6c44914ba11f543c384de341695e210d2af440c6b82a409de20a80c6
+    image: postgres:19.0@sha256:a3b48114862b375a73475637947e96ac529f8833eb805f85e9b3c7257e5f03e8
     environment:
       POSTGRES_USER: deskfleet
       POSTGRES_PASSWORD: deskfleet-dev
@@ -23,7 +23,7 @@ services:
   # Test fixtures never share the development database. Stopping this service
   # discards its data; no development volume is involved in a test reset.
   postgres-test:
-    image: postgres:19.0@sha256:f8f9045d6c44914ba11f543c384de341695e210d2af440c6b82a409de20a80c6
+    image: postgres:19.0@sha256:a3b48114862b375a73475637947e96ac529f8833eb805f85e9b3c7257e5f03e8
     environment:
       POSTGRES_USER: deskfleet_test
       POSTGRES_PASSWORD: deskfleet-test
@@ -39,7 +39,7 @@ services:
       retries: 30
 
   valkey:
-    image: valkey/valkey:9.2.2@sha256:1789cb9924bde095461d6d1f4543deefa5929aaff7808a86f4b8f0f275a60b91
+    image: valkey/valkey:9.2.2@sha256:4f4df4329a2987d49cc51196136f523cbba2f8bd331cca23a7d85ca058e2d28d
     command: ["valkey-server", "--save", "", "--appendonly", "no"]
     ports:
       - "127.0.0.1:56379:6379"
