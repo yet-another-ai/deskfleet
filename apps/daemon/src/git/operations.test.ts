@@ -8,6 +8,7 @@ import { promisify } from "node:util"
 import { GIT_CONFLICTS_UNRESOLVED_CODE, GIT_WORKSPACE_UNTRUSTED_CODE } from "@deskfleet/protocol/git"
 import { GitInspection } from "./inspection.ts"
 import { GitOperations } from "./operations.ts"
+import { GitWatch } from "./watch.ts"
 
 const execute = promisify(execFile)
 const git = async (root: string, ...args: string[]) => (await execute("git", ["-C", root, ...args], { encoding: "utf8" })).stdout.trimEnd()
@@ -134,6 +135,29 @@ test("commit and push require a trusted workspace and execute local hooks when t
   const aheadStatus = await inspection.status("1", [root], true)
   assert.equal(aheadStatus.repositories[0]!.ahead, 1)
   assert.equal(aheadStatus.repositories[0]!.behind, 0)
+})
+
+test("a failed commit refreshes cached hook edits and allows the next write", async context => {
+  const root = await fixture(context)
+  await initRepo(root)
+  await writeFile(join(root, "source.txt"), "changed\n")
+  await git(root, "add", "source.txt")
+  const hook = join(root, ".git", "hooks", "pre-commit")
+  await writeFile(hook, "#!/bin/sh\necho edit > hook.txt\necho rejected >&2\nexit 1\n")
+  await chmod(hook, 0o755)
+
+  // Keep the status cache active without OS events masking a missed invalidation.
+  context.mock.method(GitWatch.prototype, "start", async () => {})
+  const inspection = new GitInspection()
+  const ops = new GitOperations(inspection)
+  context.after(await inspection.watch([root], () => {}))
+  const status = async () => (await inspection.status("1", [root])).repositories[0]!
+  const target = { sessionId: "1", repositoryId: (await status()).id }
+
+  await assert.rejects(ops.commit({ ...target, message: "blocked" }, [root], true), /rejected/u)
+  assert.equal((await status()).changes.find(file => file.path === "hook.txt")?.kind, "untracked")
+  await ops.stage({ ...target, paths: ["hook.txt"] }, [root])
+  assert.equal((await status()).changes.find(file => file.path === "hook.txt")?.kind, "staged")
 })
 
 test("write preconditions reject a branch switch and a moved tip inside the repository queue", async context => {
