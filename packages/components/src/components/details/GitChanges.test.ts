@@ -821,3 +821,63 @@ test("review submission failure shows an error and keeps pending threads", async
   expect(send.attributes("aria-disabled")).toBeUndefined()
   expect(send.attributes("aria-busy")).toBeUndefined()
 })
+
+test("collapse all marks unloaded cards collapsed so scrolling past them does not load diffs", async () => {
+  const { observers, original, entry } = stubCardIntersections()
+  try {
+    const files = Array.from({ length: 6 }, (_, index) => change({ path: `src/file${index}.ts` }))
+    state.snapshot.value = {
+      sessionId: "11",
+      repositories: [{ id: "repo", root: "/code/repo", branch: "main", head: "abcdef123456", changes: files }],
+      directories: [],
+    }
+    const view = panel()
+    await view.get('button[aria-label="Show file tree"]').trigger("click")
+    await flushPromises()
+    await nextTick()
+    const intersect = (paths: string[]) => {
+      const callback = observers.findLast(observer => observer.rootMargin === "0px")!.callback
+      callback(
+        paths.map((path, index) => entry(view.get(`[data-git-cards] article[data-git-path="${path}"]`).element, true, index * 40)),
+        {} as IntersectionObserver,
+      )
+    }
+
+    // Initial viewport opens the first visible card while lower cards remain unvisited.
+    intersect(["src/file0.ts", "src/file1.ts"])
+    await flushPromises()
+    expect(state.expand).toHaveBeenCalledExactlyOnceWith("repo", expect.objectContaining({ path: "src/file0.ts" }))
+    expect(view.findAll("[data-git-cards] article[data-git-diff]")).toHaveLength(1)
+
+    // Collapse all marks every card collapsed, including cards whose diffs were never loaded.
+    await view.get("[data-git-collapse-all]").trigger("click")
+    await flushPromises()
+    expect(state.collapse).toHaveBeenCalledWith("repo", "src/file0.ts", "unstaged")
+    expect(view.findAll("[data-git-cards] article[data-git-diff]")).toHaveLength(0)
+    state.expand.mockClear()
+
+    // Scrolling through previously unloaded cards updates scroll spy without loading or expanding diffs.
+    const callback = observers.findLast(observer => observer.rootMargin === "0px")!.callback
+    callback([
+      entry(view.get('[data-git-cards] article[data-git-path="src/file0.ts"]').element, false, -200),
+      entry(view.get('[data-git-cards] article[data-git-path="src/file1.ts"]').element, false, -160),
+      entry(view.get('[data-git-cards] article[data-git-path="src/file3.ts"]').element, true, 10),
+      entry(view.get('[data-git-cards] article[data-git-path="src/file4.ts"]').element, true, 50),
+    ], {} as IntersectionObserver)
+    await flushPromises()
+    expect(state.expand).not.toHaveBeenCalled()
+    expect(view.findAll("[data-git-cards] article[data-git-diff]")).toHaveLength(0)
+    expect(view.get('[aria-label="Changed files"] [aria-current="true"]').attributes("data-git-path")).toBe("src/file3.ts")
+
+    // Manually expanding a single card loads only that card while neighboring collapsed cards stay unloaded.
+    await view.get('[data-git-cards] article[data-git-path="src/file4.ts"] button[data-git-path="src/file4.ts"]').trigger("click")
+    storeCard(fileDiff({ path: "src/file4.ts" }))
+    await flushPromises()
+    intersect(["src/file4.ts", "src/file5.ts"])
+    await flushPromises()
+    expect(state.expand).toHaveBeenCalledExactlyOnceWith("repo", expect.objectContaining({ path: "src/file4.ts" }))
+    expect(view.findAll("[data-git-cards] article[data-git-diff]").map(card => card.attributes("data-git-path"))).toEqual(["src/file4.ts"])
+  } finally {
+    vi.stubGlobal("IntersectionObserver", original)
+  }
+})
