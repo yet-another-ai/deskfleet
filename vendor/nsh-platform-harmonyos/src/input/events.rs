@@ -117,11 +117,7 @@ impl Interaction {
         self.props.borrow().selectable_view
     }
     pub(crate) fn selection_menu(&self) -> Arc<[nsh_core::desktop::MenuItem]> {
-        self.props
-            .borrow()
-            .context_menu
-            .clone()
-            .unwrap_or_default()
+        self.props.borrow().context_menu.clone().unwrap_or_default()
     }
     pub(crate) fn window_drag(&self) -> Option<bool> {
         self.props.borrow().window_drag
