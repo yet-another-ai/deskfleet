@@ -8,11 +8,11 @@ import { messageOf, sequenceCompare, type AgentSessionView } from "./agent-sessi
 import type { useAgentSessionJournal } from "./agent-sessions-journal.ts"
 import { i18n } from "../i18n/index.ts"
 
-export type HistoryDestination = "earlier" | "later" | "fill" | "latest" | "all" | { seq: string }
+export type HistoryDestination = "earlier" | "later" | "fill" | "latest" | { seq: string }
 export type PreparePage = (events: readonly AgentEvent[], snapshot: AgentSnapshot, active: () => boolean, followsLive: boolean) => Promise<void>
 interface Options {
   views: Ref<Record<string, AgentSessionView>>
-  journal: Pick<ReturnType<typeof useAgentSessionJournal>, "journalTail" | "ordered" | "showTail" | "previewAfter">
+  journal: Pick<ReturnType<typeof useAgentSessionJournal>, "journalTail" | "ordered" | "showTail">
   cache?: Pick<ConversationCache, "readPage" | "writePage">
   online(): boolean
   anchors: Map<string, string>
@@ -23,7 +23,6 @@ interface Options {
 /** Reader pages never populate the live journal or run command side effects. */
 export function useAgentHistoryWindow({ views, journal, cache, anchors, online, repairTail, range }: Options) {
   const requests = new Map<string, { mayPublish?: () => boolean }>()
-  const printing = new Map<string, Pick<AgentSessionView, "events" | "hasEarlier" | "hasLater" | "historyAfter">>()
 
   function openRange(id: string, active: () => boolean): HistoryRange {
     const read = range(id, active)
@@ -100,31 +99,8 @@ export function useAgentHistoryWindow({ views, journal, cache, anchors, online, 
     else anchors.delete(id)
   }
 
-  function finishPrint(id: string): void {
-    const previous = printing.get(id)
-    if (!previous) return
-    printing.delete(id)
-    const current = views.value[id]
-    if (!current) return
-    current.printing = false
-    // A trim can detach the reader while the print dialog is open. Keep
-    // that anchor pageable, or follow the new live window without a gap.
-    const skipped = current.readers && sequenceCompare(current.historyAfter ?? "0", previous.events.at(-1)?.seq ?? "0") > 0
-    if (previous.hasLater || current.hasLater || skipped) {
-      current.events = previous.events
-      current.hasEarlier = previous.hasEarlier
-      current.hasLater = true
-    } else if (!current.readers && current.historyAfter !== previous.historyAfter) {
-      journal.showTail(id, journal.ordered(id))
-    } else {
-      current.events = previous.events
-      journal.showTail(id)
-    }
-  }
-
   function cancelPages(id: string): void {
     requests.delete(id)
-    finishPrint(id)
     anchors.delete(id)
     const current = views.value[id]
     if (current) {
@@ -136,7 +112,7 @@ export function useAgentHistoryWindow({ views, journal, cache, anchors, online, 
 
   async function pageHistory(id: string, destination: HistoryDestination, prepare?: PreparePage, mayPublish?: () => boolean): Promise<boolean> {
     const current = views.value[id]
-    if (!current?.snapshot || current.loading || current.syncing || current.error || current.printing) return false
+    if (!current?.snapshot || current.loading || current.syncing || current.error) return false
     const fill = destination === "fill"
     const target = fill ? (current.hasLater ? "later" : "earlier") : destination
     const adjacent = target === "earlier" || target === "later"
@@ -181,28 +157,6 @@ export function useAgentHistoryWindow({ views, journal, cache, anchors, online, 
       }
       const end = current.historySeq
       const snapshot = current.snapshot
-      if (target === "all") {
-        // Freeze the preview at the scan watermark. It may commit while
-        // historical pages load, and must appear exactly once in print.
-        const preview = journal.previewAfter(id, end)
-        const all: AgentEvent[] = []
-        await scanHistory(id, events => {
-          for (const event of events) all.push(event)
-          return true
-        }, active)
-        if (!active()) return false
-        const { events, historyAfter, hasEarlier, hasLater } = current
-        printing.set(id, {
-          events: hasLater ? events : toRaw(events).filter(event => sequenceCompare(event.seq, current.historySeq) <= 0),
-          historyAfter, hasEarlier, hasLater,
-        })
-        current.printing = true
-        for (const event of preview) all.push(event)
-        current.events = all
-        current.hasEarlier = false
-        current.hasLater = false
-        return true
-      }
       const edges = turnEdges(snapshot, end)
       const displayed = toRaw(current.events)
       const count = adjacent ? displayed.findLastIndex(event => sequenceCompare(event.seq, end) <= 0) + 1 : 0
@@ -319,5 +273,5 @@ export function useAgentHistoryWindow({ views, journal, cache, anchors, online, 
     }
   }
 
-  return { pageHistory, scanHistory, finishPrint, cancelPages, setHistoryAnchor }
+  return { pageHistory, scanHistory, cancelPages, setHistoryAnchor }
 }

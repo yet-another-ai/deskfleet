@@ -6,7 +6,7 @@ import type { AgentEvent, AgentInput, AgentSnapshot } from "@deskfleet/protocol/
 import type { AgentLiveNotice } from "@deskfleet/protocol/agent-live"
 import { groupTranscript, liveTurnStates, type ConversationEntry, type ConversationTurn, type TranscriptEntry } from "../../services/agent-conversation.ts"
 import { useConversationProjection } from "../../composables/useConversationProjection.ts"
-import { hasLaterHistoryKey, printingConversationKey, useConversationViewport } from "../../composables/useConversationViewport.ts"
+import { conversationContextKey, hasLaterHistoryKey, useConversationViewport } from "../../composables/useConversationViewport.ts"
 import { useTranscriptLocate } from "../../composables/useTranscriptLocate.ts"
 import { sessionSearchKey } from "../../composables/useSessionSearch.ts"
 import { conversationReadingKey, createConversationReading } from "../../stores/conversation-reading.ts"
@@ -92,10 +92,10 @@ const fallbackReading = ref(createConversationReading())
 watch(sessionId, () => { fallbackReading.value = createConversationReading() })
 const readingState = computed(() => reading?.() ?? fallbackReading.value)
 provide(conversationReadingKey, () => readingState.value)
-const { visible, height, measure, focus, printing, revealIndex } = useConversationViewport(
+const { visible, height, measure, focus, revealIndex } = useConversationViewport(
   displayedTranscript, readingState, entryKey, () => activeSearchMatch.value?.rowId ?? located.value?.rowId,
 )
-provide(printingConversationKey, printing)
+provide(conversationContextKey, true)
 defineExpose({ revealIndex })
 </script>
 
@@ -103,7 +103,7 @@ defineExpose({ revealIndex })
   <div class="flex flex-col gap-4">
   <slot name="live" />
   <AgentLiveNotices :notices="notices ?? []" @dismiss="emit('dismissNotice', $event)" />
-  <ol ref="transcript" :key="sessionId" :style="{ paddingTop: height, overflowAnchor: height ? 'none' : undefined }" class="relative flex flex-col gap-6 text-[15px] leading-[1.65]" :aria-label="t('agent.conversation')">
+  <ol ref="transcript" :key="sessionId" :style="{ paddingTop: height, overflowAnchor: height ? 'none' : undefined }" class="relative flex flex-col gap-6 text-[15px] leading-[1.65] print:!pt-0" :aria-label="t('agent.conversation')">
     <ConversationRowContent :rows="visible" :entry-key="entryKey" :measure="measure" :count="displayedTranscript.length"
       :last-input-id="lastInputId" :unattributed-user-label="unattributedUserLabel" :disabled="disabled" :can-fork="canFork"
       :fork-disabled="forkDisabled" :locate="activeSearchMatch ?? located" @fork="emit('fork')" @focus-row="focus = $event" />

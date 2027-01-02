@@ -1,5 +1,5 @@
 import { defaultRangeExtractor, elementScroll, useVirtualizer, type Range } from "@tanstack/vue-virtual"
-import { useEventListener, useResizeObserver } from "@vueuse/core"
+import { useResizeObserver } from "@vueuse/core"
 import { computed, inject, onScopeDispose, ref, useTemplateRef, watch, type InjectionKey, type Ref } from "vue"
 import type { TranscriptEntry } from "../services/agent-conversation.ts"
 import { estimateConversationRowHeight } from "../services/conversation-layout.ts"
@@ -52,7 +52,7 @@ export interface TranscriptNavigation {
   takeVirtualTop: () => number | undefined
 }
 export const transcriptNavigationKey: InjectionKey<Ref<TranscriptNavigation | undefined>> = Symbol("transcript navigation")
-export const printingConversationKey: InjectionKey<Readonly<Ref<boolean>>> = Symbol("printing conversation")
+export const conversationContextKey: InjectionKey<true> = Symbol("conversation context")
 export const hasLaterHistoryKey: InjectionKey<Readonly<Ref<boolean>>> = Symbol("later conversation history")
 export const pagedConversationKey: InjectionKey<Readonly<Ref<boolean>>> = Symbol("paged conversation")
 export const followingConversationKey: InjectionKey<Readonly<Ref<boolean>>> = Symbol("following conversation")
@@ -67,9 +67,6 @@ export function useConversationViewport(
 ) {
   const list = useTemplateRef<HTMLOListElement>("transcript")
   const viewport = computed(() => list.value?.closest<HTMLElement>("[data-session-scroll-viewport]") ?? null)
-  const preparing = inject(printingConversationKey, undefined)
-  const nativePrint = ref(false)
-  const printing = computed(() => nativePrint.value || !!preparing?.value)
   const focus = ref<string>()
   const margin = ref(0)
   const width = ref(0)
@@ -90,8 +87,6 @@ export function useConversationViewport(
     virtualTop = undefined
     return top
   }
-  useEventListener("beforeprint", () => { nativePrint.value = true })
-  useEventListener("afterprint", () => { nativePrint.value = false })
   const keys = computed<string[]>(previous => {
     const next = rows.value.map(key)
     return previous?.length === next.length && next.every((id, i) => previous[i] === id) ? previous : next
@@ -109,7 +104,7 @@ export function useConversationViewport(
   }
   if (paged?.value) {
     const { track, rowAt, inputAt } = usePagedTranscript(list, viewport, keys, rows, reading,
-      () => !following?.value && !printing.value, top => { virtualTop = top })
+      () => !following?.value, top => { virtualTop = top })
     register({
       rows, takeVirtualTop, rowAt, inputAt,
       reveal: async id => rows.value.some(entry => entry.id === id),
@@ -121,7 +116,7 @@ export function useConversationViewport(
         track()
       },
     })
-    return { visible: computed(inFlow), height: computed(() => undefined), measure: undefined, focus, printing, revealIndex: scrollToRow }
+    return { visible: computed(inFlow), height: computed(() => undefined), measure: undefined, focus, revealIndex: scrollToRow }
   }
 
   function updateMargin() {
@@ -133,7 +128,7 @@ export function useConversationViewport(
   }
   useResizeObserver(() => list.value?.parentElement, updateMargin)
   watch(list, updateMargin, { flush: "post" })
-  const enabled = computed(() => !!viewport.value && !printing.value && (!!navigation || rows.value.length >= 12))
+  const enabled = computed(() => !!viewport.value && (!!navigation || rows.value.length >= 12))
   const options = computed(() => {
     const ids = keys.value
     const remembered = reading.value.rowHeights
@@ -195,7 +190,7 @@ export function useConversationViewport(
   }, { flush: "post" })
   const visible = computed(() => {
     const entries = rows.value
-    if (!entries.length || !enabled.value && (list.value || entries.length < 12 || printing.value)) {
+    if (!entries.length || !enabled.value && (list.value || entries.length < 12)) {
       return inFlow()
     }
     const items = virtualizer.value.getVirtualItems()
@@ -229,5 +224,5 @@ export function useConversationViewport(
     return new Promise<boolean>(resolve => revealIndex(rows.value.findIndex(entry => entry.id === id), resolve))
   }
   register({ rows, reveal, takeVirtualTop })
-  return { visible, height, measure, focus, printing, revealIndex }
+  return { visible, height, measure, focus, revealIndex }
 }

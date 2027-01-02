@@ -1,6 +1,6 @@
 import { computed, inject } from "vue"
 import { conversationEntryIdKey } from "../services/preview.ts"
-import { printingConversationKey } from "./useConversationViewport.ts"
+import { conversationContextKey } from "./useConversationViewport.ts"
 import { sessionSearchKey } from "./useSessionSearch.ts"
 
 export { textPageSize } from "../services/conversation-layout.ts"
@@ -16,14 +16,14 @@ export function textPrefix(text: string, limit: number): string {
 }
 
 /** Leave standalone previews intact. Session search needs the complete target in
- * the DOM for range highlighting, and printing needs every resident block. */
+ * the DOM for range highlighting. */
 export function useConversationText() {
-  const printing = inject(printingConversationKey, undefined)
+  const conversation = !!inject(conversationContextKey, undefined)
   const search = inject(sessionSearchKey, undefined)
   const entry = inject(conversationEntryIdKey, undefined)
   const expanded = computed(() => {
     const match = search?.activeMatch.value
-    return !!printing?.value || !!match && (!entry?.value || match.entryId === entry.value)
+    return !!match && (!entry?.value || match.entryId === entry.value)
   })
-  return { entry, expanded, conversation: !!printing }
+  return { entry, expanded, conversation }
 }
