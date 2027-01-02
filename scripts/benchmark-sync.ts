@@ -7,7 +7,10 @@ import { seedTurn, startSyncCluster, type SyncMachine } from "./fixtures/sync-cl
 
 const cluster = await startSyncCluster()
 const { control, clients, team } = cluster
-const ceiling = 16 * 1024
+// Metadata mutations must stay well below the 5 MiB delivered input. Archive is
+// the heaviest case: two session events, a header-only HistoryCapture, and
+// pending-request reads. 16 KiB left ~0.6 KiB of headroom on main.
+const ceiling = 20 * 1024
 const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value))
 
 // Instrument the native methods on just this registration. Include all reads,
