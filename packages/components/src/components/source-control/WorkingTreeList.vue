@@ -6,10 +6,11 @@ import type { GitFileChange, GitFileStatus } from "@deskfleet/protocol/git"
 import UiButton from "../common/UiButton.vue"
 import UiScrollArea from "../common/UiScrollArea.vue"
 import { gitDiffCardKey } from "../details/git-diff-card.ts"
+import type { WorkingTreeGroups } from "./working-tree.ts"
 
 const props = defineProps<{
   repositoryId: string
-  changes: readonly GitFileChange[]
+  changes: WorkingTreeGroups
   selectedKey?: string | null
   busy?: boolean
   disabled?: boolean
@@ -25,16 +26,11 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 
-const conflicted = computed(() => props.changes.filter(item => item.status === "conflicted"))
-const staged = computed(() => props.changes.filter(item => item.kind === "staged" && item.status !== "conflicted"))
-const unstaged = computed(() => props.changes.filter(item => item.kind === "unstaged" && item.status !== "conflicted"))
-const untracked = computed(() => props.changes.filter(item => item.kind === "untracked" && item.status !== "conflicted"))
-
 const groups = computed(() => [
-  { kind: "conflicted" as const, title: t("sourceControl.mergeConflicts"), items: conflicted.value },
-  { kind: "staged" as const, title: t("panel.changeKind.staged"), items: staged.value },
-  { kind: "unstaged" as const, title: t("panel.changeKind.unstaged"), items: unstaged.value },
-  { kind: "untracked" as const, title: t("panel.changeKind.untracked"), items: untracked.value },
+  { kind: "conflicted" as const, title: t("sourceControl.mergeConflicts"), items: props.changes.conflicted },
+  { kind: "staged" as const, title: t("panel.changeKind.staged"), items: props.changes.staged },
+  { kind: "unstaged" as const, title: t("panel.changeKind.unstaged"), items: props.changes.unstaged },
+  { kind: "untracked" as const, title: t("panel.changeKind.untracked"), items: props.changes.untracked },
 ].filter(group => group.items.length > 0))
 
 const statusLetter: Record<GitFileStatus, string> = {
@@ -69,7 +65,7 @@ function changePaths(change: GitFileChange): string[] {
 function stageGroup(items: readonly GitFileChange[]): void {
   emit("stage", [...new Set(items.flatMap(changePaths))])
 }
-function canDiscard(groupKind: "conflicted" | "staged" | "unstaged" | "untracked", change: GitFileChange): boolean {
+function canDiscard(groupKind: keyof WorkingTreeGroups, change: GitFileChange): boolean {
   return (groupKind === "unstaged" || groupKind === "untracked")
     && change.status !== "conflicted"
     && !change.path.endsWith("/")

@@ -27,6 +27,7 @@ import { useGitDiffWorker } from "../details/useGitDiffWorker.ts"
 import CommitComposer from "./CommitComposer.vue"
 import CommitGraphView from "./CommitGraphView.vue"
 import WorkingTreeList from "./WorkingTreeList.vue"
+import { groupWorkingTreeChanges, type GitWriteActivity } from "./working-tree.ts"
 
 const props = withDefaults(defineProps<{ windowed?: boolean; standalone?: boolean; active?: boolean }>(), { active: true })
 
@@ -81,14 +82,15 @@ const activeRepository = computed(() => repositories.value.find(repo => repo.id 
 const workspaceTrusted = computed(() => Boolean(snapshot.value?.workspaceTrusted ?? workspaceLocation.value?.workspace.trusted))
 const activeHooksTrusted = computed(() => Boolean(activeRepository.value?.hooksTrusted ?? workspaceTrusted.value))
 const needsWorkspaceTrust = computed(() => Boolean(workspaceLocation.value && !workspaceTrusted.value))
-const conflictedCount = computed(() => activeRepository.value?.changes.filter(item => item.status === "conflicted").length ?? 0)
-const stagedCount = computed(() => activeRepository.value?.changes.filter(item => item.kind === "staged" && item.status !== "conflicted").length ?? 0)
-const unstagedCount = computed(() => activeRepository.value?.changes.filter(item => (item.kind === "unstaged" || item.kind === "untracked") && item.status !== "conflicted").length ?? 0)
+const changeGroups = computed(() => groupWorkingTreeChanges(activeRepository.value?.changes ?? []))
+const conflictedCount = computed(() => changeGroups.value.conflicted.length)
+const stagedCount = computed(() => changeGroups.value.staged.length)
+const unstagedCount = computed(() => changeGroups.value.unstaged.length + changeGroups.value.untracked.length)
 
 interface RepositoryAction {
   draft: string
   amend: boolean
-  busy?: "stage" | "commit" | "push" | "fetch" | "pull" | "discard" | "abort"
+  busy?: GitWriteActivity
   error?: string
   output?: string
 }
@@ -530,12 +532,8 @@ function refreshAll(): void {
             :workspace-trusted="workspaceTrusted"
             :hooks-trusted="activeHooksTrusted"
             :has-workspace="Boolean(workspaceLocation)"
-            :committing="action.busy === 'commit'"
-            :pushing="action.busy === 'push'"
-            :fetching="action.busy === 'fetch'"
-            :pulling="action.busy === 'pull'"
-            :aborting="action.busy === 'abort'"
-            :disabled="!connected || action.busy === 'stage' || action.busy === 'discard'"
+            :busy="action.busy"
+            :disabled="!connected"
             :error="action.error ?? activeRepository.error ?? error"
             :output="action.output"
             @commit="payload => requestWrite({ kind: 'commit', payload })"
@@ -548,7 +546,7 @@ function refreshAll(): void {
 
           <WorkingTreeList
             :repository-id="activeRepository.id"
-            :changes="activeRepository.changes"
+            :changes="changeGroups"
             :selected-key="selectedFileKey"
             :busy="!!action.busy"
             :disabled="!connected"

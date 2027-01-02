@@ -279,6 +279,42 @@ test("stages and unstages individual files and renders the commit graph", async 
   expect(wrapper.text()).toContain("Detailed body")
 })
 
+test("commits only the staged part of a partially staged file and blocks duplicate submissions", async () => {
+  const repo = initialStatus.repositories[0]!
+  statusSnapshot.value = {
+    ...initialStatus, workspaceTrusted: true,
+    repositories: [{ ...repo, changes: [
+      { path: "partial.ts", kind: "staged", status: "modified", additions: 1, deletions: 0 },
+      { path: "partial.ts", kind: "unstaged", status: "modified", additions: 2, deletions: 0 },
+      { path: "new.ts", kind: "untracked", status: "untracked", additions: 3, deletions: 0 },
+    ] }],
+  }
+  const gate = deferred<void>()
+  service.gitCommit.mockImplementationOnce(async () => {
+    await gate.promise
+    return { oid: "2".repeat(40), summary: "partial" }
+  })
+  const wrapper = mount(SourceControlPanel, { global: { plugins: [pinia!, i18n] } })
+  unmount = () => wrapper.unmount()
+  await flushPromises()
+
+  for (const kind of ["staged", "unstaged"]) {
+    expect(wrapper.find(`[data-sc-group="${kind}"] [data-sc-file="partial.ts"]`).exists()).toBe(true)
+  }
+  await wrapper.get("[data-sc-commit-input]").setValue("partial")
+  await wrapper.get("form").trigger("submit")
+  await wrapper.get("form").trigger("submit")
+  expect(service.gitStage).not.toHaveBeenCalled()
+  expect(service.gitCommit).toHaveBeenCalledOnce()
+  expect(wrapper.get("[data-sc-commit-submit]").attributes("aria-busy")).toBe("true")
+  const push = wrapper.get<HTMLButtonElement>("[data-sc-push-button]")
+  expect(push.element.disabled).toBe(true)
+  expect(push.attributes("aria-busy")).toBeUndefined()
+  gate.resolve()
+  await flushPromises()
+  expect(push.element.disabled).toBe(false)
+})
+
 test("prompts for workspace trust before committing and retries commit after trusting", async () => {
   const wrapper = mount(SourceControlPanel, { attachTo: document.body, global: { plugins: [pinia!, i18n] } })
   unmount = () => wrapper.unmount()
