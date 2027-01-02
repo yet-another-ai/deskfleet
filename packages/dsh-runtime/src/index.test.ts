@@ -24,11 +24,15 @@ test("source runtime resolves dsh from its owning package, anchored at the embed
 })
 
 test("Electron supplies the host without changing the packaged dependency entry", () => {
-  const directory = join(tmpdir(), "DeskFleet.app", "Contents", "Resources", "dsh")
+  const directory = join(tmpdir(), "DeskFleet.app", "Contents", "Resources", "app.asar", "out", "dsh")
   const executable = join(tmpdir(), "DeskFleet.app", "Contents", "MacOS", "DeskFleet")
-  assert.deepEqual(bundledDshRuntime(directory, electronDshHost(executable)), {
+  const host = electronDshHost(executable)
+  assert.equal(host.args?.[0], "--expose-internals")
+  assert.equal(host.args?.[1], "--import")
+  assert.match(host.args?.[2] ?? "", /^data:text\/javascript;base64,/u)
+  assert.deepEqual(bundledDshRuntime(directory, host), {
     command: executable,
-    args: ["--expose-internals"],
+    args: host.args,
     env: { ELECTRON_RUN_AS_NODE: "1" },
     entryPoint: join(directory, "node_modules", "@deepseek-ai", "dsh", "lib", "bin.js"),
     helperEntryPoint: join(directory, "helper.js"),
@@ -36,21 +40,22 @@ test("Electron supplies the host without changing the packaged dependency entry"
 })
 
 test("launch preserves provider arguments and credentials while enforcing the selected host mode", () => {
-  const runtime = bundledDshRuntime(join(tmpdir(), "dsh"), electronDshHost("deskfleet-electron"))
+  const host = electronDshHost("deskfleet-electron")
+  const runtime = bundledDshRuntime(join(tmpdir(), "dsh"), host)
   configureDshRuntime(runtime)
   const env = { ELECTRON_RUN_AS_NODE: "0", ...(process.platform === "win32" ? { electron_run_as_node: "0" } : {}), DEEPSEEK_API_KEY: "provider-key" }
   assert.deepEqual(dshRuntimeProcess(["--profile", "acp"], env), {
     command: "deskfleet-electron",
-    args: ["--expose-internals", runtime.entryPoint, "--profile", "acp"],
+    args: [...host.args!, runtime.entryPoint, "--profile", "acp"],
     env: { ELECTRON_RUN_AS_NODE: "1", DEEPSEEK_API_KEY: "provider-key" },
   })
   assert.equal(env.ELECTRON_RUN_AS_NODE, "0")
-  assert.deepEqual(runtime.args, ["--expose-internals"])
+  assert.deepEqual(runtime.args, host.args)
   for (const action of ["login", "status", "acp"] as const) {
     const process = action === "acp" ? dshAcpProcess(env) : dshAccountProcess(action, env)
     assert.deepEqual(process, {
       command: runtime.command,
-      args: ["--expose-internals", runtime.helperEntryPoint, action, runtime.entryPoint],
+      args: [...host.args!, runtime.helperEntryPoint, action, runtime.entryPoint],
       env: { ELECTRON_RUN_AS_NODE: "1", DEEPSEEK_API_KEY: "provider-key" },
     })
   }

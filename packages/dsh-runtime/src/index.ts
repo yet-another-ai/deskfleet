@@ -25,9 +25,20 @@ export function bundledDshRuntime(directory: string, host: DshHost): DshRuntime 
     helperEntryPoint: join(directory, "helper.js") }
 }
 
+// Electron's ASAR fs wrapper returns null instead of undefined when { throwIfNoEntry: false } misses.
+const electronAsarStatPatch = `data:text/javascript;base64,${Buffer.from(
+  'import fs from "node:fs";import {syncBuiltinESMExports} from "node:module";'
+  + 'for(const k of["statSync","lstatSync"]){const f=fs[k];fs[k]=(...a)=>f(...a)??undefined}'
+  + 'syncBuiltinESMExports()',
+).toString("base64")}`
+
 export function electronDshHost(executable: string): DshHost {
   // dsh's profile loader uses Node internals; expose them only in its child host.
-  return { command: executable, args: ["--expose-internals"], env: { ELECTRON_RUN_AS_NODE: "1" } }
+  return {
+    command: executable,
+    args: ["--expose-internals", "--import", electronAsarStatPatch],
+    env: { ELECTRON_RUN_AS_NODE: "1" },
+  }
 }
 
 let configuredRuntime: DshRuntime | undefined
